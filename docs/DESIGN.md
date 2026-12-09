@@ -29213,7 +29213,9 @@ conformer sets aside is a defect here as it is in the pass. A set-aside an
 intent verdict the run already settled answers reuses that verdict (below);
 one none answers is **asked of the resolver, exactly as the pass asks it**
 (§11 *Intent conflicts are settled with evidence, else asked*). The resolver
-reads the task and the base with no human, so asking it is not a stop: the
+reads the task and the base — or, for a set-aside as `incorrect`, the tree
+that ships, which that claim is about — with no human, so asking it is not a
+stop: the
 run's last stop to ask comes after this re-decision, not before it. Treating
 the two alike was #638: a finding only the review of the tree that ships makes
 (`prs-<k>`) is one the pass never set aside, so no settled verdict can answer
@@ -29382,8 +29384,9 @@ that is in the shipped file its `file` names — or, for a defect with no
 location (no `file`, no `item`), in a file of the tree that ships (#803) —
 does not also answer it
 `holds` (two answers that disagree are no evidence it left), and the
-independent adjudication of that set-aside decides the task does not
-require resolving it (*One claim, one decision*, below); or the round,
+independent adjudication of that set-aside, reading the tree that ships,
+decides the code there no longer has the defect (*One claim, one
+decision*, below); or the round,
 shown it, does not answer it and the code it was found on is gone from the
 shipped tree —
 every verified review quote at its location is no longer in that file or,
@@ -29471,27 +29474,51 @@ re-decision. Had the item stayed measured met, the finding would have stayed
 out of scope and the run could have ended `done` with the defect in the code.
 
 So an `incorrect` answer to a standing defect is adjudicated exactly as a
-shown finding's set-aside is. Its quote is checked first, where it is checked
-now (the file the defect's `file` names on the tree that ships, or a file of
-that tree for a defect with no location): an answer whose quote is not there
-is no evidence, and the defect stays, logged as answered with a quote not
-found. A verified answer is then the set-aside question, of the defect's
-words and the fixer's quote, asked of the resolver. The defect leaves only on
-`no`, the task does not require resolving it. `yes` keeps it as its own row,
-words and re-drive key unchanged, and, since the round answered it, the code
-exits do not apply. A question the resolver leaves open keeps it too, and is
-asked of the operator at the stop after the re-decision, as an open set-aside
-of a shown finding is: the operator's `no` takes it out of that record, a
-`yes` adds nothing beside it. The question is recorded against the defect's
-re-drive key, the reason and the code it is about (the shipped file's
-content, or the tree's for a defect with no location): a later re-decision,
-or a resume, on that same code reads that decision rather than asking again;
-once that code changes, the claim is about other code, and it is asked again,
-so a `yes` never holds a defect the re-drive has since fixed. A defect the
-resolver keeps stays a standing defect, so a later finding that restates it
-is linked to it and adds no row (*Every row a re-decision adds is asked
-first*, below). A defect leaves because the independent check says so, never
-because the scope that would have raised it again moved.
+shown finding's set-aside as `incorrect` is. Its quote is checked first, where
+it is checked now (the file the defect's `file` names on the tree that ships,
+or a file of that tree for a defect with no location): an answer whose quote
+is not there is no evidence, and the defect stays, logged as answered with a
+quote not found. A verified answer is then asked of the resolver as what it
+is, a claim about the code: reading the tree that ships, not the base, does
+the code there still have the defect, given the defect's words and the
+fixer's quote? The defect leaves only on `no`, the code no longer has it.
+`yes` keeps it as its own row, words and re-drive key unchanged, and, since
+the round answered it, the code exits do not apply. A question the resolver
+leaves open keeps it too, and is asked of the operator at the stop after the
+re-decision, as an open set-aside of a shown finding is: the operator's `no`
+takes it out of that record, a `yes` adds nothing beside it. The question is
+recorded against the defect's re-drive key, the reason, the question asked
+(whether the code still has it, so a decision an earlier leerie recorded for
+the question whether the task requires it never answers it) and the code it
+is about (the shipped file's content, or the tree's for a defect with no
+location): a later re-decision, or a resume, on that same code reads that
+decision rather than asking again; once that code changes, the claim is about
+other code, and it is asked again. A defect the resolver keeps stays a
+standing defect, so a later finding that restates it is linked to it and adds
+no row (*Every row a re-decision adds is asked first*, below). A defect
+leaves because the independent check says so, never because the scope that
+would have raised it again moved.
+
+Why the question is about the code, not the task (#962). #885 first asked
+this claim the set-aside question every set-aside is asked, "does the task
+require the run to resolve what this finding reports?", of the resolver
+reading the base. That is the right question for a set-aside whose reason is
+about scope, and the wrong one for `incorrect`: a defect on a required item
+is one the task requires resolved, so the answer is `yes` whether the code
+that ships still has it or not, and the commit the resolver read was the one
+the run started from, which has every defect the run went on to fix. Asking
+again once the code changed, as the decision's key made it, asked the same
+question of the same base, so it changed nothing. In one unattended run a
+kept re-drive round fixed a standing defect (a lookup matching a value
+exactly where an earlier check matched it case-insensitively); the next
+re-decision's fixer answered it `incorrect`, quoting the new case-insensitive
+fallback, verified in the shipped file; the resolver, asked whether the task
+requires it, answered `yes` while noting that if that line is in the code the
+run added, the finding is already resolved; and
+the defect stayed, was counted in the residual, and was handed to the next
+re-drive round as an open defect to fix. The reason's kind picks the
+question, for every set-aside: `incorrect` is asked of the code at the commit
+it is about, every other reason of the task (§11 source (b)).
 
 *One finding, one decision: a standing defect the same as a set-aside
 finding* (#785). A standing defect and a shown review finding can record the
@@ -29621,10 +29648,14 @@ text, never its id `pr-<k>`, which each review numbers afresh) and by the
 reason the conformer set it aside, which the question names. A settled
 "the task requires it" answers a set-aside as `larger_change`; it does not
 answer one as `incorrect`, a claim about the tree, not about the task. A
+verdict on a set-aside as `incorrect` is of the code it was asked on — the
+finding's file on that tree, or the tree when the finding names no file —
+and answers the same set-aside only on that same code: once that code
+changes, whether it still has the defect is asked again (#962). A
 set-aside no settled verdict answers is a new question for the resolver
-(above). That question is keyed by the same content and reason, never by the
-round's finding id, so a later re-decision, or a resume, reads the same
-question rather than asking again.
+(above). That question is keyed by the same content and reason (and, for
+`incorrect`, that code), never by the round's finding id, so a later
+re-decision, or a resume, reads the same question rather than asking again.
 
 Moving the one final conformance after the last committing step, so that
 it is decided once, cannot replace this. The pass feeds the steps that
@@ -31883,7 +31914,17 @@ the evidence, and its answer is applied by code:
      what the finding reports (in any way the task allows: the question
      is not about the finding's suggested remedy, which a first bench
      showed the resolver can reject while the band-aid it reported
-     stands). Without one the set-aside is refused: the finding
+     stands). That is the question for a set-aside whose reason is about
+     scope (`deliberate`, `out_of_scope`, `larger_change`). A set-aside as
+     `incorrect` is a different claim: not that the task does not ask
+     for it, but that the code does not have the defect. So it is asked
+     as a question about the code, of the resolver reading the commit
+     the claim is about rather than the base: does the code there still
+     have the defect the finding reports? `no` allows the set-aside; `yes`
+     refuses it. Asked the scope question instead, a defect the task
+     requires is answered `yes` whether the code still has it or not
+     (#962, §9 *One claim, one decision*). Without a settled verdict
+     allowing it the set-aside is refused: the finding
      stays open as an unfixed solution defect, so the next round gets it
      and, after the last round, the delivery re-drive drives it and the
      run is `unconverged` while it is open (§9 *An unfixed solution defect

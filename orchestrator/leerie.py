@@ -82660,11 +82660,15 @@ def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
 
 def _verify_repo_evidence(st: "State", item: dict, *, task_files: list[Path],
                           files_root: Path, tree: Path | None,
-                          base: str | None) -> bool | None:
+                          base: str | None,
+                          one_tree: bool = False) -> bool | None:
     """`_verify_intent_evidence`, a `code` or `history` quote of a run over
     several repositories read in the repository its `repo` names, at the
-    commit that repository is read at."""
-    if _multi_repo() and item.get("source") in ("code", "history"):
+    commit that repository is read at — unless the resolver read `one_tree`,
+    the one commit a question about the code is about (`_intent_reading`'s
+    `at`; #962), where every quote is verified at `base`."""
+    if (_multi_repo() and not one_tree
+            and item.get("source") in ("code", "history")):
         at = _repo_read_trees(st).get(item.get("repo"))
         head = _git_sync([*_tree_git_args(at), "rev-parse", "--verify", "-q",
                           "HEAD^{commit}"]) if at else None
@@ -82679,12 +82683,13 @@ def _verify_repo_evidence(st: "State", item: dict, *, task_files: list[Path],
 def _intent_checked_evidence(st: "State", out: dict | None, *,
                              task_files: list[Path], files_root: Path,
                              tree: Path | None,
-                             base: str | None) -> list[dict]:
+                             base: str | None,
+                             one_tree: bool = False) -> list[dict]:
     """The resolver's evidence items, each with `ok`: its quote's
-    `_verify_repo_evidence` result."""
+    `_verify_repo_evidence` result (`one_tree` passed through)."""
     return [{**e, "ok": _verify_repo_evidence(
                 st, e, task_files=task_files, files_root=files_root,
-                tree=tree, base=base)}
+                tree=tree, base=base, one_tree=one_tree)}
             for e in (out or {}).get("evidence") or []
             if isinstance(e, dict)]
 
@@ -82696,7 +82701,7 @@ def _intent_evidence_issues(evidence: list[dict]) -> list[str]:
     checked = [e for e in evidence if e.get("source") in INTENT_CHECKED_SOURCES]
     if not checked:
         return ["NO_CHECKABLE_QUOTE: evidence — no quote from the task, its "
-                "files, the code at the base or its history; a settled "
+                "files, the code you read or its history; a settled "
                 "verdict is trusted only on one that holds"]
     return [f"UNVERIFIED_QUOTE: {e.get('source')} quote "
             f"{json.dumps(e.get('quote'), ensure_ascii=False)} at "
@@ -82728,13 +82733,28 @@ def _intent_base(st: "State", tree: Path | None) -> str | None:
 
 
 @contextlib.asynccontextmanager
-async def _intent_reading(st: "State"):
-    """`(cwd, base)` the `intent_resolver` reads at. With one repository, a
+async def _intent_reading(st: "State", at: str | None = None):
+    """`(cwd, base)` the `intent_resolver` reads at. For a question about
+    the code at commit `at` (a set-aside's claim that the code does not have
+    a defect, `_set_aside_claims_code`; #962), a checkout of `at` from
+    staging's run repository, and `at` as the base its quotes are verified
+    at, with one repository or several. Otherwise, with one repository, a
     checkout of the base commit: staging's run repository when staging
     exists, else the planning worktree's; raises WorkerError when there is
     none. With several, the neutral judgment cwd and no one base: it reads
     every repository's planning tree, where its quotes are verified
     (`_verify_repo_evidence`)."""
+    if at is not None:
+        # Never the base in its place: the base has every defect the run
+        # went on to fix (#962).
+        staging = _staging_path(st.run_dir).resolve()
+        if not at or not staging.is_dir():
+            raise WorkerError("intent resolver: no commit "
+                              f"{at or '(unknown)'} of staging to check out")
+        async with _judge_checkout(st, staging, "intent-resolver",
+                                   rev=at) as cwd:
+            yield cwd, at
+        return
     if _multi_repo():
         yield _judgment_cwd(st), None
         return
@@ -82764,11 +82784,14 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
         return q
     files_root = st.run_dir / TASK_FILES_DIRNAME
     files = _task_file_copies(st)
+    # A question about the code is read at the commit it is about (#962).
+    ctx = q.get("context") or {}
+    at = str(ctx.get("at") or "") if "at" in ctx else None
     rec: dict = {"model": models.get("intent_resolver", MODEL_DEFAULT),
                  "effort": efforts.get("intent_resolver")}
     log(f"  intent: asking the resolver {qid}")
     try:
-        async with _intent_reading(st) as (cwd, base):
+        async with _intent_reading(st, at) as (cwd, base):
             fb_slot: list[str] = []
 
             async def _fb(fb: str) -> dict:
@@ -82792,7 +82815,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
             def _evidence(r: dict | None) -> list[dict]:
                 return _intent_checked_evidence(
                     st, r, task_files=files, files_root=files_root,
-                    tree=Path(cwd), base=base)
+                    tree=Path(cwd), base=base, one_tree=at is not None)
 
             # Off-repo evidence paths, and a settled verdict's quotes that do
             # not hold, are sent back for a re-ask (DESIGN §8 *A check that
@@ -83154,9 +83177,37 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
     return out
 
 
+def _set_aside_claims_code(entry: dict) -> bool:
+    """Whether set-aside `entry`'s reason is a claim about the code (the
+    code does not have the defect: `incorrect`), decided by what the code
+    at the commit it is about still has, rather than about scope, decided
+    by what the task requires (DESIGN §9 *One claim, one decision*, §11
+    source (b); #962)."""
+    return entry.get("reason_kind") == "incorrect"
+
+
+def _set_aside_about(st: "State", finding: dict, entry: dict,
+                     commit: str) -> str:
+    """The code a set-aside's claim is about, for one about the code
+    (`_set_aside_claims_code`) at `commit` in the run's own repository:
+    `blob:<sha256>` of the file the finding's typed `file` names there,
+    else `tree:<that commit's tree>`. "" for a set-aside about scope, which
+    is of the task, not of any code (#962)."""
+    if not _set_aside_claims_code(entry):
+        return ""
+    path = str(finding.get("file") or "").strip()
+    shipped = _blob_at(st, commit, path) if path else None
+    if shipped is not None:
+        return "blob:" + hashlib.sha256(shipped.encode("utf-8")).hexdigest()
+    return f"tree:{_commit_tree(st, commit)}"
+
+
 def _set_aside_question(finding: dict, entry: dict, st: "State") -> str:
     """The question for a set-aside of `finding` on a required item, or of
-    a standing defect on none (`_standing_defect_finding`; #885)."""
+    a standing defect on none (`_standing_defect_finding`; #885): for one
+    about the code (`_set_aside_claims_code`), whether the code it is about
+    still has the defect (#962); for any other, whether the task requires
+    resolving what the finding reports."""
     item = finding["item"]
     if item == "contract":
         on = "the run's audited defect contract"
@@ -83169,6 +83220,20 @@ def _set_aside_question(finding: dict, entry: dict, st: "State") -> str:
     quote = (f" The code there: \"{finding['quote']}\"."
              if finding.get("quote") else "")
     why = str(entry.get("quote") or "").strip()
+    if _set_aside_claims_code(entry):
+        # A claim about the code is asked of the code, at the commit it is
+        # about (the question's `at`), never whether the task requires it:
+        # a required defect is answered `yes` whether it is still in the
+        # code or not (DESIGN §9 *One claim, one decision*; #962).
+        return ("An independent check of this run's change reported, on "
+                f"{on}: {finding['text']} (at {where}).{quote} The run's "
+                "final fixer left the code as it is, setting this finding "
+                "aside as `incorrect`, a claim that the code does not have "
+                "this defect"
+                + (f", resting on: \"{why}\"" if why else "") + ". "
+                "Your working directory is the code that claim is about. "
+                "Does the code there still have the defect this finding "
+                "reports?")
     # The question is whether what the finding reports must be resolved,
     # not whether its suggested remedy is required: asked about the remedy,
     # the resolver accepted the band-aid set-aside of barnacle e7512406 in
@@ -83192,7 +83257,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                                  vetoed_items: set[int] | None = None,
                                  restated_findings: set[str] | None = None,
                                  same_defect: dict[str, tuple[str, ...]]
-                                 | None = None
+                                 | None = None,
+                                 commit: str = ""
                                  ) -> list[dict]:
     """Source (b), one final-conformance round: every `set_aside` entry
     naming a shown finding on a required item is a question; one decided
@@ -83241,9 +83307,10 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                 log(f"  intent: set-aside of {fid} is the same defect as "
                     f"{owner} — decided by its question, no row of its own")
                 continue
-            qid = _settled_set_aside_question(st, finding, entry)
+            about = _set_aside_about(st, finding, entry, commit)
+            qid = _settled_set_aside_question(st, finding, entry, about)
             if qid is None:
-                qid = _shipped_set_aside_qid(finding, entry)
+                qid = _shipped_set_aside_qid(finding, entry, about)
                 _register_intent_question(
                     st, qid, "set_aside",
                     _set_aside_question(finding, entry, st),
@@ -83251,7 +83318,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                      "reason_kind": entry.get("reason_kind"),
                      "reason_kind_known": entry.get("reason_kind")
                      in SET_ASIDE_REASON_KINDS,
-                     "quote": entry.get("quote"), "shipping_tree": True})
+                     "quote": entry.get("quote"), "shipping_tree": True,
+                     **({"about": about, "at": commit} if about else {})})
                 await _settle_intent_question(st, qid, caps, models, efforts)
             decision = _intent_decision(st, qid)
             restated = fid in (restated_findings or set())
@@ -83276,19 +83344,25 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                     _refused_set_aside_defect(st, qid, finding)]
             st.data["intent_questions"][qid]["driven"] = True
             st.save()
-            log(f"  intent: set-aside of {fid} refused — the task requires "
-                f"it ({qid}); it stays open"
+            log(f"  intent: set-aside of {fid} refused — "
+                f"{_set_aside_refused_why(entry)} ({qid}); it stays open"
                 + (" as the standing defect it restates" if restated
                    else ""))
             continue
-        qid = f"intent-finding-{fid}"
+        # A claim about the code is of the code this round leaves: asked
+        # again once a later round changes it (#962).
+        about = _set_aside_about(st, finding, entry, commit)
+        qid = f"intent-finding-{fid}" + (
+            "-" + hashlib.sha256(about.encode("utf-8")).hexdigest()[:16]
+            if about else "")
         q = _register_intent_question(
             st, qid, "set_aside", _set_aside_question(finding, entry, st),
             {"finding": finding,
              "reason_kind": entry.get("reason_kind"),
              "reason_kind_known": entry.get("reason_kind")
              in SET_ASIDE_REASON_KINDS,
-             "quote": entry.get("quote")})
+             "quote": entry.get("quote"),
+             **({"about": about, "at": commit} if about else {})})
         await _settle_intent_question(st, qid, caps, models, efforts)
         if _intent_decision(st, qid) == "yes":
             # A new list: `res` shares the worker's own (telemetry) list.
@@ -83296,31 +83370,44 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                                        _refused_set_aside_defect(st, qid)]
             q["driven"] = True
             st.save()
-            log(f"  intent: set-aside of {fid} refused — the task requires "
-                "it; it stays open")
+            log(f"  intent: set-aside of {fid} refused — "
+                f"{_set_aside_refused_why(entry)}; it stays open")
     return still_open
 
 
-def _shipped_set_aside_qid(finding: dict, entry: dict) -> str:
+def _set_aside_refused_why(entry: dict) -> str:
+    """Why a set-aside decided `yes` is refused, by what its question asked
+    (`_set_aside_claims_code`; #962)."""
+    return ("the code it is about still has it"
+            if _set_aside_claims_code(entry) else "the task requires it")
+
+
+def _shipped_set_aside_qid(finding: dict, entry: dict,
+                           about: str = "") -> str:
     """The shipping-tree re-decision's question id for a set-aside: of the
-    finding's content and the reason, never of the round's finding id
-    (`prs-<k>` names a different finding on each review), so a later
-    re-decision, or a resume, reads the same question."""
+    finding's content and the reason — and, for a claim about the code, the
+    code it is about (`about`, `_set_aside_about`; #962) — never of the
+    round's finding id (`prs-<k>` names a different finding on each review),
+    so a later re-decision, or a resume, reads the same question."""
     key = json.dumps([*(_set_aside_finding_content(finding) or ()),
-                      str(entry.get("reason_kind") or "")],
+                      str(entry.get("reason_kind") or ""),
+                      *([about] if about else [])],
                      ensure_ascii=False)
     return ("intent-finding-shipped-"
             + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16])
 
 
 def _shipped_set_aside_question_id(st: "State", finding: dict,
-                                   entry: dict) -> str:
+                                   entry: dict, commit: str) -> str:
     """The question that decides a shipping-tree set-aside once
-    `_adjudicate_set_asides(shipping_tree=True)` has adjudicated it: the
-    settled one that answers it (`_settled_set_aside_question`), else the one
-    it registered (`_shipped_set_aside_qid`)."""
-    return (_settled_set_aside_question(st, finding, entry)
-            or _shipped_set_aside_qid(finding, entry))
+    `_adjudicate_set_asides(shipping_tree=True, commit=commit)` has
+    adjudicated it: the settled one that answers it
+    (`_settled_set_aside_question`), else the one it registered
+    (`_shipped_set_aside_qid`), both of the code it is about at `commit`
+    (`_set_aside_about`; #962)."""
+    about = _set_aside_about(st, finding, entry, commit)
+    return (_settled_set_aside_question(st, finding, entry, about)
+            or _shipped_set_aside_qid(finding, entry, about))
 
 
 def _set_aside_finding_content(f: object) -> tuple[str, ...] | None:
@@ -83333,13 +83420,15 @@ def _set_aside_finding_content(f: object) -> tuple[str, ...] | None:
 
 
 def _settled_set_aside_question(st: "State", finding: dict,
-                                entry: dict) -> str | None:
+                                entry: dict, about: str = "") -> str | None:
     """The settled `set_aside` intent question that answers this set-aside:
     its finding the same by content and its `reason_kind` the same — the
     question names the reason (`_set_aside_question`), so a verdict on a
-    set-aside as `larger_change` does not answer one as `incorrect`. None
-    when there is none (DESIGN §9 *The final conformance's verdict is of the
-    tree that ships*)."""
+    set-aside as `larger_change` does not answer one as `incorrect` — and
+    the code it was asked of the same (`about`, `_set_aside_about`): a claim
+    about the code is answered only on that code (#962). None when there is
+    none (DESIGN §9 *The final conformance's verdict is of the tree that
+    ships*)."""
     want = _set_aside_finding_content(finding)
     reason = str(entry.get("reason_kind") or "")
     for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
@@ -83347,6 +83436,7 @@ def _settled_set_aside_question(st: "State", finding: dict,
         if (isinstance(ctx, dict) and q.get("source") == "set_aside"
                 and _intent_decision(st, qid) is not None
                 and str(ctx.get("reason_kind") or "") == reason
+                and str(ctx.get("about") or "") == about
                 and _set_aside_finding_content(ctx.get("finding")) == want):
             return qid
     return None
@@ -83386,14 +83476,16 @@ def _refused_set_aside_defect(st: "State", qid: str,
     re-decision's, the same by content as the question's) names it by its id
     in that round."""
     q = st.data["intent_questions"][qid]
-    f = finding or (q.get("context") or {}).get("finding") or {}
+    ctx = q.get("context") or {}
+    f = finding or ctx.get("finding") or {}
     v = q.get("verdict") if isinstance(q.get("verdict"), dict) else {}
+    refused = _set_aside_refused_why(ctx)
     why = (v.get("decision") if _intent_decided_by(st, qid) == "resolver"
-           else "the user answered that the task requires it")
+           else f"the user answered that {refused}")
     return {"fixed": False, "kind": SET_ASIDE_REFUSED_KIND,
             "where": str(f.get("where") or ""),
             "concrete_case": f"[{f.get('finding_id')}] {f.get('text', '')}",
-            "why_ships_a_defect": f"set aside, but the task requires it "
+            "why_ships_a_defect": f"set aside, but {refused} "
                                   f"({qid}): {why}",
             **_finding_location(f)}
 
@@ -101381,8 +101473,16 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # settled intent verdict; a refused one is an unfixed defect here
         # (DESIGN §11 *Intent conflicts are settled with evidence, else
         # asked*).
+        # A set-aside's claim about the code is of the tree this round
+        # leaves, which the resolver reads from the run repository (#962).
+        round_commit = await _branch_head_sha(str(staging))
+        try:
+            await asyncio.to_thread(_bring_commit, staging, round_commit)
+        except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
+            log(f"  final conformer round {c_round}: {round_commit[:12]} not "
+                f"brought into the run repository: {e}")
         await _adjudicate_set_asides(st, res, shown_findings, caps, models,
-                                     efforts)
+                                     efforts, commit=round_commit)
         settled_res = res
         # The one gating axis is part of "clean" here (DESIGN §9, final-tree
         # pass): an unfixed defect is what the remaining rounds are for.
@@ -101783,8 +101883,11 @@ def _standing_defect_qid(d: dict, about: str) -> str:
     about (`_standing_defect_incorrect_claim`), never of the round's id
     `defect-<j>` or the fixer's words — so a later re-decision, or a resume,
     on that same code reads the same decision, and once that code changes the
-    claim is asked again (DESIGN §9 *One claim, one decision*; #885)."""
-    key = json.dumps([_solution_defect_key(d), "incorrect", about],
+    claim is asked again (DESIGN §9 *One claim, one decision*; #885). The key
+    names the question asked, `code` (whether the code still has it): a
+    decision of the question asked before #962 (whether the task requires
+    it), recorded on the same code by an earlier leerie, never answers it."""
+    key = json.dumps([_solution_defect_key(d), "incorrect", "code", about],
                      ensure_ascii=False)
     return ("intent-defect-"
             + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16])
@@ -101803,17 +101906,21 @@ def _standing_defect_finding(j: int, d: dict) -> dict:
 
 
 async def _adjudicate_standing_incorrect(st: "State", j: int, d: dict,
-                                         entry: dict, about: str, caps: dict,
+                                         entry: dict, about: str, commit: str,
+                                         caps: dict,
                                          models: dict[str, str],
                                          efforts: dict[str, str | None]
                                          ) -> str:
     """An `incorrect` answer to standing defect `j` (`d`), its quote verified
     (`entry`, about `about`: `_standing_defect_incorrect_claim`), adjudicated
-    as a shown finding's set-aside is: the set-aside question, of the
-    defect's words and the fixer's quote, registered under
+    as a shown finding's set-aside as `incorrect` is: the question whether
+    the code at `commit`, the tree that ships, still has the defect, of the
+    defect's words and the fixer's quote (`_set_aside_question`), with
+    `commit` as the question's `at` the resolver reads, registered under
     `_standing_defect_qid` and asked of the resolver unless already decided.
     Returns that question's id; `_standing_defect_cleared` takes the defect
-    out only on its `no` (DESIGN §9 *One claim, one decision*; #885)."""
+    out only on its `no`, the code there no longer has it (DESIGN §9 *One
+    claim, one decision*; #885, #962)."""
     qid = _standing_defect_qid(d, about)
     finding = _standing_defect_finding(j, d)
     _register_intent_question(
@@ -101821,7 +101928,7 @@ async def _adjudicate_standing_incorrect(st: "State", j: int, d: dict,
         {"finding": finding, "reason_kind": "incorrect",
          "reason_kind_known": True, "quote": entry.get("quote"),
          "shipping_tree": True, "standing_defect": _solution_defect_key(d),
-         "about": about})
+         "about": about, "at": commit})
     await _settle_intent_question(st, qid, caps, models, efforts)
     return qid
 
@@ -101871,10 +101978,13 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     (`groups`; *Two new rows of one defect are one row*; #886)."""
     links = _standing_defect_restates(res, j, d, findings, judged, groups)
     for f, aside in links:
-        qid = _shipped_set_aside_question_id(st, f, aside)
+        qid = _shipped_set_aside_question_id(st, f, aside, commit)
         if _intent_decision(st, qid) == "no":
-            return (f"the same finding as {f['finding_id']}, which the task "
-                    f"does not require resolving ({qid})")
+            return (f"the same finding as {f['finding_id']}, which "
+                    + ("the code that ships no longer has"
+                       if _set_aside_claims_code(aside) else
+                       "the task does not require resolving")
+                    + f" ({qid})")
     # Linked, and its question open or decided yes: the round set aside this
     # very finding on this tree, and this row is its one row. The code exits
     # below read only a defect the round left unanswered (#789).
@@ -101890,10 +102000,11 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
                     "measured met on the tree that ships")
         return None
     # A verified `incorrect` is the claim "the code does not have this
-    # defect": the independent adjudication decides it, as it decides the
-    # same claim about a shown finding, never the fixer's answer plus the
-    # presence of the line it quotes (DESIGN §9 *One claim, one decision*;
-    # #885). Answered, the code exits below do not apply to it.
+    # defect": the independent adjudication decides it, reading the tree
+    # that ships, as it decides the same claim about a shown finding, never
+    # the fixer's answer plus the presence of the line it quotes (DESIGN §9
+    # *One claim, one decision*; #885, #962). Answered, the code exits below
+    # do not apply to it.
     if claim is not None:
         qid = _standing_defect_qid(d, claim[1])
         if _intent_decision(st, qid) != "no":
@@ -101901,7 +102012,7 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
         return ("set aside as `incorrect`, its quote in "
                 + ("the shipped file" if path else
                    "a file of the tree that ships")
-                + f", and the task does not require resolving it ({qid})")
+                + f", and the code that ships no longer has it ({qid})")
     if not path:
         # No location at all: only a verified `incorrect` the adjudication
         # decides `no` takes it out (#803).
@@ -102410,7 +102521,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         opened = await _adjudicate_set_asides(
             st, res, shown_findings, caps, models, efforts,
             shipping_tree=True, vetoed_items=still_unmet or set(),
-            restated_findings=restated, same_defect=groups)
+            restated_findings=restated, same_defect=groups, commit=commit)
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     else:
@@ -102448,7 +102559,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 st, j, d, res, shown_findings, commit, judged, groups)
             qid = (None if claim is None else
                    await _adjudicate_standing_incorrect(
-                       st, j, d, *claim, caps, models, efforts))
+                       st, j, d, *claim, commit, caps, models, efforts))
             gone = _standing_defect_cleared(st, j, d, res, shown_findings,
                                             latest_tree, commit, claim,
                                             judged, groups)
@@ -102484,8 +102595,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 + (f"the same defect as {', '.join(same)}, which adds no "
                    "row of its own" if same else
                    "the round answers it still holds" if answered else
-                   "answered `incorrect`, and the task requires resolving it "
-                   f"({qid})" if decision == "yes" else
+                   "answered `incorrect`, and the code that ships still has "
+                   f"it ({qid})" if decision == "yes" else
                    "answered `incorrect`, and the resolver left "
                    f"{qid} open; the operator is asked" if qid else
                    unverified if "incorrect" in kinds else
