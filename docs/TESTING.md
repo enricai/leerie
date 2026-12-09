@@ -13074,6 +13074,35 @@ discovery off for a restoring group (1), the ratchet regressing a paid-for
 execution item (1), the kept task-required note (1), paid breaks named in a
 rollback reason (2), and a keep-both swing scheduled for a kept group (1).
 
+## Base-form work is what the run's latest measurement shows
+
+`tests/test_base_form_work_latest_measurement.py` pins DESIGN §8 *Base-form
+work is what the run's latest measurement shows* (#1009) through the real
+`_run_delivery_redrive` on the base-form World
+(`tests/test_base_form_redrive.py`), only the base-form measurement and
+`claude_p` stubbed:
+- a later pass, its record already holding `base_form_open`, merges the
+  existing-behaviour check of the tree it starts from and hands its new case
+  to a group;
+- a round's base-form check that reads a pinned case `pre_existing` on its
+  start has it measured against the run's base: failing there, it joins the
+  open work and the next group is handed it as found (`base_form_joined`);
+  failing on the base too, it joins nothing;
+- the attempt budget is counted per case (`_redrive_base_form_tries`): a case
+  that joins a spent file is offered as found, then on opus, then rides
+  along, and rides along beside a live note of its own file;
+- a merge that shows a fixed case failing again reopens it.
+
+`tests/test_redrive_restored_regressions.py`'s
+`test_a_break_past_its_files_budget_is_what_the_outcome_reads` pins the same
+budget: the case a kept group broke again, after one attempt carried it,
+gets its own escalated second before the outcome reads it.
+
+Fail on origin/main before the fix (5 of 6; the base-red control
+passes on both). Mutation-checked, each undone alone (tests turned red): the
+every-pass merge put back to the first pass only (1), the round's
+`pre_existing` cases never measured (1), the budget counted per file (2), and riding notes filtered by a live key again (1).
+
 ## A test run whose report records no test is no verdict
 
 `tests/test_a_run_that_ran_no_test.py` (#559) runs on the same real path

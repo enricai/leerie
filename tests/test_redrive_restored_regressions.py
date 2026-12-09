@@ -575,21 +575,28 @@ def test_a_fixed_case_a_kept_group_breaks_again_is_driven_again(
 
 def test_a_break_past_its_files_budget_is_what_the_outcome_reads(
         leerie, tmp_path, monkeypatch):
-    """A kept group's base-form break in a file whose two attempts are
+    """A kept group's base-form break of a case whose two attempts are then
     spent is driven no more: it stays a change of the tree, which the
     existing-behaviour check of the tree that ships records, and the run is
-    not done on it."""
+    not done on it. The budget is the case's (#1009): CASE_A, fixed by the
+    first attempt and broken again by the second, which did not carry it,
+    gets its own second attempt, on opus; that one fixes nothing."""
     w = _marked_world(leerie, tmp_path, monkeypatch, (CASE_A, CASE_B, PIN_C))
     w.edits = [lambda w: w.write("export const a = 1; // PIN_A\n"),
                lambda w: w.write(
                    "export const a = 1; // PIN_A PIN_B PIN_C BREAK_PIN_A\n")]
     w.run()
-    g1, g2 = _drives(w)
+    g1, g2, g3 = _drives(w)
     assert g1["base_form_fixed"] == [CASE_A]
     assert sorted(g2["base_form_fixed"]) == sorted([CASE_B, PIN_C])
     assert g2["base_form_changed"] == [CASE_A] and not g2.get("rolled_back")
     rec = w.st.data["delivery_redrive"]
-    assert rec["base_form_driven"][f"base-form:{PIN}"]["reopened"] == [CASE_A]
+    d = rec["base_form_driven"][f"base-form:{PIN}"]
+    assert [(sorted(a["cases"]), a["escalation"])
+            for a in d["attempts"]][1:] == [
+        (sorted([CASE_B, PIN_C]), True), ([CASE_A], True)]
+    assert d["attempts"][2]["fixed"] == [] and not g3.get("base_form_fixed")
+    assert d["reopened"] == [CASE_A]
     assert leerie._redrive_base_form_open(rec) == []
     # Phase 5's last measurement before the outcome.
 

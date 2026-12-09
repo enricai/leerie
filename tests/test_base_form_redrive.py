@@ -1022,7 +1022,11 @@ def test_what_rides_along_is_what_two_attempts_left_failing(leerie,
     note = leerie._redrive_base_form_note(
         PIN, [{"id": c, "message": f"m-{c[-5:]}"}
               for c in (CASE_A, CASE_B, case_c)], "b0")
-    done = [{"outcome": "kept"}, {"outcome": "rolled_back"}]
+    # Each finished attempt carried the file's three cases: the budget is
+    # counted per case (#1009).
+    every = [CASE_A, CASE_B, case_c]
+    done = [{"outcome": "kept", "cases": every},
+            {"outcome": "rolled_back", "cases": every}]
 
     def rec(attempts, fixed=(), reopened=()):
         return {"base_form_open": [note], "base_form_driven": {

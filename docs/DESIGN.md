@@ -23854,9 +23854,9 @@ break another pinned case?), the shown held-out sets, the delivery ratchet
 (did a met item go unmet?), the clean-tree gate; a round that fixed none of
 its cases is zero progress. Each is rolled back like any other group.
 
-**Two attempts, the second on opus.** A file's note is driven once on the
-implementer's own model and effort (sonnet, `low`). The cases still failing
-after that attempt get exactly one more, on `MODEL_BASE_FORM_ESCALATION`
+**Two attempts, the second on opus.** A file's note is driven once for each
+of its cases on the implementer's own model and effort (sonnet, `low`). The
+cases still failing after that attempt get exactly one more, on `MODEL_BASE_FORM_ESCALATION`
 (`opus`) at `EFFORT_BASE_FORM_ESCALATION` (`high`), with the same note for
 those cases only, driven alone (no other note in its group), with the same
 checks and rollback. A per-call override of that one round: no worker's
@@ -23884,11 +23884,11 @@ its base-form attempt then reads `rolled_back`, like any other group's.
 
 **The two attempts bound the rounds a file is driven on, never what a later
 fixer is told.** *Designed 2026-12-08, #824.* A file's cases still failing
-after its two attempts (less those a kept attempt fixed and no later group
+after their two attempts (less those a kept attempt fixed and no later group
 broke again, and those a required item's probe contradicts) are no longer
 driven on their own: no round is opened for them, no counter drawn, no model
 raised, no attempt recorded. They still ride along with every later group of
-the re-drive, as what they are — a `base_form_case` with its cases, their
+the re-drive — also one driving another case of the same file — as what they are — a `base_form_case` with its cases, their
 failures and the command that shows the original test
 (`_redrive_base_form_riding`) — as a pending control does. Each later round
 is routed by other work (an unmet item, a solution defect, a probe), and
@@ -23902,6 +23902,31 @@ in 16 runs, the third-largest category; in one run, rounds r3 to r16 each
 rewrote the ranking function three spent cases pinned, 13 of their 15
 implementer responses naming it and none of their prompts naming the cases,
 and the three were three of the run's four open obligations at its end.
+
+**Base-form work is what the run's latest measurement shows.** *Designed
+2026-12-09, #1009.* The open base-form work is never a list frozen at the
+re-drive's first pass. Every pass merges into it the existing-behaviour
+record of the tree it starts from (the check runs just before it): a case
+that record shows failing in its base form joins its file's note, or a new
+one. And every round's own base-form check that finds a pinned case already
+failing on the group's start — `pre_existing` there, so not the group's
+doing — has that case measured against the run's base on the group's
+commit (`_redrive_base_form_measure`); failing there and passing on the base,
+it is the run's break, and it joins the open work the same way. Measured
+against the group's start alone it would be indistinguishable from a case
+the base itself fails, which no round could restore. The two attempts are
+counted per case, from the case's first appearance: a case no finished
+attempt carried is offered as found, one carried once gets the opus attempt,
+and only a case two attempts carried rides along. A case already settled
+task-required, or whose cause's question is open or decided against the
+run's form, stays out, as before. So a pinned case the tree that ships
+breaks reaches the outcome only after the re-drive was offered it, or it
+spent its two attempts. Measured (issue #1009): a run whose wave work broke
+three pinned cases in files only a round later touched; every round's check
+read them `3 pre_existing`, a later pass's existing-behaviour check recorded
+them, judged `both_can_hold`, and the pass opened with `0 existing test
+file(s) failing in their base form` — six more groups ran, none handed them,
+and the run ended unconverged on exactly those three.
 
 **A round changes what the test is run against, never the test.** A base-form
 case asks whether the base's test, in its original form, passes on the new
