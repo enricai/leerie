@@ -82831,7 +82831,8 @@ def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
     """One resolver quote, by `_intent_quote_holds` (B2 `verify.py`, with
     embedded diffs read as their content): `code` in the file the locator
     names at `base`; `task` in the task; `report` in the task file the
-    locator names, else in any; `history` in `git show <sha>`. `web` is not
+    locator names, else in any; `history` in `git show <sha>`, else in a
+    file of `<sha>`'s tree (`_intent_quote_in_commit_tree`). `web` is not
     checked (None)."""
     src = item.get("source")
     if src == "web":
@@ -82872,7 +82873,33 @@ def _verify_intent_evidence(item: dict, *, task: str, task_files: list[Path],
         p = subprocess.run(["git", *_tree_git_args(tree), "show", m.group(0)],
                            capture_output=True, text=True, errors="replace",
                            check=False)
-        return p.returncode == 0 and _intent_quote_holds(quote, p.stdout)
+        if p.returncode == 0 and _intent_quote_holds(quote, p.stdout):
+            return True
+        return _intent_quote_in_commit_tree(quote, tree, m.group(0))
+    return False
+
+
+def _intent_quote_in_commit_tree(quote: str, tree: Path, sha: str) -> bool:
+    """The quote holds (`_intent_quote_holds`) in a file of `sha`'s tree. A
+    resolver reads code at a commit, not only what the commit changed, so a
+    `history` quote of lines the commit left untouched is in its tree, never
+    its patch (#991). Collapsing whitespace changes only whitespace, so every
+    file holding the quote holds its longest whitespace-free run: `git grep`
+    for that run names the files to read."""
+    token = max(quote.split(), key=len)
+    g = subprocess.run(["git", *_tree_git_args(tree), "grep", "-l", "-z",
+                        "-F", "-e", token, sha, "--"],
+                       capture_output=True, text=True, errors="replace",
+                       check=False)
+    if g.returncode != 0:
+        return False
+    for name in filter(None, g.stdout.split("\0")):
+        path = name.removeprefix(f"{sha}:")
+        f = subprocess.run(["git", *_tree_git_args(tree), "show",
+                            f"{sha}:{path}"], capture_output=True, text=True,
+                           errors="replace", check=False)
+        if f.returncode == 0 and _intent_quote_holds(quote, f.stdout):
+            return True
     return False
 
 

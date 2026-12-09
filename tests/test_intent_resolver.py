@@ -750,6 +750,39 @@ def test_history_and_path_rules(env):  # noqa: F811
         [{"source": "web", "ok": None}]) is False
 
 
+def test_history_quote_of_a_file_the_commit_left_untouched(env):  # noqa: F811
+    """#991: a `history` quote is read in the named commit's tree, not only
+    its patch. HEAD adds `src.py` and leaves `README.md` (`# repo`) as the
+    base wrote it, so `# repo` is in HEAD's tree and in no line of HEAD's
+    patch; `src.py` is in HEAD's tree and not in the base's."""
+    leerie = env["leerie"]
+    st = _setup(env)
+    tree = env["staging"]
+    base = st.repo_get("base_sha")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree,
+                          capture_output=True, text=True).stdout.strip()
+    assert "# repo" not in subprocess.run(
+        ["git", "show", head], cwd=tree, capture_output=True,
+        text=True).stdout
+    kw = dict(task=TASK, task_files=leerie._task_file_copies(st),
+              files_root=env["run_dir"] / "task-files", tree=tree, base=base)
+    v = leerie._verify_intent_evidence
+    assert v({"source": "history", "quote": "# repo",
+              "locator": head[:12]}, **kw) is True
+    # Whitespace collapsed across a file's lines, as for every source.
+    assert v({"source": "history", "quote": "def f():   pass",
+              "locator": head[:12]}, **kw) is True
+    # Read at the commit named: the base's tree has no `src.py`.
+    assert v({"source": "history", "quote": "def f():",
+              "locator": base[:12]}, **kw) is False
+    # Still verbatim: a quote no file holds, and one whose longest run is in
+    # a file that does not hold the whole quote.
+    assert v({"source": "history", "quote": "def f(): return",
+              "locator": head[:12]}, **kw) is False
+    assert v({"source": "history", "quote": "# repo pass",
+              "locator": head[:12]}, **kw) is False
+
+
 # A task that pastes a unified diff (#596): the hunk's `+` column is the
 # diff's format, and a resolver quoting two of its lines leaves it out.
 DIFF_TASK = (TASK + "\n\nThe current code:\n\n```diff\n"
