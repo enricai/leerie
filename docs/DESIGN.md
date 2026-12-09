@@ -8405,11 +8405,18 @@ provisioning. A deferred-answers exit then comes before it, and the
 resume that carries the answers provisions.
 
 **Why the resume cursor is the *presence of an output key*, and not
-`current_phase` — the load-bearing distinction.** Every planning phase
-stamps `current_phase` at phase *entry*, before it spends anything, so the
-value on disk when a pause lands mid-phase names the phase that was
-interrupted, not the last one that finished. Treating `current_phase` as
-"this phase is done" would resume by skipping a phase that only *started*
+`current_phase` — the load-bearing distinction.** Every phase stamps
+`current_phase` once, at its *entry*, before any path through it spends
+anything — a resume path that finishes or re-measures the phase's earlier
+work included — so the value on disk when a pause lands mid-phase names the
+phase that was interrupted, not the last one that finished, and anything
+reading it (`status`, `list`, a dashboard) sees the phase doing the work. A
+stamp placed after a path's own early return is the defect this rules out:
+the held-out acceptance gate re-measuring a finished verdict on a moved
+HEAD, delivery detection re-reading items on its guard paths and the
+delivery re-drive settling an interrupted round each ran under phase 4's
+`implementing` stamp until the stamp moved to their entry (#923).
+Treating `current_phase` as "this phase is done" would resume by skipping a phase that only *started*
 and never produced output — silently carrying forward a half-built plan as
 complete. The correctness property the checkpoint model depends on: a
 phase's output key is written **only after** the phase fully completes and

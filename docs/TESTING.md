@@ -2274,6 +2274,23 @@ checkpoint key read is in `STATE_FIELDS`; the old
 `"did not reach the scheduling phase"` string gone from source; and a
 state.json with zero progress still `die()`ing.
 
+The stamp's own half — every phase stamps `current_phase` at entry, before
+any path through it does work (#923) — is pinned for the phase-5 functions
+whose paths did work ahead of their stamp, in
+`tests/test_phase_stamped_at_entry.py`. Each test drives the real phase
+function on a real git staging tree, with the run left at phase 4's
+`implementing` stamp, and records `current_phase` in memory and in
+`state.json` at the moment the phase's first work runs: the held-out
+acceptance gate's resume re-measure (`_run_acceptance_gate` with a final
+verdict of another commit; the real held-out evaluation runs and the
+verdict ends keyed to HEAD), delivery detection's guard path
+(`_run_delivery_detection` with no base → the real
+`_restamp_verdict_on_head`, only the judge re-read stubbed) and the
+re-drive settling an interrupted round (`_run_delivery_redrive`, only
+`_resolve_in_flight_redrive` stubbed). Each asserts the exact phase
+string; all three fail on the pre-fix code, and dropping any one entry
+stamp fails exactly that phase's test.
+
 `tests/test_resume_planning_regression.py` is a narrower end-to-end lock
 on top of the per-phase stub sweep: it drives `_run_phases` with only
 phases upstream of `_filter_satisfied_subtasks`/`_schedule` stubbed,
