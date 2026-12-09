@@ -115,21 +115,28 @@ def _pause_like_main(leerie, w, reason):
 def test_a_delivery_round_cut_off_by_pauses_every_time_is_never_charged(
         leerie, tmp_path, monkeypatch):
     """The issue's shape: the same delivery round cut off by leerie's own
-    rate-limit pause on two resumes in a row. Each resume finds the
-    round's count handed back and the same round redone; nothing is
-    recorded against its once, so a crash after still gets its refund."""
+    rate-limit pause on resumes in a row. Each resume finds the round's
+    count handed back and the same round continued on the commits the
+    pause left (#884; DESIGN §6 *A delivery re-drive group leerie's own
+    account pause cut off is continued*); nothing is recorded against its
+    once, so a crash after still gets its refund."""
     w, log, _killed = _delivery(leerie, tmp_path, monkeypatch)
-    pre = subprocess.run(["git", "rev-parse", "HEAD"], cwd=w.staging,
-                         capture_output=True, text=True).stdout.strip()
+
+    def rev(r: str) -> str:
+        return subprocess.run(["git", "rev-parse", r], cwd=w.staging,
+                              capture_output=True, text=True).stdout.strip()
+    pre = rev("HEAD")
+    halves: list[str] = []
 
     def paused(w_):
-        w_.write("export const a = 1; // half done\n", "half")
+        w_.write(f"export const a = 1; // half done {len(halves)}\n", "half")
         raise leerie.RateLimitedExit(None, "rate limited")
 
     for _ in range(3):
         w.edits = [paused]
         with pytest.raises(leerie.RateLimitedExit):
             w.run()
+        halves.append(rev("HEAD"))
         assert w.st.data["redrive_rounds"] == {"s1": 1}
         _pause_like_main(leerie, w, "rate_limit")
         assert _disk(w.st)["delivery_redrive"]["in_flight"]["paused"] \
@@ -142,9 +149,9 @@ def test_a_delivery_round_cut_off_by_pauses_every_time_is_never_charged(
     w.run()
     rec = w.st.data["delivery_redrive"]
     assert "in_flight" not in rec and rec["done"]
-    assert subprocess.run(["git", "rev-parse", "HEAD~1"], cwd=w.staging,
-                          capture_output=True, text=True
-                          ).stdout.strip() == pre
+    # Every pause's commit kept, each continuation on the last one.
+    assert [rev(f"HEAD~{k}") for k in (1, 2, 3, 4)] == [*reversed(halves),
+                                                        pre]
     assert w.st.data["redrive_rounds"] == {"s1": 1}
     assert "FIXED" in w.a_text("HEAD")
     w.st.release_lock()

@@ -11585,6 +11585,21 @@ nothing. The first fails with the ceiling back on `len(rounds)` (the
 re-drive stops after round 3 with a round left, #704's shape); the first
 two fail with the mark removed; the last two fail with a round counted by
 its driven groups (`pre_sha`) instead of its draws.
+`tests/test_redrive_pause_continues_group.py` (3 tests, #884) pins DESIGN
+§6 *A delivery re-drive group leerie's own account pause cut off is
+continued, never redone* on the real `_run_delivery_redrive` and
+`_resolve_in_flight_redrive` over the `World`, the pause the real
+`RateLimitedExit` raised inside the worker and marked as `main()` marks it:
+a group paused after its commit is continued by one implementer whose
+staging is that commit, with the group's prompt and note and
+`_redrive_pause_note`, its commit kept under the fix, its count drawn once
+and its ledger attempt ending `kept`; a continuation paused again (login,
+then a rate limit) is continued again on the newer commit; and a paused
+group whose staging no longer descends from its start is rolled back, its
+ledger attempt ending `interrupted` on the commit it stopped on. All three
+fail on the code before #884; with the continuation disabled the first two
+fail (and `tests/test_round_charge_pause.py`'s pause case), and with the
+rollback's `end_sha` dropped the third.
 `tests/test_redrive_round_finished_from_record.py` (9 tests, #703) pins
 DESIGN §6 *A delivery re-drive group whose commit is on record is finished,
 never redone* and §13 *A round finished from its record draws its count
@@ -11674,7 +11689,8 @@ round back to 0 with `round_refunds` still naming only the crash's draw. The
 same history unmarked (a crash) keeps the round spent. The real delivery
 re-drive cut off by a rate-limit pause three times in a row reads
 `redrive_rounds {'s1': 0}` after each resume, records no `round_refunds`,
-then reaches its verdict on the fourth with one round charged; a group's
+then reaches its verdict on the fourth with one round charged, each
+resume continuing on the commits the pause left (#884); a group's
 evidence key (#544) whose once a crash used is handed back by
 `_resolve_in_flight_redrive` on each of two login pauses; and one `State`
 loading an open charge four times logs its hand-back once. Six of the seven
