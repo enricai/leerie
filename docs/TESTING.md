@@ -13653,7 +13653,8 @@ event. Pinned:
 - real git: a breaking commit to staging while the check is held leaves
   `base_sha` the original HEAD and the build a plain gate with rc 0
   (`test_the_base_commit_is_read_before_staging_moves`); a baseline cancelled
-  mid-check removes its `ci-base` tree and saves nothing
+  mid-check removes its `ci-base` tree, is not recorded as done and keeps
+  no check
   (`test_cancelling_removes_the_base_tree_and_saves_nothing`);
 - a `die` inside a wave cancels the baseline and its teardown runs before
   `_run_phases` is left
@@ -13664,9 +13665,46 @@ On origin/main the first seven fail, the first because wave 1's settle saw
 exactly their own test: awaiting the baseline before the waves, or dropping
 the wave-end await, fails the first; dropping the await in
 `_finish_if_every_fix_absent_on_base`, the no-work test; reading the base
-commit inside the task, the real-git base test; dropping `_run_phases`'
+commit inside the task (before #995), the real-git base test; dropping `_run_phases`'
 cancel, the stop test; skipping an already-ended task in
 `_cancel_ci_parity_baseline`, the unawaited-error test.
+
+## The CI-parity baseline is of the run's recorded cut (#995)
+
+DESIGN §9 *The base's merge checks run beside the waves* (amended
+2026-12-09). On one run a stop cut the baseline short after wave 1 was
+integrated. The resume took the base commit from staging's moved head and
+re-measured every check, about 55 minutes of them, on a tree carrying wave 1.
+`tests/test_ci_parity_base_is_the_cut.py` drives the real
+`_capture_ci_parity_baseline` and `_run_ci_parity_baseline` with
+`tests/test_ci_parity.py`'s real-git harness (only the `ci_checks` worker,
+the broker and the host-pressure gate are stubbed). Pinned:
+- the cut recorded, then a wave commit that breaks the build: `base_sha` is
+  the cut and the build a plain gate with rc 0
+  (`test_a_resume_after_a_wave_measures_the_recorded_cut`);
+- a wave commit that drops the lint steps from the workflow: the lint check
+  is still selected (provenance read at the cut) and gates
+  (`test_selection_reads_the_cut_not_a_waves_workflow`);
+- a baseline cancelled while its second check runs saves the first in
+  `baseline_progress` (rc 0, at the cut); after a wave, the resume runs only
+  the unfinished check (`_ci_run` labels exactly `["base-lint"]`), the
+  finished record replaces the progress, and its `prepare_sec` is the kept
+  first prepare's (a stamped value), never the resume's partial one
+  (`test_a_baseline_a_stop_cut_short_keeps_what_it_finished`);
+- a kept record under the same id with another argv is run again
+  (`test_a_kept_check_whose_argv_changed_runs_again`);
+- the browser suite's kept record of the same candidate is taken with no
+  tree made; one with another argv is not
+  (`test_the_browser_suite_a_stop_kept_is_not_run_again`).
+
+On origin/main the first four fail; the argv test guards the new mechanism
+and passes there. Six mutations each fail their own test: the base taken
+from staging's head (the first three), selection on staging (the selection
+test), no progress read (the resume test), no argv match (the argv test),
+no kept suite (the suite test); a resume's partial prepare replacing the
+kept `prepare_sec` fails the resume test. The shared `ci_parity_baseline_to_end`
+records the cut at staging's HEAD only when a test recorded none, as
+`phase_execute` does before the first wave.
 
 ## A merge check's run that gives no measurement is no verdict (#815)
 

@@ -434,7 +434,16 @@ async def ci_parity_baseline_to_end(leerie, leerie_dir, st, caps, models,
     """`_capture_ci_parity_baseline` and the run of the checks it starts
     beside the waves (DESIGN §9 *The base's merge checks run beside the
     waves*), awaited to its end in one loop: what the sequential baseline
-    did before the run of the checks became a task. Its error propagates."""
+    did before the run of the checks became a task. Its error propagates.
+    The baseline is of the run's recorded cut (`_diff_base`; issue #995):
+    when the test recorded none, the cut is staging's HEAD now, as
+    `phase_execute` records it before the first wave. A test that models a
+    wave integrated before the baseline records the cut itself first."""
+    if not st.repo_get("base_sha"):
+        staging = leerie._staging_path(leerie_dir)
+        head = await leerie._branch_head_sha(str(staging))
+        if head:
+            st.repo_set("base_sha", head)
     task = await leerie._capture_ci_parity_baseline(leerie_dir, st, caps,
                                                     models, efforts)
     try:
