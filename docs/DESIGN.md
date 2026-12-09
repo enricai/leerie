@@ -29539,15 +29539,21 @@ record only when there is no other.
 Each re-decision that runs records what it judged, so the cause of a
 residual defect is measurable per run (#882): the tree of the judgment it
 started from, why it ran (the branch moved, a handed defect, new review
-findings), which step moved the branch to the commit it judged — a step
-before the delivery re-drive when that commit is the one the re-drive's
-current call started on; the re-drive, while it runs or when that commit
-is its final one; else a step after the re-drive; and a step after the
-final conformance when no re-drive has a record — and which of its
+findings), which step moved the branch to the commit it judged — the
+re-drive when a group it kept made that commit, in any of its calls,
+before or after a resume; a step before the delivery re-drive when that
+commit is the one the re-drive's current call started on and no group it
+kept made it; the re-drive, while it runs or when that commit is its
+final one; else a step after the re-drive; and a step after the final
+conformance when no re-drive has a record — and which of its
 defects were not standing before it, the ones it introduced. The record
 of the tree that ships carries these, and every re-decision adds them to
 the run's history of re-decisions, which the record itself, overwritten
 by the next, cannot keep.
+Which step moved the branch is a fact about the commit, never about which
+call of the re-drive is running: a resumed re-drive starts its call on the
+commit its earlier call's last kept group made, and that commit is still
+the re-drive's work (#994).
 
 *What the re-decision judges, and how a defect leaves it* (#495). It judges
 the union of two sets, in its one round. First, the pass's standing

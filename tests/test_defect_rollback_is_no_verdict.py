@@ -197,3 +197,17 @@ def test_moved_by_names_the_step(leerie):
               "c") == "the delivery re-drive"
     assert mb({"start_sha": "s", "done": True, "final_sha": "f"},
               "c") == "a step after the delivery re-drive"
+    # #994: a resumed call starts on its earlier call's kept commit; that
+    # commit is the re-drive's, not the step before it.
+    kept = {"rounds": [{"round": 4, "groups": [
+        {"group": 0, "pre_sha": "p", "post_sha": "c"}]}]}
+    assert mb({**kept, "start_sha": "c"}, "c") == "the delivery re-drive"
+    assert mb({**kept, "start_sha": "c", "done": True, "final_sha": "f"},
+              "c") == "the delivery re-drive"
+    # A group rolled back is no longer in the history: its commit is not
+    # the re-drive's work that ships.
+    rolled = {"rounds": [{"round": 4, "groups": [
+        {"group": 0, "pre_sha": "p", "post_sha": "c",
+         "rolled_back": True}]}]}
+    assert mb({**rolled, "start_sha": "c"},
+              "c") == "a step before the delivery re-drive"

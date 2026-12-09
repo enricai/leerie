@@ -102832,12 +102832,18 @@ def _redecision_moved_by(rd: object, commit: str) -> str:
     """Which step moved the run branch to `commit`, the commit a
     re-decision judges after the branch moved (DESIGN §9 *Where it runs,
     and what it starts from*; #882), read from the delivery re-drive's
-    record `rd`: a step before the re-drive when `commit` is the one its
+    record `rd`: the re-drive when a group it kept made `commit`, in any of
+    its calls; a step before the re-drive when `commit` is the one its
     current call started on; the re-drive while it runs or when `commit` is
     its final one; else a step after it; and a step after the final
-    conformance when no re-drive has a record."""
+    conformance when no re-drive has a record. Which step made a commit is
+    a fact about the commit, not about the call running: a resumed call
+    starts on the commit its earlier call's last kept group made (#994)."""
     if not isinstance(rd, dict):
         return "a step after the final conformance"
+    if any(ge["post_sha"] == commit
+           for _r, _g, ge in _redrive_kept_groups(rd)):
+        return "the delivery re-drive"
     if commit == rd.get("start_sha"):
         return "a step before the delivery re-drive"
     if not rd.get("done") or commit == rd.get("final_sha"):
