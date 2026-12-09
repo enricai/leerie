@@ -101106,7 +101106,8 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
                             keep_pr_ids: set[str] | None = None,
                             extra_findings: list[tuple[str, dict]] | None
                             = None,
-                            tree_sha: str | None = None) -> list[str]:
+                            tree_sha: str | None = None,
+                            ci_unmet: list[dict] | None = None) -> list[str]:
     """The user prompt of one final-conformer round (DESIGN §9, final-tree
     pass), as lines: `_run_final_conformance`'s rounds and its re-decision
     on the tree that ships (`_redecide_final_defects`) build it here, so the
@@ -101144,7 +101145,36 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
         up.append(blt_feedback)
     if defect_feedback is not None:
         up.append(defect_feedback)
+    if ci_unmet:
+        up.append(_format_ci_unmet_feedback(ci_unmet))
     return up
+
+
+def _format_ci_unmet_feedback(unmet: list[dict]) -> str:
+    """The merge checks red on the tree a final-conformer round starts
+    from (`ci_parity.final.unmet`), with each check's command and what it
+    found there (DESIGN §9 *A merge check's verdict reaches the final
+    conformer*)."""
+    lines = ["MERGE CHECKS RED ON THIS TREE: the repository's own merge "
+             "checks (what its CI runs before a merge), measured on the "
+             "tree this round starts from and compared with the base. Each "
+             "is red because of this run's changes; fix what it names and "
+             "commit. Run the command to see its full output."]
+    for u in unmet:
+        argv = u.get("argv")
+        cmd = (shlex.join(str(a) for a in argv)
+               if isinstance(argv, list) and argv else "(unknown)")
+        lines.append(f"- {u.get('id')} ({u.get('why')}): `{cmd}` "
+                     f"in {u.get('cwd') or '.'}")
+        for d in u.get("diagnostics") or []:
+            lines.append("    " + str(d).replace("\t", ": ", 1))
+        for t in u.get("thresholds") or []:
+            if isinstance(t, dict):
+                lines.append(
+                    f"    coverage {t.get('metric')} for {t.get('glob')}: "
+                    f"{t.get('final')}% (base {t.get('base')}%, "
+                    f"minimum {t.get('min')}%)")
+    return "\n".join(lines)
 
 
 async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
@@ -101305,6 +101335,10 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # `break` ended it (DESIGN §14 *The round ledger*).
     open_label: str | None = None
     round_axes: dict | None = None
+    # The repository's merge checks red on the tree the round reads (DESIGN
+    # §9 *A merge check's verdict reaches the final conformer*): measured on
+    # each tree a round starts from and leaves, as a red axis is.
+    ci_unmet: list[dict] = []
 
     async def _settle_round() -> None:
         nonlocal open_label
@@ -101342,6 +101376,9 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             clean_baseline = (view if clean_baseline is baseline
                               else _baseline_with_red_tests(view))
             baseline = view
+        # The commit's one record: the previous round's end is this round's
+        # start, measured once.
+        ci_unmet = await _run_ci_parity_final(leerie_dir, st, caps)
 
         # An unmeasured (timed-out) axis is no work for a conformer: with
         # nothing else asking for a round, none starts (the shared
@@ -101351,6 +101388,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 and not (_contract_gate.get("verdict") == "unmet")
                 and not shown_findings
                 and not defect_feedback and not blt_feedback
+                and not ci_unmet
                 and not _conformance_round_needed(pre, clean_baseline)):
             skipped_round = True
             warnings.append(
@@ -101373,7 +101411,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             st, leerie_dir, working_branch, rules_paths_str, pre,
             unmet_required_items,
             _gate_contract if _gate_contract.get("verdict") == "unmet"
-            else None, blt_feedback, defect_feedback, tree_sha=pre_tree)
+            else None, blt_feedback, defect_feedback, tree_sha=pre_tree,
+            ci_unmet=ci_unmet)
 
         try:
             st.bump_workers(caps)
@@ -101544,6 +101583,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         post_taken = True
         round_axes = post
         post_stamp = await _view_tree_sha(st, staging)
+        ci_unmet = await _run_ci_parity_final(leerie_dir, st, caps)
         res = _apply_measured_axes(res, post)
         last_res = res
         regressions = _round_axis_regressions(pre, post)
@@ -101603,7 +101643,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         open_defects = ([] if skip_completeness
                         else _actionable_solution_defects(res))
         if (_conformance_clean(res, clean_baseline) and not regressions
-                and not open_defects):
+                and not open_defects and not ci_unmet):
             break
         defect_feedback = (_format_final_defects_note(open_defects)
                            if open_defects else None)
@@ -112296,8 +112336,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             "surfaced as advisory, finalize proceeds")
     # The repository's own merge checks on the final tree (DESIGN §9 *The
     # repository's own merge checks run too*): after the last step that can
-    # change it. A red check makes delivery unmet (`_decide_outcome`); its
-    # re-drive reads `_ci_parity_unmet`.
+    # change it. The final conformance measured them on the tree it left,
+    # so on an unmoved tree this reads that record (DESIGN §9 *A merge
+    # check's verdict reaches the final conformer*). A red check makes
+    # delivery unmet (`_decide_outcome`); its re-drive reads
+    # `_ci_parity_unmet`.
     try:
         await _run_ci_parity_final(leerie_dir, st, caps)
     except Exception as e:

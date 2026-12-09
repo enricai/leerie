@@ -29735,6 +29735,43 @@ is open, never a run that stopped with the work on a branch nobody opens.
 `--strict-conformer` still stops the run on its own axes (clobbered files,
 residuals): that flag is the operator asking for exactly that stop.
 
+**A merge check's verdict reaches the final conformer.** *Decided
+2026-12-09, from issue #956 (a finished run's telemetry audit).* The final
+pass measured only the build, lint and test axes; the repository's own
+merge checks (*The repository's own merge checks run too*, below) were
+first measured on the final tree after the acceptance gate and delivery
+detection. On the audited run a wave-2 commit added a line the linter
+flags as a warning: the plain lint axis exits 0 on a warning, so every
+conformer read lint as clean, while the strict form's diagnostic ratchet
+— known since the baseline — would have called it red. It was first
+compared at the post-detection CI-parity pass, 2 h 20 min after the commit,
+and its one-line fix (a 13 s implementer turn) went through a delivery
+re-drive round: its near tests, the narrowed closure (238 test files,
+1155 s), a re-read of all 12 met items and a second shipping-tree review,
+39 min in all. **Root cause:** a check's verdict was taken only after every
+reader of the tree had read it, so the last fixer that could still change
+the tree before those reads never saw it. **Invariant: a merge check's
+verdict (gate or ratchet) is feedback to the last fixer that can change the
+tree before that tree is read.** So the final pass measures the gating
+merge checks — the same measurement as the final CI-parity pass, each red
+gate confirmed under B\*, each ratchet compared with the base over the
+files the run changed — on the tree each round starts from and on the tree
+each round leaves. A red check is handed to the round with the check's
+own command and what it found (its new diagnostics, its fired coverage
+thresholds), as a red axis is, and keeps the loop going: the loop ends
+early only when no merge check is red either. The measurement is the
+commit's one record (§8 *One record per check and commit*): a round's end
+is the next round's start and is measured once, and the post-detection
+pass on a tree nothing moved since reads it and runs nothing. Detection
+and the shipping-tree review then read a tree the merge checks hold on.
+The cost is one measurement of the merge checks per distinct tree the
+loop sees (at most `conformance_rounds` + 1), the cost the final pass
+already paid once. It is not lint-specific: any gate only CI parity runs
+(a typecheck, a second package's build) had the same ordering defect.
+The per-subtask passes are unchanged: their reference is the subtask's
+own start, not the base the merge checks compare with, and the final pass
+still reads every subtask's commits.
+
 **A stop after execution begins is for a state no step can continue
 from.** Once the first wave starts, a `die()` throws away a run's whole
 spend and leaves nothing a reviewer can open; `unconverged` keeps
@@ -31219,7 +31256,12 @@ on the final tree:
      the binary gate dropped out and missed the regression the ratchet
      caught.
 5. *Final.* The same checks run on the final tree in a pristine worktree
-   of it (kept and moved, *The merge checks' trees are kept too*, §9); a
+   of it (kept and moved, *The merge checks' trees are kept too*, §9) —
+   first inside the final conformance pass, on each tree its rounds start
+   from and leave, so a red check is that pass's feedback (§9 *A merge
+   check's verdict reaches the final conformer*), and again after the
+   steps that can still move the tree, which on an unmoved tree reads the
+   commit's record and runs nothing; a
    gate red there is confirmed under B\* (interleaved base/final reruns) and
    only a confirmed one counts — anything else is typed as B\* types it
    (`resource_affected`, `pre_existing`, `no_verdict`, or
