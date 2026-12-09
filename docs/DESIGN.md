@@ -19023,7 +19023,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    base form is itself (`_redrive_pinned_breaks`) — or a confirmed new
    failure in a test file the run itself added or changed before the
    group started (a *run-written* case, *A test the run wrote is judged
-   too*, below). When the probe now
+   too*, below), unless that case is one the base's file already holds
+   unchanged, which is a base case like any other. When the probe now
    passes and any such case fails (no more of them than the judge reads:
    *A break too wide to judge contests nothing*, below), satisfying the
    probe is measured to break what an existing test pins: the group is
@@ -19264,6 +19265,29 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    not one. A case whose base form the base-form check already reports is
    that base case, judged at the base as before; a base case keeps exactly
    the handling above.
+
+   *Run-written is decided per case, not per file.* A test file the run
+   changed before the group started can still hold cases the base had. A
+   case of such a file that the run left as it was is a base case, by the
+   rule *A case the run left as it was counts as an existing test does*
+   (§9): its declaration is found on exactly one line of the base's file and
+   exactly one line of the file at the group's start, and its block reads
+   the same in both (`_unchanged_case_ids`). It is read at the base and
+   handled as a base case. It never goes through the run-written path: no
+   intent question about it, no licence, no follow-up allowed to rewrite
+   it. Only a case the run created, or whose block it changed, is
+   run-written. The rule uses only the runner's case IDs and the base's
+   copy of the file, so it holds for every language. Measured on a target
+   repository's run (leerie 0.113.201, issue #1004): an earlier wave
+   appended a block of cases to an existing test file and left the base's
+   case P byte for byte. Two re-drive rounds handed solution defects broke
+   P. The per-file rule read P as run-written, so the intent resolver was
+   told P was "not a test the repository had at the run's base" and
+   licensed a rewrite. Each round's follow-up rewrote P, and the base-form
+   check then rolled the round back for exactly that rewrite: 17.5 and
+   28.5 minutes spent on a licence that could never be kept. In the same
+   round the task-contradiction judge had ruled P `both_can_hold` as a base
+   case.
 
    Which of two contradicting tests the task requires is the one question
    the judge does not answer, and for a run-written case it matters: the
