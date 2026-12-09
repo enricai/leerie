@@ -12137,6 +12137,28 @@ case failing is counted as fixing nothing, and one that restores
 test-case file the base had and the tree left unchanged is added. All 5 fail
 on the pre-fix code.
 
+## A case once broken stays measured
+
+`tests/test_broken_case_stays_measured.py` (DESIGN §8 *A case once broken
+stays measured*, issue #1000) drives `_base_form_regressions` and
+`_check_existing_behaviour` over real git, a real confined pytest and real
+B* on `test_existing_behaviour_base_form.py`'s `World` (its `extra` puts
+files in the base). The run's record holds `tests/test_export.py`'s case as
+broken (a `base_form_open` note and a kept attempt that fixed it), and the
+file is left as the base had it, with no ID diff naming it.
+`_base_form_recorded_files` reads the files from `base_form_open`,
+`base_form_driven` and `existing_behaviour`'s `changed` and `task_required`
+rows, and nothing else. A tree that breaks the case again is recorded as
+`changed` by the shipping-tree check, and the outcome is `unconverged`. A
+round's own check, against its start and narrowed to its reach, confirms the
+case as that round's change. A test reaching `lib` only through a module
+that loads it by name, which `_change_reach` leaves out with its reach
+known, is still run when the record names it. A case already failing on the
+round's start is `pre_existing`, not the round's. All 5 fail on origin/main.
+With the recorded files dropped from the join and the reach exemption, the 4
+real-path tests fail. With only the reach exemption dropped, the
+narrowed-away test alone fails.
+
 ## A worker's share of the CPUs and of the memory is one share
 
 `tests/test_cpu_memory_share.py` (DESIGN §6 *A worker's share of the CPUs and

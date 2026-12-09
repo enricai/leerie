@@ -64,7 +64,7 @@ class World:
     """A base with `lib.py` and five existing tests, a run whose staging is
     on its own branch, `base_sha` recorded as `phase_execute` does."""
 
-    def __init__(self, leerie, tmp_path):
+    def __init__(self, leerie, tmp_path, extra: dict[str, str] | None = None):
         self.leerie = leerie
         repo = tmp_path / "repo"
         repo.mkdir()
@@ -90,6 +90,9 @@ class World:
                            ("test_red.py", RED)):
             (t / name).write_text(text)
         (t / "helpers.py").write_text("X = 1\n")
+        # Files only a caller's base has besides these.
+        for rel, text in (extra or {}).items():
+            (repo / rel).write_text(text)
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "base")
         head = _git(repo, "rev-parse", "HEAD")
