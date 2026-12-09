@@ -27141,8 +27141,8 @@ Two further disciplines sit at the §12 axis:
     file is **pre-existing and unchanged** — evidence exactly as an
     existing test is, whatever its base status — when the file exists on
     the base, its declaration is located on exactly one line of the
-    base's file and exactly one of the head's by the same trailing part
-    of its name (the location the citation check uses, below), and its
+    base's file and exactly one of the head's by the same location (the
+    one the citation check uses, below), and its
     block reads the same in both: the declaration line, the lines after
     it that are blank or indented deeper, the first line back at its
     indentation when that line holds no letter or digit (a closer), and
@@ -27190,7 +27190,23 @@ Two further disciplines sit at the §12 axis:
     The case a line lies in is the nearest line at or above it that
     declares a case — the line holding the longest trailing part of the
     case's runner name found in the file, a mechanical match of leerie's
-    own case ID against the file; several cases declared on one line count
+    own case ID against the file. A part is found as it is written, or in
+    the form its declaration writes it: a runner that substitutes a
+    parametrized case's parameters into its title (`… (%s)` read as
+    `… (reject)`) reports a name no line holds, so a quoted string on a
+    line whose placeholders — each a run of non-space text that opens on
+    a symbol and goes on to a letter or digit — stand for any text, and
+    whose other text is the part's, declares the case, and every instance
+    of it. Without it every citation of such a case read as the case
+    declared above it, or as in no case, and an item whose deliverable is a
+    parametrized test could never be met (#967). A declaration counts by the text it spells out itself, its
+    placeholders left out: of the strings that read as a part of the name,
+    the one spelling out the most, and only when that is more than the
+    longest part found as written — so a parameter value standing alone
+    in the table does not take its title's place, and an enclosing
+    parametrized title (a suite's) does not take the place of the case's
+    own. No runner table: the form is the file's own. Several cases
+    declared on one line count
     only if every one is evidence. A line in no case (an import, a helper above
     the first case) is no case's evidence. Any other citation is one of
     `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`,

@@ -67680,24 +67680,90 @@ def _contains_at_bounds(line: str, part: str) -> bool:
         start = j + 1
 
 
+# A quoted string on a source line, and a placeholder in one (DESIGN §8
+# *Citations*, #967): a run of non-space text that opens on a symbol and goes
+# on to a letter or digit — `%s`, `(%s)`, `{0}`, `$name`, `#{arg}`, `<flag>`.
+# Mechanical strings (a test file's lines); a lone symbol (`:`) is no
+# placeholder.
+_CASE_TITLE_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"'
+                                 r"|'((?:[^'\\\n]|\\.)*)'"
+                                 r"|`((?:[^`\\\n]|\\.)*)`")
+_CASE_TITLE_SLOT = re.compile(r"[^\w\s]+\w\S*")
+
+
+def _case_title_forms(line: str) -> list[tuple[re.Pattern[str], int, str]]:
+    """`(pattern, fixed, text)` per quoted string on `line` that holds a
+    placeholder (`_CASE_TITLE_SLOT`): the string `text`, `_scope_norm`ed,
+    as the names a runner substituting its parameters forms from it — each
+    placeholder itself or any non-empty text, the rest as written — and
+    `fixed`, the length of that rest, the name it spells out itself."""
+    out = []
+    for m in _CASE_TITLE_LITERAL.finditer(line):
+        text = _scope_norm(next(g for g in m.groups() if g is not None))
+        parts, pos, fixed = [], 0, 0
+        for slot in _CASE_TITLE_SLOT.finditer(text):
+            parts.append(re.escape(text[pos:slot.start()]))
+            parts.append(f"(?:{re.escape(slot.group())}|.+?)")
+            fixed += slot.start() - pos
+            pos = slot.end()
+        if pos:
+            parts.append(re.escape(text[pos:]))
+            fixed += len(text) - pos
+            out.append((re.compile("".join(parts)), fixed, text))
+    return out
+
+
+def _case_name_lines(cid: str, norm: list[str],
+                     forms: list[list[tuple[re.Pattern[str], int, str]]]
+                     ) -> tuple[str | None, list[tuple[int, int]]]:
+    """`(key, [(line, length)])`: where case `cid` is declared (DESIGN §8
+    *Citations*). As written: the `_scope_norm`ed lines `norm` holding the
+    longest of its `_case_name_tails` found at identifier bounds (key the
+    part, length its own). In declaration form: of the `forms`
+    (`_case_title_forms`) that read as one of its parts — a parametrized
+    case's title, its parameters substituted — the one spelling out the
+    most of it itself (`fixed`; key the string, length `fixed`, which every
+    instance of the declaration shares), on every line holding it. The
+    declaration form wins only when it spells out more than the part found
+    as written: a parameter value alone in a table does not take its
+    title's place, and an enclosing parametrized title does not take the
+    place of the case's own. `(None, [])` when neither finds a line."""
+    tails = [t for t in (_scope_norm(x) for x in _case_name_tails(cid)) if t]
+    written: tuple[str, list[tuple[int, int]]] | None = None
+    for t in tails:
+        hits = [(i, len(t)) for i, ln in enumerate(norm)
+                if _contains_at_bounds(ln, t)]
+        if hits:
+            written = (t, hits)
+            break
+    best: tuple[int, str] | None = None
+    floor = written[1][0][1] if written is not None else -1
+    for fs in forms:
+        for pat, fixed, text in fs:
+            if (fixed > (best[0] if best is not None else floor)
+                    and any(pat.fullmatch(t) for t in tails)):
+                best = (fixed, text)
+    if best is not None:
+        fixed, text = best
+        return text, [(j, fixed) for j, fs in enumerate(forms)
+                      if any(x == text for _, _, x in fs)]
+    return written if written is not None else (None, [])
+
+
 def _case_declarations(cases: dict[str, str],
                        lines: list[str]) -> dict[int, list[str]]:
     """`{0-based line: [base status]}`: each case is declared on the lines
-    holding the longest trailing part of its name found in the file
-    (`_case_name_tails`), at identifier bounds; a line two cases' parts are
-    found on declares the one whose part there is longer (`runs once more`
-    over `runs once`), both when they are as long."""
+    `_case_name_lines` finds it on — the longest trailing part of its name
+    found in the file (`_case_name_tails`), at identifier bounds, or in the
+    form its declaration writes it; a line two cases are found on declares
+    the one found there longer (`runs once more` over `runs once`), both
+    when they are as long (two instances of one parametrized title)."""
     norm = [_scope_norm(ln) for ln in lines]
+    forms = [_case_title_forms(ln) for ln in lines]
     found: dict[int, list[tuple[int, str]]] = {}
     for cid, status in cases.items():
-        for tail in _case_name_tails(cid):
-            t = _scope_norm(tail)
-            hits = [i for i, ln in enumerate(norm)
-                    if t and _contains_at_bounds(ln, t)]
-            if hits:
-                for i in hits:
-                    found.setdefault(i, []).append((len(t), status))
-                break
+        for i, n in _case_name_lines(cid, norm, forms)[1]:
+            found.setdefault(i, []).append((n, status))
     return {i: [v for n, v in got if n == max(m for m, _ in got)]
             for i, got in found.items()}
 
@@ -67748,8 +67814,8 @@ def _unchanged_case_ids(case_ids: Iterable[str], base_lines: list[str] | None,
                         head_lines: list[str]) -> set[str]:
     """The cases of a run-written file that are pre-existing and unchanged
     (DESIGN §8 *A case the run left as it was counts as an existing test
-    does*): the first of a case's `_case_name_tails` found in each version
-    (at identifier bounds) is the same part, found on exactly one line of
+    does*): its location by `_case_name_lines` in each version has the
+    same key, found on exactly one line of
     each, and its `_case_block` reads the same in both. Empty when the file
     is absent at the base (`base_lines` None). Pure."""
     if base_lines is None:
@@ -67757,15 +67823,12 @@ def _unchanged_case_ids(case_ids: Iterable[str], base_lines: list[str] | None,
 
     def locate(lines: list[str]) -> dict[str, tuple[str, list[int]]]:
         norm = [_scope_norm(ln) for ln in lines]
+        forms = [_case_title_forms(ln) for ln in lines]
         at: dict[str, tuple[str, list[int]]] = {}
         for cid in case_ids:
-            for tail in _case_name_tails(cid):
-                t = _scope_norm(tail)
-                hits = [i for i, ln in enumerate(norm)
-                        if t and _contains_at_bounds(ln, t)]
-                if hits:
-                    at[cid] = (t, hits)
-                    break
+            key, hits = _case_name_lines(cid, norm, forms)
+            if key is not None:
+                at[cid] = (key, [i for i, _ in hits])
         return at
 
     base_at, head_at = locate(base_lines), locate(head_lines)
