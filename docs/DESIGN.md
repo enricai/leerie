@@ -10783,13 +10783,24 @@ view and the planning tree: 33.8 GB of the run's 36 GB, and the host at
   head, the undo of an interrupted re-drive (which resets the branch in
   the run repository when the tree is gone).
 
-So when a subtask settles: the coverage re-drive's first evaluation runs
-then, in the view the settle measured (`_evaluate_subtask_coverage`, inside
-the wave's `max_parallel` slot), instead of after the whole wave in a view
-made again; the view is dropped when any evaluation ends; and a `complete`
+So when a subtask settles: the coverage re-drive's evaluation runs then,
+in the view the settle measured (`_evaluate_subtask_coverage`, inside the
+wave's `max_parallel` slot), instead of after the whole wave in a view made
+again; the view is dropped when any evaluation ends; and a `complete`
 subtask's worktree and tree repository go too, its branch taken first
 (`_release_settled_trees` → `_prune_subtask_worktree`). A `blocked` or
-`failed` subtask keeps its worktree, as above; its view goes. A later
+`failed` subtask keeps its worktree, as above; its view goes. The
+evaluation at a settle holds for every settle that ends `complete` while the
+coverage re-drive still has to read it, a first settle or any re-drive's (blocked or coverage): release is
+decided by who reads next, not by which caller settled. A re-drive's settle
+that dropped its view first was followed at once by the same evaluation at
+the same tip, which made the view again and installed it from nothing (#904:
+31 s of install per coverage round on a pnpm repository, on the path to
+integration). So the evaluation reads nothing a settle cannot give it: what
+the subtask's coverage re-drives changed so far comes from the commits its
+recorded rounds started at (`coverage_redrive[sid].rounds[].pre_sha`) and its
+branch tip, read in the run repository, not from a value its loop computes
+after the settle returns. A later
 reader makes what it needs from refs: the view from the branch tip in the
 run repository (`_view_repo`), the tree by `new-worktree.sh`, each
 installing afresh (`_forget_installs`) from the run's own store, which —

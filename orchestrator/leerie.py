@@ -101888,9 +101888,34 @@ def _coverage_note(rec: dict, round_no: int, cap: int,
     return "\n\n".join(parts)
 
 
+async def _coverage_redrive_changed(st: "State", sid: str) -> set[str]:
+    """The files `sid`'s coverage re-drives changed so far: each recorded
+    round started at the commit the previous one ended on, so the union of
+    the diffs between consecutive `pre_sha`s and the branch tip, read in the
+    run repository. Derived from what is recorded, not carried from the
+    loop, so an evaluation run as a re-drive's settle ends — before its view
+    goes — has it (DESIGN §6 *A settled subtask's trees go when it
+    settles*)."""
+    shas = [r["pre_sha"] for r in ((st.data.get("coverage_redrive") or {})
+                                   .get(sid) or {}).get("rounds") or []
+            if r.get("pre_sha")]
+    if not shas:
+        return set()
+    repo = _run_repo(st)
+    tip = await _ref_sha(repo, _compute_subtask_branch(st.run_id, sid))
+    if not tip:
+        return set()
+    changed: set[str] = set()
+    for a, b in zip(shas, shas[1:] + [tip]):
+        if a != b:
+            diff = await _run_proc(["git", *_git_at(repo), "diff",
+                                    "--name-only", f"{a}..{b}"])
+            changed.update(diff.stdout.split())
+    return changed
+
+
 async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
-                                    leerie_dir: Path, *,
-                                    redrive_changed: set[str]) -> dict:
+                                    leerie_dir: Path) -> dict:
     """One coverage evaluation of `sid` for `_redrive_uncovered_subtasks`:
     `_measure_subtask_coverage` with its typed gaps (`_settle_typed_gaps`),
     measured in its committed view, made from its branch in the run
@@ -101907,7 +101932,8 @@ async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
             rec = await _measure_subtask_coverage(
                 sid, tree, _compute_run_branch(st.run_id), st, caps)
             rec["gaps"] = await _settle_typed_gaps(
-                sid, tree, st, caps, redrive_changed=redrive_changed)
+                sid, tree, st, caps,
+                redrive_changed=await _coverage_redrive_changed(st, sid))
             return rec
         except Exception as e:  # advisory measurement: never kills a wave
             return {"measured": False,
@@ -101936,23 +101962,22 @@ async def _redrive_uncovered_subtasks(
     `{rounds[], drawn, final}`; `final` is `covered` (nothing fires),
     `untested` (still firing when the budget is spent — listed in the PR,
     never `unconverged`), `rolled_back`, or `unmeasured`. Mutates
-    `results`. `evaluated` holds a first evaluation made as a subtask
-    settled (`_evaluate_subtask_coverage`, while its view stood), used in
-    place of a first round's own."""
+    `results`. `evaluated` holds the evaluations `settle` made as a
+    subtask's settle ended `complete` (`_evaluate_subtask_coverage`, while
+    its view stood) — the wave's own dict, which the re-drives' settles fill
+    too — each used once in place of a pass's own."""
     records = st.data.setdefault("coverage_redrive", {})
-    evaluated = dict(evaluated or {})
+    if evaluated is None:
+        evaluated = {}
     share_min = float(caps.get("coverage_uncovered_share",
                                DEFAULT_CAPS["coverage_uncovered_share"]))
     cap = int(caps.get("coverage_redrive_rounds",
                        DEFAULT_CAPS["coverage_redrive_rounds"]))
-    redrive_changed: dict[str, set[str]] = {}
 
     async def evaluate(sid: str) -> dict:
         if sid in evaluated:
             return evaluated.pop(sid)
-        return await _evaluate_subtask_coverage(
-            sid, st, caps, leerie_dir,
-            redrive_changed=redrive_changed.get(sid, set()))
+        return await _evaluate_subtask_coverage(sid, st, caps, leerie_dir)
 
     def open_gaps(rec: dict) -> list[dict]:
         return [g for g in rec.get("gaps") or []
@@ -102033,14 +102058,6 @@ async def _redrive_uncovered_subtasks(
             previous[s] = recs[s]
             if r.get("status") == "complete":
                 results[s] = r
-                if pre[s]:
-                    with _bound_subtask(leerie_dir, s):
-                        diff = await _run_proc(
-                            ["git", *_git_at(_run_repo(st)), "diff",
-                             "--name-only", f"{pre[s]}..refs/heads/"
-                             f"{_compute_subtask_branch(st.run_id, s)}"])
-                    redrive_changed.setdefault(s, set()).update(
-                        diff.stdout.split())
                 return finish(s, True)
             # Adding tests must never cost finished work: back to the
             # commit the subtask completed at, and its earlier result.
@@ -106654,8 +106671,8 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
         # clock), charged once per wave as the longest — siblings re-drive in
         # parallel (DESIGN §13 *One re-drive budget per subtask*).
         inner_redrive_sec: dict[str, float] = {}
-        # Coverage evaluations made as subtasks settled, for the coverage
-        # re-drive's first round.
+        # Coverage evaluations made as subtasks settled, each read by the
+        # coverage re-drive's next pass.
         evaluated: dict[str, dict] = {}
 
         async def settle_one(sid: str,
@@ -106691,17 +106708,17 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                         st.save()
                     if r.get("status") == "complete":
                         await _record_settled_head(st, leerie_dir, sid)
-                        # The coverage re-drive's first evaluation, made now
-                        # in the view its settle measured, the last reader of
-                        # that view (DESIGN §6 *A settled subtask's trees go
-                        # when it settles*).
+                        # The coverage re-drive's next evaluation, made now in
+                        # the view this settle measured, its next reader —
+                        # whether the wave's first settle or a re-drive's
+                        # (DESIGN §6 *A settled subtask's trees go when it
+                        # settles*).
                         covered = (st.data.get("coverage_redrive") or {})
-                        if (_workspace_delivers(st) and note is None
+                        if (_workspace_delivers(st)
                                 and not (covered.get(sid)
                                          or {}).get("final")):
                             evaluated[sid] = await _evaluate_subtask_coverage(
-                                sid, st, caps, leerie_dir,
-                                redrive_changed=set())
+                                sid, st, caps, leerie_dir)
                     await _release_settled_trees(sid, leerie_dir, r)
                     log(f"  {sid}: {r.get('status')}")
                     return sid, r
