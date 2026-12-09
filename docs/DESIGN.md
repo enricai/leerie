@@ -29411,6 +29411,34 @@ the decision, not after it. A finding of either review is judged as the pass
 judges one: reported, it is a defect; set aside on a required item, the
 adjudication below; set aside on no item, the conformer's call.
 
+Silence never decides a finding (#968). Every finding the round is shown on
+a required item — a review finding (`pr-<k>`, `prs-<k>`), a confirmed-unmet
+item (`unmet-<i>`) or the unmet defect contract (`unmet-contract`) — is
+answered by its id, in `set_aside`; one the round leaves unanswered is an
+unfixed solution defect of the tree that ships, built from the finding
+itself, exactly as an unanswered standing defect stays. In the pass a
+finding not set aside is the round's claim that it fixed it, and that fix
+ships; in the re-decision nothing the round commits ships, so a finding it
+"fixed" in its checkout is still on the tree that ships, and its silence is
+no answer at all. In one run the review of the tree that ships made a
+verified, quote-checked finding on a required item; the re-decision's round
+fixed it in its checkout, said so in its summary, reported no row and set
+nothing aside, and the item shipped `met` with the bug in it. The check is
+mechanical — the ids shown against the ids answered. Two rules it builds on
+keep it one row per defect: an unanswered finding is a row the re-decision
+would add, so it is asked of the restatement judge first (*Every row a
+re-decision adds is asked first*, *Two new rows of one defect are one
+row*), and one the judge names a standing defect or a reported row for adds
+no row of its own; and one on an item still unmet on the tree that ships,
+which the outcome already vetoes, adds nothing, as an open set-aside there
+adds nothing. A finding on no required item stays the conformer's call. The
+pass keeps its convention: a first-review finding it claims fixed and did
+not is read again by the review of the tree that ships, whose findings are
+never scoped, and is answered here; the scope drops it only when that
+review does not make it again and final delivery detection measures its
+item met on the tree that ships — two readings of that tree against one of
+an earlier tree.
+
 A standing defect leaves the outcome only through evidence about the tree
 that ships, or through the decision that the task does not require resolving
 the finding it records (*One finding, one decision*, below), never through
@@ -29634,10 +29662,11 @@ refused set-asides and two reported `sibling_site_unedited` rows, the same
 `where`, reworded. So whether a row restates a standing defect is never left
 to the round's answer alone. When there are standing defects, every row the
 re-decision would add is asked before it is added: each reported
-`solution_defects` row that is not a standing record (its key), and each
+`solution_defects` row that is not a standing record (its key), each
 shown finding on a required item the round sets aside, which may become a
-refused or an unsettled row. A judge (`restatement_judge`, of the payload
-alone) is shown the standing defects by id and these candidates. It answers
+refused or an unsettled row, and each one it leaves unanswered, which
+becomes an unanswered-finding row (*What the re-decision judges*, above).
+A judge (`restatement_judge`, of the payload alone) is shown the standing defects by id and these candidates. It answers
 each candidate with the id of the standing defect it is the same defect as,
 or with none. That is a question about meaning, so a worker answers it, in
 typed JSON (§12 *Language-to-JSON*), and code makes the question
