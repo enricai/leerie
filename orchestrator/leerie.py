@@ -104785,7 +104785,14 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
             else:
                 st.data.get("symptom_findings", {}).pop(sid, None)
 
-        st.data.setdefault("subtask_status", {})[sid] = status
+        # A `complete` claim is not the settle's verdict: the gates below
+        # decide it, and until they have, the subtask reads `in_progress`.
+        # Written `complete` here, a stop inside them (a conformer round cut
+        # off mid-way) resumed the subtask settled and integration merged
+        # commits no gate had decided (DESIGN §6 *A settle's claim is not
+        # its verdict*, #878). The success return below writes the verdict.
+        st.data.setdefault("subtask_status", {})[sid] = (
+            "in_progress" if status == "complete" else status)
         if status == "complete":
             # A prior failed attempt may have written this sid into the
             # blocked dict (wave-failure :14902 / integrate precondition).
@@ -105059,9 +105066,21 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                         "blocker": blocker, "summary": blocker}
 
             if blocked_reason:
+                st.data.setdefault("subtask_status", {})[sid] = "blocked"
+                log(f"  {sid}: BLOCKED — "
+                    + (f"run `leerie accept-blocked {st.run_id} {sid}` once "
+                       "addressed, then `leerie resume` to continue without "
+                       "re-running it" if st.data.get("stop_on_blocked")
+                       else "re-driven from the shared budget at wave end"))
+                st.save()
                 return {"subtask_id": sid, "status": "blocked",
                         "blocker": blocked_reason,
                         "summary": blocked_reason}
+            # The verdict: every gate on the claim passed (DESIGN §6 *A
+            # settle's claim is not its verdict*). `status` is the claim's
+            # `complete`, now decided.
+            st.data.setdefault("subtask_status", {})[sid] = status
+            st.save()
             return res
 
         if status == "incomplete-handoff":

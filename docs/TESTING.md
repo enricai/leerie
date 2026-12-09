@@ -11396,6 +11396,21 @@ disk, only `b` is still marked, `a`'s count stays spent (`redrive_rounds`,
 re-drive commit is merged. Both tests fail on the pre-fix code (both
 subtasks marked; `a`'s count handed back to 0), and each fails alone with
 only its own loop's fix undone.
+`tests/test_settle_claim_is_not_verdict.py` (DESIGN §6 *A settle's claim is
+not its verdict*; #878) drives the real `_settle_subtask` over a real git
+worktree, with only the implementer worker (it commits and claims
+`complete`) and `_run_conformance_phase` scripted, and reads the status from
+the state file on disk, as a resume would. A stop (a `BaseException`) inside
+the conformer phase, after a conformer commit, leaves `in_progress` on disk,
+outside `_SETTLED_STATUSES`; a clean conformer phase settles `complete`; a
+`--strict-conformer` `blocked_reason` writes `blocked`; and a stop in the
+conformer phase of a completeness re-drive's attempt leaves `in_progress`,
+so the real `_undo_interrupted_redrives` resets the branch to the
+re-drive's start and clears its marker. On main 05999ab52 the first, third
+and fourth fail (`complete` on disk); the second is the positive control.
+Each part of the fix undone fails its own tests: the claim's status write
+(the first and fourth), the strict return's `blocked` (the third), the
+success return's `complete` (the second).
 `tests/test_round_charge_pause.py` (DESIGN §13 *An account pause is not
 charged*, *Each hand-back is announced once*; #639) drives the real `main()`
 with only `_orchestrate` stubbed — it draws a round on the run's `State`,
