@@ -77875,7 +77875,13 @@ async def _run_acceptance_gate(leerie_dir: Path, st: "State", caps: dict,
     acceptance tests*): at most two high-effort repair rounds, non-blocking,
     with a mechanical rollback if the repair turns the test axis red; then
     the set audit and one rewrite of a set still failing. Each command that
-    needs a database has its own (`_test_db_argv`)."""
+    needs a database has its own (`_test_db_argv`).
+
+    The phase is stamped here, at its entry, before any path through it
+    measures — the resume re-measure of a finished verdict included (DESIGN
+    §6 *Resumable planning*: every phase stamps `current_phase` at entry)."""
+    st.data["current_phase"] = "phase 5: acceptance gate"
+    st.save()
     await _run_acceptance_gate_inner(leerie_dir, st, caps, models, efforts)
 
 
@@ -78127,8 +78133,6 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             await _acceptance_final_cover(st, caps, str(staging), head,
                                           "gate-final-resume")
         return
-    st.data["current_phase"] = "phase 5: acceptance gate"
-    st.save()
     gate: dict = dict(acc.get("gate") or {})
     gate.setdefault("rounds", [])
     async def _measure(label: str) -> tuple[list[dict], str]:
@@ -85737,7 +85741,12 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     `delivery_gate.unmet_final`. A recorded verdict is reused only while
     `final_sha` is staging's HEAD; on any other commit it is dropped and
     detection runs again (DESIGN §8 *A finished verdict is reused only on
-    the commit it was measured on*). Advisory: never stops a run."""
+    the commit it was measured on*). Advisory: never stops a run.
+
+    Stamped at entry: its guard paths re-read items too
+    (`_restamp_verdict_on_head`)."""
+    st.data["current_phase"] = "phase 5: delivery detection"
+    st.save()
     staging = (_staging_path(leerie_dir)).resolve()
     if st.data.get("skip_coverage_check"):
         await _restamp_verdict_on_head(leerie_dir, st, caps, models, efforts, staging)
@@ -85771,8 +85780,6 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             gate.pop(k_, None)
         st.data["delivery_gate"] = gate
         st.save()
-    st.data["current_phase"] = "phase 5: delivery detection"
-    st.save()
     normalized = [_delivery_norm_item(it) for it in items]
     # An item with a finished met or unmet read of this commit — detection's
     # or a re-check's, before the verdict holding it was dropped — takes
@@ -98236,7 +98243,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     sets, unmet required items and red merge checks, routed by typed claims
     and the import graph, in sequential groups from the shared re-drive
     budget, each re-checked and rolled back when worse. Advisory: never
-    stops a run."""
+    stops a run. Stamped at entry: settling an interrupted round and the
+    owed re-reads come before its groups."""
+    st.data["current_phase"] = "phase 5: delivery re-drive"
+    st.save()
     rec = dict(st.data.get("delivery_redrive") or {})
     if rec.get("done"):
         return
@@ -98289,7 +98299,6 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             await _committed_tree_sha(str(staging)))
     # The browser suite's prerequisites run in staging once per pass.
     suite_prepared: set[str] = set()
-    st.data["current_phase"] = "phase 5: delivery re-drive"
     acc = st.data.get("acceptance") or {}
     basis = _redrive_basis(st)
     all_sets, sets = basis["all_sets"], basis["sets"]
