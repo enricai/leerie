@@ -621,6 +621,9 @@ def test_a_run_written_break_note_is_never_an_existing_test(leerie, kept):
     assert "never outranks a required item" in d
     assert "existing test" not in d and "Keep it passing" not in d
     assert ("restored more regressions" in d) is kept
+    # A kept round decides the case before this note, so the note it gives
+    # a case past that decision promises no judgment (#998).
+    assert ("orchestrator judges" in d) is (not kept)
     # Any other new failure keeps the existing-test wording.
     other = leerie._redrive_break_note("t::c", {}, set(), kept=kept)["detail"]
     assert "existing test" in other

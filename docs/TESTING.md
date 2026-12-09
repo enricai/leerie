@@ -11366,8 +11366,20 @@ rolled back "restored 1 regression(s) of existing tests and broke 1 case(s),
 not strictly fewer". `test_a_resolver_no_hands_the_case_back`: a `no` is a
 licence to keep the run's case (#901), so the follow-up is asked
 (`kept_cases`); here it changes nothing and the round rolls back on the
-counts. `test_an_unsettled_task_verdict_asks_nothing`: no licence, no
-follow-up, no question, the round rolled back on the counts.
+counts. `test_an_unsettled_task_verdict_still_asks` (#998): a restored case
+whose task verdict is `unsettled` is still a side, so the resolver is asked
+(the question carries no judge's "can both hold" or joint implementation for
+it), the `yes` changes the run's case in the same round, and the group is
+kept; on origin/main nothing was asked and the round rolled back.
+`test_a_kept_round_decides_the_run_case_it_leaves_failing` and
+`test_a_kept_round_s_no_hands_the_case_back_to_keep` (#998): a round restoring
+three base cases and breaking the run's case and one more test (the
+same-round route closed, kept 3 > 2) asks the intent question before handing
+the run's case on; the pending note is the decided one (`yes`: change it to
+agree with the restored cases; `no`: keep what it asserts), never "the
+orchestrator judges"; on origin/main nothing was asked.
+`test_the_question_shows_judge_evidence_only_for_judged_sides` pins the
+question's sentence over a mix of a `both_can_hold` side and a bare one.
 `test_a_follow_up_that_leaves_the_run_case_red_rolls_back`: the round rolls
 back, the pending note names the existing case the run's case contradicts
 (never "Keep it passing"), and the opus attempt, handed that note, changes
@@ -11377,8 +11389,10 @@ void. `test_the_latest_answered_task_verdict_decides` and
 `test_only_a_break_wholly_of_the_run_s_cases_is_licensed` pin
 `_redrive_judged_run_cases`' values: the latest answered verdict per case,
 and no licence on another test's failure, a base-form change, committed
-held-out material, nothing restored, a restored case with no verdict, or a
-break past `_REDRIVE_CONTEST_TESTS_MAX`.
+held-out material, nothing restored, or a break past
+`_REDRIVE_CONTEST_TESTS_MAX`; a restored case with no verdict, or whose latest
+verdict is not `both_can_hold`, is a side with no judge's evidence
+(`{"case": id}`, #998).
 `test_the_run_s_rewrite_of_a_base_case_is_named_as_such` pins the question's
 and note's wording for the run's rewrite of a base case (#750's first case).
 The closure tests run the real `_base_form_closure_breach` over a real git

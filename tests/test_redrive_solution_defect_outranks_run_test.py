@@ -204,8 +204,8 @@ def test_the_judged_sides_conditions(leerie):
                              [note])
     assert ([v["case"] for v in kept], defects) == ([CASE_A], [note])
     # No side at all; another existing test newly failing; a base-form
-    # change left; held-out material committed; a restored case with no
-    # `both_can_hold` verdict; a defect with no key is no side.
+    # change left; held-out material committed; a defect with no key is no
+    # side.
     assert f(st, {"new": [RUN_CASE]}, [], [run], []) == ([], [], [])
     assert f(st, {"new": [RUN_CASE, other]}, [], [
         run, {"id": other, "file": "src/b.test.ts"}], [], [note]) == (
@@ -214,8 +214,13 @@ def test_the_judged_sides_conditions(leerie):
              [run], [], [note]) == ([], [], [])
     assert f(st, {"new": [RUN_CASE]}, [], [run], ["src/held.test.ts"],
              [note]) == ([], [], [])
-    assert f(st, {"new": [RUN_CASE]}, ["src/a.test.ts :: other"], [run],
-             [], [note]) == ([], [], [])
+    # A restored case with no `both_can_hold` verdict is a side all the
+    # same, beside the defect (#998).
+    nov = "src/a.test.ts :: other"
+    cases, kept, defects = f(st, {"new": [RUN_CASE]}, [nov], [run], [],
+                             [note])
+    assert ([c["id"] for c in cases], kept, defects) == (
+        [RUN_CASE], [{"case": nov}], [note])
     assert f(st, {"new": [RUN_CASE]}, [], [run], [],
              [{"kind": "solution_defect"}]) == ([], [], [])
 

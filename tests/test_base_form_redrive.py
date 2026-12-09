@@ -27,6 +27,7 @@ from tests.conftest import run_git_cwd_first_stdout as _git
 PIN = "src/a.test.ts"
 CASE_A = "src/a.test.ts :: pins the budget"
 CASE_B = "src/a.test.ts :: pins the ceiling"
+CASE_C = "src/a.test.ts :: pins the floor"
 
 
 def _world(leerie, tmp_path, monkeypatch, cases=(CASE_A,)):
@@ -39,7 +40,7 @@ def _world(leerie, tmp_path, monkeypatch, cases=(CASE_A,)):
     # Nothing else open: the base-form note is the only work.
     w.st.data["acceptance"] = {"sets": [], "gate": {}}
     seen: list[dict] = []
-    marks = {CASE_A: "PIN_A", CASE_B: "PIN_B"}
+    marks = {CASE_A: "PIN_A", CASE_B: "PIN_B", CASE_C: "PIN_C"}
 
     async def base_form(st, caps, staging, before, **kw):
         seen.append({"before": before, **kw})

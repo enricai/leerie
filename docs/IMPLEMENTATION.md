@@ -16269,7 +16269,9 @@ and saved as it finishes:
   required item, not to special-case the values the test uses to keep it
   passing, and to meet the items and commit anyway if that breaks it
   again (the orchestrator judges which one the task requires); `kept=True`
-  says the re-drive kept the change that broke it;
+  says the re-drive kept the change that broke it and, reached only for a
+  case the kept round could not decide (past the cap, an open question),
+  promises no judgment;
   any other `k` keeps the existing-test wording ("… broke this existing
   test … Keep it passing." / kept: "… Make it pass again without undoing
   what was restored."). A
@@ -16310,18 +16312,22 @@ and saved as it finishes:
   rollback note is the run's-own-test wording above, never "existing test
   … Keep it passing"), and `_redrive_judged_run_cases(st, newv, restored,
   breaks, committed, defects=()) -> (cases, kept, defects)` returns the
-  run-written pinned cases, the restored cases' task verdicts and the
-  defect notes (those with a `key`) when there is a side, every restored
-  case's latest non-error `task_contradiction_verdicts` entry is
-  `both_can_hold`, every `newv["new"]` ID is a `form: run` break, no
+  run-written pinned cases, the restored cases' sides
+  (`_redrive_restored_sides(st, restored) -> list[dict]`: per restored ID,
+  sorted, its latest non-error `task_contradiction_verdicts` entry when
+  that is `both_can_hold`, else `{"case": id}` — a restored case is a side
+  whatever its verdict, #998) and the defect notes (those with a `key`)
+  when there is a side, every `newv["new"]` ID is a `form: run` break, no
   `newv["base_form_changed"]` is left, nothing was `committed_staged`, and
   `_redrive_break_judged(cases)` holds; else `([], [], [])`. Then
   `_redrive_judged_run_licence(st, caps, models, efforts, cases, kept,
   defects=()) -> {id: verdict}` (a `_redrive_step` named
   `run_case_licence`) asks the intent resolver, per case,
   `_redrive_judged_run_question(case, kept, defects, items)` (each
-  restored case with its failing line, the task's words the judge read
-  against it — `task_quote` — and its joint implementation; each defect
+  restored case — with its failing line, the task's words the judge read
+  against it — `task_quote` — and its joint implementation when its side
+  is a `both_can_hold` verdict, and the "an independent judge found …
+  can both hold" sentence only over those; each defect
   by `_redrive_defect_words(d)` — "[<kind>] at `<where>`: "<concrete
   case>" — why it ships a defect: "<why>""; every required item; qid
   `intent-base-form-run-<case>-<digest>` with no defect side, else
@@ -16370,6 +16376,17 @@ and saved as it finishes:
   task requires and the sides keep (intent question …: no): keep that
   behaviour asserted — change the code, or the case's form only — and never
   break the existing cases again nor restore the defective behaviour.
+  A KEPT group decides, before its notes are written, the run-written cases
+  it leaves failing that nothing of the round decided (DESIGN §8 *A
+  run-written case a kept round leaves failing is decided before it is
+  handed on*, #998): `_redrive_kept_run_undecided(newv, breaks, settled,
+  keeps) -> list[dict]` returns, in `newv["new"]` order, the `form: run`
+  breaks with a `rev` that are not in `settled` nor `keeps`, or `[]` when
+  there are none or `_redrive_break_judged` refuses them; when non-empty,
+  `_redrive_judged_run_licence(st, caps, models, efforts, cases,
+  _redrive_restored_sides(st, ge["base_form_fixed"]), defect_sides)` runs
+  as the `_redrive_step` named `kept_run_case_licence` on `post_sha`, and
+  its licences join `keeps` for `_redrive_break_note`.
   Otherwise, when any pinned case
   remains and the group is to
   be rolled back: if `_redrive_break_judged(pinned) -> bool` (at most

@@ -32,7 +32,7 @@ import subprocess
 from pathlib import Path
 
 from tests.conftest import run_git_cwd_first_stdout as _git
-from tests.test_base_form_redrive import CASE_A, PIN, _world
+from tests.test_base_form_redrive import CASE_A, CASE_B, CASE_C, PIN, _world
 
 RUN_REL = "src/companion.test.ts"
 RUN_CASE = f"{RUN_REL} :: stores the companion"
@@ -59,12 +59,13 @@ def _verdict(status: str = "both_can_hold", **kw) -> dict:
 
 
 def _keeping_world(leerie, tmp_path, monkeypatch, *, answer: str = "yes",
-                   verdicts: list[dict] | None = None):
+                   verdicts: list[dict] | None = None,
+                   cases: tuple = (CASE_A,), also_new: tuple = ()):
     """Base-form World (CASE_A fails in its base form until src/a.ts says
     PINNED) plus a test the run itself wrote, `src/companion.test.ts`, whose
     case fails once src/a.ts no longer says STORED — the #750 shape: the
     round that restores the base case breaks only the run's own case."""
-    w = _world(leerie, tmp_path, monkeypatch)
+    w = _world(leerie, tmp_path, monkeypatch, cases=cases)
     (w.staging / RUN_REL).write_text(RUN_SRC)
     _git(w.staging, "add", RUN_REL)
     _git(w.staging, "commit", "-qm", "the run's own test")
@@ -80,7 +81,9 @@ def _keeping_world(leerie, tmp_path, monkeypatch, *, answer: str = "yes",
         a = _git(staging, "show", "HEAD:src/a.ts")
         t = _git(staging, "show", f"HEAD:{RUN_REL}")
         if "STORED" in t and "STORED" not in a:
-            out.update(new=[RUN_CASE], files={RUN_CASE: RUN_REL},
+            out.update(new=[RUN_CASE, *also_new],
+                       files={RUN_CASE: RUN_REL,
+                              **{c: c.split(" :: ")[0] for c in also_new}},
                        unmeasured=False)
         return out
     monkeypatch.setattr(leerie, "_ratchet_exec", exec_)
@@ -171,18 +174,85 @@ def test_a_resolver_no_hands_the_case_back(leerie, tmp_path, monkeypatch):
     assert _git(w.staging, "rev-parse", "HEAD") == start
 
 
-def test_an_unsettled_task_verdict_asks_nothing(leerie, tmp_path,
-                                                monkeypatch):
-    """No verified answer that the base case and the task both hold: the
-    base case's rank over the run's test is not established, nothing is
-    asked, and the old rule stands."""
+def test_an_unsettled_task_verdict_still_asks(leerie, tmp_path,
+                                              monkeypatch):
+    """#998: a restored case whose task verdict is `unsettled` is still a
+    side — the base-form rule holds it on the tree that ships. The run's
+    case is asked about, and the `yes` changes it in the same round, which
+    is kept. On main nothing was asked and the round was rolled back; in
+    the run it was kept on its restores and the case handed on undecided.
+    The question claims no judge's finding for the unsettled case."""
     w = _keeping_world(leerie, tmp_path, monkeypatch,
                        verdicts=[_verdict("unsettled")])
-    w.edits = [_restore, _restore]
+    w.edits = [_restore, _agree]
     w.run()
     g = _group(w)
-    assert w.resolved == []
-    assert g["rolled_back"] and "run_test_change" not in g
+    [r] = w.resolved
+    q = r["user_prompt"]
+    assert RUN_CASE in q and CASE_A in q
+    assert "can both hold" not in q
+    assert "derive the companion when the file is read back" not in q
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert g["new_failures"] == []
+    ch = g["run_test_change"]
+    assert (ch["cases"], ch["base_cases"]) == ([RUN_CASE], [CASE_A])
+    assert _git(w.staging, "show", f"HEAD:{RUN_REL}") == RUN_AGREES.rstrip()
+
+
+def _mixed_kept_world(leerie, tmp_path, monkeypatch, answer: str):
+    """A round that restores three base cases and breaks the run's case and
+    one more test: the same-round route is closed (not every new failure is
+    the run's), and rule 4 keeps it on its restores (3 > 2) — #998's
+    shape, where the run's case was left failing and handed on."""
+    other = "src/other.test.ts :: another test"
+    w = _keeping_world(leerie, tmp_path, monkeypatch, answer=answer,
+                       verdicts=[_verdict("unsettled", case=c)
+                                 for c in (CASE_A, CASE_B, CASE_C)],
+                       cases=(CASE_A, CASE_B, CASE_C), also_new=(other,))
+    w.edits = [_restore]
+    w.run()
+    return w
+
+
+def _handed(w) -> dict:
+    [n] = [n for n in w.st.data["delivery_redrive"]["pending_controls"]
+           if n["key"] == RUN_CASE]
+    return n
+
+
+def test_a_kept_round_decides_the_run_case_it_leaves_failing(
+        leerie, tmp_path, monkeypatch):
+    """#998: the kept round asks the intent question about the run's case
+    it leaves failing before handing it on, and the `yes` is the note: the
+    case changes to agree with the restored cases. On main nothing was
+    asked and the note promised a judgment that never came."""
+    w = _mixed_kept_world(leerie, tmp_path, monkeypatch, "yes")
+    g = _group(w)
+    assert not g.get("rolled_back"), g.get("rollback_reason")
+    assert sorted(g["base_form_fixed"]) == sorted([CASE_A, CASE_B, CASE_C])
+    assert RUN_CASE in g["new_failures"]
+    assert "run_test_change" not in g
+    [r] = w.resolved
+    q = r["user_prompt"]
+    assert RUN_CASE in q and all(c in q for c in (CASE_A, CASE_B, CASE_C))
+    d = _handed(w)["detail"]
+    assert "orchestrator judges" not in d
+    assert "(intent question intent-base-form-run-" in d and ": yes)" in d
+    assert "Change this test case to agree with the existing test" in d
+    assert all(c in d for c in (CASE_A, CASE_B, CASE_C))
+
+
+def test_a_kept_round_s_no_hands_the_case_back_to_keep(
+        leerie, tmp_path, monkeypatch):
+    """The resolver's `no`: the run's case asserts what the task requires,
+    so the next fixer keeps what it asserts and makes it hold again."""
+    w = _mixed_kept_world(leerie, tmp_path, monkeypatch, "no")
+    assert not _group(w).get("rolled_back")
+    assert len(w.resolved) == 1
+    d = _handed(w)["detail"]
+    assert "orchestrator judges" not in d
+    assert ": no): both must hold" in d
+    assert "Keep the behaviour it asserts" in d
 
 
 def test_the_latest_answered_task_verdict_decides(leerie):
@@ -197,9 +267,13 @@ def test_the_latest_answered_task_verdict_decides(leerie):
     assert [c["id"] for c in cases] == [RUN_CASE]
     assert [v["status"] for v in kept] == ["both_can_hold"]
     assert defects == []
+    # A later verdict that is not `both_can_hold` leaves the case a side
+    # with no judge's evidence; it never closes the question (#998).
     st.data["task_contradiction_verdicts"].append(_verdict("exclusive"))
-    assert leerie._redrive_judged_run_cases(
-        st, newv, [CASE_A], breaks, []) == ([], [], [])
+    cases, kept, _ = leerie._redrive_judged_run_cases(
+        st, newv, [CASE_A], breaks, [])
+    assert ([c["id"] for c in cases], kept) == ([RUN_CASE],
+                                                [{"case": CASE_A}])
 
 
 def test_only_a_break_wholly_of_the_run_s_cases_is_licensed(leerie):
@@ -220,9 +294,13 @@ def test_only_a_break_wholly_of_the_run_s_cases_is_licensed(leerie):
              ["src/held.test.ts"]) == ([], [], [])
     assert f(st, {"new": [RUN_CASE]}, [], [run], []) == ([], [], [])
     assert f(st, {"new": []}, [CASE_A], [run], []) == ([], [], [])
-    # A restored case with no verdict at all: no licence.
-    assert f(st, {"new": [RUN_CASE]}, [CASE_A, "src/a.test.ts :: other"],
-             [run], []) == ([], [], [])
+    # A restored case with no verdict at all is a side all the same,
+    # without evidence (#998).
+    nov = "src/a.test.ts :: other"
+    cases, kept, _ = f(st, {"new": [RUN_CASE]}, [nov, CASE_A], [run], [])
+    assert [c["id"] for c in cases] == [RUN_CASE]
+    assert [(v["case"], v.get("status")) for v in kept] == [
+        (nov, None), (CASE_A, "both_can_hold")]
     # Past the judge's bound: no licence.
     many = [{"id": f"{RUN_REL} :: c{i}", "file": RUN_REL, "rev": "r",
              "form": "run"} for i in range(leerie._REDRIVE_CONTEST_TESTS_MAX
@@ -356,6 +434,27 @@ def test_a_licensed_follow_up_must_still_keep_the_base_lines_it_found(
     assert kept(BASE_TEST, RUN_FORM, RUN_FORM + "x\n",
                 own_lines=True) is True
     assert kept(BASE_TEST, BASE_TEST, None, own_lines=True) is False
+
+
+def test_the_question_shows_judge_evidence_only_for_judged_sides(leerie):
+    """#998: of two restored sides, one carries a `both_can_hold` verdict and
+    one none. Both are named as restored; the judge's finding and evidence
+    are claimed for the judged one alone."""
+    own = {"id": RUN_CASE, "file": RUN_REL, "rev": "r", "form": "run"}
+    q = leerie._redrive_judged_run_question(
+        own, [{"case": CASE_B}, _verdict()])
+    assert f"`{CASE_B}`" in q and f"`{CASE_A}`" in q
+    judged = q.split("An independent judge found that ")[1].split(
+        "can both hold")[0] + "can both hold"
+    assert judged == (f"what the task's words the judge read ask and each "
+                      f"of `{CASE_A}` can both hold")
+    assert "derive the companion when the file is read back" in q
+    # All judged: the sentence over every case; none judged: no sentence.
+    assert ("what those words of the task ask and each existing case can "
+            "both hold") in leerie._redrive_judged_run_question(
+                own, [_verdict()])
+    assert "independent judge" not in leerie._redrive_judged_run_question(
+        own, [{"case": CASE_B}])
 
 
 def test_the_run_s_rewrite_of_a_base_case_is_named_as_such(leerie):
