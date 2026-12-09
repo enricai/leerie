@@ -8147,6 +8147,25 @@ re-asks at most once; `_falsifier_conceded` reads the fields, never
 `_falsifier_conceded` returning False, 5 of 6 fail (the no-concession
 control passes).
 
+`tests/test_falsifier_reading_items.py` (6 tests; DESIGN §8 *A falsifier
+is asked only what a probe can observe*, #947). Through the real
+`_run_delivery_detection`, only `claude_p` stubbed: an item every
+observability sample typed `reading` draws no falsifier call (sample or
+re-ask) while the behaviour item beside it draws all three samples; its row
+keeps the cited judge's `met` and carries `falsifier_not_asked: "reading"`;
+`delivery_gate.observability.reading_only` names it; the observability
+samples run before any falsifier sample. A split vote (two `reading`, one
+`test_command`) and a failed observability sample each keep the item asked.
+The rule `_observability_reading_only`: every part from every one of
+`OBSERVABILITY_SAMPLES` samples; a mixed item, a part or item a sample left
+out, a failed sample and fewer samples all keep the item asked.
+`_falsifier_reading_only` leaves out an item carrying a test outcome (a
+mixed `part_checks` item and a `test_id_diff` one), and a record without
+`reading_only` leaves every item asked. The re-drive's real
+`_redrive_falsify_met` hands `_falsify_items` the behaviour item only. All 6
+fail on the commit before the rule; with only the two exclusions undone
+(detection's `asked` and the re-drive's `todo`), 2 of 6 fail.
+
 `tests/test_probe_tradeoff.py` (15 tests; DESIGN §8 *A new probe that pulls
 against a kept probe is a trade-off, not unmet evidence*, #793), through the
 real `_run_delivery_detection` / `_falsify_items` and the re-drive's

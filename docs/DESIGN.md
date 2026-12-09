@@ -17262,7 +17262,9 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   held-out acceptance gate, on the tree that ships, every item the
   judge is asked about (never an `external` item, never an
   `untouched_paths` or `passing_command` item — code and the PR's
-  "needs human verification" own those) gets up to `falsifier_samples` (3)
+  "needs human verification" own those — and never an item that is only
+  the files' own text, *A falsifier is asked only what a probe can
+  observe*, below) gets up to `falsifier_samples` (3)
   independent `falsifier` samples. Each runs in a checkout of the
   final commit, kept for the run and moved there (*The falsifier's
   checkouts are kept too*), with dependencies installed (and, on a Prisma
@@ -17650,7 +17652,9 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   scope. Each reason re-asks a sample at most once, so a sample re-asked
   for its missing probe whose next answer concedes is asked once more;
   whatever it answers after that is its answer, recorded with what it
-  conceded. Measured (#660, leerie 0.113.43, one run): at the first
+  conceded. An item the falsifier is not asked about draws no sample,
+  so neither re-ask can fire for it (*A falsifier is asked only what a
+  probe can observe*). Measured (#660, leerie 0.113.43, one run): at the first
   detection, every sample of four tree-verifiable items answered
   `could_not_demonstrate`, each `reason` recording the gap — a quoted
   literal the tree splits, media the item names left untested, a case
@@ -17758,9 +17762,10 @@ on the broken tree as well. The repository's mobile browser suite existed
 command does not run it, and CI parity leaves a browser check to a human
 (`left_to_test_axis`, `browser` in `CI_EXTERNAL_REQUIRES`).
 
-So after the falsifier, an `observability_judge` types every part of every
-item the falsifier was asked about (the classifier's `parts`, or the item
-as its one part): `reading` (a fact about the files), `test_command` (a
+So before the falsifier, an `observability_judge` types every part of every
+item the falsifier would be asked about but a "no regressions" one (the
+classifier's `parts`, or the item as its one part): `reading` (a fact about
+the files), `test_command` (a
 behaviour a test the test command runs, in its environment, could exercise
 and would fail on), or `neither`, with what it needs —
 `rendering_engine` (layout, what is visible on screen, viewport, hover,
@@ -17801,7 +17806,47 @@ one "responsive UI" clause) was not flagged, which leaves today's verdict.
 What this does not do: it makes no run able to see layout. A repository
 whose test command itself drives a real browser types `test_command`, and
 the rule never fires there. A repository whose CI runs a browser suite gets
-that suite as a third channel when it runs here (next).
+that suite as a third channel when it runs here (*A repository's browser
+suite is a channel the run provisions*, below).
+
+**A falsifier is asked only what a probe can observe.** The falsifier is a
+runtime probe through a public entry point: it can show an item unmet only
+by a behaviour the probe exercises. An item that is only the files' own
+text — what the change names, adds or leaves out, that a test for some
+input exists, how the work was done — gives such a probe nothing to
+exercise. The cited judge settles it by reading the diff, and code by the
+typed citations it re-runs (`ABSENT_ADDED`, `UNCHANGED`, *Code settles what
+code can*). The same typing says which items those are: an item every part
+of which every one of the `OBSERVABILITY_SAMPLES` samples typed `reading`
+draws no falsifier sample, so neither re-ask fires for it (*One re-ask*).
+Unanimity is the bar because the rule withdraws a check: a split vote, a
+failed sample or any part typed otherwise keeps the item asked, as before.
+An item carrying a test outcome (`_test_outcome_claim`) is asked whatever
+its typing, since its regression probe exercises the start's behaviour (*A
+test outcome is the failing-test-ID diff's to settle*). The decision is the
+typed votes, aligned by item and part index, never the item's prose. It
+stops at the item: a mixed item whose other parts a probe can observe is
+asked whole, because the falsifier's `untested_scope` spans and the judge's
+unmet parts are free text with no part index, and matching them to typed
+parts would be reading prose (§12). A `reading` part is a fact about the
+files whatever the commit, so the re-drive's re-check, which re-judges such
+an item on the moved head, does not falsify it either (*Every item the tree
+that ships reports met passed detection's bar on it*). Measured (#947, run
+b1901421, leerie 0.113.197, outcome `done`): three items about the
+change's text — no name from the report anywhere in the fix, and a test for
+each of two functions with a given input — took 15 of detection's 36
+falsifier calls and 636 of its 1,786 worker-seconds; every answer was
+`could_not_demonstrate`, and item 0's samples each ran the full re-ask chain
+(no probe, then a concession about spans no entry point reaches). Every
+observability sample typed those three items and the run's "fix the root
+cause" item `reading`. Over the 9 runs saved on the bench host that carry
+an observability typing (2026-12-09), 32 items were typed `reading` by
+every sample and no falsifier sample confirmed any of them. The no-work
+falsifier at the run's start (*No work rests on the bar a met item has*) is
+unchanged: no typing exists before it. The judge's own part `kind` was not
+used: it types `static` whatever it decided by reading code, behaviour
+included (a "no pseudo-header is copied into emitted headers" item,
+`static` on all nine of its parts).
 
 **A repository's browser suite is a channel the run provisions.** *Built
 2026-11-09 (lane BR).* The rule above made the responsive task honest — its
@@ -20072,8 +20117,11 @@ meets three conditions (`_redrive_met_unread`):
   on*).
 
 Each one is re-checked there as a routed item is: re-judged by the cited
-judge, then falsified afresh. A confirmed sample makes it unmet, with the
-probe as its evidence. A judge that crashes leaves it unverified
+judge, then falsified afresh — but an item the run's observability typing
+found to be only the files' own text, which the falsifier is never asked
+about (*A falsifier is asked only what a probe can observe*). A confirmed
+sample makes it unmet, with the probe as its evidence. A judge that crashes
+leaves it unverified
 (`unknown`, listed for a human, the verdict not re-keyed to that commit),
 never met.
 

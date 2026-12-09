@@ -86307,20 +86307,66 @@ def _observability_unobservable(samples: list[dict | None],
     return out
 
 
+def _observability_reading_only(samples: list[dict | None],
+                                payload: list[dict]) -> list[int]:
+    """The items of `payload` every part of which each of
+    `OBSERVABILITY_SAMPLES` samples typed `reading`: only the files' own
+    text, which no runtime probe can show unmet, so the falsifier is not
+    asked about them (DESIGN §8 *A falsifier is asked only what a probe can
+    observe*). Unanimous, because it withdraws a check: a failed sample
+    (None), a missing answer or any other type keeps the item asked."""
+    known = {e["item_index"]: {p["part_index"] for p in e["parts"]}
+             for e in payload}
+    reading: dict[int, list[set[int]]] = {i: [] for i in known}
+    for smp in samples:
+        got: dict[int, set[int]] = {i: set() for i in known}
+        if isinstance(smp, dict):
+            for ent in smp.get("items") or []:
+                if (not isinstance(ent, dict)
+                        or ent.get("item_index") not in known):
+                    continue
+                i = ent["item_index"]
+                for p in ent.get("parts") or []:
+                    if (isinstance(p, dict) and p.get("observable")
+                            == "reading" and p.get("part_index") in known[i]):
+                        got[i].add(p["part_index"])
+        for i in known:
+            reading[i].append(got[i])
+    return sorted(i for i, per in reading.items()
+                  if known[i] and len(per) >= OBSERVABILITY_SAMPLES
+                  and all(s == known[i] for s in per))
+
+
+def _falsifier_reading_only(st: "State", normalized: list[dict]) -> set[int]:
+    """The items the falsifier is not asked about because the run's
+    observability typing found every part of them `reading`
+    (`delivery_gate.observability.reading_only`) — less any item carrying a
+    test outcome, whose regression probe exercises the start's behaviour
+    (DESIGN §8 *A falsifier is asked only what a probe can observe*). A
+    `reading` part is a fact about the files whatever the commit, so the
+    record is read on any commit; one without the key leaves every item
+    asked."""
+    rec = (st.data.get("delivery_gate") or {}).get("observability") or {}
+    return {i for i in rec.get("reading_only") or []
+            if not _test_outcome_claim(normalized[i])}
+
+
 async def _observability_verdicts(st: "State", caps: dict, models: dict,
                                   efforts: dict, *, staging: Path, sha: str,
                                   task: str, normalized: list[dict],
                                   indices: list[int]) -> dict:
-    """`{sha, unobservable: {item_index: [part, ...]}, samples}` for the
-    commit `sha`, cached in `delivery_gate.observability` and reused only on
-    that commit. Advisory: a judge that fails leaves every part observable,
-    so the verdicts stand as the detectors left them."""
+    """`{sha, unobservable: {item_index: [part, ...]}, reading_only:
+    [item_index, ...], samples}` for the commit `sha`, cached in
+    `delivery_gate.observability` and reused only on that commit. Advisory:
+    a judge that fails leaves every part observable and every item asked of
+    the falsifier, so the verdicts stand as the detectors left them."""
     gate = st.data.get("delivery_gate") or {}
     rec = gate.get("observability")
     if isinstance(rec, dict) and rec.get("sha") == sha:
         return rec
     if not indices:
-        return {"sha": sha, "unobservable": {}, "samples": 0}
+        return {"sha": sha, "unobservable": {}, "reading_only": [],
+                "samples": 0}
     payload = _observability_payload(normalized, indices)
     user = _observability_user_prompt(
         task, payload, resolve_blt(st.repo_root).get("test"),
@@ -86347,7 +86393,9 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
                                      for n in range(OBSERVABILITY_SAMPLES)])
     found = _observability_unobservable(list(samples), payload, staging)
     rec = {"sha": sha, "samples": sum(1 for s in samples if s is not None),
-           "unobservable": {str(i): v for i, v in found.items()}}
+           "unobservable": {str(i): v for i, v in found.items()},
+           "reading_only": _observability_reading_only(list(samples),
+                                                       payload)}
     gate = dict(st.data.get("delivery_gate") or {})
     gate["observability"] = rec
     st.data["delivery_gate"] = gate
@@ -86542,20 +86590,9 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                       if isinstance(d, dict)}
     f_idx = [i for i, it in enumerate(normalized)
              if _falsifier_item(it) and i not in reused]
-    try:
-        fmeta = await _falsify_items(
-            st, caps, models, efforts, sha=sha, normalized=normalized,
-            indices=f_idx,
-            parts_by_idx={i: (details_by_idx.get(i) or {}).get(
-                "unmet_parts") or [] for i in f_idx},
-            progress=progress)
-    except Exception as e:
-        # Advisory: a broken falsifier setup leaves the judge's verdict.
-        log(f"  delivery detection: falsifier raised {type(e).__name__}: "
-            f"{e} — judge verdict only")
-        fmeta = {"enabled": False, "skipped": f"{type(e).__name__}: {e}"}
-    if fmeta.get("skipped"):
-        log(f"  delivery detection: falsifier not run — {fmeta['skipped']}")
+    # The typing runs first: it says which items are only the files' own
+    # text, which the falsifier is not asked about (DESIGN §8 *A falsifier
+    # is asked only what a probe can observe*).
     try:
         obs = await _observability_verdicts(
             st, caps, models, efforts, staging=staging, sha=sha,
@@ -86569,6 +86606,26 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
         log(f"  delivery detection: observability judge raised "
             f"{type(e).__name__}: {e} — every part counted observable")
         obs = {"unobservable": {}}
+    text_only = _falsifier_reading_only(st, normalized) & set(f_idx)
+    if text_only:
+        log(f"  delivery detection: falsifier not asked about "
+            f"{len(text_only)} item(s) every observability sample typed "
+            "only the files' own text — the cited judge settles them")
+    asked = [i for i in f_idx if i not in text_only]
+    try:
+        fmeta = await _falsify_items(
+            st, caps, models, efforts, sha=sha, normalized=normalized,
+            indices=asked,
+            parts_by_idx={i: (details_by_idx.get(i) or {}).get(
+                "unmet_parts") or [] for i in asked},
+            progress=progress)
+    except Exception as e:
+        # Advisory: a broken falsifier setup leaves the judge's verdict.
+        log(f"  delivery detection: falsifier raised {type(e).__name__}: "
+            f"{e} — judge verdict only")
+        fmeta = {"enabled": False, "skipped": f"{type(e).__name__}: {e}"}
+    if fmeta.get("skipped"):
+        log(f"  delivery detection: falsifier not run — {fmeta['skipped']}")
     unobservable = obs.get("unobservable") or {}
     unobservable_rows: dict[int, dict] = {}
     judge_unmet = {u.get("item_index"): u for u in (judged.get("unmet") or [])
@@ -86650,6 +86707,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                 evidence.append(str(ju["evidence"]))
                 evidence_by[by[-1]] = str(ju["evidence"])[:1200]
         fi = fitems.get(str(i))
+        if i in text_only:
+            row["falsifier_not_asked"] = "reading"
         if isinstance(fi, dict) and fi.get("confirmed"):
             by.append("falsifier")
             s_ = next((x for x in fi.get("samples") or []
@@ -96567,10 +96626,14 @@ async def _redrive_falsify_met(st: "State", caps: dict, models: dict,
     cannot run leaves the re-check's verdict, as at detection."""
     normalized = [_delivery_norm_item(it)
                   for it in st.data.get("required_items") or []]
+    # An item only the files' own text is the re-judge's alone, as at
+    # detection (DESIGN §8 *A falsifier is asked only what a probe can
+    # observe*).
+    text_only = _falsifier_reading_only(st, normalized)
     todo = [i for i, v in sorted(out.items())
             if not v.get("unmet") and not v.get("unknown")
             and not v.get("crashed") and 0 <= i < len(normalized)
-            and _falsifier_item(normalized[i])]
+            and _falsifier_item(normalized[i]) and i not in text_only]
     sha = await _branch_head_sha(str(staging)) if todo else None
     if not sha:
         return
