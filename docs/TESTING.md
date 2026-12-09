@@ -13095,6 +13095,34 @@ behaviour tests fail; with only the follow-up's gate call removed, its
 test fails; with the ratchet's reuse removed three fail, each on the
 measurement the ratchet then repeats.
 
+## The lines a check's fixer is handed are the commit's own (#911)
+
+A round's commit turned a Biome lint gate red on a formatting error, and the
+re-ask handed its worker five copies of a `noNonNullAssertion` warning's help
+text — the first lines naming "error" in the commit's log, which the start's
+passing run printed just as often — under "new with your commit". The real
+diagnostic named a file but not the word "error". The worker fixed the wrong
+code and the round was rolled back.
+`tests/test_ci_reask_lines_are_the_commits.py` drives the real
+`_ci_round_regressions` over a real git repo, with a real check script printing
+that shape (20 warnings whose positions move with the edit, each followed by
+the help text) and real B\* reruns; only the broker cgroup and the
+host-pressure gate are stubbed. Pinned: the worker is handed the line naming
+the file the commit broke, the error count and the formatter's line, in that
+order, and nothing the start printed, and `_ci_broke_text` names that line
+(`test_the_worker_is_handed_the_commits_diagnostic_not_the_bases_prose`); a
+tool that capped its own output below the diagnostic is handed only what the
+commit printed and the start did not, with `MERGE_CHECK_UNLOCATED` after it in
+the re-ask and in the re-drive's `control_regression` note
+(`test_a_tool_that_hid_its_diagnostic_is_said_plainly`); plus `_ci_new_lines`
+over a tree's absolute paths and moved positions, a repeated line's extra
+copy, a link, a directory and paths outside the tree, the check's own
+directory, and a log identical to the start's. On origin/main all seven fail
+(the two behaviour tests on the help text handed as the lines); with the
+start's lines not subtracted, five fail.
+`tests/test_kept_rounds_keep_merge_checks_green.py`'s pure test of the
+selection moved to `_ci_new_lines`.
+
 ## The base's merge checks run beside the waves (#830)
 
 DESIGN §9 *The base's merge checks run beside the waves*. On one finished

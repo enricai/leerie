@@ -24977,9 +24977,10 @@ round changed. A coverage threshold is the round's when it fires on the
 commit and did not fire on the start. Either way the start's values come
 from its kept measurement, or are measured when none is kept. A check
 the round broke resets the round to its own start through the one
-restore, with a reason naming each check and its first error line.
-In a re-drive the group's later groups get a typed `control_regression`
-note: the check, its command, and the first error lines of its red run.
+restore, with a reason naming each check and the first line its commit
+printed that the start did not (*The lines a check's fixer is handed are
+the commit's own*, below). In a re-drive the group's later groups get a
+typed `control_regression` note: the check, its command, and those lines.
 That is the kind for behaviour an earlier attempt broke and was reverted,
 so the note says to keep the check passing. A round rolled back for a
 check runs no item judge, since the tree will not stand. The checks
@@ -25033,7 +25034,8 @@ exactly as the ratchet does (`_merge_check_gate` over `_ci_round_regressions`: B
 against the round's start, so a check already red there is not the
 round's). For each check the round broke, the same worker is asked again —
 its CLI session resumed, one note naming each check, its command and
-directory, and the first error lines of its red run: fix it in the change,
+directory, and the lines its run printed on the commit and not on the
+start (*The lines a check's fixer is handed are the commit's own*): fix it in the change,
 never by disabling, skipping or weakening the check or its configuration,
 and commit. At most `merge_check_reasks` (2) re-asks; each is a worker,
 and a re-ask that crashes, or a worker with no session, spends its
@@ -25060,6 +25062,44 @@ gate's measurement. A round its checks reject pays for no test stage,
 whatever the checks cost; a round its tests reject now pays one
 measurement it skipped before. A re-ask pays a worker turn and, when it
 commits, one more measurement. A run with no gating check pays nothing.
+
+**The lines a check's fixer is handed are the commit's own.** *Issue
+#911.* **Invariant:** the output a round's worker (and a rollback reason,
+and a later group's `control_regression` note) is shown for a gate its
+commit turned red is output the commit's run of that check printed and
+the start's passing run of the same check did not. Lines that name a file
+in the commit's tree come first. When none does, the note says plainly
+that the check fails only on the commit and that its output does not show
+where. Base-shared text is never presented as new.
+
+*Root cause.* The lines were the first five of the commit's log that
+contained the word "error", read from the commit's log alone. B\* had
+just run the same check on the start, and that run passed, but its log
+was not consulted. Linters print explanatory prose on every diagnostic,
+warnings included. In one live run a Biome check went red on a round's
+formatting error. The worker was handed, three times, five copies of a
+`noNonNullAssertion` warning's help sentence ("…fails with an error that
+the compiler could not catch"). The start's log printed it 20 times too,
+and exited 0. The real diagnostic named a file but not the word "error",
+and on two of the three measurements the tool had capped its own output
+below it. The worker edited the wrong code, then reverted. The round,
+two re-asks and three B\* confirmations (about 33 minutes) were rolled
+back, and the round's fix with them.
+
+*The rule.* B\* keeps the log of the start's passing rerun of each check
+it confirms. The commit's log and that log are compared as multisets of
+mechanical tool-output lines. Each side is read without colour codes,
+blank lines or leerie's own header, with its own tree's absolute path
+made relative, and compared with whitespace flattened and every digit run
+masked. The digits are positions, counts and timings an edit moves: a
+warning the edit only shifted is still the start's, and a repeated line's
+extra copies stay. A commit line is dropped while the start still has an
+unmatched line like it. Of what remains, lines naming a regular file in
+the commit's tree beneath the check's directory come first (reached
+without following a link). Then come lines naming an error, then the
+rest, each in log order, up to five. Nothing here reads a tool's name,
+flags or format: the same comparison serves every check and every
+language.
 
 **Cost, and what makes it cheaper.** Each commit's raw measurement is kept
 (`ci_parity.measured`, the last four commits). The next round's start and
