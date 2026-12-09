@@ -71,7 +71,7 @@ def test_probes_note_mirrors_the_prompt(leerie):
         [{"kind": "unmet_item", "item": "an item",
           "probe": {"file": "probe.test.ts", "case_name": "c",
                     "assertion_quote": "a", "reason": "r"}}],
-        rnd=1, rounds=2, merged=[], held_names=[], defect_shape="",
+        rnd=1, merged=[], held_names=[], defect_shape="",
         selfcheck=None)
     n = " ".join(note.split())
     assert "that is not a reason to withhold the change: commit it anyway" in n

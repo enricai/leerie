@@ -128,7 +128,7 @@ def test_withheld_probes_reads_only_typed_fields(leerie):
 
 
 def _note(leerie, notes: list[dict]) -> str:
-    return leerie._redrive_note(notes, rnd=1, rounds=2, merged=[],
+    return leerie._redrive_note(notes, rnd=1, merged=[],
                                 held_names=[], defect_shape="",
                                 selfcheck=None)
 

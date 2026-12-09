@@ -127,13 +127,13 @@ def test_the_note_names_a_commit_range_or_no_commit(leerie):
             "previous_attempts": [
                 {"round": 1, "group": 0, "pre_sha": "a1", "post_sha": "b1"},
                 {"round": 2, "group": 1, "pre_sha": "c2", "post_sha": "c2"}]}
-    text = leerie._redrive_note([note], rnd=3, rounds=4, merged=[],
+    text = leerie._redrive_note([note], rnd=3, merged=[],
                                 held_names=[], defect_shape="",
                                 selfcheck=None)
     assert '"read_it": "git diff a1 b1"' in text
     assert '"made_no_commit": true' in text
     assert "PREVIOUS ATTEMPTS:" in text
     plain = leerie._redrive_note([{**note, "previous_attempts": []}], rnd=3,
-                                 rounds=4, merged=[], held_names=[],
+                                 merged=[], held_names=[],
                                  defect_shape="", selfcheck=None)
     assert "PREVIOUS ATTEMPTS" not in plain and "read_it" not in plain

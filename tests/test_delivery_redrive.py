@@ -588,7 +588,7 @@ def test_note_typed_entries_held_names_and_selfcheck(leerie):
          _n("unmet_item", "item-0", item="do X", evidence="e" * 2000),
          _n("ci_check", "ci-lint", id="lint", why="red", command="pnpm lint",
             diagnostics=["src/a.ts\tno-unused"])],
-        rnd=2, rounds=2, merged=[{"id": "s2", "title": "B", "intent": "b"}],
+        rnd=2, merged=[{"id": "s2", "title": "B", "intent": "b"}],
         held_names=[{"name": "held case", "kind": "defect"},
                     {"name": "kept", "kind": "control"}],
         defect_shape="the shape",
@@ -596,7 +596,7 @@ def test_note_typed_entries_held_names_and_selfcheck(leerie):
                    "src": "/run/sc/sets", "run_files": ["src/a.test.ts"],
                    "name_flag": "-t"})
     head, body = note.split("\n", 1)
-    assert head.startswith("DELIVERY RE-DRIVE (round 2 of 2).")
+    assert head.startswith("DELIVERY RE-DRIVE (round 2). ")
     entries = json.loads(body[:body.index("\nMERGED")])
     assert [e["kind"] for e in entries] == ["defect", "control_regression",
                                             "unmet_item", "ci_check"]
