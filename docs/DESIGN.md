@@ -27094,7 +27094,12 @@ Two further disciplines sit at the §12 axis:
   index, typed as the file is. A defect with no `file` but an `item` is
   anchored to the item, not to code: its location is the item, and the
   item's own verdict on the tree that ships decides it (*The final
-  conformance's verdict is of the tree that ships*). A defect with neither
+  conformance's verdict is of the tree that ships*). A defect the run builds
+  from the defect contract's unmet finding carries `contract`, typed `true`,
+  in the same way: anchored to the contract, its location is the contract,
+  and the contract's own latest verdict decides it (#978). Before it, such a
+  defect had no location at all, so a `met` contract left it standing until
+  a round answered it `incorrect`. A defect with neither
   (one recorded before these fields existed, or built from a finding with no
   path and no item) has no location narrower than the tree that ships, and
   that tree is the code its answer is about: the round's `incorrect` answer
@@ -29520,10 +29525,32 @@ by the next, cannot keep.
 
 *What the re-decision judges, and how a defect leaves it* (#495). It judges
 the union of two sets, in its one round. First, the pass's standing
-defects, every one, whatever its item's verdict: they are shown to the
-conformer as typed rows with ids (`defect-<j>`), never filtered by an item
-the delivery verdict calls met — a defect still in the code on a met item
-is still a defect. Second, the review findings: the first review's, scoped
+defects anchored to code, every one, whatever its item's verdict: they are
+shown to the conformer as typed rows with ids (`defect-<j>`), never filtered
+by an item the delivery verdict calls met — a defect still in the code on a
+met item is still a defect. A standing defect anchored to a required item
+or to the defect contract (no `file`; *A defect's location is typed*) is
+not anchored to code: its claim is that the item, or the contract, is not
+delivered, and that claim is the item's or the contract's own verdict. It
+is scoped as the shown findings are, by the same verdicts, before the
+round: one whose item final delivery detection measured `met` on the tree
+that ships (its latest verdict, of that tree, its judge not crashed, the
+item not one the delivery ratchet lists unverified), or whose contract's
+latest verdict is `met`, leaves, is not shown to the round and is handed
+to no re-drive; any other is shown and stays whatever the round answers,
+unless the decision that the task does not require resolving the finding
+it records takes it out (*One finding, one decision*). The round's reading
+of it — `holds`, `incorrect`, silence — is not evidence of the kind its
+claim is about, so it never keeps it and never takes it out. Shown to the round, such a defect could only be kept by
+a bare `holds` against a `met` that three judge samples and a falsifier
+measured on that same tree, and handed to every re-drive round as a defect
+no round could find (#978): a re-decision never keeps a verdict the item's
+or the contract's latest verdict has overturned, whichever store holds it.
+Scoping it before the round, not after, is what keeps that from taking
+anything else with it: a row the round would link to it, or a new row the
+restatement judge would name it for, would be absorbed into it as its one
+row (*One finding, one decision*; *Every row a re-decision adds is asked
+first*), and would leave with it. Second, the review findings: the first review's, scoped
 as above, and the verified findings of the review of the tree that ships
 that the first review did not make (`prs-<k>`), **never scoped**. The
 scope exists for a finding made on an earlier tree, which the re-drive may
@@ -29591,24 +29618,32 @@ shown it, does not answer it and the code it was found on is gone from the
 shipped tree —
 every verified review quote at its location is no longer in that file or,
 when no review quote is at its location, the file it names differs from the
-file on the pass's own tree; or, for a defect anchored to a required item
-(no `file`, an `item`), the round, shown it, does not report it and final
-delivery detection measured that item `met` on the tree that ships — its
-latest verdict, of that very tree, its judge not crashed and the item not
-one the delivery ratchet lists unverified. Only `met` counts: `unknown`,
-`external`, `unmet`, a met of some parts only, or a verdict of an earlier
-tree keeps it. Without this exit such a defect has nothing a fix can
-change: no file to edit, no quote to remove, so it stood on every later
-tree and the re-drive drove it every round without end (#776). It is no
-exception to *a defect still in the code on a met item is still a defect*:
-that is of a defect anchored to code, whose evidence is the code; an
-item-anchored defect is the claim that the item is not delivered, and its
-evidence is that item's measured verdict. A defect with no location has
+file on the pass's own tree. A defect anchored to a required item (no
+`file`, an `item`) or to the defect contract (no `file`, `contract`) has
+none of these exits: it is decided before the round, as above, by final
+delivery detection's `met` of that item on the tree that ships, or by the
+contract's latest verdict `met`. Only `met` counts: `unknown`, `external`,
+`unmet`, a met of some parts only, or an item verdict of an earlier tree
+keeps it. Without that exit such a defect has nothing a fix can change: no
+file to edit, no quote to remove, so it stood on every later tree and the
+re-drive drove it every round without end (#776) — and while the exit
+required the round to be silent too, a round answering `holds`, quoting
+nothing but the name of the function the item's old verdict called
+unchanged, kept it the same way (#978). It is no exception to *a defect
+still in the code on a met item is still a defect*: that is of a defect
+anchored to code, whose evidence is the code; an item-anchored defect is
+the claim that the item is not delivered, and its evidence is that item's
+measured verdict. The contract is read last by the delivery recheck — no
+judge reads it on a later tree — so its latest verdict is the recheck's,
+the same verdict that already decides whether the round is shown the
+contract's finding at all (above); a contract-anchored defect is decided
+by that verdict for the same reason the finding is. A defect with no location has
 no code exit and no item: an unanswered one stays, and an `incorrect`
 answer the adjudication decides `no` is its one way out (#803, #972). The
 run's log tells answered from unanswered apart — an `incorrect` answer is
-logged with its question's decision, or, for an item-anchored defect, as
-answered with its item not measured met, never as not answered. The code
+logged with its question's decision, never as not answered — and logs a
+defect anchored to an item or to the contract by that verdict, whatever
+the round answered. The code
 exits are mechanical, on the typed `file` (and lines, where it has them)
 and quotes, never on `where` (§9 *A defect's location is typed*); the quoted code changing is not by itself evidence a
 defect went away (below), which is why it counts only with the round, shown
