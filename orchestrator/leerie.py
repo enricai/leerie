@@ -87468,14 +87468,8 @@ def _redrive_location_owners(staging: Path, rec: dict,
             continue
         if not isinstance(e_, int) or isinstance(e_, bool) or e_ < s_:
             e_ = s_
-        r = subprocess.run(["git", *_tree_git_args(staging),
-                            "--literal-pathspecs", "blame", "-L",
-                            f"{s_},{e_}", "--porcelain", "HEAD", "--", path],
-                           capture_output=True, text=True, check=False)
-        if r.returncode != 0:
-            continue
-        blamed = {ln.split()[0] for ln in r.stdout.splitlines()
-                  if re.match(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}) \d+ \d+", ln)}
+        blamed = _blamed_commits(_tree_git_args(staging), "HEAD", path,
+                                 s_, e_)
         owners = [sid for sid, cs in commits().items() if blamed & cs]
         if blamed & run_written():
             owners += ([sid for sid in subfiles if path in files_of(sid)]
@@ -87486,6 +87480,20 @@ def _redrive_location_owners(staging: Path, rec: dict,
             if whole & files_of(sid) and sid not in out:
                 out.append(sid)
     return [sid for sid in subfiles if sid in out]
+
+
+def _blamed_commits(git_args: list[str], rev: str, path: str, lo: int,
+                    hi: int) -> set[str]:
+    """The commits that wrote lines `lo`-`hi` of `path` at `rev`: git
+    blame's porcelain headers, in the repository `git_args` names. Empty
+    when git names none (no such file or lines at `rev`)."""
+    r = subprocess.run(["git", *git_args, "--literal-pathspecs", "blame",
+                        "-L", f"{lo},{hi}", "--porcelain", rev, "--", path],
+                       capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        return set()
+    return {ln.split()[0] for ln in r.stdout.splitlines()
+            if re.match(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}) \d+ \d+", ln)}
 
 
 def _redrive_exercised(g: dict, set_: dict, rel: str) -> list[str]:
@@ -95703,6 +95711,51 @@ def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
     return out
 
 
+def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
+                                   commit: str) -> list[dict]:
+    """The kept re-drive groups whose commits wrote solution defect `row`'s
+    typed lines (`_defect_location`) on `commit`, the commit a judgment
+    judged (DESIGN §8 *Delivery re-drive* rule 1 *A defect a kept fix wrote
+    is handed with that fix*; #980): git blame of those lines in the run's
+    own repository names the commits that wrote them, and a group not
+    rolled back whose `pre_sha..post_sha` holds one wrote them. Each is
+    `{round, group, pre_sha, post_sha, keep_fixed}`, in the order they
+    landed; `keep_fixed` the rows of the defects that group was handed
+    (`defects_driven`) that a judgment cleared (`defects_cleared`). Empty
+    for a row with no file or no lines."""
+    path, lo, hi = _defect_location(row)
+    if not path or lo is None or hi is None:
+        return []
+    git_args = _git_at(_run_repo(st))
+    blamed = _blamed_commits(git_args, commit, path, lo, max(lo, hi))
+    if not blamed:
+        return []
+    cleared = rec.get("defects_cleared") or {}
+    out: list[dict] = []
+    for rnd, gi, ge in _redrive_kept_groups(rec):
+        r = subprocess.run(["git", *git_args, "rev-list",
+                            f"{ge['pre_sha']}..{ge['post_sha']}"],
+                           capture_output=True, text=True, check=False)
+        if r.returncode != 0 or not blamed & set(r.stdout.split()):
+            continue
+        out.append({"round": rnd, "group": gi, "pre_sha": ge["pre_sha"],
+                    "post_sha": ge["post_sha"],
+                    "keep_fixed": [cleared[k] for k in
+                                   ge.get("defects_driven") or []
+                                   if k in cleared]})
+    return out
+
+
+def _redrive_defect_introducers(rec: dict, key: str) -> list[dict]:
+    """The groups a judgment found wrote solution defect `key`'s lines
+    (`defects_introduced`, `_redrive_defect_introduced_by`) that are still
+    kept: a group rolled back since is not one, its lines being gone from
+    the tree (DESIGN §8 rule 1; #980)."""
+    kept = {(r, g) for r, g, _ in _redrive_kept_groups(rec)}
+    return [a for a in (rec.get("defects_introduced") or {}).get(key) or []
+            if (a.get("round"), a.get("group")) in kept]
+
+
 def _redrive_defect_rollback_reprieve(rec: dict, live: Iterable[dict], *,
                                       rnd: int, gi: int, pre_sha: str,
                                       commit: str, reason: str) -> list[str]:
@@ -96715,6 +96768,15 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                     {"read_it": f"git diff {c['pre_sha']} {c['commit']}",
                      "reported_fixed": c["reported_fixed"]}
                     for c in n["redecision_changes"]]
+            if n.get("introduced_by"):
+                e_["introduced_by"] = [
+                    {"round": a["round"], "group": a["group"],
+                     "read_it": f"git diff {a['pre_sha']} {a['post_sha']}",
+                     "keep_fixed": [
+                         {"where": c.get("where"), "file": c.get("file"),
+                          "concrete_case": c.get("concrete_case")}
+                         for c in a.get("keep_fixed") or []]}
+                    for a in n["introduced_by"]]
             pr_ = n.get("previous_rollback")
             if isinstance(pr_, dict):
                 e_["previous_rollback"] = {
@@ -96829,6 +96891,18 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "from, not a verdict: check it against the defect's concrete "
             "case and the task, keep what holds, and commit the fix on "
             "your tree, where it is measured like any change.")
+    if any(n.get("introduced_by") for n in notes
+           if n["kind"] == "solution_defect"):
+        parts.append(
+            "INTRODUCED BY: a solution_defect with `introduced_by` is in "
+            "lines an earlier re-drive attempt wrote, and that attempt's "
+            "commit was kept: read its change with its `read_it` command. "
+            "That change fixed each case in its `keep_fixed` — the judgment "
+            "after it found those defects gone — and its lines now carry "
+            "this defect. Fix this defect so that every `keep_fixed` case "
+            "still holds: never by undoing or loosening that change back "
+            "into the case it fixed. Find the rule that handles both this "
+            "concrete case and every `keep_fixed` one.")
     if any(isinstance(n.get("previous_rollback"), dict) for n in notes
            if n["kind"] == "solution_defect"):
         parts.append(
@@ -100491,6 +100565,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             made = _redrive_redecision_changes(st, key)
             if made:
                 n["redecision_changes"] = made
+            # A kept attempt whose commit wrote this defect's lines is
+            # handed on with it, with the cases it fixed that must keep
+            # holding (rule 1 *A defect a kept fix wrote is handed with
+            # that fix*; #980).
+            wrote = _redrive_defect_introducers(rec, key)
+            if wrote:
+                n["introduced_by"] = wrote
             # A group rolled back for harm elsewhere is handed on with it,
             # its change and why (rule 8 *A rollback is no verdict on a
             # defect*; #882).
@@ -103147,6 +103228,12 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             if gone:
                 log(f"  final conformance (shipping tree): defect-{j} "
                     f"[{d.get('kind')}] {d.get('where')} left — {gone}")
+                # Its case is in no other record once cleared: kept for a
+                # defect the fix that cleared it wrote (DESIGN §8 rule 1;
+                # #980).
+                if isinstance(rd, dict):
+                    rd.setdefault("defects_cleared", {})[
+                        _solution_defect_key(d)] = _residual_defect_row(d)
                 continue
             rows.append(_residual_defect_row(d))
             held.add(_solution_defect_key(d))
@@ -103186,6 +103273,20 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         record["new_defects"] = [
             k for k in (_solution_defect_key(d) for d in rows)
             if k not in standing_keys]
+        # Which kept re-drive group's commits wrote each new defect's
+        # lines (DESIGN §8 rule 1 *A defect a kept fix wrote is handed with
+        # that fix*; #980): its next note carries that attempt.
+        record["introduced_by"] = {}
+        if isinstance(rd, dict):
+            for d in rows:
+                k = _solution_defect_key(d)
+                if k not in standing_keys:
+                    made = _redrive_defect_introduced_by(st, rd, d, commit)
+                    if made:
+                        rd.setdefault("defects_introduced", {})[k] = made
+                        record["introduced_by"][k] = [
+                            {"round": a["round"], "group": a["group"]}
+                            for a in made]
         # The standing defects the round linked to an open set-aside's
         # finding: the operator's `no` at the stop after this is the decision
         # on them too (`_apply_shipped_set_aside_answers`; #785).
@@ -103241,6 +103342,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                          for d in record["residual_defects"]],
             "new_defects": record["new_defects"],
             "change": record.get("change"),
+            "introduced_by": record["introduced_by"],
             **({"change_unread": True} if record.get("change_unread")
                else {})})})
     st.save()

@@ -22,6 +22,8 @@ of `tests/test_redecided_defects_are_redriven.py`).
 """
 from __future__ import annotations
 
+import json
+
 from tests.test_defect_standing_from_shipped_tree import _reported
 from tests.test_redecided_defects_are_redriven import (
     FILLER, GOOD_B, GOOD_N, LATE, NEW, _commit, _pass_and_redrive, _world)
@@ -75,8 +77,20 @@ def test_a_kept_attempt_the_judgment_refound_is_handed_on_with_the_defect(
     # Round 2 reads what round 1 did, by its real commit range.
     assert f'"read_it": "git diff {r1["pre_sha"]} {r1["post_sha"]}"' in second
     assert "PREVIOUS ATTEMPTS: a solution_defect" in second
-    # NEW was never tried: it carries no attempt (one read_it in the note).
-    assert second.count('"read_it"') == 1
+    # NEW was never tried: it carries no attempt. Round 1's kept commit
+    # wrote its line, so it carries that commit as its author instead, with
+    # no case to keep fixed: LATE was not cleared (rule 1 *A defect a kept
+    # fix wrote is handed with that fix*; #980).
+    assert second.count('"read_it"') == 2
+    rest = second[second.index("\n[") + 1:]
+    arr, _ = json.JSONDecoder().raw_decode(rest)
+    [new_entry] = [x for x in arr
+                   if x.get("concrete_case") == NEW["explanation"]]
+    assert "previous_attempts" not in new_entry
+    assert new_entry["introduced_by"] == [{
+        "round": 1, "group": 0,
+        "read_it": f"git diff {r1['pre_sha']} {r1['post_sha']}",
+        "keep_fixed": []}]
     # Round 2 fixed both; the judgment after it re-found neither.
     assert sorted(r2["defects_driven"]) == sorted([late_key, new_key])
     assert "defects_refound" not in r2 and r2["defects_judged"] is True
