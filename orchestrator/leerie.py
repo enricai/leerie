@@ -103554,17 +103554,71 @@ async def _vitest_run(exe: Path, tree: Path, tests: list[str],
 async def _vitest_cover(exe: Path, tree: Path, tests: list[str],
                         include: list[str], *, st: "State", caps: dict,
                         sid: str, tag: str,
-                        name_pattern: str | None = None
+                        name_pattern: str | None = None,
+                        measured: dict | None = None
                         ) -> tuple[dict[str, dict[int, int]], list[str],
                                    list[str]]:
     """Coverage counted only from test files that pass: a failing file is
     re-run once (B*: one failure is not yet a verdict), and a file failing
     twice contributes nothing — the run is repeated without it. Returns
     `(hits, passed, failed_twice)`. `name_pattern` is every run's
-    (`_vitest_run`)."""
+    (`_vitest_run`). `measured` is the evaluation's record of what it
+    measured: a request it holds — same tree, test files, scope and case
+    filter, as sets — is read from it, never run again (DESIGN §9 *Changed
+    lines no test executes are re-driven*)."""
     tests = [t for t in tests if (tree / t).is_file()]
     if not tests or not include:
         return {}, [], []
+    real = os.path.realpath(tree)
+    key = (real, frozenset(include), name_pattern, frozenset(tests))
+    if measured is not None and key in measured.get("runs", {}):
+        hits, failed = measured["runs"][key]
+        return ({f: dict(d) for f, d in hits.items()},
+                [t for t in tests if t not in failed],
+                [t for t in tests if t in failed])
+    hits, passed, failed_twice = await _vitest_cover_run(
+        exe, tree, tests, include, st=st, caps=caps, sid=sid, tag=tag,
+        name_pattern=name_pattern)
+    if measured is not None:
+        measured.setdefault("runs", {})[key] = (
+            {f: dict(d) for f, d in hits.items()}, frozenset(failed_twice))
+        measured.setdefault("passes", {}).setdefault(
+            (real, name_pattern), {}).update(
+                {t: t in passed for t in tests})
+    return hits, passed, failed_twice
+
+
+async def _vitest_pass_status(exe: Path, tree: Path, tests: list[str],
+                              include: list[str], *, st: "State",
+                              caps: dict, sid: str, tag: str,
+                              measured: dict | None = None
+                              ) -> tuple[list[str], list[str]]:
+    """Which of `tests` pass under B* on `tree`: `(passed, failed_twice)`.
+    A file's pass status does not depend on the coverage scope it was
+    measured under, so a file `measured` already holds for this tree (and no
+    case filter) is answered from it, and only the rest are run
+    (`_vitest_cover`, scope `include`)."""
+    tests = [t for t in tests if (tree / t).is_file()]
+    known = dict(((measured or {}).get("passes") or {}).get(
+        (os.path.realpath(tree), None)) or {})
+    rest = [t for t in tests if t not in known]
+    if rest:
+        _h, ran_passed, ran_failed = await _vitest_cover(
+            exe, tree, rest, include, st=st, caps=caps, sid=sid, tag=tag,
+            measured=measured)
+        known.update({t: True for t in ran_passed})
+        known.update({t: False for t in ran_failed})
+    return ([t for t in tests if known.get(t) is True],
+            [t for t in tests if known.get(t) is False])
+
+
+async def _vitest_cover_run(exe: Path, tree: Path, tests: list[str],
+                            include: list[str], *, st: "State", caps: dict,
+                            sid: str, tag: str,
+                            name_pattern: str | None = None
+                            ) -> tuple[dict[str, dict[int, int]], list[str],
+                                       list[str]]:
+    """`_vitest_cover`'s measurement itself: the runs, with B*."""
     st1, hits = await _vitest_run(exe, tree, tests, include, st=st,
                                   caps=caps, sid=sid, tag=f"{tag}-1",
                                   name_pattern=name_pattern)
@@ -103614,7 +103668,8 @@ def _vitest_case_pattern(case_ids: list[str]) -> str:
 
 
 async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
-                                    st: "State", caps: dict) -> dict:
+                                    st: "State", caps: dict, *,
+                                    measured: dict | None = None) -> dict:
     """The coverage detector (bench Q7/G v7 + v8) for one subtask's
     worktree: which changed executable lines of its changed production files
     its own tests execute, then which of the rest another importing test
@@ -103622,6 +103677,8 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
     exec_changed{file: n}, uncovered{file: [line]}, settled{file: [test]},
     settle_failed_twice, share, base_status, own_uncounted}`; `share` is
     unexecuted / executable over the subtask's changed files. Never raises.
+    `measured` is the evaluation's record of what it measured
+    (`_vitest_cover`), shared with `_settle_typed_gaps`.
     Measured in the subtask's committed view, installed there
     (`_measured_tree`; DESIGN §8 *Every measurement reads the committed
     view*).
@@ -103696,11 +103753,12 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
         else:
             rec["own_uncounted"][t] = sorted(set(view.values()))
     h1, _passed, ft1 = await _vitest_cover(exe, tree, whole, prods, st=st,
-                                           caps=caps, sid=sid, tag="own")
+                                           caps=caps, sid=sid, tag="own",
+                                           measured=measured)
     for i, (t, pattern) in enumerate(sorted(by_name.items())):
         hm, _pm, ftm = await _vitest_cover(
             exe, tree, [t], prods, st=st, caps=caps, sid=sid,
-            tag=f"own-cases{i}", name_pattern=pattern)
+            tag=f"own-cases{i}", name_pattern=pattern, measured=measured)
         ft1 = [*ft1, *ftm]
         for f, d in hm.items():
             cur = h1.setdefault(f, {})
@@ -103725,7 +103783,8 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
         settle_tests = sorted({t for ts in per.values() for t in ts})
         h2, _p2, ft2 = await _vitest_cover(exe, tree, settle_tests,
                                            open_files, st=st, caps=caps,
-                                           sid=sid, tag="settle")
+                                           sid=sid, tag="settle",
+                                           measured=measured)
         rec["settle_failed_twice"] = ft2
         for p in open_files:
             done = {ln for ln in unc[p] if h2.get(p, {}).get(ln, 0)}
@@ -103788,12 +103847,15 @@ async def _install_settles(tree: Path, *, st: "State", caps: dict,
 
 
 async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
-                             *, redrive_changed: set[str]) -> list[dict]:
+                             *, redrive_changed: set[str],
+                             measured: dict | None = None) -> list[dict]:
     """The subtask's unaddressed `test_missing` / `test_weak` risks with at
     least one verified `where_paths`, each with `settled` and `how` (DESIGN
     §9). A gap naming no verified file triggers nothing: no note can aim at
     it. `redrive_changed` is what this subtask's coverage re-drives changed
-    so far — a `test_weak` gap settles only on a test one of them touched."""
+    so far — a `test_weak` gap settles only on a test one of them touched.
+    `measured` is the evaluation's record of what it measured: a test file
+    it already ran on this tree is answered from it (`_vitest_pass_status`)."""
     entries = (st.data.get("risk_register") or {}).get(sid)
     gaps = [e for e in (entries if isinstance(entries, list) else [])
             if isinstance(e, dict) and e.get("addressed") is not True
@@ -103845,9 +103907,10 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
             if e["gap"] == "test_weak":
                 cands = [t for t in cands if t in redrive_changed]
             if exe is not None and cands:
-                _h, passed, _ft = await _vitest_cover(
+                passed, _ft = await _vitest_pass_status(
                     exe, tree, cands[:_COV_SETTLE_TESTS_PER_FILE], paths,
-                    st=st, caps=caps, sid=sid, tag=f"gap{i}")
+                    st=st, caps=caps, sid=sid, tag=f"gap{i}",
+                    measured=measured)
                 if passed:
                     row.update(settled=True,
                                how=f"{passed[0]} imports it and passes")
@@ -103962,11 +104025,18 @@ async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
             if not await _ref_sha(_run_repo(st),
                                   _compute_subtask_branch(st.run_id, sid)):
                 return {"measured": False, "why": "no subtask branch"}
+            # One record of what this evaluation measured, read by both
+            # steps: a measurement is identified by what it measures, never
+            # by the step that asks (DESIGN §9 *Changed lines no test
+            # executes are re-driven*).
+            measured: dict = {}
             rec = await _measure_subtask_coverage(
-                sid, tree, _compute_run_branch(st.run_id), st, caps)
+                sid, tree, _compute_run_branch(st.run_id), st, caps,
+                measured=measured)
             rec["gaps"] = await _settle_typed_gaps(
                 sid, tree, st, caps,
-                redrive_changed=await _coverage_redrive_changed(st, sid))
+                redrive_changed=await _coverage_redrive_changed(st, sid),
+                measured=measured)
             return rec
         except Exception as e:  # advisory measurement: never kills a wave
             return {"measured": False,

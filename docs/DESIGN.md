@@ -27328,6 +27328,26 @@ Two further disciplines sit at the §12 axis:
   kept but reverted) it fired on 1, and the typed gap on none of 16
   emissions.
 
+  Within one evaluation of a subtask's commit, a measurement the detector
+  makes is identified by what it measures — the commit's tree, the test
+  files as a set, the coverage scope as a set and the case filter — never
+  by the step that asks for it. A second request with the same identity
+  reads the first one's result: hits, the files that passed and the files
+  that failed twice. A request that needs only which test files pass — a
+  typed gap's settle — is answered by any earlier measurement of each file
+  on that tree under the same case filter, whatever its scope: whether a
+  file passes is read from the runner's per-file result after B\*, and the
+  scope only chooses which files coverage reports (B\*'s own re-run already
+  runs with coverage off). Only the files no earlier measurement ran are
+  run, and only they. Hits are never composed from a different test set or
+  scope: a superset's counts are not a subset's, so a request for hits
+  with another set or scope is measured whole. *Designed 2026-12-09
+  (#955).* On one TypeScript run (leerie 0.113.197) a `test_missing` gap's
+  settle re-ran the importing-test settle's run just before it on the same
+  tree — the same 30 test files, 166 s then 135 s, in a wave of one
+  subtask, so the run's critical path waited the second — and a second
+  subtask did the same with the same arguments in another order.
+
 - **A stale finding is not a bug.** The evidence contract above asks whether
   a fix fires; this asks whether the failure it fixes still happens. On one
   run a subtask "fixed" a cgroup leak an earlier PR had already fixed before

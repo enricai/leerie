@@ -11730,7 +11730,8 @@ coverage re-drives of `sid` changed so far, the union of `git diff
 recorded rounds' non-empty `pre_sha` and the subtask branch's tip (empty
 with no round or no branch):
 
-- `_measure_subtask_coverage(sid, tree, base_ref, st, caps) -> dict` (the
+- `_measure_subtask_coverage(sid, tree, base_ref, st, caps, *, measured=None)
+  -> dict` (the
   bench Q7/G v7 detector, v8 threshold; never raises): only when
   `_vitest_coverage_bin(tree)` finds `node_modules/.bin/vitest` beside
   `node_modules/@vitest/coverage-v8`, else `{measured: False, why}`.
@@ -11763,7 +11764,24 @@ with no round or no branch):
   `_vitest_cover` counts coverage only from test files that pass: a
   failing file is re-run once
   without coverage, and a file failing twice is dropped and the coverage
-  run repeated without it. For files with lines left unexecuted,
+  run repeated without it. Its `measured` (a dict, or `None` for none) is
+  the evaluation's record of what it already measured (DESIGN §9 *Changed
+  lines no test executes are re-driven*, #955): a request whose
+  `(realpath(tree), frozenset(include), name_pattern, frozenset(tests))`
+  is in `measured["runs"]` returns that result (`hits` and the files that
+  failed twice, in the request's order) without a run; every finished
+  measurement (`_vitest_cover_run`, the runs with B*) is recorded there,
+  and each of its files' pass status in
+  `measured["passes"][(realpath(tree), name_pattern)][file]`.
+  `_vitest_pass_status(exe, tree, tests, include, *, st, caps, sid, tag,
+  measured=None) -> (passed, failed_twice)`: each existing file of `tests`
+  whose status `measured["passes"]` holds for the tree with no case filter
+  is answered from it, whatever the scope it was measured under; the rest,
+  and only they, go through `_vitest_cover`. Hits are never answered from
+  a different test set. `_evaluate_subtask_coverage` makes one `measured`
+  per evaluation and hands it to `_measure_subtask_coverage(...,
+  measured=)` (its own, own-case and settle runs) and
+  `_settle_typed_gaps(..., measured=)`. For files with lines left unexecuted,
   `_js_test_importers(graph, prod, globs)` (from `_js_source_graph` at the
   tree's HEAD; a test that `vi.mock`s / `jest.mock`s the file does not
   count) supplies up to `_COV_SETTLE_TESTS_PER_FILE` (30) other test files,
@@ -11889,12 +11907,14 @@ with no round or no branch):
   `_run_delivery_recheck` and `_run_delivery_detection` call it before
   `_delivery_record`, which hands its `files` (when `measured`) to the
   citation check as `_ExecutedRecord.base_status`.
-- `_settle_typed_gaps(sid, tree, st, caps, *, redrive_changed) ->
-  list[dict]`: the subtask's unaddressed `test_missing` / `test_weak`
-  register entries with a verified `where_paths`, each `{detail, gap,
+- `_settle_typed_gaps(sid, tree, st, caps, *, redrive_changed,
+  measured=None) -> list[dict]`: the subtask's unaddressed `test_missing`
+  / `test_weak` register entries with a verified `where_paths`, each
+  `{detail, gap,
   where_paths, settle_by, settled, checkable, how}`. `settle_by` `test`
   (the default): `test_missing` settles when a test file among or importing
-  its paths passes under `_vitest_cover`; `test_weak` only when such a test
+  its paths passes under `_vitest_pass_status` (an earlier measurement of
+  the evaluation answers a file it ran); `test_weak` only when such a test
   is one a coverage re-drive of this subtask changed. `typecheck` / `build`:
   `_tsc_lists_paths` — `node_modules/.bin/tsc --noEmit --listFiles -p
   tsconfig.json` exits 0 and its listed files hold every path. `install`:

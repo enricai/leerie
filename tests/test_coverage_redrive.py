@@ -523,6 +523,71 @@ def test_an_open_typed_gap_redrives_even_when_lines_are_covered(leerie,
     assert rec["final"] == "covered"
 
 
+# ---- one evaluation measures each thing once (#955) ---------------------------
+#
+# DESIGN §9 *Changed lines no test executes are re-driven*: within one
+# evaluation a measurement is identified by what it measures, never by the
+# step that asks — a typed gap's settle reads the pass status the detector's
+# own and settle runs already measured on the tree, and runs only the files
+# none of them ran.
+
+def _evaluate(env) -> dict:
+    return _run(env["leerie"]._evaluate_subtask_coverage(
+        "feat-001", env["st"], env["caps"], env["run_dir"]))
+
+
+def test_a_gap_whose_tests_were_measured_runs_nothing_again(leerie, env):
+    # The own test executes line 5 only, so the importing-test settle runs
+    # `src/old.test.ts`; the gap's candidates are exactly those two files.
+    _commit(env["tree"], {"src/a.ts": A_NEW, "src/a.test.ts": (
+        'import { g } from "./a";\n// covers src/a.ts:5\n')})
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    rec = _evaluate(env)
+    assert rec["measured"] is True, rec
+    assert rec["uncovered"] == {"src/a.ts": [6, 8]}
+    assert [(g["settled"], g["how"]) for g in rec["gaps"]] == [
+        (True, "src/a.test.ts imports it and passes")]
+    # Baseline, own, settle — and no fourth run: on main the gap re-ran
+    # ["src/a.test.ts", "src/old.test.ts"] on the same tree.
+    assert env["runs"] == [[leerie._COV_BASELINE_TEST], ["src/a.test.ts"],
+                           ["src/old.test.ts"]]
+
+
+def test_a_gap_runs_only_the_test_files_no_measurement_ran(leerie, env):
+    # The own test executes every changed line, so no settle runs: of the
+    # gap's two candidates only `src/old.test.ts` is unmeasured.
+    _commit(env["tree"], {"src/a.ts": A_NEW, "src/a.test.ts": (
+        'import { g } from "./a";\n// covers src/a.ts:5\n'
+        "// covers src/a.ts:6\n// covers src/a.ts:8\n")})
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    rec = _evaluate(env)
+    assert rec["uncovered"] == {} and rec["settled"] == {}
+    assert [(g["settled"], g["how"]) for g in rec["gaps"]] == [
+        (True, "src/a.test.ts imports it and passes")]
+    assert env["runs"] == [[leerie._COV_BASELINE_TEST], ["src/a.test.ts"],
+                           ["src/old.test.ts"]]
+
+
+def test_a_file_that_failed_twice_stays_failed_without_a_rerun(leerie,
+                                                               env):
+    # The own test fails twice (B*), so every changed line stays open and
+    # the settle runs `src/old.test.ts`. The gap reads both verdicts: the
+    # failing file is never run a third time nor counted as passing, and
+    # the gap settles on the importer.
+    _commit(env["tree"], {"src/a.ts": A_NEW, "src/a.test.ts": (
+        'import { g } from "./a";\n// covers src/a.ts:5\n// FAIL\n')})
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    rec = _evaluate(env)
+    assert rec["own_failed_twice"] == ["src/a.test.ts"]
+    assert [(g["settled"], g["how"]) for g in rec["gaps"]] == [
+        (True, "src/old.test.ts imports it and passes")]
+    assert env["runs"] == [[leerie._COV_BASELINE_TEST], ["src/a.test.ts"],
+                           ["src/a.test.ts"], ["src/old.test.ts"]]
+
+
 def test_typecheck_gap_needs_the_file_in_tscs_own_list(leerie, env):
     tree = env["tree"]
     (tree / "tsconfig.json").write_text("{}")
