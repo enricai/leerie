@@ -12609,6 +12609,27 @@ fail on origin/main and with `_quote_span` reverted to the single-line lookup
 falling back to the span's start; the seventh, a quote of A at its exact
 lines, is the control.
 
+`tests/test_parametrized_case_declaration.py` (DESIGN §8 *Citations*, #967)
+pins where a parametrized case is declared when its runner substitutes the
+parameter into the title (`"… (%s)"` reported as `… (reject)`). Two tests drive
+the real `_verify_delivery_cite` over a real git repository holding a vitest
+`it.each` file, with only `base_status` given: with both instances failing on
+the base, a citation of the title line and of an assertion in its body is
+`ok` (on origin/main the case was declared nowhere, so the citation read the
+plain case above it); with both passing, `test_passes_on_base`, while the
+plain case above, failing there, stays `ok`. The rest pin
+`_case_declarations` values: every instance on its title line, the parameter
+table above declaring nothing; JUnit `{0}`, jest `$name` and `%i`, Ruby
+`#{}` and `<flag>` titles whose every trailing part ends in a substituted
+value; a parameter value alone in the table not taking the title's place; a
+`describe.each("flags %s")` suite title taking neither a plain case's line
+nor a nested `it.each`'s (the case that ranks a declaration by the text it
+spells out, not by the longest part it reads as); and `_unchanged_case_ids`
+locating an unchanged parametrized case in both versions. Eleven of its 13
+tests fail on origin/main and with the declaration-form match disabled; the
+other two, a title whose fixed text differs and a lone `:` that is no
+placeholder, are controls that declare nothing either way.
+
 `tests/test_member_entry_answered_by_its_own_file.py` (DESIGN §8 *So does a
 part's citation of the file its own member entry lists*, #891) pins the same
 rule for a set's members, over a real git tree with a hand-built

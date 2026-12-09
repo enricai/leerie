@@ -11872,9 +11872,8 @@ with no round or no branch):
   the run left as it was counts as an existing test does*):
   `_unchanged_case_ids(case_ids, base_lines, head_lines) -> set[str]`
   (pure; empty when `base_lines` is None, the file absent at the base) —
-  a case whose `_case_name_tails` part first found in each version (at
-  identifier bounds, `_contains_at_bounds`, over `_scope_norm`ed lines) is
-  the same part, found on exactly one line of each, and whose
+  a case whose location by `_case_name_lines` (below) in each version is
+  the same key, found on exactly one line of each, and whose
   `_case_block(lines, at)` is equal in both: the declaration line, the
   lines after it that are blank or indented deeper (leading whitespace),
   then the first line at its indentation when it holds no alphanumeric
@@ -12884,12 +12883,32 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   no case, `test_outside_case`), the case
   declarations of the file (`_case_declarations(cases, lines) -> {line:
   [token]}` over the evidence view, memoised as `("CASES", path)`: each
-  case on every line holding the longest of its `_case_name_tails` — the
+  case on every line `_case_name_lines` finds it on, with the length it
+  returns — the line holding the longest of its `_case_name_tails` (the
   case ID's name after ` :: `,
   a trailing `[...]` dropped, cut at a space, `.`, `::`, `/`, ` > ` or
-  ` › `, at least 3 characters — found at identifier bounds,
-  `_contains_at_bounds`), and `_case_base_status_at(decl, line)`, the
-  nearest declaration at or above (an evidence token only when every case
+  ` › `, at least 3 characters) found at identifier bounds,
+  `_contains_at_bounds`, or else in declaration form; a line two cases are
+  found on declares the longer: `_case_name_lines(cid, norm, forms) ->
+  (key, [(line, length)])`, the single locator of a case's declaration
+  that `_unchanged_case_ids` uses too. As written: the `_scope_norm`ed lines
+  holding the longest `_case_name_tails` part `t` found at identifier
+  bounds, each with `len(t)`, key `t`. In declaration form: of the strings
+  `_case_title_forms(line)` gives — per quoted string on the line (`"…"`,
+  `'…'`, `` `…` ``, `_CASE_TITLE_LITERAL`) holding a placeholder,
+  `(pattern, fixed, text)`: each placeholder (`_CASE_TITLE_SLOT`,
+  `[^\w\s]+\w\S*` — `%s`, `(%s)`, `{0}`, `$name`, `#{arg}`, `<flag>`; a lone
+  symbol such as `:` is none) becomes `(?:<itself>|.+?)`, the rest is
+  literal, over the `_scope_norm`ed string, and `fixed` is the length of
+  that rest — the one whose pattern `fullmatch`es any part and whose
+  `fixed` is largest, on every line holding that string, each with
+  `fixed` (every instance of one declaration ties on its line), key the
+  string. The declaration form is returned only when its `fixed` exceeds
+  the written part's length (a parameter value alone in a table, an
+  enclosing `describe.each` title, never takes the case's own title's
+  place); `(None, [])` when neither finds a line (DESIGN §8 *Citations*,
+  #967). Mechanical: a case ID is leerie's own string and the lines are
+  the file's), and `_case_base_status_at(decl, line)`, the nearest declaration at or above (an evidence token only when every case
   declared there is evidence, else the first of `CASE_BASE_STATUSES` that
   is not). Otherwise it is `_DELIVERY_CITE_ON_BASE[status]` —
   `test_passes_on_base`, `test_not_run_on_base`, `test_flaky_on_base`, or
