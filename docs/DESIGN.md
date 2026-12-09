@@ -17889,7 +17889,9 @@ prose code may not read (§12), and a round that made the new probe pass
 flipped an earlier confirmed probe of the same item that read it the
 other way, was rolled back, and the pair alternated. Each fresh probe is
 a fresh evidence key, so rule 8 handed every one a swing, and the
-re-drive was bounded only by its time budget.
+re-drive was bounded only by its time budget. (Rule 8 now reads the item,
+not the key, so a fresh probe of an item already driven grants no swing
+whether its reading is settled or not: #848.)
 
 A probe's reading is decided against the words that state the behaviour it
 asserts, which need not be the probed item's. Measured on three unattended
@@ -18736,7 +18738,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    the group made a case task-required for the same item: the confirmed
    falsifier sample the group was handed is marked unconfirmed with the
    question that withdrew it (an unconfirmed sample is no evidence for
-   any reader, as a regression item's base check already makes one), the
+   any reader, as a regression item's base check already makes one), its
+   evidence key leaves `evidence_handed` (a drive handed only a probe that
+   is no evidence did not drive the item, so its later evidence is still a
+   first attempt for rule 8's swing — #848 made the item the unit), the
    item gets no keep-both swing and no contest, the group is still rolled
    back (its run-written case is a regression, and its note says so), and
    the item is re-judged at once on the rolled-back tree without the
@@ -19237,19 +19242,56 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `redrive_budget_sec`, the hard stop. One exception keeps that counter
    from ending a run with drivable work it never attempted: before the run
    is declared `unconverged`, any unmet item carrying a drivable evidence
-   key never handed to a worker (`"<item_index>:<key>"` ∉
-   `delivery_redrive.evidence_handed`) gets one swing even when its owners'
+   key, none of whose evidence keys was ever handed to a worker (no
+   `"<item_index>:<key>"` of the item in
+   `delivery_redrive.evidence_handed`), gets one swing even when its owners'
    shared counters are already spent — subordinate only to
    `redrive_budget_sec`, never to a round count. The counter cannot stop a
-   first attempt at evidence no worker has seen: a round count there only
+   first attempt at an item no worker has seen: a round count there only
    re-creates the stop-short waste the run would otherwise defer to a whole
    new run (minutes of a swing versus hours of a fresh run). A key, once
    driven, is recorded handed and never re-grants a swing — a fix that did
    not pass is never re-forced — so the handed set only grows, each
-   `(item, key)` swings at most once, and termination rests on the time
-   budget (every swing runs a worker, whose session charges it) and on the
-   key's own charge. A group whose unmet notes are all already-handed keys is the
-   `budget` case and still stops there.
+   item swings at most once on this exception, and termination rests on
+   the time budget (every swing runs a worker, whose session charges it)
+   and on the key's own charge. A group whose unmet notes are all items
+   already handed evidence is the `budget` case and still stops there.
+   *A fresh probe of an item already driven is a continuation, not a first
+   attempt.* The falsifier confirms a new probe of an item's words at every
+   re-check, and its key is a digest of that probe, so every re-check of an
+   item a round already drove mints a key no worker was handed. Read per key,
+   the exception gave each such key a swing past the counter, without end:
+   measured on a TypeScript target repository (leerie 0.113.146, #848), every
+   round from 3 to 7 of a cap of 2 was such a swing, each of the two items
+   read unmet at every re-check on a different confirmed probe of the same
+   words (six keys each, `reading_settled`), every round kept and every
+   earlier probe still passing, and only the time budget was left to stop
+   the run (about 15 hours of extra swings). The item is the unit of a first
+   attempt: its later probe is driven within its owners' counters like any
+   other work, and when they are spent its unhanded key is recorded
+   `unrouted_item` (`budget`), never stranded silently (*An unmet item reaches
+   its owner, or is recorded as reaching none*). A probe-passing rollback
+   un-hands its keys (*A fix that passed is not a fix that did not pass*
+   below), so an item whose only drive was such a rollback still reads
+   unhanded.
+   *An item unmet again on another input carries what made its earlier
+   inputs pass.* When kept rounds made an item's earlier confirmed probes
+   pass and the item is read unmet again on new evidence — a probe none of
+   them is, or the judge — its next note lists
+   those kept attempts (`previous_attempts`: each kept group whose
+   `probes_after` read the item `pass`, with its round's whole change to
+   read with `git diff` from its start to its commit) and the item's
+   earlier probes, still watched by the ratchet (`earlier_probes`, only
+   those a fixer may be shown, rule 4), and tells the fixer the item failed
+   again on other evidence, so the change must implement the item's general
+   behaviour rather than this one case, and keep the earlier probes
+   passing. In #848 each fixer saw one probe, the newest, and the fixes
+   generalised one input shape a round ("treats every page sharing a
+   pathname … as covered"; "binding only works when the page URL reuses the
+   search's parameter name"). An item still read unmet on a probe a kept
+   fix made pass (its re-run gave no verdict) was not found unmet again,
+   and its note lists no attempts. The note is advice; the bound is the
+   rule above.
    A key is charged handed when its group is driven, not when the group's
    verdict comes: the charge is written in the same save that records the
    group in flight, as every other round's charge is. A group a crash or a
@@ -19320,8 +19362,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    driven, kept or rolled back (`delivery_redrive.defects_handed`). A
    defect whose key no worker was ever handed gets the same one swing
    past its owners' counters and the round count, and the pass's
-   re-entry after its last round re-enters for it, as it does for an
-   item's never-handed key (rule 1: the re-decision on the tree a pass
+   re-entry after its last round re-enters for it, as it does for a
+   never-handed item's key (rule 1: the re-decision on the tree a pass
    leaves is what finds such a defect). A defect once handed grants no
    further swing. A rephrased defect reads as a new key, so it can take
    one more swing, bounded by the same wall clock.
@@ -19824,11 +19866,13 @@ unreproducible | no_code_target | after_last_round}`). Its reason says
 why: the time budget stopped the re-drive before its drivable evidence
 could be driven (`budget`), or that evidence was confirmed on the tree that
 ships with no re-drive time left to take a swing at it (`after_last_round`). A
-drivable key never handed does not stop here at all while re-drive time
-remains: rule 8's one swing drives it — a group out of its members'
-re-drive rounds is admitted when it still holds such a key, whether a kept
-group's item, set, check or defect left it unmet — so it reaches a worker
-instead of being deferred to the next run. An item whose drivable evidence
+drivable key of an item no worker was handed any evidence of does not stop
+here at all while re-drive time remains: rule 8's one swing drives it — a
+group out of its members' re-drive rounds is admitted when it still holds
+such a key, whether a kept group's item, set, check or defect left it unmet
+— so it reaches a worker instead of being deferred to the next run. A later
+key of an item already driven is a continuation (rule 8, #848): once its
+owners' rounds are spent it is recorded `budget`. An item whose drivable evidence
 was already handed and whose fix did not pass is not recorded here: it
 reached a worker, so it stays an ordinary unmet item and the run is
 `unconverged` on it. An item no subtask claims is not
@@ -19872,7 +19916,8 @@ judge re-reading the item unmet again is the same finding). The re-drive
 records every key a driven group's note carried
 (`delivery_redrive.evidence_handed`, written through `State.save()`, so a
 resume never re-grants a swing for a key already driven). A drivable key
-never handed is driven, not merely recorded: rule 8 gives it one swing
+of an item none of whose evidence was handed is driven, not merely
+recorded: rule 8 gives it one swing
 before the run ends, bounded only by `redrive_budget_sec` — a group out of
 its members' rounds that still holds such a key is admitted, and the
 re-drive re-enters for a key the re-check of the tree that ships first
@@ -19881,8 +19926,9 @@ re-entry is bounded by it; a pass that drove nothing cannot re-enter) and
 re-drive time remains. What reaches the end still unhanded is recorded, with
 the first reason that holds: for a key its note carries, `budget` (the time
 budget stopped the re-drive before the key could be driven — a group held
-it with no member left a round while the clock was already spent, or the
-re-drive stopped on its budget), else `after_last_round` (the key was
+it with no member left a round, while the clock was already spent or its
+item was already driven on earlier evidence (#848), or the re-drive
+stopped on its budget), else `after_last_round` (the key was
 confirmed after the last round began — by the re-check of the tree that
 ships — and no re-drive time remained to swing at it), else `no_owner`; for a
 key no note may carry, `unreproducible` (a probe no fixer may be shown) or
@@ -19901,7 +19947,11 @@ recorded runs with a re-drive (52 state files under `~/.leerie/`,
 worker and was recorded nowhere: four process items (two judge-only, two with a probe,
 one of them shown) and two driven items whose latest probe never reached a
 fixer (87580f62 item 8, and a2a825c2 item 4, whose probe read held-back
-sets). Each is now an `unrouted_item`.
+sets). Each is now an `unrouted_item`. Recorded, not swung for: a later
+probe of an item already driven is a continuation of its evidence, driven
+within its owners' counters, and once they are spent it is this record
+(`budget`), not a rule 8 swing (*A fresh probe of an item already driven is
+a continuation, not a first attempt*, #848).
 
 The diff is re-measured because nothing else is. Before review round 6
 the re-drive re-applied the test-outcome verdict recorded at detection,

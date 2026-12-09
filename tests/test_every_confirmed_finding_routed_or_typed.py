@@ -333,10 +333,13 @@ def test_a_driven_items_later_probe_reaches_a_worker(
         leerie, tmp_path, monkeypatch, same_probe):
     """87580f62 item 8: driven on one probe, re-confirmed on another after
     the owner's round was spent. Before the fix the later probe was stranded
-    `budget`; now DESIGN §8 rule 8 gives that never-handed key its own swing
-    (edit (b), over the spent counter), so the latest probe reaches a worker.
-    The control (`same_probe`): re-confirmed on the handed probe, it is the
-    same key and grants no second swing."""
+    in `items_budget_skipped` alone, recorded nowhere; it is now recorded
+    `unrouted_item` (`budget`), with an outcome reason. It is not swung for:
+    a later probe of an item already driven is a continuation of its
+    evidence, never a first attempt rule 8 exempts from the counter — read
+    per key, every re-check's fresh probe granted another swing without end
+    (#848). The control (`same_probe`): re-confirmed on the handed probe,
+    nothing is unrouted."""
     items = [{"item": "a does X", "span": "S1", "verifiability": "tree"}]
     w = World(leerie, tmp_path, n_sets=0, items=items,
               unmet=[{"item_index": 0, "item": "a does X",
@@ -373,15 +376,17 @@ def test_a_driven_items_later_probe_reaches_a_worker(
         assert "unrouted_items" not in rec
         assert not any("unrouted_item" in r for r in reasons)
         return
-    # The later probe is a key no worker was handed: it gets one swing, over
-    # the spent round counter.
-    assert sids == ["delivery-redrive-r1-g0", "delivery-redrive-r2-g0"]
-    assert rec["rounds"][1]["groups"][0].get("extra_swing") is True
-    work1, _f = _note_work_and_selfcheck(w.calls[1]["prompt"])
-    assert [x["probe"]["test_file"] for x in work1] == [later]
-    # Having reached a worker, its latest probe is not recorded unrouted.
-    assert "unrouted_items" not in rec
-    assert not any("unrouted_item" in r for r in reasons)
+    # The later probe is a key of an item already driven: no swing over the
+    # spent round counter, and recorded as reaching no worker.
+    assert sids == ["delivery-redrive-r1-g0"]
+    g2 = rec["rounds"][1]["groups"][0]
+    assert g2["skipped"] == "budget" and "extra_swing" not in g2
+    assert rec["items_budget_skipped"] == [0]
+    assert rec["unrouted_items"] == [
+        {"item_index": 0, "item": "a does X", "reason": "budget"}]
+    assert any("item 0 was driven on earlier evidence; its latest confirmed "
+               "evidence reached no re-drive worker (budget)" in r
+               for r in reasons)
 
 
 # === a judge-only process item's typed locations route it ===================
