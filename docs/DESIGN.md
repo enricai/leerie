@@ -19831,6 +19831,16 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    the time budget (every swing runs a worker, whose session charges it)
    and on the key's own charge. A group whose unmet notes are all items
    already handed evidence is the `budget` case and still stops there.
+   *The note names its round and states no budget.* The worker is told
+   the round's ordinal, the one its session label carries (`r<round>`),
+   and nothing it is a round "of": the rounds a group may still draw are
+   its members' counters and the run's ceiling, two units the ordinal is
+   not, and this exception and a scheduled escalation run past both, so no
+   single budget is true of every round. The note had paired the run's
+   ordinal with the per-subtask cap (#981, leerie 0.113.215: "round 5 of
+   2" on a legitimate round), telling a fixer it was past a budget it was
+   not — a prompt that contradicts the state code enforces invites a
+   worker to cut its work or its verification short.
    *A fresh probe of an item already driven is a continuation, not a first
    attempt.* The falsifier confirms a new probe of an item's words at every
    re-check, and its key is a digest of that probe, so every re-check of an

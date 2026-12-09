@@ -11618,6 +11618,14 @@ rollback whose probe still failed spends it as before; a pinned conflict
 keeps its contest path; `_redrive_passing_rollback` reads typed fields
 only. The first two and the unit test fail on the pre-fix code (both
 barnacle batches: 10 probe-passing rollbacks of 12 items, 11 of them ended unmet).
+`tests/test_keep_both_redrive.py::test_a_swing_past_the_cap_is_told_its_round_and_no_budget`
+drives the real `_run_delivery_redrive` with `subtask_redrive_rounds = 1`,
+so round 2 is the keep-both escalation swing, run past the cap with the
+owner's counter still at 1 (DESIGN §8 *Delivery re-drive* rule 8, *The note
+names its round and states no budget*, #981): the two implementer notes open
+exactly `DELIVERY RE-DRIVE (round 1).` and `DELIVERY RE-DRIVE (round 2).`.
+It fails on the pre-fix code, which paired the run's round ordinal with the
+per-subtask cap and told the swing's worker `round 2 of 1`.
 `tests/test_redrive_swing_kill_bound.py` drives the real
 `_run_delivery_redrive` and its resume path (`_resolve_in_flight_redrive`,
 the real rollback on a real staging tree) with the item's owner's re-drive

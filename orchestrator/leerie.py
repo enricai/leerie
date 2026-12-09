@@ -96599,12 +96599,15 @@ def _redrive_escalate(st: "State", caps: dict, members: list[str],
 
 # --- notes, the drive, the item re-check ------------------------------------
 
-def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
+def _redrive_note(notes: list[dict], *, rnd: int,
                   merged: list[dict], held_names: list[dict],
                   defect_shape: str, selfcheck: dict | None) -> str:
     """The typed DELIVERY RE-DRIVE note (bench P8d / Q3 L1 wording; its
     SELF-CHECK section the out-of-tree command, bench I3 OUT3 wording).
-    `selfcheck` is `_selfcheck_prepare`'s result, or None."""
+    `selfcheck` is `_selfcheck_prepare`'s result, or None. The header names
+    the round's ordinal and no budget: the members' counters and the run's
+    ceiling are other units, and swings run past both (DESIGN §8 rule 8,
+    *The note names its round and states no budget*; #981)."""
     shown: list[dict] = []
     for n in notes:
         k = n["kind"]
@@ -96709,7 +96712,7 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
                           "keep_pinned": list(n.get("keep_pinned") or [])
                           [:_REDRIVE_CASES_MAX]})
     parts = [
-        f"DELIVERY RE-DRIVE (round {rnd} of {rounds}). Your work and your "
+        f"DELIVERY RE-DRIVE (round {rnd}). Your work and your "
         "siblings' work are already integrated on this tree (your cwd). The "
         "delivery gate found work unmet. Each entry below is typed: "
         "kind=defect means a case of a held-out acceptance set validated at "
@@ -101128,7 +101131,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     note = _redrive_note(
                         [n for n in gnotes
                          if not n["kind"].startswith("held_")],
-                        rnd=rnd, rounds=cap, merged=merged,
+                        rnd=rnd, merged=merged,
                         held_names=held_names, defect_shape=shape,
                         selfcheck=sc if sc and sc.get("command") else None)
                     # The group's drive is on record from here: a resume

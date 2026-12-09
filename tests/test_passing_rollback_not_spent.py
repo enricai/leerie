@@ -160,7 +160,7 @@ def test_passing_rollback_reads_typed_fields_only(leerie):
 def _rendered_previous_fix(leerie, pf: dict) -> str:
     note = {"kind": "unmet_item", "item": "adds", "evidence": "e",
             "item_index": 0, "previous_fix": pf}
-    return leerie._redrive_note([note], rnd=2, rounds=2, merged=[],
+    return leerie._redrive_note([note], rnd=2, merged=[],
                                 held_names=[], defect_shape="",
                                 selfcheck=None)
 

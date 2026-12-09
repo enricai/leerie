@@ -16015,7 +16015,12 @@ and saved as it finishes:
   implementer effort or `EFFORT_REDRIVE_ESCALATION`, with the self-check's
   bin first on `PATH` (its keywords `_redrive_session(…)`, which its
   re-asks are given too); it returns `{status, summary, probe_objections?}`,
-  the worker's raw `probe_objections`, first 10). `_redrive_note` renders
+  the worker's raw `probe_objections`, first 10). `_redrive_note(notes, *,
+  rnd, merged, held_names, defect_shape, selfcheck)` opens `DELIVERY
+  RE-DRIVE (round <rnd>).` — the round's ordinal, the `r<round>` of its
+  session label, and no budget it is a round "of" (DESIGN §8 *Delivery
+  re-drive* rule 8, *The note names its round and states no budget*).
+  `_redrive_note` renders
   an `unmet_item` note's `probe` as `{test_file, failing_case,
   failing_assertion, why_it_fails}` and, when any note has one, a PROBES
   paragraph naming the self-check, the rollback of a commit that leaves

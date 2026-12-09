@@ -237,6 +237,29 @@ def test_a_sibling_group_never_contests_an_item_before_its_swing(
     assert w.st.data["delivery_gate"]["unmet_final"] == []
 
 
+def test_a_swing_past_the_cap_is_told_its_round_and_no_budget(
+        leerie, tmp_path, monkeypatch):
+    """The note names the round's ordinal and no budget it is a round "of"
+    (DESIGN §8 *Delivery re-drive* rule 8, *The note names its round and
+    states no budget*; #981). With `subtask_redrive_rounds` at 1, round 1
+    draws the member's one round and round 2 is the keep-both swing, which
+    runs past that cap drawing nothing: the note had told its worker "round
+    2 of 1", a budget it was not past."""
+    w = World(leerie, tmp_path)
+    _inject_verdict(leerie, monkeypatch, "both_can_hold")
+    w.edits = [lambda w: w.commit({"calc.py": HONEST}),
+               lambda w: w.commit({"calc.py": FITTED})]
+    rec, calls = _drive(w, leerie, monkeypatch, rounds=1)
+    # The swing ran past the cap: two drives, the member's counter at 1.
+    assert w.st.data["redrive_rounds"] == {"s1": 1}
+    assert [g.get("escalation_swing", False) for g in _groups(rec)] == [
+        False, True]
+    heads = [c["prompt"][c["prompt"].index("DELIVERY RE-DRIVE"):]
+             .split("\n", 1)[0] for c in calls]
+    assert [h[:h.index(".") + 1] for h in heads] == [
+        "DELIVERY RE-DRIVE (round 1).", "DELIVERY RE-DRIVE (round 2)."]
+
+
 # --- pure-function guards (fast, no World) --------------------------------
 
 def _note(i: int = 0):
@@ -353,7 +376,7 @@ def test_note_renders_the_keep_both_clause_and_keep_pinned(leerie):
                    "reason": "subtracts"},
          "keep_pinned": ["t.ts :: pins zero"]}
     text = leerie._redrive_note(
-        [n], rnd=1, rounds=2, merged=[], held_names=[],
+        [n], rnd=1, merged=[], held_names=[],
         defect_shape="", selfcheck=None)
     assert "kind=keep_both_case means" in text
     assert "t.ts :: pins zero" in text          # the keep_pinned case is shown

@@ -252,7 +252,7 @@ def test_a_change_beyond_the_cited_lines_or_a_deletion_is_no_licence(
 def test_the_note_names_the_carve_out_only_for_a_located_process_item(
         leerie):
     def note(n):
-        return leerie._redrive_note([n], rnd=1, rounds=2, merged=[],
+        return leerie._redrive_note([n], rnd=1, merged=[],
                                     held_names=[], defect_shape="",
                                     selfcheck=None)
     base = {"kind": "unmet_item", "item": NO_REGRESSIONS, "evidence": "e"}
