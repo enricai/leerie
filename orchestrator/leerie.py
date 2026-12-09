@@ -83405,6 +83405,39 @@ def _git_paths_at(repo: str | Path, sha: str) -> set[str]:
     return _PATHS_AT[key]
 
 
+# The base's harness modules, memoised per (repo, base sha).
+_BASE_HARNESS: dict[tuple[str, str], frozenset[str]] = {}
+
+
+def _coupling_base_harness(repo: str | Path, base: str | None
+                           ) -> frozenset[str]:
+    """The modules the repository's own tests use as harness at the run's
+    base (DESIGN §8 *Delivery detection*, #929): the non-test modules of
+    the base's JS/TS import graph that test files import and that no module
+    imports but a test file or another of them (least fixed point). Read
+    from imports, never from a module's name: a shared test double is
+    harness wherever it lives and whatever it is called. Empty before the
+    run branch is cut (no base)."""
+    if base is None:
+        return frozenset()
+    key = (str(repo), base)
+    if key not in _BASE_HARNESS:
+        g = _js_source_graph(repo, base)
+        found: set[str] = set()
+        grew = True
+        while grew:
+            grew = False
+            for p in g["files"]:
+                if p in found or _js_is_test(p):
+                    continue
+                by = g["importers"].get(p, set())
+                if by and all(_js_is_test(b) or b in found for b in by):
+                    found.add(p)
+                    grew = True
+        _BASE_HARNESS[key] = frozenset(found)
+    return _BASE_HARNESS[key]
+
+
 async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
                                    rel: str, case: str) -> dict:
     """The AST facts of one test case (`scripts/test-case-facts.cjs`, run in
@@ -83579,8 +83612,8 @@ def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
 
 
 def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
-                        sha: str, item_text: str, *, tree: str | Path,
-                        grants: WorkerGrants,
+                        sha: str, item_text: str, *, base: str | None,
+                        tree: str | Path, grants: WorkerGrants,
                         sandbox: HeldOutSandbox | None = None,
                         written: frozenset[str] = frozenset()) -> dict:
     """The AST coupling check on one failing probe case (bench n2d, frozen):
@@ -83592,11 +83625,14 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
     checkout, `_coupling_names_written`, where the probe's file itself put
     nothing, `_coupling_probe_writes_none_of` — either of the last two only
     with nothing copied, linked or moved in from elsewhere), evaluates code
-    text (R2), or
+    text that is not a value the exercised code handed over (R2: the facts'
+    `evals`; their `runtime_evals` are behaviour, #929), or
     imports an in-repo symbol
     that no production code uses outside its own declaration
     (`_coupling_referenced_elsewhere`, over `tree`, an installed copy of
-    `sha`) and the item does not name, or a deep package path (R3). When the
+    `sha`) and the item does not name, from a module that is not harness
+    (a path `_COUPLING_HARNESS_RE` names, or one of the base's harness
+    modules, `_coupling_base_harness`), or a deep package path (R3). When the
     symbol-use script could not run: `{"coupled": None, "error":
     "facts_failed: symbol references"}`, an infrastructure miss as a facts
     read's is."""
@@ -83638,8 +83674,6 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
             reasons.append(f"R1 {e.get('fn')}({cmd[:80]})")
     for ev in facts.get("evals") or []:
         reasons.append(f"R2 {ev}")
-    if facts.get("vm_import"):
-        reasons.append("R2 vm")
     aliases = _ts_path_aliases(repo, sha)
     files: set[str] | None = None
     for im in facts.get("imports") or []:
@@ -83662,7 +83696,8 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
             files = _git_paths_at(repo, sha)
         mod = _js_resolve(spec, test_rel, files, aliases)
         if (mod is None or _COUPLING_HARNESS_RE.search(mod)
-                or _COUPLING_ENTRY_RE.search(mod) or mod.endswith(".json")):
+                or _COUPLING_ENTRY_RE.search(mod) or mod.endswith(".json")
+                or mod in _coupling_base_harness(repo, base)):
             continue
         name = str(im.get("imported") or "")
         if name in ("*", "*dynamic", "default", ""):
@@ -84500,7 +84535,7 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
             async with _exec_lock().shared():
                 cp = await asyncio.to_thread(
                     _falsifier_coupling, facts, rel, _run_repo(st), sha,
-                    item_text, tree=confirm_tree,
+                    item_text, base=_diff_base(st), tree=confirm_tree,
                     # Handed a symbol the probe imports: what is read from
                     # a held-out file runs as a held-out run does, offline
                     # and in a sandbox whose writes die with it.

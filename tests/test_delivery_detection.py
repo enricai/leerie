@@ -843,13 +843,13 @@ class TestCouplingPolicy:
 
     def _facts(self, **kw):
         base = {"reach_src": [], "reads": [], "execs": [], "evals": [],
-                "imports": [], "vm_import": False}
+                "imports": []}
         base.update(kw)
         return base
 
     def _cp(self, leerie, facts, repo, sha, item=""):
         return _held(leerie, leerie._falsifier_coupling, facts,
-                     "probe/x.test.ts", repo, sha, item, tree=repo,
+                     "probe/x.test.ts", repo, sha, item, base=None, tree=repo,
                      grants=_all_grants(leerie))
 
     @staticmethod
@@ -885,7 +885,10 @@ class TestCouplingPolicy:
                                       "lits": ["grep -r foo src"]}]))[
             "coupled"] is True
         assert cp(self._facts(evals=["eval"]))["reasons"] == ["R2 eval"]
-        assert cp(self._facts(vm_import=True))["reasons"] == ["R2 vm"]
+        assert cp(self._facts(evals=["vm"]))["reasons"] == ["R2 vm"]
+        # An evaluation of what the exercised code handed over is behaviour.
+        assert cp(self._facts(runtime_evals=["runInNewContext"])) == {
+            "coupled": False, "reasons": []}
         assert cp({"error": "case_not_found"})["coupled"] is None
 
     # What counts as production use of a symbol a probe imports (R3): a
@@ -1146,7 +1149,7 @@ class TestCouplingPolicy:
                                         if with_copier else [])
         crepo, sha = self._repo(tmp_path / "c")
         r = _held(leerie, leerie._falsifier_coupling, facts,
-                  "probe/x.test.ts", crepo, sha, "", tree=crepo,
+                  "probe/x.test.ts", crepo, sha, "", base=None, tree=crepo,
                   grants=_all_grants(leerie),
                   written=frozenset({"out/schema.ts"}))
         assert r == ({"coupled": True,
@@ -1209,7 +1212,7 @@ class TestCouplingPolicy:
     def _gen_output_cp(self, leerie, tmp_path, facts, written):
         crepo, sha = self._repo(tmp_path / "c")
         return _held(leerie, leerie._falsifier_coupling, facts,
-                     "probe/x.test.ts", crepo, sha, "", tree=crepo,
+                     "probe/x.test.ts", crepo, sha, "", base=None, tree=crepo,
                      grants=_all_grants(leerie), written=written)
 
     @pytest.mark.parametrize("case", ["helper read", "case read"])
@@ -1552,7 +1555,8 @@ def test_a_loop_built_case_passes_the_gates_that_read_its_facts(
         msg, rel, LOOP_PROBE, LOOP_QUOTE, steps=facts["steps"],
         asserts=facts["asserts"]) is True
     cp = leerie._falsifier_coupling(facts, rel, tmp_path, "HEAD", "",
-                                    tree=tree, grants=_all_grants(leerie))
+                                    base=None, tree=tree,
+                                    grants=_all_grants(leerie))
     assert cp.get("coupled") is not None and "error" not in cp, cp
 
 
@@ -1650,7 +1654,7 @@ def _facts_for(path_text: str) -> dict:
                enumerate(path_text.splitlines(), 1)
                if ln.lstrip().startswith("assert ")]
     return {"reach_src": [path_text], "reads": [], "execs": [], "evals": [],
-            "imports": [], "vm_import": False, "title": "t",
+            "imports": [], "title": "t",
             "asserts": asserts}
 
 
@@ -1830,7 +1834,7 @@ class TestFalsifierGates:
         the confirm checkout, where production code is read."""
         seen = {}
 
-        def coupling(facts, rel, repo, sha, item, *, tree, grants,
+        def coupling(facts, rel, repo, sha, item, *, base, tree, grants,
                      sandbox=None, written=frozenset()):
             seen["tree"], seen["grants"] = tree, grants
             seen["sandbox"] = sandbox
@@ -2016,9 +2020,9 @@ class TestWrittenPolicy:
 
     def _cp(self, leerie, repo, sha, written, **facts):
         base = {"reach_src": [], "reads": [], "execs": [], "evals": [],
-                "imports": [], "vm_import": False, **GEN_FILE}
+                "imports": [], **GEN_FILE}
         return _held(leerie, leerie._falsifier_coupling, {**base, **facts},
-                     "probe/x.test.ts", repo, sha, "", tree=repo,
+                     "probe/x.test.ts", repo, sha, "", base=None, tree=repo,
                      grants=_all_grants(leerie), written=frozenset(written))
 
     def _repo(self, tmp_path):

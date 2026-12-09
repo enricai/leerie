@@ -48,9 +48,12 @@ the demonstration.
      the item does not itself specify.
    - Do NOT read source or documentation files as text in the probe (no
      file reads or grep of source/docs), do NOT evaluate code text (eval,
-     `new Function`, vm, dynamic import of a computed path), and do NOT
-     import a symbol that only tests use. A probe doing any of these is
-     discarded automatically.
+     `new Function`, vm, dynamic import of a computed path) other than the
+     script the code under test hands a fake you pass it, and do NOT
+     import from a production module a symbol that only tests use. A probe
+     doing any of these is discarded automatically. A fake that runs the
+     script the code hands it, as the existing tests' fakes do, and the
+     test doubles and helpers the existing tests import are fine.
    - The probe must import nothing you created besides itself.
 3. If the probe FAILS for the item's reason (the asserted requirement does
    not hold — not a typo, a missing mock, an environment problem, or a

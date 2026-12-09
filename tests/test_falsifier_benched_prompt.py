@@ -51,21 +51,43 @@ READING_OUTPUT_LINES = """- `stated_by`: each OTHER REQUIRED ITEM whose words st
   `item_quote`, the span of that item copied verbatim ([] if none)
 """
 
+# DESIGN §8 *What ships is what was measured*, item 10 (#929): step 2's
+# discard sentence describes the coupling rule as code applies it. Not
+# benched.
+F_PLUS_DISCARD_BULLET = """   - Do NOT read source or documentation files as text in the probe (no
+     file reads or grep of source/docs), do NOT evaluate code text (eval,
+     `new Function`, vm, dynamic import of a computed path), and do NOT
+     import a symbol that only tests use. A probe doing any of these is
+     discarded automatically.
+"""
+COUPLING_DISCARD_BULLET = """   - Do NOT read source or documentation files as text in the probe (no
+     file reads or grep of source/docs), do NOT evaluate code text (eval,
+     `new Function`, vm, dynamic import of a computed path) other than the
+     script the code under test hands a fake you pass it, and do NOT
+     import from a production module a symbol that only tests use. A probe
+     doing any of these is discarded automatically. A fake that runs the
+     script the code hands it, as the existing tests' fakes do, and the
+     test doubles and helpers the existing tests import are fine.
+"""
+
 
 def test_system_prompt_is_the_frozen_one_but_for_the_listed_edits(leerie):
     """The frozen F+ text but for the leads directory, bench SW's step-1
-    sentence on the item's parts, the concession Output lines and the
-    reading Output lines — each edit present exactly once."""
+    sentence on the item's parts, the concession Output lines, the
+    reading Output lines and the coupling discard sentence (#929) — each
+    edit present exactly once."""
     shipped = (ROOT / "prompts" / "falsifier.md").read_text()
     lead = leerie.FALSIFIER_LEADS_DIR + "/"
     assert shipped.count(lead) == 2
     assert shipped.count(SW_STEP_1_TAIL) == 1
     assert shipped.count(CONCESSION_OUTPUT_LINES) == 1
     assert shipped.count(READING_OUTPUT_LINES) == 1
+    assert shipped.count(COUPLING_DISCARD_BULLET) == 1
     frozen = (shipped.replace(lead, ".q2ctx/")
               .replace(SW_STEP_1_TAIL, F_PLUS_STEP_1_TAIL)
               .replace(CONCESSION_OUTPUT_LINES, "")
-              .replace(READING_OUTPUT_LINES, ""))
+              .replace(READING_OUTPUT_LINES, "")
+              .replace(COUPLING_DISCARD_BULLET, F_PLUS_DISCARD_BULLET))
     assert hashlib.sha256(frozen.encode()).hexdigest() == FROZEN_SHA256
 
 
