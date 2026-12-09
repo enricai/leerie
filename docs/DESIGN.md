@@ -17588,6 +17588,26 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
     literal, a helper the probe calls, a fake no imported code receives.
     So does any use of the `vm` module that is not such a call, except
     making a context, which runs nothing.
+  - *Loading a module the exercised code wrote is behaviour.* What the
+    code under test wrote while the probe ran is its output, whether the
+    probe reads it as text or loads it as a module: running a code
+    generator's emitted module is the most direct test of the generator.
+    So an `import()` or `require()` whose path is computed is judged by
+    where it can lead, exactly as a file read is (below): it is not
+    coupling when its path is inside a directory the case made fresh, or
+    when every path literal it is built from names only files the
+    probe's confirm runs wrote and the probe itself put nothing there,
+    with nothing copied, linked or moved in. Every other computed load
+    still counts — a tracked source file reached through a template, a
+    path with no literal, a file the probe wrote. Measured: a run whose
+    task fixes a code generator had 11 samples for two items, each
+    failing 3 of 3 under B\* with every other gate passed, discarded at
+    the coupling check, ten with `R2 dynamic_import_nonliteral` as their
+    only reason. Each probe ran the generator's CLI,
+    loaded the module it wrote to a per-process directory through
+    `` import(`…/<out>-${pid}/<module>.ts`) `` and called the emitted
+    function. One item shipped `met` with its only confirmed probe
+    discarded this way (#997).
   - *A module the base's tests import is harness, whatever its name.* A
     module that test files import at the run's base and that no
     production module imports, directly or only through other such

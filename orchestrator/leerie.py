@@ -84385,6 +84385,32 @@ def _coupling_probe_writes_none_of(facts: dict, pathy: list[str]) -> bool:
     return True
 
 
+def _coupling_is_run_output(entry: dict, facts: dict,
+                            written: frozenset[str], copied_in: bool,
+                            repo: str | Path, sha: str) -> bool:
+    """True when the file a read or a module load (`entry`, with the facts'
+    `fresh` and `lits`) reaches is what the probe's run produced, not the
+    tree's (DESIGN §8 *Delivery detection*): with nothing copied, linked or
+    moved in (`copied_in`), either a path inside a directory the probe made
+    fresh, or one whose every pathy literal names only files the confirm
+    runs wrote (`_coupling_names_written`, against the paths tracked at
+    `sha`) where the probe's file itself put nothing
+    (`_coupling_probe_writes_none_of`). What the exercised code wrote while
+    the probe ran is its behaviour, whatever the file's type and whether it
+    is read as text or loaded as a module (#637, #847, #997)."""
+    if copied_in:
+        return False
+    if entry.get("fresh") is True:
+        return True
+    pathy = [x for x in (str(y) for y in (entry.get("lits") or []))
+             if _COUPLING_PATHY_RE.search(x)]
+    if not (pathy and written
+            and _coupling_probe_writes_none_of(facts, pathy)):
+        return False
+    tracked = _git_paths_at(repo, sha)
+    return all(_coupling_names_written(x, written, tracked) for x in pathy)
+
+
 def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
                         sha: str, item_text: str, *, base: str | None,
                         tree: str | Path, grants: WorkerGrants,
@@ -84400,7 +84426,9 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
     nothing, `_coupling_probe_writes_none_of` — either of the last two only
     with nothing copied, linked or moved in from elsewhere), evaluates code
     text that is not a value the exercised code handed over (R2: the facts'
-    `evals`; their `runtime_evals` are behaviour, #929), or
+    `evals`; their `runtime_evals` are behaviour, #929), loads a module
+    through a computed path that is not the run's output (R2: the facts'
+    `loads`, judged by `_coupling_is_run_output` as a read is, #997), or
     imports an in-repo symbol
     that no production code uses outside its own declaration
     (`_coupling_referenced_elsewhere`, over `tree`, an installed copy of
@@ -84424,23 +84452,13 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
         _COUPLING_COPY_TOOLS_RE.search(
             " ".join(str(x) for x in (e.get("lits") or [])))
         for e in facts.get("execs") or [])
-    tracked: set[str] | None = None
     for r in facts.get("reads") or []:
-        if r.get("fresh") is True and not copied_in:
-            continue
         lits = [str(x) for x in (r.get("lits") or [])]
         pathy = [x for x in lits if _COUPLING_PATHY_RE.search(x)]
         if pathy and all(x.endswith(".json") for x in pathy):
             continue
-        # What the exercised code wrote while the probe ran is its
-        # behaviour, whatever the file's type (#637).
-        if (pathy and written and not copied_in
-                and _coupling_probe_writes_none_of(facts, pathy)):
-            if tracked is None:
-                tracked = _git_paths_at(repo, sha)
-            if all(_coupling_names_written(x, written, tracked)
-                   for x in pathy):
-                continue
+        if _coupling_is_run_output(r, facts, written, copied_in, repo, sha):
+            continue
         reasons.append(f"R1 {r.get('fn')}({','.join(lits)[:80]})")
     for e in facts.get("execs") or []:
         cmd = " ".join(str(x) for x in (e.get("lits") or []))
@@ -84448,6 +84466,15 @@ def _falsifier_coupling(facts: dict, test_rel: str, repo: str | Path,
             reasons.append(f"R1 {e.get('fn')}({cmd[:80]})")
     for ev in facts.get("evals") or []:
         reasons.append(f"R2 {ev}")
+    # A module loaded through a computed path is judged by where it can
+    # lead, as a read is: the module the exercised code wrote while the
+    # probe ran is its behaviour (#997).
+    for ld in facts.get("loads") or []:
+        if not _coupling_is_run_output(ld, facts, written, copied_in,
+                                       repo, sha):
+            reasons.append("R2 " + ("require_nonliteral"
+                                    if ld.get("fn") == "require"
+                                    else "dynamic_import_nonliteral"))
     aliases = _ts_path_aliases(repo, sha)
     files: set[str] | None = None
     for im in facts.get("imports") or []:
