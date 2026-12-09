@@ -91977,7 +91977,9 @@ async def _ratchet_exec(st: "State", caps: dict, staging: Path,
     `base_form` (a round that committed: an acceptance repair round, a
     re-drive group): the existing tests the run changed are also run in
     their base form on the round's commit against its start
-    (`_base_form_regressions`, narrowed to what the round reaches), and the
+    (`_base_form_regressions`, narrowed to what the round reaches), with the
+    file of every case the run's record names broken, never narrowed
+    (`_base_form_recorded_files`), and the
     cases that fail there only after it are `base_form_changed` — measured
     whether or not the ID diff could be (DESIGN §8 *What an existing test
     pins on the base holds on the tree that ships*). A case whose causes the
@@ -93118,6 +93120,31 @@ def _unchanged_new_failure_files(st: "State", tree_sha: str) -> list[str]:
                    if f and c in set(tid.get("new") or [])})
 
 
+def _base_form_recorded_files(st: "State") -> list[str]:
+    """The files of every pinned case the run's record names broken (DESIGN
+    §8 *A case once broken stays measured*): each `base_form_case` note and
+    each attempt at one (`delivery_redrive.base_form_open`,
+    `base_form_driven`), and each row the existing-behaviour record holds
+    changed or excused (`changed`, `task_required`). The run measured each
+    reached by its change, so every later base-form measurement runs it."""
+    out: set[str] = set()
+    rec = st.data.get("delivery_redrive")
+    if isinstance(rec, dict):
+        for n in rec.get("base_form_open") or []:
+            if isinstance(n, dict) and n.get("file"):
+                out.add(str(n["file"]))
+        for d in (rec.get("base_form_driven") or {}).values():
+            if isinstance(d, dict) and d.get("file"):
+                out.add(str(d["file"]))
+    eb = st.data.get("existing_behaviour")
+    if isinstance(eb, dict):
+        for key in ("changed", "task_required"):
+            for r in eb.get(key) or []:
+                if isinstance(r, dict) and r.get("file"):
+                    out.add(str(r["file"]))
+    return sorted(out)
+
+
 def _base_form_writable(repo: str | Path, rev: str, rel: str) -> bool:
     """Whether `rel` at `rev` is a path the base form may be written to or
     removed from without following a link: every directory on its way absent
@@ -93210,10 +93237,12 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
     no longer loads (a removed export it imports) is a failing case of its
     own. `reach_of`: a round's start, whose diff to staging narrows the files
     to those it touched or reaches (`_change_reach`; all of them when its
-    reach is unknown). `also`: test-case files the base had and the commit
-    left unchanged, each its own base form, run with the rest (DESIGN §8 *A
-    file the run left as the base had it is its own base form*;
-    `_unchanged_new_failure_files`). Never raises past its callers' guards: a
+    reach is unknown), never a file of `_base_form_recorded_files`. `also`:
+    test-case files the base had and the commit left unchanged, each its own
+    base form, run with the rest (DESIGN §8 *A file the run left as the base
+    had it is its own base form*; `_unchanged_new_failure_files`), as are
+    those of `_base_form_recorded_files` (DESIGN §8 *A case once broken
+    stays measured*). Never raises past its callers' guards: a
     run that gives no verdict is `unmeasured`, never a pass."""
     base = _diff_base(st) or ""
     after = await _branch_head_sha(str(staging))
@@ -93229,8 +93258,13 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
     files, unsupported = await asyncio.to_thread(
         _base_form_files, repo, base, after, globs)
     out["unsupported"] = unsupported
+    # A case the run once measured breaking is reached by its change: its
+    # file runs whatever the diff or a reach analysis now says (DESIGN §8 *A
+    # case once broken stays measured*).
+    recorded = set(_base_form_recorded_files(st))
     kept = await asyncio.to_thread(_base_form_unchanged, repo, base, after,
-                                   [f for f in also if f not in files
+                                   [f for f in {*also, *recorded}
+                                    if f not in files
                                     and f not in unsupported], globs)
     files = sorted(set(files) | set(kept))
     if files and reach_of:
@@ -93241,7 +93275,7 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
             _change_reach, repo, after, touched, globs)
         if not unknown:
             files = [f for f in files
-                     if f in reached or f in touched]
+                     if f in reached or f in touched or f in recorded]
     out["files"] = files
     if not files:
         return out
@@ -96012,7 +96046,8 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     """Phase 5's last measurement before the outcome (DESIGN §8 *What an
     existing test pins on the base holds on the tree that ships*): every
     test-case file the base had and the tree that ships modified or deleted,
-    run in its base form against that tree and confirmed under B* against
+    and the file of every case the run's record names broken
+    (`_base_form_recorded_files`), run in its base form against that tree and confirmed under B* against
     the base (`_base_form_regressions`), recorded as `existing_behaviour`
     with the tree it measured, and saved before any worker reads it (DESIGN
     §8 *The record is saved before anything consumes it*): reused on the

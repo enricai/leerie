@@ -23550,6 +23550,32 @@ tree the re-drive started from. The re-drive read "0 existing test file(s)
 failing in their base form", drove the failing held-out sets and the unmet item for three rounds,
 and ended with the five still failing.
 
+*A case once broken stays measured.* A pinned case the run has once
+measured breaking is known to be reached by the run's change: that is the
+run's own measurement, not a guess about reach. So every later base-form
+measurement of the run — each re-drive group's and each acceptance repair
+round's check against its start, the re-drive's check of whether a note's
+cases now pass, and the existing-behaviour check of the tree that ships —
+also runs the file of every case the run's record names broken (a
+`base_form_case` note, an attempt at one, a case the existing-behaviour
+record holds changed or excused), whether or not the tree still modifies
+the file, whether or not the failing-test-ID diff's scoped replacement
+couples it, and never narrowed away by a round's reach (*What ships is
+what was measured, once per change that can affect it*: reach read from an
+import graph misses a module loaded by name). The set comes from the
+recorded case IDs' files, never from an import or name analysis, so it
+holds in every language. A round that makes such a case fail again is a
+`base_form_changed` regression of that round, the same as a first break;
+one that was already failing on the round's start is `pre_existing` under
+B\*, never that round's. In a run on leerie 0.113.201 (issue #1000) a
+re-drive round restored case P of test file T, leaving T as the base had
+it; the change's diff then touched only a private helper T reaches through
+its module's exports, so neither the modified-file list nor the scoped
+replacement ran T again. A later round deleted the clause P needs, was
+kept on 19/19 near files and 130/130 ids, and the tree that ships read "0
+existing test file(s) failing in their base form"; only the advisory
+whole-PR reviewer, running T by hand, saw the break.
+
 *Where the base form runs.* In place of the final form, at its own path, in
 a disposable copy of the tree: the held-out sandbox over the committed view
 (§6 *A held-out evaluation runs alone*), an overlay whose writes vanish with
