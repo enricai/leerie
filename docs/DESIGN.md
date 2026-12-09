@@ -16675,6 +16675,29 @@ answered). The quote and the file's text are compared with every
 backslash removed from both, so the text as the file holds it verifies
 whatever the round trip did to its escapes.
 
+**A citation stands on the lines its quote starts on.** Where a citation
+is in its file decides what it is evidence of: the run-written case it
+lies in (*A run-written case counts as evidence only if it fails on the
+base*, below), the whole lines a read is compared by (*Reads that split on
+unchanged lines are a reading of the task, asked once*, below). Those lines are the first run of whole lines whose text
+holds the quote, compared in the same normal form as the quote is
+verified in, looked for in the span the citation was found in (its cited
+lines and their slack, else the whole file); the quote's line is that
+run's first line. Never the start of the span searched: a span starts up
+to three lines above the cited start, or at the file's first line. A
+quote found nowhere stands on no line. Every reader that maps a citation
+to its lines takes them from this one rule, whatever the quote's length,
+its line count or its whitespace. Measured (#957): a judge cited lines
+13–15 of a run-written test file, quoting lines 14–15 of the case that
+fails on the base. The quote's normal form has no line breaks, so its
+"first line" was the whole quote, which no single line holds, and the
+line read was the span's start, three lines above the cited start and
+above every case: the citation verified nothing, the sample was re-asked
+and two more samples ran. In
+the other direction, a two-line quote of a case that passes on the base,
+cited from inside the slack, was read three lines up, in the failing case
+above it, and verified a `met` part.
+
 **A sweep's instances are items.** Some requirements hold at every place
 a pattern occurs: "no user-facing text is hard-coded outside the message
 files", "every call to the old helper is replaced". Judged as one item, such

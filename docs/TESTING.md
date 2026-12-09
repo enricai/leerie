@@ -12553,9 +12553,27 @@ whose hunk part is answered by its own lines and whose other part rests
 only on a worker's `RECORD` entry is `record_worker_only` with that
 command, not `part_uncited`. With `_mark_worker_only` not passing the
 checklists it fails.
-`test_a_quote_with_a_backslash_finds_the_line_it_matched` pins `_quote_line`
+`test_a_quote_with_a_backslash_finds_the_line_it_matched` pins `_quote_span`
 normalising lines as the quote is (`_delivery_cite_norm`); with `_scope_norm`
-on the lines it returns the window's start (0) instead of line 4.
+on the lines no run of lines holds the quote, so it is read at no line instead
+of line 4.
+
+`tests/test_multiline_cite_stands_on_its_start.py` (DESIGN §8 *A citation
+stands on the lines its quote starts on*, #957) drives the real
+`_verify_delivery_cite` and `_cite_whole_lines` over a real git repository,
+with only the base measurement's `base_status` given: a run-written file with
+case A failing on the base and case B passing there, each with a two-line
+body. A two-line quote of B cited from inside the slack is
+`test_passes_on_base` (it was `ok`: the span's start, in A); a quote of A
+cited one line early is `ok` (it was `test_outside_case`: the span's start,
+above every case); a drifted quote is read at its own lines; a quote the judge
+rewrapped onto one line stands on the two lines it spans; `_cite_whole_lines`
+returns the whole lines a multi-line quote spans (it was None); and
+`_quote_span`'s values: the first run holding the quote, the whole file when
+the span searched lacks it, None when no run holds it. Six of its seven tests
+fail on origin/main and with `_quote_span` reverted to the single-line lookup
+falling back to the span's start; the seventh, a quote of A at its exact
+lines, is the control.
 
 `tests/test_member_entry_answered_by_its_own_file.py` (DESIGN §8 *So does a
 part's citation of the file its own member entry lists*, #891) pins the same

@@ -67518,9 +67518,10 @@ def _verify_delivery_cite(cite: dict, tree: str | Path, record: str,
             if dkey not in memo:
                 memo[dkey] = _case_declarations(_case_evidence_view(entry),
                                                 lines)
-            q = _delivery_cite_norm(cite["quote"])
-            got = _case_base_status_at(memo[dkey],
-                                       _quote_line(lines, q, lo, hi))
+            span = _quote_span(lines, _delivery_cite_norm(cite["quote"]),
+                               lo, hi)
+            got = (None if span is None
+                   else _case_base_status_at(memo[dkey], span[0]))
             if got not in _CASE_EVIDENCE:
                 return _DELIVERY_CITE_ON_BASE[got]
     return status
@@ -67592,18 +67593,40 @@ _DELIVERY_CITE_ON_BASE = {"passes": "test_passes_on_base",
 _DELIVERY_CITE_NOT_BASE_FAILING = frozenset(_DELIVERY_CITE_ON_BASE.values())
 
 
-def _quote_line(lines: list[str], q: str, lo: int, hi: int) -> int:
-    """The 0-based line the normalised quote `q` starts on, searched within
-    `lines[lo:hi]` first, then the whole file; `lo` when no single line
-    holds its first line. Each line is normalised as a citation's quote is
-    (`_delivery_cite_norm`), so a quote matches the line it matched in."""
-    first = next((x for x in q.split("\n") if x.strip()), q)
-    head = _delivery_cite_norm(first)[:80]
+def _quote_span(lines: list[str], q: str, lo: int,
+                hi: int) -> tuple[int, int] | None:
+    """`(start, end)`: the first run of whole lines `lines[start:end]`
+    whose text, normalised as a citation's quote is
+    (`_delivery_cite_norm`), holds the normalised quote `q` (DESIGN §8 *A
+    citation stands on the lines its quote starts on*), searched within
+    `lines[lo:hi]` first, then the whole file; `start` is the line the
+    quote starts on. None when no run holds it — never the span's start.
+
+    A run that holds `q` still holds it when lines are added at either
+    end, so the smallest end and then the largest start are bisected."""
+    def holds(a: int, b: int) -> bool:
+        return q in _delivery_cite_norm("\n".join(lines[a:b]))
+
     for a, b in ((lo, min(hi, len(lines))), (0, len(lines))):
-        for i in range(a, b):
-            if head and head in _delivery_cite_norm(lines[i]):
-                return i
-    return lo
+        if a >= b or not holds(a, b):
+            continue
+        x, y = a + 1, b
+        while x < y:
+            m = (x + y) // 2
+            if holds(a, m):
+                y = m
+            else:
+                x = m + 1
+        end = x
+        x, y = a, end - 1
+        while x < y:
+            m = (x + y + 1) // 2
+            if holds(m, end):
+                x = m
+            else:
+                y = m - 1
+        return x, end
+    return None
 
 
 def _case_name_tails(cid: str) -> list[str]:
@@ -69804,12 +69827,10 @@ def _cite_whole_lines(cite: object, tree: str | Path, record: str,
         return None
     rel = _delivery_cite_rel(str(cite.get("path") or "").strip(), tree)
     lines = (_delivery_head_text(tree, rel, cache) or "").split("\n")
-    q = _delivery_cite_norm(cite["quote"])
-    start = _quote_line(lines, q, lo, hi)
-    text = "\n".join(lines[start:start + cite["quote"].count("\n") + 1])
-    if q not in _delivery_cite_norm(text):
+    span = _quote_span(lines, _delivery_cite_norm(cite["quote"]), lo, hi)
+    if span is None:
         return None
-    return {"path": rel, "text": text}
+    return {"path": rel, "text": "\n".join(lines[span[0]:span[1]])}
 
 
 def _read_lines_key(lines: Iterable[dict]) -> set[tuple[str, str]]:

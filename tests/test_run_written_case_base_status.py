@@ -686,16 +686,16 @@ def test_a_hunk_answered_by_its_own_lines_leaves_a_worker_only_met_to_a_person(
 
 
 def test_a_quote_with_a_backslash_finds_the_line_it_matched(leerie):
-    """`_quote_line` normalises each line as the quote is
+    """`_quote_span` normalises each line as the quote is
     (`_delivery_cite_norm`, backslashes removed), so a quote whose text
     carries a backslash finds its own line, not the window's start."""
     lines = ["def test_a():", "    pass", "", "def test_b():",
              '    assert "a\\\\b".count("\\\\") == 1']
     q = leerie._delivery_cite_norm(lines[4].strip())
-    assert leerie._quote_line(lines, q, 0, len(lines)) == 4
+    assert leerie._quote_span(lines, q, 0, len(lines)) == (4, 5)
     decl = {0: ["passes"], 3: ["fails"]}
     assert leerie._case_base_status_at(
-        decl, leerie._quote_line(lines, q, 0, len(lines))) == "fails"
+        decl, leerie._quote_span(lines, q, 0, len(lines))[0]) == "fails"
 
 
 def test_a_test_file_changed_since_its_measurement_is_measured_again(
