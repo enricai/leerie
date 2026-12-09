@@ -22828,7 +22828,10 @@ command passes on exit 0; a command that fails is re-checked under B\*
 `confirm_pairs` reruns, any exit 0 passing it as `resource_affected`).
 The settle needs every command to pass and the worktree's tracked files
 to be unchanged afterwards (a command that rewrites tracked files has not
-verified the tree it ran on). The verify commands are leerie's own
+verified the tree it ran on). A command whose green result on the commit
+another path already recorded is read, not run, and what the settle runs
+is recorded for the others (§8 *A command's result on a commit is one
+record, whoever ran it*). The verify commands are leerie's own
 commands in a worker's tree, so they run inside the I2 bracket (§6½) on
 every exit — a pass, a fail, an environment limit, a forbidden argv that
 stops the loop, an exception: a tracked file they changed is put back and
@@ -25919,6 +25922,42 @@ conformer's context, B\*), as the final pass measures a red gate. The base's
 CI baseline reads the plain run of a check that is no coverage check from the
 record; a strict form still runs. An axis no gate runs this way keeps its own
 memo, as before.
+
+**A command's result on a commit is one record, whoever ran it.** *Built
+2026-12-09 (#975; found by a finished run's telemetry audit).* #828 joined
+an item's command to the final pass, and #870 joined an axis to a gate. But a
+subtask's settle by execution (§8 *Settled by execution*) still ran its
+`verify` argvs on its commit without reading the record, and kept what it
+measured only in its own record. And an item command that is no merge check
+was kept only in the item's memo. Measured (0.113.185, a TypeScript
+repository): the last wave's validation subtask settled `lint:fix`, `tsc
+--noEmit` and `build` green on its commit. Twenty minutes later the delivery
+gate ran all three again on the same commit, plus a prerequisite, for three
+required items whose whole content was "this command passes": about 8.3
+minutes of the gate's wall time, re-proving what the run had recorded.
+**Invariant: a repository command's result on a commit is kept in the
+commit's one record, whichever path ran it (a settle by execution, an
+item's command, CI parity or an axis), and every path that would run that
+command on that commit reads the record first.** The record is keyed by what
+was run. When the command runs exactly as a gate's CI job runs (the test
+above for an axis: the gate's argv at the repository root, in the check's
+environment, with its prerequisites first, and no database to be given), the
+key is that check. Otherwise the key is the argv's words and the environment
+it ran in. Both parts are part of the result's identity, so a run with
+another environment is another record. A shell string (an item's
+`passing_command`) is its words only when it is exactly the shell-quoted
+join of those words and sets no variable itself. Otherwise the shell gives
+it a meaning its words alone do not have, and it keeps its own memo. A settle
+by execution runs an argv that is a check as the check's job does: the
+check's prerequisites go first, in the same put-back as the command. It
+takes only a green result that left the tracked tree unchanged, because a
+settle's pass needs both. A red one is measured again for its B\* reruns and
+its output, as an axis measures a red gate. A run that rewrote tracked files
+is measured again so the settle can see that. It
+writes a command's result only when the settle passed and the command
+passed on its first run, on a committed tree it left unchanged. A pass
+that only a rerun gave is B\*'s verdict on a flaky command, and it is not
+recorded as the command's result.
 
 **A set that keeps failing is audited, and rewritten once.** A held-out
 set can be wrong in ways validity at the own start cannot see: it fails

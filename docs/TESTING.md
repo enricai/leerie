@@ -13661,6 +13661,40 @@ result held whatever parts it carries 1, every check run when one must 2, a
 recorded red gate read 1, only the last missing check run 2, a recorded
 `strict_unmeasured` not holding its ratchet 1.
 
+## A command's result on a commit is one record, whoever ran it (#975)
+
+A validation subtask's settle by execution ran `lint:fix`, `tsc --noEmit` and
+`build` green on its commit. The delivery gate then ran all three again on the
+same commit for required items whose whole content was "this command passes".
+The cause: settle-exec neither read the commit's record nor wrote to it, and an
+item command that no merge check runs was kept only in the item's memo.
+`tests/test_command_result_one_record.py` drives the real discovery,
+base-health baseline, CI-parity baseline, `_settle_by_execution` and
+`_passing_command_verdict` on the #678 harness (`tests/test_axis_ci_env.py`:
+real git, real child processes; only `claude_p`, `_cgroup_create` and
+`resolve_blt` are stubbed). Pinned: a settle's pass of a check's argv and of a
+command no check runs is read by the item commands on its commit, with
+`_passing_command_run` never called
+(`test_a_settles_pass_is_read_by_the_item_commands_on_its_commit`); the
+converse order runs no settle command (`attempts: 0`, `read_from:
+"item-commands"`,
+`test_an_item_commands_run_is_read_by_a_settle_on_its_commit`); a failed
+settle keeps nothing and the item still runs
+(`test_a_settle_that_failed_keeps_nothing_and_the_item_still_runs`); a kept
+pass that rewrote tracked files is run again by the settle, which fails on what
+it changed (`test_a_kept_pass_that_rewrote_tracked_files_is_run_by_the_settle`);
+the key
+is the check in the check's environment, and otherwise the argv and its
+environment (`test_the_key_carries_the_check_or_the_argv_and_its_environment`);
+and a shell string is its words only when the shell adds nothing
+(`test_a_shell_string_is_its_words_only_when_the_shell_adds_nothing`). On
+origin/main all 6 fail. With settle-exec's write removed, the first test
+fails; with its read removed, the second fails; with the read's `dirty`
+condition removed, the tracked-files test fails.
+`tests/test_settle_exec_ci_env.py::test_a_verify_argv_a_merge_check_runs_takes_its_environment`
+now settles on a commit past the base, because the baseline's green build on
+the base is read rather than run.
+
 ## A saved probe's result on a commit is measured once (#850)
 
 `tests/test_probe_result_reuse.py` (DESIGN §8 *A saved probe's result on a
