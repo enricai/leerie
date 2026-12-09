@@ -260,21 +260,30 @@ def test_an_acceptance_round_that_breaks_the_build_is_reset(
 
 # --- pure ---------------------------------------------------------------------
 
-def test_first_error_lines_skip_the_header_and_banners(leerie):
+def test_new_lines_skip_the_header_and_banners(leerie, tmp_path):
+    tree = tmp_path / "ci-round"
+    (tree / "src" / "scripts").mkdir(parents=True)
+    (tree / "src" / "scripts" / "recon-http.ts").write_text("x\n")
+    banners = "> @enricai/barnacle@1.21.3 typecheck /x\n> tsc --noEmit\n\n"
     log = ("=== ci final-typecheck: pnpm run typecheck (cwd=/x) ===\n\n"
-           "> @enricai/barnacle@1.21.3 typecheck /x\n> tsc --noEmit\n\n"
+           + banners +
            "src/scripts/recon-http.ts(536,25): error TS2345: Argument of "
            "type 'string | undefined' is not assignable to parameter of "
            "type 'string'.\n"
            "  Type 'undefined' is not assignable to type 'string'.\n"
            " ELIFECYCLE  Command failed with exit code 1.\n")
-    assert leerie._ci_first_error_lines(log) == [
+    base = "=== ci confirm-base1-typecheck: pnpm run typecheck ===\n" + banners
+    assert leerie._ci_new_lines(log, base, tree=tree, base_tree=None,
+                                cwd=".") == ([
         "src/scripts/recon-http.ts(536,25): error TS2345: Argument of type "
         "'string | undefined' is not assignable to parameter of type "
-        "'string'."]
-    # No line names an error: the last lines, never the header.
-    assert leerie._ci_first_error_lines(
-        "=== ci x: y ===\na\nb\n") == ["a", "b"]
+        "'string'.",
+        "  Type 'undefined' is not assignable to type 'string'.",
+        " ELIFECYCLE  Command failed with exit code 1."], True)
+    # Nothing locates: the commit's own lines, never the header.
+    assert leerie._ci_new_lines("=== ci x: y ===\na\nb\n", "", tree=tree,
+                                base_tree=None, cwd=".") == (["a", "b"],
+                                                             False)
 
 
 def test_no_gating_check_measures_nothing(leerie, tmp_path):

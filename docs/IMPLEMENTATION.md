@@ -14066,8 +14066,14 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   `ci-confirm-base` worktree (kept, `reuse=True`) and final reruns in the
   measured tree (`ci-final`), with
   `observed="pair"`; `label` prefixes the reruns' logs
-  (`<label>-base<n>-<id>`, `<label>-final<n>-<id>`) and the base's
-  prerequisites (`<label>-base`). The red checks are sized by `_confirm_sized` over
+  (`<label>-base<n>-<id>`, `<label>-final<n>-<id>`; `n` counts every rerun
+  of the one `_ci_confirm_red`, kept as `base["n"]`, so a later pass never
+  rewrites an earlier pass's log) and the base's
+  prerequisites (`<label>-base`). Its verdict also carries `base_logs`
+  (`{id: log path}`, the latest base rerun of each check that passed,
+  recorded in `base["logs"]`) and `base_tree` (the base worktree's path,
+  `""` when it could not be made) — DESIGN §8 *The lines a check's fixer is
+  handed are the commit's own*. The red checks are sized by `_confirm_sized` over
   their final-run `duration_sec` (recorded on `final.results[id]`; one
   unit per check, no overhead, shortest first); a check never rerun is
   `budget_short_unsettled` (and `sized_out`, kept on `final.sized_out`),
@@ -14085,7 +14091,7 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   upto`. Each rerun runs the pass's checks in that order; `final_tree` is
   the measured tree, so it needs no set-up.
   `base` is `_ci_confirm_red`'s one `{"sha", "wt", "prepared", "prereqs",
-  "upto"}` record
+  "upto", "n", "logs"}` record
   for the whole sized confirm: the first pass creates `ci-confirm-base`
   (`_ci_worktree(…, reuse=True)`, tried once; `wt` stays None when that fails, and every pass is then
   `_confirm_new_failures` over no-verdict runners), each pass runs
@@ -14180,7 +14186,9 @@ round's commit"`, nothing broke): `_ci_prepare(…, "<label>-post")`,
 `_ci_measure(…, label="<label>-post")`; the gates not `passed` go to
 `_ci_confirm_red(st, caps, pre_sha, wt, <those>, durations=…,
 label="<label>-confirm")`, and each `new` id is broke `{id, kind, why:
-"red", argv: _ci_gate_argv, cwd, rc, lines}`; `pre_existing`,
+"red", argv: _ci_gate_argv, cwd, rc, lines, located}` (`lines, located =
+_ci_new_lines(<its post log text>, <the verdict's base_logs[id] text>,
+tree=wt, base_tree=Path(verdict.base_tree), cwd)`); `pre_existing`,
 `resource_affected`, `no_verdict`, `budget_short_unsettled` and `b_star`
 are recorded as B\* split them, none a rollback. Ratchets read the start's
 raw values from `_ci_remembered(st, pre_sha, <ratchets>)`, else measure
@@ -14193,12 +14201,25 @@ _ci_touched(staging, pre_sha, post_sha))`; a coverage ratchet broke `{…,
 why: "coverage_ratchet", thresholds, lines}` on the `_ci_coverage_fired`
 thresholds (against the base, `_ci_touched(base_sha, post_sha)`) whose
 `(glob, metric)` did not fire on the start's percentages
-(`_ci_touched(base_sha, pre_sha)`). `lines` is
-`_ci_first_error_lines(log text)` for a gate — up to `_CI_ERROR_LINES = 5`
-non-empty lines matching `_CI_ERROR_LINE_RE` (`\berror\b`, any case),
-else the last 5, the `=== ci ` header never one, each cut at
-`_CI_ERROR_LINE_MAX = 300` — the new keys for a diagnostic ratchet, a line
-per threshold for coverage. The commit's raw measurement is kept
+(`_ci_touched(base_sha, pre_sha)`). `lines` is, for a gate, the first of `_ci_new_lines(text, base_text, *,
+tree, base_tree, cwd) -> (lines, located)` (DESIGN §8 *The lines a check's
+fixer is handed are the commit's own*): each side's log lines
+(`_ci_log_lines(text, tree)`: `_CI_ANSI_RE` stripped, right-stripped, blank
+lines and the `=== ci ` header dropped, `<tree>/` — as given and resolved —
+removed) compared as multisets by `_ci_line_key` (whitespace flattened,
+every digit run masked `#`): a commit line is dropped while the base side
+still holds an unmatched line of its key. The rest is ordered: lines
+`_ci_line_locates(line, tree, cwd, seen)` — some whitespace token, stripped
+of leading quotes and brackets, whose prefix up to `:`, `(`, `)`, `[`, `]`,
+`,`, `<`, `>` or a quote (`_CI_LINE_PATH_RE`), made relative to the check's
+cwd (`_ci_rel`), names, via `_ci_safe_rel` beneath that cwd, a regular file
+`_regular_file_beneath` the tree; `seen` keeps each token's answer for the
+one call, and lines stop being tested once `_CI_ERROR_LINES` locate —
+then lines matching `_CI_ERROR_LINE_RE` (`\berror\b`, any case), then the
+rest, each in log order; up to `_CI_ERROR_LINES = 5`, each cut at
+`_CI_ERROR_LINE_MAX = 300`. `located` is whether any kept line locates.
+For a diagnostic ratchet `lines` is the new keys, for coverage a line per
+threshold; neither carries `located`. The commit's raw measurement is kept
 (`_ci_remember(st, post_sha, raw, "repair <label>")`). Returns `{pre_sha,
 post_sha, checks[], broke[], pre_existing[], resource_affected[],
 no_verdict[], budget_short_unsettled[], b_star?, unmeasured?,
@@ -14277,8 +14298,13 @@ and measure again only when HEAD moved. A measurement that raises returns
   start (12 chars) and `{checks}` the rows `_merge_check_reask_note(mc)`
   renders, one per `mc.broke` entry: ``  - `<id>` (<why>): run `<shlex.join
   (argv)>` in `<cwd or .>` `` (the `: run …` part only when `argv` is a
-  non-empty list), then each of its `lines` indented six spaces. It says
-  the checks are new with the worker's commit and the round is rolled back
+  non-empty list), then each of its `lines` indented six spaces, then,
+  when its `located` is False, `MERGE_CHECK_UNLOCATED`, indented six
+  spaces: the check exits non-zero only on that commit, and what it
+  printed there names no file its run on the commit before it did not (a
+  tool may cap what it prints); run the command and find what fails —
+  worded for any reader, since a later group's note carries it too. It says
+  the lines are printed on the worker's commit and not on the start and the round is rolled back
   when its final commit leaves any red; fix them inside the change and
   commit; never disable, skip or weaken a check, its rules or its
   configuration; keep the rest of the change; run each command and confirm
@@ -14809,7 +14835,9 @@ nor void.
   control_regression, key: ci-<id>, test: "merge check `<id>` (<command>)",
   detail}` — the detail says an earlier attempt turned it red, confirmed
   against the tree before it, and was reverted, "Keep it passing.", then
-  "Its first error lines:" and `b.lines`, one per line.
+  "What it printed on that commit and not on the tree before it:" and
+  `b.lines`, one per line, then `MERGE_CHECK_UNLOCATED` when `b.located` is
+  False.
 
 ### Delivery re-drive — `_run_delivery_redrive`
 

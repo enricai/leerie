@@ -65479,7 +65479,11 @@ async def _ci_confirm_red(st: "State", caps: dict, base_sha: str,
     the measured tree itself. `base_sha` is the
     reference the reruns compare against — the run's base for the final
     pass, a round's start for a kept round (`_ci_round_regressions`);
-    `label` prefixes the reruns' log files."""
+    `label` prefixes the reruns' log files. The verdict also carries
+    `base_logs` (`{id: log path}`, each check's latest passing base rerun)
+    and `base_tree` (the base worktree's path, `""` when none could be
+    made): what a red check's commit lines are compared with (DESIGN §8
+    *The lines a check's fixer is handed are the commit's own*)."""
     by_id = {r["id"]: r for r in recs}
     # The measurement's order: every gating check, then any check given here
     # that is not one (a caller's own list), in the order given.
@@ -65491,8 +65495,12 @@ async def _ci_confirm_red(st: "State", caps: dict, base_sha: str,
     # commit is the same each time, and re-creating it per pass repaid the
     # install, the database and the prerequisites outside the budget.
     # `upto`: how many of `order` have run there once, as set-up.
+    # `n`: reruns so far, so no rerun's log rewrites an earlier pass's;
+    # `logs`: each check's latest passing base rerun's log, the output a
+    # red check's commit lines are compared with (DESIGN §8 *The lines a
+    # check's fixer is handed are the commit's own*).
     base: dict = {"sha": base_sha, "wt": None, "prepared": set(),
-                  "prereqs": set(), "upto": 0}
+                  "prereqs": set(), "upto": 0, "n": 0, "logs": {}}
 
     async def _pass(units: list[str], cands: list[str], pcaps: dict,
                     gate: dict | None, **pairs: object) -> dict:
@@ -65505,10 +65513,13 @@ async def _ci_confirm_red(st: "State", caps: dict, base_sha: str,
                                         setup=setup, upto=last, **pairs)
     # `ci-confirm-base` is kept for the run and moved by its next
     # confirm (`_ci_worktree(reuse=True)`), never torn down here.
-    return await _confirm_sized(
+    verdict = await _confirm_sized(
         {r["id"]: r["id"] for r in recs}, dict(durations or {}),
         rank={}, caps=caps, overhead=0.0, label="ci parity",
         confirm=_pass)
+    verdict["base_logs"] = dict(base["logs"])
+    verdict["base_tree"] = str(base["wt"] or "")
+    return verdict
 
 
 async def _ci_confirm_chosen(st: "State", caps: dict, base: dict,
@@ -65543,11 +65554,9 @@ async def _ci_confirm_chosen(st: "State", caps: dict, base: dict,
                                            label="ci parity",
                                            observed="unseen",
                                            prior_gate=prior_gate, **pairs)
-    n = {"i": 0}
-
     def _runner(tree: Path, side: str):
         async def _run(left: float) -> set[str] | _RerunCut | None:
-            n["i"] += 1
+            base["n"] += 1
             failing: set[str] = set()
             done: set[str] = set()
             end = time.monotonic() + left
@@ -65557,7 +65566,7 @@ async def _ci_confirm_chosen(st: "State", caps: dict, base: dict,
                     return _RerunCut(frozenset(failing), frozenset(done))
                 run = await _ci_run(_ci_gate_argv(r), tree=tree, rec=r,
                                     st=st, caps=_budget_caps(caps, rem),
-                                    label=f"{label}-{side}{n['i']}-{r['id']}")
+                                    label=f"{label}-{side}{base['n']}-{r['id']}")
                 if run["timed_out"]:
                     # Past the budget, the budget cut it: not a run, and
                     # never "the red went away" (DESIGN §9 step 4).
@@ -65568,6 +65577,8 @@ async def _ci_confirm_chosen(st: "State", caps: dict, base: dict,
                 done.add(r["id"])
                 if not run["passed"]:
                     failing.add(r["id"])
+                elif side == "base":
+                    base["logs"][r["id"]] = run["log"]
             return failing
         return _run
 
@@ -65596,18 +65607,93 @@ async def _ci_confirm_chosen(st: "State", caps: dict, base: dict,
 _CI_ERROR_LINE_RE = re.compile(r"\berror\b", re.IGNORECASE)
 _CI_ERROR_LINES = 5
 _CI_ERROR_LINE_MAX = 300
+# A tool-printed path's own characters: what a token holds before the
+# position, bracket or quote a tool prints around it (`a.ts:3:1`,
+# `a.ts(3,1)`, `"a.py",`).
+_CI_LINE_PATH_RE = re.compile(r"[^\s:()\[\]'\"`,<>]+")
+_CI_DIGITS_RE = re.compile(r"\d+")
 
 
-def _ci_first_error_lines(text: str) -> list[str]:
-    """The first lines of a red check's log a person or a fixer reads first:
-    up to `_CI_ERROR_LINES` lines naming an error (fixed tool output, read
-    mechanically), else its last non-empty lines. The log's own header
-    (`=== ci <label>: … ===`) is never one."""
-    lines = [_CI_ANSI_RE.sub("", ln).rstrip() for ln in text.splitlines()]
-    lines = [ln for ln in lines if ln.strip() and not ln.startswith("=== ci ")]
-    hits = [ln for ln in lines if _CI_ERROR_LINE_RE.search(ln)]
-    pick = hits[:_CI_ERROR_LINES] or lines[-_CI_ERROR_LINES:]
-    return [ln[:_CI_ERROR_LINE_MAX] for ln in pick]
+def _ci_log_lines(text: str, tree: Path | None) -> list[str]:
+    """A check log's lines as tool output: colour codes stripped, blank lines
+    and leerie's own header (`=== ci <label>: … ===`) dropped, and `tree`'s
+    absolute path made relative, so two trees' runs of one check compare."""
+    roots = {str(tree), str(tree.resolve())} if tree is not None else set()
+    out: list[str] = []
+    for raw in text.splitlines():
+        line = _CI_ANSI_RE.sub("", raw).rstrip()
+        if not line.strip() or line.startswith("=== ci "):
+            continue
+        for root in roots:
+            line = line.replace(root.rstrip("/") + "/", "")
+        out.append(line)
+    return out
+
+
+def _ci_line_key(line: str) -> str:
+    """What two runs' lines are compared by: whitespace flattened and every
+    digit run masked — the positions, counts and timings an edit moves."""
+    return _CI_DIGITS_RE.sub("#", _ci_flat(line))
+
+
+def _ci_line_locates(line: str, tree: Path, cwd: str,
+                     seen: dict[str, bool]) -> bool:
+    """Whether `line` names a regular file of `tree` beneath the check's
+    `cwd`, reached without following a link: a token's path characters
+    (`_CI_LINE_PATH_RE`), never a directory and never outside the tree.
+    `seen` holds each token's answer, so one log stats a path once."""
+    base = Path(tree) / (cwd or ".")
+    for tok in line.split():
+        m = _CI_LINE_PATH_RE.match(tok.lstrip("'\"`([<"))
+        if not m:
+            continue
+        cand = m.group(0)
+        if cand not in seen:
+            path = _ci_safe_rel(base, _ci_rel(cand, Path(tree), cwd))
+            seen[cand] = (path is not None
+                          and _regular_file_beneath(Path(tree), path))
+        if seen[cand]:
+            return True
+    return False
+
+
+def _ci_new_lines(text: str, base_text: str, *, tree: Path,
+                  base_tree: Path | None, cwd: str) -> tuple[list[str], bool]:
+    """The lines of a red check's log on the commit (`text`, run in `tree`)
+    that its passing run on the base (`base_text`, in `base_tree`) did not
+    print (DESIGN §8 *The lines a check's fixer is handed are the commit's
+    own*), and whether any of them locates the failure. Both logs are
+    mechanical tool output (`_ci_log_lines`), compared as multisets of
+    `_ci_line_key`: a commit line is dropped while the base still holds an
+    unmatched line like it. The rest: lines naming a file of the tree
+    (`_ci_line_locates`) first, then lines naming an error, then the others,
+    each in log order — up to `_CI_ERROR_LINES`, each cut at
+    `_CI_ERROR_LINE_MAX`."""
+    left = Counter(
+        _ci_line_key(ln) for ln in _ci_log_lines(base_text, base_tree))
+    new: list[str] = []
+    for ln in _ci_log_lines(text, tree):
+        k = _ci_line_key(ln)
+        if left[k] > 0:
+            left[k] -= 1
+        else:
+            new.append(ln)
+    # Only the first `_CI_ERROR_LINES` locating lines are handed, so the
+    # file system is asked no further.
+    seen: dict[str, bool] = {}
+    located: list[int] = []
+    for i, ln in enumerate(new):
+        if len(located) == _CI_ERROR_LINES:
+            break
+        if _ci_line_locates(ln, tree, cwd, seen):
+            located.append(i)
+    chosen = set(located)
+    rest = [ln for i, ln in enumerate(new) if i not in chosen]
+    pick = ([new[i] for i in located]
+            + [ln for ln in rest if _CI_ERROR_LINE_RE.search(ln)]
+            + [ln for ln in rest if not _CI_ERROR_LINE_RE.search(ln)])
+    return ([ln[:_CI_ERROR_LINE_MAX] for ln in pick[:_CI_ERROR_LINES]],
+            bool(located))
 
 
 async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
@@ -65626,8 +65712,10 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
     did not on the start (`_ci_coverage_fired`, against the base, as at the
     final pass). The start's ratchet values come from its kept measurement
     (`_ci_remembered`), else are measured. `broke[]` holds `{id, kind, why,
-    argv, cwd, rc?, diagnostics?, thresholds?, lines[]}` — `lines` the first
-    error lines of the red run (`_ci_first_error_lines`). The commit's
+    argv, cwd, rc?, located?, diagnostics?, thresholds?, lines[]}` —
+    `lines` for a red gate what its run on the commit printed and its
+    passing run on the start did not, and `located` whether any of them
+    names a file of the tree (`_ci_new_lines`). The commit's
     measurement is kept for the next round and the final pass. `{}` when
     no check gates or the round moved nothing."""
     recs = _ci_gating_recs(st)
@@ -65660,14 +65748,21 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
         for k in ("pre_existing", "resource_affected", "no_verdict",
                   "budget_short_unsettled"):
             out[k] = list(verdict.get(k) or [])
+        # A `new` check passed every base rerun, so B* kept that log.
+        base_logs = verdict.get("base_logs") or {}
+        base_tree = verdict.get("base_tree") or ""
         for cid in verdict.get("new") or []:
             r = by_id[cid]
+            lines, located = _ci_new_lines(
+                _ci_log_text(raw[cid]),
+                _ci_log_text({"log": base_logs.get(cid)}),
+                tree=wt, base_tree=Path(base_tree) if base_tree else None,
+                cwd=r.get("cwd") or ".")
             out["broke"].append({
                 "id": cid, "kind": r.get("kind"), "why": "red",
                 "argv": _ci_gate_argv(r), "cwd": r.get("cwd"),
-                "rc": raw[cid].get("rc"),
-                "lines": _ci_first_error_lines(
-                    _ci_log_text(raw[cid]))})
+                "rc": raw[cid].get("rc"), "lines": lines,
+                "located": located})
     ratchets = [r for r in recs if r.get("ratchet")]
     if ratchets:
         ref = _ci_remembered(st, pre_sha, ratchets)
@@ -65745,8 +65840,9 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
 
 
 def _ci_broke_text(broke: list[dict]) -> str:
-    """The merge checks a round turned red, each with its first error
-    line, for a rollback reason."""
+    """The merge checks a round turned red, each with the first line it
+    printed on the round's commit and not on its start, for a rollback
+    reason."""
     return "; ".join(
         f"{b.get('id')}" + (f" ({b['lines'][0][:200]})" if b.get("lines")
                             else "") for b in broke)
@@ -65755,13 +65851,15 @@ def _ci_broke_text(broke: list[dict]) -> str:
 # DESIGN §8 *A round's worker sees the merge checks its commit broke*: the
 # one message a round's worker is re-asked with when its commit turned a
 # gating merge check red. It carries what leerie measured (each check's
-# command, directory and first error lines) and allows one act: fix it in
-# the change, never by weakening the check.
+# command, directory, and the lines it printed on the commit and not on the
+# start — *The lines a check's fixer is handed are the commit's own*) and
+# allows one act: fix it in the change, never by weakening the check.
 MERGE_CHECK_REASK_NOTE = (
     "Your commit turned the repository's merge check(s) below red. Leerie "
     "ran them on your commit in a clean checkout of it and against the "
-    "commit this round started from ({base}): what each reports below is "
-    "new with your commit. Leerie rolls the whole round back when its final "
+    "commit this round started from ({base}): the lines below each are "
+    "what it printed on your commit and not on that commit. Leerie rolls "
+    "the whole round back when its final "
     "commit leaves any of them red.\n{checks}\n"
     "Fix what each reports, inside your change, and commit. Never make a "
     "check pass by disabling, skipping or weakening it, its rules or its "
@@ -65769,11 +65867,20 @@ MERGE_CHECK_REASK_NOTE = (
     "above in its directory, confirm it passes, then return the JSON object "
     "per your schema.")
 
+# A red check whose output on the commit names no file its start's run did
+# not: said plainly, never filled with the start's own text.
+MERGE_CHECK_UNLOCATED = (
+    "(It exits non-zero only on that commit, and what it printed there "
+    "names no file its run on the commit before it did not; a tool may cap "
+    "what it prints. Run the command and find what fails.)")
+
 
 def _merge_check_reask_note(mc: dict) -> str:
     """`MERGE_CHECK_REASK_NOTE` for `_ci_round_regressions`' result `mc`:
     one row per check it `broke` — id, why, command (`shlex.join` of its
-    argv) and directory — then its first error lines, each indented."""
+    argv) and directory — then the lines it printed on the commit and not
+    on the start, each indented, and `MERGE_CHECK_UNLOCATED` when none of
+    them names a file (`located` False)."""
     rows: list[str] = []
     for b in mc.get("broke") or []:
         argv = b.get("argv")
@@ -65783,6 +65890,8 @@ def _merge_check_reask_note(mc: dict) -> str:
                     + (f": run `{cmd}` in `{b.get('cwd') or '.'}`"
                        if cmd else ""))
         rows += [f"      {ln}" for ln in b.get("lines") or []]
+        if b.get("located") is False:
+            rows.append(f"      {MERGE_CHECK_UNLOCATED}")
     return MERGE_CHECK_REASK_NOTE.format(
         base=str(mc.get("pre_sha") or "")[:12], checks="\n".join(rows))
 
@@ -96552,18 +96661,22 @@ def _redrive_merge_check_note(b: dict) -> dict:
     red leaves every later group (DESIGN §8 *A kept repair keeps the
     repository's merge checks green*): a `control_regression` — behaviour
     an earlier attempt broke and was reverted — naming the check, its
-    command and the first error lines of its red run."""
+    command and what it printed on that commit and not on the tree before
+    it (`MERGE_CHECK_UNLOCATED` when none of that names a file)."""
     argv = b.get("argv")
     cmd = (shlex.join(str(a) for a in argv) if isinstance(argv, list)
            else "")
     lines = [str(x) for x in b.get("lines") or []]
+    if b.get("located") is False:
+        lines.append(MERGE_CHECK_UNLOCATED)
     return {"kind": "control_regression", "key": f"ci-{b.get('id')}",
             "test": f"merge check `{b.get('id')}`"
                     + (f" ({cmd})" if cmd else ""),
             "detail": (
                 "an earlier re-drive attempt turned this merge check of the "
                 "repository red (confirmed against the tree before it) and "
-                "was reverted. Keep it passing. Its first error lines:\n"
+                "was reverted. Keep it passing. What it printed on that "
+                "commit and not on the tree before it:\n"
                 + "\n".join(lines) if lines else
                 "an earlier re-drive attempt turned this merge check of the "
                 "repository red (confirmed against the tree before it) and "

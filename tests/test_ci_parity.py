@@ -832,10 +832,12 @@ def _fake_ci(leerie, monkeypatch, tmp_path, durations, fails):
         d = durations.get((side, rec["id"]), 0.0)
         await leerie.asyncio.sleep(min(d, t))
         if d > t:
-            return {"rc": None, "passed": False, "timed_out": True}
+            return {"rc": None, "passed": False, "timed_out": True,
+                    "log": str(tmp_path / f"{label}.log")}
         bad = side == "final" and rec["id"] in fails
         return {"rc": 1 if bad else 0, "passed": not bad,
-                "timed_out": False}
+                "timed_out": False,
+                "log": str(tmp_path / f"{label}.log")}
 
     async def fake_wt(st, name, sha, *, reuse=False):
         return tmp_path / name

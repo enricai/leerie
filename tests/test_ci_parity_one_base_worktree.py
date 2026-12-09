@@ -44,10 +44,12 @@ def _drive(leerie, env, monkeypatch, tmp_path):
             # install reaches its inputs*); a check is measured.
             assert kind == leerie.INSTALL_KIND
             pre_runs.append(label)
-            return {"rc": 0, "passed": True, "timed_out": False}
+            return {"rc": 0, "passed": True, "timed_out": False,
+                    "log": str(tmp_path / f"{label}.log")}
         assert kind == leerie.MEASURE_KIND
         bad = "confirm-base" not in label
-        return {"rc": 1 if bad else 0, "passed": not bad, "timed_out": False}
+        return {"rc": 1 if bad else 0, "passed": not bad, "timed_out": False,
+                "log": str(tmp_path / f"{label}.log")}
 
     real_prepare = leerie._ci_prepare
 
