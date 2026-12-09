@@ -18694,8 +18694,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    defect it clears, since once cleared that defect's case is in no other
    record. The new defect's note then carries each group that introduced
    it, as a range of commits to read, and the concrete cases of the
-   defects that group was handed and a judgment cleared, as cases that
-   must keep holding (`keep_fixed`). The fixer is told that change fixed
+   defects that group was handed, answered `fixed` (*A fixer answers every
+   defect it is handed, typed*, below) and a judgment cleared, as cases
+   that must keep holding (`keep_fixed`): a defect it answered otherwise
+   its change did not fix, and telling the fixer it did is false. The fixer is told that change fixed
    those cases, that its lines now carry this defect, and that a fix must
    satisfy both. A group rolled back since is not shown: its lines are
    gone. Measured (#980, leerie 0.113.215, a TypeScript repository): a
@@ -18707,6 +18709,32 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    again, and the run's residual defects went 2, 2, 3. The rate at which a kept
    fix introduces the next defect is read from each re-decision's
    `introduced_by`.
+   *A fixer answers every defect it is handed, typed* (#979). Being
+   handed a defect is not attempting it: a group handed eight defects may
+   fix one probe and leave the rest untouched, or find one already fixed
+   on the tree it started from. Each handed defect is shown with its
+   re-drive key, and the fixer answers each by that key
+   (`defect_answers`): `fixed` (its change fixes it, quoting the code that
+   now does), `already_fixed` (the tree it started from no longer has it,
+   quoting the code that shows so), `not_reproduced` (what it ran, and
+   the code it read), or `not_attempted`. Only an answer to a key the
+   group was handed, of one of those four, is kept; its words are never
+   read. A kept group counts as an attempt at a defect, carried to the
+   next fixer as one that did not fix it, only when it answered `fixed`
+   and the judgment after it reported the defect again: a group that
+   answered otherwise, or not at all, never tried it, and telling the next
+   fixer "that attempt did not fix it — do not make the same change
+   again" of it is false. `fixed`, `already_fixed` and `not_reproduced`
+   are each the claim "the code does not have this defect", which the
+   fixer is never trusted to decide: they go to the re-decision's one
+   independent adjudication of that claim (§9 *One claim, one decision*).
+   Measured (#979, leerie 0.113.177 → 0.113.215, one unattended run of a
+   target repository): every one of five kept rounds was handed 6 to 9
+   defects and said, only in its prose summary, that it left most of them
+   untouched, could not reproduce one, or found one already fixed (a
+   case-insensitive fallback a kept earlier round had added). Each next
+   note listed every such round as an attempt that did not fix it; four
+   defects were re-handed in all five rounds.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once
@@ -29684,8 +29712,9 @@ that ships, or through the decision that the task does not require resolving
 the finding it records (*One finding, one decision*, below), never through
 silence alone and never through a worker's report.
 The round answers each standing defect by its id, never by restating it:
-`set_aside` with `finding_id` `defect-<j>` and `reason_kind` `holds` when
-it still holds on this tree, `incorrect` with a quote when it does not, and
+`set_aside` with `finding_id` `defect-<j>` and `reason_kind` `holds`, with
+a quote of the code on this tree that still has it, when it still holds,
+`incorrect` with a quote when it does not, and
 `restated`, quoting a shown finding's id, when it is the same finding as one
 the round sets aside.
 `solution_defects` is for defects not already standing. A defect answered
@@ -29695,13 +29724,14 @@ that very record — the same key, the name every store of the run gives a
 defect — is not a second one; that is the record's identity, not a match:
 a row in any other words is never taken for a standing defect. It stays
 unless one of
-these holds: the round sets it aside as `incorrect` — for a defect with a
-`file`, or with no location at all (no `file`, no `item`, #803), whatever
-its quote and wherever the quote sits (#972) — does not also answer it
-`holds` (two answers that disagree are no evidence it left), and the
-independent adjudication of that set-aside, reading the tree that ships,
-decides the code there no longer has the defect (*One claim, one
-decision*, below); or the round,
+these holds: the round sets it aside as `incorrect`, or a kept re-drive
+group answered it `fixed`, `already_fixed` or `not_reproduced` (§8
+*Delivery re-drive* rule 1, *A fixer answers every defect it is handed,
+typed*) — for a defect with a `file`, or with no location at all (no
+`file`, no `item`, #803), whatever its quote and wherever the quote sits
+(#972) — and the independent adjudication of that claim, reading the tree
+that ships, decides the code there no longer has the defect (*One claim,
+one decision*, below), whatever else the round answered it; or the round,
 shown it, does not answer it and the code it was found on is gone from the
 shipped tree —
 every verified review quote at its location is no longer in that file or,
@@ -29838,6 +29868,39 @@ standing defect, so a later finding that restates it is linked to it and adds
 no row (*Every row a re-decision adds is asked first*, below). A defect
 leaves because the independent check says so, never because the scope that
 would have raised it again moved.
+
+Both answers to the claim are checked, and every claim is decided once
+(#979). "Does the code that ships still have this defect" has two answers,
+and until this rule only one was checked: `incorrect` went to the
+adjudication, while `holds` kept the defect on the round's word alone, with
+or without a quote, and vetoed every other way out — the adjudication of an
+`incorrect` included. So a `holds` answer is evidence only when its quote,
+whitespace-normalised, is in the file the defect's `file` names on the tree
+that ships (in a file of that tree for a defect with no `file`): a `holds`
+whose quote is not there is no answer, the defect is unanswered, and the
+code exits apply to it as to any unanswered defect. That is no location
+check of the kind #972 removed from `incorrect`: what still has a defect is
+the defect's own code, so a quote of it is in its file, while a fix may be
+anywhere. The claim "the code does not have it" has more than one source:
+the round's own `incorrect`, and a kept re-drive group's typed `fixed`,
+`already_fixed` or `not_reproduced` answer to that defect's key (a group
+rolled back since is not one: its change is gone). Each goes to the one
+adjudication above, whatever its quote, under the same question — of the
+defect's key and the tree that ships, so two claims about one tree are one
+decision — with the source's own words (the fixer's answer, and for
+`not_reproduced` what it ran) in the question. A verified `holds` does not
+veto it: two typed answers that disagree are exactly the case an
+independent decision exists for, and the adjudication reads the tree that
+ships, which neither answer does for the other. A verified `holds` with no
+claim against it keeps the defect, as before; a decision `no` takes it out
+whatever the round answered. Measured
+(#979, leerie 0.113.215): a kept re-drive round added a case-insensitive
+fallback to the lookup a standing defect said matched exactly; a later
+round's fixer wrote, in prose, that it was already there; two
+re-decisions answered the defect `holds` (an earlier one, before #962,
+answered it `incorrect`), the last quoting, as the line that still has it,
+a line in other words than any in the shipped file, and the defect stayed
+on each — the run's residual count went 6 → 8 → 7 → 8 → 9.
 
 Why the question is about the code, not the task (#962). #885 first asked
 this claim the set-aside question every set-aside is asked, "does the task

@@ -22,6 +22,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from tests.test_defect_standing_from_shipped_tree import (
     EMPTY, FIXED_BOTH, _commit, _finalize_tail, _restamp, _run, _section)
 from tests.test_run_final_conformance import _clean_result
@@ -52,12 +54,14 @@ def _standing_empty(leerie, w) -> dict:
 def test_a_defect_answered_holds_stays_as_its_own_row(
         leerie, tmp_path, monkeypatch):
     """Its code at its location changed, so silence would let it leave; the
-    round's typed answer that it still holds keeps it — the standing row
+    round's typed answer that it still holds, quoting the code in the
+    shipped file that still has it (#979), keeps it — the standing row
     itself, the same re-drive key."""
     w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
                        lines=[FIXED_BOTH[0], REWRITTEN], shipped_review=[])
     standing = _standing_empty(leerie, w)
-    wk.rejudge = _answers(("defect-1", leerie.STANDING_DEFECT_HOLDS, ""))
+    wk.rejudge = _answers(("defect-1", leerie.STANDING_DEFECT_HOLDS,
+                           REWRITTEN))
     out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
     rows = w.st.data["conformance"]["_shipped"]["residual_defects"]
     assert rows == [leerie._residual_defect_row(standing)]
@@ -89,7 +93,8 @@ def test_repeated_re_decisions_keep_one_row_with_one_key(
                        lines=[FIXED_BOTH[0], REWRITTEN], shipped_review=[])
     standing = _standing_empty(leerie, w)
     key = leerie._solution_defect_key(standing)
-    wk.rejudge = _answers(("defect-1", leerie.STANDING_DEFECT_HOLDS, ""))
+    wk.rejudge = _answers(("defect-1", leerie.STANDING_DEFECT_HOLDS,
+                           REWRITTEN))
     seen = []
     for k in range(3):
         if k:
@@ -103,7 +108,8 @@ def test_repeated_re_decisions_keep_one_row_with_one_key(
         seen.append([leerie._solution_defect_key(r)
                      for r in shipped["residual_defects"]])
         # The next re-decision's standing set is this one's (only defect-0).
-        wk.rejudge = _answers(("defect-0", leerie.STANDING_DEFECT_HOLDS, ""))
+        wk.rejudge = _answers(("defect-0", leerie.STANDING_DEFECT_HOLDS,
+                               REWRITTEN))
     assert seen == [[key], [key], [key]]
     [call, *_] = [c for c in wk.calls if c["sid"] == "final-conformer-shipped"]
     assert [r["defect_id"] for r in
@@ -111,29 +117,28 @@ def test_repeated_re_decisions_keep_one_row_with_one_key(
         "defect-0", "defect-1"]
 
 
-def test_holds_and_incorrect_together_keep_it(leerie, tmp_path, monkeypatch):
-    """Two answers to one id that disagree are no evidence it left: an
-    `incorrect` whose quote is in the file clears it alone, not beside a
-    `holds`."""
+@pytest.mark.parametrize("resolve", ["yes", "no"])
+def test_holds_and_incorrect_together_are_adjudicated(leerie, tmp_path,
+                                                     monkeypatch, resolve):
+    """Two answers to one id that disagree are decided by the independent
+    adjudication, never by the `holds` alone (DESIGN §9 *One claim, one
+    decision*; #979): decided `yes`, the code that ships still has it, it
+    stays; decided `no`, it leaves, the `holds` beside it notwithstanding."""
     w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
                        lines=[FIXED_BOTH[0], EMPTY["quote"]])
     standing = _standing_empty(leerie, w)
     wk.rejudge = _answers(("defect-1", "incorrect", EMPTY["quote"]),
-                          ("defect-1", leerie.STANDING_DEFECT_HOLDS, ""))
-    out, _, _ = _finalize_tail(leerie, w, wk, m, e)
-    assert (w.st.data["conformance"]["_shipped"]["residual_defects"]
-            == [leerie._residual_defect_row(standing)])
-    assert out == "unconverged"
-    # The control: `incorrect` alone, with that quote, clears it once the
-    # resolver, asked, decides the task does not require resolving it
-    # (DESIGN §9 *One claim, one decision*; #885).
-    w.st.data["conformance"].pop("_shipped")
-    w.st.save()
-    wk.rejudge = _answers(("defect-1", "incorrect", EMPTY["quote"]))
-    wk.resolve = "no"
-    wk.reviews.append([])
-    out, _, _ = _finalize_tail(leerie, w, wk, m, e)
-    assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
+                          ("defect-1", leerie.STANDING_DEFECT_HOLDS,
+                           EMPTY["quote"]))
+    wk.resolve = resolve
+    out, _, new = _finalize_tail(leerie, w, wk, m, e)
+    assert [c["schema_key"] for c in new].count("intent_resolver") == 1
+    rows = w.st.data["conformance"]["_shipped"]["residual_defects"]
+    if resolve == "yes":
+        assert rows == [leerie._residual_defect_row(standing)]
+        assert out == "unconverged"
+    else:
+        assert rows == []
 
 
 def test_the_note_asks_for_the_typed_answer_the_code_reads(leerie):
