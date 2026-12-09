@@ -11626,18 +11626,25 @@ the wave loop right after `_redrive_blocked_subtasks`, before
 `integrate_wave`, over every `complete` result whose
 `coverage_redrive[sid].final` is unset. Per subtask and round it measures,
 re-drives what fires, and loops on the re-driven ones. One evaluation is
-`async _evaluate_subtask_coverage(sid, st, caps, leerie_dir, *,
-redrive_changed) -> dict` (never raises): `{measured: False, why: "no
-subtask branch"}` when the run repository has no
-`leerie/subtasks/<run-id>/<sid>`, else `_measure_subtask_coverage` with
-`gaps` from `_settle_typed_gaps`, the subtask's view dropped
-(`_drop_view`) in a `finally` (DESIGN §6 *A settled subtask's trees go
-when it settles*). `phase_execute`'s `settle_one` makes the first one for a
-subtask whose first settle of the wave ended `complete` and whose record
-has no `final`, inside the wave semaphore, and passes them as `evaluated`,
-which the first round uses in place of its own. The pre-round commit
-(`pre_sha`) and the files a re-drive changed (`git diff --name-only
-<pre>..refs/heads/<subtask branch>`) are read in the run repository:
+`async _evaluate_subtask_coverage(sid, st, caps, leerie_dir) -> dict`
+(never raises): `{measured: False, why: "no subtask branch"}` when the run
+repository has no `leerie/subtasks/<run-id>/<sid>`, else
+`_measure_subtask_coverage` with `gaps` from `_settle_typed_gaps`
+(`redrive_changed=_coverage_redrive_changed(st, sid)`), the subtask's view
+dropped (`_drop_view`) in a `finally` (DESIGN §6 *A settled subtask's trees
+go when it settles*). `phase_execute`'s `settle_one` makes one for every
+settle of `sid` — the wave's first or any re-drive's (blocked or coverage)
+— that ended `complete` while `_workspace_delivers(st)` and the record has
+no `final`, inside the wave semaphore and before `_release_settled_trees`,
+into the wave's `evaluated` dict. `_redrive_uncovered_subtasks` reads that
+same dict (never a copy) and each pass uses and removes a subtask's entry in
+place of its own evaluation. The pre-round commit (`pre_sha`, read in the
+run repository) is recorded on the round before its settle.
+`async _coverage_redrive_changed(st, sid) -> set[str]`: the files the
+coverage re-drives of `sid` changed so far, the union of `git diff
+--name-only a..b` in the run repository over consecutive pairs of its
+recorded rounds' non-empty `pre_sha` and the subtask branch's tip (empty
+with no round or no branch):
 
 - `_measure_subtask_coverage(sid, tree, base_ref, st, caps) -> dict` (the
   bench Q7/G v7 detector, v8 threshold; never raises): only when
