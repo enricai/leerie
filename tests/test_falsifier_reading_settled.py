@@ -326,7 +326,10 @@ class TestAReadingIsJudgedAgainstTheWordsThatStateIt:
                               "item_quote": "keeps its name"}]}, None)
         gate, _row0, smp = _detect(leerie, st, caps)
         assert smp["confirmed"] is True and "reading" not in smp
-        assert [u["item_index"] for u in gate["unmet_final"]] == [0]
+        # The confirmed probe is evidence against the item whose words
+        # state its behaviour too (DESIGN §8 *A confirmed probe is evidence
+        # against every item that states its behaviour*, #988).
+        assert [u["item_index"] for u in gate["unmet_final"]] == [0, 3]
         assert _reading_qs(st) == {}
 
     def test_an_open_reading_is_asked_against_the_stating_items_words(

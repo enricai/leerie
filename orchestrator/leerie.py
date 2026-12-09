@@ -85666,6 +85666,56 @@ def _falsifier_reading_contested(res: dict, normalized: list[dict],
             "stated_by": _falsifier_reading_stated_by(res, normalized, i)}
 
 
+def _falsifier_stated_samples(records: Mapping[str, object],
+                              normalized: list[dict]
+                              ) -> dict[int, list[dict]]:
+    """item_index j -> copies of every confirmed sample of another item's
+    falsifier record in `records` (`{str(i): {samples[]}}`) whose verified
+    `stated_by` names j: evidence against j as against its own item (DESIGN
+    §8 *A confirmed probe is evidence against every item that states its
+    behaviour*, #988). Each copy's `item_span_quote` is j's quoted words, the
+    span of j the probe asserts, and `stated` keeps the probed item and its
+    own span. A copy whose quote lies in j's test outcome counts only when
+    its probe passed on the run's start, the bar j's own sample meets
+    (`_regression_probe`). A copy is never itself a source. Read from the
+    typed, quote-checked field only (§12)."""
+    out: dict[int, list[dict]] = {}
+    for key, fi in records.items():
+        if not (str(key).isdigit() and isinstance(fi, dict)):
+            continue
+        i = int(key)
+        if not 0 <= i < len(normalized):
+            continue
+        for s_ in fi.get("samples") or []:
+            if not (isinstance(s_, dict) and s_.get("confirmed")
+                    and "stated" not in s_):
+                continue
+            named: set[int] = set()
+            for c in _falsifier_reading_stated_by(s_, normalized, i):
+                j, q = c["item_index"], c["item_quote"]
+                if j in named:
+                    continue
+                if (_regression_probe(normalized[j], q)
+                        and (s_.get("gates") or {}).get(
+                            "passes_on_base") is not True):
+                    continue
+                named.add(j)
+                cp = copy.deepcopy(s_)
+                cp["stated"] = {"from_item": i, "item_span_quote":
+                                s_.get("item_span_quote") or ""}
+                cp["item_span_quote"] = q
+                out.setdefault(j, []).append(cp)
+    return out
+
+
+def _falsifier_with_stated(fi: object, j: int, copies: list[dict]) -> dict:
+    """Item j's falsifier record `fi` (or none) with `copies`
+    (`_falsifier_stated_samples`) after its own samples: confirmed."""
+    own = fi if isinstance(fi, dict) else {}
+    return {**own, "item_index": j, "confirmed": True,
+            "samples": [*(own.get("samples") or []), *copies]}
+
+
 def _falsifier_settled_readings(st: "State", item_text: str) -> list[dict]:
     """Every reading already decided for the item whose sentence is
     `item_text`, on any commit, from any sample or caller, in qid order:
@@ -87190,7 +87240,17 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     unobservable_rows: dict[int, dict] = {}
     judge_unmet = {u.get("item_index"): u for u in (judged.get("unmet") or [])
                    if isinstance(u, dict)}
-    fitems = progress.get("items") or {}
+    fitems = dict(progress.get("items") or {})
+    # A confirmed probe is evidence against every item its verified
+    # `stated_by` names, as against its own (DESIGN §8 *A confirmed probe is
+    # evidence against every item that states its behaviour*, #988): drawn
+    # this pass or kept in a reused read of this commit.
+    stated = _falsifier_stated_samples(
+        {**{str(i): r["row"].get("falsifier") for i, r in reused.items()},
+         **fitems}, normalized)
+    for j, copies in stated.items():
+        fitems[str(j)] = _falsifier_with_stated(fitems.get(str(j)), j,
+                                                copies)
     rows: list[dict] = []
     unmet_final: list[dict] = []
     tid = (_test_outcome_verdict(st, await _committed_tree_sha(str(staging)))
@@ -87212,7 +87272,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             row.update(verdict="external", by=[])
             rows.append(row)
             continue
-        if i in reused:
+        if i in reused and (i not in stated
+                            or reused[i]["row"].get("verdict") == "unmet"):
             rows.append(copy.deepcopy(reused[i]["row"]))
             if isinstance(reused[i].get("unmet"), dict):
                 unmet_final.append(copy.deepcopy(reused[i]["unmet"]))
@@ -97641,14 +97702,34 @@ async def _redrive_falsify_met(st: "State", caps: dict, models: dict,
             continue
         s_ = next((x for x in fi.get("samples") or []
                    if x.get("confirmed")), {})
-        mine = ("a falsifier probe of the item's words "
-                f"\"{_scope_norm(str(s_.get('item_span_quote') or ''))}\" "
-                "fails under B* on the re-checked tree")
-        cur["unmet"] = True
-        cur["by"] = [*cur.get("by", []), "falsifier"]
-        cur["evidence"] = (cur["evidence"] + " | " if cur.get("evidence")
-                           else "") + mine
-        cur.setdefault("evidence_by", {})["falsifier"] = mine[:1200]
+        _redrive_falsifier_unmet(cur, s_)
+    # A fresh confirmed probe is evidence against every item its verified
+    # `stated_by` names, as at detection (DESIGN §8 *A confirmed probe is
+    # evidence against every item that states its behaviour*, #988).
+    # The item's record is this re-check's (its fresh samples, or none): a
+    # row's record from an earlier commit is replaced, as a fresh one
+    # replaces it.
+    for j, copies in sorted(_falsifier_stated_samples(
+            progress.get("items") or {}, normalized).items()):
+        cur = out.get(j)
+        if cur is None or cur.get("unmet"):
+            continue
+        cur["falsifier"] = _falsifier_with_stated(cur.get("falsifier"), j,
+                                                  copies)
+        _redrive_falsifier_unmet(cur, copies[0])
+
+
+def _redrive_falsifier_unmet(cur: dict, s_: dict) -> None:
+    """A re-check verdict `cur` made unmet by `falsifier`: the confirmed
+    sample `s_`'s probe of the item's words fails on the re-checked tree."""
+    mine = ("a falsifier probe of the item's words "
+            f"\"{_scope_norm(str(s_.get('item_span_quote') or ''))}\" "
+            "fails under B* on the re-checked tree")
+    cur["unmet"] = True
+    cur["by"] = [*cur.get("by", []), "falsifier"]
+    cur["evidence"] = (cur["evidence"] + " | " if cur.get("evidence")
+                       else "") + mine
+    cur.setdefault("evidence_by", {})["falsifier"] = mine[:1200]
 
 
 def _record_item_reads(st: "State", sha: str, indices: Iterable[int],

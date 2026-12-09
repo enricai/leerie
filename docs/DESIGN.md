@@ -18402,6 +18402,32 @@ consulted. So:
      replaces the reading it reversed for every later sample.
    Code reads the typed id and the decisions only, never the reading's
    words. Source (e) is then asked once per reading, as source (f) is.
+
+   *A confirmed probe is evidence against every item that states its
+   behaviour.* Measured on a finished run (leerie 0.113.177 to
+   0.113.215, #988): on the tree that shipped, a sample of the task's
+   whole-change quality item ("fix the root cause only… no regressions")
+   probed a behaviour a behavioural item states, named that item in its
+   verified `stated_by`, was confirmed by B\* and settled `yes` by the
+   resolver from that item's words. Only the quality item read unmet; the
+   behavioural item read `met` on the same tree, through every re-drive
+   round, while its own stated behaviour failed that probe — and the
+   evidence and every fixer note went under the root-cause sentence, which
+   names no behaviour a fixer can act on. `stated_by` moved the reading's
+   question, not the verdict. So a confirmed sample of item *i* is evidence
+   against each item *j* its verified `stated_by` names, as well as against
+   *i*: *j*'s falsifier record carries it as one of its own samples (its
+   `item_span_quote` *j*'s quoted words, the words the probe asserts there;
+   where it came from kept beside it), so *j* reads unmet with the probe as
+   its evidence, its unmet-evidence file and fixer note show that probe
+   under *j*'s words, and every later read re-runs it as *j*'s saved probe.
+   It counts for *j* by the bar *j*'s own sample meets: where *j*'s quoted
+   words lie in its test outcome (*A test outcome is the failing-test-ID
+   diff's to settle*), only a sample whose probe passed on the run's start.
+   This holds on final detection and on the re-drive's re-check alike, and
+   a sample carried this way is never itself a source for another item.
+   Code reads the typed, quote-checked `stated_by` only, never the sample's
+   prose (§12).
 3. *An item's two probes that cannot both pass are a trade.* A group
    handed one of an item's confirmed probes that makes it pass and turns
    one of the same item's watched confirmed probes from passing to failing
