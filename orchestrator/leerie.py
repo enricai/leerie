@@ -3642,6 +3642,11 @@ CI_COVERAGE_METRICS = ("lines", "branches", "functions", "statements")
 # own words with the root-only ones removed (`_ci_rootless_form`); `all` is
 # not run — what it installs is the image's.
 CI_PREREQ_ROOT = ("none", "part", "all")
+# Where what a CI prerequisite does is still there after it ends (DESIGN §9
+# *A prerequisite's setup is what outlives it*): `tree` (the checkout),
+# `tool_store` (files outside it later commands read), `database`. Only the
+# first two outlive the command: each command's database dies with it.
+CI_PREREQ_LEAVES = ("tree", "tool_store", "database")
 # The browser-suite runners leerie can run one file of (DESIGN §8 *A
 # repository's browser suite is a channel the run provisions*): runner ->
 # the argv prefix that runs its suite, whose positional words are test-file
@@ -4520,7 +4525,8 @@ SCHEMAS: dict[str, dict] = {
                     "prerequisites": {"type": "array", "items": {
                         "type": "object", "additionalProperties": False,
                         "required": ["argv", "cwd", "root",
-                                     "rootless_argv"],
+                                     "rootless_argv", "leaves",
+                                     "uses_database"],
                         "properties": {"argv": {"type": "array", "items":
                                                 {"type": "string"}},
                                        "cwd": {"type": "string"},
@@ -4528,7 +4534,13 @@ SCHEMAS: dict[str, dict] = {
                                                 list(CI_PREREQ_ROOT)},
                                        "rootless_argv": {
                                            "type": "array", "items":
-                                           {"type": "string"}}}}},
+                                           {"type": "string"}},
+                                       "leaves": {
+                                           "type": "array", "items": {
+                                               "type": "string", "enum":
+                                               list(CI_PREREQ_LEAVES)}},
+                                       "uses_database": {
+                                           "type": "boolean"}}}},
                     "trigger": {"type": "array", "items": {
                         "type": "string", "enum": list(CI_TRIGGERS)}},
                     "path_filters": {"type": "array",
@@ -63951,14 +63963,25 @@ def _ci_rootless_form(pre: dict) -> list[str] | None:
     return form if all(any(w == f for w in words) for f in form) else None
 
 
+def _ci_prereq_database_only(pre: dict) -> bool:
+    """True when the worker typed CI prerequisite `pre` as leaving nothing
+    but database state: no command here outlives its database, so it sets
+    nothing up (DESIGN §9 *A prerequisite's setup is what outlives it*).
+    False for a record from before the field (no `leaves`)."""
+    leaves = pre.get("leaves")
+    return (isinstance(leaves, list)
+            and not {"tree", "tool_store"} & {str(x) for x in leaves})
+
+
 def _ci_prereq_argv(pre: dict) -> list[str] | None:
     """The argv leerie runs for a CI prerequisite, or None when it runs
     nothing: `root: all` (only what needs root, which no command here has),
     or a `part` whose rootless form is not the step's own words (also a
-    provenance problem, so such a check is never selected). A record from
-    before the field (no `root`) runs as written."""
+    provenance problem, so such a check is never selected), or a step whose
+    only effect is database state (`_ci_prereq_database_only`). A record
+    from before the fields (no `root`, no `leaves`) runs as written."""
     root = pre.get("root") or "none"
-    if root == "all":
+    if root == "all" or _ci_prereq_database_only(pre):
         return None
     if root == "part":
         return _ci_rootless_form(pre)
@@ -64736,7 +64759,10 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
     (`_ci_prereq_step`) is that step: not run when that check runs before
     its dependent in this pass on its plain argv (`_ci_measure`'s run of it
     is the setup), else run with that check's env and requires (DESIGN §9
-    *A prerequisite that is a recorded check's step is that step*). Returns
+    *A prerequisite that is a recorded check's step is that step*). One
+    whose only effect is database state is not run, and one typed
+    `uses_database` false runs without its dependent's (or step's) database
+    (DESIGN §9 *A prerequisite's setup is what outlives it*). Returns
     its wall seconds: part of what the checks cost to reach a verdict
     (DESIGN §8 *A round's checks run cheapest first*)."""
     t0 = time.monotonic()
@@ -64772,10 +64798,14 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
                 # is this setup (DESIGN §9 *A prerequisite that is a
                 # recorded check's step is that step*).
                 continue
+            requires = (step if step is not None else rec).get("requires")
+            if pre.get("uses_database") is False:
+                # It connects to no database: its dependent's is not its
+                # (DESIGN §9 *A prerequisite's setup is what outlives it*).
+                requires = [r for r in requires or [] if r != "database"]
             as_rec = {"cwd": pre.get("cwd") or ".",
                       "env": (step if step is not None else rec).get("env"),
-                      "requires": (step if step is not None
-                                   else rec).get("requires")}
+                      "requires": requires}
             key = json.dumps([pre.get("cwd") or ".", pre.get("argv") or [],
                               _ci_requires_db(as_rec)])
             if key in done or key in ran:
@@ -64800,6 +64830,13 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
                 f"{shlex.join(pre['argv'])[:200]} not run in {tree.name} — "
                 f"it failed in {failed[0]} runs at {commit[:12]} with no "
                 f"pass there (log: {failed[1]})")
+            continue
+        if argv is None and _ci_prereq_database_only(pre):
+            # DESIGN §9 *A prerequisite's setup is what outlives it*.
+            log(f"  ci parity: {rec['id']} prerequisite "
+                f"{shlex.join(pre['argv'])[:200]} not run — its only "
+                "effect is database state, and each command's database "
+                "dies with it")
             continue
         if argv is None:
             # Only what a CI runner's root can do (DESIGN §9 *A

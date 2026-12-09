@@ -9107,6 +9107,24 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   env fails the alone test; reading the kept result fails the
   baseline-read test; looking up unselected records fails the unselected
   test.
+- `tests/test_prereq_setup_outlives_it.py` (3 test functions; DESIGN §9 *A
+  prerequisite's setup is what outlives it*; #973): the real baseline
+  (`_capture_ci_parity_baseline`), final pass (`_run_ci_parity_final`),
+  `_ci_prepare` and `_ci_run` over real git trees and real child processes,
+  `tests/test_ci_parity.py`'s stubs and its `_fake_test_db` stand-in for the
+  database wrapper (recording which command was given one); a spy on
+  `_ci_run` records each prerequisite run, and each step appends its name and
+  whether it had a database to an untracked file in its tree. A database
+  check with three typed prerequisites: the seed (`leaves: [database]`) never
+  runs at the baseline or the final pass, the generator (`leaves: [tree]`,
+  `uses_database: false`) runs without a database, the step that generates
+  and migrates (`[tree, database]`) runs with one, and the check still gates
+  plain; a record from before the fields runs all three, each with a
+  database; `_ci_run_key` leaves a database-only prerequisite out. Against
+  origin/main 5d81951ec the first and the run-key tests fail and the
+  pre-field test passes, as a guard. Mutations: `_ci_prereq_database_only`
+  always False fails the first and the run-key tests; keeping the dependent's
+  database for a step with `uses_database: false` fails the first.
 - `tests/test_finalize_trees_after_outcome.py` (7 test functions, 8 cases;
   DESIGN §6 *Removing a finished run's trees never holds back its
   outcome*; #871): the real `phase_finalize` with `_run_script` and

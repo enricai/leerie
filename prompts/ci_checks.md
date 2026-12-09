@@ -62,8 +62,9 @@ Each entry:
   `requires`.
 - `prerequisites`: commands the same job runs first that this check depends on
   (code generation, schema push, browser install, a dependency install in a
-  sub-directory) — each `{argv, cwd, root, rootless_argv}`. Omit the root
-  dependency install. A CI runner has root (passwordless `sudo`); the
+  sub-directory) — each `{argv, cwd, root, rootless_argv, leaves,
+  uses_database}`. Omit the root dependency install. A CI runner has root
+  (passwordless `sudo`); the
   orchestrator runs commands without `sudo`, so a command cannot install
   operating-system packages — those come from its image. `root` says what of
   the prerequisite needs root:
@@ -76,6 +77,20 @@ Each entry:
     removed — remove words, never add or change one.
   - `"all"`: all it does needs root (a system package install, `sudo …`).
     `rootless_argv` is `[]`.
+  Each prerequisite also says what it leaves and whether it uses a database:
+  - `leaves`: where what the command does is still there after it ends — any
+    of `"tree"` (files in the repository's checkout: generated code, a build
+    output, a dependency install in a sub-directory), `"tool_store"` (files
+    outside the checkout that later commands read: a downloaded browser, a
+    tool in the user's cache), `"database"` (rows, tables or a schema in a
+    database server: a schema push, a migration, a seed, a fixture load).
+    List every one that applies; a command that leaves only database state
+    lists only `"database"`.
+  - `uses_database`: true when the command connects to a database server
+    while it runs (it reads or writes one); false for one that only reads or
+    writes files, even when the check that depends on it needs a database.
+  Read what the command runs (a package script, a task runner's target, the
+  tool's documented behaviour) to decide; do not guess from its name alone.
 - `trigger`: the events that run it from the file it cites (a hook file's
   hook, a CI file's events) — any of `"pull_request"`,
   `"push_default_branch"`, `"push_other"`, `"pre_push_hook"`,
