@@ -89624,7 +89624,8 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
     passing on its own authority: it is the run's own work, which never
     outranks a required item, so the fixer is told not to special-case its
     values to keep it, and to meet the items and commit even if that breaks
-    it again — the orchestrator judges which one the task requires (DESIGN
+    it again — the orchestrator judges which one the task requires; a kept
+    group decides it before this note, so `kept` promises no judgment (DESIGN
     §8 *"Both can hold" does not keep a run-written case against an item*;
     #659). A run-written case judged sides the group carried out outrank
     (`keeps`, `_redrive_judged_run_licence`) is told which existing cases it
@@ -89673,8 +89674,7 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
                    "failing and was reverted. ")
                   + "It is a test this run itself wrote earlier — not a test "
                   "the repository had at the run's base — and "
-                  + (f"it contradicts these existing test cases: {base}. A "
-                     "judge found what the task asks and they can both hold, "
+                  + (f"it contradicts these existing test cases: {base}, "
                      "and the task leaves what they pin as it is"
                      if base else "")
                   + ("; and " if base and dfx else "")
@@ -89692,6 +89692,9 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
                      "break the existing cases again" if base
                      else "restore the defective behaviour") + ".")
     elif k in run_written:
+        # Kept: the round decides the case before this note
+        # (`_redrive_kept_run_undecided`); one reaching here was past the cap
+        # or its question is open, so no judgment is promised (#998).
         detail = (("the re-drive kept the change that broke this test case "
                    "(confirmed against the tree before it) because it "
                    "restored more regressions than it broke. "
@@ -89701,10 +89704,12 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
                   + "It is a test this run itself wrote earlier — not a test "
                   "the repository had at the run's base — and it never "
                   "outranks a required item. Do not special-case the values "
-                  "this test uses to keep it passing. Meet the required "
-                  "items; if meeting one breaks this test case again, commit "
-                  "anyway: the orchestrator judges which of the two the task "
-                  "requires.")
+                  "this test uses to keep it passing. "
+                  + ("Meet the required items without undoing what was "
+                     "restored." if kept else
+                     "Meet the required items; if meeting one breaks this "
+                     "test case again, commit anyway: the orchestrator "
+                     "judges which of the two the task requires."))
     elif kept:
         detail = ("the re-drive kept the change that broke this existing "
                   "test (confirmed against the tree before it) because it "
@@ -89786,13 +89791,12 @@ def _redrive_judged_run_cases(st: "State", newv: dict,
     solution defects the group was handed (`defects`, its `solution_defect`
     notes) — when there is a side, the run's cases are ALL its confirmed new
     failures, no more than `_redrive_break_judged` reads, nothing else voids
-    it (a base-form change, held-out material committed), and every
-    restored case's latest answered `task_contradiction_verdicts` entry is
-    `both_can_hold`: a verified answer that the base's pinned case and the
-    task both hold (DESIGN §8 *A base case the task keeps outranks a test
-    the run wrote*, #750; *A solution defect the latest judgment found
-    outranks a test the run wrote*, #753). Else `([], [], [])`, and today's
-    rule stands."""
+    it (a base-form change, held-out material committed) (DESIGN §8 *A
+    base case the task keeps outranks a test the run wrote*, #750; *A
+    solution defect the latest judgment found outranks a test the run
+    wrote*, #753). A restored case is a side whatever its task verdict
+    (`_redrive_restored_sides`, #998). Else `([], [], [])`, and today's rule
+    stands."""
     new = sorted({str(c) for c in newv.get("new") or []})
     run = {str(c["id"]): c for c in breaks
            if c.get("form") == "run" and c.get("rev")}
@@ -89805,14 +89809,44 @@ def _redrive_judged_run_cases(st: "State", newv: dict,
     cases = [run[c] for c in new]
     if not _redrive_break_judged(cases):
         return [], [], []
+    return cases, _redrive_restored_sides(st, restored), defects
+
+
+def _redrive_restored_sides(st: "State", restored: Iterable[str]
+                            ) -> list[dict]:
+    """The restored base cases as sides of a run-written case's intent
+    question, sorted by ID: each its latest answered
+    `task_contradiction_verdicts` entry when that is `both_can_hold` (the
+    question shows the task's words the judge read against it and its joint
+    implementation), else `{"case": id}`. A restored case is a side whatever
+    a judge said of it: the base-form rule already holds it on the tree
+    that ships (DESIGN §8 *A base case the task keeps outranks a test the
+    run wrote*, #998)."""
     latest: dict[str, dict] = {}
     for v in st.data.get("task_contradiction_verdicts") or []:
         if isinstance(v, dict) and v.get("case") and not v.get("error"):
             latest[str(v["case"])] = v
-    kept = [latest.get(c) for c in restored]
-    if any(v is None or v.get("status") != "both_can_hold" for v in kept):
-        return [], [], []
-    return cases, [v for v in kept if v is not None], defects
+    return [latest[c] if (latest.get(c) or {}).get("status")
+            == "both_can_hold" else {"case": c}
+            for c in sorted({str(c) for c in restored})]
+
+
+def _redrive_kept_run_undecided(newv: dict, breaks: list[dict],
+                                settled: dict[str, dict],
+                                keeps: dict[str, dict]) -> list[dict]:
+    """The cases of tests the run wrote (`breaks`' `form: run` entries with
+    a `rev`) a kept group leaves failing (`newv["new"]`, in its order) that
+    nothing of the round decided — no task-required verdict (`settled`), no
+    licence (`keeps`) — to be decided before they are handed on (DESIGN §8
+    *A run-written case a kept round leaves failing is decided before it is
+    handed on*, #998); [] when none, or when `_redrive_break_judged` refuses
+    them."""
+    run = {str(c["id"]): c for c in breaks
+           if c.get("form") == "run" and c.get("rev")}
+    out = [run[k] for k in dict.fromkeys(str(c) for c in newv.get("new")
+                                         or [])
+           if k in run and k not in settled and k not in keeps]
+    return out if out and _redrive_break_judged(out) else []
 
 
 def _redrive_defect_words(d: dict) -> str:
@@ -89839,7 +89873,10 @@ def _redrive_judged_run_question(case: dict, kept: list[dict],
     must change to agree with them? With every required item's words: the
     run's test may carry out one (DESIGN §8 *A base case the task keeps
     outranks a test the run wrote*, *A solution defect the latest judgment
-    found outranks a test the run wrote*)."""
+    found outranks a test the run wrote*). A restored case's verdict
+    evidence, and the judge's finding that it and the task can both hold,
+    are shown only for a `both_can_hold` side (`_redrive_restored_sides`)."""
+    judged = [v for v in kept if v.get("status") == "both_can_hold"]
     base = "; ".join(
         f"`{v.get('case')}`"
         + (" (failing line: \""
@@ -89862,8 +89899,14 @@ def _redrive_judged_run_question(case: dict, kept: list[dict],
         sides.append(
             "makes these existing test cases, which pin behaviour the "
             "repository has at the run's base, pass again as the base wrote "
-            f"them: {base}. An independent judge found that what those words "
-            "of the task ask and each existing case can both hold")
+            f"them: {base}"
+            + ((". An independent judge found that what those words of the "
+                "task ask and each existing case can both hold")
+               if len(judged) == len(kept) else
+               (". An independent judge found that what the task's words "
+                "the judge read ask and each of "
+                + ", ".join(f"`{v.get('case')}`" for v in judged)
+                + " can both hold") if judged else ""))
     if defects:
         sides.append(
             "handles these solution defects, which the latest review of "
@@ -89987,9 +90030,7 @@ def _redrive_judged_run_note(licensed: list[tuple[str, dict]],
                                for d in shown) + "\n")
     why = []
     if base:
-        why.append("a judge found what the task asks and the existing "
-                   "cases can both hold, and the task leaves what they pin "
-                   "as it is")
+        why.append("the task leaves what the existing cases pin as it is")
     if shown:
         why.append("the defects' fix changes what these cases assert")
     if base and shown:
@@ -99728,6 +99769,21 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             have = {n["key"] for n in rec["pending_controls"]}
             _redrive_reopen_base_forms(
                 rec, newv, _diff_base(st) or "")
+            # A run-written case it leaves failing is decided by intent
+            # before any fixer is handed it (DESIGN §8 *A run-written case
+            # a kept round leaves failing is decided before it is handed
+            # on*, #998): a later round starts with it failing, so no
+            # judgment of a round's new failures would ever reach it.
+            undecided = _redrive_kept_run_undecided(
+                newv, breaks, settled, keeps)
+            if undecided:
+                keeps = {**keeps, **await _redrive_step(
+                    st, rec, vrec, "kept_run_case_licence", post_sha,
+                    lambda: _redrive_judged_run_licence(
+                        st, caps, models, efforts, undecided,
+                        _redrive_restored_sides(
+                            st, ge.get("base_form_fixed") or ()),
+                        defect_sides))}
             for k in newv.get("new", []):
                 if k not in have:
                     have.add(k)

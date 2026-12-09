@@ -19307,7 +19307,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    be kept passing on its own authority: the fixer is told not to
    special-case the test's values to keep it, and to meet the items and
    commit even if that breaks it again, since the orchestrator judges
-   which of the two the task requires.
+   which of the two the task requires — the round that breaks it again is
+   judged by the rules here. A kept round never hands a run-written case
+   on with that promise: it decides the case first (*A run-written case a
+   kept round leaves failing is decided before it is handed on*, below).
 
    *A probe the task does not ask for is withdrawn.* The resolver's `no`
    on a run-written case says the run's test stands, and that has two
@@ -19415,15 +19418,15 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    an existing test pins on the base holds on the tree that ships*), and no
    judge saw it, since only a passing probe or set case opened the
    run-written rule. So when a group's commit restores base-form cases
-   (`base_form_fixed`), every one of them carries a `both_can_hold` task
-   verdict (`task_contradiction_verdicts`: a verified answer that the base's
-   pinned case and the task both hold), every confirmed new failure is a
+   (`base_form_fixed`), every confirmed new failure is a
    case of a test the run wrote (`_redrive_pinned_breaks`, `form: run`; at
    most `_REDRIVE_CONTEST_TESTS_MAX`), and nothing else voids it (no
    base-form change, no held-out material committed), each run-written case
    goes to the intent resolver (§11 source (c)) with the base cases it
-   restored, the task's words the judge read against each and its joint
-   implementation, and every required item's words: does the task leave
+   restored — each with the task's words the task-contradiction judge read
+   against it and its joint implementation when its latest answered verdict
+   (`task_contradiction_verdicts`) is `both_can_hold` — and every required
+   item's words: does the task leave
    what the existing test pins as it is, so this test the run wrote must
    change to agree with it — no if it asserts what any required item
    requires. The run's test may carry out an item, so it
@@ -19434,9 +19437,22 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    base's test, keeps the production change, and the commit is measured from
    the start like any round, the ratchet re-verifying every met item. A `no`
    is a licence of the other kind (*A run-written case the sides keep is
-   handed back, not a veto*, below). An open question or an `unsettled` or
-   failed task verdict leaves today's rule exactly: the cases are
-   regressions and the group rolls back. A case
+   handed back, not a veto*, below). An open question leaves today's rule
+   exactly: the cases are regressions and the group rolls back. A restored
+   case's task verdict never closes the question: the base-form rule
+   already holds that case on the tree that ships (*What an existing test
+   pins on the base holds on the tree that ships*), so it is a side whatever
+   a judge said of it, and an `unsettled`, failed or missing verdict only
+   leaves its evidence out of the question. Measured on a target
+   repository's run (leerie 0.113.177–0.113.223, issue #998): a base-form
+   round restored ten cases and broke one case the run had written, an
+   assertion the task's own contract lists; five of the ten restored cases'
+   latest verdicts were `unsettled` ("no failing line of the base form"),
+   so under the old all-`both_can_hold` condition nothing was asked, the
+   round was kept on its restores, and the case was handed to every later
+   round — two fixers, the second on opus — each told the orchestrator
+   would judge it. None could break it "again" — it was already failing on their start
+   — so no judgment ever came, and the run ended `unconverged` on it. A case
    still failing after the follow-up is a new failure, and the next group's
    note names the base case it contradicts and says it must change. The
    follow-up's licence holds against the base-form closure rule too (*A
@@ -19461,12 +19477,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    set case or restored base case never sorted its breaks, so the next
    group's note called it an existing test to keep passing. A test the
    run wrote is the run's work, never a base contract. So the rule above
-   takes its sides from both kinds: the base cases the group restored, each
-   with a `both_can_hold` task verdict, and the solution defects it was
-   handed. Its conditions are unchanged — every confirmed new failure a
-   case of a test the run wrote, at most `_REDRIVE_CONTEST_TESTS_MAX`; no
-   base-form change; no held-out material committed; a restored base case
-   without a `both_can_hold` verdict closes it — and each run-written case
+   takes its sides from both kinds: the base cases the group restored and
+   the solution defects it was handed. Its conditions are unchanged — every
+   confirmed new failure a case of a test the run wrote, at most
+   `_REDRIVE_CONTEST_TESTS_MAX`; no base-form change; no held-out material
+   committed — and each run-written case
    goes to the intent resolver with every side (a defect by its kind,
    where, concrete case and why it ships a defect) and every required
    item's words: does what those sides require mean this test the run wrote
@@ -19514,6 +19529,27 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    A probe or held-out set side has its own reconciliation: the
    contradiction judge decides whether both can hold, and a
    `both_can_hold` schedules a keep-both swing told to keep the run's case.
+
+   *A run-written case a kept round leaves failing is decided before it is
+   handed on.* The same-round route above is closed to a round whose new
+   failures are not all the run's cases (a base test broken too), and a
+   round rule 4 keeps for its restores still leaves the run's case failing.
+   Handed on undecided, it reaches every later round already failing: no
+   later round can break it, so no judgment that reads a round's new
+   failures ever sees it, and a note that tells the fixer the orchestrator
+   will judge it promises what never happens (#998). So when a group is
+   kept, each case of a test the run wrote that it leaves failing and that
+   no verdict or licence of the round already decided (a task-required
+   case, a licence above) goes to the intent resolver with the round's
+   sides — the base cases it restored and the solution defects it was
+   handed — and every required item's words, the same question as above
+   (`_redrive_judged_run_licence`, at most `_REDRIVE_CONTEST_TESTS_MAX`
+   cases), before its note is written. The answer is the note: `yes`, the
+   run's case changes to agree with the sides; `no`, it asserts what the
+   task requires, so the next fixer keeps what it asserts and makes it hold
+   again without undoing what the round restored. Only a case past the cap
+   or a question left open is handed on undecided, and its note promises
+   no judgment.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
