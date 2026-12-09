@@ -377,12 +377,14 @@ _leerie_own_image() {
 }
 
 # _leerie_own_base <name> — returns 0 when <name> (`<repository>:<tag>`) is
-# leerie's base, `leerie:<v>`, with or without the `docker.io/library/`
-# nerdctl may show: the only name leerie puts in a namespace BuildKit's
-# workers read (ensure_base_in_worker_ns).
+# leerie's base, `leerie:<v>`, or its worker-root base,
+# `leerie-worker-root:<v>`, with or without the `docker.io/library/`
+# nerdctl may show: the only names leerie puts in a namespace BuildKit's
+# workers read (ensure_base_in_worker_ns, ensure_worker_root_base).
 _leerie_own_base() {
   case "${1%:*}" in
     leerie|docker.io/library/leerie) return 0 ;;
+    leerie-worker-root|docker.io/library/leerie-worker-root) return 0 ;;
   esac
   return 1
 }
@@ -393,7 +395,8 @@ _leerie_own_base() {
 # can use any more is removed by leerie*). Without `worker`, from
 # $LEERIE_IMAGE_NS, the names _leerie_own_image accepts; with it, from each
 # namespace in $LEERIE_BUILDKIT_WORKER_NS (set by leerie_buildkit_resolve,
-# which this never calls) but $LEERIE_IMAGE_NS, the base's copies only
+# which this never calls) but $LEERIE_IMAGE_NS, the base's copies and its
+# worker-root bases only
 # (_leerie_own_base). A version's images are removed only while this launch
 # holds <hold dir>/<version>.lock exclusively, taken without waiting
 # (leerie_lock … try): a launch of that version holds it shared from before
@@ -696,11 +699,14 @@ leerie_export_take() {
 
 # leerie_export_keep <tag> — tags the build's result <tag> where BuildKit
 # wrote it (the worker namespace holding LEERIE_EXPORT_NAME), so it stays
-# there once leerie_export_end removes the export name. Leerie's base only:
-# that record is the base, with the base's id, in the namespace a
-# repository's build reads it from, so ensure_base_in_worker_ns copies
-# nothing there (DESIGN §6 *The base a repository's build reads is where
-# BuildKit reads it…*). Never a repository image, which another
+# there once leerie_export_end removes the export name. Leerie's base and
+# its worker-root base only: that record is the base, with the base's id,
+# in the namespace a repository's build reads it from, so
+# ensure_base_in_worker_ns copies nothing there (DESIGN §6 *The base a
+# repository's build reads is where BuildKit reads it…*), and the
+# worker-root base, which holds only the base, is read there by every
+# repository image's final stage (ensure_worker_root_base). Never a
+# repository image, which another
 # repository's build could read there by name (*The image store*). Returns
 # 1, with the reason in LEERIE_EXPORT_ERROR, when no worker namespace holds
 # the export or the tag fails.

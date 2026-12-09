@@ -1,6 +1,6 @@
 """The repository image: the repository's Dockerfile built as it is, then
-leerie's own Dockerfile, whose final stage is leerie's base and one copy of
-the first build's image (DESIGN §6 *The orchestrator's root is leerie's; a
+leerie's own Dockerfile, whose final stage is the worker-root base and what
+the first build's image changed in it (DESIGN §6 *The orchestrator's root is leerie's; a
 repository's root is only a confined process's*, *One image, two roots*;
 review round 28, isolation E1; review rounds 32 and 33).
 
@@ -12,7 +12,8 @@ cgroup broker's) ran it. Here the launcher's own helpers run verbatim:
 `_repo_image_wrap` writes leerie's file with no repository text in it,
 `build_repo_image` gives the first build the repository's bytes and no
 target and the second the first's image as a named context, and
-`_check_repo_image` refuses an image that is not the base plus one layer.
+`_check_repo_image` refuses an image that is not the worker-root base plus one
+layer (DESIGN §6 *A repository image costs its own additions*).
 Rounds 32 and 33 found, three times over, readings in which leerie's lexer
 and BuildKit's differed and a rewrite of the repository's file chose the
 wrong stage; each such shape is here, given to the build byte for byte.
@@ -90,11 +91,13 @@ GENERATED = ("# leerie-generated: do not edit (regenerated from "
 def test_leeries_dockerfile_holds_no_repository_text(tmp_path):
     """The second build's file is leerie's alone: the base's and the worker
     stage's environments recorded, and a final stage, its default target,
-    that is the base and one copy of the worker stage."""
+    that is the worker-root base and one rsync of the worker stage onto it
+    (tests/test_worker_root_additions.py runs that step)."""
     out = tmp_path / "wrap" / "Dockerfile"
     r = subprocess.run(
         ["bash", "-c", _fns() + f'\n_repo_image_wrap "{out}" {BASE} '
-         "leerie-worker\n"], capture_output=True, text=True, timeout=60,
+         "leerie-worker-root:9.9.9 leerie-worker\n"], capture_output=True,
+        text=True, timeout=60,
         env={"PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stderr
     assert out.read_text().splitlines() == [
@@ -105,8 +108,10 @@ def test_leeries_dockerfile_holds_no_repository_text(tmp_path):
         "USER root",
         "COPY --from=leerie-baseenv /.leerie-base-env /.leerie-base-env",
         'RUN ["/bin/sh", "-c", "env -0 > /.leerie-worker-env"]',
-        f"FROM {BASE}",
-        "COPY --from=leerie-stage / /opt/leerie-worker-root/"]
+        "FROM leerie-worker-root:9.9.9",
+        'RUN --mount=type=bind,from=leerie-stage,target=/mnt ["rsync", '
+        '"-aHAX", "--numeric-ids", "--checksum", "--delete", "/mnt/", '
+        '"/opt/leerie-worker-root/"]']
 
 
 def test_a_linked_dockerfile_is_refused(tmp_path):
@@ -119,44 +124,10 @@ def test_a_linked_dockerfile_is_refused(tmp_path):
     assert not (tmp_path / "out" / "repo" / "Dockerfile").exists()
 
 
-def _check(layers_base: str, layers_repo: str, cfg_base: str, cfg_repo: str,
-           tmp_path: Path) -> subprocess.CompletedProcess:
-    stub = f'''
-nerdctl() {{
-  [ "$1" = --namespace ] && shift 2
-  if [ "$1" = image ] && [ "$2" = inspect ]; then
-    case "$4" in
-      *RootFS*) if [ "$5" = "{BASE}" ]; then echo '{layers_base}'; else echo '{layers_repo}'; fi ;;
-      *Config*) if [ "$5" = "{BASE}" ]; then echo '{cfg_base}'; else echo '{cfg_repo}'; fi ;;
-    esac
-    return 0
-  fi
-  if [ "$1" = image ] && [ "$2" = rm ]; then echo "removed $3" >> "{tmp_path}/rm.log"; fi
-  return 0
-}}
-'''
-    script = ("set -euo pipefail\n" + FRONTEND_SH_SOURCE
-              + 'remote_log() { echo "$*" >&2; }\n'
-              + stub + _fns() + f'\nIMAGE_TAG={BASE}\n'
-              '_check_repo_image leerie-repo/x:1 && echo OK\n')
-    return subprocess.run(["bash", "-c", script], capture_output=True,
-                          text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
-
-
-CFG = '{"Entrypoint":["/opt/leerie-image/scripts/container-entry.sh"],"Image":"%s"}'
-
-
-@pytest.mark.parametrize("layers, cfg, ok", [
-    ('["b1","b2","w"]', CFG % "leerie-repo/x:1", True),
-    ('["b1","b2"]', CFG % "leerie-repo/x:1", False),            # no worker root
-    ('["b1","b2","w","x"]', CFG % "leerie-repo/x:1", False),    # a layer more
-    ('["b1","zz","w"]', CFG % "leerie-repo/x:1", False),        # not the base
-    ('["b1","b2","w"]', '{"Entrypoint":["/bin/sh"],"Image":"x"}', False),
-])
-def test_the_image_must_be_the_base_plus_one_layer(tmp_path, layers, cfg, ok):
-    r = _check('["b1","b2"]', layers, CFG % BASE, cfg, tmp_path)
-    assert ("OK" in r.stdout) is ok, r.stderr
-    assert (tmp_path / "rm.log").exists() is not ok
+# `_check_repo_image`'s rule — the image is the worker-root base plus one
+# layer, the worker-root base the base plus one, with the base's
+# configuration — is tests/test_worker_root_additions.py's
+# test_the_image_is_the_base_its_worker_root_base_and_one_layer.
 
 
 # --- the build is given the repository's bytes, unchanged ------------------
@@ -210,11 +181,11 @@ nerdctl() {
   case "$1" in
     build) shift ;;
     image)
-      case "$4" in
-        *RootFS*) if [ "$5" = "$IMAGE_TAG" ]; then echo '["b"]'; else echo '["b","w"]'; fi ;;
-        *Config*) echo '{"Entrypoint":["/e"],"Image":"'"$5"'"}' ;;
-      esac
-      return 0 ;;
+      # The base, the worker-root base and the repository image as leerie
+      # builds them (_stub_image_inspect).
+      shift
+      _stub_image_inspect "$@" && return 0
+      return 1 ;;
     *) return 1 ;;
   esac
   while [ $# -gt 0 ]; do

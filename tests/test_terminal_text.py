@@ -219,7 +219,8 @@ def test_the_repository_image_build_reaches_the_terminal_as_text(tmp_path,
               + NERDCTL_IMAGE_INSPECT_STUB +
               "_repo_build_prepare() { :; }\n_check_repo_image() { :; }\n"
               "_repo_layout_digest() { echo sha256:x; }\n"
-              "_repo_image_wrap() { :; }\n"
+              "_repo_image_wrap() { :; }\nensure_worker_root_base() { :; }\n"
+              "WORKER_ROOT_BASE_TAG=leerie-worker-root:base\n"
               '_repo_build_fail() { printf "FAIL %s\\n" "$*" >&2; exit 7; }\n'
               f"CNT={tmp_path}/n _REPO_BUILD_DIR={tmp_path} "
               "_REPO_BUILD_CTX=/nonexistent IMAGE_TAG=base\n"

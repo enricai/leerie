@@ -3559,18 +3559,65 @@ they are confined.
   context (`--build-context leerie-worker=oci-layout://<layout>`, the
   layout holding exactly that one image, whose manifest digest nerdctl reads
   from the layout's `index.json` and hands BuildKit pinned); and the final
-  stage, `FROM <leerie's base>` and one
-  `COPY --from=<worker stage> / /opt/leerie-worker-root/`, the file's
-  default target. The layout is read from the launcher's directory, not
+  stage, the file's default target, `FROM <the worker-root base>` and one
+  `RUN` of leerie's `rsync` (`-aHAX --numeric-ids --checksum --delete`)
+  from the worker stage, bind-mounted read-only, onto
+  `/opt/leerie-worker-root/` (*A repository image costs its own
+  additions*, below). The layout is read from the launcher's directory, not
   from an image store, so between the two builds no containerd namespace
   holds it (BuildKit reads its worker's, `ensure_base_in_worker_ns`; the
   export name is removed once the layout is unpacked), no lasting tag names
   it, and it is removed with the build directory.
-  After a local build the image is checked to be the base's layers plus
-  exactly one, with the base's configuration (`_check_repo_image`);
-  anything else is removed and the launch stops. The image's own root —
-  everything outside `/opt/leerie-worker-root` — is leerie's base, byte for
-  byte, and its entrypoint is `container-entry.sh`.
+  After a local build the image is checked to be the worker-root base's
+  layers plus exactly one, the worker-root base to be the base's layers
+  plus exactly one, and both to have the base's configuration
+  (`_check_repo_image`); anything else is removed and the launch stops.
+  The image's own root — everything outside `/opt/leerie-worker-root` — is
+  leerie's base, byte for byte, and its entrypoint is `container-entry.sh`.
+- *A repository image costs its own additions, not another copy of
+  leerie's base.* The worker root is the worker stage whole, and a worker
+  stage is normally `FROM $BASE_IMAGE` plus the repository's packages, so
+  most of it is leerie's base again. Its bytes come in two layers. The
+  first is leerie's alone: the *worker-root base*,
+  `leerie-worker-root:<the base's tag>`, is `FROM <base>` and one
+  `COPY --from=<base> / /opt/leerie-worker-root/`, holding no repository
+  content, built once per base (`ensure_worker_root_base`) and kept where
+  BuildKit reads it, like the base (*The base a repository's build reads is
+  where BuildKit reads it…*, below); it is rebuilt whenever it is not the
+  base's layers plus exactly one, with the base's configuration, so a
+  rebuilt base under the same tag gets its own. The second is the
+  repository image's last layer: `rsync` brings
+  `/opt/leerie-worker-root` from the base's copy to the worker stage, so
+  BuildKit's differ records only what the stage changed — the files it
+  added or rewrote, and a whiteout for each it removed — and the worker
+  root is the stage byte for byte whatever the stage was built `FROM` (a
+  stage not on leerie's base differs from it everywhere, and costs that).
+  `rsync` is leerie's, from the base, and runs in leerie's root; the stage
+  is read as data and nothing in it runs. `--checksum` because a layer
+  records modification times in whole seconds, so a file the stage
+  rewrote with the same size in the same second would pass a size-and-time
+  comparison unchanged; `--numeric-ids` because the stage's owners are its
+  numbers, not names in leerie's `/etc/passwd`.
+  *Revised 2026-12-08 (issue #895).* The final stage was `FROM <base>` and
+  `COPY --from=<worker stage> / /opt/leerie-worker-root/`, so every
+  repository image wrote, compressed and exported the whole base again in
+  that one layer: on a host at load about 80, 501 s for the `COPY` and
+  1380.7 s to export its layer, then the save and load of the result. Built
+  from the same worker stage on leerie 0.113.179's base (host load about
+  48), the old final stage took 868 s, 592.7 s of it exporting a layer of
+  about 1.05 GB compressed; the new one took 159 s in `rsync` and 3.2 s to
+  export a layer of 3,001,689 bytes (the stage had added a 3 MB file),
+  fifteen entries, all under `/opt/leerie-worker-root`, with a whiteout for
+  each file the stage removed. The two worker roots were the same: 33,046
+  entries with the same type, mode, owner, size, modification time, link
+  target and link count, and 25,661 regular files with the same MD5. The
+  worker-root base took 1263 s, once per base. Two other shapes do not
+  work. A worker root assembled at run time as an overlay of the stage's
+  difference on leerie's root puts an overlay on the container's own and
+  under the sandbox's (`overlay_grants`), three deep where the kernel allows
+  two. Mounting the stage's image beside leerie's needs an image mount,
+  which nerdctl 2.3.5 does not have. The layout (`REPO_IMAGE_LAYOUT`)
+  moved with it, so no image in the old layout is reused, locally or on Fly.
   *Revised 2026-11-03 (review rounds 31 to 33).* Leerie used to build one
   Dockerfile of its own making: the repository's, its last `FROM` found by
   leerie's lexer and named, its parser directives moved above leerie's
@@ -3835,8 +3882,10 @@ they are confined.
   (`leerie_buildkit_check`). A repository's build still reads leerie's
   base, which holds nothing secret, from a copy in the worker's namespace
   (`ensure_base_in_worker_ns`, copied again whenever its id differs from
-  the base's), and the pinned frontend there
-  (`ensure_frontend_in_worker_ns`); nothing else of leerie's is there.
+  the base's), its worker-root base (`ensure_worker_root_base`, which
+  holds only the base, under `/opt/leerie-worker-root`), and the pinned
+  frontend there (`ensure_frontend_in_worker_ns`); nothing else of
+  leerie's is there.
   With repository images in a namespace of their own, the attacking
   Dockerfile's `FROM` of the victim's name failed ("pull access denied")
   and an honest `FROM $BASE_IMAGE` built (measured 2026-11-03, BuildKit
@@ -4295,7 +4344,8 @@ they are confined.
   older version than its own (`leerie_reap_old_images`). Nothing else is a
   candidate: no other name (the operator's images, the
   `registry.fly.io/…` names `build-push.sh --local-build` tags), no other
-  namespace but the base's copies where BuildKit reads (below), never
+  namespace but the base's copies and its worker-root bases
+  (`leerie-worker-root:<v>`) where BuildKit reads (below), never
   BuildKit's cache. Removal is `nerdctl image rm`, never
   forced, so containerd itself refuses an image a container still uses,
   running or exited; a refusal means "in use" and the image stays, named
@@ -4447,8 +4497,10 @@ passes through (measured on rootless nerdctl 2.3.5 with BuildKit 0.31.2).
 *Fly:* `ensure_image` runs the same two builds through `build-push.sh`:
 the repository's file as committed, from the committed tree, pushed under
 its own tag, then leerie's, whose worker stage is that image's digest in
-the registry (`FROM registry.fly.io/<app>@<digest>`), checked as
-`_check_repo_image` checks it (`--layout-base`). The repository's image
+the registry (`FROM registry.fly.io/<app>@<digest>`), its final stage
+`FROM` the worker-root base, pushed once per base digest
+(`--layout-base <base>`), checked as `_check_repo_image` checks it
+(`--layout-base <worker-root base>`). The repository's image
 is never started as a container there (`--no-run`, where a local build
 would smoke-test it); the machine's root is the base. Each image is pushed
 under its own tag and a machine starts from the digest leerie pushed
@@ -4459,10 +4511,16 @@ reach no EC2 machine. The machine's `/work/.leerie/Dockerfile` is not
 streamed back to the host on Fly or EC2 any more: a file a machine wrote
 never becomes a build input.
 
-**Cost.** `COPY --from=<worker stage> /` copies the whole worker root, which
-is the base's filesystem plus the repository's layers: about 2.4 GB more
-unpacked per repository image (one per set of build inputs and leerie version, shared by every checkout with them), and
-the copy's time on each rebuild. Locally the first build's image is also
+**Cost.** The worker root is the base's filesystem plus the repository's
+layers. The base's part is the worker-root base, about 2.4 GB unpacked
+and its copy's time, once per base and shared by every repository image
+built on it; each repository image adds only what its stage changed, and
+the `rsync` that finds it, which reads both trees (*A repository image
+costs its own additions*). Locally, each repository image is still
+moved out of BuildKit's worker namespace whole (`leerie_export_take`,
+`nerdctl save` then `load` into `leerie`), base and worker-root base
+included: a 2,118,440,960-byte archive, loaded in about 14 minutes at
+host load about 56 (measured 2026-12-09; issue #928). Locally the first build's image is also
 written out once as an OCI layout in the build directory, about 1 GB and
 49 s for an image on leerie's base (measured 2026-11-03), removed with the
 directory; on Fly it is pushed under its own tag. A rebuild happens only when the
@@ -4473,8 +4531,9 @@ is rebuilt on every commit. A rebuild runs every step of the repository's
 file, since no build reuses BuildKit's cache (*No build consumes what
 another build left in BuildKit*). An `apt-get install` step took 3.8 s
 from the cache and 25.8 s with `--no-cache` (measured 2026-11-03). On
-every rebuild the second build's copy of the whole root takes minutes
-anyway. A checkout that switches between two branches whose copied files
+every rebuild the second build's `rsync` reads the whole worker root and
+the whole stage, 159 s for a stage on leerie's base (measured 2026-12-08).
+A checkout that switches between two branches whose copied files
 differ rebuilds from nothing on each switch. Each launch exports, dates
 and hashes the context, which for a whole-tree copy is the size of the
 tree. A launch that needs no rebuild runs no build at all, whatever wrote
@@ -14629,7 +14688,7 @@ that is not valid (a `setup_packages` word that is not a Debian package
 name) now stops the launch with that refusal.
 
 The repository's Dockerfile builds only the *worker stage*: its result is
-copied whole to `/opt/leerie-worker-root` in an image whose own root is
+the whole of `/opt/leerie-worker-root` in an image whose own root is
 leerie's base, and it is only ever the root of a confined process (§6 *The
 orchestrator's root is leerie's; a repository's root is only a confined
 process's*). The build context is the committed tree at `HEAD`, never the
@@ -14718,10 +14777,13 @@ replacing it. Four rules close it:
    before the worker root was reused, and the orchestrator ran in a root
    the repository shaped).
 4. Before a pushed repository image is recorded, the registry's copy is
-   checked to be the base's layers plus exactly one, with the base's
-   configuration (`--layout-base`, `scripts/remote/registry_image.py`): the
-   rule `_check_repo_image` applies locally, labels aside (a builder may add
-   its own; a label runs nothing).
+   checked to be the worker-root base's layers plus exactly one, and the
+   worker-root base, before it is recorded, the base's plus exactly one,
+   each with the base's configuration (`--layout-base`,
+   `scripts/remote/registry_image.py`): the rule `_check_repo_image`
+   applies locally, labels aside (a builder may add its own; a label runs
+   nothing). The worker-root base is reused only while the base digest it
+   was built on is the one recorded now.
 
 5. The orchestrator stops a run the launcher started on a repository
    image (`LEERIE_REPO_IMAGE=1`, set locally and on Fly) whose image has no

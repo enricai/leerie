@@ -115,7 +115,7 @@ _HARNESS_PREFIX = (LOG_SH_SOURCE + FRONTEND_SH_SOURCE + BUILDCTL_STUB
 
 
 def _image_key(dockerfile: bytes, base_id: str = "sha256:base-id",
-               ctx: str = EMPTY_CONTEXT_SHA, layout: str = "worker-root-2",
+               ctx: str = EMPTY_CONTEXT_SHA, layout: str = "worker-root-3",
                version: str = "0.99.test") -> str:
     """The input digest `_repo_image_key` names the image by: the sha256 of
     the record's input string (`_repo_image_inputs`)."""
@@ -342,7 +342,7 @@ def test_rebuild_skipped_when_image_present_and_hash_matches(tmp_path):
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     version = "0.99.test"
     _seed_record(state_dir, df.read_bytes(),
-        f"{version}:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+        f"{version}:worker-root-3:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     result = _run_harness(
         'echo "done"',
@@ -424,7 +424,7 @@ def test_rebuild_fires_when_base_version_changed(tmp_path):
     import hashlib
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     _seed_record(state_dir, df.read_bytes(),
-        f"0.98.old:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+        f"0.98.old:worker-root-3:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     result = _run_harness(
         'echo "done"',
@@ -591,7 +591,7 @@ def test_unrelated_file_change_no_rebuild(tmp_path):
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     version = "0.99.test"
     _seed_record(state_dir, df.read_bytes(),
-        f"{version}:worker-root-2:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+        f"{version}:worker-root-3:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     # Mutate an unrelated source file — not a lockfile.
     src_dir = user_repo / "src"
