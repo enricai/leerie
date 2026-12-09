@@ -31571,13 +31571,14 @@ executes: on one finished run, the base's checks run one after another took
 45 minutes after the base-health baseline, 24 of them the browser suite alone,
 and the first reader came 1.5 hours after wave 1 started. **Invariant: a
 measurement runs no earlier than its inputs are ready and blocks nothing that
-does not read it.** So the baseline is two halves. What the base's checks are
-— discovery, selection (whose provenance reads the base's files) and the base
-commit — is decided on the untouched staging before the first wave, since the
-waves move staging. Running them, in their own trees detached at that commit,
-which no wave's commit changes, runs beside the waves, held by the build slots
-and the execution lock as every other measurement is. Each reader awaits it
-before it reads: after the last wave (every step after the waves reads CI
+does not read it.** So the baseline is two halves. Discovery is decided on
+the untouched staging before the first wave. The base commit is the run's
+recorded cut (`base_sha`, *The run's own repository*, §6), never whatever
+staging holds when the baseline starts. Selection (whose provenance reads the
+base's files) and running the checks happen in their own tree detached at that
+commit, which no wave's commit changes, beside the waves, held by the build
+slots and the execution lock as every other measurement is. Each reader
+awaits it before it reads: after the last wave (every step after the waves reads CI
 parity: the acceptance and delivery gates, detection, the re-drive, the final
 pass), and inside the waves the one step whose readers can run there (*A plan
 whose fixes are all already on HEAD ends as no work*, §8: its falsifier and
@@ -31586,8 +31587,26 @@ cancelled while it waits does not cancel the baseline. The run's `ci_parity`
 record is replaced only by the finished baseline, never by a part of it, so
 what discovery recorded (which the waves read for a command's environment)
 stays whole until then. Any other way out of the waves (no work, a stop, a
-crash) cancels the baseline and removes its trees; its record is not saved,
-so a resume runs it again, as before.
+crash) cancels the baseline and removes its trees. The baseline is not
+recorded as done, so a resume runs it again. It runs at the same cut and
+keeps every check it finished there (and the browser suite's run), saved
+beside discovery's record as each one finished, when that check's argv is
+unchanged. A check that is a later check's setup step runs again, since its
+run is that check's setup. Only the unfinished checks run.
+
+*Amended 2026-12-09, from issue #995.* The base commit had been read from
+staging's head when the baseline started, and the record was saved only when
+the whole baseline finished. One run was stopped by a rate limit while its
+browser suite was still running at the base, 36 seconds after wave 1 had been
+integrated. On the resume every check ran again on the run branch after wave
+1, recorded as the base: the build, the linters and the 31-minute browser
+suite, about 55 minutes of command time already measured on the real base.
+Every later attribution of a red check read that tree as the base. A check the
+run's own wave broke would have been red "at the baseline" and so no gate, and
+the regression would never have been attributed to the run: a false done.
+**Invariant: every base measurement is of the run's recorded cut, on a fresh
+run and on every resume alike, and a base measurement a stop cut short keeps
+what it already measured there.**
 
 **An axis command runs in the environment its merge check declares.**
 *Decided 2026-12-04, from issue #678.* The build axis ran the repository's

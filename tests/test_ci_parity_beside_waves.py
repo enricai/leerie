@@ -2,8 +2,9 @@
 checks run beside the waves*, issue #830).
 
 A measurement runs no earlier than its inputs are ready and blocks nothing
-that does not read it: what the base's checks are is decided on the untouched
-staging before the first wave; running them is a task beside the waves; every
+that does not read it: discovery is decided on the untouched staging before
+the first wave; the base is the run's recorded cut; selecting and running the
+checks is a task beside the waves, in a tree at that cut; every
 reader awaits it before it reads; any other way out of the waves cancels it.
 
 Driven through the real `phase_execute`, `_capture_ci_parity_baseline`,
@@ -56,13 +57,15 @@ def _stub_base_phase(leerie, monkeypatch, suite_runs):
         return BASE
     monkeypatch.setattr(leerie, "_branch_head_sha", _head)
 
-    async def _suite(st, caps, ci, base_sha):
+    async def _suite(st, caps, ci, base_sha, **_k):
         await suite_runs(ci, base_sha)
     monkeypatch.setattr(leerie, "_establish_browser_suite", _suite)
 
 
 def _phase_state(leerie, tmp_path, waves):
     st = _mock_st(waves, skip_base_baseline=False, ci_parity=_discovered())
+    # The run's recorded cut, the baseline's base (`_diff_base`).
+    st.repo_set("base_sha", BASE)
     st.run_dir = tmp_path / "run"
     leerie._staging_path(tmp_path).mkdir(parents=True)
     return st
@@ -254,6 +257,7 @@ def test_the_base_commit_is_read_before_staging_moves(env, monkeypatch):
     leerie, st = env["leerie"], env["st"]
     env["checks"][:] = [_check("build", [PY, "build.py"], kind="build")]
     base = _git(env["staging"], "rev-parse", "HEAD").strip()
+    st.repo_set("base_sha", base)  # the cut, as `phase_execute` records it
     real_run = leerie._ci_run
     gate: dict = {}
 
@@ -283,10 +287,11 @@ def test_the_base_commit_is_read_before_staging_moves(env, monkeypatch):
 
 def test_cancelling_removes_the_base_tree_and_saves_nothing(env, monkeypatch):
     """Real git: a baseline cancelled mid-check (the waves left by a stop)
-    removes its `ci-base` tree, and its record is not saved, so a resume
-    runs it again."""
+    removes its `ci-base` tree, and it is not recorded as done, so a resume
+    runs it again (no check finished, so none is kept)."""
     leerie, st = env["leerie"], env["st"]
     env["checks"][:] = [_check("build", [PY, "build.py"], kind="build")]
+    st.repo_set("base_sha", _git(env["staging"], "rev-parse", "HEAD").strip())
     gate: dict = {}
 
     trees: list = []
@@ -312,6 +317,7 @@ def test_cancelling_removes_the_base_tree_and_saves_nothing(env, monkeypatch):
     assert _run(drive()) is True
     assert not trees[0].exists()
     assert "baseline_done" not in st.data["ci_parity"]
+    assert "checks" not in st.data["ci_parity"].get("baseline_progress", {})
     assert str(st.run_dir) not in leerie._CI_PARITY_BASELINE_TASKS
 
 

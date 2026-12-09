@@ -65248,7 +65248,8 @@ def _browser_suite_ran_probe(cmds: Iterable[str], rel: str, tree: Path,
 
 
 async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
-                                   base_sha: str | None) -> None:
+                                   base_sha: str | None, *,
+                                   kept: dict | None = None) -> None:
     """Offer the run a browser channel only once code has seen the
     repository's browser suite run here (DESIGN §8 *A repository's browser
     suite is a channel the run provisions*): in a checkout of the base, its
@@ -65256,10 +65257,20 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
     command, confined as a measurement with a database of its own when it
     requires one, with its runner's report. `ci["browser_suite"]` is the
     candidate with `viable` (a case passed) and `base` (the counts, or why
-    nothing was counted). No candidate: no key, and the run is as before."""
+    nothing was counted). No candidate: no key, and the run is as before.
+    `kept`: the record a baseline a stop cut short finished at `base_sha`
+    (`ci_parity.baseline_progress`); of the same candidate (`check_id`,
+    `argv`) it is taken, not run again (DESIGN §9 *The base's merge checks
+    run beside the waves*). A record this finishes is saved there."""
     cand = _browser_suite_candidate(ci.get("checks") or [],
                                     st.repo_root, _forbidden_specs(st.data))
     if cand is None or not base_sha:
+        return
+    if (isinstance(kept, dict) and kept.get("check_id") == cand["check_id"]
+            and kept.get("argv") == cand["argv"]):
+        ci["browser_suite"] = copy.deepcopy(kept)
+        log(f"  ci parity: browser suite {cand['check_id']} at the "
+            f"baseline: kept from the run cut short: {kept.get('base')}")
         return
     rec: dict = {**cand, "viable": False}
     ci["browser_suite"] = rec
@@ -65310,6 +65321,7 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
                        **counts,
                        **({} if data else {"why": "no report was written"})}
         rec["viable"] = counts["passed"] > 0
+        _ci_baseline_progress_keep(st, base_sha, "browser_suite", rec)
     finally:
         _ci_teardown(st, wt)
     log(f"  ci parity: browser suite {cand['check_id']} at the baseline: "
@@ -65355,7 +65367,7 @@ async def _discover_ci_checks(
 # The run's base CI-parity baseline while it runs beside the waves, by run
 # directory (DESIGN §9 *The base's merge checks run beside the waves*): a
 # per-process handle, never run state — a resume starts it again from
-# `ci_parity.baseline_done`.
+# `ci_parity.baseline_done`, keeping `ci_parity.baseline_progress`.
 _CI_PARITY_BASELINE_TASKS: dict[str, asyncio.Task] = {}
 
 
@@ -65363,13 +65375,15 @@ async def _capture_ci_parity_baseline(
         leerie_dir: Path, st: State, caps: dict, models: dict[str, str],
         efforts: dict[str, str | None]) -> asyncio.Task | None:
     """Discover the repository's own merge checks and start running them on
-    the base (DESIGN §9 *The repository's own merge checks run too*). What
-    reads the base's files — discovery, selection and the base commit — is
-    decided here, on the untouched staging, before this returns; running the
-    checks (`_run_ci_parity_baseline`) is a task that runs beside the waves
-    (*The base's merge checks run beside the waves*), registered for the run
-    and returned, awaited by `_await_ci_parity_baseline`. None when nothing
-    is left to run. Advisory and idempotent (`ci_parity.baseline_done`)."""
+    the base (DESIGN §9 *The repository's own merge checks run too*).
+    Discovery reads staging's files, so it is decided here, on the untouched
+    staging, before this returns. The base commit is the run's recorded cut
+    (`_diff_base`), never staging's head, which the waves move. Selecting and
+    running the checks (`_run_ci_parity_baseline`) is a task that runs beside
+    the waves in a tree at that commit (*The base's merge checks run beside
+    the waves*), registered for the run and returned, awaited by
+    `_await_ci_parity_baseline`. None when nothing is left to run. Advisory
+    and idempotent (`ci_parity.baseline_done`)."""
     ci = st.data.get("ci_parity")
     if isinstance(ci, dict) and ci.get("baseline_done"):
         return None
@@ -65394,69 +65408,134 @@ async def _capture_ci_parity_baseline(
         st.save()
         log(f"  ci parity: skipped — {disc['skipped']}")
         return None
-    recs = _ci_select(disc.get("checks") or [], staging,
-                      _forbidden_specs(st.data))
-    ci["checks"] = recs
-    base_sha = await _branch_head_sha(str(staging))
-    ci["base_sha"] = base_sha
-    for r in recs:
-        if not r["selected"]:
-            log(f"  ci parity: {r['id']} not run — {r['reason']}"
-                + (f" ({'; '.join(r.get('problems') or [])[:200]})"
-                   if r.get("problems") else "")
-                + (f" (runs what {r['duplicate_of']} runs)"
-                   if r.get("duplicate_of") else ""))
-        elif r.get("strict_forbidden") or r.get("strict_problems"):
-            why = (f"forbidden by the task ({r['strict_forbidden']})"
-                   if r.get("strict_forbidden") else
-                   f"provenance ({'; '.join(r['strict_problems'])[:200]})")
-            log(f"  ci parity: {r['id']} runs on its plain argv — its strict "
-                f"form is dropped: {why}")
+    ci["base_sha"] = _diff_base(st)
     task = asyncio.create_task(_run_ci_parity_baseline(
-        st, caps, ci, staging, models, efforts))
+        st, caps, ci, list(disc.get("checks") or []), staging, models,
+        efforts))
     _CI_PARITY_BASELINE_TASKS[str(st.run_dir)] = task
     return task
 
 
+def _ci_baseline_progress(st: State, base_sha: str) -> dict:
+    """What a baseline a stop cut short finished at `base_sha`
+    (`ci_parity.baseline_progress`): `{base_sha, prepare_sec?,
+    checks{id: record}, browser_suite?}`, {} when none was saved at that
+    commit (DESIGN §9 *The base's merge checks run beside the waves*)."""
+    found = st.data.get("ci_parity")
+    got = found.get("baseline_progress") if isinstance(found, dict) else None
+    if not isinstance(got, dict) or got.get("base_sha") != base_sha:
+        return {}
+    return got
+
+
+def _ci_baseline_progress_keep(st: State, base_sha: str, key: str,
+                               rec: dict | float) -> None:
+    """Save `rec`, finished at the baseline on `base_sha`, beside
+    discovery's record (`ci_parity.baseline_progress`): the base tree's
+    `_ci_prepare` wall as `prepare_sec` and the browser suite's record as
+    `browser_suite` (`key`), a check's record under `checks` by its id.
+    Discovery's record stays whole; the finished baseline replaces both."""
+    found = st.data.get("ci_parity")
+    if not isinstance(found, dict):
+        return
+    prog = {"base_sha": base_sha, **_ci_baseline_progress(st, base_sha)}
+    if key in ("browser_suite", "prepare_sec"):
+        prog[key] = copy.deepcopy(rec)
+    else:
+        prog["checks"] = {**(prog.get("checks") or {}),
+                          rec["id"]: copy.deepcopy(rec)}
+    found["baseline_progress"] = prog
+    st.save()
+
+
 async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
-                                  staging: Path, models: dict[str, str],
+                                  checks: list[dict], staging: Path,
+                                  models: dict[str, str],
                                   efforts: dict[str, str | None]) -> None:
-    """Run the checks `_capture_ci_parity_baseline` selected (`ci["checks"]`)
-    on the base, in their own trees detached at `ci["base_sha"]`, so no
-    wave's commit changes what they measure. Decides, by execution, which
+    """Select the discovered `checks` (`_ci_select`) and run them on the
+    base, in their own tree detached at `ci["base_sha"]`, the run's recorded
+    cut, so no wave's commit changes what selection reads or what they
+    measure. Decides, by execution, which
     gate: a check red at the baseline is not a gate; a strict variant
     replaces the plain one only when green here, and when red ratchets per
     diagnostic; a coverage check ratchets per threshold; a check that writes
     tracked files is dropped. `ci` is the run's `ci_parity` only once this
     has finished (DESIGN §9 *The base's merge checks run beside the
-    waves*). A check that is no coverage check whose plain run on the base
+    waves*); until then each finished check, and the browser suite's run,
+    is saved as it finishes (`_ci_baseline_progress_keep`), and one a stop
+    cut short at this commit, with the same argv, is kept, not run again,
+    unless it is a later check's setup step. A check that is no coverage
+    check whose plain run on the base
     `ci["measured"]` already holds is read, not run (DESIGN §8 *An axis
     whose command is a gate's command is that check, in the same
     record*). A strict form that could not launch, of a check whose plain
     run gave a measurement, is respelled once by
     `ci_checks` (`_ci_respell_strict`, in its own checkout of `staging` at
     the base, with `models`/`efforts`; DESIGN §9 *A strict form runs where
-    its plain check runs*)."""
-    recs = ci["checks"]
+    its plain check runs*). No tree at the base: `ci["skipped"]`, nothing
+    selected."""
     base_sha = ci["base_sha"]
-    sel = [r for r in recs if r["selected"]]
-    wt = await _ci_worktree(st, "ci-base", base_sha) if sel else None
-    if sel and wt is None:
-        for r in sel:
-            r.update({"selected": False, "reason": "no_base_worktree"})
-        sel = []
+    wt = await _ci_worktree(st, "ci-base", base_sha) if checks else None
+    if checks and wt is None:
+        ci["skipped"] = f"no base worktree at {str(base_sha)[:12]}"
+        ci["checks"] = []
+        st.data["ci_parity"] = ci
+        st.save()
+        log(f"  ci parity: skipped — {ci['skipped']}")
+        return
     try:
-        if wt is not None:
-            prep = await _ci_prepare(wt, sel, st, caps, "base")
-            if isinstance(prep, (int, float)):
-                ci["prepare_sec"] = prep
-        kept = (((ci.get("measured") or {}).get(base_sha) or {})
-                .get("results") or {})
+        recs = (_ci_select(checks, wt, _forbidden_specs(st.data))
+                if checks else [])
+        ci["checks"] = recs
+        for r in recs:
+            if not r["selected"]:
+                log(f"  ci parity: {r['id']} not run — {r['reason']}"
+                    + (f" ({'; '.join(r.get('problems') or [])[:200]})"
+                       if r.get("problems") else "")
+                    + (f" (runs what {r['duplicate_of']} runs)"
+                       if r.get("duplicate_of") else ""))
+            elif r.get("strict_forbidden") or r.get("strict_problems"):
+                why = (f"forbidden by the task ({r['strict_forbidden']})"
+                       if r.get("strict_forbidden") else
+                       f"provenance ({'; '.join(r['strict_problems'])[:200]})")
+                log(f"  ci parity: {r['id']} runs on its plain argv — its "
+                    f"strict form is dropped: {why}")
+        sel = [r for r in recs if r["selected"]]
+        progress = _ci_baseline_progress(st, base_sha)
         # A check that is a later check's prerequisite step runs here: its
         # run is that check's setup in this tree (DESIGN §9 *A prerequisite
         # that is a recorded check's step is that step*).
         setup_ids = _ci_setup_steps(sel)
+        done = {r["id"]: got for r in sel
+                if r["id"] not in setup_ids
+                and isinstance(got := (progress.get("checks") or {})
+                               .get(r["id"]), dict)
+                and got.get("argv") == r["argv"]}
+        todo = [r for r in sel if r["id"] not in done]
+        if todo:
+            prep = await _ci_prepare(wt, todo, st, caps, "base")
+            if (isinstance(prep, (int, float))
+                    and "prepare_sec" not in progress):
+                _ci_baseline_progress_keep(st, base_sha, "prepare_sec", prep)
+        # What preparing every selected check took, read by
+        # `_ci_recorded_sec`: the first prepare's at this commit, which a
+        # resume (preparing only the checks left, or none) does not replace.
+        prep = _ci_baseline_progress(st, base_sha).get("prepare_sec")
+        if isinstance(prep, (int, float)):
+            ci["prepare_sec"] = prep
+        kept = (((ci.get("measured") or {}).get(base_sha) or {})
+                .get("results") or {})
         for r in sel:
+            if r["id"] in done:
+                # Finished at this commit before a stop cut the baseline
+                # short: kept whole, not run again (DESIGN §9 *The base's
+                # merge checks run beside the waves*).
+                was = copy.deepcopy(done[r["id"]])
+                r.clear()
+                r.update(was)
+                log(f"  ci parity: {r['id']} at the baseline: kept from the "
+                    f"run cut short -> gate {r.get('gate') or 'none'}")
+                continue
             base: dict = {}
             t_rec = time.monotonic()
             got = kept.get(r["id"])
@@ -65555,6 +65634,7 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                 + f" -> gate {r.get('gate') or 'none'}"
                 + (f", ratchet {r['ratchet']}" if r.get("ratchet")
                    else ""))
+            _ci_baseline_progress_keep(st, base_sha, "check", r)
     finally:
         if wt is not None:
             _ci_teardown(st, wt)
@@ -65563,7 +65643,9 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
     # repository's browser suite is a channel the run provisions*). Its
     # expected outcomes are its own typed `base.why`; anything else is an
     # error of CI parity's, as every other one is.
-    await _establish_browser_suite(st, caps, ci, base_sha)
+    await _establish_browser_suite(
+        st, caps, ci, base_sha,
+        kept=_ci_baseline_progress(st, base_sha).get("browser_suite"))
     st.data["ci_parity"] = ci
     st.save()
 
@@ -65593,9 +65675,10 @@ async def _await_ci_parity_baseline(st: State) -> None:
 async def _cancel_ci_parity_baseline(st: State) -> None:
     """Cancel the run's base CI-parity baseline if it is still running and
     wait for its trees' teardown: nothing will read it (DESIGN §9 *The
-    base's merge checks run beside the waves*). Its record is not saved, so
-    a resume runs it again. One that already ended in an error no reader
-    awaited has it logged, as a reader would."""
+    base's merge checks run beside the waves*). It is not recorded as done,
+    so a resume runs it again at the same cut, keeping what it finished
+    there (`ci_parity.baseline_progress`). One that already ended in an
+    error no reader awaited has it logged, as a reader would."""
     task = _CI_PARITY_BASELINE_TASKS.pop(str(st.run_dir), None)
     if task is None:
         return
@@ -109921,11 +110004,12 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                 # to never raise, but a bug in its glue must not block the run.
                 log(f"phase 4: base-health baseline errored "
                     f"({type(e).__name__}: {e}); proceeding with no baseline")
-            # The repository's own merge checks, on the same untouched base
-            # (DESIGN §9 *The repository's own merge checks run too*). Same
-            # opt-out: it is the same kind of whole-repo run. Advisory. Only
-            # what reads the base's files is decided here; the checks run
-            # beside the waves (*The base's merge checks run beside the
+            # The repository's own merge checks, on the run's recorded cut
+            # (DESIGN §9 *The repository's own merge checks run too*), on a
+            # fresh run and on a resume after a wave alike. Same opt-out: it
+            # is the same kind of whole-repo run. Advisory. Only discovery
+            # is decided here; selection and the checks run beside the waves
+            # in a tree at the cut (*The base's merge checks run beside the
             # waves*).
             try:
                 await _capture_ci_parity_baseline(leerie_dir, st, caps, models,

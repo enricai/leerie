@@ -543,6 +543,10 @@ def test_an_unexpected_error_in_the_suite_check_is_not_swallowed(
 
         def save(self):
             St.saved += 1
+
+        def repo_get(self, key, alias=None):
+            # The run's recorded cut (`_diff_base`), the baseline's base.
+            return {"base_sha": "basesha"}.get(key)
     st = St()
     st.run_dir = run_dir
     with pytest.raises(RuntimeError, match="leerie bug"):
