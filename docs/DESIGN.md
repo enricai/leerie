@@ -27008,9 +27008,16 @@ Two further disciplines sit at the §12 axis:
     measurement that did not happen says nothing about the test (§9 *A
     failed install is no measurement*). A case whose report names no file
     is tied to no file, so neither consumer reads it.
-  - **Once per test content.** The measurement is memoised per commit,
-    command and file set: the same test files on the same base are not
-    measured again, at any judge.
+  - **Once per test content.** A run-written test file's base status is a
+    function of what it runs on: the base, the file's own content, the
+    test helpers laid over the base with it, and the scoped command. It is
+    memoised per file under exactly that, so the same test file on the same
+    base is not measured again, at any judge: a caller asking about a set
+    of files — a subtask's coverage gate about its own, the delivery gate
+    about them all, a re-check — reruns only the files that have no
+    measurement yet and reads the rest. A file whose content, or whose
+    helpers' content, changed is measured again. A call that ends
+    unmeasured is no verdict for any of its files.
 
   Nothing is gated and no test is deleted: a case that passes on the base
   may be a deliberate preservation case and keeps running in every suite;

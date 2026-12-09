@@ -102777,8 +102777,8 @@ _CASES_BASE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio
 # not load), or the reruns disagree. Only `fails` is evidence.
 CASE_BASE_STATUSES = ("fails", "passes", "not_run", "flaky")
 # The synthetic commit's fixed date (beside `_SYNTHETIC_GIT_ENV`'s
-# identity), so the same base and the same test files are the same commit,
-# and the same memo key, every time.
+# identity), so the same base and the same test files are the same commit
+# every time.
 _CASES_BASE_GIT_DATE = {"GIT_AUTHOR_DATE": "@0 +0000",
                         "GIT_COMMITTER_DATE": "@0 +0000"}
 _CASES_BASE_REF = "refs/leerie/cases-base"
@@ -102801,9 +102801,10 @@ def _cases_base_lock() -> asyncio.Lock:
 # test does*).
 _CASE_EVIDENCE = frozenset({"fails", "new_on_head", "unchanged"})
 # The rule a memoised measurement was made under: one an earlier build
-# memoised has no `unchanged` (1), or had every status voided by one base
-# rerun with no report (2, #610), and is not reused.
-_CASES_BASE_RULE = 3
+# memoised has no `unchanged` (1), had every status voided by one base
+# rerun with no report (2, #610), or was memoised per file set rather than
+# per file (3, #946), and is not reused.
+_CASES_BASE_RULE = 4
 
 
 def _load_error_files(cases: dict, case_files: dict) -> set[str]:
@@ -102928,6 +102929,18 @@ def _cases_base_commit(st: "State", tree: str, base_sha: str,
     return commit, blobs
 
 
+def _cases_base_file_key(base_sha: str, rel: str, blob: str,
+                         helpers: dict[str, str], cmd: str) -> str:
+    """The memo key of one run-written test-case file's base status (DESIGN
+    §8 *Once per test content*): what it runs on — the base, its own blob,
+    the blobs of the test helpers laid over the base with it, and the
+    scoped command — and the rule it was measured under. Pure."""
+    return hashlib.sha256(json.dumps(
+        {"base": base_sha, "file": rel, "blob": blob, "helpers": helpers,
+         "cmd": cmd, "rule": _CASES_BASE_RULE},
+        sort_keys=True).encode()).hexdigest()
+
+
 async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                                         base_ref: str, *, label: str,
                                         log_path: Path) -> dict:
@@ -102974,8 +102987,10 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     elapsed seconds. Unmeasured (`measured` False, `why` the reason) when no
     scoped test command resolves, the tree's own run gives no report, or
     the base has no checkout or install: nothing is excluded on an
-    unmeasured base. Memoised per commit, command and file set in state
-    (`run_written_base_status.memo`). Never raises but a BaseException."""
+    unmeasured base. Memoised per file in state
+    (`run_written_base_status.memo`, `_cases_base_file_key`): a file
+    measured before, for any caller's set, is read from there, and only
+    the files with no entry are run. Never raises but a BaseException."""
     out: dict = {"measured": False, "files": {}}
     t0 = 0.0
     spent = False
@@ -103004,16 +103019,22 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             commit, blobs = await asyncio.to_thread(
                 _cases_base_commit, st, tree, base_sha, over)
             out.update(base=base_sha, commit=commit)
-            key = hashlib.sha256(json.dumps(
-                {"commit": commit, "cmd": cmd, "files": files,
-                 "rule": _CASES_BASE_RULE},
-                sort_keys=True).encode()).hexdigest()
+            helpers = {f: b for f, b in blobs.items()
+                       if not _is_test_case_file(f, globs)}
+            keys = {f: _cases_base_file_key(base_sha, f, blobs.get(f, ""),
+                                            helpers, cmd) for f in files}
             memo = st.data.setdefault("run_written_base_status",
                                       {}).setdefault("memo", {})
-            if isinstance(memo.get(key), dict):
-                log(f"  {label}: run-written cases' base status reused "
-                    f"(the same test files on {base_sha[:12]})")
-                return memo[key]
+            known = {f: memo[keys[f]] for f in files
+                     if isinstance(memo.get(keys[f]), dict)}
+            if known:
+                log(f"  {label}: run-written cases' base status reused for "
+                    f"{len(known)} of {len(files)} test file(s) (the same "
+                    f"file on {base_sha[:12]})")
+            files = [f for f in files if f not in known]
+            if not files:
+                out.update(measured=True, files=dict(known))
+                return out
             timeout = float(caps.get("worker_timeout_sec",
                                      DEFAULT_CAPS["worker_timeout_sec"]))
             # Timed from here: the lock's wait is another measurement's.
@@ -103041,10 +103062,10 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                     if c in file_of and v != "load_error"}
             if not seen:
                 out.update(measured=True, why="no case of those files ran on "
-                           "the tree", files={
+                           "the tree", files={**known, **{
                                f: {"blob": blobs.get(f, ""), "cases": {},
                                    "head_load_error": True}
-                               for f in sorted(head_broken)})
+                               for f in sorted(head_broken)}})
                 return out
             failing = frozenset(c for c, v in seen.items() if v == "failed")
             passed = frozenset(c for c, v in seen.items() if v == "passed")
@@ -103137,7 +103158,7 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                                 [cs.get(c) for _u, cs, _cf in hruns])
                              for c in res[f]["cases"]}
                             if hruns else {})
-            out.update(measured=True, files=res)
+            out.update(measured=True, files={**known, **res})
             n = {k: 0 for k in CASE_BASE_STATUSES}
             admitted = kept = 0
             for r in res.values():
@@ -103152,7 +103173,7 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 f"tests; of the rest, {admitted} in a file the base cannot "
                 "load pass on the head — only those and the ones that fail "
                 "there are evidence")
-            memo[key] = out
+            memo.update((keys[f], r) for f, r in res.items())
             st.save()
             return out
     except Exception as e:

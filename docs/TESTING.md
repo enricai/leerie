@@ -12358,6 +12358,14 @@ only through a case that fails on the base (`test_passes_on_base`,
 leaves a met unverified but is no mechanical unmet, and — on the coverage
 detector's stand-in vitest, given per-case results — that only a base-failing
 case's lines count as covered and a file with none is named in the note.
+The memo is per file (#946, DESIGN §8 *Once per test content*):
+`test_a_file_measured_for_one_set_is_not_measured_again_for_a_larger_one`
+measures one test file, then a set holding it and a new one, and shows from
+the files every runner call was handed that the second measurement runs only
+the new file and returns the first file's entry unchanged (a third ask runs
+nothing); `test_a_changed_test_helper_measures_the_file_again` shows that a
+changed test helper laid over the base with a file makes it a new
+measurement.
 Three tests pin #589 (DESIGN §9 *Which failures are new*, step 2) from the
 commands that really ran:
 `test_the_tree_run_is_the_command_as_written_and_only_reruns_are_serial` here

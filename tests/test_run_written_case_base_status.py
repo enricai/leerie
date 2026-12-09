@@ -298,6 +298,66 @@ def test_a_second_measurement_of_the_same_files_is_reused(leerie, tmp_path,
     assert ran and again["measured"] is False
 
 
+def _spy_files(leerie, monkeypatch) -> list[list[str]]:
+    """The test files each runner call (the tree's own run and every base
+    rerun) is handed, in order."""
+    calls: list[list[str]] = []
+    real = leerie._capture_failing_test_ids
+
+    async def spy(tree, cmd, st, caps, **kw):
+        calls.append(sorted(kw.get("files") or []))
+        return await real(tree, cmd, st, caps, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", spy)
+    return calls
+
+
+def test_a_file_measured_for_one_set_is_not_measured_again_for_a_larger_one(
+        leerie, tmp_path, monkeypatch):
+    """#946: a subtask's coverage gate measures its own test file, then the
+    delivery gate asks about every file of the run. The file already
+    measured, unchanged on the same base, is read from the memo: no runner
+    call of the second measurement names it, and its statuses are the
+    first's. Only the file with no measurement is run."""
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED, "tests/test_run.py": RUN_TEST})
+    first = w.measure()
+    assert first["measured"] is True, first
+    calls = _spy_files(leerie, monkeypatch)
+    w.commit({"newmod.py": NEWMOD, "tests/test_newmod.py": NEWMOD_TEST})
+    second = w.measure()
+    assert second["measured"] is True, second
+    assert calls, "the new file was not measured"
+    assert all(c == ["tests/test_newmod.py"] for c in calls), calls
+    assert (second["files"]["tests/test_run.py"]
+            == first["files"]["tests/test_run.py"])
+    assert _by_name(second) == {
+        "tests/test_run.py::test_adds_two_numbers": "fails",
+        "tests/test_run.py::test_zero_is_zero": "passes",
+        "tests/test_newmod.py::test_doubles": "not_run"}
+    assert second["files"]["tests/test_newmod.py"]["base_load_error"] is True
+    # Asked again about the whole set: nothing left to run.
+    calls.clear()
+    assert w.measure()["files"] == second["files"]
+    assert calls == []
+
+
+def test_a_changed_test_helper_measures_the_file_again(leerie, tmp_path,
+                                                       monkeypatch):
+    """A file's base status is of what it runs on, the test helpers laid
+    over the base with it among them: a helper the run changed since the
+    file was measured makes it a different measurement."""
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED, "tests/test_run.py": RUN_TEST})
+    first = w.measure()
+    assert first["measured"] is True, first
+    calls = _spy_files(leerie, monkeypatch)
+    w.commit({"tests/helpers.py": "ANSWER = 42\n"})
+    again = w.measure()
+    assert again["measured"] is True, again
+    assert calls and calls[0] == ["tests/test_run.py"], calls
+    assert _by_name(again) == _by_name(first)
+
+
 def test_no_scoped_test_command_is_unmeasured(leerie, tmp_path):
     w = World(leerie, tmp_path)
     (w.st.repo_root / ".leerie" / "config.toml").write_text("")
