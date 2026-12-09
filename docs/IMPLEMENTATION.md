@@ -11825,11 +11825,25 @@ with no round or no branch):
   status is `passes`, which reads `new_on_head`; `_CASE_EVIDENCE` =
   `{"fails", "new_on_head", "unchanged"}` (DESIGN §8 *A file the base
   cannot load: the head decides, in the same measurement*, *A case the run
-  left as it was counts as an existing test does*). Memoised in
-  `run_written_base_status.memo` under the hex SHA-256 of `{commit, cmd,
-  files, rule}` (`rule` = `_CASES_BASE_RULE`, 3: a measurement an earlier
-  build memoised — without `unchanged` (rule 1), or with every status
-  voided by one rerun with no report (rule 2, #610) — is not reused). `async
+  left as it was counts as an existing test does*). Memoised per file
+  (DESIGN §8 *Once per test content*): each measured test-case file's entry
+  `{blob, cases, unchanged, head_load_error?, base_load_error?, head?}` is
+  kept in `run_written_base_status.memo` under
+  `_cases_base_file_key(base_sha, rel, blob, helpers, cmd) -> str`, the hex
+  SHA-256 of `{base, file, blob, helpers, cmd, rule}` — `helpers` the
+  `{path: blob}` of every laid-over file that is not an
+  `_is_test_case_file` (the test helpers), `rule` = `_CASES_BASE_RULE`, 4:
+  a measurement an earlier build memoised — without `unchanged` (rule 1),
+  with every status voided by one rerun with no report (rule 2, #610), or
+  per file set rather than per file (rule 3, #946) — is not reused. The
+  overlay commit still lays every changed test file; the tree's own run and
+  every B* pass cover only the test-case files with no entry, and the
+  returned `files` is their fresh entries merged with the memoised ones
+  (every file hit: `measured` True, nothing run, logged as reused). Only a
+  call that measured its files to the end stores their entries; one with no
+  case of its files run on the tree stores none of them and returns the
+  memoised entries beside its `head_load_error` ones; one that ends
+  unmeasured stores none and returns no file at all (no verdict). `async
   _refresh_delivery_case_status(leerie_dir, st, caps)` measures staging
   against `_diff_base(st)` (label `delivery-cases`) into
   `run_written_base_status.delivery`; `_run_delivery_prejudge`,
@@ -19847,7 +19861,7 @@ command line overrides it.
 | `base_pre_existing_memo` | dict[str, list[str]] | run-level memo of the B\* `pre_existing` determination (DESIGN §9 *A settled base verdict is reused, never recomputed*): `{memo_key: [test-id, …]}`, `memo_key` the hex SHA-256 of `(base_sha, cmd, replace, remove_base)` (`_base_verdict_memo_key`). Written by `_record_base_verdict` from each `_confirm_against_base` verdict's `pre_existing` set; read by the same function before dispatch (`_base_verdict_cached`) to skip a candidate's base and final reruns, and to skip building the base worktree entirely when every candidate is already settled. Absent on a run saved before the memo existed — then every confirm recomputes as before. |
 | `base_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* base reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*): `{memo_key: {test-id: "fpa…"}}`, one character per base rerun that produced a report, in order (`f` failed, `p` passed, `a` absent from the report), `memo_key` as for `base_pre_existing_memo`. Appended by `_record_base_rerun` for the candidates of each real base rerun in `_confirm_against_base`; read by `_base_rerun_served`, which serves a base rerun only from histories that agree. A rerun with no verdict, a budget-cut rerun and a failed install append nothing. Absent until a base rerun is kept. |
 | `passing_command_runs` | dict[str, dict[str, dict]] | per commit, the exit code of each required item's `passing_command` on it (DESIGN §8 *Code settles what code can*): `{sha: {command: {met, rc, source: ci_parity \| run, tail} \| {met: null, why}}}`, the last four commits kept. Written and read by `_passing_command_verdict`, so every pass that reads the item on one commit — the pre-pass, the recheck, final detection, its crash path, the delivery ratchet and the re-drive's re-check — reads one exit code, and a run with no verdict (a timeout, a refusal) is never repeated unchanged there. Absent until such an item is settled. |
-| `run_written_base_status` | dict | the run-written test cases' status on their base (DESIGN §8 *A run-written case counts as evidence only if it fails on the base*): `memo` `{key: measurement}` — each `_run_written_case_base_status` result `{measured, why?, base, commit, files: {file: {blob, cases: {case id: fails | passes | not_run | flaky}, unchanged: [case id] (never in `cases`: not rerun on the base), head_load_error?, base_load_error?, head?: {case id: status}}}}`, keyed by the hex SHA-256 of `{commit, cmd, files, rule}` — and `delivery`, the measurement of staging's HEAD against `base_sha` that `_refresh_delivery_case_status` last made, which `_delivery_record` hands the citation check. |
+| `run_written_base_status` | dict | the run-written test cases' status on their base (DESIGN §8 *A run-written case counts as evidence only if it fails on the base*): `memo` `{key: file entry}` — one measured run-written test-case file's base status `{blob, cases: {case id: fails | passes | not_run | flaky}, unchanged: [case id] (never in `cases`: not rerun on the base), head_load_error?, base_load_error?, head?: {case id: status}}`, keyed by `_cases_base_file_key` (the hex SHA-256 of `{base, file, blob, helpers, cmd, rule}`), so a file measured for one caller's set is read by any other's — and `delivery`, the `_run_written_case_base_status` result `{measured, why?, base, commit, files: {file: <file entry>}}` of staging's HEAD against `base_sha` that `_refresh_delivery_case_status` last made, which `_delivery_record` hands the citation check. |
 | `subtask_status` | dict[str, str] | per-subtask terminal status; `in_progress` while `_settle_subtask`'s gates run on an implementer's `complete` claim — `complete` is written only at the settle's success return, `blocked` by the gate that blocks it (DESIGN §6 *A settle's claim is not its verdict*) |
 | `accepted_blocked` | dict[str, dict] | one entry per subtask waived via `leerie accept-blocked`, written by the LAUNCHER mutator rather than by the orchestrator: `{at, previous_status, blocker, forced}`. The `die()` that sends an operator to that verb says "See ... |
 | `blocked` | dict[str, str] | per-subtask blocker reason when a wave aborts |
