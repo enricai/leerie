@@ -1528,7 +1528,7 @@ leerie/
 │   ├── cgroup-broker.py           cgroup broker, runs at the slice-owning identity (create/enroll/destroy over a descriptor the orchestrator inherits, no socket path; v1+v2); the dropped-privilege orchestrator drives it
 │   ├── load-typescript.cjs        loads a `typescript` with the JS compiler API for the AST scripts: the tree's own (`<cwd>/node_modules/typescript` only: a package Node's lookup finds above the cwd or in a global folder is not the tree's, DESIGN §8 "Delivery detection") when `typeof ts.createSourceFile === 'function'`, else the image's pinned copy named by `LEERIE_BUNDLED_TYPESCRIPT`; run directly (`node load-typescript.cjs`) it prints `tree` / `bundled` and exits 0, or exits 1 — `_ts_resolvable`'s probe (DESIGN §8 "Delivery detection")
 │   ├── redrive-ast-gate.cjs       D1/D2/D3 safety facts of one changed production file, base vs head (TypeScript compiler API), for the delivery re-drive's escalation gate (d+); loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery re-drive")
-│   ├── test-case-facts.cjs        AST facts of one test case (reachable code, its statements, its assertions, file reads with whether each is inside a fresh directory, copies, evals, imports) for the falsifier's coupling check; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
+│   ├── test-case-facts.cjs        AST facts of one test case (reachable code, its statements, its assertions, file reads with whether each is inside a fresh directory, copies, evals and `runtime_evals`, imports) for the falsifier's coupling check; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
 │   ├── symbol-references.cjs      which of the given JS/TS files use one symbol outside its own declaration (TypeScript compiler API), for the coupling check's R3; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
 │   ├── forbidden-command-hook.py  PreToolUse hook wired by `claude_p` through `--settings`: denies a Bash call running a command the task forbids, or killing processes by name; for a worker whose shell grant is a list of Bash rules (payload key `reader`), for a base-tree reader (payload `reader.revisions`) denies a git that names more than HEAD and the commits it is given (`_base_tree_git_denial`); otherwise allows a call whose every command the grant names or runs no program (`_reader_command_granted`); for the falsifier (payload key `probe_shell`), denies a call that is not every command a read or a run of its own probe or leads (`_probe_run_granted`, DESIGN §8 *A falsifier's shell runs its probe and reads*); loads leerie's own matcher through its `load_leerie`, the one loader of leerie for a script (`worker-guard.py` and `selfcheck.py` load it from this file), from the orchestrator's checked-hash bytecode; fails open (DESIGN §9 "A command the task forbids is denied in every spelling", "A worker never kills a process by name", "A script that imports the orchestrator never compiles it"; §8 "A reader's grant holds in every shape the shell composes it")
 │   ├── tree-reader-hook.py        PreToolUse hook for a worker on `TREE_READER_TOOLS` (`_tree_reader_hook_settings`): strips a leading `cd <own cwd>` (`&&`/`;`) and returns the rest as `updatedInput` (a `git grep` naming another commit is denied by the forbidden-command hook, `_base_tree_git_denial`); standard library only; fails open (DESIGN §8 "A base-tree reader has the verbs a reader reaches for")
@@ -13552,11 +13552,46 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `not_coupled` (`_falsifier_coupling` returns `coupled: false`: no
   file read but of a JSON path, a fresh one or one the confirm runs
   wrote, and no text-tool exec (R1),
-  no eval / Function / vm /
-  transpile / non-literal import (R2), no import of an in-repo symbol that
+  no entry in the facts' `evals` (R2), no import of an in-repo symbol that
   no production code uses outside its own declaration and the item does not
   name, resolved with `_ts_path_aliases` / `_js_resolve`, nor a deep package
-  path (R3)). A read is fresh when the facts mark it `fresh: true` and no
+  path (R3)). R2 reads `evals` only: the facts script lists each
+  evaluation in reachable code — `eval`, `Function` (its last argument),
+  a call named `transpileModule`/`transpile`/`transformSync`/`transform`/
+  `runInNewContext`/`runInThisContext`/`runInContext`/`compileFunction`
+  (but such a method of a `vm.Script` instance, `isVmScript`, whose code was
+  read at construction), and any `vm` function of `VM_CODE_FNS`
+  (`runInNewContext`, `runInContext`, `runInThisContext`, `Script`,
+  `compileFunction`, `SourceTextModule`) reached through a `vm`/`node:vm`
+  import or `require` (`modFn`) — in `runtime_evals` when its code argument
+  is runtime behaviour (`runtimeCode`), else in `evals`. Runtime: every
+  identifier of the argument (property names and type positions aside)
+  resolves (`keyOf`) to a parameter of one function F, to a global
+  `String`/`JSON`/`undefined`, or to a never-reassigned binding with one
+  value (`bindExpr`), declared inside F, whose value qualifies the same
+  way (four levels); at least one is F's parameter; nothing in it is a
+  function or class; F is carried (`holds`: F itself, an object literal's
+  property, method, shorthand or spread, an array element, a conditional
+  or binary operand, a class holding F as a member or a `new` of one, a
+  binding given such a value, a local function's return, or an argument
+  of any other call) by an argument of a call or `new` whose callee roots
+  (`importRooted`, through member accesses, calls and up to three
+  single-value bindings) in an import or top-level `require` of a spec
+  that is not a Node builtin (`node:` or `module.builtinModules`); and the
+  probe never calls F (`calledByProbe`: no call, `.call`/`.apply`/`.bind`
+  included, whose callee carries F, nor of F's property or method key on a
+  value carrying F; a `new` is construction). Any other use of a `vm`
+  binding in reachable code but a `VM_CODE_FNS` call or a
+  `createContext`/`isContext` call adds `vm` to `evals`. The facts carry
+  no file-level `vm` import flag (#929). R3's module skip:
+  a resolved module that is JSON, matches `_COUPLING_ENTRY_RE` or
+  `_COUPLING_HARNESS_RE`, or is in `_coupling_base_harness(repo, base)` —
+  the non-test modules (`_js_is_test`) of `_js_source_graph(repo, base)`
+  that test files import and no other module imports but a test file or
+  another of them (least fixed point, no path shape; empty when `base` is
+  None; memoised per `(repo, base)` in `_BASE_HARNESS`).
+  `_falsifier_gates` passes `base=_diff_base(st)`.
+  A read is fresh when the facts mark it `fresh: true` and no
   copy makes the directory unsafe. The facts script marks a read `fresh`
   when its first argument is a path inside a fresh directory: a
   `mkdtemp`/`mkdtempSync` result from `fs` or `fs/promises`, extended by

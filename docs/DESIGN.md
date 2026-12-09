@@ -17405,6 +17405,17 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      `conflicts_with` (*A confirmed probe's reading is the task's to
      settle* below says what code does with them, #699). Not benched; the
      Q2 numbers do not describe it.
+  10. step 2's sentence on what is discarded automatically describes the
+     coupling rule as code applies it (*Code decides whether a falsifier
+     demonstrated anything* below, #929): it excepts from evaluating code
+     text the script the code under test hands a fake the probe passes it,
+     narrows the test-only import to one from a production module, and says
+     such a fake and the test doubles and helpers the existing tests import
+     are fine. The frozen sentence
+     forbade every `vm` use and every test-only import beside the line
+     telling the worker to use the existing mocking harness, which no
+     probe could follow where that harness is a `vm`-backed fake. Not
+     benched; the Q2 numbers do not describe it.
   The first shipped prompt also told the worker what the orchestrator
   checks and offered the executed-commands record as a lead, and its
   input carried that record: none of it was benched, so the Q2 numbers
@@ -17426,9 +17437,55 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   copy, never written into it (§6 *A held-out evaluation runs alone*); the failing assertion it quotes lies inside
   that case's reachable code and is an assertion (*The quoted assertion
   is one the test framework makes*, below); and the AST coupling check is clean —
-  the case reads no source or document text, evaluates no code text,
-  and imports no symbol only tests use (`_falsifier_coupling`, over
-  the TypeScript AST of the probe, policy in Python). A symbol is used by
+  the case reads no source or document text, evaluates no code text of
+  the tree's, and imports no symbol only tests use (`_falsifier_coupling`, over
+  the TypeScript AST of the probe, policy in Python). A probe is coupled
+  when what it asserts comes from the tree's text rather than from the
+  behaviour of the code it drives, and using the test harness the
+  repository's own tests use is never coupling by itself (#929). Two
+  consequences:
+  - *Evaluating a string the exercised code handed over is behaviour.*
+    Code that passes script text to an external driver's evaluate call is
+    tested by faking that driver, and the fake runs the string it is given
+    (`vm`, `eval`). That string is what the code produced at runtime,
+    exactly as a file the code wrote is (#637, #847). So an evaluation's
+    code is the tree's text unless it is built only from the parameters of
+    one function the probe hands, directly or inside an object, array,
+    instance, wrapper call or a local factory's return, to a call of
+    something it imports (the tree's code or a package, never a Node
+    builtin), and the probe never calls that function itself. Literals,
+    operators, property reads, `String`, `JSON` and that function's own
+    never-reassigned locals built the same way may join them, so a fake
+    that serialises a passed function as a real driver does still counts
+    as behaviour. Every other evaluation still counts: a file's text, a
+    literal, a helper the probe calls, a fake no imported code receives.
+    So does any use of the `vm` module that is not such a call, except
+    making a context, which runs nothing.
+  - *A module the base's tests import is harness, whatever its name.* A
+    module that test files import at the run's base and that no
+    production module imports, directly or only through other such
+    modules, is read from the base's import graph. A probe importing a
+    symbol from it is not coupled. The path list that was the whole rule
+    (`.test-helper.`, `fixtures/`, `__mocks__/`, …) is a name-shape table
+    and cannot be complete: a shared double named `<x>-fake.ts`, imported
+    by more than ten of the repository's tests, had its symbols read as
+    test-only. The list stays beside the graph for what no import
+    reaches, setup and mock files the runner loads by configuration, and
+    it still decides which files are not production use of a symbol. The
+    graph's class also takes in an entry module only its own test imports
+    (a script the runtime loads): its exports are public to a probe, as a
+    framework's route files already are, and its uses are production's,
+    which is why the class does not decide production use. The base, not
+    the final tree: a module the run added and only its new tests import
+    is not harness, so the import graph never makes a run's own test-only
+    symbols importable.
+  Measured: seven probes over two items of one run, each failing 3 of 3
+  under B\* with every other gate passed, were discarded as `R2
+  runInNewContext; R2 vm; R3 makeFake<X>` (#929). Item 4 shipped `met`
+  with two of its probes failing on every rerun, and item 6 was driven
+  against the one probe that avoided both idioms, whose fake returned
+  `null` for every script, so the fix it asked for broke four existing
+  tests. A symbol is used by
   production code when any production code, its own module included,
   refers to it outside its own declaration — read from syntax, so a call is
   told from the definition and a self-recursive call is not a use; a helper

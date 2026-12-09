@@ -1,7 +1,8 @@
 // Mechanical coupling facts for ONE test case, from the TypeScript AST of its
-// file (DESIGN §8 *Delivery detection*; bench n2d/Q2 facts.cjs, unchanged
-// except where `typescript` is loaded from and where its JSON is written
-// (`[out]`)).
+// file (DESIGN §8 *Delivery detection*; bench n2d/Q2 facts.cjs, extended
+// since: where `typescript` is loaded from, where its JSON is written
+// (`[out]`), fresh and written paths (#637, #847), and which evaluations run
+// a value the exercised code handed over, `runtime_evals` (#929)).
 // Usage: node test-case-facts.cjs <file> <case fullName or title> [out]
 //   -> JSON on stdout, or written to <out> (a held-out sandbox's report:
 //   the probe it reads is placed in the sandbox, never on disk).
@@ -381,6 +382,180 @@ const READ_FNS = new Set(['readFileSync', 'readFile', 'createReadStream']);
 const COPY_FNS = new Set(['copyFileSync', 'copyFile', 'cpSync', 'cp', 'linkSync', 'link', 'symlinkSync', 'symlink', 'renameSync', 'rename']);
 const copies = [];
 const EXEC_FNS = new Set(['execSync', 'exec', 'execFileSync', 'execFile', 'spawnSync', 'spawn', 'execa', '$']);
+// What an evaluation runs (R2, DESIGN §8 *Delivery detection*, #929): code
+// text is the tree's unless it is a value the exercised code handed the probe
+// at runtime. An evaluation's code argument is such a value when it is built
+// only from the parameters of one function F (through literals, operators,
+// property reads, `String`/`JSON`, and F's own never-reassigned locals
+// built the same way), F flows into an argument of a call whose callee is
+// an import of the tree or a package (not a Node builtin), and nothing in
+// the probe calls F itself: then whatever F receives, the code it drives
+// passed it (a fake driver's `evaluate(script)`, as a repository's own
+// tests fake one). Every other evaluation is listed in `evals`.
+const VM_MODS = new Set(['vm', 'node:vm']);
+const VM_CODE_FNS = new Set(['runInNewContext', 'runInContext', 'runInThisContext', 'Script', 'compileFunction', 'SourceTextModule']);
+const VM_INERT_FNS = new Set(['createContext', 'isContext']);
+const EVAL_NAME_RE = /^(transpileModule|transpile|transformSync|transform|runInNewContext|runInThisContext|runInContext|compileFunction)$/;
+const BUILTIN_MODS = new Set(require('module').builtinModules);
+const isBuiltinSpec = (s) => s.startsWith('node:') || BUILTIN_MODS.has(s);
+const VALUE_GLOBALS = new Set(['String', 'JSON', 'undefined']);
+const runtime_evals = [];
+function declScope(id) {
+  for (let a = id.parent; a; a = a.parent) if (declared(a).size && declared(a).has(id.text)) return a;
+  return null;
+}
+const isPropName = (x) => { const p = x.parent; return !!p && (((ts.isPropertyAccessExpression(p) || ts.isPropertyAssignment(p)
+  || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p)) && p.name === x)); };
+// Bindings given a value after their declaration: an assignment (a
+// destructuring one's names included), `++`/`--`.
+const reassigned = new Set();
+const classByKey = new Map();
+(function v(x) {
+  if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+    const l = unwrap(x.left);
+    if (ts.isIdentifier(l)) reassigned.add(keyOf(l));
+    else if (ts.isObjectLiteralExpression(l) || ts.isArrayLiteralExpression(l)) (function w(y) { if (ts.isIdentifier(y) && !isPropName(y)) reassigned.add(keyOf(y)); ts.forEachChild(y, w); })(l);
+  } else if ((ts.isPrefixUnaryExpression(x) || ts.isPostfixUnaryExpression(x))
+      && (x.operator === ts.SyntaxKind.PlusPlusToken || x.operator === ts.SyntaxKind.MinusMinusToken) && ts.isIdentifier(unwrap(x.operand))) {
+    reassigned.add(keyOf(unwrap(x.operand)));
+  }
+  if (ts.isClassDeclaration(x) && x.name) classByKey.set(keyOf(x.name), x);
+  ts.forEachChild(x, v);
+})(sf);
+const isParamOf = (f, name) => f.parameters.some(p => patNames(p.name, []).includes(name));
+// Whether `e` is built only from F's parameters: {ok, fn, locals}.
+function fromParams(e, depth, st) {
+  (function v(x) {
+    if (!st.ok) return;
+    if (ts.isTypeNode(x)) return;
+    if (ts.isIdentifier(x)) {
+      if (isPropName(x)) return;
+      const k = keyOf(x);
+      if (k === 'global:' + x.text) { if (!VALUE_GLOBALS.has(x.text)) st.ok = false; return; }
+      if (reassigned.has(k)) { st.ok = false; return; }
+      const a = declScope(x);
+      if (a && isFnScope(a) && isParamOf(a, x.text)) {
+        if (st.fn && st.fn !== a) st.ok = false; else { st.fn = a; st.params++; }
+        return;
+      }
+      const es = bindExpr.get(k);
+      if (a && depth < 4 && es && es.length === 1) { st.locals.push(a); fromParams(es[0], depth + 1, st); return; }
+      st.ok = false; return;
+    }
+    if (ts.isFunctionLike(x) || ts.isClassLike(x)) { st.ok = false; return; }
+    ts.forEachChild(x, v);
+  })(e);
+  return st;
+}
+const within = (n, f) => { for (let a = n; a; a = a.parent) if (a === f) return true; return false; };
+// Whether the value `V` carries the function F (it, or an object, array,
+// instance or wrapper holding it).
+function holds(V, F, depth, seen) {
+  V = unwrap(V);
+  if (!V || depth > 8) return false;
+  if (V === F) return true;
+  const h = (e) => holds(e, F, depth + 1, seen);
+  if (ts.isObjectLiteralExpression(V)) return V.properties.some(p => p === F
+    || (ts.isPropertyAssignment(p) && h(p.initializer)) || (ts.isShorthandPropertyAssignment(p) && h(p.name))
+    || (ts.isSpreadAssignment(p) && h(p.expression)));
+  if (ts.isArrayLiteralExpression(V)) return V.elements.some(el => h(ts.isSpreadElement(el) ? el.expression : el));
+  if (ts.isConditionalExpression(V)) return h(V.whenTrue) || h(V.whenFalse);
+  if (ts.isBinaryExpression(V)) return h(V.left) || h(V.right);
+  if (ts.isClassLike(V)) return V.members.includes(F);
+  if (ts.isIdentifier(V)) {
+    const k = keyOf(V);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    if (fnByKey.get(k) === F) return true;
+    const c = classByKey.get(k);
+    if (c && c.members.includes(F)) return true;
+    return (bindExpr.get(k) || []).some(h);
+  }
+  if (ts.isNewExpression(V)) return h(V.expression) || (V.arguments || []).some(h);
+  if (ts.isCallExpression(V)) {
+    const c = unwrap(V.expression);
+    const local = ts.isIdentifier(c) ? fnByKey.get(keyOf(c)) : null;
+    if (local) return (retSrc.get(local) || []).some(r => r && h(r));
+    return V.arguments.some(h);   // a wrapper (`vi.fn(F)`, a shared double's factory)
+  }
+  return false;
+}
+function importRooted(e, depth) {
+  e = unwrap(e);
+  while (e && (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isCallExpression(e) || ts.isNewExpression(e))) e = unwrap(e.expression);
+  if (!e || !ts.isIdentifier(e)) return false;
+  const k = keyOf(e); const b = modBind.get(k);
+  if (b) return !isBuiltinSpec(b.spec);
+  const es = bindExpr.get(k);
+  return depth < 3 && !reassigned.has(k) && !!es && es.length === 1 && importRooted(es[0], depth + 1);
+}
+const allCalls = [];
+(function v(x) { if (ts.isCallExpression(x) || ts.isNewExpression(x)) allCalls.push(x); ts.forEachChild(x, v); })(sf);
+// Whether the probe itself calls F: a call whose callee is a value
+// carrying F (`run(...)`, `f.call(...)`), or a member named as F's key on
+// one (`page.evaluate(...)`, `new C().evaluate(...)`).
+function keyOfFn(F) {
+  if ((ts.isMethodDeclaration(F) || ts.isPropertyDeclaration(F)) && F.name && (ts.isIdentifier(F.name) || ts.isStringLiteral(F.name))) return F.name.text;
+  const p = F.parent;
+  return p && ts.isPropertyAssignment(p) && p.initializer === F && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : null;
+}
+function calledByProbe(F) {
+  const key = keyOfFn(F);
+  return allCalls.some(c => {
+    let e = unwrap(c.expression);
+    if (ts.isPropertyAccessExpression(e) && ['call', 'apply', 'bind'].includes(e.name.text)) e = unwrap(e.expression);
+    if (!ts.isNewExpression(c) && holds(e, F, 0, new Set())) return true;
+    return key !== null && ts.isPropertyAccessExpression(e) && e.name.text === key && holds(e.expression, F, 0, new Set());
+  });
+}
+function handedOut(F) {
+  return allCalls.some(c => importRooted(c.expression, 0) && (c.arguments || []).some(a => holds(a, F, 0, new Set())));
+}
+function runtimeCode(code) {
+  if (!code) return false;
+  const st = fromParams(code, 0, { ok: true, fn: null, params: 0, locals: [] });
+  return st.ok && st.params > 0 && !!st.fn && st.locals.every(a => within(a, st.fn))
+    && !calledByProbe(st.fn) && handedOut(st.fn);
+}
+const vmCalls = new Set();
+function isVmScript(e, depth) {
+  e = unwrap(e);
+  if (e && ts.isNewExpression(e)) return modFn(e.expression, VM_MODS) === 'Script';
+  if (!e || !ts.isIdentifier(e) || depth > 3) return false;
+  const k = keyOf(e); const es = bindExpr.get(k);
+  return !reassigned.has(k) && !!es && es.length === 1 && isVmScript(es[0], depth + 1);
+}
+for (const r of reach) (function v(x) {
+  if (ts.isCallExpression(x) || ts.isNewExpression(x)) {
+    const e = x.expression; const name = ts.isIdentifier(e) ? e.text : (ts.isPropertyAccessExpression(e) ? e.name.text : null);
+    const args = x.arguments || [];
+    let ev = null; let code = null;
+    const vf = modFn(e, VM_MODS);
+    if (name === 'eval') { ev = 'eval'; code = args[0]; }
+    else if (name === 'Function' && (ts.isNewExpression(x) || ts.isIdentifier(e))) { ev = 'Function'; code = args[args.length - 1]; }
+    else if (vf && VM_CODE_FNS.has(vf)) { ev = vf; code = args[0]; }
+    else if (name && EVAL_NAME_RE.test(name) && !(ts.isPropertyAccessExpression(e) && isVmScript(e.expression, 0))) { ev = name; code = args[0]; }
+    if (vf) vmCalls.add(x);
+    if (ev) (runtimeCode(code) ? runtime_evals : evals).push(ev);
+  }
+  ts.forEachChild(x, v);
+})(r);
+// Any other use of the `vm` module (passing it on, an indexed member) is
+// an evaluation no syntax here follows; `createContext`/`isContext` run none.
+for (const r of reach) (function v(x) {
+  if (ts.isIdentifier(x) && !isPropName(x)) {
+    const b = modBind.get(keyOf(x));
+    if (b && VM_MODS.has(b.spec)) {
+      const p = x.parent;
+      const call = p && (ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === x ? p
+        : p && ts.isPropertyAccessExpression(p) && p.expression === x && p.parent
+          && (ts.isCallExpression(p.parent) || ts.isNewExpression(p.parent)) && p.parent.expression === p ? p.parent : null;
+      const fn = call && modFn(call.expression, VM_MODS);
+      if (!(call && vmCalls.has(call) && (VM_CODE_FNS.has(fn) || VM_INERT_FNS.has(fn)))) evals.push('vm');
+    }
+  }
+  ts.forEachChild(x, v);
+})(r);
 for (const r of reach) (function v(x) {
   if (ts.isCallExpression(x) || ts.isNewExpression(x)) {
     const e = x.expression; const name = ts.isIdentifier(e) ? e.text : (ts.isPropertyAccessExpression(e) ? e.name.text : null);
@@ -389,8 +564,6 @@ for (const r of reach) (function v(x) {
     if (name && COPY_FNS.has(name)) copies.push({ fn: name, fresh_src: args.length ? fresh(args[0]) : false });
     if (name === 'file' && ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Bun') reads.push({ fn: 'Bun.file', lits: args.length ? litsIn(args[0]) : [] });
     if (name && EXEC_FNS.has(name)) execs.push({ fn: name, lits: args.flatMap(a => litsIn(a)) });
-    if (name === 'eval' || (name === 'Function' && (ts.isNewExpression(x) || ts.isIdentifier(e)))) evals.push(name);
-    if (name && /^(transpileModule|transpile|transformSync|transform|runInNewContext|runInThisContext|runInContext|compileFunction)$/.test(name)) evals.push(name);
     if (ts.isCallExpression(x) && e.kind === ts.SyntaxKind.ImportKeyword) {
       const s = strOf(args[0]); if (s != null && !s.includes('${}')) dyn.push(s); else evals.push('dynamic_import_nonliteral');
     }
@@ -529,4 +702,4 @@ for (const r of reach) (function v(x) {
 })(r);
 const reach_src = [...reach].map(n => n.getText(sf));
 emit({ title: best.title, reach_src, literals, case_src: best.node.getText(sf), steps, asserts, reads, copies, execs, file_writes, file_execs, evals, imports: usedImports,
-  vm_import: imports.some(s => s === 'vm' || s === 'node:vm'), all_imports: imports });
+  runtime_evals, all_imports: imports });

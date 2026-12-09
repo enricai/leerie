@@ -64,11 +64,10 @@ def _loader(leerie, tree: Path) -> subprocess.CompletedProcess:
 
 def _coupling(leerie, tree: Path, sha: str) -> dict:
     facts = {"reach_src": [], "reads": [], "execs": [], "evals": [],
-             "vm_import": False,
              "imports": [{"spec": "../src/lib", "imported": "internalHelper",
                           "typeOnly": False}]}
     return _held(leerie, leerie._falsifier_coupling, facts, "probe/x.test.ts",
-                 tree, sha, "", tree=tree, grants=_grants(leerie))
+                 tree, sha, "", base=None, tree=tree, grants=_grants(leerie))
 
 
 @pytest.mark.parametrize("where", ["above the tree", "NODE_PATH"])

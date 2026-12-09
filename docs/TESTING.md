@@ -13459,3 +13459,43 @@ All four fail on origin/main. Each code change undone alone fails some:
 `_final_defects_record` ignoring the kept records 2, the re-decision not
 looking them up 1, the review not put back 3, a crashed re-decision of the
 same tree superseding its kept finished one 1.
+
+## A probe written with the repository's own harness is not coupled (#929)
+
+`tests/test_falsifier_harness_coupling.py` (DESIGN §8 *Code decides whether a
+falsifier demonstrated anything*), 20 tests, on the real code path:
+- `test_the_base_harness_is_read_from_imports_not_names`: over a real git
+  repository, `_coupling_base_harness` at the base is exactly the shared double
+  `src/page-fake.ts` (no harness path shape, imported by two tests) and the
+  helper only it imports; a module production imports is not in it; a double
+  the run added is in the final commit's set and not the base's; no base is
+  the empty set.
+- `test_an_evaluation_of_what_the_code_handed_over_is_behaviour`, 11 cases of
+  one TS probe through the real facts script in the held-out sandbox, each
+  pinning `(evals, runtime_evals)`: a fake driver handed to the shared double,
+  a fake that serialises a passed function, a fake class building
+  `vm.Script(s)` and a `vi.fn` wrapper are `runtime_evals`; the probe calling
+  its own driver, a helper it calls, a source file's text, a literal, `vm`
+  passed as a value, a probe constant joined to the script and a fake no code
+  receives stay `evals`; `vm_import` is gone.
+- `test_the_issues_probe_is_not_coupled`: the issue's probe, real facts, real
+  policy, with the base: `{"coupled": False, "reasons": []}`; without a base:
+  `R3 makeFakePage from src/page-fake.ts`.
+- `test_a_source_file_evaluation_is_still_coupled`: `R1 readFileSync(…)` and
+  `R2 runInNewContext`.
+- `test_r3_reads_harness_from_the_base`, 4 cases: a production module's
+  test-only export and the run's own double stay coupled; the base's double is
+  not (its helper's case is a value pin that passes either way).
+- `test_a_probe_driving_through_the_bases_double_is_confirmed`, 2 cases:
+  `_falsifier_gates` on a probe confirmed under B\* for real (facts stubbed to
+  the issue's): through the base's double it is confirmed; through the run's
+  own, refused with `R3 makeLate from src/late-fake.ts`.
+
+On origin/main 19 of the 20 fail (the run's-own-double gate case is refused
+on both). Undone alone: `runtimeCode` always false fails 5; the base-harness
+skip removed fails 3; `_falsifier_gates` passing `base=None` fails the
+base's-double gate case. Existing call sites gained `base=None` (their subject
+is another rule), and `TestCouplingPolicy::test_each_rule` now pins `R2 vm`
+from `evals` and that `runtime_evals` alone is not coupled.
+`tests/test_falsifier_benched_prompt.py` lists the discard sentence as a
+listed edit (DESIGN §8 *What ships is what was measured*, item 10).
