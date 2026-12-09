@@ -13928,6 +13928,34 @@ from `evals` and that `runtime_evals` alone is not coupled.
 `tests/test_falsifier_benched_prompt.py` lists the discard sentence as a
 listed edit (DESIGN §8 *What ships is what was measured*, item 10).
 
+## A probe loading the module the code under test wrote is not coupled (#997)
+
+`tests/test_falsifier_generated_module_load.py` (DESIGN §8 *Loading a module
+the exercised code wrote is behaviour*), 13 tests, on the real code path:
+- `test_a_computed_load_is_listed_with_its_path`, 4 cases of one TS probe
+  through the real facts script in the held-out sandbox: a computed
+  `import()` of the generator's per-process output, of a tracked source
+  through a template, from a fresh directory, and a computed `require()`;
+  each has `evals == []` and its `loads` entry pinned (`fn`, `lits`,
+  `fresh`).
+- `test_a_load_is_judged_by_where_it_leads`, 6 cases, real facts and the real
+  policy over a real repository: the generator's output with the confirm runs
+  having written it and a fresh directory's module are not coupled; the same
+  load with nothing written (`R2 dynamic_import_nonliteral` /
+  `R2 require_nonliteral`) and a tracked source through a template are.
+- `test_a_module_the_probe_itself_writes_is_still_coupled`: another case of
+  the probe's file writes the loaded path.
+- `test_a_probe_loading_what_its_runs_wrote_is_confirmed` /
+  `test_a_probe_loading_the_trees_source_is_not_confirmed`: `_falsifier_gates`
+  on a probe confirmed under B\* whose confirm runs really write
+  `out/schema.ts` (facts stubbed to a load of that path, or of the tracked
+  `gen.py`).
+
+On origin/main's code 8 of the 13 fail; the 5 that pass are the 4 cases main
+already couples and the written-load gate case, whose stubbed `loads` main's
+policy never reads. Undone: loads
+always coupled fails 4; loads never coupled fails 5.
+
 ## Every base-tree reader has the reader's verbs (#961)
 
 The reader verbs (`git grep`, `git ls-files`, `sed -n`, `awk`, `sort`,

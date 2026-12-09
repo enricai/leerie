@@ -2,7 +2,8 @@
 // file (DESIGN §8 *Delivery detection*; bench n2d/Q2 facts.cjs, extended
 // since: where `typescript` is loaded from, where its JSON is written
 // (`[out]`), fresh and written paths (#637, #847), and which evaluations run
-// a value the exercised code handed over, `runtime_evals` (#929)).
+// a value the exercised code handed over, `runtime_evals` (#929), and module
+// loads whose path is computed, with their literals, `loads` (#997)).
 // Usage: node test-case-facts.cjs <file> <case fullName or title> [out]
 //   -> JSON on stdout, or written to <out> (a held-out sandbox's report:
 //   the probe it reads is placed in the sandbox, never on disk).
@@ -556,6 +557,12 @@ for (const r of reach) (function v(x) {
   }
   ts.forEachChild(x, v);
 })(r);
+// A module load whose path is computed (R2, DESIGN §8 *Loading a module the
+// exercised code wrote is behaviour*, #997): judged by where it can lead, as
+// a read is, so it carries its argument's literals and whether that is a
+// path inside a fresh directory; the policy is `_falsifier_coupling`'s.
+const loads = [];
+const loadOf = (fn, a) => ({ fn, lits: a ? litsIn(a) : [], fresh: a ? fresh(a) : false });
 for (const r of reach) (function v(x) {
   if (ts.isCallExpression(x) || ts.isNewExpression(x)) {
     const e = x.expression; const name = ts.isIdentifier(e) ? e.text : (ts.isPropertyAccessExpression(e) ? e.name.text : null);
@@ -565,9 +572,9 @@ for (const r of reach) (function v(x) {
     if (name === 'file' && ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Bun') reads.push({ fn: 'Bun.file', lits: args.length ? litsIn(args[0]) : [] });
     if (name && EXEC_FNS.has(name)) execs.push({ fn: name, lits: args.flatMap(a => litsIn(a)) });
     if (ts.isCallExpression(x) && e.kind === ts.SyntaxKind.ImportKeyword) {
-      const s = strOf(args[0]); if (s != null && !s.includes('${}')) dyn.push(s); else evals.push('dynamic_import_nonliteral');
+      const s = strOf(args[0]); if (s != null && !s.includes('${}')) dyn.push(s); else loads.push(loadOf('import', args[0]));
     }
-    if (ts.isIdentifier(e) && e.text === 'require' && args.length) { const s = strOf(args[0]); if (s != null) dyn.push(s); else evals.push('require_nonliteral'); }
+    if (ts.isIdentifier(e) && e.text === 'require' && args.length) { const s = strOf(args[0]); if (s != null) dyn.push(s); else loads.push(loadOf('require', args[0])); }
   }
   ts.forEachChild(x, v);
 })(r);
@@ -702,4 +709,4 @@ for (const r of reach) (function v(x) {
 })(r);
 const reach_src = [...reach].map(n => n.getText(sf));
 emit({ title: best.title, reach_src, literals, case_src: best.node.getText(sf), steps, asserts, reads, copies, execs, file_writes, file_execs, evals, imports: usedImports,
-  runtime_evals, all_imports: imports });
+  runtime_evals, loads, all_imports: imports });

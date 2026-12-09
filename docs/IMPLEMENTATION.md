@@ -1528,7 +1528,7 @@ leerie/
 │   ├── cgroup-broker.py           cgroup broker, runs at the slice-owning identity (create/enroll/destroy over a descriptor the orchestrator inherits, no socket path; v1+v2); the dropped-privilege orchestrator drives it
 │   ├── load-typescript.cjs        loads a `typescript` with the JS compiler API for the AST scripts: the tree's own (`<cwd>/node_modules/typescript` only: a package Node's lookup finds above the cwd or in a global folder is not the tree's, DESIGN §8 "Delivery detection") when `typeof ts.createSourceFile === 'function'`, else the image's pinned copy named by `LEERIE_BUNDLED_TYPESCRIPT`; run directly (`node load-typescript.cjs`) it prints `tree` / `bundled` and exits 0, or exits 1 — `_ts_resolvable`'s probe (DESIGN §8 "Delivery detection")
 │   ├── redrive-ast-gate.cjs       D1/D2/D3 safety facts of one changed production file, base vs head (TypeScript compiler API), for the delivery re-drive's escalation gate (d+); loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery re-drive")
-│   ├── test-case-facts.cjs        AST facts of one test case (reachable code, its statements, its assertions, file reads with whether each is inside a fresh directory, copies, evals and `runtime_evals`, imports) for the falsifier's coupling check; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
+│   ├── test-case-facts.cjs        AST facts of one test case (reachable code, its statements, its assertions, file reads with whether each is inside a fresh directory, copies, evals and `runtime_evals`, computed `import()`/`require()` loads with their literals, imports) for the falsifier's coupling check; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
 │   ├── symbol-references.cjs      which of the given JS/TS files use one symbol outside its own declaration (TypeScript compiler API), for the coupling check's R3; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
 │   ├── forbidden-command-hook.py  PreToolUse hook wired by `claude_p` through `--settings`: denies a Bash call running a command the task forbids, or killing processes by name; for a worker whose shell grant is a list of Bash rules (payload key `reader`), for a base-tree reader (payload `reader.revisions`) denies a git that names more than HEAD and the commits it is given (`_base_tree_git_denial`); otherwise allows a call whose every command the grant names or runs no program (`_reader_command_granted`); for the falsifier (payload key `probe_shell`), denies a call that is not every command a read or a run of its own probe or leads (`_probe_run_granted`, DESIGN §8 *A falsifier's shell runs its probe and reads*); loads leerie's own matcher through its `load_leerie`, the one loader of leerie for a script (`worker-guard.py` and `selfcheck.py` load it from this file), from the orchestrator's checked-hash bytecode; fails open (DESIGN §9 "A command the task forbids is denied in every spelling", "A worker never kills a process by name", "A script that imports the orchestrator never compiles it"; §8 "A reader's grant holds in every shape the shell composes it")
 │   ├── tree-reader-hook.py        PreToolUse hook for every base-tree reader (`TREE_READER_TOOLS`, `_tree_reader_hook_settings`): strips a leading `cd <own cwd>` (`&&`/`;`) and returns the rest as `updatedInput` (a `git grep` naming another commit is denied by the forbidden-command hook, `_base_tree_git_denial`); standard library only; fails open (DESIGN §8 "A base-tree reader has the verbs a reader reaches for")
@@ -13763,10 +13763,22 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `not_coupled` (`_falsifier_coupling` returns `coupled: false`: no
   file read but of a JSON path, a fresh one or one the confirm runs
   wrote, and no text-tool exec (R1),
-  no entry in the facts' `evals` (R2), no import of an in-repo symbol that
+  no entry in the facts' `evals` and no `loads` entry that is not the
+  run's output (R2), no import of an in-repo symbol that
   no production code uses outside its own declaration and the item does not
   name, resolved with `_ts_path_aliases` / `_js_resolve`, nor a deep package
-  path (R3)). R2 reads `evals` only: the facts script lists each
+  path (R3)). R2 reads `evals` and `loads`. `loads` lists each
+  `import(…)` whose argument is not a string literal or a template without
+  substitutions, and each `require(…)` whose argument is not a string
+  literal or a template, in reachable code, as `{fn: "import" | "require",
+  lits, fresh}` — the argument's literals (`litsIn`) and whether it is a
+  path inside a fresh directory, as a read's are. A `loads` entry is not
+  coupling when it is the run's output (`_coupling_is_run_output`, the
+  same test R1 applies to a read: fresh with nothing copied in, or a
+  written file the probe's file did not write itself); otherwise it adds
+  `R2 dynamic_import_nonliteral` (an `import`) or `R2 require_nonliteral`
+  (a `require`) (DESIGN §8 *Loading a module the exercised code wrote is
+  behaviour*, #997). `evals` always couples: the facts script lists each
   evaluation in reachable code — `eval`, `Function` (its last argument),
   a call named `transpileModule`/`transpile`/`transformSync`/`transform`/
   `runInNewContext`/`runInThisContext`/`runInContext`/`compileFunction`
@@ -13826,6 +13838,10 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   above, it has at least one pathy literal (`_COUPLING_PATHY_RE`) and
   every one names a written file (`_coupling_names_written`) the probe's
   file did not write itself (`_coupling_probe_writes_none_of`).
+  `_coupling_is_run_output(entry, facts, written, copied_in, repo, sha) ->
+  bool` is that test for one read or `loads` entry, shared by R1 and R2
+  (the commit's paths from `_git_paths_at(repo, sha)`, memoised, read only
+  when a written path has to be told from the commit's).
   `_falsifier_coupling(…, written=)` gets
   the paths, relative to the confirm checkout, that `_falsifier_gates`
   collected from its first run and its B\* reruns
