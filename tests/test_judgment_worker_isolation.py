@@ -377,9 +377,9 @@ class TestL3AllowlistWidening:
         assert "Write" not in entries and "Edit" not in entries
         assert "Bash" not in entries, "a bare Bash wildcard defeats the point"
 
-    def test_the_satisfied_probe_bucket_is_never_widened(
+    def test_the_base_tree_bucket_is_never_widened(
             self, leerie, tmp_path, monkeypatch):
-        """`SATISFIED_PROBE_TOOLS` is deliberately narrower than
+        """`TREE_READER_TOOLS`, every base-tree reader's list, is deliberately narrower than
         `INSPECT_TOOLS`, and its narrowness is calibrated rather than
         incidental: 12/12 false positives with full INSPECT_TOOLS latitude
         against 0 when scoped to the base tree, where a false positive
@@ -391,8 +391,8 @@ class TestL3AllowlistWidening:
                       schema_key="satisfied_probe",
                       cwd=str(tmp_path / "wt"), repo_root=repo,
                       skip_perms=True,
-                      allowed_tools=leerie.SATISFIED_PROBE_TOOLS)
-        assert self._allowed(seen) == leerie.SATISFIED_PROBE_TOOLS
+                      allowed_tools=leerie.TREE_READER_TOOLS)
+        assert self._allowed(seen) == leerie.TREE_READER_TOOLS
 
     def test_the_planner_bucket_IS_widened_under_the_same_conditions(
             self, leerie, tmp_path, monkeypatch):

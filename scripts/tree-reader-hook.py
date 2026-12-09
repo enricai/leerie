@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse hook for a tree reader (`TREE_READER_TOOLS`: the satisfied probe
-and the delivery judge), wired by `claude_p` through `--settings`
+"""PreToolUse hook for a tree reader (`TREE_READER_TOOLS`: every base-tree
+reader), wired by `claude_p` through `--settings`
 (`_tree_reader_hook_settings` in orchestrator/leerie.py; DESIGN §8 *A
 base-tree reader has the verbs a reader reaches for*).
 

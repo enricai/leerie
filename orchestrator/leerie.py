@@ -1591,20 +1591,26 @@ ACT_TOOLS = f"{_READ_BASE},Bash,Write,Edit,NotebookEdit,TaskStop"
 # measures*).
 PAYLOAD_ONLY_TOOLS = "Read"
 
-# SATISFIED_PROBE_TOOLS — a deliberately narrow, BASE-TREE-ONLY subset of
-# INSPECT_TOOLS for the readers of one tree; the phase-3 satisfied-probe
-# (DESIGN §8 *Already-satisfied subtask elimination*) and the delivery judge
-# run on TREE_READER_TOOLS, this list widened below. It must NOT include history-spanning
+# TREE_READER_TOOLS — the one tool list of every worker that reads one tree
+# (discipline (1), DESIGN §8 *A base-tree reader has the verbs a reader
+# reaches for*): the satisfied probe, the delivery enumerator, judge and
+# ratchet, the no-work judge, the forbidden-command extractor, the set
+# auditor, the observability judge and the verifiability classifier. There is
+# no narrower base-tree list: a gate that confirms a claim reads with at least
+# the claimant's search verbs (the no-work judge was refused `git grep ...
+# HEAD` the classifier it verifies is allowed). It is a deliberately narrow,
+# BASE-TREE-ONLY subset of INSPECT_TOOLS. It must NOT include history-spanning
 # git verbs (`git log:*`, `git show:*` with an arbitrary ref, `git
 # branch`): a git worktree shares the main repo's full ref/object DB, so
 # a probe that can reach other branches / later commits will "find" a
 # deliverable that exists only on some OTHER branch and false-positive —
 # silently dropping real work. Calibration measured 12/12 false-positives
 # with full INSPECT_TOOLS latitude and 0 when scoped to the base tree.
-# Only `git show HEAD:<path>`, `git diff`, and `git status` on the current
-# checkout are granted. A grant only pre-approves — the CLI approves read-only
-# git with no grant at all — so the reader hook every such worker carries
-# denies any git naming more than HEAD and the commits its input names
+# Only `git show HEAD:<path>`, `git diff`, `git status`, `git grep` and `git
+# ls-files` on the current checkout are granted. A grant only pre-approves —
+# the CLI approves read-only git with no grant at all — so the reader hook
+# every such worker carries denies any git naming more than HEAD and the
+# commits its input names
 # (`_base_tree_git_denial`, DESIGN §8 *A base-tree reader's git names only the
 # commits it is given*); the prompt states the same rule as documentation.
 # And whatever starts a reader's git — a program the hook does not read, such
@@ -1631,43 +1637,34 @@ PAYLOAD_ONLY_TOOLS = "Read"
 # end `:*` is the CLI's wildcard rule: `git show HEAD:` then anything (DESIGN
 # §8 *A reader's grant names the form its prompt prescribes, as the CLI
 # reads it*).
-SATISFIED_PROBE_TOOLS = (
+TREE_READER_TOOLS = (
     f"{_JUDGE_READ_BASE},"
     "Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(wc:*),Bash(grep:*),"
     "Bash(rg:*),Bash(file:*),Bash(stat:*),Bash(pwd),Bash(echo:*),"
-    "Bash(git show HEAD:**),Bash(git diff:*),Bash(git status:*)"
-)
-# TREE_READER_TOOLS — SATISFIED_PROBE_TOOLS plus the read-only verbs a reader
-# of the tree reaches for, for the two base-tree readers whose refusals were
-# measured: the satisfied probe and the delivery judge (DESIGN §8 *A
-# base-tree reader has the verbs a reader reaches for*). Never without the
-# PreToolUse hook `_worker_guard` gives this exact list
-# (`_tree_reader_hook_settings`): it drops a leading `cd` into the worker's
-# own cwd, which the CLI otherwise refuses as a compound. Its `git grep` keeps
-# discipline (1) above as every base-tree reader's git does
-# (`_base_tree_git_denial`).
-# Measured (bench LB re-run 3, this list and hook against the list above):
-# the judge's unread item-samples 69 -> 17 of 276, its refusals 53 -> 30,
-# the hook denied no call. The verbs write nothing these workers could not
-# write already: their grants write only their own directories
-# (`_worker_grants`), so `awk`'s `system()`, `sed`'s `w`, `sort -o` and
-# `git grep -O` reach no tree and no run state; and a git they start finds no
-# commit but the reader's own (`_reader_repo_dir`).
-TREE_READER_TOOLS = (
-    f"{SATISFIED_PROBE_TOOLS},"
+    "Bash(git show HEAD:**),Bash(git diff:*),Bash(git status:*),"
+    # The read-only verbs a reader of the tree reaches for. Never without the
+    # PreToolUse hook `_worker_guard` gives this exact list
+    # (`_tree_reader_hook_settings`): it drops a leading `cd` into the
+    # worker's own cwd, which the CLI otherwise refuses as a compound. Its
+    # `git grep` keeps discipline (1) above as every base-tree reader's git
+    # does (`_base_tree_git_denial`).
+    # Measured (bench LB re-run 3, these verbs and the hook against the list
+    # without them, on the delivery judge): its unread item-samples 69 -> 17
+    # of 276, its refusals 53 -> 30, the hook denied no call. The verbs write
+    # nothing these workers could not write already: no base-tree reader
+    # commits, so its grant writes only its own directories
+    # (`_worker_grants`), and `awk`'s `system()`, `sed`'s `w`, `sort -o` and
+    # `git grep -O` reach no tree and no run state; and a git they start
+    # finds no commit but the reader's own (`_reader_repo_dir`).
     "Bash(git grep:*),Bash(sed -n:*),Bash(awk:*),Bash(sort:*),Bash(cut:*),"
     "Bash(git ls-files:*)"
 )
-# The base-tree lists: a worker on one reads HEAD's tree, and its git may name
-# no revision but HEAD and the commits its input names (discipline (1);
-# `_base_tree_git_denial`).
-BASE_TREE_TOOLS = (SATISFIED_PROBE_TOOLS, TREE_READER_TOOLS)
 
 
 def _is_base_tree_reader(allowed_tools: str) -> bool:
     """A worker that reads one tree's HEAD (discipline (1), DESIGN §8): its
-    tools are one of the base-tree lists."""
-    return allowed_tools in (SATISFIED_PROBE_TOOLS, TREE_READER_TOOLS)
+    tools are the base-tree list."""
+    return allowed_tools == TREE_READER_TOOLS
 
 # DISALLOWED_TOOLS is the hard-deny list passed via --disallowedTools to
 # every worker.  Unlike --allowedTools (permission-tier only, bypassed by
@@ -1732,11 +1729,11 @@ DISALLOWED_TOOLS = (
 )
 
 # KNOWN_TOOLS is the union of every bare tool name leerie ever names, across
-# INSPECT_TOOLS / ACT_TOOLS / SATISFIED_PROBE_TOOLS / SMOKE_TOOLS /
+# INSPECT_TOOLS / ACT_TOOLS / TREE_READER_TOOLS / SMOKE_TOOLS /
 # DISALLOWED_TOOLS, plus
 # the literal "StructuredOutput" (injected by the CLI itself for schema-
 # validated output, named nowhere else in this file). INSPECT_TOOLS/ACT_TOOLS/
-# SATISFIED_PROBE_TOOLS entries are comma-separated, and some carry a
+# TREE_READER_TOOLS entries are comma-separated, and some carry a
 # `Bash(<verb>:*)` allow-pattern suffix rather than a bare CLI tool name — the
 # bare name is everything before an optional "(". This is the single source
 # of truth for "every tool name leerie has ever classified", consumed by the
@@ -1751,7 +1748,7 @@ def _bare_tool_names(tools_str: str) -> set[str]:
 # Tools in every worker's set whether or not its list names them: the CLI runs
 # `Read` ungated inside the working directories, and every judgment list —
 # which names no `Read` — relies on it (34 of 34 `Read` calls succeeded under
-# SATISFIED_PROBE_TOOLS in lane TR-D2's replay).
+# the base-tree list in lane TR-D2's replay).
 WORKER_UNGATED_TOOLS = ("Read",)
 
 
@@ -1790,7 +1787,6 @@ SMOKE_SCHEMA = '{"type":"object"}'
 KNOWN_TOOLS: frozenset[str] = frozenset(
     _bare_tool_names(INSPECT_TOOLS)
     | _bare_tool_names(ACT_TOOLS)
-    | _bare_tool_names(SATISFIED_PROBE_TOOLS)
     | _bare_tool_names(TREE_READER_TOOLS)
     # Inert today — SMOKE_TOOLS is "Read", which _READ_BASE already supplies —
     # and kept so that widening SMOKE_TOOLS cannot silently drop a name out of
@@ -5360,7 +5356,7 @@ SCHEMAS: dict[str, dict] = {
         # `_finish_no_work_run`; anything else — dispute, crash, timeout,
         # empty evidence — falls through to planning unchanged (fail-open
         # toward doing work). The judge runs read-only on the current
-        # checkout only (SATISFIED_PROBE_TOOLS — same base-tree discipline
+        # checkout only (TREE_READER_TOOLS — same base-tree discipline
         # and for the same reason: a worktree shares the ref DB, and a
         # history-spanning judge "finds" deliverables on unrelated branches).
         "type": "object",
@@ -23899,7 +23895,7 @@ async def _filter_satisfied_subtasks(
     false-negative (probe says "still needed" when it was done) costs one
     implementer round the backstop already tolerates; the probe is tuned
     to prefer that over a false-positive that would silently delete real
-    work. The probe runs with `SATISFIED_PROBE_TOOLS` (a base-tree-only
+    work. The probe runs with `TREE_READER_TOOLS` (a base-tree-only
     subset of INSPECT_TOOLS — no history-spanning git, see that
     constant's rationale).
 
@@ -24201,7 +24197,7 @@ async def _probe_criteria_satisfied_on_head(
 
     Unlike the pre-_schedule probe (base tree at plan time), this probes HEAD —
     but still HEAD-only, never history-spanning git, via the same
-    `SATISFIED_PROBE_TOOLS` scope. HEAD here is the same ref the mechanical
+    `TREE_READER_TOOLS` scope. HEAD here is the same ref the mechanical
     commit-presence gate measures against, so the probe cannot false-positive
     on code present only on an unrelated branch.
 
@@ -38930,8 +38926,8 @@ def _reader_hook_payload(allowed_tools: str,
                          revisions: list[str] | None = None) -> dict | None:
     """The reader grant the hook decides by, for a worker whose shell grant
     is a list of Bash rules: `{"allow": [rule bodies as the CLI's glob],
-    "revisions": ...}`. `revisions` is, for a base-tree list
-    (`BASE_TREE_TOOLS`), the commits besides HEAD its git may name — those
+    "revisions": ...}`. `revisions` is, for the base-tree list
+    (`_is_base_tree_reader`), the commits besides HEAD its git may name — those
     its input names (`_base_tree_git_denial`) — and None for any other list.
     None for bare `Bash` (an acting worker's shell is not decided by rules)
     or no `Bash(...)` rule."""
@@ -38953,7 +38949,7 @@ def _reader_hook_payload(allowed_tools: str,
         return None
     return {"allow": allow,
             "revisions": ([str(r) for r in revisions or []]
-                          if allowed_tools in BASE_TREE_TOOLS else None)}
+                          if _is_base_tree_reader(allowed_tools) else None)}
 
 
 def _reader_command_granted(command: object, reader: Mapping, *,
@@ -40043,7 +40039,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         # The operator's escape hatch, re-expressed: more tools, same
         # boundary. See _widen_inspect_tools for the measured residual.
         #
-        # Scoped to INSPECT_TOOLS on purpose. `SATISFIED_PROBE_TOOLS` is a
+        # Scoped to INSPECT_TOOLS on purpose. `TREE_READER_TOOLS` is a
         # DELIBERATELY narrower bucket whose narrowness is calibrated, not
         # incidental — 12/12 false positives with full INSPECT_TOOLS latitude
         # against 0 when scoped to the base tree — and a false positive there
@@ -43822,7 +43818,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
                 user_prompt=forbid_prompt,
                 system_prompt=_load_prompt("forbidden_command_extractor"),
                 schema_key="forbidden_command_extractor",
-                cwd=_judgment_cwd(st), allowed_tools=SATISFIED_PROBE_TOOLS,
+                cwd=_judgment_cwd(st), allowed_tools=TREE_READER_TOOLS,
                 max_turns=FORBID_EXTRACTOR_MAX_TURNS, autonomous=False,
                 caps=caps, st=st,
                 model=models.get("forbidden_command_extractor",
@@ -44051,7 +44047,7 @@ async def _confirm_no_work_on_converged_gate(
             user_prompt=user_prompt,
             system_prompt=_load_prompt("no_work_judge"),
             schema_key="no_work_judge", cwd=_judgment_cwd(st),
-            allowed_tools=SATISFIED_PROBE_TOOLS, max_turns=30,
+            allowed_tools=TREE_READER_TOOLS, max_turns=30,
             autonomous=False, caps=caps, st=st,
             model=models.get("no_work_judge", MODEL_DEFAULT),
             effort=efforts.get("no_work_judge"),
@@ -76812,7 +76808,7 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                     user_prompt=user,
                     system_prompt=_load_prompt("set_auditor"),
                     schema_key="set_auditor", cwd=str(wt),
-                    allowed_tools=SATISFIED_PROBE_TOOLS, max_turns=60,
+                    allowed_tools=TREE_READER_TOOLS, max_turns=60,
                     autonomous=False, caps=caps, st=st,
                     model=models.get("set_auditor", MODEL_DEFAULT),
                     effort=efforts.get("set_auditor"),
@@ -86403,7 +86399,7 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
                 user_prompt=user,
                 system_prompt=_load_prompt("observability_judge"),
                 schema_key="observability_judge", cwd=str(staging),
-                allowed_tools=SATISFIED_PROBE_TOOLS,
+                allowed_tools=TREE_READER_TOOLS,
                 max_turns=OBSERVABILITY_MAX_TURNS, autonomous=False,
                 caps=caps, st=st,
                 model=models.get("observability_judge", MODEL_DEFAULT),
@@ -90714,7 +90710,7 @@ async def _ratchet_verifiability(st: "State", caps: dict, models: dict,
                          "schema."),
             system_prompt=_load_prompt("verifiability_classifier"),
             schema_key="verifiability_classifier", cwd=str(cwd),
-            allowed_tools=SATISFIED_PROBE_TOOLS,
+            allowed_tools=TREE_READER_TOOLS,
             max_turns=RATCHET_CLASSIFIER_MAX_TURNS, autonomous=False,
             caps=caps, st=st,
             model=models.get("verifiability_classifier", MODEL_DEFAULT),
@@ -90896,7 +90892,7 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
             smp = await claude_p(
                 user_prompt=user_prompt, system_prompt=system_prompt,
                 schema_key="delivery_ratchet", cwd=str(cwd),
-                allowed_tools=SATISFIED_PROBE_TOOLS,
+                allowed_tools=TREE_READER_TOOLS,
                 # Its input names `pre_sha` (`git diff <pre_sha> HEAD`).
                 read_revisions=[pre_sha],
                 max_turns=min(30 + 6 * len(pack), 90), autonomous=False,
@@ -111560,7 +111556,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 # earlier judgment worker that wrote into that tree would make the
                 # probe answer "already satisfied" and silently drop real work,
                 # which is the exact false-positive class its narrowed tool scope
-                # was calibrated against (12/12, see SATISFIED_PROBE_TOOLS).
+                # was calibrated against (12/12, see TREE_READER_TOOLS).
                 await _ensure_planning_worktree(st)
                 # NOTE the repo_root argument stays the REAL checkout. It feeds
                 # `base_sha`, the cache key that invalidates verdicts when the

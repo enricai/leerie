@@ -71,8 +71,7 @@ def _shapes(form: str) -> list[str]:
 
 
 @pytest.mark.parametrize("prompt", _prescribing_prompts())
-@pytest.mark.parametrize("tools", ["SATISFIED_PROBE_TOOLS",
-                                   "TREE_READER_TOOLS"])
+@pytest.mark.parametrize("tools", ["TREE_READER_TOOLS"])
 def test_the_prescribed_form_is_granted(leerie, tree, prompt, tools):
     text = (_PROMPTS / f"{prompt}.md").read_text()
     (form,) = {m for m in re.findall(r"`([^`\n]+)`", text) if m == PRESCRIBED}
@@ -81,8 +80,7 @@ def test_the_prescribed_form_is_granted(leerie, tree, prompt, tools):
         assert _decide(hook, tree, command) == ALLOW, (prompt, command)
 
 
-@pytest.mark.parametrize("tools", ["SATISFIED_PROBE_TOOLS",
-                                   "TREE_READER_TOOLS"])
+@pytest.mark.parametrize("tools", ["TREE_READER_TOOLS"])
 def test_another_ref_is_denied(leerie, tree, tools):
     """The grant reads HEAD's tree only: another commit, the space form the
     prefix rule let through, and the second argument the wildcard matches
@@ -101,7 +99,7 @@ def test_another_ref_is_denied(leerie, tree, tools):
 def test_the_grant_is_the_clis_wildcard_rule(leerie):
     """The rule as the hook carries it: `git show HEAD:` then anything, not
     the prefix-then-space reading of a `:*` body."""
-    allow = leerie._reader_hook_payload(leerie.SATISFIED_PROBE_TOOLS)["allow"]
+    allow = leerie._reader_hook_payload(leerie.TREE_READER_TOOLS)["allow"]
     shows = [p for p in allow if p.startswith("git show")]
     assert shows == ["git show HEAD:**"]
     assert leerie._rule_matches("git show HEAD:sub/b.txt", shows[0])

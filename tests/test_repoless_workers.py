@@ -186,7 +186,7 @@ def test_a_base_tree_reader_in_the_neutral_cwd_reads_no_repository(
         asyncio.run(leerie.claude_p(
             "PROMPT", "SYS", schema_key="forbidden_command_extractor",
             cwd=leerie._judgment_cwd(state),
-            allowed_tools=leerie.SATISFIED_PROBE_TOOLS, max_turns=3,
+            allowed_tools=leerie.TREE_READER_TOOLS, max_turns=3,
             autonomous=False, caps=dict(leerie.DEFAULT_CAPS), st=state,
             model="sonnet", sid="forbidden_command_extractor"))
     grants = seen["grants"]

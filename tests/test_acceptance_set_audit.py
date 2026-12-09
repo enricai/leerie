@@ -332,7 +332,7 @@ def test_the_audit_is_the_union_of_three_verified_samples(
     assert '"file": "acc/test_defect_1.py"' in prompt
     assert "plus_impl" in prompt          # the failure message reached it
     call = w.of("set_auditor")[0]
-    assert call["allowed_tools"] == leerie.SATISFIED_PROBE_TOOLS
+    assert call["allowed_tools"] == leerie.TREE_READER_TOOLS
     assert call["autonomous"] is False
     assert "acc/test_defect_1.py" in call["_files_at_call"]
     # Nothing of the set reached staging.

@@ -146,8 +146,7 @@ def _leaked(w: dict, out: dict) -> list[str]:
 
 @needs_landlock
 @skip_without_landlock
-@pytest.mark.parametrize("tools", ["TREE_READER_TOOLS",
-                                   "SATISFIED_PROBE_TOOLS"])
+@pytest.mark.parametrize("tools", ["TREE_READER_TOOLS"])
 def test_no_git_a_reader_starts_reaches_another_commit(leerie, world,
                                                        monkeypatch, tools):
     """Not isolated (this host): no overlay, so the tree's `.git` names the
@@ -222,7 +221,7 @@ def test_a_readers_grant(leerie, world):
     dest = st.run_dir / "reader-repos" / "k"
     g = leerie._worker_grants(
         run_dir=st.run_dir, state=st.data, schema_key="satisfied_probe",
-        cwd=w["tree"], allowed_tools=leerie.SATISFIED_PROBE_TOOLS,
+        cwd=w["tree"], allowed_tools=leerie.TREE_READER_TOOLS,
         env={}, state_root=leerie._checked_state_root(st),
         checkouts=[w["user"]], reader_repo=dest)
     real = {os.path.realpath(p) for p in g.ro}
@@ -237,7 +236,7 @@ def test_a_readers_grant(leerie, world):
     with pytest.raises(ValueError):
         leerie._worker_grants(
             run_dir=st.run_dir, state=st.data, schema_key="satisfied_probe",
-            cwd=w["tree"], allowed_tools=leerie.SATISFIED_PROBE_TOOLS,
+            cwd=w["tree"], allowed_tools=leerie.TREE_READER_TOOLS,
             env={}, state_root=leerie._checked_state_root(st))
 
 
@@ -260,7 +259,7 @@ def test_leeries_own_repository_is_not_read_by_a_reader(leerie, world):
               state_root=leerie._checked_state_root(st), checkouts=[w["user"]])
     reader = leerie._worker_grants(
         schema_key="satisfied_probe",
-        allowed_tools=leerie.SATISFIED_PROBE_TOOLS, **kw)
+        allowed_tools=leerie.TREE_READER_TOOLS, **kw)
     inspect = leerie._worker_grants(
         schema_key="integration_judge", allowed_tools=leerie.INSPECT_TOOLS,
         **kw)

@@ -211,7 +211,7 @@ def test_builder_places_each_value_beside_its_flag(leerie):
     ("ACT_TOOLS", "Bash,Edit,Glob,Grep,NotebookEdit,Read,TaskStop,WebFetch,"
                   "WebSearch,Write"),
     ("INSPECT_TOOLS", "Bash,Read,WebFetch,WebSearch"),
-    ("SATISFIED_PROBE_TOOLS", "Bash,Read,WebFetch,WebSearch"),
+    ("TREE_READER_TOOLS", "Bash,Read,WebFetch,WebSearch"),
 ])
 def test_builder_hands_the_cli_the_grant_as_its_whole_tool_set(
         leerie, tools_name, expected):

@@ -119,7 +119,7 @@ def test_a_reader_and_the_install_name_the_same_tree_stores(
     stores = (leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores"
               / tree.name)
     g = _grants(leerie, run, tree, "set_auditor",
-                leerie.SATISFIED_PROBE_TOOLS)
+                leerie.TREE_READER_TOOLS)
     real = os.path.realpath(stores)
     assert real in {os.path.realpath(p) for p in g.ro}
     assert real not in {os.path.realpath(p) for p in g.rw}
@@ -135,7 +135,7 @@ def test_a_reader_and_the_install_name_the_same_tree_stores(
     for var in (set(leerie._STORE_VARS) - leerie._TREE_STORE_VARS):
         assert Path(wenv[var]).is_relative_to(cache), var
     _home_layer_on_top(leerie, run, tree, "set_auditor",
-                       leerie.SATISFIED_PROBE_TOOLS, stores)
+                       leerie.TREE_READER_TOOLS, stores)
 
 
 @pytest.mark.parametrize("schema_key,cache", [

@@ -205,7 +205,7 @@ def test_the_ratchet_judge_sees_prior_evidence_and_the_round_diff(
     assert j["schema_key"] == "delivery_ratchet"
     assert j["cwd"] == str(leerie._helper_worktree_path(st,
                                                         "delivery-ratchet"))
-    assert j["allowed_tools"] == leerie.SATISFIED_PROBE_TOOLS
+    assert j["allowed_tools"] == leerie.TREE_READER_TOOLS
 
 
 def test_evidence_files_touching_the_diff_buy_two_more_samples(

@@ -4738,7 +4738,7 @@ feature ships (cwd = a detached worktree, flag still on) overwrote the real
 checkout and committed on its branch. **A worktree is not a boundary while
 that flag is set**, which is why the isolation tests pin the flag and the cwd
 together rather than either alone. Two traps: the widening is scoped to
-`INSPECT_TOOLS` because `SATISFIED_PROBE_TOOLS` is deliberately narrower and
+`INSPECT_TOOLS` because `TREE_READER_TOOLS` is deliberately narrower and
 *calibrated* (12/12 false positives with full latitude, 0 when scoped), and an
 earlier revision handed that probe `Bash(pytest:*)`; and `_blt_verbs`
 memoizes, because `resolve_blt` logs, so an unmemoized call per judgment
@@ -12973,12 +12973,12 @@ pre-approves and denies nothing: the CLI approves read-only git with no
 grant, and `git show HEAD:**`'s wildcard matches a second `<ref>:<path>`
 that leerie's reader hook then allowed in a loop or variable form (#656).
 `tests/test_base_tree_git_refs.py` drives the real hook script with the
-settings `_worker_guard` builds for `SATISFIED_PROBE_TOOLS` and
-`TREE_READER_TOOLS`, a real PreToolUse event, in a real repository whose
+settings `_worker_guard` builds for `TREE_READER_TOOLS` (once two lists,
+one since #961), a real PreToolUse event, in a real repository whose
 branch `other` carries what HEAD does not: the issue's forms (`git log -1`,
 `git show HEAD~1:<path>`, the wildcard's second argument, its loop and
 variable forms), ranges, `--all`, `:/<text>`, `sh -c`, `$(…)`, `xargs`,
-`GIT_DIR=` and `-C` are denied on both lists, a tree reader's `git grep`
+`GIT_DIR=` and `-C` are denied, a tree reader's `git grep`
 and `git ls-files --with-tree` of another commit too; HEAD, the index, the
 working tree and the prompts' loop forms stay readable, and git after a
 `cd` out of the worker's tree is denied. A commit the call
@@ -13670,3 +13670,21 @@ is another rule), and `TestCouplingPolicy::test_each_rule` now pins `R2 vm`
 from `evals` and that `runtime_evals` alone is not coupled.
 `tests/test_falsifier_benched_prompt.py` lists the discard sentence as a
 listed edit (DESIGN §8 *What ships is what was measured*, item 10).
+
+## Every base-tree reader has the reader's verbs (#961)
+
+The reader verbs (`git grep`, `git ls-files`, `sed -n`, `awk`, `sort`,
+`cut`) and the tree reader's hook were granted only to the satisfied probe
+and the delivery judge; six other base-tree readers stayed on a narrower
+list, and the no-work judge was refused `git grep ... HEAD` while verifying
+the classifier's already-satisfied claim. There is now one base-tree list.
+`tests/test_no_work_judge.py::test_the_judge_may_run_the_search_its_claimant_may`
+drives the real `phase_classification_gate` (only `claude_p` stubbed),
+builds the reader payload from the grant it hands the judge and decides the
+issue's compound read (`git status`, `grep -rn`, `sed -n`, `git grep -l -i
+<sym> HEAD -- <dir>`) in a real repository with `_base_tree_git_denial` and
+`_reader_command_granted`: granted, not denied, while `git grep` of
+`HEAD~1` stays denied. Red on origin/main with the issue's message; red
+again with the judge's grant cut back before `git grep` (mutation).
+`tests/test_tree_reader_tools.py::test_there_is_one_base_tree_list` holds
+that no other module `*_TOOLS` list grants `git show HEAD:**`.

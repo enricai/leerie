@@ -34,7 +34,7 @@ from tests.test_tree_reader_tools import _hook_commands  # noqa: E402
 
 _git = functools.partial(run_git_out, config=("user.email=t@t", "user.name=t"))
 
-LISTS = ["SATISFIED_PROBE_TOOLS", "TREE_READER_TOOLS"]
+LISTS = ["TREE_READER_TOOLS"]
 
 
 @pytest.fixture()
@@ -160,10 +160,10 @@ def test_a_tree_readers_grep_of_the_tree_or_head_stays_readable(
 
 
 def test_the_reason_names_the_command_and_the_rule(leerie, repo):
-    hook = _hook(leerie, repo, leerie.SATISFIED_PROBE_TOOLS)
+    hook = _hook(leerie, repo, leerie.TREE_READER_TOOLS)
     assert _decide(hook, repo, "git log -1")["permissionDecisionReason"] == (
-        "`git log -1`: this session's git is git diff, git show, git status "
-        "on HEAD's tree only")
+        "`git log -1`: this session's git is git diff, git grep, git ls-files, "
+        "git show, git status on HEAD's tree only")
     assert _decide(hook, repo, "git diff other")[
         "permissionDecisionReason"] == (
         "`git diff other`: this session reads HEAD's tree only; this names "
@@ -186,7 +186,7 @@ def test_a_commit_the_reader_is_given_is_readable_and_no_other(leerie, repo):
 def test_the_payload_carries_the_commits_for_a_base_tree_list_only(leerie,
                                                                    repo):
     assert leerie._reader_hook_payload(
-        leerie.SATISFIED_PROBE_TOOLS)["revisions"] == []
+        leerie.TREE_READER_TOOLS)["revisions"] == []
     assert leerie._reader_hook_payload(
         leerie.TREE_READER_TOOLS, ["abc"])["revisions"] == ["abc"]
     # A list not held to one tree carries none, and its git is the CLI's.

@@ -171,7 +171,7 @@ def test_the_grant_decides_so_another_list_allows_its_own_verbs(leerie,
                    tree, command) == ALLOW
     assert _decide(_guard_hook(leerie, tree, leerie.TREE_READER_TOOLS),
                    tree, command)["permissionDecision"] == "deny"
-    assert _decide(_guard_hook(leerie, tree, leerie.SATISFIED_PROBE_TOOLS),
+    assert _decide(_guard_hook(leerie, tree, leerie.TREE_READER_TOOLS),
                    tree, 'f=a.txt; wc -l $f') == ALLOW
 
 

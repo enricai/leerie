@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 
 import pytest
+
+from tests.conftest import run_git_out
 
 
 def _minimal_state(leerie, tmp_path, run_id="test-no-work-judge-aaa"):
@@ -97,7 +100,7 @@ class TestWiring:
     def test_consumer_uses_probe_tool_scope_and_schema(self, leerie):
         src = inspect.getsource(leerie._confirm_no_work_on_converged_gate)
         assert 'schema_key="no_work_judge"' in src
-        assert "SATISFIED_PROBE_TOOLS" in src
+        assert "allowed_tools=TREE_READER_TOOLS" in src
 
     def test_consumer_resets_the_judgment_worktree_first(self, leerie):
         """The judge is handed no diff — its cwd is the only thing
@@ -311,3 +314,44 @@ def test_exhaustion_arm_unchanged_by_the_new_consumer(
     assert routed is True
     assert st.data["no_work_required"] is True
     assert "no_work_judge" not in calls
+
+
+# === The judge reads with the reader's verbs (#961) =======================
+
+def test_the_judge_may_run_the_search_its_claimant_may(
+        leerie, tmp_path, monkeypatch):
+    """DESIGN §8 *A base-tree reader has the verbs a reader reaches for*:
+    the no-work judge, which alone confirms a no-work exit, verifies a
+    required item with the read a run's judge made (#961) — `git status`, a
+    `grep -r`, a `sed -n` slice and `git grep ... HEAD -- <dir>`, one
+    compound — and leerie's hook, built from the grant the REAL gate hands
+    the judge, grants every command of it and denies none of its git. It
+    used to refuse the whole call: "this session's git is git diff, git
+    show, git status on HEAD's tree only"."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    tree = tmp_path / "tree"
+    (tree / "src").mkdir(parents=True)
+    run_git_out(tree, "init", "-q", "-b", "main")
+    for body in ("def resolve(x):\n", "def resolve_site(x):\n"):
+        (tree / "src" / "fix.py").write_text(body)
+        run_git_out(tree, "add", "-A")
+        run_git_out(tree, "commit", "-qm", body,
+                    config=("user.email=t@t", "user.name=t"))
+    st = _minimal_state(leerie, tmp_path)
+    _seed_claim(st)
+    calls, captured = _patch_workers(leerie, monkeypatch, {
+        "confirmed": False, "evidence": "not verified", "checked": []})
+    asyncio.run(leerie.phase_classification_gate(
+        "task", st, _caps(leerie), False, MODELS, EFFORTS))
+    assert calls["no_work_judge"] == 1
+    reader = leerie._reader_hook_payload(captured["allowed_tools"],
+                                         captured.get("read_revisions"))
+    command = ("git status --short && grep -rn resolve_site src | head -5; "
+               "sed -n 1,2p src/fix.py && "
+               "git grep -l -i resolve_site HEAD -- src")
+    kw = dict(root=str(tree), cwd=str(tree), env=dict(os.environ))
+    assert leerie._base_tree_git_denial(command, reader, **kw) is None
+    assert leerie._reader_command_granted(command, reader, **kw) is True
+    # Discipline (1) still holds for the judge: another commit is denied.
+    assert leerie._base_tree_git_denial(
+        "git grep -l resolve_site HEAD~1 -- src", reader, **kw) is not None

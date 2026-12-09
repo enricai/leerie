@@ -1,5 +1,5 @@
-"""A base-tree reader has the verbs a reader reaches for (DESIGN §8): the
-satisfied probe and the delivery judge run on `TREE_READER_TOOLS`, always with
+"""A base-tree reader has the verbs a reader reaches for (DESIGN §8): every
+base-tree reader runs on `TREE_READER_TOOLS`, always with
 the tree reader's PreToolUse hook (`scripts/tree-reader-hook.py`), which
 drops a leading `cd` into the worker's own cwd. Its `git grep` is held to the
 working tree, the index or HEAD as every base-tree reader's git is, by the
@@ -9,7 +9,6 @@ repository."""
 from __future__ import annotations
 
 import asyncio
-import base64
 import importlib.util
 import json
 import os
@@ -138,9 +137,9 @@ def test_the_hook_the_orchestrator_writes_is_leeries(leerie):
 # --- the list, and what reaches the worker's argv -------------------------------
 
 
-def test_the_list_is_the_measured_one(leerie):
-    assert leerie.TREE_READER_TOOLS == (
-        leerie.SATISFIED_PROBE_TOOLS + "," + ",".join(MEASURED_VERBS))
+def test_the_list_ends_with_the_measured_verbs(leerie):
+    assert leerie.TREE_READER_TOOLS.split(",")[-len(MEASURED_VERBS):] == list(
+        MEASURED_VERBS)
 
 
 def _spawn(leerie, monkeypatch, tmp_path, *, allowed_tools, schema_key,
@@ -216,15 +215,13 @@ def test_the_hook_is_merged_over_the_forbidden_command_hook(
     assert commands[1] == f"{sys.executable} -I {leerie.TREE_READER_HOOK}"
 
 
-def test_a_worker_on_the_base_list_gets_neither(leerie, monkeypatch,
-                                                tmp_path):
-    allowed, settings = _spawn(leerie, monkeypatch, tmp_path,
-                               allowed_tools=leerie.SATISFIED_PROBE_TOOLS,
-                               schema_key="no_work_judge")
-    assert not set(MEASURED_VERBS) & set(allowed)
-    # Neither the measured verbs nor the tree reader's hook; only the hook
-    # every reader carries, its git held to HEAD (no commit named besides).
-    (command,) = _hook_commands(settings)
-    assert str(leerie.FORBIDDEN_COMMAND_HOOK) in command
-    assert json.loads(base64.b64decode(command.split()[-1]))["reader"][
-        "revisions"] == []
+def test_there_is_one_base_tree_list(leerie):
+    """No base-tree reader has fewer reader verbs than another (#961): the
+    only module list that grants HEAD's tree (`git show HEAD:**`) is
+    `TREE_READER_TOOLS`, and it is the one `_is_base_tree_reader` names."""
+    lists = sorted(n for n, v in vars(leerie).items()
+                   if n.endswith("_TOOLS") and isinstance(v, str)
+                   and "Bash(git show HEAD:**)" in v)
+    assert lists == ["TREE_READER_TOOLS"]
+    assert leerie._is_base_tree_reader(leerie.TREE_READER_TOOLS)
+    assert not leerie._is_base_tree_reader(leerie.INSPECT_TOOLS)
