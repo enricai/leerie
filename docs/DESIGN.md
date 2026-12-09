@@ -19928,6 +19928,21 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    final commit: the re-drive's kept groups had moved the branch, and the
    re-decision after it reused that judgment. Each re-decision therefore
    records what it judged (§9 *Where it runs, and what it starts from*).
+   A re-decision's own change is handed on (#964). The re-decision's round
+   fixes what it finds, in a checkout whose work does not ship, and leerie
+   keeps that change (§9 *The final conformance's verdict is of the tree
+   that ships*). A defect's note carries every change a
+   re-decision that reported the defect made: each to read with `git diff`
+   from the tree that re-decision judged to the change, and whether its
+   round reported that defect fixed. It is a candidate starting point,
+   never a verdict: what the group commits is measured as any group's
+   commit is (held-out sets, merge checks, the test closure, the delivery
+   judgment, keep or roll back). Each group records which of those changes
+   it was handed. Measured (#964): a re-decision's round fixed a regression
+   structurally, its change was deleted with its checkout, the group
+   handed that defect got the defect's words only and wrote a word-list
+   band-aid the delivery judge failed, and a second round, about 75
+   minutes later, arrived at the change the first had already made.
 
 *One routing table.* Every confirmed finding goes to the owners its kind names, each a worker
 handed evidence it can run or read on its own tree, or it becomes one question to the user, or
@@ -29327,7 +29342,16 @@ measurement.
 
 The round runs on the run branch's head, in a throwaway checkout. Every
 actionable defect it reports is of the tree that ships, whatever its `fixed`
-says, because nothing it commits ships. The outcome reads that record,
+says, because nothing it commits ships. Work a worker is asked to produce
+is never thrown away unseen (#964): before the checkout is removed, leerie
+commits what the round changed there on no branch, in the run's
+repository, and records it with the judgment (the tree it judged, the
+change, and the defects the round reported fixed), or that what it changed
+could not be read, which is counted, never taken for no change. It still
+does not ship; the delivery re-drive hands it to the next fixer of those
+defects (§8 *Delivery re-drive* rule 8 *A re-decision's own change is
+handed on*), so the next fixer never starts from less than the run holds.
+The outcome reads that record,
 stamped with the shipped commit. A re-decision that crashes leaves the
 outcome on the latest finished judgment (below), else the pass's own
 record, worded as of its own tree (§6 *A verdict

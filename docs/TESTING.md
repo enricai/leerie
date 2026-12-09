@@ -2878,6 +2878,31 @@ step that followed the re-drive records `why`, `moved_by` and
 path drives the defect once); with the reprieve's key removal disabled, 3 of
 the first 5 fail.
 
+### A re-decision's own change is handed on (#964)
+
+`tests/test_redecision_change_is_handed.py` (4 tests) pins DESIGN §8
+*Delivery re-drive* rule 8 *A re-decision's own change is handed on* and §9
+(what the re-decision's round changed is kept, never shipped). Real path, on
+the `tests/test_redecided_defects_are_redriven.py` harness (the real
+`_run_final_conformance` and `_run_delivery_redrive` with the real
+re-decision inside it), only `claude_p` stubbed. Paths covered: the
+re-decision's conformer edits its checkout and reports the defect fixed;
+`_redecisions[0].change` holds a commit of the judged tree whose diff in the
+run repository is that edit, the re-drive implementer's note carries exactly
+`{read_it: "git diff <pre> <commit>", reported_fixed: true}`, that command
+succeeds in the implementer's own tree, the group records
+`redecision_changes`, and the edit never ships; a fixed row in other words
+that the restatement judge names a standing defect for counts as fixing that
+defect's key; a round that changes nothing records `change: None`, no
+`change_unread`, and hands nothing; a checkout git cannot read
+(`_commit_checkout_change` None) records `change: None` with
+`change_unread: true` and hands nothing. On origin/main all four fail
+(`KeyError: 'change'`); dropping the hand-off in `open_defects()` or
+not keeping the change (`rev = ""`) each fail the first; ignoring `judged`
+in `row_key` fails the second; not setting `change_unread` fails the fourth.
+`tests/test_defect_rollback_is_no_verdict.py`'s pinned `_redecisions` entry
+carries `change: None` (its round changes nothing).
+
 ### The PR's conformance notes are the judgment the outcome reads (#676)
 
 `tests/test_pr_writer_reads_the_shipped_conformance.py` (5 tests) pins
