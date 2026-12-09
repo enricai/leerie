@@ -9,10 +9,12 @@ granted no further swing once the owner's rounds were spent, and no later
 note told a fixer the fix had worked and why it was undone.
 
 These drive the real `_run_delivery_redrive` over `test_shown_probe_contest`'s
-World with no pinning test, and the harm is a group's commit holding a
-shown held-out set's path (DESIGN §8 *A held-out set never enters a tree a
-worker commits from*), so the rollback is no conflict with what an existing
-test pins. (These once broke a test the run's own subtask had added; since
+World with no pinning test, and the harm is a test file of the group's own
+that newly fails, so the rollback is no conflict with what an existing test
+pins. (It was a shown held-out set's path in the group's commit until #892:
+that breach is decided at the commit, before any probe is measured, so it
+is no probe-passing rollback — DESIGN §8 *A breach the group's own commit
+made is decided, and given back, at once*.) (These once broke a test the run's own subtask had added; since
 #502 that case is a pinned case, judged by the contradiction judge, so it is
 no longer a plain rollback: DESIGN §8 *A test the run wrote is judged too*.)
 Only `claude_p` is stubbed. The owner has one round
@@ -24,7 +26,6 @@ from tests.conftest import run_git_out as _git
 from tests.test_shown_probe_contest import (  # noqa: F401  (fixture import)
     FITTED,
     HONEST,
-    SET_REL,
     TIDIED,
     World,
     _groups,
@@ -40,8 +41,9 @@ def _world(leerie, tmp_path, monkeypatch, **kw) -> World:
     return w
 
 
-# The harm: the group's commit holds the shown set's path.
-STAGED = {SET_REL: "def test_d():\n    pass\n"}
+# The harm: the group's commit adds a test of its own that fails.
+HARM_REL = "tests/test_harm.py"
+STAGED = {HARM_REL: "def test_harm():\n    assert False\n"}
 
 
 def test_a_probe_passing_rollback_is_driven_again_with_its_commit(
@@ -92,7 +94,7 @@ def test_the_next_note_hands_on_every_commit_of_the_rolled_back_round(
     assert (e["pre_sha"], e["commit"]) == (g1["pre_sha"], g1["post_sha"])
     # The round's last commit holds only the harm: the fix is in its first.
     assert _git(w.staging, "show", "--format=", "--name-only",
-                e["commit"]) == SET_REL
+                e["commit"]) == HARM_REL
     rng = f"git diff {g1['pre_sha']} {g1['post_sha']}"
     p2 = w.calls[1]["prompt"]
     assert f'"read_it": "{rng}"' in p2

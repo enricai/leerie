@@ -21808,7 +21808,12 @@ specification, and the code that makes the test pass has to contain them.
    deleted is still in the history, and a merge commit's own blobs against
    each of its parents, since an evil merge's resolution is in no other
    commit — is searched for the spans; a hit, or a commit naming a set
-   file's path, voids the group, which is rolled back.
+   file's path, voids the group, which is rolled back. Its inputs are the
+   group's commits alone, so in a re-drive group it is read at the commit,
+   not after the group's measurements: its worker is asked once to take the
+   source out of its history, and a round that keeps it is rolled back with
+   nothing measured (*A breach the group's own commit made is decided, and
+   given back, at once*).
 
 Because nothing of leerie's is ever in the tree, the group's tree is held
 to the clean-tree gate like every other worker's, with no exception for a
@@ -23566,11 +23571,18 @@ the next round reads; at worst the run ends `unconverged`, never `done` on a
 weakened test.
 
 **A breach the group's own commit made is decided, and given back, at
-once.** *Issue #861.* **Invariant:** *the part of the rule above that no
-later stage of the group can change is read right after its worker's
-commit, before any measurement; its worker is asked once, in the round, to
-undo it; a round that keeps it is rolled back before anything of it is
-measured.* The rule was read only after every stage of the group had run —
+once.** *Issues #861, #892.* **Invariant:** *every rollback rule whose
+inputs are the group's own commits alone — paths and blobs — is read, for
+the part of it no later stage of the group can change, right after its
+worker's commit, before any measurement; its worker is asked once, in the
+round, to undo it; a round that keeps it is rolled back before anything of
+it is measured.* The rule is keyed on that kind, not on one rule: today it
+covers the rule above (a test the run added), *A round changes what the
+test is run against, never the test* (a base-form case's test closure) and
+the anti-cheat history check (*A held-out set never enters a tree a worker
+commits from*, rule 2), and a rule of the same kind added later is read at
+the commit with them. The rule above was read only after every stage of
+the group had run —
 its shown and held-back sets, its base form, its near and full test runs,
 B\*, the follow-up — though its inputs are paths and blobs. In a TypeScript
 run (leerie 0.113.145) a round made its probe pass and also edited a case of
@@ -23589,33 +23601,69 @@ cheapest first*), and the one worker who can act on it should see it, as
 with a red merge check (*A round's worker sees the merge checks its commit
 broke*). The rule ran at neither point.
 
+The first fix (#861) moved that one rule and left its siblings at the
+verdict. In a TypeScript run (resumed on leerie 0.113.168) a re-drive
+round handed a confirmed falsifier probe fixed it, and also committed a
+regression test of its own that carried a span of the probe's source. The
+anti-cheat check had everything it needed when the worker returned with a
+clean tree — the shown sets' and probe's spans are read before the worker
+starts — yet the round's sets, probes, two test runs, base form and B\* ran
+for about 81 minutes, most of it under the execution lock, before the
+check rolled the round back as `evidence_leak`. The next round re-applied
+the first one's production diff verbatim (`git diff … | git apply`):
+only the copied test file had voided it, and its worker, never told, could
+have dropped it in the round. *Root cause:* the early read was keyed on the
+one breach observed, not on the kind of check — decided by the commit
+alone — that makes a breach belong there.
+
 *The rule.* Right after a group's worker returns and its tree is clean
-(I1), when its commit moved from the round's start, leerie reads the
-breaches that are already decided (`_redrive_added_test_breach_decided`):
-the rule above over the group's commit, with only what a later stage could
-still license left out — a file whose change is to comments alone (its
-runner decides it later), a file a located note handed to the group
-licenses, and a file a handed red check's diagnostics name that the commit
-modified (the layout licence decides it later). Anything left is a breach
-no later stage can undo. While one is there, the same worker is asked
-again — its session resumed, the files named — to put each back exactly as
-it was at the round's start, keep its production change and put any new
-case in a new test file, and commit; at most `added_test_reasks` (1)
-re-asks, and a re-ask that crashes spends its attempt. Then I1 again. This
+(I1), when its commit moved from the round's start, leerie reads every
+breach that is already decided (`_redrive_commit_breaches_at`), each rule
+over
+the group's commit with only what a later stage could still license left
+out:
+
+- *a test the run added* (`_redrive_added_test_breach_decided`): the rule
+  above, less a file whose change is to comments alone (its runner decides
+  it later), a file a located note handed to the group licenses, and a file
+  a handed red check's diagnostics name that the commit modified (the
+  layout licence decides it later);
+- *a base-form case's test closure*, when the group was shown a base-form
+  case (`_redrive_closure_breach_decided`, the closure rule over the shown
+  case files): the same
+  files left out — the follow-up's licence covers only a file the group's
+  own commit left alone;
+- *the anti-cheat history check* (`_redrive_committed_staged`): nothing is
+  left out — no stage licenses a shown set's source in history, and a later
+  commit can only add to the history it reads.
+
+Anything left is a breach no later stage can undo. While one is there, the
+same worker is asked again — its session resumed, one note naming each
+breach's files — to put each test file back exactly as it was at the
+round's start and put any new case in a new test file, to take a shown
+set's or probe's source out of every commit since the round's start (a
+later commit deleting a file leaves it in history, so the commits are
+redone, as by `git reset --soft` to the round's start and a new commit),
+keeping its production change, and commit; at most `commit_breach_reasks`
+(1) re-asks, and a re-ask that crashes spends its attempt. Then I1 again. This
 runs before the merge checks, which cost more. A breach still there rolls
-the round back at once, named as the rule above names it: no merge check,
-no test stage, no set is run on its commit. Otherwise the merge checks are
+the round back at once, named as its rule names it (`broke_existing_test`
+for a test file, `evidence_leak` for a shown source): no merge check, no
+test stage, no set is run on its commit. Otherwise the merge checks are
 given back as before, and when a re-ask of theirs moved the commit, the
 decided breaches are read once more (no re-ask) and a breach rolls the round
-back the same way. The full rule still runs at the group's verdict,
-unchanged, for what was left out. A follow-up that put a file the group's
-own commit changed back exactly, the one way such a breach cleared later,
-is what the re-ask asks for, in the round, before anything is measured.
+back the same way. Each full rule still runs at the group's verdict,
+unchanged, for what was left out and for the follow-up's commits. A
+follow-up that put a file the group's own commit changed back exactly, the
+one way a test-file breach cleared later, is what the re-ask asks for, in
+the round, before anything is measured.
 
-*What it costs.* A round that keeps the run's tests pays one `git diff`. A
-round that breaches pays a worker turn instead of its whole measurement; a
-round that keeps the breach pays nothing more and loses nothing it would
-have kept. A rolled-back round's probes were not measured, so it hands no
+*What it costs.* A round that keeps the run's tests and the shown sources
+out of history pays one `git diff` and the history read the verdict made
+anyway; a round shown a base-form case also reads its cases' import graph,
+as the verdict did. A round that breaches pays a worker turn instead of its
+whole measurement; a round that keeps the breach pays nothing more and loses
+nothing it would have kept. A rolled-back round's probes were not measured, so it hands no
 earlier fix to the next round (*Delivery re-drive* rule 8): its worker was told twice, in its
 note and in its re-ask.
 
