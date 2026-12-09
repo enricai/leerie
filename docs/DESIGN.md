@@ -20846,6 +20846,49 @@ read for that reason (#605). A test that names a directory whole, or a glob
 change under that directory or matching that glob, whatever it imports;
 reaching it makes no changed path's reach known (#670).
 
+**A change to a source file's comments alone, with nothing moved, reaches
+none of its importers when the file's own tests agree.** *Learned 2026-12-09
+(#948): a final conformer's only change rewrote one `/** … */` doc comment of
+a hub that 189 of the run's 190 scoped test files import. Its line count was
+the same, and nothing outside it changed. The closure re-ran all 189 (979 s)
+on a tree whose code was byte for byte the one just measured green.* An
+importer depends on a file through what the file's toolchain makes of it,
+never through its comments. So the import walk from a changed file that is
+not a test case is skipped when three things hold, from the measured tree to
+this one:
+
+- **The change is to comments alone** (the parse-tree reading of *A change to
+  a test's comments alone is no change to the test, when its runner agrees*,
+  §8: same tokens with the same bytes, same first two lines, no line break
+  added or removed between two tokens). The change is a content edit: the
+  path is in both trees, with the same mode.
+- **Nothing moved.** Every token keeps its line and its byte column: each
+  stretch between two tokens holds the same line breaks in the same order
+  (`\r\n` is one line, `\n\r` two), and as many bytes after its last one.
+  A line number is part of what runs: a stack trace, a coverage map or a
+  snapshot of an error message reads it.
+  Text after the last token moves nothing.
+- **The file's own tests agree.** A comment a toolchain reads is part of the
+  file's executable form for that toolchain: a transform pragma, a
+  type-check suppression a type-checking transform honours. No list of such
+  names can be complete. Whatever such a comment does, it does to the file
+  itself, the same way for every importer, so the tests that import the file
+  directly are the observation. They must exist, and each must have passed
+  on the measured tree and on this one. A round's near stage measures them
+  on this tree first (*A round's near tests are measured first*). A
+  measurement that took no near stage, or a direct test with no passing
+  result on both trees, keeps the full walk.
+
+The file's other reach stays. Tests and helpers whose text names it, tests
+that list it, and tests importing no production file still read it as text.
+A file no grammar parses keeps the full walk, as does a blob that does not
+parse cleanly, or a change that touches a token. That includes a docstring,
+which is a string. This covers every language leerie has a grammar for, with
+no table. It does not settle the shipping-tree review (§9 *The review the PR
+shows is of the tree that ships*). A finding is a statement about the text
+its quote names, and a comment can be that text, so a moved comment is a
+moved tree for the review.
+
 **The replay**, mechanical and with no worker call, of the selection over the
 actual commits and failures of the 40 recorded runs with two or more measurements
 (36 on barnacle, 4 on `web`). 83 later final-tree measurements; 8 run whole for a

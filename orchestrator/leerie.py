@@ -60331,8 +60331,23 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
         # guessed*); a tree whose opens went unseen has no such path.
         opened = (st.data.get("test_ledger_reads") or {}).get(measured)
         unread = (edited - set(opened)) if opened is not None else set()
+        # A source edited in its comments alone, nothing moved, whose own
+        # tests passed on both trees reaches no importer (DESIGN §8 *A change
+        # to a source file's comments alone, with nothing moved, reaches none
+        # of its importers when the file's own tests agree*, #948). Only a
+        # round's near stage puts this tree's results in the ledger first.
+        here, there = ledger.get(tree_sha) or {}, ledger[measured]
+        agreed = {f for f, ok in here.items() if ok and there.get(f)}
+        comment_only = ({c for c in edited
+                         if not _is_test_case_file(c, globs)
+                         and _comment_only_in_place(
+                             c, _git_blob_bytes(tree, measured, c),
+                             _git_blob_bytes(tree, tree_sha, c))}
+                        if agreed else set())
         reached, unknown = _change_reach(tree, head, changed, globs,
-                                         unread=unread)
+                                         unread=unread,
+                                         comment_only=comment_only,
+                                         agreed=agreed)
         if unknown:
             log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
                 f"nothing — nothing says what {len(unknown)} changed "
@@ -71689,7 +71704,9 @@ def _unreached_test_coupling(g: dict, prods: list[str],
 
 def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
                   globs: list[str] | None = None, *,
-                  unread: Iterable[str] = ()
+                  unread: Iterable[str] = (),
+                  comment_only: Iterable[str] = (),
+                  agreed: Iterable[str] = ()
                   ) -> tuple[set[str], list[str]]:
     """What a change can affect at `rev` (DESIGN §8 *A test's result is
     measured once per change that can affect it*): `(the test files it
@@ -71716,9 +71733,19 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
     it, so its reach is what the readers and listers below find, or
     nothing (DESIGN §8 *A change's reach is never guessed*). With any graph
     unreadable no path is: the reads were kept without the graphs' files.
-    Never raises: an unreadable graph holds nothing."""
+
+    `comment_only`: changed paths whose change is to comments alone with no
+    token moved (`_comment_only_in_place`); `agreed`: the test files that
+    passed on both trees the caller compares. Such a path, no test case,
+    whose direct test importers all agreed (and there is one) is walked from
+    its text readers alone, never through its importers (DESIGN §8 *A change
+    to a source file's comments alone, with nothing moved, reaches none of
+    its importers when the file's own tests agree*, #948). Never raises: an
+    unreadable graph holds nothing."""
     changed = [c for c in changed if isinstance(c, str) and c]
     unread = set(unread)
+    comment_only = set(comment_only)
+    agreed = set(agreed)
     graphs = []
     for build in (_js_source_graph, _py_source_graph):
         try:
@@ -71739,6 +71766,23 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
         for k, v in (g.get("importers") or {}).items():
             importers.setdefault(k, set()).update(v)
     test_side = [p for p in text if p in support or _is_test_file(p, globs)]
+
+    def walk(c: str, starts: list[str]) -> set[str]:
+        """The test cases `starts` reach through importers, `c` itself
+        walked on past, every other test case a stop."""
+        seen = {c}
+        stack = list(starts)
+        hit: set[str] = set()
+        while stack:
+            cur = stack.pop()
+            seen.add(cur)
+            if _is_test_case_file(cur, globs):
+                hit.add(cur)
+                if cur != c:
+                    continue
+            stack.extend(b for b in importers.get(cur, ()) if b not in seen)
+        return hit
+
     reached: set[str] = set()
     unknown: list[str] = []
     for c in changed:
@@ -71750,21 +71794,22 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
                 unknown.append(c)
             continue
         base = os.path.basename(c)
-        seen = {c}
-        stack = [c, *(p for p in test_side if p != c and base in text[p])]
-        hit: set[str] = set()
-        while stack:
-            cur = stack.pop()
-            seen.add(cur)
-            if _is_test_case_file(cur, globs):
-                hit.add(cur)
-                if cur != c:
-                    continue
-            stack.extend(b for b in importers.get(cur, ()) if b not in seen)
-        if hit:
-            reached |= hit
-        else:
+        readers = [p for p in test_side if p != c and base in text[p]]
+        hit = walk(c, [c, *readers])
+        if not hit:
             unknown.append(c)
+            continue
+        own = {b for b in importers.get(c, ())
+               if _is_test_case_file(b, globs)}
+        if (c in comment_only and not _is_test_case_file(c, globs)
+                and own and own <= agreed):
+            # Its comments moved nothing an importer runs, and the tests
+            # that import it directly saw nothing a toolchain read in them.
+            hit = walk(c, readers)
+            log(f"  change reach: {c} changed in comments alone, nothing "
+                f"moved, and its {len(own)} own test(s) agree — its "
+                "importers keep their results")
+        reached |= hit
     # A test whose reach nobody can say is reached by every change; it never
     # makes a changed path's own reach known.
     prods = [c for c in changed if not _is_test_file(c, globs)]
@@ -92930,6 +92975,42 @@ def _comment_only_change(path: str, before: bytes | None,
         if not (ca or cb) or not (blank_a and blank_b) or br_a != br_b:
             return False
     return True
+
+
+# One line break as a tokenizer reads it: `\r\n` is one, not two.
+_LINE_BREAK_RE = re.compile(b"|".join(
+    re.escape(x) for x in (b"\r\n", *_LINE_BREAK_BYTES)))
+
+
+def _gap_place(gap: bytes) -> tuple[tuple[bytes, ...], int]:
+    """Where a stretch between two tokens leaves the next one, relative to
+    where it starts: its line breaks in order (`_LINE_BREAK_RE`; `\n\r` is
+    two lines where `\r\n` is one), and its byte length after the last of
+    them (its whole length when it has none)."""
+    breaks = list(_LINE_BREAK_RE.finditer(gap))
+    last = breaks[-1].end() if breaks else 0
+    return tuple(m.group() for m in breaks), len(gap) - last
+
+
+def _comment_only_in_place(path: str, before: bytes | None,
+                           after: bytes | None) -> bool:
+    """Whether `after` differs from `before` in comments alone with no token
+    moved (DESIGN §8 *A change to a source file's comments alone, with
+    nothing moved, reaches none of its importers when the file's own tests
+    agree*, #948): `_comment_only_change`, and every gap before a token the
+    same `_gap_place`, so each token keeps its line and byte column — a
+    line number is read by a stack trace, a coverage map, a snapshot. The
+    gap after the last token moves nothing."""
+    if not _comment_only_change(path, before, after):
+        return False
+    if before == after:
+        return True
+    a = _executable_form(path, before)
+    b = _executable_form(path, after)
+    if a is None or b is None:
+        return False
+    return all(ga == gb or _gap_place(ga) == _gap_place(gb)
+               for (ga, *_), (gb, *_) in zip(a[1][:-1], b[1][:-1]))
 
 
 # DESIGN §8 *No re-drive round changes a test the run added* (#700): the
