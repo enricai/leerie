@@ -8169,8 +8169,8 @@ the first fails (`assert [0] == []`: unmet, nobody asked). With the
 `_ratchet_settle_splits` call removed all 4 fail; with its brought-in-lines
 check removed 1 fails (the `yes` on a line that stood at the start).
 
-`tests/test_falsifier_reading_settled.py` (15 tests; DESIGN §8 *A
-confirmed probe's reading is the task's to settle*, #699, #760), through the real
+`tests/test_falsifier_reading_settled.py` (23 tests; DESIGN §8 *A
+confirmed probe's reading is the task's to settle*, #699, #760, #883), through the real
 `_run_delivery_detection` and `_falsify_items`: the falsifier's payload
 lists every other required item and not its own, and a single-item payload
 is unchanged; a sample whose probe fails under B\* but whose
@@ -8195,6 +8195,26 @@ keeps only quotes of another named item. On the commit before the rule 5
 of 15 fail (three of the four new ones, and the two whose exact `reading`
 record now carries `stated_by`); with `_falsifier_reading_stated_by`
 returning [] 2 fail (the open-question and quote-check cases).
+#883's eight (DESIGN §8 *A reading is settled once per item, not once per
+sample or commit*): two contested samples of item 0 on one commit through
+the real `_falsify_items`, the resolver stubbed per call. s0 settled `no`,
+s1 matched to it (`same_reading_as`) and leaning `yes` is decided `no`, its
+question listing s0's id, decision, reasoning and quote and its context
+`settled_readings` `[s0]`; s1 answering a settled, trusted `yes` to the
+same reading records `reverses`, stays open and exits `EXIT_NEEDS_ANSWERS`
+with both answers in `why_underivable`, and the person's `yes` confirms
+it and replaces s0 in `_falsifier_settled_readings`; s1 matched to nothing
+(`""`) is answered on its own; an id the question did not list is sent
+back (`UNKNOWN_READING`). `_falsifier_settled_readings` keeps decided
+`reading` questions of the same item text on any commit (not an open one,
+another item's or another source's) and drops a reversed one only once a
+person answers; a matched reading's decider is the earlier one's
+(`_intent_decided_by`); `_pr_intent_lines` shows a matched reading's earlier
+decision and a reversal as open. With origin/main's `leerie.py` all eight
+fail (8 of 8); with the `reverses`/`same_reading_as` rule removed from
+`_intent_decision` 5 of the eight fail (4 of the first six); with the
+item's decided readings not listed at the call site the four
+`_falsify_items` cases fail (4 of 4).
 `tests/test_ratchet_watches_probe_made_pass.py::test_an_items_two_probes_traded_twice_contest_its_probe`
 drives the real re-drive: round 1 fixes `mul` and item 1's probe is
 watched, the re-check confirms a second probe of item 1 that reads it the

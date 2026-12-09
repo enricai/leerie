@@ -21,7 +21,7 @@ import pytest
 
 from tests.test_delivery_detection import (EFFORTS, ITEMS, MODELS, _claim,
                                            _demonstrate, _detection_env,
-                                           _falsifier_stub)
+                                           _falsifier_stub, _repo, _st)
 
 OTHER = ITEMS[3]["item"]          # "the module keeps its name"
 TASK_QUOTE = "make add return the sum"
@@ -375,3 +375,240 @@ class TestAReadingIsJudgedAgainstTheWordsThatStateIt:
             "reading_settled": False, "conflicts": [],
             "stated_by": [{"item_index": 1,
                            "item_quote": "keeps its name"}]}
+
+
+# A reading is settled once per item, not once per sample or commit (DESIGN
+# §8, #883). Measured: the resolver answered one item's scope question `no`
+# then `yes` on two samples of the same commit, and the one `yes` confirmed
+# the item unmet on the tree that shipped: each contested sample asked its
+# question afresh, never shown the reading already decided.
+
+def _two_samples(leerie, tmp_path, monkeypatch, answers):
+    """Item 0's two samples on one commit, both contested (the falsifier
+    says the item's words do not settle its reading), through the real
+    `_falsify_items`. The resolver answers `answers(q0)` in order, `q0`
+    being s0's question id. Returns `(st, q0, q1, asked, falsify)`."""
+    _repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch,
+                                           k=2)
+    _stub(leerie, monkeypatch, st,
+          {"reading_settled": False, "conflicts_with": []}, _answer("no"))
+    q0 = f"intent-reading-i0-s0-{head[:12]}"
+    q1 = f"intent-reading-i0-s1-{head[:12]}"
+    left = list(answers(q0))
+    asked: list[dict] = []
+    inner = leerie.claude_p
+
+    async def seq(**kw):
+        if kw["schema_key"] == "intent_resolver":
+            asked.append(kw)
+            return left.pop(0)
+        return await inner(**kw)
+    monkeypatch.setattr(leerie, "claude_p", seq)
+    normalized = [leerie._delivery_norm_item(it) for it in ITEMS]
+
+    def falsify() -> dict:
+        progress: dict = {"items": {}}
+        asyncio.run(leerie._falsify_items(
+            st, caps, MODELS, EFFORTS, sha=head, normalized=normalized,
+            indices=[0], parts_by_idx={}, progress=progress, persist=None))
+        return progress
+    return st, q0, q1, asked, falsify
+
+
+def _same(ans: dict, qid: str) -> dict:
+    return {**ans, "same_reading_as": qid}
+
+
+class TestAReadingIsSettledOncePerItem:
+    def test_a_later_draw_of_a_decided_reading_is_decided_by_it(
+            self, leerie, tmp_path, monkeypatch):
+        """Item 7's shape: s0 settled `no`; s1 asks the same reading and
+        this draw leans `yes`. The earlier `no` decides s1: the item is not
+        confirmed unmet and nothing is put to a person."""
+        st, q0, q1, asked, falsify = _two_samples(
+            leerie, tmp_path, monkeypatch, lambda q0: [
+                _answer("no"),
+                _same(_answer("yes", status="unsettled", task_asks="all"),
+                      q0)])
+        rec = falsify()["items"]["0"]
+        assert rec["confirmed"] is False
+        s0, s1 = rec["samples"]
+        assert (s0["reading"]["qid"], s0["reading"]["decision"]) == (q0, "no")
+        assert (s1["reading"]["qid"], s1["reading"]["decision"]) == (q1, "no")
+        assert s1["confirmed"] is False
+        qs = _reading_qs(st)
+        assert qs[q0]["context"]["settled_readings"] == []
+        assert qs[q1]["context"]["settled_readings"] == [q0]
+        assert qs[q1]["verdict"]["same_reading_as"] == q0
+        assert "reverses" not in qs[q1]["verdict"]
+        # The second question shows the first reading, its decision and the
+        # resolver's reasoning; the first shows none.
+        assert f"[{q0}] decided no by resolver." in qs[q1]["question"]
+        assert ("    the resolver's reading: the task's words answer no"
+                in qs[q1]["question"])
+        assert f"    quote: \"{TASK_QUOTE}\"" in qs[q1]["question"]
+        assert "already decided" not in qs[q0]["question"]
+        assert f"[{q0}]" in asked[1]["user_prompt"]
+        assert len(asked) == 2
+        assert leerie._intent_open_questions(st) == []
+
+    def test_a_settled_reversal_is_a_persons_question_not_unmet_evidence(
+            self, leerie, tmp_path, monkeypatch):
+        """Item 5's shape: s0 settled `no`, then the same reading answered
+        `yes`, settled and trusted. The reversal is not applied: the run
+        asks a person with both answers (unattended, exit 10), and the
+        person's answer decides and replaces the earlier reading."""
+        st, q0, q1, _asked, falsify = _two_samples(
+            leerie, tmp_path, monkeypatch, lambda q0: [
+                _answer("no"), _same(_answer("yes", task_asks="all"), q0)])
+        with pytest.raises(SystemExit) as ex:
+            falsify()
+        assert ex.value.code == leerie.EXIT_NEEDS_ANSWERS
+        v1 = _reading_qs(st)[q1]["verdict"]
+        assert (v1["status"], v1["trusted"], v1["answer"]) == (
+            "settled", True, "yes")
+        assert v1["reverses"] == {"qid": q0, "decision": "no"}
+        assert leerie._intent_decision(st, q1) is None
+        pending = json.loads(
+            (st.path.parent / "pending-questions.json").read_text())
+        (p,) = pending["questions"]
+        assert p["id"] == q1
+        assert (f"It reads this the same as {q0}, which was decided no "
+                "(the resolver's reading: the task's words answer no), and "
+                "answered yes: two settled answers disagree"
+                in p["why_underivable"])
+        item_text = ITEMS[0]["item"]
+        assert [r["qid"] for r in leerie._falsifier_settled_readings(
+            st, item_text)] == [q0]
+        # The person answers: their answer decides s1 and replaces s0's
+        # reading for every later sample.
+        st.data.setdefault("answers", {})[q1] = "yes"
+        rec = falsify()["items"]["0"]
+        assert rec["confirmed"] is True
+        assert [r["qid"] for r in leerie._falsifier_settled_readings(
+            st, item_text)] == [q1]
+
+    def test_a_different_reading_is_answered_on_its_own(
+            self, leerie, tmp_path, monkeypatch):
+        """The resolver, shown s0's decided reading, finds s1 asks another
+        thing (`""`): s1's own settled `yes` confirms it, as before."""
+        st, q0, q1, _asked, falsify = _two_samples(
+            leerie, tmp_path, monkeypatch, lambda q0: [
+                _answer("no"), _same(_answer("yes", task_asks="all"), "")])
+        rec = falsify()["items"]["0"]
+        assert rec["confirmed"] is True
+        qs = _reading_qs(st)
+        assert qs[q1]["context"]["settled_readings"] == [q0]
+        assert "same_reading_as" not in qs[q1]["verdict"]
+        assert leerie._intent_decision(st, q1) == "yes"
+
+    def test_an_id_the_question_did_not_list_is_sent_back(
+            self, leerie, tmp_path, monkeypatch):
+        st, q0, q1, asked, falsify = _two_samples(
+            leerie, tmp_path, monkeypatch, lambda q0: [
+                _answer("no"),
+                _same(_answer("yes", status="unsettled"), "intent-reading-x"),
+                _same(_answer("yes", status="unsettled"), q0)])
+        rec = falsify()["items"]["0"]
+        assert len(asked) == 3
+        assert "UNKNOWN_READING" not in asked[1]["user_prompt"]
+        assert ("UNKNOWN_READING: same_reading_as \"intent-reading-x\" — "
+                f"not a reading the question lists ({q0})"
+                in asked[2]["user_prompt"])
+        assert _reading_qs(st)[q1]["verdict"]["same_reading_as"] == q0
+        assert rec["confirmed"] is False
+
+
+class TestTheItemsDecidedReadings:
+    def _q(self, item_text, sha, *, answer=None, reverses=None,
+           source="reading"):
+        v = {"status": "settled", "trusted": True, "answer": answer,
+             "decision": f"answer {answer}",
+             "evidence": [{"source": "task", "quote": "q", "ok": True},
+                          {"source": "task", "quote": "bad", "ok": False}]}
+        if reverses:
+            v["reverses"] = reverses
+        return {"source": source, "question": "?",
+                "context": {"item_text": item_text, "sha": sha,
+                            "sample": {"case_name": f"c-{sha}",
+                                       "assertion_quote": "a",
+                                       "reason": "r"}},
+                "verdict": v if answer else None}
+
+    def test_any_commit_same_item_decided_only(self, leerie, tmp_path):
+        st = _st(leerie, tmp_path, *_repo(tmp_path))
+        st.data["intent_questions"] = {
+            "a": self._q("item X", "c1", answer="no"),
+            "b": self._q("item X", "c2", answer="yes"),
+            "c": self._q("item X", "c2"),                   # open
+            "d": self._q("item Y", "c1", answer="no"),      # another item
+            "e": self._q("item X", "c1", answer="no", source="split"),
+        }
+        got = leerie._falsifier_settled_readings(st, "item X")
+        assert got == [
+            {"qid": "a", "case_name": "c-c1", "assertion_quote": "a",
+             "reason": "r", "decision": "no", "decided_by": "resolver",
+             "resolver_decision": "answer no", "quotes": ["q"]},
+            {"qid": "b", "case_name": "c-c2", "assertion_quote": "a",
+             "reason": "r", "decision": "yes", "decided_by": "resolver",
+             "resolver_decision": "answer yes", "quotes": ["q"]}]
+
+    def test_a_reversal_replaces_only_once_a_person_answers(
+            self, leerie, tmp_path):
+        st = _st(leerie, tmp_path, *_repo(tmp_path))
+        st.data["intent_questions"] = {
+            "a": self._q("item X", "c1", answer="no"),
+            "b": self._q("item X", "c2", answer="yes",
+                         reverses={"qid": "a", "decision": "no"}),
+        }
+        # Open (two settled answers disagree): a stands, b is no decision.
+        assert [r["qid"] for r in leerie._falsifier_settled_readings(
+            st, "item X")] == ["a"]
+        st.data["answers"] = {"b": "no"}
+        got = leerie._falsifier_settled_readings(st, "item X")
+        assert [(r["qid"], r["decision"], r["decided_by"]) for r in got] == [
+            ("b", "no", "user")]
+
+    def test_a_matched_reading_is_decided_by_whoever_decided_the_earlier(
+            self, leerie, tmp_path):
+        st = _st(leerie, tmp_path, *_repo(tmp_path))
+        st.data["intent_questions"] = {
+            "a": self._q("item X", "c1", answer="no"),
+            "b": self._q("item X", "c2", answer="yes"),
+        }
+        st.data["intent_questions"]["b"]["verdict"]["same_reading_as"] = "a"
+        assert leerie._intent_decided_by(st, "b") == "resolver"
+        st.data["answers"] = {"a": "yes"}
+        assert leerie._intent_decided_by(st, "b") == "user"
+        assert [(r["qid"], r["decision"], r["decided_by"])
+                for r in leerie._falsifier_settled_readings(st, "item X")] == [
+            ("a", "yes", "user"), ("b", "yes", "user")]
+
+    def test_the_pr_shows_the_decision_a_linked_reading_takes(self, leerie):
+        """The PR's `## Intent decisions` shows what decides each reading:
+        a matched draw takes the earlier decision, not its own answer; a
+        reversal is open, not the draw's settled answer."""
+        state = {"intent_questions": {
+            "a": self._q("item X", "c1", answer="no"),
+            "b": self._q("item X", "c2", answer="yes"),
+            "c": self._q("item X", "c3", answer="yes",
+                         reverses={"qid": "a", "decision": "no"}),
+        }}
+        state["intent_questions"]["b"]["verdict"]["same_reading_as"] = "a"
+        state["intent_questions"]["c"]["verdict"]["same_reading_as"] = "a"
+        assert leerie._intent_decision_of(state, "b") == "no"
+        assert leerie._intent_decision_of(state, "c") is None
+        how = {ln.split(" (")[0]: ln.split(" — ", 1)[1]
+               for ln in leerie._pr_intent_lines(state)
+               if ln.startswith("- ")}
+        assert how["- `a`"] == "**no**, settled by the intent resolver"
+        assert how["- `b`"] == "**no**, the same reading as `a`"
+        assert how["- `c`"] == ("**open** — the resolver answered yes, "
+                                "reversing `a` (decided no); a person "
+                                "decides")
+        # The person's answer decides it.
+        state["answers"] = {"c": "yes"}
+        how = {ln.split(" (")[0]: ln.split(" — ", 1)[1]
+               for ln in leerie._pr_intent_lines(state)
+               if ln.startswith("- ")}
+        assert how["- `c`"] == "**yes**, answered by the user"
