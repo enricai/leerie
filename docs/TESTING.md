@@ -13706,3 +13706,23 @@ issue's compound read (`git status`, `grep -rn`, `sed -n`, `git grep -l -i
 again with the judge's grant cut back before `git grep` (mutation).
 `tests/test_tree_reader_tools.py::test_there_is_one_base_tree_list` holds
 that no other module `*_TOOLS` list grants `git show HEAD:**`.
+
+## A merge check's verdict reaches the final conformer (#956)
+
+The final pass measured only the build, lint and test axes, so a new warning
+the plain lint exits 0 on was first compared with the base after delivery
+detection and fixed only by a delivery re-drive round.
+`tests/test_final_conformance_merge_checks.py` builds the real CI-parity
+baseline of `tests/test_ci_parity.py` (a toy linter whose strict form
+ratchets per diagnostic: plain gate, diagnostic ratchet), commits a new
+warning, and drives the real `_run_final_conformance` → `_run_ci_parity_final`
+→ `_ci_measure`; only `_measure_axes` (every axis green) and the conformer
+(`claude_p`) are stubbed. Pinned: round 0's prompt carries the check's id,
+`why`, strict command and the new diagnostic (`src/a.txt: lint/style WARN
+fresh`); a round that fixes it ends the loop with `ci_parity.final` of the
+commit the pass left and `unmet == []`, and the post-detection
+`_run_ci_parity_final` on that unmoved commit measures nothing (`_ci_measure`
+raises if called); a round that leaves it red is followed by a round told
+again; with no red check the prompt has no section. All three fail on
+`origin/main`; dropping the loop's `not ci_unmet` exit term fails one, and
+dropping the round-start measurement fails two.
