@@ -18654,6 +18654,25 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    reading the code while fixing the merge-check case; no recorded run
    hit it, since every recorded re-drive started with no unfixed solution
    defect.
+   An unmet item whose only evidence handed on is its shown confirmed
+   probe is re-checked like a red check: from the reading of that probe
+   already recorded on the group's start (`probe_results`, *A saved
+   probe's result on a commit is measured once*), which an earlier
+   group's re-run of the probe took — never run again for it. A probe
+   read passing there closes the item for that group, and its note goes
+   to no later group. Evidence the start cannot settle stays open and is
+   re-checked after the round, as before: a judge's reading, or a probe
+   with no reading on that commit. A group whose every note is closed is
+   skipped, and its members draw no round (rule 8). Before this rule, an
+   item claimed by subtasks that share no file went to each of their
+   groups whatever the earlier ones had done. In one finished run
+   (leerie 0.113.129–0.113.138) three groups in a row each started on
+   the commit where the group before had just made the item's probe
+   pass, and its ratchet had logged it passing there. Each fixer
+   reported the probe already passing; one returned `nothing_to_change`,
+   one committed a speculative change with a test of its own. About
+   4 h 9 min of the shared re-drive budget went to them, and the run
+   ended `unconverged` with two items left without a round.
 4. *A self-check, then a re-check.* The implementer is given a command
    that runs the shown sets against a copy of its current working tree,
    outside that tree (*A held-out set never enters a tree a worker commits
@@ -19764,10 +19783,11 @@ that reads it. Each kind has three settings:
   `file` or a base-form note touches; the defect notes together.
 - **open** (rule 3): whether the finding is still open at a group's start. A set file is
   re-measured. A red check is read from the start's kept measurement. A solution defect is read
-  from its record, re-judged by the re-decision after each pass (rule 1). A base-form note is driven once a round. An item is re-checked after its
-  round, and is handed to no group while its keep-both swing is scheduled and unfinished, nor
-  after that swing in the round it runs (*A keep-both swing before a reconcilable probe is
-  contested*).
+  from its record, re-judged by the re-decision after each pass (rule 1). A base-form note is driven once a round. An item whose only evidence
+  is its shown confirmed probe is read from the probe's recorded reading on the start, closed
+  when that reads it passing; any other item evidence is re-checked after its round. An item is
+  handed to no group while its keep-both swing is scheduled and unfinished, nor after that swing
+  in the round it runs (*A keep-both swing before a reconcilable probe is contested*).
 - **runnable** (rule 4): what of the finding the group's self-check must reproduce before the
   group is driven. That is a set's file and an item's shown probe. A check, a defect or a
   base-form note is evidence the fixer reads, and a held-back name is neither.

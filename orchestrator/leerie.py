@@ -86990,6 +86990,46 @@ def _redrive_checks_cleared(st: "State", caps: dict, notes: list[dict],
     return out
 
 
+def _redrive_items_passing_at(st: "State", notes: Iterable[dict],
+                              sha: str) -> set[str]:
+    """The keys of the `unmet_item` notes of `notes` closed at a group's
+    start `sha` (DESIGN §8 *Delivery re-drive* rule 3): a note whose only
+    evidence (`by`) is its shown confirmed probe, whose confirmed sample
+    (the `delivery_gate.items` row's, matching the note's probe) has a
+    `pass` reading of its case on `sha` in `probe_results` — the reading an
+    earlier group's re-run of the probe recorded there (DESIGN §8 *A saved
+    probe's result on a commit is measured once*). Nothing is run: no
+    reading, or evidence the start cannot settle (a judge's), leaves the
+    note open."""
+    rows = {r.get("item_index"): r for r in (
+        st.data.get("delivery_gate") or {}).get("items") or []
+        if isinstance(r, dict)}
+    out: set[str] = set()
+    for n in notes:
+        if n.get("kind") != "unmet_item" or list(n.get("by") or []) != [
+                "falsifier"]:
+            continue
+        probes = _redrive_probe_sets([n])
+        smp = (_redrive_handed_sample(rows.get(n.get("item_index")),
+                                      probes[0]) if probes else None)
+        if smp is None:
+            continue
+        saved = smp["probe_saved"]
+        d = Path(str(saved["dir"]))
+        try:
+            body = _read_beneath(d, d / str(saved["file"]),
+                                 limit=READ_LIMIT_TEXT)
+        except OSError:
+            continue
+        channel = ("browser_suite" if smp.get("via_browser_suite")
+                   and _browser_suite(st) is not None else "tests")
+        got = _probe_result_get(st, _probe_result_key(
+            body, str(smp["case_id"]), channel, sha))
+        if got is not None and got["verdict"] == "pass":
+            out.add(n["key"])
+    return out
+
+
 # The delivery re-drive's one routing table (DESIGN §8 *Delivery re-drive*,
 # *One routing table*): per note kind, its `owner` (`defects`: every defect
 # note together, to the subtasks whose files meet any defect file's
@@ -87025,7 +87065,8 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
                            base_forms_open: Iterable[str],
                            round_bf: Iterable[str],
                            keep_both_open: Iterable[str] = (),
-                           round_kb: Iterable[str] = ()) -> bool:
+                           round_kb: Iterable[str] = (),
+                           passing: Iterable[str] = ()) -> bool:
     """Whether a routed note is still open at its group's start, by its
     kind's `open` rule (`_REDRIVE_ROUTES`): a shown set's file still
     failing (`failing`, the keys of F; a control only with a set file), a
@@ -87034,11 +87075,14 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
     no earlier kept group drove (`closed`), a base-form note still open and
     not yet driven this round (`base_forms_open`, `round_bf`), a keep-both
     note still open and not yet driven this round (`keep_both_open`,
-    `round_kb`), or an item unless its keep-both swing is scheduled and not
-    finished (in `keep_both_open`) or was this round's drive (in
-    `round_kb`): no other group is handed it, so none contests it before its
-    one swing (DESIGN §8 *A keep-both swing before a reconcilable probe is
-    contested*); it is re-checked after the round."""
+    `round_kb`), or an item unless its confirmed probe reads passing on the
+    start (`passing`, `_redrive_items_passing_at`: closed, handed to no later
+    group, DESIGN §8 *Delivery re-drive* rule 3) or its keep-both swing is
+    scheduled and not finished (in `keep_both_open`) or was this round's
+    drive (in `round_kb`): no other group is handed it, so none contests it
+    before its one swing (DESIGN §8 *A keep-both swing before a reconcilable
+    probe is contested*); evidence the start cannot settle is re-checked
+    after the round."""
     rule = (_REDRIVE_ROUTES.get(n["kind"]) or {}).get("open")
     key = n["key"]
     if rule == "failing":
@@ -87049,7 +87093,8 @@ def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
         return key in held
     if rule == "unswung":
         kb = _keep_both_key(n.get("item_index"))
-        return kb not in keep_both_open and kb not in round_kb
+        return (key not in passing and kb not in keep_both_open
+                and kb not in round_kb)
     if rule == "uncleared":
         return key not in cleared
     if rule == "undriven":
@@ -99636,8 +99681,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # group's ratchet took — never run again for it.
                 cleared: set[str] = set()
                 gchecks = [n for n in g["notes"] if n["kind"] == "ci_check"]
+                gitems = [n for n in g["notes"] if n["kind"] == "unmet_item"]
+                # The group's start, read once for the checks and the items.
+                at = (await _branch_head_sha(str(staging))
+                      if gchecks or gitems else "")
                 if gchecks:
-                    at = await _branch_head_sha(str(staging))
                     base_ci = (st.data.get("ci_parity") or {}).get(
                         "base_sha") or ""
                     touched = (await _ci_touched(staging, base_ci, at)
@@ -99661,12 +99709,24 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     log(f"  delivery re-drive r{rnd} g{gi}: solution "
                         f"defect(s) {', '.join(closed)} driven by an earlier "
                         "kept group — not handed on")
+                # An item whose only evidence is its confirmed probe is
+                # re-checked like a check (rule 3): from the probe's reading
+                # an earlier group's re-run recorded on this group's start —
+                # never run again for it.
+                passing = (_redrive_items_passing_at(st, gitems, at)
+                           if gitems and at else set())
+                if passing:
+                    ge["items_closed"] = sorted(passing)
+                    log(f"  delivery re-drive r{rnd} g{gi}: item(s) "
+                        f"{', '.join(ge['items_closed'])} — confirmed probe "
+                        "passes on its start — not handed on")
                 bf_open = {x["key"] for x in open_base_forms()}
                 kb_open = {x["key"] for x in open_keep_both()}
                 live = [n for n in g["notes"] if _redrive_open_at_start(
                     n, failing=F, held=H, cleared=cleared, closed=closed,
                     base_forms_open=bf_open, round_bf=round_bf,
-                    keep_both_open=kb_open, round_kb=round_kb)]
+                    keep_both_open=kb_open, round_kb=round_kb,
+                    passing=passing)]
                 # A base-form escalation is driven alone: the model it is
                 # escalated to works on those cases only (DESIGN §8 *A fix that
                 # keeps both, on opus when sonnet could not*).
