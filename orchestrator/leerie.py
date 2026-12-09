@@ -88739,8 +88739,11 @@ def _redrive_pinned_breaks(repo: str | Path, base: str, post_sha: str,
     failure in a test file the run itself added or changed before the
     group started — present at `pre_sha` and not as the base has it — read
     in that form: `rev` = `pre_sha`, `form` = `run` (DESIGN §8 *A test the
-    run wrote is judged too*). A new failure in a file the group itself
-    added is its own, not one."""
+    run wrote is judged too*). Origin is per case: a case of such a file
+    that the base already held and the run left as it was
+    (`_unchanged_in_file` at `pre_sha`) is the base's, a base row (DESIGN
+    §8 *Run-written is decided per case, not per file*). A new failure in
+    a file the group itself added is its own, not one."""
     out: dict[str, dict] = {}
     for r in ((newv.get("base_form") or {}).get("changed") or []):
         if isinstance(r, dict) and r.get("id"):
@@ -88756,6 +88759,14 @@ def _redrive_pinned_breaks(repo: str | Path, base: str, post_sha: str,
                                       "--no-renames", "-z", base,
                                       pre_sha).split("\0"))
                      if pre_sha else set())
+        in_run_file: dict[str, list[str]] = {}
+        for c in new:
+            f = str(files.get(c) or "")
+            if f and f in changed and f in run_wrote:
+                in_run_file.setdefault(f, []).append(c)
+        base_cases = {f: _unchanged_in_file(Path(repo), base, f,
+                                            f"{pre_sha}:{f}", cs)
+                      for f, cs in in_run_file.items()}
         for c in new:
             f = str(files.get(c) or "")
             if not f or c in out:
@@ -88764,7 +88775,9 @@ def _redrive_pinned_breaks(repo: str | Path, base: str, post_sha: str,
                 if _redrive_exists_at(repo, base, f):
                     out[c] = {"id": c, "file": f}
             elif f in run_wrote and _redrive_exists_at(repo, pre_sha, f):
-                out[c] = {"id": c, "file": f, "rev": pre_sha, "form": "run"}
+                out[c] = ({"id": c, "file": f} if c in base_cases[f] else
+                          {"id": c, "file": f, "rev": pre_sha,
+                           "form": "run"})
     return [out[k] for k in sorted(out)]
 
 

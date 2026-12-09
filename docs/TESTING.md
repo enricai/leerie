@@ -11502,6 +11502,31 @@ Mutation: with `if d != "yes": return {}` restored in
 four fail; with the open-answer guard dropped,
 `test_an_open_answer_licenses_nothing` fails.
 
+## Run-written is decided per case, not per file
+
+`tests/test_redrive_base_case_in_run_written_file.py` (DESIGN §8 *Run-written
+is decided per case, not per file*, issue #1004). Two selection tests drive
+the real `_redrive_pinned_breaks` on a real git repository. In
+`test_a_base_case_beside_cases_the_run_appended_is_a_base_case`, the base's
+test file holds one case and the run appends a block before the group. The
+base's case comes back as a base row `{id, file}`, and only the appended case
+comes back as `form: run` at the group's start. In
+`test_a_base_case_the_run_changed_is_the_run_s`, the run changed the base
+case's own lines, so it stays `form: run`.
+`test_a_defect_fix_breaking_a_base_case_is_never_licensed_as_the_run_s`
+drives the real `_run_delivery_redrive` on the #753 World above, with
+`src/parse.test.ts` put on the base (it wraps `tests/test_delivery_redrive.py`'s
+`_repo`) and the run appending a block to it. The defect's fix breaks the
+base's case. The intent resolver is never asked, no `intent-run-case-…`
+question is recorded, there is no `run_test_change`, and the round is rolled
+back on the base's case with the base's case untouched. The pending note
+calls it an existing test to keep passing, never "this run itself wrote
+earlier". On origin/main the resolver
+was asked about it as the run's own test. Mutation: with the per-case branch
+disabled, so every new failure in a file the run changed is `form: run`
+again, two of the three tests fail. The test where the run changed the case
+passes either way.
+
 ## A trade against the run's own test is judged, and a conflict stops only its pair
 
 `tests/test_redrive_trade_scope.py` (DESIGN §8 *Delivery re-drive* rules 5 and

@@ -16246,7 +16246,11 @@ and saved as it finishes:
   other confirmed new ID whose file is in `git diff --name-only base
   pre_sha` and exists at `pre_sha` — a test the run wrote before the
   group — as `{id, file, rev: pre_sha, form: "run"}` (DESIGN §8 *A test
-  the run wrote is judged too*); an ID already a base row stays one. These
+  the run wrote is judged too*), except an ID that
+  `_unchanged_in_file(repo, base, file, f"{pre_sha}:{file}", ids)` names
+  (the base's case, left as it was: DESIGN §8 *Run-written is decided per
+  case, not per file*), which is a base row `{id, file}`; an ID already a
+  base row stays one. These
   are read right after the group's `_ratchet_exec(..., base_form=True, may_keep=)`
   (or near stage), before `new_failures` / `base_form_changed` are
   recorded. Only when a probe passes are they the group's `pinned` cases
