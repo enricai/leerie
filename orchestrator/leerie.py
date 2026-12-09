@@ -95518,6 +95518,23 @@ def _redrive_unfixed_defect_groups(rec: dict) -> list[tuple[int, int, dict]]:
             <= set(ge.get("defects_refound") or [])]
 
 
+def _redrive_redecision_changes(st: "State", key: str) -> list[dict]:
+    """What each re-decision that reported solution defect `key` changed in
+    its checkout (DESIGN §8 *Delivery re-drive* rule 8 *A re-decision's own
+    change is handed on*; #964), oldest first: `{pre_sha, commit,
+    reported_fixed}` of every `conformance._redecisions` entry with a
+    `change` whose `residual` holds `key`, `reported_fixed` whether its
+    round reported `key` fixed. Its commit is kept in the run repository
+    and never ships; the next fixer reads it as a candidate."""
+    out: list[dict] = []
+    for r in (st.data.get("conformance") or {}).get("_redecisions") or []:
+        ch = r.get("change") if isinstance(r, dict) else None
+        if isinstance(ch, dict) and key in (r.get("residual") or []):
+            out.append({"pre_sha": ch["pre_sha"], "commit": ch["commit"],
+                        "reported_fixed": key in (ch.get("fixed") or [])})
+    return out
+
+
 def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
     """The earlier attempts at solution defect `key` that a judgment found
     did not fix it (`_redrive_defects_refound`), in order: each kept group's
@@ -96541,6 +96558,11 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
                         if a["pre_sha"] != a["post_sha"]
                         else {"made_no_commit": True})}
                     for a in n["previous_attempts"]]
+            if n.get("redecision_changes"):
+                e_["redecision_changes"] = [
+                    {"read_it": f"git diff {c['pre_sha']} {c['commit']}",
+                     "reported_fixed": c["reported_fixed"]}
+                    for c in n["redecision_changes"]]
             pr_ = n.get("previous_rollback")
             if isinstance(pr_, dict):
                 e_["previous_rollback"] = {
@@ -96643,6 +96665,18 @@ def _redrive_note(notes: list[dict], *, rnd: int, rounds: int,
             "`read_it` command (`made_no_commit` means it changed nothing). "
             "Find why the concrete case still fails with that change in "
             "place and fix that cause; do not make the same change again.")
+    if any(n.get("redecision_changes") for n in notes
+           if n["kind"] == "solution_defect"):
+        parts.append(
+            "RE-DECISION CHANGE: a solution_defect with `redecision_changes` "
+            "was found by the final conformance decided again on the tree "
+            "that ships, whose round also changed the code for it in a "
+            "checkout that does not ship. Read each change with its "
+            "`read_it` command; `reported_fixed` says whether that round "
+            "reported this defect fixed by it. It is a candidate to start "
+            "from, not a verdict: check it against the defect's concrete "
+            "case and the task, keep what holds, and commit the fix on "
+            "your tree, where it is measured like any change.")
     if any(isinstance(n.get("previous_rollback"), dict) for n in notes
            if n["kind"] == "solution_defect"):
         parts.append(
@@ -100299,6 +100333,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             tried = _redrive_defect_attempts(rec, key)
             if tried:
                 n["previous_attempts"] = tried
+            # What a re-decision's round changed for it, in a checkout that
+            # did not ship (rule 8 *A re-decision's own change is handed
+            # on*; #964).
+            made = _redrive_redecision_changes(st, key)
+            if made:
+                n["redecision_changes"] = made
             # A group rolled back for harm elsewhere is handed on with it,
             # its change and why (rule 8 *A rollback is no verdict on a
             # defect*; #882).
@@ -100840,6 +100880,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     ge["skipped"] = "head_unreadable"
                     break
                 ge["pre_sha"] = pre_sha
+                # Which re-decision changes it was handed, so a lost fix is
+                # measurable across runs (rule 8; #964).
+                handed_changes = sorted({
+                    c["commit"] for n in live
+                    for c in n.get("redecision_changes") or ()})
+                if handed_changes:
+                    ge["redecision_changes"] = handed_changes
                 # The group's evidence keys are charged handed now, in the
                 # save that records it in flight, never at its verdict: a
                 # group cut off before its verdict hands them back once per
@@ -102788,6 +102835,15 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         err = _validate_conformance_result(res, str(wt))
         if err:
             raise WorkerError(f"malformed result: {err}")
+        # What the round changed is kept before its checkout goes: it does
+        # not ship, but the next fixer of these defects reads it (DESIGN §9;
+        # §8 rule 8 *A re-decision's own change is handed on*; #964).
+        rev = await asyncio.to_thread(
+            _commit_checkout_change, st, wt, commit,
+            "leerie: the shipping-tree re-decision's change")
+        if rev is None:
+            log("  final conformance (shipping tree): what the round "
+                "changed could not be read — nothing is handed on")
         # The pass's set-aside adjudication, re-run here: a set-aside of a
         # task-required finding is an unfixed defect. A verdict already
         # settled for the same finding and reason decides it
@@ -102849,6 +102905,28 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # first member, to that member: the group's one row (#886).
         record["same_defects"] = {c: g[0] for c, g in groups.items()
                                   if g[0] != c}
+        # What the round changed, with the defects it reported fixed by it,
+        # each under the key of the row that defect is (#964): a reported
+        # row the judge names a standing defect for is that defect's row,
+        # one in a group led by a reported row that row's (#789, #886).
+        reported = res.get("solution_defects") or []
+
+        def row_key(i: int) -> str:
+            j = judged.get(f"reported-{i}")
+            if j is not None:
+                return _solution_defect_key(standing[j])
+            first = record["same_defects"].get(f"reported-{i}", "")
+            lead = (int(first.removeprefix("reported-"))
+                    if first.startswith("reported-") else i)
+            return _solution_defect_key(_residual_defect_row(reported[lead]))
+        record["change"] = (None if not rev else {
+            "pre_sha": commit, "commit": rev,
+            "fixed": sorted({row_key(i) for i, d in enumerate(reported)
+                             if isinstance(d, dict) and d.get("fixed")})})
+        if rev is None:
+            # A change lost to an unreadable checkout is counted, never
+            # taken for no change (#964).
+            record["change_unread"] = True
         # A reported row the judge names a standing defect for is that
         # defect, which stays as its own row below (#789); one that is not
         # its group's first member is that member's row (#886).
@@ -102976,7 +103054,10 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         **({"error": record["error"]} if "error" in record else {
             "residual": [_solution_defect_key(d)
                          for d in record["residual_defects"]],
-            "new_defects": record["new_defects"]})})
+            "new_defects": record["new_defects"],
+            "change": record.get("change"),
+            **({"change_unread": True} if record.get("change_unread")
+               else {})})})
     st.save()
     if "error" in record:
         log(f"  final conformance (shipping tree): failed ({record['error']})"
