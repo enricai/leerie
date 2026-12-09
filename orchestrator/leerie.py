@@ -83209,6 +83209,10 @@ def _stop_for_intent_questions(st: "State") -> None:
 # residual-defect channel carries them (never conformer-reported kinds).
 SET_ASIDE_REFUSED_KIND = "set_aside_refused"
 SET_ASIDE_UNSETTLED_KIND = "set_aside_unsettled"
+# A shown finding the shipping-tree re-decision's round left unanswered: an
+# unfixed defect of the tree that ships (DESIGN §9 *What the re-decision
+# judges, and how a defect leaves it*; #968).
+FINDING_UNANSWERED_KIND = "finding_unanswered"
 
 
 def _set_aside_findings(st: "State", unmet: list[dict] | None,
@@ -83567,6 +83571,39 @@ def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
                                   "required item, and no settled verdict "
                                   "says yet that the task does not require "
                                   "it",
+            **_finding_location(finding)}
+
+
+def _unanswered_findings(res: dict, findings: dict[str, dict],
+                         vetoed_items: set[int] | frozenset[int]
+                         ) -> list[str]:
+    """The shown findings (`_set_aside_findings`) on a required item that
+    no `set_aside` entry of the re-decision round `res` names by its id, by
+    `finding_id` — but one on an item in `vetoed_items`, which the outcome
+    already vetoes as still unmet on the tree that ships, as it adds nothing
+    for an open set-aside there. Silence never decides a finding: nothing
+    the round commits ships, so one it fixed in its checkout is still on the
+    tree that ships (DESIGN §9 *What the re-decision judges, and how a
+    defect leaves it*; #968)."""
+    answered = {str(e.get("finding_id") or "").strip()
+                for e in res.get("set_aside") or [] if isinstance(e, dict)}
+    return [fid for fid, f in findings.items()
+            if f["item"] is not None and fid not in answered
+            and not (isinstance(f["item"], int)
+                     and f["item"] in vetoed_items)]
+
+
+def _unanswered_finding_defect(finding: dict) -> dict:
+    """A shown finding the re-decision's round left unanswered, as an
+    unfixed solution defect of the tree that ships (#968)."""
+    return {"fixed": False, "kind": FINDING_UNANSWERED_KIND,
+            "where": str(finding.get("where") or ""),
+            "concrete_case": f"[{finding.get('finding_id')}] "
+                             f"{finding.get('text', '')}",
+            "why_ships_a_defect": "a verified finding of this run's change "
+                                  "on a required item, which the final "
+                                  "conformance neither reported nor set "
+                                  "aside; nothing it commits ships",
             **_finding_location(finding)}
 
 
@@ -102293,7 +102330,9 @@ RESTATEMENT_JUDGE_MAX_TURNS = 4
 
 
 def _restatement_candidates(res: dict, standing: list[dict],
-                            findings: dict[str, dict]) -> dict[str, dict]:
+                            findings: dict[str, dict],
+                            vetoed_items: set[int] | frozenset[int]
+                            = frozenset()) -> dict[str, dict]:
     """Every row the re-decision round `res` would add beside the standing
     defects, by candidate id (DESIGN §9 *Every row a re-decision adds is
     asked first*; #789): `reported-<i>` for each reported `solution_defects`
@@ -102301,7 +102340,9 @@ def _restatement_candidates(res: dict, standing: list[dict],
     `_solution_defect_key` is no standing defect's (that one is the
     record, not a row beside it); and the `finding_id` of each shown finding
     (`findings`) on a required item that a `set_aside` entry names — the
-    ones `_adjudicate_set_asides` may make a refused or unsettled row of.
+    ones `_adjudicate_set_asides` may make a refused or unsettled row of —
+    then of each one the round left unanswered (`_unanswered_findings`,
+    which becomes a row of its own; #968).
     Each as the content the judge is shown. Asked of one another as well as
     of the standing defects, so they are collected with none standing too
     (*Two new rows of one defect are one row*; #886)."""
@@ -102312,10 +102353,9 @@ def _restatement_candidates(res: dict, standing: list[dict],
                 and str(d.get("concrete_case") or "").strip()
                 and _solution_defect_key(d) not in keys):
             out[f"reported-{i}"] = _residual_defect_row(d)
-    for e in res.get("set_aside") or []:
-        if not isinstance(e, dict):
-            continue
-        fid = str(e.get("finding_id") or "").strip()
+    asides = [str(e.get("finding_id") or "").strip()
+              for e in res.get("set_aside") or [] if isinstance(e, dict)]
+    for fid in [*asides, *_unanswered_findings(res, findings, vetoed_items)]:
         f = findings.get(fid)
         if f is None or f["item"] is None or fid in out:
             continue
@@ -102561,6 +102601,13 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     linked it: one it names a standing defect for adds no row, and that
     defect stays (DESIGN §9 *Every row a re-decision adds is asked first*;
     #789). Without a complete answer the re-decision has no verdict.
+    Silence never decides a shown finding (#968): one on a required item no
+    `set_aside` entry names by its id (`_unanswered_findings`), which the
+    round may have fixed only in its checkout, is an unfixed
+    `FINDING_UNANSWERED_KIND` row of the tree that ships — asked of the
+    `restatement_judge` as every row is, so one it names a standing defect or
+    another row for adds none, and none on an item still unmet on that tree,
+    which the outcome already vetoes.
     Persists `conformance._shipped` `{sha, tree, result, restatements,
     residual_defects, open_set_asides, error?}` and returns it;
     `_final_defects_record` reads it for the outcome.
@@ -102757,7 +102804,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # and a note is advisory.
         judged, groups = await _restatement_links(
             st, standing, _restatement_candidates(res, standing,
-                                                  shown_findings),
+                                                  shown_findings,
+                                                  still_unmet or set()),
             caps, models, efforts)
         # A finding a standing defect is linked to is decided on that
         # defect, its one row (DESIGN §9 *One finding, one decision*; #789);
@@ -102773,6 +102821,24 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             st, res, shown_findings, caps, models, efforts,
             shipping_tree=True, vetoed_items=still_unmet or set(),
             restated_findings=restated, same_defect=groups, commit=commit)
+        # Silence never decides a finding (DESIGN §9 *What the re-decision
+        # judges, and how a defect leaves it*; #968): nothing this round
+        # commits ships, so a shown finding it neither reported nor set
+        # aside is still on the tree that ships — one row, unless the
+        # restatement judge found it a standing defect or another row.
+        unanswered = [
+            fid for fid in _unanswered_findings(res, shown_findings,
+                                                still_unmet or set())
+            if fid not in restated
+            and _restatement_owner(fid, groups, shown_findings) == fid]
+        for fid in unanswered:
+            log(f"  final conformance (shipping tree): {fid} not answered — "
+                "an unfixed defect of the tree that ships")
+        if unanswered:
+            res["solution_defects"] = [
+                *(res.get("solution_defects") or []),
+                *(_unanswered_finding_defect(shown_findings[fid])
+                  for fid in unanswered)]
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     else:

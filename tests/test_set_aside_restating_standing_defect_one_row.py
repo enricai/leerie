@@ -164,12 +164,17 @@ def test_a_reworded_report_of_a_standing_defect_adds_no_row(
     and key unchanged (on the code before this rule: two rows)."""
     w, wk, m, e, standing = _world(leerie, tmp_path, monkeypatch)
     wk.rejudge = _reports(_reworded())
-    wk.same = {"reported-0": "defect-1"}
+    # The round leaves `prs-0` (EMPTY again, at the standing defect's
+    # site) unanswered: the judge names it the standing defect, so it
+    # adds no row of its own (DESIGN §9 silence never decides a
+    # finding; #968).
+    wk.same = {"reported-0": "defect-1", "prs-0": "defect-1"}
     rec = _redecide(leerie, w, m, e)
     assert rec["residual_defects"] == [_row(leerie, standing)]
     assert ([leerie._solution_defect_key(r) for r in rec["residual_defects"]]
             == [leerie._solution_defect_key(standing)])
-    assert rec["restatements"] == {"reported-0": "defect-1"}
+    assert rec["restatements"] == {"reported-0": "defect-1",
+                                   "prs-0": "defect-1"}
     [prompt] = _judged(wk)
     assert "b([]) still throws on the empty list" in prompt
     assert '"defect_id": "defect-1"' in prompt
@@ -181,10 +186,15 @@ def test_a_report_the_judge_finds_new_is_its_own_row(
     the reported row, so it is a defect of its own beside the standing one."""
     w, wk, m, e, standing = _world(leerie, tmp_path, monkeypatch)
     wk.rejudge = _reports(_reworded())
+    # The round leaves `prs-0` (EMPTY again, at the standing defect's
+    # site) unanswered: the judge names it the standing defect, so it
+    # adds no row of its own (DESIGN §9 silence never decides a
+    # finding; #968).
+    wk.same = {"prs-0": "defect-1"}
     rec = _redecide(leerie, w, m, e)
     assert rec["residual_defects"] == [_row(leerie, _reworded()),
                                        _row(leerie, standing)]
-    assert rec["restatements"] == {}
+    assert rec["restatements"] == {"prs-0": "defect-1"}
 
 
 def test_a_set_aside_the_round_did_not_link_is_decided_on_the_defect(
@@ -275,7 +285,7 @@ def test_a_reworded_report_at_shifted_lines_keeps_the_standing_row(
     fin = w.st.data["conformance"]["_final"]["residual_defects"]
     [j] = [i for i, d in enumerate(fin) if d.get("line") == 2]
     wk.rejudge = _reports(dict(_reworded("src/b.ts:5"), line=5))
-    wk.same = {"reported-0": f"defect-{j}"}
+    wk.same = {"reported-0": f"defect-{j}", "prs-0": f"defect-{j}"}
     rec = _redecide(leerie, w, m, e)
     assert rec["residual_defects"] == [_row(leerie, fin[j])]
 
