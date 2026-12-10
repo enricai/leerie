@@ -2919,6 +2919,49 @@ one test:
 - the reported row's key left out of the open entry's `same_as`
   (`_grouped_reported_keys`): one fails.
 
+### Every row the pass adds is asked too (#1007)
+
+`tests/test_final_pass_rows_asked_first.py` pins DESIGN §9 *Every row the
+pass adds is asked too*. Real path: `_run_pr_review`,
+`_run_final_conformance`, `_pass_round_restatements`, `_restatement_links`,
+`_adjudicate_set_asides`, `_stop_for_intent_questions` and
+`_apply_set_aside_answers`, on the `tests/test_intent_resolver.py` world
+(real git, State, run repository); only `claude_p` is stubbed. The first
+review reports one defect twice (`pr-0`, `pr-1`, item 0, `src.py:1-2`).
+Paths covered:
+- the round reports the defect and sets both findings aside, and the judge
+  (sid `restatement_judge-final-r0`) names both the reported row: one row in
+  `_final.residual_defects`, the reported one, carrying item 0 from the
+  findings; the resolver is never asked;
+- no reported row, `pr-1` named the same defect as `pr-0`: one refused row
+  of `pr-0`, one resolver call, one question;
+- a reported row the round fixed is no candidate: one candidate, no judge
+  call, and the set-aside's refused row stays;
+- an incomplete judge answer: every row kept (the reported row and both
+  refused rows);
+- after the pass: both set-asides open, the operator answers `yes` to both;
+  the judge (sid `restatement_judge-answers`) names one the recorded
+  `defect-0` and the other that one: no row added, both `driven`; named only
+  one another: one refused row (`pr-0`'s). The apply runs twice (idempotent);
+- `_fill_group_anchors` and `_group_member_locations` on values whose
+  members disagree: a row with no file takes the first member's file with
+  that member's lines (its stale `line_end` dropped); item and contract come
+  from the first member with each; an anchor the row has is never replaced;
+  an unknown id or an out-of-range `reported-<i>` is skipped.
+
+On origin/main cdf9e2406 (with the file copied in, before the value test was
+added), 5 of the 6 tests then in it fail; the fixed-row test passes there
+because main never groups rows. Each change undone fails at least one test:
+the pass round's judgment, three; the after-pass judgment together with the
+fixed-row exclusion, three (one each of those paths); the anchor fill in the
+pass, one; the stale lines kept, or an item the row has replaced, the value
+test.
+The re-decision counts in `tests/test_new_rows_of_one_defect_one_row.py`,
+`tests/test_set_aside_restating_standing_defect_one_row.py` and
+`tests/test_unanswered_finding_is_a_defect.py` count only sid
+`restatement_judge` (the pass's calls have their own), and a reported group
+lead's re-decision row carries its group's item 0.
+
 ### A defect the re-decision finds is driven while budget remains (#608)
 
 `tests/test_redecided_defects_are_redriven.py` pins DESIGN §8 *Delivery

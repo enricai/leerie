@@ -119,7 +119,9 @@ def test_a_finding_the_judge_finds_a_reported_row_is_that_one_row(
     wk.rejudge = reports
     wk.same = {"prs-0": "reported-0"}
     rec = _redecide(leerie, w, m, e)
-    assert rec["residual_defects"] == [leerie._residual_defect_row(reported)]
+    # The group's one row keeps the finding's item (#1007).
+    assert rec["residual_defects"] == [
+        dict(leerie._residual_defect_row(reported), item=0)]
     assert rec["same_defects"] == {"prs-0": "reported-0"}
 
 
@@ -132,7 +134,9 @@ def test_the_judge_asked_finds_them_different_two_rows(
     wk.rejudge = lambda cwd, prompt: _clean_result(solution_defects=[reported])
     rec = _redecide(leerie, w, m, e)
     assert [r["kind"] for r in rec["residual_defects"]] == ["bug", UNANSWERED]
-    [judge] = [c for c in wk.calls if c["schema_key"] == "restatement_judge"]
+    # The re-decision's call; a pass round asks under its own sid (#1007).
+    [judge] = [c for c in wk.calls if c["schema_key"] == "restatement_judge"
+               and c["sid"] == "restatement_judge"]
     assert '"id": "prs-0"' in judge["prompt"]
 
 

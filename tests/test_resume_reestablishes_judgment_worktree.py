@@ -87,8 +87,9 @@ def test_resume_into_execution_recreates_the_judgment_worktree(
                         lambda *a, **k: None)
     monkeypatch.setattr(leerie, "_stop_for_intent_questions",
                         lambda *a, **k: None)
-    monkeypatch.setattr(leerie, "_apply_set_aside_answers",
-                        lambda *a, **k: None)
+    async def _no_answers(*a, **k):
+        return None
+    monkeypatch.setattr(leerie, "_apply_set_aside_answers", _no_answers)
     monkeypatch.setattr(leerie, "_delivery_recheck_due", lambda *a: False)
     try:
         asyncio.run(leerie._run_phases(

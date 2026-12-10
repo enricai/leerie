@@ -152,8 +152,11 @@ def _reports(*rows: dict):
 
 
 def _judged(wk) -> list[str]:
+    """The re-decision's restatement judge prompts (sid `restatement_judge`);
+    a pass round asks under its own sid (#1007)."""
     return [c["prompt"] for c in wk.calls
-            if c["schema_key"] == "restatement_judge"]
+            if c["schema_key"] == "restatement_judge"
+            and c["sid"] == "restatement_judge"]
 
 
 def test_a_reworded_report_of_a_standing_defect_adds_no_row(

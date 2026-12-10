@@ -588,7 +588,8 @@ def test_a_set_aside_the_task_refuses_stays_open_and_is_driven(
     # Nothing open: no stop, and the after-pass apply adds nothing twice.
     _no_tty(monkeypatch)
     leerie._stop_for_intent_questions(st)
-    leerie._apply_set_aside_answers(st)
+    asyncio.run(leerie._apply_set_aside_answers(
+        st, env["caps"], _models(leerie), _efforts(leerie)))
     assert len(fin["residual_defects"]) == 1
     # The run is unconverged while it is open, and the PR names the ruling.
     assert "set_aside_refused" in leerie._residual_defects_reason(st)
@@ -665,8 +666,10 @@ def test_an_unsettled_set_aside_stops_after_the_pass_and_the_answer_drives_it(
     leerie._absorb_supplied_answers(argparse.Namespace(answers=str(ans)),
                                     st, env["run_dir"])
     leerie._stop_for_intent_questions(st)
-    leerie._apply_set_aside_answers(st)
-    leerie._apply_set_aside_answers(st)
+    asyncio.run(leerie._apply_set_aside_answers(
+        st, env["caps"], _models(leerie), _efforts(leerie)))
+    asyncio.run(leerie._apply_set_aside_answers(
+        st, env["caps"], _models(leerie), _efforts(leerie)))
     (row,) = st.data["conformance"]["_final"]["residual_defects"]
     assert row["kind"] == "set_aside_refused"
     assert "the user answered" in row["why_ships_a_defect"]
@@ -874,7 +877,8 @@ def test_run_phases_asks_where_the_answer_is_needed(leerie):
     assert order == sorted(order)
     tail = src[src.index("await _run_final_conformance("):]
     order = [tail.index(s) for s in (
-        "_stop_for_intent_questions(st)", "_apply_set_aside_answers(st)",
+        "_stop_for_intent_questions(st)",
+        "await _apply_set_aside_answers(st, caps, models, efforts)",
         "await _run_delivery_redrive(")]
     assert order == sorted(order)
     stops = [i for i in range(len(tail))

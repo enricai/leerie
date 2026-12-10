@@ -83862,7 +83862,12 @@ async def _adjudicate_set_asides(st: "State", res: dict,
     `_restatement_links`) that is not the group's first set-aside finding
     (`_restatement_owner`) is decided by that one's question: it is neither
     asked nor rowed, nor returned (DESIGN §9 *Two new rows of one defect
-    are one row*; #886). DESIGN §9, §11."""
+    are one row*; #886). That holds in the pass too, whose rounds ask the
+    same judge (#1007); there a finding in `restated_findings` (its group
+    led by a reported row) is not asked either: that row is its group's one
+    row whatever the answer. A row a group's question adds keeps the typed
+    anchors of the group's other members (`_fill_group_anchors`). DESIGN
+    §9, §11."""
     still_open: list[dict] = []
     for entry in res.get("set_aside") or []:
         if not isinstance(entry, dict):
@@ -83871,12 +83876,27 @@ async def _adjudicate_set_asides(st: "State", res: dict,
         finding = findings.get(fid)
         if finding is None or finding["item"] is None:
             continue
+        owner = _restatement_owner(fid, same_defect, findings)
+        if owner != fid:
+            log(f"  intent: set-aside of {fid} is the same defect as "
+                f"{owner} — "
+                + ("its group's reported row is its one row; not asked"
+                   if not shipping_tree
+                   and owner in (restated_findings or set()) else
+                   "decided by its question, no row of its own"))
+            continue
+        # The group's one row keeps the anchors its members were found at
+        # (#1007).
+        anchors = _group_member_locations(
+            (same_defect or {}).get(fid, ())[1:], res, findings)
+        if not shipping_tree and fid in (restated_findings or set()):
+            # A pass round: the group's reported row is its one row whatever
+            # the answer, so asking could change nothing (#1007).
+            lead = (same_defect or {}).get(fid, ("a reported row",))[0]
+            log(f"  intent: set-aside of {fid} is the same defect as {lead} "
+                "— that reported row is its one row; not asked")
+            continue
         if shipping_tree:
-            owner = _restatement_owner(fid, same_defect, findings)
-            if owner != fid:
-                log(f"  intent: set-aside of {fid} is the same defect as "
-                    f"{owner} — decided by its question, no row of its own")
-                continue
             about = _set_aside_about(st, finding, entry, commit)
             qid = _settled_set_aside_question(st, finding, entry, about)
             if qid is None:
@@ -83898,7 +83918,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                 row = None
                 if not (restated or (isinstance(item, int)
                                      and item in (vetoed_items or set()))):
-                    row = _unsettled_set_aside_defect(finding, entry)
+                    row = _fill_group_anchors(
+                        _unsettled_set_aside_defect(finding, entry), anchors)
                     res["solution_defects"] = [
                         *(res.get("solution_defects") or []), row]
                 still_open.append({"qid": qid, "finding": finding,
@@ -83911,7 +83932,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
             if not restated:
                 res["solution_defects"] = [
                     *(res.get("solution_defects") or []),
-                    _refused_set_aside_defect(st, qid, finding)]
+                    _fill_group_anchors(
+                        _refused_set_aside_defect(st, qid, finding), anchors)]
             st.data["intent_questions"][qid]["driven"] = True
             st.save()
             log(f"  intent: set-aside of {fid} refused — "
@@ -83936,8 +83958,10 @@ async def _adjudicate_set_asides(st: "State", res: dict,
         await _settle_intent_question(st, qid, caps, models, efforts)
         if _intent_decision(st, qid) == "yes":
             # A new list: `res` shares the worker's own (telemetry) list.
-            res["solution_defects"] = [*(res.get("solution_defects") or []),
-                                       _refused_set_aside_defect(st, qid)]
+            res["solution_defects"] = [
+                *(res.get("solution_defects") or []),
+                _fill_group_anchors(_refused_set_aside_defect(st, qid),
+                                    anchors)]
             q["driven"] = True
             st.save()
             log(f"  intent: set-aside of {fid} refused — "
@@ -84027,6 +84051,46 @@ def _finding_location(finding: dict) -> dict:
                else {})}
 
 
+def _group_member_locations(members: Iterable[str], res: dict,
+                            findings: dict[str, dict]) -> list[dict]:
+    """The typed locations of a restatement group's members
+    (`_restatement_groups`), in order: a shown finding's
+    (`_finding_location`), a reported row's (`reported-<i>`, of
+    `res.solution_defects`) as its row keeps it (`_residual_defect_row`)."""
+    reported = res.get("solution_defects") or []
+    out: list[dict] = []
+    for m in members:
+        if m in findings:
+            out.append(_finding_location(findings[m]))
+        elif m.startswith("reported-") and m[9:].isdigit():
+            i = int(m[9:])
+            if i < len(reported) and isinstance(reported[i], dict):
+                out.append(_residual_defect_row(reported[i]))
+    return out
+
+
+def _fill_group_anchors(row: dict, locations: Iterable[dict]) -> dict:
+    """A restatement group's one row (its first member's) with each typed
+    anchor it lacks taken from the first of the other members that has it:
+    a `file` with its lines, a required `item`, the defect `contract`. The
+    row then leaves as any row with those anchors does (DESIGN §9 *Every row
+    the pass adds is asked too*, *A defect's location is typed*; #1007)."""
+    out = dict(row)
+    for loc in locations:
+        path = str(loc.get("file") or "").strip()
+        if path and not str(out.get("file") or "").strip():
+            out["file"] = path
+            for k in ("line", "line_end"):
+                out.pop(k, None)
+                if type(loc.get(k)) is int:
+                    out[k] = loc[k]
+        if type(out.get("item")) is not int and type(loc.get("item")) is int:
+            out["item"] = loc["item"]
+        if out.get("contract") is not True and loc.get("contract") is True:
+            out["contract"] = True
+    return out
+
+
 def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
     """A set-aside of the shipping-tree re-decision whose question the
     resolver left open, as an unfixed solution defect until the operator's
@@ -84097,14 +84161,23 @@ def _refused_set_aside_defect(st: "State", qid: str,
             **_finding_location(f)}
 
 
-def _apply_set_aside_answers(st: "State") -> None:
-    """After the final conformance's stop: a set-aside question decided
-    `yes` that no round drove is added to `_final.residual_defects`, for the
-    delivery re-drive. Idempotent."""
+async def _apply_set_aside_answers(st: "State", caps: dict,
+                                   models: dict[str, str],
+                                   efforts: dict[str, str | None]) -> None:
+    """After the final conformance's stop: each set-aside question decided
+    `yes` that no round drove is a row for `_final.residual_defects`, for
+    the delivery re-drive — asked first, as every row the pass adds is
+    (DESIGN §9 *Every row the pass adds is asked too*; #1007): of the rows
+    the pass recorded and of one another, by the `restatement_judge`
+    (`_restatement_links`, each candidate by its question id). One the judge
+    names a recorded row for adds none; of a group, only its first adds a
+    row, keeping the others' typed anchors (`_fill_group_anchors`). Without
+    a complete answer every row is added. Each is marked `driven`.
+    Idempotent."""
     fin = (st.data.get("conformance") or {}).get("_final")
     if not isinstance(fin, dict):
         return
-    added = 0
+    rows: dict[str, dict] = {}
     for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
         # A question of the shipping-tree re-decision is that record's, not
         # the pass's: `_apply_shipped_set_aside_answers` applies it there.
@@ -84112,13 +84185,35 @@ def _apply_set_aside_answers(st: "State") -> None:
                 or (q.get("context") or {}).get("shipping_tree")
                 or q.get("driven") or _intent_decision(st, qid) != "yes"):
             continue
-        d = _refused_set_aside_defect(st, qid)
-        fin.setdefault("residual_defects", []).append(
-            _residual_defect_row(d))
-        q["driven"] = True
-        added += 1
+        rows[qid] = _residual_defect_row(_refused_set_aside_defect(st, qid))
+    if not rows:
+        return
+    recorded = [d for d in fin.get("residual_defects") or []
+                if isinstance(d, dict)]
+    try:
+        judged, groups = await _restatement_links(
+            st, recorded, rows, caps, models, efforts,
+            sid="restatement_judge-answers")
+    except (WorkerError, subprocess.TimeoutExpired) as e:
+        log(f"  intent: restatement judge gave no answer "
+            f"({_brief_worker_exc(e)}) — every refused set-aside is a row")
+        judged, groups = {}, {}
+    added = 0
+    for qid, row in rows.items():
+        group = groups.get(qid, (qid,))
+        if qid in judged:
+            log(f"  intent: refused set-aside {qid} is the recorded defect "
+                f"defect-{judged[qid]} — no row of its own")
+        elif group[0] != qid:
+            log(f"  intent: refused set-aside {qid} is the same defect as "
+                f"{group[0]} — no row of its own")
+        else:
+            fin.setdefault("residual_defects", []).append(
+                _fill_group_anchors(row, [rows[m] for m in group[1:]]))
+            added += 1
+        st.data["intent_questions"][qid]["driven"] = True
+    st.save()
     if added:
-        st.save()
         log(f"  intent: {added} refused set-aside(s) handed to the delivery "
             "re-drive")
 
@@ -102905,8 +103000,14 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
             log(f"  final conformer round {c_round}: {round_commit[:12]} not "
                 f"brought into the run repository: {e}")
+        # Every row this round would add is asked first, as the
+        # re-decision's are (DESIGN §9 *Every row the pass adds is asked
+        # too*; #1007).
+        restated, groups = await _pass_round_restatements(
+            st, res, shown_findings, caps, models, efforts, c_round)
         await _adjudicate_set_asides(st, res, shown_findings, caps, models,
-                                     efforts, commit=round_commit)
+                                     efforts, restated_findings=restated,
+                                     same_defect=groups, commit=round_commit)
         settled_res = res
         # The one gating axis is part of "clean" here (DESIGN §9, final-tree
         # pass): an unfixed defect is what the remaining rounds are for.
@@ -103570,7 +103671,8 @@ RESTATEMENT_JUDGE_MAX_TURNS = 4
 def _restatement_candidates(res: dict, standing: list[dict],
                             findings: dict[str, dict],
                             vetoed_items: set[int] | frozenset[int]
-                            = frozenset()) -> dict[str, dict]:
+                            = frozenset(), of_pass: bool = False
+                            ) -> dict[str, dict]:
     """Every row the re-decision round `res` would add beside the standing
     defects, by candidate id (DESIGN §9 *Every row a re-decision adds is
     asked first*; #789): `reported-<i>` for each reported `solution_defects`
@@ -103583,17 +103685,26 @@ def _restatement_candidates(res: dict, standing: list[dict],
     which becomes a row of its own; #968).
     Each as the content the judge is shown. Asked of one another as well as
     of the standing defects, so they are collected with none standing too
-    (*Two new rows of one defect are one row*; #886)."""
+    (*Two new rows of one defect are one row*; #886).
+
+    `of_pass` (a round of the pass, `_run_final_conformance`, whose commits
+    ship): a reported row the round fixed is no residual, so no candidate —
+    a set-aside grouped under it would leave with it — and a finding it
+    left unanswered is no row there, so none either (DESIGN §9 *Every row
+    the pass adds is asked too*; #1007)."""
     keys = {_solution_defect_key(d) for d in standing}
     out: dict[str, dict] = {}
     for i, d in enumerate(res.get("solution_defects") or []):
         if (isinstance(d, dict) and str(d.get("where") or "").strip()
                 and str(d.get("concrete_case") or "").strip()
+                and not (of_pass and d.get("fixed") is True)
                 and _solution_defect_key(d) not in keys):
             out[f"reported-{i}"] = _residual_defect_row(d)
     asides = [str(e.get("finding_id") or "").strip()
               for e in res.get("set_aside") or [] if isinstance(e, dict)]
-    for fid in [*asides, *_unanswered_findings(res, findings, vetoed_items)]:
+    unanswered = ([] if of_pass
+                  else _unanswered_findings(res, findings, vetoed_items))
+    for fid in [*asides, *unanswered]:
         f = findings.get(fid)
         if f is None or f["item"] is None or fid in out:
             continue
@@ -103715,7 +103826,8 @@ def _restatement_owner(fid: str, groups: dict[str, tuple[str, ...]] | None,
 async def _restatement_links(st: "State", standing: list[dict],
                              candidates: dict[str, dict], caps: dict,
                              models: dict[str, str],
-                             efforts: dict[str, str | None]
+                             efforts: dict[str, str | None],
+                             sid: str = "restatement_judge"
                              ) -> tuple[dict[str, int],
                                         dict[str, tuple[str, ...]]]:
     """Each candidate's standing defect and the candidates it is one defect
@@ -103728,7 +103840,8 @@ async def _restatement_links(st: "State", standing: list[dict],
     (`_run_checked_loop`); one still incomplete after the rounds is no
     answer, raised as a `WorkerError`, so the re-decision has no verdict
     rather than a row it could not ask about. ({}, {}) when there is nothing
-    to ask."""
+    to ask. `sid` names the call: the re-decision's is the default, a pass
+    round's and the after-pass answers' their own (#1007)."""
     if not candidates or not (standing or len(candidates) > 1):
         return {}, {}
     model = models.get("restatement_judge", MODEL_DEFAULT_PER_WORKER.get(
@@ -103750,8 +103863,7 @@ async def _restatement_links(st: "State", standing: list[dict],
             schema_key="restatement_judge", cwd=_payload_only_cwd(st),
             allowed_tools=PAYLOAD_ONLY_TOOLS,
             max_turns=RESTATEMENT_JUDGE_MAX_TURNS, autonomous=False,
-            caps=caps, st=st, model=model, effort=effort,
-            sid="restatement_judge")
+            caps=caps, st=st, model=model, effort=effort, sid=sid)
 
     def _check(r: dict) -> list[str]:
         return _restatement_issues(r, candidates, len(standing))
@@ -103767,6 +103879,51 @@ async def _restatement_links(st: "State", standing: list[dict],
         raise WorkerError("restatement_judge: no complete answer ("
                           + "; ".join(issues[:3]) + ")")
     return _restatement_groups((out or {}).get("answers") or [], candidates)
+
+
+async def _pass_round_restatements(st: "State", res: dict,
+                                   findings: dict[str, dict], caps: dict,
+                                   models: dict[str, str],
+                                   efforts: dict[str, str | None],
+                                   c_round: int
+                                   ) -> tuple[set[str],
+                                              dict[str, tuple[str, ...]]]:
+    """A pass round's rows asked of one another before they are added
+    (DESIGN §9 *Every row the pass adds is asked too*; #1007): its unfixed
+    reported rows and the shown findings on a required item it sets aside
+    (`_restatement_candidates(of_pass=True)`), of the `restatement_judge`
+    (`_restatement_links`, no standing defects). Each reported row of a
+    group led by another reported row leaves `res.solution_defects` (a new
+    list: `res` shares the worker's own), and the group's first reported
+    row keeps the other members' typed anchors (`_fill_group_anchors`).
+    Returns `(restated, groups)` for `_adjudicate_set_asides`: the set-aside
+    findings whose group is led by a reported row, and the groups. Without a
+    complete answer (a `WorkerError` or timeout) every row is kept: ((set(),
+    {}), logged) — the pass has no earlier verdict to fall back on, and a
+    judge's failure never hides a defect."""
+    try:
+        _judged, groups = await _restatement_links(
+            st, [], _restatement_candidates(res, [], findings, of_pass=True),
+            caps, models, efforts, sid=f"restatement_judge-final-r{c_round}")
+    except (WorkerError, subprocess.TimeoutExpired) as e:
+        log(f"  final conformer round {c_round}: restatement judge gave no "
+            f"answer ({_brief_worker_exc(e)}) — every row is kept")
+        return set(), {}
+    if not groups:
+        return set(), {}
+    rows: list = []
+    for i, d in enumerate(res.get("solution_defects") or []):
+        g = groups.get(f"reported-{i}")
+        if g and g[0] != f"reported-{i}":
+            log(f"  final conformer round {c_round}: reported-{i} is the "
+                f"same defect as {g[0]} — no row of its own")
+            continue
+        rows.append(_fill_group_anchors(d, _group_member_locations(
+            g[1:], res, findings)) if g else d)
+    res["solution_defects"] = rows
+    restated = {c for c, g in groups.items()
+                if c in findings and g[0].startswith("reported-")}
+    return restated, groups
 
 
 def _redecision_moved_by(rd: object, commit: str) -> str:
@@ -104143,8 +104300,12 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             record["change_unread"] = True
         # A reported row the judge names a standing defect for is that
         # defect, which stays as its own row below (#789); one that is not
-        # its group's first member is that member's row (#886).
-        rows = [_residual_defect_row(d)
+        # its group's first member is that member's row (#886), which keeps
+        # the group's other anchors (#1007).
+        rows = [_residual_defect_row(_fill_group_anchors(
+                    d, _group_member_locations(
+                        groups.get(f"reported-{i}", ())[1:], res,
+                        shown_findings)))
                 for i, d in enumerate(res.get("solution_defects") or [])
                 if isinstance(d, dict) and str(d.get("where") or "").strip()
                 and str(d.get("concrete_case") or "").strip()
@@ -113812,7 +113973,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # steps that drive what the final pass left (DESIGN §11); a `yes` is
     # then handed to the delivery re-drive.
     _stop_for_intent_questions(st)
-    _apply_set_aside_answers(st)
+    await _apply_set_aside_answers(st, caps, models, efforts)
     # Delivery gate, second half: mechanically re-verify what the
     # conformer was handed — never trust a fixer's self-report. Spawned
     # when EITHER half of the first pass confirmed something unmet:
