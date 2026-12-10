@@ -133,8 +133,10 @@ def _st(leerie, tmp_path: Path, repo: Path, head: str, **data):
 
 def _checkout(leerie, st, name: str, sha: str, *,
               writer: str | None) -> Path:
-    """A falsifier's ref-less checkout of `sha` at the helper path `name`,
-    the kind `_falsifier_kept_checkout` makes the first time."""
+    """A ref-less checkout of `sha` at the helper path `name`, the kind
+    `_falsifier_kept_checkout` makes for a lane and the run's measurement
+    pool for the confirm (`_probe_checkout`, `measure-clone-<n>`) the first
+    time."""
     wt = leerie._helper_worktree_path(st, name)
     kind = leerie._acceptance_writer_checkout(st, wt, sha, writer=writer)
     assert not kind.startswith("failed"), kind
@@ -1671,7 +1673,7 @@ def gate_env(leerie, tmp_path, monkeypatch):
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     lane = _checkout(leerie, st, "falsifier-lane0", head, writer="falsifier")
-    confirm = _checkout(leerie, st, "falsifier-confirm", head, writer=None)
+    confirm = _checkout(leerie, st, "measure-clone-1", head, writer=None)
     seen_facts = []
 
     def fake_facts(tree, probe, case, **_kw):
@@ -1914,7 +1916,7 @@ def gen_env(leerie, tmp_path):
     head = _git(repo, "rev-parse", "HEAD")
     st = _st(leerie, tmp_path, repo, head)
     lane = _checkout(leerie, st, "falsifier-lane0", head, writer="falsifier")
-    confirm = _checkout(leerie, st, "falsifier-confirm", head, writer=None)
+    confirm = _checkout(leerie, st, "measure-clone-1", head, writer=None)
     p = lane / GEN_PROBE_REL
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(GEN_PROBE_SRC)
@@ -2311,9 +2313,13 @@ class TestRunDeliveryDetection:
         assert "EXECUTED COMMANDS RECORD" not in p0["user_prompt"]
         assert p0["allowed_tools"] == leerie.ACT_TOOLS and p0["autonomous"]
         # Every checkout is kept for the run's next falsifier call (DESIGN
-        # §8 *The falsifier's checkouts are kept too*).
+        # §8 *The falsifier's checkouts are kept too*): the lane, and the
+        # confirm's clone of the run's measurement pool, given back.
         assert all(leerie._helper_worktree_path(st, n).is_dir()
-                   for n in ("falsifier-confirm", "falsifier-lane0"))
+                   for n in ("measure-clone-1", "falsifier-lane0"))
+        assert [(e["path"].name, e["lessees"]) for e in leerie._MEASURE_POOLS[
+            (os.path.realpath(leerie._run_worktrees(st.run_dir)), True)]] == [
+            (leerie._helper_worktree_path(st, "measure-clone-1").name, 0)]
         # The outcome reads the final verdict.
         assert leerie._decide_outcome(st, any_commits=True) == "unconverged"
         assert "1 required item(s) still unmet" in st.data["outcome_reasons"]
@@ -2612,8 +2618,9 @@ def test_falsifier_samples_and_confirm_runs_get_a_fresh_test_database(
     assert not any(k.startswith("PRISMA_USER_CONSENT")
                    for c in fc for k in (c.get("env_extra") or {}))
     # The probe only fails against a database: confirmed means the confirm
-    # checkout's runs carried one, each its own.
-    confirm = leerie._helper_worktree_path(st, "falsifier-confirm").name
+    # checkout's runs (a clone of the run's measurement pool) carried one,
+    # each its own.
+    confirm = leerie._helper_worktree_path(st, "measure-clone-1").name
     keys = [k for t, k in made if t == confirm]
     assert keys and len(set(keys)) == len(keys)
     gate = st.data["delivery_gate"]
@@ -3194,7 +3201,7 @@ def test_the_facts_read_places_the_probe(leerie, tmp_path, monkeypatch):
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     gate_env = types.SimpleNamespace(
-        st=st, confirm=_checkout(leerie, st, "falsifier-confirm",
+        st=st, confirm=_checkout(leerie, st, "measure-clone-1",
                                  head, writer=None))
     src = gate_env.st.run_dir / "probe-src.test.ts"
     src.write_text("describe('m', () => {\n  it('keeps the sum', () => {\n"

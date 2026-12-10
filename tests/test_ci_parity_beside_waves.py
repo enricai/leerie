@@ -289,10 +289,14 @@ def test_the_base_commit_is_read_before_staging_moves(env, monkeypatch):
     assert (rec["gate"], rec["base"]["rc"]) == ("plain", 0)
 
 
-def test_cancelling_removes_the_base_tree_and_saves_nothing(env, monkeypatch):
+def test_cancelling_gives_the_base_tree_back_and_saves_nothing(env,
+                                                               monkeypatch):
     """Real git: a baseline cancelled mid-check (the waves left by a stop)
-    removes its `ci-base` tree, and it is not recorded as done, so a resume
-    runs it again (no check finished, so none is kept)."""
+    gives its tree back to the run's measurement pool — kept, not removed,
+    since #1107 (DESIGN §8 *Leerie's measurement trees are keyed by what
+    they hold, not by who asks*: the next take's move undoes what a cut-short
+    check left) — and it is not recorded as done, so a resume runs it again
+    (no check finished, so none is kept)."""
     leerie, st = env["leerie"], env["st"]
     env["checks"][:] = [_check("build", [PY, "build.py"], kind="build")]
     st.repo_set("base_sha", _git(env["staging"], "rev-parse", "HEAD").strip())
@@ -314,12 +318,18 @@ def test_cancelling_removes_the_base_tree_and_saves_nothing(env, monkeypatch):
             env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
             {"ci_checks": "medium"})
         await gate["started"].wait()
-        assert trees[0].name.endswith("ci-base") and trees[0].is_dir()
+        assert trees[0] == leerie._helper_worktree_path(st, "measure-1")
+        assert trees[0].is_dir()
+        [held] = leerie._measure_pool(st, False)
+        assert held["path"] == trees[0] and held["lessees"] == 1
         await leerie._cancel_ci_parity_baseline(st)
         return task.cancelled()
 
     assert _run(drive()) is True
-    assert not trees[0].exists()
+    # Given back (no lessee left), the tree kept for the next measurement.
+    [e] = leerie._measure_pool(st, False)
+    assert e["path"] == trees[0] and e["lessees"] == 0
+    assert trees[0].is_dir()
     assert "baseline_done" not in st.data["ci_parity"]
     assert "checks" not in st.data["ci_parity"].get("baseline_progress", {})
     assert leerie._ci_parity_baseline_keys(st) == []

@@ -608,9 +608,13 @@ def test_each_cargo_patch_is_verified_in_its_own_consumer_dir(
     assert cwds == [str(lt.tree / "a"), str(lt.tree / "b")]
 
 
+# A measurement-pool tree (`measure-<n>`) is kept across uses, its install
+# (and the link views it reads) with it; it is removed only when a take moves
+# it to a key its install no longer serves, by `_kept_teardown`
+# (`_reuse_or_rebuild_kept_tree`). That removal, like every other, lets the
+# tree's link views go.
 @pytest.mark.parametrize("remove", [
-    "_forget_installs", "_integration_tree_remove", "_ci_teardown",
-    "_remove_acceptance_checkout"])
+    "_forget_installs", "_kept_teardown", "_remove_acceptance_checkout"])
 def test_a_removed_tree_lets_its_link_views_go(leerie, two_repos, tmp_path,
                                                monkeypatch, remove):
     run = tmp_path / "run"
@@ -621,7 +625,7 @@ def test_a_removed_tree_lets_its_link_views_go(leerie, two_repos, tmp_path,
     for v in (gone, kept):
         v.mkdir(parents=True)
     trees = leerie._run_worktrees(run, "beta")
-    removed, other = trees / "integ-x", trees / "staging"
+    removed, other = trees / "measure-1", trees / "staging"
     for t in (removed, other):
         t.mkdir(parents=True)
     monkeypatch.setattr(leerie, "_LINK_VIEW_REFS", {
@@ -632,7 +636,12 @@ def test_a_removed_tree_lets_its_link_views_go(leerie, two_repos, tmp_path,
     monkeypatch.setattr(leerie, "_drop_kept_install_record", lambda _t: None)
     with leerie._bound_repo("beta"):
         fn = getattr(leerie, remove)
-        fn(removed) if remove == "_forget_installs" else fn(st, removed)
+        if remove == "_forget_installs":
+            fn(removed)
+        elif remove == "_kept_teardown":
+            fn(tmp_path / "run-repo.git", removed)
+        else:
+            fn(st, removed)
         asyncio.run(leerie._drop_unheld_link_views(st))
     assert not gone.exists() and kept.is_dir()
     assert leerie._LINK_ENV == {}

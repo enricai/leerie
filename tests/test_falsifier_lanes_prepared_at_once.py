@@ -13,6 +13,7 @@ ran.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 import types
 from pathlib import Path
@@ -34,8 +35,17 @@ def _stub_falsifier(leerie, tmp_path, monkeypatch, *, lanes: int,
         return d
     monkeypatch.setattr(leerie, "_falsifier_kept_checkout", kept_checkout)
 
+    # The confirm checkout is a clone of the run's measurement pool
+    # (`_probe_checkout`): the pool itself is real, only its move is stubbed.
+    async def pool_move(st, repo, wt, sha, **kw):
+        Path(wt).mkdir(parents=True, exist_ok=True)
+        return None
+    monkeypatch.setattr(leerie, "_reuse_or_rebuild_kept_tree", pool_move)
+
     async def deps(tree, st, caps, **kw):
-        name = Path(tree).name
+        # Named by the caller (`falsifier-confirm`, `falsifier-lane<n>`):
+        # the confirm's pool tree is named for what it holds, not for it.
+        name = kw["label_prefix"]
         ev("install-start", name)
         await asyncio.sleep(install_sec[name])
         ev("install-end", name)
@@ -91,7 +101,13 @@ def _drive(leerie, st, caps, items: int) -> tuple[dict, dict]:
             st, caps, {}, {}, sha="0" * 40, normalized=normalized,
             indices=list(range(items)), parts_by_idx={},
             progress=progress), timeout=30)
-    return asyncio.run(go()), progress
+    meta = asyncio.run(go())
+    # The confirm's pool clone is given back, kept, on every exit.
+    pool = leerie._MEASURE_POOLS[(os.path.realpath(
+        leerie._run_worktrees(st.run_dir)), True)]
+    assert [(e["path"].name, e["lessees"]) for e in pool] == [
+        (leerie._helper_worktree_path(st, "measure-clone-1").name, 0)]
+    return meta, progress
 
 
 def _at(events, kind, who) -> float:

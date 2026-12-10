@@ -1,28 +1,30 @@
-"""The base-form check's base-paired confirm worktree (`base-form-base`) is
-kept across a run's base-form confirms and reused with its install in place,
-the same kept-tree machinery B*'s `confirm-base` worktree, the re-drive's
-`redrive-base` worktree and the held-out evaluation tree use (DESIGN §9 *The
+"""The base-form check's base-paired confirm tree (a tree of the run's
+measurement pool, `measure-<n>`; formerly its own disposable, then kept,
+`base-form-base`) is kept across a run's base-form confirms and reused with
+its install in place, the same kept-tree machinery B*'s confirm, the
+re-drive's confirm and the held-out evaluation tree use (DESIGN §9 *The
 base-form check's base confirm worktree is kept too*; §8 *A view moves to the
-next tip when the install's inputs are unchanged*).
+next tip when the install's inputs are unchanged*, *Leerie's measurement trees
+are keyed by what they hold, not by who asks*).
 
-Driven through the real `_base_form_regressions` (which passes `reuse=True`)
-and the real `_confirm_against_base`, over a real git repository whose base had
+Driven through the real `_base_form_regressions` and the real
+`_confirm_against_base`, over a real git repository whose base had
 a test-case file the run's commit modified — so the real `_base_form_files` and
 `_base_form_place` run and a candidate reaches `_confirm_against_base`. Only
 `_capture_failing_test_ids` is stubbed — so no Landlock sandbox and no worker
 runs — and it is stubbed to a *function of the base tree's on-disk state*, so
 verdict-identity across confirms is a real test of outcome-identity.
 
-`base-form-base` has both base-commit shapes the mechanism already covers: its
-`base_sha` is the run's fixed base for the existing-behaviour and
-base-form-fixed callers (like B*'s `confirm-base`) and a round's `pre_sha` for
-the acceptance ratchet (like the re-drive's `redrive-base`). This file pins,
+The base-form confirm has both base-commit shapes the mechanism already
+covers: its `base_sha` is the run's fixed base for the existing-behaviour and
+base-form-fixed callers (like B*'s confirm) and a round's `pre_sha` for the
+acceptance ratchet (like the re-drive's confirm). This file pins,
 on top of the shared kept-tree guarantees (install-key guard and
 `_install_intact` re-check in `tests/test_eval_tree_reuse.py`, the confirm
 wiring in `tests/test_confirm_base_reuse.py`, the moved-base property in
-`tests/test_redrive_base_reuse.py`), that `_base_form_regressions` opts into
-reuse and keeps the worktree with an identical verdict across confirms, for
-both a fixed and a moved `before`.
+`tests/test_redrive_base_reuse.py`), that `_base_form_regressions` keeps the
+pool tree with an identical verdict across confirms, for both a fixed and a
+moved `before`.
 """
 from __future__ import annotations
 
@@ -101,7 +103,7 @@ def env(leerie, tmp_path, monkeypatch):
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
               leerie._DEPS_REUSED,
-              leerie._INSTALL_OUTPUTS):
+              leerie._INSTALL_OUTPUTS, leerie._MEASURE_POOLS):
         d.clear()
 
 
@@ -175,7 +177,7 @@ def test_reuse_keeps_the_base_install_across_base_form_confirms(
     (mtime unchanged, count unchanged: not run again, #701), and the verdict is
     identical — outcome-identity on the reused tree."""
     st, staging, base, after, caps = env
-    wt = leerie._helper_worktree_path(st, "base-form-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
 
     r1 = _baseform(leerie, st, caps, staging, base)
     assert _changed(r1) == ["t_pin"]           # base passes it, final fails it
@@ -203,7 +205,7 @@ def test_a_moved_before_with_unchanged_inputs_reuses(
     just checks the tree out at the new commit (reach_of narrows to the files
     the round reaches, as the ratchet caller passes)."""
     st, staging, base, after, caps = env
-    wt = leerie._helper_worktree_path(st, "base-form-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
 
     r1 = _baseform(leerie, st, caps, staging, base)
     assert _changed(r1) == ["t_pin"]
@@ -236,7 +238,7 @@ def test_a_moved_before_with_a_changed_manifest_reinstalls(
     tree is remade and the deps installed afresh — reuse never serves a stale
     install for a base whose inputs differ."""
     st, staging, base, after, caps = env
-    wt = leerie._helper_worktree_path(st, "base-form-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
     _baseform(leerie, st, caps, staging, base)
     same = pin(_dep(wt))
 
@@ -257,7 +259,7 @@ def test_no_cross_confirm_state_leaks_into_the_next(leerie, env, observed):
     next confirm: the move checks the tree out --detach --force and cleans it
     before reusing, so each base side runs on a pristine checkout."""
     st, staging, base, after, caps = env
-    wt = leerie._helper_worktree_path(st, "base-form-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
     _baseform(leerie, st, caps, staging, base)
 
     # Residue a prior base rerun left on the kept tree on disk.
@@ -284,12 +286,14 @@ class _Stop(Exception):
     pass
 
 
-def test_the_base_form_caller_opts_into_reuse(leerie, env, monkeypatch):
-    """The production wiring: `_base_form_regressions` passes `reuse=True` (and
-    `worktree="base-form-base"`, `base_sha=before`) to `_confirm_against_base`,
-    so a run's base-form confirms keep the tree. Driven through the real
-    caller, capturing the kwargs the confirm is called with — not a source
-    scan."""
+def test_the_base_form_caller_confirms_against_before(leerie, env, monkeypatch):
+    """The production wiring: `_base_form_regressions` passes
+    `base_sha=before` to `_confirm_against_base` and names no tree of its own
+    — the tree is the pool's, chosen by commit (the old
+    `worktree="base-form-base"` / `reuse=True` kwargs no longer exist; keeping
+    the tree is pinned above through the real confirm). Driven through the
+    real caller, capturing the kwargs the confirm is called with — not a
+    source scan."""
     st, staging, base, after, caps = env
     captured: dict = {}
 
@@ -306,6 +310,5 @@ def test_the_base_form_caller_opts_into_reuse(leerie, env, monkeypatch):
     monkeypatch.setattr(leerie, "_confirm_against_base", _fake_cab)
     with pytest.raises(_Stop):
         _baseform(leerie, st, caps, staging, base)
-    assert captured.get("worktree") == "base-form-base"
-    assert captured.get("reuse") is True
+    assert "worktree" not in captured and "reuse" not in captured
     assert captured.get("base_sha") == base

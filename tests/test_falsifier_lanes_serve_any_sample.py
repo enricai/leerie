@@ -13,8 +13,10 @@ gates (a fixed verdict) and the checkouts around them are stand-ins.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 import types
+from pathlib import Path
 
 U = 0.15  # one unit of a sample's length, in seconds
 
@@ -40,6 +42,13 @@ def _schedule_stubs(leerie, tmp_path, monkeypatch, *, lanes: int, k: int,
     async def restore(*a, **kw):
         return None
     monkeypatch.setattr(leerie, "_falsifier_kept_checkout", kept_checkout)
+
+    # The confirm checkout is a clone of the run's measurement pool
+    # (`_probe_checkout`): the pool itself is real, only its move is stubbed.
+    async def pool_move(st, repo, wt, sha, **kw):
+        Path(wt).mkdir(parents=True, exist_ok=True)
+        return None
+    monkeypatch.setattr(leerie, "_reuse_or_rebuild_kept_tree", pool_move)
     monkeypatch.setattr(leerie, "_ensure_worktree_deps", deps)
     monkeypatch.setattr(leerie, "_restore_tree", restore)
     monkeypatch.setattr(leerie, "_ts_resolvable", lambda *a, **kw: True)
@@ -100,7 +109,12 @@ def _drive(leerie, st, caps, items: int) -> tuple[float, dict]:
             indices=list(range(items)), parts_by_idx={}, progress=progress,
             persist=None)
         return time.monotonic() - t0
-    return asyncio.run(go()), progress["items"]
+    took = asyncio.run(go())
+    # Every measurement-pool tree the call took is given back, kept.
+    pool = leerie._MEASURE_POOLS.get((os.path.realpath(
+        leerie._run_worktrees(st.run_dir)), True), [])
+    assert all(e["lessees"] == 0 for e in pool), pool
+    return took, progress["items"]
 
 
 def _peak(events) -> int:

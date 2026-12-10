@@ -8144,9 +8144,10 @@ _WORKTREE_ADD_LOCK_WAIT_SEC = 120.0
 
 
 def _helper_worktree_path(st: "State", name: str) -> Path:
-    """`<run-dir>/worktrees/<run-id[:12]>-<name>`: a helper worktree
-    (`confirm-base`, `acceptance-eval`, `redrive-base`, a CI or integration
-    tree, a writer or falsifier checkout) named like a subtask's, so its
+    """`<run-dir>/worktrees/<run-id[:12]>-<name>`: a helper worktree (a
+    tree of the run's measurement pool, `measure-<n>` / `measure-clone-<n>`,
+    a writer's or falsifier lane's checkout, a judge's) named like a
+    subtask's, so its
     admin entry never competes with another run's for one name (DESIGN §6
     *Never a repository-global git operation*). The run directory's own
     name is the run id, as for `_subtask_worktree_path`."""
@@ -64938,7 +64939,7 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                                 final_tree: str, cmd: str,
                                 candidates: list[str],
                                 id_files: dict[str, str | None], label: str,
-                                log_path: Path, worktree: str,
+                                log_path: Path,
                                 deps_label: str, deps_log: str,
                                 run_prefix: str, confirm_label: str,
                                 intermittent: Iterable[str] = (),
@@ -64948,24 +64949,23 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                                 remove_final: tuple[str, ...] = (),
                                 messages: dict[str, list[str]] | None = None,
                                 say_unavailable: bool = False,
-                                reuse: bool = False,
                                 memoize: bool = True,
                                 base_reports: list | None = None,
                                 final_observed: "_SideResult | None" = None,
                                 final_reports: list | None = None
                                 ) -> dict:
     """One base-paired test confirm (DESIGN §9 *Which failures are new*):
-    `candidates`, failing on `final_tree`, rerun against a worktree at
-    `base_sha` (`_helper_worktree_path(st, worktree)`), its dependencies
-    installed. With `reuse` (the `confirm-base` caller, the `redrive-base`
-    caller `_redrive_new_failures`, and the `base-form-base` caller
-    `_base_form_regressions`) that worktree is a
-    kept tree moved to `base_sha` with its install reused when the install
-    key there is unchanged (`_reuse_or_rebuild_kept_tree`; DESIGN §9 *The
+    `candidates`, failing on `final_tree`, rerun against a tree of the run's
+    measurement pool at `base_sha` (`_measurement_tree_at`: a tree already
+    at that commit when one is free, else one moved there with its install
+    reused when the install key there is unchanged; DESIGN §8 *Leerie's
+    measurement trees are keyed by what they hold, not by who asks*; §9 *The
     base confirm worktree is kept across the run's confirms*, *The delivery
     re-drive's base confirm worktree is kept too*, *The base-form check's base
-    confirm worktree is kept too*) and is kept for
-    the run; without it the worktree is disposable, removed on every exit.
+    confirm worktree is kept too*), its dependencies installed, held while
+    the reruns run and given back on every exit — whichever caller asks
+    (B*'s confirm, `_redrive_new_failures`, `_base_form_regressions`, the
+    run-written cases' base status).
     No base checkout, or one
     whose install failed, gives every candidate `no_verdict` — never
     `pre_existing` (DESIGN §9 *A failed install is no measurement*); with
@@ -65014,16 +65014,6 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     the head decides, in the same measurement*) passes `final_observed`
     None and `final_reports`, a list each final rerun appends the same
     `(units, cases, case_files)` to."""
-    wt = _helper_worktree_path(st, worktree)
-
-    def _teardown() -> None:
-        subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree",
-                        "remove", "--force", str(wt)], capture_output=True,
-                       check=False)
-        _rmtree_owned(wt)
-        _DEPS_INSTALLED.discard(os.path.realpath(wt))
-        _release_link_views(wt)
-
     weak = set(intermittent)
     memo_key = _base_verdict_memo_key(base_sha, cmd, replace, remove_base)
     # Kept base reruns this confirm has used, per candidate: one count for
@@ -65047,24 +65037,21 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     final_messages: dict[str, list[str]] = {}
 
     async def _dispatch(cands: list[str]) -> dict:
-        if not reuse:
-            _teardown()
+        lease: dict | None = None
         try:
             if not base_sha:
                 no_worktree = True
-            elif reuse:
-                # Keep the base worktree for the run and move it to base_sha
-                # with its install reused when the key is unchanged; only the
-                # first confirm against this base installs cold (DESIGN §9
-                # *The base confirm worktree is kept across the run's
-                # confirms*). A None return is a reused intact install; a
-                # non-zero add is no base worktree.
-                add = await _reuse_or_rebuild_kept_tree(
-                    st, _run_repo(st), wt, base_sha)
-                no_worktree = add is not None and add.returncode != 0
             else:
-                add = await _worktree_add_detached_async(st, wt, base_sha)
-                no_worktree = add.returncode != 0
+                # A tree of the run's measurement pool at the base: one a
+                # merge check, an evaluation or another confirm already
+                # installed there when free, else one moved there with its
+                # install reused when the key is unchanged (DESIGN §8
+                # *Leerie's measurement trees are keyed by what they hold,
+                # not by who asks*). A None add is a reused intact install;
+                # a non-zero one is no base worktree.
+                lease, add = await _measurement_tree_at(st, base_sha)
+                no_worktree = add is not None and add.returncode != 0
+            wt = lease["path"] if lease is not None else None
             installed = (not no_worktree
                          and await _ensure_worktree_deps(
                              str(wt), st, caps, log_path=log_path,
@@ -65180,11 +65167,10 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                     confirm=_pass, per_file=_rerun_cost_or_default(st)[1])
             return await _pass(None, list(cands), caps, None)
         finally:
-            # A kept base worktree (`reuse`) persists for the run and is
-            # moved/cleaned on the next confirm, reaped with the run's
-            # worktrees; a disposable one is removed on every exit.
-            if not reuse:
-                _teardown()
+            # Given back to the pool, its checkout and install in place for
+            # the next measurement at that commit.
+            if lease is not None:
+                _release_measurement_tree(lease)
 
     all_cands = sorted(set(candidates))
     memoed = ({c for c in all_cands if _base_verdict_cached(st, memo_key, c)}
@@ -65255,8 +65241,9 @@ async def _measure_scoped_base(st: "State", caps: dict, files: Iterable[str],
     recorded for the base commit is run on it with the same scoped runner,
     once, and kept in the bound repository's `scoped_base` (`_repo_record`).
     A baseline measurement —
-    `worker_timeout_sec`, as the final measurement it pairs with — in the
-    kept `confirm-base` tree B* reuses. A file the base lacks is recorded
+    `worker_timeout_sec`, as the final measurement it pairs with — in a
+    tree of the run's measurement pool at the base (`_measurement_tree_at`),
+    the one B*'s confirms there take. A file the base lacks is recorded
     `absent`; one whose measurement gave no verdict, with its reason, kept
     in state when the same run would give none again, else only for this
     process (`_SCOPED_BASE_MISSES`)."""
@@ -65275,66 +65262,73 @@ async def _measure_scoped_base(st: "State", caps: dict, files: Iterable[str],
                   - {f for (s, f) in _SCOPED_BASE_MISSES if s == sha})
     if not need:
         return
-    wt = _helper_worktree_path(st, "confirm-base")
-    add = await _reuse_or_rebuild_kept_tree(st, _run_repo(st), wt, sha)
+    # A tree of the run's measurement pool at the base (DESIGN §8 *Leerie's
+    # measurement trees are keyed by what they hold, not by who asks*),
+    # held while the files are measured there.
+    lease, add = await _measurement_tree_at(st, sha)
+    wt = lease["path"]
     if add is not None and add.returncode != 0:
+        _release_measurement_tree(lease)
         for f in need:
             _SCOPED_BASE_MISSES[(sha, f)] = "no base checkout"
         log(f"  scoped-base: could not check out the base {sha[:12]} — "
             f"{len(need)} test file(s) have no verdict there")
         return
-    present = [f for f in need if (wt / f).is_file()]
-    for f in need:
-        if f not in present:
-            rec["files"][f] = {"measured": False, "absent": True}
-    cmd = _acceptance_cmd(st, present, str(wt)) if present else None
-    if present and not cmd:
-        for f in present:
-            rec["files"][f] = {"measured": False,
-                               "reason": "no scoped runner"}
-        log(f"  scoped-base: no scoped runner renders the {len(present)} "
-            "test file(s) on the base — no verdict there")
-    elif present:
-        res = (await _measure_axes(
-            str(wt), {"tests": cmd}, st, caps, log_path=log_path,
-            verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
-            label_prefix=f"{label}-scoped-base", log_prefix="scoped-base",
-            failing_ids_axes={"tests"}))["tests"]
-        ids = res.get("failing_ids")
-        if _axis_measured(res) and isinstance(ids, list):
-            by_file = res.get("failing_id_files") or {}
+    try:
+        present = [f for f in need if (wt / f).is_file()]
+        for f in need:
+            if f not in present:
+                rec["files"][f] = {"measured": False, "absent": True}
+        cmd = _acceptance_cmd(st, present, str(wt)) if present else None
+        if present and not cmd:
             for f in present:
-                rec["files"][f] = {"measured": True}
-            known = set(rec["failing_ids"])
-            for i in ids:
-                if i not in known:
-                    rec["failing_ids"].append(i)
-                    known.add(i)
-                rec["failing_id_files"][i] = by_file.get(i)
-            log(f"  scoped-base: measured {len(present)} test file(s) of the "
-                f"scoped replacement on the base {sha[:12]} — {len(ids)} "
-                "failing test(s) there")
-        else:
-            reason = ("no report" if _axis_measured(res)
-                      else _unmeasured_reason_text(res))
-            # Not a fact about these files: the same run may give a verdict
-            # (DESIGN §9 *A failed install is no measurement*). A timeout is
-            # one under its budget only: `_measure_axes` keeps it keyed by
-            # the budget, so a resume with the same budget does not run it
-            # again and a larger one does (*A timeout is no verdict*).
-            transient = bool(res.get("deps_failed")
-                             or _axis_launch_failed(res)
-                             or _axis_timed_out(res)
-                             or res.get("unmeasured_reason")
-                             == "resource_killed")
-            for f in present:
-                if transient:
-                    _SCOPED_BASE_MISSES[(sha, f)] = reason
-                else:
-                    rec["files"][f] = {"measured": False, "reason": reason}
-            log(f"  scoped-base: {len(present)} test file(s) of the scoped "
-                f"replacement have no verdict on the base {sha[:12]} "
-                f"({reason})")
+                rec["files"][f] = {"measured": False,
+                                   "reason": "no scoped runner"}
+            log(f"  scoped-base: no scoped runner renders the {len(present)} "
+                "test file(s) on the base — no verdict there")
+        elif present:
+            res = (await _measure_axes(
+                str(wt), {"tests": cmd}, st, caps, log_path=log_path,
+                verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+                label_prefix=f"{label}-scoped-base", log_prefix="scoped-base",
+                failing_ids_axes={"tests"}))["tests"]
+            ids = res.get("failing_ids")
+            if _axis_measured(res) and isinstance(ids, list):
+                by_file = res.get("failing_id_files") or {}
+                for f in present:
+                    rec["files"][f] = {"measured": True}
+                known = set(rec["failing_ids"])
+                for i in ids:
+                    if i not in known:
+                        rec["failing_ids"].append(i)
+                        known.add(i)
+                    rec["failing_id_files"][i] = by_file.get(i)
+                log(f"  scoped-base: measured {len(present)} test file(s) of the "
+                    f"scoped replacement on the base {sha[:12]} — {len(ids)} "
+                    "failing test(s) there")
+            else:
+                reason = ("no report" if _axis_measured(res)
+                          else _unmeasured_reason_text(res))
+                # Not a fact about these files: the same run may give a verdict
+                # (DESIGN §9 *A failed install is no measurement*). A timeout is
+                # one under its budget only: `_measure_axes` keeps it keyed by
+                # the budget, so a resume with the same budget does not run it
+                # again and a larger one does (*A timeout is no verdict*).
+                transient = bool(res.get("deps_failed")
+                                 or _axis_launch_failed(res)
+                                 or _axis_timed_out(res)
+                                 or res.get("unmeasured_reason")
+                                 == "resource_killed")
+                for f in present:
+                    if transient:
+                        _SCOPED_BASE_MISSES[(sha, f)] = reason
+                    else:
+                        rec["files"][f] = {"measured": False, "reason": reason}
+                log(f"  scoped-base: {len(present)} test file(s) of the scoped "
+                    f"replacement have no verdict on the base {sha[:12]} "
+                    f"({reason})")
+    finally:
+        _release_measurement_tree(lease)
     st.save()
 
 
@@ -65524,11 +65518,11 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
         return await _confirm_against_base(
             st, caps, base_sha=base_sha, final_tree=staging, cmd=cmd,
             candidates=all_cand, id_files=id_files, label=label,
-            log_path=log_path, worktree="confirm-base",
+            log_path=log_path,
             deps_label=f"{label}-base", deps_log="confirm", run_prefix=label,
             confirm_label=label,
             intermittent=[c for c in all_cand if c not in cand],
-            messages=messages, say_unavailable=True, reuse=True)
+            messages=messages, say_unavailable=True)
 
     # The candidates the run itself failed are confirmed first: a tree they
     # already reject is one no discovery can decide anything more about
@@ -67133,29 +67127,24 @@ def _ci_final_unmet(record: dict) -> list[dict]:
             if isinstance(u, dict)]
 
 
-async def _ci_worktree(st: "State", name: str, sha: str, *,
-                       reuse: bool = False) -> Path | None:
-    """The CI-parity helper worktree `name` at `sha`, or None when it could
-    not be made. Without `reuse` it is made afresh (`ci-base`,
-    `ci-browser`: one use per process) and its caller tears it down. With
-    `reuse` (`ci-round`, `ci-round-pre`, `ci-final`, `ci-confirm-base`) it
-    is a kept tree, moved to `sha` with its install reused when the install
-    key there is unchanged (`_reuse_or_rebuild_kept_tree`; DESIGN §9 *The
-    merge checks' trees are kept too*), and its caller leaves it for the
-    next use; it is reaped with the run's worktrees."""
-    wt = _helper_worktree_path(st, name)
-    if reuse:
-        r = await _reuse_or_rebuild_kept_tree(st, _run_repo(st), wt, sha)
-        if r is None:
-            return wt
-    else:
-        _ci_teardown(st, wt)
-        r = await _worktree_add_detached_async(st, wt, sha)
-    if r.returncode != 0:
+async def _ci_worktree(st: "State", name: str, sha: str) -> dict | None:
+    """A tree of the run's measurement pool at `sha` for CI parity's `name`
+    use (`ci-base`, `ci-browser`, `ci-round`, `ci-round-pre`, `ci-final`,
+    `ci-confirm-base`, `item-commands` — the caller, never the tree's
+    name): `_measurement_tree_at`, so a commit another measurement already
+    installed is the tree it takes, moved there with its install kept when
+    the install key is unchanged (DESIGN §8 *Leerie's measurement trees are
+    keyed by what they hold, not by who asks*; §9 *The merge checks' trees
+    are kept too*). Returns the pool entry, whose `path` is the tree, held
+    until the caller's `_release_measurement_tree`; None, logged and given
+    back, when the tree could not be made."""
+    lease, r = await _measurement_tree_at(st, sha)
+    if r is not None and r.returncode != 0:
+        _release_measurement_tree(lease)
         log(f"  ci parity: could not create the {name} worktree at "
             f"{sha[:12]}: {r.stderr.strip()[:200]}")
         return None
-    return wt
+    return lease
 
 
 def _ci_runs_db_reset(argv: Iterable | None, patterns: list[str]) -> bool:
@@ -67170,14 +67159,6 @@ def _ci_runs_db_reset(argv: Iterable | None, patterns: list[str]) -> bool:
 
 def _ci_requires_db(rec: dict) -> bool:
     return "database" in (rec.get("requires") or [])
-
-
-def _ci_teardown(st: "State", wt: Path) -> None:
-    subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree", "remove",
-                    "--force", str(wt)], capture_output=True, check=False)
-    _rmtree_owned(wt)
-    _DEPS_INSTALLED.discard(os.path.realpath(wt))
-    _release_link_views(wt)
 
 
 async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
@@ -67839,10 +67820,11 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
         return
     rec: dict = {**cand, "viable": False}
     ci["browser_suite"] = rec
-    wt = await _ci_worktree(st, "ci-browser", base_sha)
-    if wt is None:
+    lease = await _ci_worktree(st, "ci-browser", base_sha)
+    if lease is None:
         rec["base"] = {"why": "no base worktree"}
         return
+    wt = lease["path"]
     try:
         await _ci_prepare(wt, [_browser_suite_rec(cand)], st, caps,
                           "browser")
@@ -67888,7 +67870,7 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
         rec["viable"] = counts["passed"] > 0
         _ci_baseline_progress_keep(st, base_sha, "browser_suite", rec)
     finally:
-        _ci_teardown(st, wt)
+        _release_measurement_tree(lease)
     log(f"  ci parity: browser suite {cand['check_id']} at the baseline: "
         f"{rec['base']} -> "
         + ("offered to the run" if rec["viable"]
@@ -68048,7 +68030,8 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
     its plain check runs*). No tree at the base: `ci["skipped"]`, nothing
     selected."""
     base_sha = ci["base_sha"]
-    wt = await _ci_worktree(st, "ci-base", base_sha) if checks else None
+    lease = await _ci_worktree(st, "ci-base", base_sha) if checks else None
+    wt = lease["path"] if lease is not None else None
     if checks and wt is None:
         ci["skipped"] = f"no base worktree at {str(base_sha)[:12]}"
         ci["checks"] = []
@@ -68209,8 +68192,8 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                    else ""))
             _ci_baseline_progress_keep(st, base_sha, "check", r)
     finally:
-        if wt is not None:
-            _ci_teardown(st, wt)
+        if lease is not None:
+            _release_measurement_tree(lease)
     # The repository's browser suite, when it declares one: offered to the
     # falsifier and the observability judge once it ran here (DESIGN §8 *A
     # repository's browser suite is a channel the run provisions*). Its
@@ -68516,95 +68499,99 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
         log(f"  ci parity: {len(raw)} check(s) on {sha[:12]} read from "
             "their kept measurement, not run again: " + ", ".join(
                 f"{i} ({by})" for i, by in final["read"].items()))
-    wt: Path | None = None
-    if run_recs:
-        wt = await _ci_worktree(st, "ci-final", sha, reuse=True)
-        if wt is None:
-            final["skipped"] = "no final worktree"
-            ci["final"] = final
-            st.save()
-            return []
-    red: list[str] = []
-    # `ci-final` is kept for the run and moved by its next use
-    # (`_ci_worktree(reuse=True)`), never torn down here.
-    if wt is not None:
-        prep = await _ci_prepare(wt, run_recs, st, caps, "final")
-        ran = await _ci_measure(st, caps, wt, run_recs, label="final")
-        _ci_remember(st, sha, ran, "the final pass", prep)
-        raw.update(ran)
-    for r in recs:
-        got = (raw or {}).get(r["id"]) or {}
-        res: dict = {}
-        if r.get("gate"):
-            res.update({k: got.get(k) for k in ("rc", "dirty",
-                                                "duration_sec")})
-            if not got.get("passed"):
-                red.append(r["id"])
-        if r.get("ratchet") == "diagnostic" and got.get("strict_unmeasured"):
-            # Read nothing, so compared with nothing: no verdict here, never
-            # "no new diagnostics" (DESIGN §9 *A merge check's run that
-            # gives no measurement is no verdict*).
-            res["strict_rc"] = got.get("strict_rc")
-            res["strict_unmeasured"] = got["strict_unmeasured"]
-            final["unmeasured"].append(
-                {"id": r["id"], "why": got["strict_unmeasured"]})
-        elif r.get("ratchet") == "diagnostic":
-            new = _ci_new_diagnostics(
-                r, got.get("diagnostics") or {},
-                (r.get("base") or {}).get("diagnostics") or {}, touched)
-            res["strict_rc"] = got.get("strict_rc")
-            res["new_diagnostics"] = new[:_CI_DIAG_LIMIT]
-            if new:
+    # A tree of the run's measurement pool at `sha` (DESIGN §8 *Leerie's
+    # measurement trees are keyed by what they hold, not by who asks*),
+    # held through the checks and their B* confirm, which reruns them in it.
+    lease = await _ci_worktree(st, "ci-final", sha) if run_recs else None
+    if run_recs and lease is None:
+        final["skipped"] = "no final worktree"
+        ci["final"] = final
+        st.save()
+        return []
+    wt = lease["path"] if lease is not None else None
+    try:
+        red: list[str] = []
+        if wt is not None:
+            prep = await _ci_prepare(wt, run_recs, st, caps, "final")
+            ran = await _ci_measure(st, caps, wt, run_recs, label="final")
+            _ci_remember(st, sha, ran, "the final pass", prep)
+            raw.update(ran)
+        for r in recs:
+            got = (raw or {}).get(r["id"]) or {}
+            res: dict = {}
+            if r.get("gate"):
+                res.update({k: got.get(k) for k in ("rc", "dirty",
+                                                    "duration_sec")})
+                if not got.get("passed"):
+                    red.append(r["id"])
+            if r.get("ratchet") == "diagnostic" and got.get("strict_unmeasured"):
+                # Read nothing, so compared with nothing: no verdict here, never
+                # "no new diagnostics" (DESIGN §9 *A merge check's run that
+                # gives no measurement is no verdict*).
+                res["strict_rc"] = got.get("strict_rc")
+                res["strict_unmeasured"] = got["strict_unmeasured"]
+                final["unmeasured"].append(
+                    {"id": r["id"], "why": got["strict_unmeasured"]})
+            elif r.get("ratchet") == "diagnostic":
+                new = _ci_new_diagnostics(
+                    r, got.get("diagnostics") or {},
+                    (r.get("base") or {}).get("diagnostics") or {}, touched)
+                res["strict_rc"] = got.get("strict_rc")
+                res["new_diagnostics"] = new[:_CI_DIAG_LIMIT]
+                if new:
+                    final["unmet"].append({
+                        "id": r["id"], "kind": r.get("kind"),
+                        "why": "new_diagnostics",
+                        "argv": r.get("strict_argv"), "cwd": r.get("cwd"),
+                        "diagnostics": new[:_CI_DIAG_LIMIT]})
+            if r.get("ratchet") == "coverage":
+                pcts = got.get("coverage") or {}
+                fired = _ci_coverage_fired(r, pcts, touched, eps)
+                res.update({"rc": got.get("rc"), "coverage": pcts,
+                            "fired": fired})
+                if fired:
+                    final["unmet"].append({
+                        "id": r["id"], "kind": "coverage",
+                        "why": "coverage_ratchet", "argv": r.get("argv"),
+                        "cwd": r.get("cwd"), "thresholds": fired})
+            final["results"][r["id"]] = res
+        if red and wt is not None:
+            verdict = await _ci_confirm_red(
+                st, caps, base_sha, wt,
+                [x for x in recs if x["id"] in red],
+                durations={i: final["results"][i]["duration_sec"]
+                           for i in red if final["results"].get(i, {})
+                           .get("duration_sec") is not None})
+            final["b_star"] = verdict
+            final["budget_short_unsettled"] = list(
+                verdict.get("budget_short_unsettled") or [])
+            if verdict.get("sized_out"):
+                final["sized_out"] = list(verdict["sized_out"])
+            final["resource_affected"] = list(
+                verdict.get("resource_affected") or [])
+            final["pre_existing"] = list(
+                verdict.get("pre_existing") or [])
+            final["no_verdict"] = list(verdict.get("no_verdict") or [])
+            if final["budget_short_unsettled"]:
+                # Named in the shipping tree's unmeasured reason (#532).
+                final["budget_sec"] = float(caps.get(
+                    "confirm_budget_sec", DEFAULT_CAPS["confirm_budget_sec"]))
+            by_id = {x["id"]: x for x in recs}
+            for cid in verdict.get("new") or []:
+                rr = by_id[cid]
+                # Where the check's own run says the fault is (DESIGN §9 *The
+                # repository's own merge checks run too*, step 5): the note
+                # routes by it and the run-added test rule reads it (#700).
                 final["unmet"].append({
-                    "id": r["id"], "kind": r.get("kind"),
-                    "why": "new_diagnostics",
-                    "argv": r.get("strict_argv"), "cwd": r.get("cwd"),
-                    "diagnostics": new[:_CI_DIAG_LIMIT]})
-        if r.get("ratchet") == "coverage":
-            pcts = got.get("coverage") or {}
-            fired = _ci_coverage_fired(r, pcts, touched, eps)
-            res.update({"rc": got.get("rc"), "coverage": pcts,
-                        "fired": fired})
-            if fired:
-                final["unmet"].append({
-                    "id": r["id"], "kind": "coverage",
-                    "why": "coverage_ratchet", "argv": r.get("argv"),
-                    "cwd": r.get("cwd"), "thresholds": fired})
-        final["results"][r["id"]] = res
-    if red and wt is not None:
-        verdict = await _ci_confirm_red(
-            st, caps, base_sha, wt,
-            [x for x in recs if x["id"] in red],
-            durations={i: final["results"][i]["duration_sec"]
-                       for i in red if final["results"].get(i, {})
-                       .get("duration_sec") is not None})
-        final["b_star"] = verdict
-        final["budget_short_unsettled"] = list(
-            verdict.get("budget_short_unsettled") or [])
-        if verdict.get("sized_out"):
-            final["sized_out"] = list(verdict["sized_out"])
-        final["resource_affected"] = list(
-            verdict.get("resource_affected") or [])
-        final["pre_existing"] = list(
-            verdict.get("pre_existing") or [])
-        final["no_verdict"] = list(verdict.get("no_verdict") or [])
-        if final["budget_short_unsettled"]:
-            # Named in the shipping tree's unmeasured reason (#532).
-            final["budget_sec"] = float(caps.get(
-                "confirm_budget_sec", DEFAULT_CAPS["confirm_budget_sec"]))
-        by_id = {x["id"]: x for x in recs}
-        for cid in verdict.get("new") or []:
-            rr = by_id[cid]
-            # Where the check's own run says the fault is (DESIGN §9 *The
-            # repository's own merge checks run too*, step 5): the note
-            # routes by it and the run-added test rule reads it (#700).
-            final["unmet"].append({
-                "id": cid, "kind": rr.get("kind"), "why": "red",
-                "argv": _ci_gate_argv(rr), "cwd": rr.get("cwd"),
-                "rc": final["results"][cid].get("rc"),
-                "diagnostics": sorted(
-                    ((raw or {}).get(cid) or {}).get("gate_diagnostics")
-                    or {})[:_CI_DIAG_LIMIT]})
+                    "id": cid, "kind": rr.get("kind"), "why": "red",
+                    "argv": _ci_gate_argv(rr), "cwd": rr.get("cwd"),
+                    "rc": final["results"][cid].get("rc"),
+                    "diagnostics": sorted(
+                        ((raw or {}).get(cid) or {}).get("gate_diagnostics")
+                        or {})[:_CI_DIAG_LIMIT]})
+    finally:
+        if lease is not None:
+            _release_measurement_tree(lease)
     ci["final"] = final
     _set_ci_unmeasured_gap(st, final["unmeasured"])
     st.save()
@@ -68682,12 +68669,16 @@ async def _ci_confirm_red(st: "State", caps: dict, base_sha: str,
                                         [by_id[i] for i in chosen],
                                         prior_gate=gate, label=label,
                                         setup=setup, upto=last, **pairs)
-    # `ci-confirm-base` is kept for the run and moved by its next
-    # confirm (`_ci_worktree(reuse=True)`), never torn down here.
-    verdict = await _confirm_sized(
-        {r["id"]: r["id"] for r in recs}, dict(durations or {}),
-        rank={}, caps=caps, overhead=0.0, label="ci parity",
-        confirm=_pass)
+    # The base tree (`ci-confirm-base`) is a tree of the run's measurement
+    # pool, held for every pass and given back once the confirm is done.
+    try:
+        verdict = await _confirm_sized(
+            {r["id"]: r["id"] for r in recs}, dict(durations or {}),
+            rank={}, caps=caps, overhead=0.0, label="ci parity",
+            confirm=_pass)
+    finally:
+        if base.get("lease") is not None:
+            _release_measurement_tree(base["lease"])
     verdict["base_logs"] = dict(base["logs"])
     verdict["base_tree"] = str(base["wt"] or "")
     return verdict
@@ -68702,19 +68693,21 @@ async def _ci_confirm_chosen(st: "State", caps: dict, base: dict,
                              **pairs: object) -> dict:
     """`_ci_confirm_red`'s confirm over the checks it chose, in recorded
     order (`pairs`: `_confirm_sized`'s `max_pairs` / `resume`). `base` is
-    the sized confirm's one base worktree record `{sha, wt, prepared,
-    prereqs, upto}`: created (or moved, `_ci_worktree(reuse=True)`) by the
-    first pass and kept for the rest; it starts empty for every
-    `_ci_confirm_red`, and the tree is left for the next confirm, never torn
-    down. `setup`: the checks to run once on the base tree,
-    in order, before its reruns (`_ci_measure`, results unread), so it
+    the sized confirm's one base worktree record `{sha, wt, lease, prepared,
+    prereqs, upto}`: a tree of the run's measurement pool (`_ci_worktree`,
+    `lease` its entry, `wt` its path) taken by the first pass and held for
+    the rest; it starts empty for every `_ci_confirm_red`, which gives the
+    tree back when its passes are done. `setup`: the checks to run once on
+    the base tree, in order, before its reruns (`_ci_measure`, results unread), so it
     holds what the measurement's tree held; `base["upto"]` becomes `upto`
     once they ran."""
     cand = [r["id"] for r in recs]
     if base.get("wt") is None and base.get("sha") and not base.get("tried"):
         base["tried"] = True
-        base["wt"] = await _ci_worktree(st, "ci-confirm-base", base["sha"],
-                                        reuse=True)
+        base["lease"] = await _ci_worktree(st, "ci-confirm-base",
+                                           base["sha"])
+        base["wt"] = (base["lease"]["path"] if base["lease"] is not None
+                      else None)
     base_wt = base.get("wt")
 
     async def _none(_t: float) -> set[str] | None:
@@ -68873,7 +68866,8 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
     """The repository's merge checks a repair round turned red (DESIGN §8 *A
     kept repair keeps the repository's merge checks green*): every gating
     check and ratchet runs on the round's commit `post_sha` in a pristine
-    worktree of it (`ci-round`, kept and moved, `_ci_worktree(reuse=True)`).
+    worktree of it (`ci-round`, a tree of the run's measurement pool,
+    `_ci_worktree`).
     A gate red there is confirmed under B* against the round's
     start `pre_sha` (`_ci_confirm_red`): only one failing every rerun on
     the commit and passing every rerun on the start is the round's — red on
@@ -68897,104 +68891,113 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                  "checks": [r["id"] for r in recs], "broke": [],
                  "pre_existing": [], "resource_affected": [],
                  "no_verdict": [], "budget_short_unsettled": []}
-    wt = await _ci_worktree(st, "ci-round", post_sha, reuse=True)
-    if wt is None:
+    # Trees of the run's measurement pool (DESIGN §8 *Leerie's measurement
+    # trees are keyed by what they hold, not by who asks*): the round's
+    # commit's, held through its checks, their B* confirm and the lines
+    # read from it; the start's, for the ratchets, held while they run.
+    lease = await _ci_worktree(st, "ci-round", post_sha)
+    if lease is None:
         out["unmeasured"] = "no worktree of the round's commit"
         return out
+    wt = lease["path"]
     by_id = {r["id"]: r for r in recs}
-    # `ci-round` (and `ci-round-pre`) are kept for the run and moved
-    # by their next use (`_ci_worktree(reuse=True)`), never torn
-    # down here.
-    prep = await _ci_prepare(wt, recs, st, caps, f"{label}-post")
-    raw = await _ci_measure(st, caps, wt, recs, label=f"{label}-post")
-    red = [r["id"] for r in recs
-           if r.get("gate") and not raw[r["id"]].get("passed")]
-    if red:
-        verdict = await _ci_confirm_red(
-            st, caps, pre_sha, wt, [by_id[i] for i in red],
-            durations={i: raw[i]["duration_sec"] for i in red
-                       if raw[i].get("duration_sec") is not None},
-            label=f"{label}-confirm")
-        out["b_star"] = verdict
-        for k in ("pre_existing", "resource_affected", "no_verdict",
-                  "budget_short_unsettled"):
-            out[k] = list(verdict.get(k) or [])
-        # A `new` check passed every base rerun, so B* kept that log.
-        base_logs = verdict.get("base_logs") or {}
-        base_tree = verdict.get("base_tree") or ""
-        for cid in verdict.get("new") or []:
-            r = by_id[cid]
-            lines, located = _ci_new_lines(
-                _ci_log_text(raw[cid]),
-                _ci_log_text({"log": base_logs.get(cid)}),
-                tree=wt, base_tree=Path(base_tree) if base_tree else None,
-                cwd=r.get("cwd") or ".")
-            out["broke"].append({
-                "id": cid, "kind": r.get("kind"), "why": "red",
-                "argv": _ci_gate_argv(r), "cwd": r.get("cwd"),
-                "rc": raw[cid].get("rc"), "lines": lines,
-                "located": located})
-    ratchets = [r for r in recs if r.get("ratchet")]
-    if ratchets:
-        ref = _ci_remembered(st, pre_sha, ratchets)
-        if ref is None:
-            pwt = await _ci_worktree(st, "ci-round-pre", pre_sha,
-                                     reuse=True)
-            if pwt is not None:
-                await _ci_prepare(pwt, ratchets, st, caps, f"{label}-pre")
-                ref = await _ci_measure(st, caps, pwt, ratchets,
-                                        label=f"{label}-pre")
-        if ref is None:
-            out["ratchets_unmeasured"] = [r["id"] for r in ratchets]
-        else:
-            round_touched = await _ci_touched(staging, pre_sha, post_sha)
-            base_sha = ci.get("base_sha") or ""
-            eps = float(caps.get("ci_coverage_epsilon_pct",
-                                 DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
-            for r in ratchets:
-                got, was = raw[r["id"]], ref.get(r["id"]) or {}
-                if r["ratchet"] == "diagnostic" and (
-                        got.get("strict_unmeasured")
-                        or was.get("strict_unmeasured")):
-                    # A side that read nothing compares with nothing: no
-                    # break, no verdict (DESIGN §9 *A merge check's run that
-                    # gives no measurement is no verdict*).
-                    out.setdefault("ratchets_unmeasured", []).append(r["id"])
-                elif r["ratchet"] == "diagnostic":
-                    new = _ci_new_diagnostics(
-                        r, got.get("diagnostics") or {},
-                        was.get("diagnostics") or {}, round_touched)
-                    if new:
-                        out["broke"].append({
-                            "id": r["id"], "kind": r.get("kind"),
-                            "why": "new_diagnostics",
-                            "argv": r.get("strict_argv"),
-                            "cwd": r.get("cwd"),
-                            "diagnostics": new[:_CI_DIAG_LIMIT],
-                            "lines": [k.replace("\t", ": ") for k
-                                      in new[:_CI_ERROR_LINES]]})
-                else:
-                    now = _ci_coverage_fired(
-                        r, got.get("coverage") or {},
-                        await _ci_touched(staging, base_sha, post_sha),
-                        eps)
-                    then = {(f["glob"], f["metric"]) for f in
-                            _ci_coverage_fired(
-                                r, was.get("coverage") or {},
-                                await _ci_touched(staging, base_sha,
-                                                  pre_sha), eps)}
-                    fired = [f for f in now
-                             if (f["glob"], f["metric"]) not in then]
-                    if fired:
-                        out["broke"].append({
-                            "id": r["id"], "kind": "coverage",
-                            "why": "coverage_ratchet",
-                            "argv": r.get("argv"), "cwd": r.get("cwd"),
-                            "thresholds": fired,
-                            "lines": [f"{f['glob']} {f['metric']}: "
-                                      f"{f['final']}% (min {f['min']}%,"
-                                      f" {f['base']}% at the base)"
-                                      for f in fired[:_CI_ERROR_LINES]]})
+    try:
+        prep = await _ci_prepare(wt, recs, st, caps, f"{label}-post")
+        raw = await _ci_measure(st, caps, wt, recs, label=f"{label}-post")
+        red = [r["id"] for r in recs
+               if r.get("gate") and not raw[r["id"]].get("passed")]
+        if red:
+            verdict = await _ci_confirm_red(
+                st, caps, pre_sha, wt, [by_id[i] for i in red],
+                durations={i: raw[i]["duration_sec"] for i in red
+                           if raw[i].get("duration_sec") is not None},
+                label=f"{label}-confirm")
+            out["b_star"] = verdict
+            for k in ("pre_existing", "resource_affected", "no_verdict",
+                      "budget_short_unsettled"):
+                out[k] = list(verdict.get(k) or [])
+            # A `new` check passed every base rerun, so B* kept that log.
+            base_logs = verdict.get("base_logs") or {}
+            base_tree = verdict.get("base_tree") or ""
+            for cid in verdict.get("new") or []:
+                r = by_id[cid]
+                lines, located = _ci_new_lines(
+                    _ci_log_text(raw[cid]),
+                    _ci_log_text({"log": base_logs.get(cid)}),
+                    tree=wt, base_tree=Path(base_tree) if base_tree else None,
+                    cwd=r.get("cwd") or ".")
+                out["broke"].append({
+                    "id": cid, "kind": r.get("kind"), "why": "red",
+                    "argv": _ci_gate_argv(r), "cwd": r.get("cwd"),
+                    "rc": raw[cid].get("rc"), "lines": lines,
+                    "located": located})
+        ratchets = [r for r in recs if r.get("ratchet")]
+        if ratchets:
+            ref = _ci_remembered(st, pre_sha, ratchets)
+            if ref is None:
+                pre = await _ci_worktree(st, "ci-round-pre", pre_sha)
+                if pre is not None:
+                    pwt = pre["path"]
+                    try:
+                        await _ci_prepare(pwt, ratchets, st, caps,
+                                          f"{label}-pre")
+                        ref = await _ci_measure(st, caps, pwt, ratchets,
+                                                label=f"{label}-pre")
+                    finally:
+                        _release_measurement_tree(pre)
+            if ref is None:
+                out["ratchets_unmeasured"] = [r["id"] for r in ratchets]
+            else:
+                round_touched = await _ci_touched(staging, pre_sha, post_sha)
+                base_sha = ci.get("base_sha") or ""
+                eps = float(caps.get("ci_coverage_epsilon_pct",
+                                     DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
+                for r in ratchets:
+                    got, was = raw[r["id"]], ref.get(r["id"]) or {}
+                    if r["ratchet"] == "diagnostic" and (
+                            got.get("strict_unmeasured")
+                            or was.get("strict_unmeasured")):
+                        # A side that read nothing compares with nothing: no
+                        # break, no verdict (DESIGN §9 *A merge check's run that
+                        # gives no measurement is no verdict*).
+                        out.setdefault("ratchets_unmeasured", []).append(r["id"])
+                    elif r["ratchet"] == "diagnostic":
+                        new = _ci_new_diagnostics(
+                            r, got.get("diagnostics") or {},
+                            was.get("diagnostics") or {}, round_touched)
+                        if new:
+                            out["broke"].append({
+                                "id": r["id"], "kind": r.get("kind"),
+                                "why": "new_diagnostics",
+                                "argv": r.get("strict_argv"),
+                                "cwd": r.get("cwd"),
+                                "diagnostics": new[:_CI_DIAG_LIMIT],
+                                "lines": [k.replace("\t", ": ") for k
+                                          in new[:_CI_ERROR_LINES]]})
+                    else:
+                        now = _ci_coverage_fired(
+                            r, got.get("coverage") or {},
+                            await _ci_touched(staging, base_sha, post_sha),
+                            eps)
+                        then = {(f["glob"], f["metric"]) for f in
+                                _ci_coverage_fired(
+                                    r, was.get("coverage") or {},
+                                    await _ci_touched(staging, base_sha,
+                                                      pre_sha), eps)}
+                        fired = [f for f in now
+                                 if (f["glob"], f["metric"]) not in then]
+                        if fired:
+                            out["broke"].append({
+                                "id": r["id"], "kind": "coverage",
+                                "why": "coverage_ratchet",
+                                "argv": r.get("argv"), "cwd": r.get("cwd"),
+                                "thresholds": fired,
+                                "lines": [f"{f['glob']} {f['metric']}: "
+                                          f"{f['final']}% (min {f['min']}%,"
+                                          f" {f['base']}% at the base)"
+                                          for f in fired[:_CI_ERROR_LINES]]})
+    finally:
+        _release_measurement_tree(lease)
     _ci_remember(st, post_sha, raw, f"repair {label}", prep)
     st.save()
     if out["broke"]:
@@ -72383,9 +72386,9 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
     meaning of its own (`_shell_free_words`), its words in no declared
     environment (`_command_record_id`) — whichever path ran it there, a
     settle by execution among them (DESIGN §8 *A command's result on a
-    commit is one record, whoever ran it*); else run once, confined, in the kept helper tree
-    `item-commands` at `sha`, installed from the run's stores, as the CI
-    check whose argv it is runs (its env, cwd, prerequisites and database)
+    commit is one record, whoever ran it*); else run once, confined, in a
+    tree of the run's measurement pool at `sha` (`_ci_worktree`), installed
+    from the run's stores, as the CI check whose argv it is runs (its env, cwd, prerequisites and database)
     when there is one. A run that gives no exit code on the tree — no
     checkout, a refusal, an error, a timeout, exit 126/127 (the command
     could not be found or run) — is no verdict, never a failure, and is
@@ -72437,15 +72440,20 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
                                command: str, rec: dict | None) -> dict:
     """`_passing_command_verdict`'s run of `command` on `sha`: `{met, rc,
     source: "run", tail}`, or `{met: None, why}`."""
-    wt = await _ci_worktree(st, "item-commands", sha, reuse=True)
-    if wt is None:
+    lease = await _ci_worktree(st, "item-commands", sha)
+    if lease is None:
         return {"met": None, "why": "no checkout of the commit"}
-    await _ci_prepare(wt, [rec] if rec is not None else [], st, caps,
-                      "item-commands")
+    wt = lease["path"]
     label = _passing_command_label(sha, command)
-    t0 = time.monotonic()
-    run = await _ci_run(_ci_gate_argv(rec) if rec is not None else command,
-                        tree=wt, rec=rec or {}, st=st, caps=caps, label=label)
+    try:
+        await _ci_prepare(wt, [rec] if rec is not None else [], st, caps,
+                          "item-commands")
+        t0 = time.monotonic()
+        run = await _ci_run(
+            _ci_gate_argv(rec) if rec is not None else command, tree=wt,
+            rec=rec or {}, st=st, caps=caps, label=label)
+    finally:
+        _release_measurement_tree(lease)
     rc = run.get("rc")
     why = _ci_run_unmeasured(run)
     if why:
@@ -77804,8 +77812,9 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
     out = {"index": k, "valid": False, "declared_defect": False}
     # The tree the set is validated in: leerie's validity tree at `base`,
     # shared by every set validated there and kept for the run
-    # (`_validity_tree`), taken when a collection first needs it.
-    made_view: list[Path | None] = []
+    # (`_validity_tree`), taken when a collection first needs it and given
+    # back to the run's measurement pool when this set is done.
+    made_view: list[dict] = []
 
     async def _view() -> Path | None:
         if not made_view:
@@ -77817,7 +77826,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
             except AcceptanceTreeError as ex:
                 log(f"  acceptance: validity tree not built — {ex}")
                 raise
-        return made_view[0]
+        return made_view[0]["path"]
     # Outside every try: budget exhaustion must propagate, not read as an
     # invalid set (the same discipline as the no_work_judge call).
     st.bump_workers(caps)
@@ -78012,6 +78021,8 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
     finally:
         _rmtree_owned(_acceptance_dir(st) / f"{dest_name}.written")
         _remove_acceptance_checkout(st, wt)
+        for e in made_view:
+            _release_measurement_tree(e)
 
 
 def _acceptance_validation_key(base: str, rel: str, kind: str,
@@ -78878,23 +78889,17 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     """Put the kept helper worktree `wt` at `tip`, reusing its recorded
     install in place when the install key at `tip` is the one that install
     was made from and the outputs are intact, else tearing the tree down and
-    adding it afresh. Shared by every kept tree — the held-out
-    evaluation tree (DESIGN §8 *The evaluation tree is kept across a run's
-    evaluations*) and the base confirm worktree, which is every base-paired
-    confirm `_confirm_against_base` runs with `reuse`: B*'s `confirm-base`
-    (DESIGN §9 *The base confirm worktree is kept across the run's confirms*),
-    the re-drive's `redrive-base` (*The delivery re-drive's base confirm
-    worktree is kept too*) and the base-form check's `base-form-base` (*The
-    base-form check's base confirm worktree is kept too*) — the CI-parity
-    trees `_ci_worktree` makes with `reuse`: `ci-round`, `ci-round-pre`,
-    `ci-final` and `ci-confirm-base` (*The merge checks' trees are kept
-    too*), and `item-commands`, where a required item's `passing_command`
-    runs (`_passing_command_run`) — the held-out validity tree
-    (`_validity_tree`, `acceptance-validity-<sha12>`; DESIGN §8 *The validity
-    tree is kept, one per commit*) — and, with `writer_checkout`, the falsifier's checkouts
-    (`falsifier-confirm`, `falsifier-lane<n>`) and the re-drive's flip
-    checkouts (`flip-post`, `flip-pre`; DESIGN §8 *The falsifier's
-    checkouts are kept too*): a writer's checkout of `tip`
+    adding it afresh. Shared by every kept tree — every tree of the run's
+    measurement pool (`_measurement_tree_at`, `_validity_tree`; DESIGN §8
+    *Leerie's measurement trees are keyed by what they hold, not by who
+    asks*): the held-out evaluation and validity trees, the base confirms'
+    trees, the CI-parity trees and the conflicted-area tests' trees, and,
+    with `writer_checkout`, its ref-less clones for leerie's own probes
+    (the falsifier's confirm checkout, the re-drive's flip checkouts) — and,
+    with `writer_checkout`, the writers' own kept checkouts (the falsifier's
+    lanes, `falsifier-lane<n>`; the shipping tree's re-decision checkout,
+    `final-shipped`; DESIGN §8 *The falsifier's checkouts are kept too*): a
+    writer's checkout of `tip`
     (`_acceptance_writer_checkout`, a ref-less clone, `writer` the worker
     that writes it or None), torn down as one (`_remove_acceptance_checkout`)
     and moved by the same `_move_view`, which makes a clone's git
@@ -79014,6 +79019,143 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     return add
 
 
+# The run's measurement pool (DESIGN §8 *Leerie's measurement trees are keyed
+# by what they hold, not by who asks*): per (the run's worktrees directory,
+# clone kind), the trees leerie measures in and no worker writes. Each entry
+# is a dict — `path`, `tip` (the commit it is at, or is being put at; None
+# when unknown), `lessees`, `shared` (its lessees are shared readers), `ready`
+# (prepared for shared reading at `tip`, until a measurement that writes takes
+# it) and `taken` (when a measurement last asked it for its commit: a pool
+# keyed by commit evicts the commit used longest ago, so a commit asked for
+# again — the base a round's confirm returns to — keeps its tree). One
+# registry for the process, whatever event loop takes from it, so no two loops
+# ever hold one tree: every choice is made under `_MEASURE_POOL_LOCK`, with no
+# await inside.
+_MEASURE_POOLS: dict[tuple[str, bool], list[dict]] = {}
+_MEASURE_POOL_LOCK = threading.Lock()
+# One shared preparation of a pool tree at a time (`_validity_tree`): per event
+# loop, per tree path, created lazily for the same cross-loop reason as
+# `_CONFIRM_LOCKS`.
+_MEASURE_PREP_LOCKS: ("weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, "
+                      "dict[str, asyncio.Lock]]") = weakref.WeakKeyDictionary()
+
+
+def _measure_tree_name(clone: bool, n: int) -> str:
+    """A pool tree's helper name: `measure-<n>`, `measure-clone-<n>` for a
+    ref-less clone."""
+    return f"measure-clone-{n}" if clone else f"measure-{n}"
+
+
+def _measure_entry(path: Path, tip: str | None) -> dict:
+    return {"path": path, "tip": tip, "lessees": 0, "shared": False,
+            "ready": False, "taken": 0.0}
+
+
+def _measure_pool(st: "State", clone: bool) -> list[dict]:
+    """The pool of `clone`'s kind in the run's worktrees directory, made on
+    first use with the pool trees already on disk (a resumed process's, kept
+    with their install record, DESIGN §8 *A kept tree's install survives a
+    resume*), each free at the commit its checkout is at: that commit only
+    orders the choice, since every take re-verifies the install
+    (`_reuse_or_rebuild_kept_tree`). Called under `_MEASURE_POOL_LOCK`."""
+    root = _run_worktrees(st.run_dir)
+    key = (os.path.realpath(root), clone)
+    pool = _MEASURE_POOLS.get(key)
+    if pool is not None:
+        return pool
+    pool = []
+    prefix = _worktree_dirname(st.run_dir.name,
+                               _measure_tree_name(clone, 0))[:-1]
+    if root.is_dir():
+        for e in sorted(root.iterdir()):
+            n = e.name[len(prefix):]
+            if not (e.name.startswith(prefix) and n.isdigit() and e.is_dir()
+                    and not e.is_symlink()):
+                continue
+            head = subprocess.run(["git", *_tree_git_args(e), "rev-parse",
+                                   "--verify", "-q", "HEAD"],
+                                  capture_output=True, text=True,
+                                  check=False)
+            pool.append(_measure_entry(
+                e, head.stdout.strip() if head.returncode == 0 else None))
+    _MEASURE_POOLS[key] = pool
+    return pool
+
+
+def _take_measurement_tree(st: "State", sha: str, *, clone: bool = False,
+                           shared: bool = False) -> dict:
+    """Take a tree of the run's measurement pool for commit `sha` (DESIGN §8
+    *Leerie's measurement trees are keyed by what they hold, not by who
+    asks*) and return its entry, held until `_release_measurement_tree`.
+    `clone`: a ref-less clone (`measure-clone-<n>`) for a probe that must
+    reach no other ref, else a detached worktree (`measure-<n>`). Chosen, in
+    order: a free tree already at `sha`; else the free tree taken longest
+    ago (its commit the one least recently asked for); else a new one —
+    never one another measurement holds, and never waited for. With `shared` (a set's validation, which only reads its
+    tree through the sandbox) a tree shared readers already hold at `sha`
+    is joined first. Nothing is checked out here: an exclusive taker puts
+    the tree at `sha` (`_measurement_tree_at`), a shared one prepares it
+    once for its readers (`_validity_tree`)."""
+    with _MEASURE_POOL_LOCK:
+        pool = _measure_pool(st, clone)
+        if shared:
+            for e in pool:
+                if e["shared"] and e["lessees"] and e["tip"] == sha:
+                    e["lessees"] += 1
+                    e["taken"] = time.monotonic()
+                    return e
+        free = [e for e in pool if not e["lessees"]]
+        at = [e for e in free if e["tip"] == sha]
+        if at:
+            # One still prepared for reading first, for a shared taker.
+            e = max(at, key=lambda x: (shared and x["ready"], x["taken"]))
+        elif free:
+            e = min(free, key=lambda x: x["taken"])
+        else:
+            used = {int(x["path"].name.rsplit("-", 1)[1]) for x in pool}
+            n = next(i for i in itertools.count(1) if i not in used)
+            e = _measure_entry(_helper_worktree_path(
+                st, _measure_tree_name(clone, n)), None)
+            pool.append(e)
+        if e["tip"] != sha or not shared:
+            # Moved, or taken by a measurement that writes it: no longer
+            # prepared for reading.
+            e["ready"] = False
+        e.update(tip=sha, lessees=1, shared=shared, taken=time.monotonic())
+        return e
+
+
+def _release_measurement_tree(e: dict) -> None:
+    """Give a taken pool tree back: free once its last lessee gives it
+    back, its checkout and install left in place for the next taker."""
+    with _MEASURE_POOL_LOCK:
+        e["lessees"] -= 1
+        if not e["lessees"]:
+            e["shared"] = False
+
+
+def _measure_prep_lock(e: dict) -> asyncio.Lock:
+    """The lock one shared preparation of the pool tree `e` holds."""
+    locks = _MEASURE_PREP_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    return locks.setdefault(os.path.realpath(e["path"]), asyncio.Lock())
+
+
+async def _measurement_tree_at(
+        st: "State", sha: str, *, clone: bool = False
+        ) -> tuple[dict, "subprocess.CompletedProcess | None"]:
+    """Take a pool tree for `sha` (`_take_measurement_tree`, exclusive) and
+    put it there by the kept-tree move (`_reuse_or_rebuild_kept_tree`; a
+    clone with no worker's cache set): returns the entry, held by the caller
+    until `_release_measurement_tree`, and the move's result — None for a
+    tree moved with its install kept, else the add (a clone's checkout),
+    whose non-zero `returncode` is no tree (the next taker's move makes it
+    afresh: a tree with no install record is never moved)."""
+    e = _take_measurement_tree(st, sha, clone=clone)
+    r = await _reuse_or_rebuild_kept_tree(st, _run_repo(st), e["path"], sha,
+                                          writer_checkout=clone, writer=None)
+    return e, r
+
+
 async def _prepare_eval_tree(st: "State", caps: dict, repo: Path, wt: Path,
                              tip: str, *, log_path: Path, label: str) -> str:
     """Put the held-out evaluation worktree `wt` at `tip` with its
@@ -79092,7 +79234,6 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
     order."""
     log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
     repo = _run_repo(st)
-    wt = _helper_worktree_path(st, "acceptance-eval")
 
     def unmeasured(of: list[dict], why: str) -> list[dict]:
         return [{"index": s_["index"], "passed": False, "unmeasured": True,
@@ -79117,22 +79258,30 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
         return [got[s_.get("index")] for s_ in sets]
     if not todo:
         return in_order([])
-    status = await _prepare_eval_tree(st, caps, repo, wt, sha,
-                                      log_path=log_path, label=label)
-    if status != "ok":
-        return in_order(unmeasured(todo, status))
-    suite = _browser_suite(st)
-    if suite is not None and any(_acceptance_set_suite(st, s_)
-                                 for s_ in todo):
-        # A probe confirmed through the browser suite runs through it
-        # here too: its prerequisites (a code generator, the runner's
-        # browser) set this checkout up, as they set up the checkout it
-        # was confirmed in (DESIGN §8 *A probe is re-run through the
-        # channel that confirmed it*).
-        await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
-                          f"acceptance-{label}")
-    res = await _acceptance_run_placed(st, caps, wt, todo, label,
-                                       confirm=confirm)
+    # A tree of the run's measurement pool at `sha` (DESIGN §8 *Leerie's
+    # measurement trees are keyed by what they hold, not by who asks*), held
+    # while the sets run.
+    lease = _take_measurement_tree(st, sha)
+    wt = lease["path"]
+    try:
+        status = await _prepare_eval_tree(st, caps, repo, wt, sha,
+                                          log_path=log_path, label=label)
+        if status != "ok":
+            return in_order(unmeasured(todo, status))
+        suite = _browser_suite(st)
+        if suite is not None and any(_acceptance_set_suite(st, s_)
+                                     for s_ in todo):
+            # A probe confirmed through the browser suite runs through it
+            # here too: its prerequisites (a code generator, the runner's
+            # browser) set this checkout up, as they set up the checkout it
+            # was confirmed in (DESIGN §8 *A probe is re-run through the
+            # channel that confirmed it*).
+            await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
+                              f"acceptance-{label}")
+        res = await _acceptance_run_placed(st, caps, wt, todo, label,
+                                           confirm=confirm)
+    finally:
+        _release_measurement_tree(lease)
     # The commit each result was measured on: what a saved probe's reading
     # is recorded against (DESIGN §8 *A saved probe's result on a commit is
     # measured once*), and what each set's result is recorded under, whoever
@@ -79580,52 +79729,60 @@ async def _acceptance_discover_deferred(st: "State", caps: dict,
     log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
     by_index = {s_.get("index"): s_ for s_ in sets}
     sha = str(todo[0].get("sha") or "")
-    wt = _helper_worktree_path(st, "acceptance-eval")
-    status = (await _prepare_eval_tree(st, caps, _run_repo(st), wt, sha,
-                                       log_path=log_path, label=label)
-              if sha else "no_commit")
-    if status == "ok":
-        suite = _browser_suite(st)
-        if suite is not None and any(
-                _acceptance_set_suite(st, by_index[r["index"]])
-                for r in todo if r.get("index") in by_index):
-            await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
-                              f"acceptance-{label}")
-    reps = max(0, min(int(caps.get(
-        "acceptance_intermittent_repeats",
-        DEFAULT_CAPS["acceptance_intermittent_repeats"])),
-        _ACCEPTANCE_INTERMITTENT_MAX))
-    out: list[dict] = []
-    for r in results:
-        d = r.get("discovery_deferred")
-        s_ = by_index.get(r.get("index"))
-        if not d or s_ is None:
-            out.append(r)
-            continue
-        ob = json.loads(json.dumps(d["state"]))
-        why = status if status != "ok" else ""
-        discovery: dict | None = None
-        if not why:
-            try:
-                discovery = await _acceptance_set_discover(
-                    st, caps, wt, s_, ob, label, log_path,
-                    _acceptance_set_suite(st, s_) or None)
-            except Exception as e:
-                log(f"  acceptance: set {s_['index']}'s deferred discovery "
-                    f"raised {type(e).__name__} — not run")
-                why = "evaluation_failed"
-        if why:
-            discovery = {"files": list(d["files"]), "repeats_required": reps,
-                         "repeats_run": 0, "budget_exhausted": False,
-                         "found": [], "incomplete": True, "reason": why,
-                         "kept_runs": {}}
-        res_ = {**_acceptance_set_result(s_, ob, discovery, confirm=True,
-                                         label=label),
-                "sha": r.get("sha")}
-        _acceptance_set_logged(s_, res_, label)
-        _heldout_result_put(st, s_, res_)
-        out.append(res_)
-    return out
+    # A tree of the run's measurement pool at `sha`, held while the owed
+    # discovery runs (DESIGN §8 *Leerie's measurement trees are keyed by
+    # what they hold, not by who asks*).
+    lease = _take_measurement_tree(st, sha) if sha else None
+    wt = lease["path"] if lease is not None else Path()
+    try:
+        status = (await _prepare_eval_tree(st, caps, _run_repo(st), wt, sha,
+                                           log_path=log_path, label=label)
+                  if lease is not None else "no_commit")
+        if status == "ok":
+            suite = _browser_suite(st)
+            if suite is not None and any(
+                    _acceptance_set_suite(st, by_index[r["index"]])
+                    for r in todo if r.get("index") in by_index):
+                await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
+                                  f"acceptance-{label}")
+        reps = max(0, min(int(caps.get(
+            "acceptance_intermittent_repeats",
+            DEFAULT_CAPS["acceptance_intermittent_repeats"])),
+            _ACCEPTANCE_INTERMITTENT_MAX))
+        out: list[dict] = []
+        for r in results:
+            d = r.get("discovery_deferred")
+            s_ = by_index.get(r.get("index"))
+            if not d or s_ is None:
+                out.append(r)
+                continue
+            ob = json.loads(json.dumps(d["state"]))
+            why = status if status != "ok" else ""
+            discovery: dict | None = None
+            if not why:
+                try:
+                    discovery = await _acceptance_set_discover(
+                        st, caps, wt, s_, ob, label, log_path,
+                        _acceptance_set_suite(st, s_) or None)
+                except Exception as e:
+                    log(f"  acceptance: set {s_['index']}'s deferred discovery "
+                        f"raised {type(e).__name__} — not run")
+                    why = "evaluation_failed"
+            if why:
+                discovery = {"files": list(d["files"]), "repeats_required": reps,
+                             "repeats_run": 0, "budget_exhausted": False,
+                             "found": [], "incomplete": True, "reason": why,
+                             "kept_runs": {}}
+            res_ = {**_acceptance_set_result(s_, ob, discovery, confirm=True,
+                                             label=label),
+                    "sha": r.get("sha")}
+            _acceptance_set_logged(s_, res_, label)
+            _heldout_result_put(st, s_, res_)
+            out.append(res_)
+        return out
+    finally:
+        if lease is not None:
+            _release_measurement_tree(lease)
 
 
 def _acceptance_discovery_not_run(results: list[dict],
@@ -81021,60 +81178,62 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
         _teardown()
 
 
-# One validity-tree build at a time per event loop (`_validity_tree`),
-# created lazily for the same cross-loop reason as `_CONFIRM_LOCKS`.
-_VALIDITY_TREE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
-    weakref.WeakKeyDictionary())
-
-
-def _validity_tree_lock() -> asyncio.Lock:
-    loop = asyncio.get_running_loop()
-    lock = _VALIDITY_TREE_LOCKS.get(loop)
-    if lock is None:
-        lock = asyncio.Lock()
-        _VALIDITY_TREE_LOCKS[loop] = lock
-    return lock
-
-
-async def _validity_tree(st: "State", caps: dict, rev: str) -> Path:
+async def _validity_tree(st: "State", caps: dict, rev: str) -> dict:
     """The tree every held-out set validated at commit `rev` runs in
-    (DESIGN §8 *The validity tree is kept, one per commit*): keyed by the
-    commit, not by the set, kept for the run and moved the way every kept
-    tree is (`_reuse_or_rebuild_kept_tree`), with its dependencies installed
-    once. Validation only reads it, through each run's sandbox, whose lower
-    the kept install is. Builds are one at a time, so sets needing it
-    together wait for one install; once this process installed it at
-    `rev` it is returned as it is — re-checking it would write a tree other
-    sets are reading. Raises `AcceptanceTreeError` carrying the add's or
-    install's error when it cannot be built after bounded retries
-    (`_tree_build_with_backoff`); a failed build is never memoised."""
-    wt = _helper_worktree_path(st, f"acceptance-validity-{rev[:12]}")
+    (DESIGN §8 *The validity tree is kept, one per commit*): a tree of the
+    run's measurement pool taken for shared reading at `rev`
+    (`_take_measurement_tree(shared=True)`; *Leerie's measurement trees are
+    keyed by what they hold, not by who asks*), so the sets validating
+    there together read one tree, and one a merge check or a confirm already
+    installed there is the one they read. Returns the pool entry, held until
+    the caller's `_release_measurement_tree`; its `path` is the tree.
+    Validation only reads it, through each run's sandbox, whose lower the
+    kept install is. Its preparation — the kept-tree move to `rev`
+    (`_reuse_or_rebuild_kept_tree`) and the dependency install — runs one
+    at a time under the entry's lock, so sets needing it together wait for
+    one install; once prepared (`ready`) it is returned as it is —
+    re-checking it would write a tree other sets are reading — until a
+    measurement that writes takes it or its kept-tree record is gone
+    (`_kept_teardown`). Raises `AcceptanceTreeError` carrying
+    the add's or install's error when it cannot be prepared after bounded
+    retries (`_tree_build_with_backoff`), the tree given back first; a
+    failed preparation is never memoised."""
+    e = _take_measurement_tree(st, rev, shared=True)
+    wt = e["path"]
     key = os.path.realpath(wt)
     repo = _run_repo(st)
     log_path = _held_out_logs(st.run_dir) / "acceptance-validity.log"
-    async with _validity_tree_lock():
-        if key in _DEPS_INSTALLED and _KEPT_TREES.get(key) == (repo, rev):
-            return wt
+    try:
+        async with _measure_prep_lock(e):
+            # Prepared, and still the kept tree at `rev`: a teardown
+            # (`_kept_teardown`) drops the record, so a tree lost since is
+            # built again rather than read where it no longer is.
+            if e["ready"] and _KEPT_TREES.get(key) == (repo, rev):
+                return e
 
-        async def _build() -> str:
-            add = await _reuse_or_rebuild_kept_tree(st, repo, wt, rev)
-            if add is not None and add.returncode != 0:
-                return (f"git worktree add exited {add.returncode}: "
-                        f"{(add.stderr or '').strip()}")
-            if await _ensure_worktree_deps(
-                    str(wt), st, caps, log_path=log_path,
-                    verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
-                    label_prefix="acceptance-validity",
-                    log_prefix="acceptance"):
-                return ""
-            return _DEPS_FAIL_REASON.get(key, "dependency install failed")
-        error, attempts = await _tree_build_with_backoff(
-            caps, f"acceptance validity tree {rev[:12]}", _build)
-        if error:
-            raise AcceptanceTreeError(
-                f"acceptance validity tree (rev {rev}) not built after "
-                f"{attempts} attempt(s): {error}")
-        return wt
+            async def _build() -> str:
+                add = await _reuse_or_rebuild_kept_tree(st, repo, wt, rev)
+                if add is not None and add.returncode != 0:
+                    return (f"git worktree add exited {add.returncode}: "
+                            f"{(add.stderr or '').strip()}")
+                if await _ensure_worktree_deps(
+                        str(wt), st, caps, log_path=log_path,
+                        verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+                        label_prefix="acceptance-validity",
+                        log_prefix="acceptance"):
+                    return ""
+                return _DEPS_FAIL_REASON.get(key, "dependency install failed")
+            error, attempts = await _tree_build_with_backoff(
+                caps, f"acceptance validity tree {rev[:12]}", _build)
+            if error:
+                raise AcceptanceTreeError(
+                    f"acceptance validity tree (rev {rev}) not built after "
+                    f"{attempts} attempt(s): {error}")
+            e["ready"] = True
+            return e
+    except BaseException:
+        _release_measurement_tree(e)
+        raise
 
 
 async def _tree_build_with_backoff(
@@ -89565,9 +89724,10 @@ async def _falsifier_kept_checkout(st: "State", name: str, sha: str, *,
     path moved to `sha` with its install reused when the install key there
     is unchanged, else made afresh (`_reuse_or_rebuild_kept_tree(
     writer_checkout=True)`; DESIGN §8 *The falsifier's checkouts are kept
-    too*). The falsifier's confirm checkout and lanes, and the re-drive's
-    flip checkouts. None, logged, when it could not be made (a move that
-    could not finish is no move: the checkout is made afresh)."""
+    too*). The falsifier's lanes, which a worker writes; leerie's own probe
+    checkouts are the measurement pool's (`_probe_checkout`). None, logged,
+    when it could not be made (a move that could not finish is no move: the
+    checkout is made afresh)."""
     wt = _helper_worktree_path(st, name)
     r = await _reuse_or_rebuild_kept_tree(
         st, _run_repo(st), wt, sha, writer_checkout=True, writer=writer)
@@ -89575,6 +89735,25 @@ async def _falsifier_kept_checkout(st: "State", name: str, sha: str, *,
         log(f"  delivery detection: no {name} checkout ({r.stderr})")
         return None
     return wt
+
+
+async def _probe_checkout(st: "State", name: str, sha: str) -> dict | None:
+    """A ref-less clone of `sha` from the run's measurement pool, for a probe
+    leerie alone runs (`name`: `falsifier-confirm`, `flip-post`, `flip-pre`
+    — the caller, never the tree's name): `_measurement_tree_at(clone=True)`,
+    so a commit another probe checkout already installed is the clone it
+    takes, moved there with its install kept when the install key is
+    unchanged (DESIGN §8 *Leerie's measurement trees are keyed by what they
+    hold, not by who asks*; *The falsifier's checkouts are kept too*).
+    Returns the pool entry, held until the caller's
+    `_release_measurement_tree`; None, logged and given back, when it could
+    not be made."""
+    lease, r = await _measurement_tree_at(st, sha, clone=True)
+    if r is not None and r.returncode != 0:
+        _release_measurement_tree(lease)
+        log(f"  delivery detection: no {name} checkout ({r.stderr})")
+        return None
+    return lease
 
 
 # A linked worktree's `info/exclude` is the repository's SHARED one (git
@@ -91318,6 +91497,30 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
                          probes_root: Path | None = None,
                          persist: Callable[["State", dict], None] | None
                          = _falsifier_persist_final) -> dict:
+    """`_falsify_items_holding` with the measurement-pool trees it takes
+    (the confirm checkout) given back on every exit (DESIGN §8 *Leerie's
+    measurement trees are keyed by what they hold, not by who asks*)."""
+    held: list[dict] = []
+    try:
+        return await _falsify_items_holding(
+            st, caps, models, efforts, held=held, sha=sha,
+            normalized=normalized, indices=indices,
+            parts_by_idx=parts_by_idx, progress=progress,
+            base_claim=base_claim, names=names, probes_root=probes_root,
+            persist=persist)
+    finally:
+        for lease in held:
+            _release_measurement_tree(lease)
+
+
+async def _falsify_items_holding(
+        st: "State", caps: dict, models: dict, efforts: dict, *,
+        held: list[dict], sha: str, normalized: list[dict],
+        indices: list[int], parts_by_idx: dict[int, list], progress: dict,
+        base_claim: bool = False, names: dict[int, str] | None = None,
+        probes_root: Path | None = None,
+        persist: Callable[["State", dict], None] | None
+        = _falsifier_persist_final) -> dict:
     """Run up to `falsifier_samples` falsifier samples per item in
     `indices` on the commit `sha` — the final commit, or with `base_claim`
     the tree the run starts from (`_falsify_satisfied_drops`); record each
@@ -91338,7 +91541,9 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     failing-test-ID diff's to settle*). Every item carrying a test outcome,
     a mixed one included (`_test_outcome_claim`, not `base_claim`), is told
     in its payload that existing tests' outcome is leerie's to measure
-    (`_test_outcome_note`)."""
+    (`_test_outcome_note`). The confirm checkout is a ref-less clone of the
+    run's measurement pool (`_probe_checkout`), appended to `held` for the
+    caller to give back."""
     k = int(caps.get("falsifier_samples", DEFAULT_CAPS["falsifier_samples"]))
     if k <= 0:
         return {"enabled": False, "skipped": "falsifier_samples is 0"}
@@ -91373,14 +91578,16 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
     # browser suite is a channel the run provisions*).
     suite = _browser_suite(st)
 
-    # The checkouts are kept for the run and moved by the next call
+    # The lanes are kept for the run and moved by the next call
     # (`_falsifier_kept_checkout`), never removed here: reaped with the
-    # run's worktrees.
+    # run's worktrees. The confirm checkout, leerie's alone, is a tree of
+    # the run's measurement pool, held until the call ends.
     async def _prepare_confirm() -> tuple[Path | None, str]:
-        tree = await _falsifier_kept_checkout(
-            st, "falsifier-confirm", sha, writer=None)
-        if tree is None:
+        lease = await _probe_checkout(st, "falsifier-confirm", sha)
+        if lease is None:
             return None, "no checkout of the final commit"
+        held.append(lease)
+        tree = lease["path"]
         if not await _ensure_worktree_deps(
                 str(tree), st, caps, log_path=log_path,
                 verbosity=verbosity, label_prefix="falsifier-confirm",
@@ -97175,11 +97382,11 @@ async def _redrive_new_failures(st: "State", caps: dict, staging: Path,
                                 after: dict | None, label: str, *,
                                 intermittent: Iterable[str] = ()) -> dict:
     """B*: the IDs failing after a group and not before it, confirmed
-    against a `redrive-base` worktree at `pre_sha` (`_confirm_new_failures`;
-    `intermittent`: the IDs only discovery repeats found, never new on a
-    budget shortfall). The worktree is kept for the run and moved to
-    `pre_sha` with its install reused when the install key there is unchanged
-    (`reuse=True`, `_reuse_or_rebuild_kept_tree`; DESIGN §9 *The delivery
+    against a tree of the run's measurement pool at `pre_sha`
+    (`_confirm_against_base`, `_confirm_new_failures`; `intermittent`: the
+    IDs only discovery repeats found, never new on a budget shortfall),
+    moved to `pre_sha` with its install reused when the install key there
+    is unchanged (`_reuse_or_rebuild_kept_tree`; DESIGN §9 *The delivery
     re-drive's base confirm worktree is kept too*): unlike B*'s base, the
     re-drive's base moves as groups commit, but a start commit whose install
     inputs are unchanged still reuses the install. Candidate files are sized
@@ -97200,9 +97407,9 @@ async def _redrive_new_failures(st: "State", caps: dict, staging: Path,
         st, caps, base_sha=pre_sha, final_tree=str(staging),
         cmd=after.get("command") or "", candidates=cand, id_files=id_files,
         label=label, log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
-        worktree="redrive-base", deps_label=f"{label}-base",
+        deps_label=f"{label}-base",
         deps_log="delivery re-drive", run_prefix=label, confirm_label=label,
-        intermittent=intermittent, reuse=True)
+        intermittent=intermittent)
     unsettled = list(verdict.get("budget_short_unsettled") or [])
     return {"new": list(verdict["new"]),
             "pre_existing": list(verdict.get("pre_existing") or []),
@@ -99356,9 +99563,10 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
     of the final form in a held-out sandbox, never on disk, with every
     test-case file the base did not have removed there — on staging's
     committed view, and confirm each failing case under B* against the same
-    base forms on `before` in a `base-form-base` worktree kept for the run and
-    moved to `before` with its install reused when the install key there is
-    unchanged (`reuse=True`, `_reuse_or_rebuild_kept_tree`; DESIGN §9 *The
+    base forms on `before` in a tree of the run's measurement pool
+    (`_confirm_against_base`), moved to `before` with its install reused
+    when the install key there is unchanged (`_reuse_or_rebuild_kept_tree`;
+    DESIGN §9 *The
     base-form check's base confirm worktree is kept too*): `before` is the
     run's fixed base for the existing-behaviour and base-form-fixed callers and
     a round's `pre_sha` for the acceptance ratchet, each covered by the
@@ -99469,11 +99677,11 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
     verdict = await _confirm_against_base(
         st, caps, base_sha=before, final_tree=str(staging), cmd=cmd,
         candidates=cand, id_files=id_files, label=label, log_path=log_path,
-        worktree="base-form-base", deps_label=f"{label}-base-form-base",
+        deps_label=f"{label}-base-form-base",
         deps_log="base form", run_prefix=f"{label}-base-form",
         confirm_label=f"{label} base form", files_default=run,
         replace=over, remove_base=removed[before],
-        remove_final=removed[after], reuse=True)
+        remove_final=removed[after])
     out["verdict"] = {k: verdict.get(k) for k in (
         "candidates", "new", "pre_existing", "no_verdict",
         "resource_affected", "budget_short", "budget_short_unsettled",
@@ -105230,20 +105438,23 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     Path(src).write_bytes(src_bytes)
     log_path = _held_out_logs(st.run_dir) / f"flip-{label}.log"
     trees: dict[str, Path] = {}
+    leases: list[dict] = []
     post_msgs: dict[str, str] = {}
 
     async def prepare(side: str) -> bool:
         if side in trees:
             return True
-        # Kept for the run, one per side, never removed here: the next call
-        # moves it to its commit with the install kept (DESIGN §8 *The
-        # falsifier's checkouts are kept too*).
-        wt = await _falsifier_kept_checkout(st, f"flip-{side}", shas[side],
-                                            writer=None)
-        if wt is None:
+        # A ref-less clone of the run's measurement pool at the side's
+        # commit, held until the call ends: a commit another probe checkout
+        # installed is the clone it takes (DESIGN §8 *Leerie's measurement
+        # trees are keyed by what they hold, not by who asks*).
+        lease = await _probe_checkout(st, f"flip-{side}", shas[side])
+        if lease is None:
             out[side] = "unmeasured"
             unmeasured((side,), "worktree_failed")
             return False
+        leases.append(lease)
+        wt = lease["path"]
         if not await _ensure_worktree_deps(
                 str(wt), st, caps, log_path=log_path, verbosity="quiet",
                 label_prefix=f"flip-{label}-{side}",
@@ -105383,6 +105594,8 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     finally:
         with contextlib.suppress(OSError):
             os.unlink(src)
+        for lease in leases:
+            _release_measurement_tree(lease)
 
 
 async def _probe_flip_culprit(st: "State", caps: dict,
@@ -111494,14 +111707,20 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             st, caps, log_path=log_path, verbosity=verbosity,
             label_prefix="final-shipped", log_prefix="final-conformer",
             failing_ids_axes={"tests"}, carry=True)
+    # The conformer's checkout of the commit that ships: a ref-less clone,
+    # kept for the run as a falsifier lane is — moved to `commit` with its
+    # install reused when the install key there is unchanged, what the last
+    # round left undone by that move (DESIGN §8 *The falsifier's checkouts
+    # are kept too*; *Leerie's measurement trees are keyed by what they
+    # hold, not by who asks*). Only a clone: a committing worker never works
+    # in a worktree of the run repository.
     wt = _helper_worktree_path(st, "final-shipped")
-    _remove_acceptance_checkout(st, wt)
     try:
-        why = await asyncio.to_thread(_ref_less_clone, _run_repo(st), wt,
-                                      commit)
-        if why:
+        made = await _reuse_or_rebuild_kept_tree(
+            st, _run_repo(st), wt, commit, writer_checkout=True, writer=None)
+        if made is not None and made.stderr != "clone":
             raise WorkerError(f"final-shipped: no checkout of {commit[:12]} "
-                              f"({why})")
+                              f"({made.stderr})")
         if not await _ensure_worktree_deps(
                 str(wt), st, caps, log_path=log_path, verbosity=verbosity,
                 label_prefix="final-shipped", log_prefix="final-conformer"):
@@ -111838,8 +112057,6 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             _redrive_defects_refound(rd, again_keys)
             rd["defects_driven"] = [k for k in rd.get("defects_driven") or []
                                     if k not in again_keys]
-    finally:
-        _remove_acceptance_checkout(st, wt)
     conf = _repo_record(st.data).setdefault("conformance", {})
     # The record it replaces is kept, a judgment of this tree made before a
     # standing defect was handed included, so a crash here never displaces
@@ -112636,7 +112853,8 @@ def _is_test_case_file(path: str, globs: list[str] | None = None) -> bool:
 
 # The run-written cases' base status (DESIGN §8 *A run-written case counts as
 # evidence only if it fails on the base*): one measurement at a time per
-# event loop, since every one moves the one kept `cases-base` tree. Created
+# event loop, since every one writes the synthetic commit through the one
+# index file and ref (`_cases_base_commit`, `_CASES_BASE_REF`). Created
 # lazily for the same cross-loop reason as `_CONFIRM_LOCKS`.
 _CASES_BASE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
     weakref.WeakKeyDictionary())
@@ -112819,9 +113037,9 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     test-shaped file the diff added or changed (`_is_test_file`, helpers
     too) is laid over the base's tree in a commit leerie makes in the run's
     repository (`_cases_base_commit`), and that commit is B*'s side A
-    (`_confirm_against_base`, the kept `cases-base` tree installed from the
-    run's stores), the repository's scoped test command over the test-case
-    files (`_is_test_case_file`); side B is the tree's own run of the same
+    (`_confirm_against_base`, a tree of the run's measurement pool installed
+    from the run's stores), the repository's scoped test command over the
+    test-case files (`_is_test_case_file`); side B is the tree's own run of the same
     files, not rerun. A case's status is read from every base rerun's
     report (`_case_status_over_reruns`): a load error or a case the base
     never collected is `not_run`, never `fails`. A file that failed to load
@@ -112965,11 +113183,11 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 verdict = await _confirm_against_base(
                     st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
                     candidates=todo, id_files={c: file_of[c] for c in todo},
-                    label=label, log_path=log_path, worktree="cases-base",
+                    label=label, log_path=log_path,
                     deps_label=f"{label}-base", deps_log="cases base",
                     run_prefix=f"{label}-cases",
                     confirm_label=f"{label} cases", files_default=run_files,
-                    say_unavailable=True, reuse=True, memoize=False,
+                    say_unavailable=True, memoize=False,
                     base_reports=reports,
                     final_observed=_SideResult(failing, passed))
                 if verdict.get("base_unavailable"):
@@ -113012,11 +113230,11 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                     v2 = await _confirm_against_base(
                         st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
                         candidates=cands, id_files={c: file_of[c] for c in cands},
-                        label=label, log_path=log_path, worktree="cases-base",
+                        label=label, log_path=log_path,
                         deps_label=f"{label}-base", deps_log="cases base",
                         run_prefix=f"{label}-unloaded",
                         confirm_label=f"{label} cases the base cannot load",
-                        files_default=noload, say_unavailable=True, reuse=True,
+                        files_default=noload, say_unavailable=True,
                         memoize=False, base_reports=b2, final_reports=h2)
                 if not v2.get("base_unavailable"):
                     for f in noload:
@@ -116773,29 +116991,27 @@ async def _conflicted_area_tests(tree: str | Path, files: list[str],
 
 
 async def _integration_tree(st: "State", sid: str, name: str, rev: str,
-                            caps: dict, log_path: Path) -> Path | None:
-    """A detached worktree at `rev` with the repo's deps installed, for the
-    conflicted-area tests; None when it cannot be created."""
-    wt = _helper_worktree_path(st, f"integ-{sid}-{name}")
-    _integration_tree_remove(st, wt)
-    add = await _worktree_add_detached_async(st, wt, rev)
-    if add.returncode != 0:
+                            caps: dict, log_path: Path,
+                            held: list[dict]) -> Path | None:
+    """A tree of the run's measurement pool at `rev` (`_measurement_tree_at`;
+    DESIGN §8 *Leerie's measurement trees are keyed by what they hold, not
+    by who asks*) with the repo's deps installed, for the conflicted-area
+    tests (`name` the use: a side, or a side's overlay); its pool entry is
+    appended to `held`, which the caller gives back. None, given back, when
+    it cannot be created."""
+    lease, add = await _measurement_tree_at(st, rev)
+    if add is not None and add.returncode != 0:
+        _release_measurement_tree(lease)
         log(f"  integration-tests {sid}: could not create the {name} tree "
             f"at {rev[:12]}: {add.stderr.strip()[:200]}")
         return None
+    held.append(lease)
+    wt = lease["path"]
     await _ensure_worktree_deps(
         str(wt), st, caps, log_path=log_path,
         verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
         label_prefix=f"integ-{sid}-{name}", log_prefix="integration")
     return wt
-
-
-def _integration_tree_remove(st: "State", wt: Path) -> None:
-    subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree", "remove",
-                    "--force", str(wt)], capture_output=True, check=False)
-    _rmtree_owned(wt)
-    _DEPS_INSTALLED.discard(os.path.realpath(wt))
-    _release_link_views(wt)
 
 
 async def _overlay_other_side(tree: Path, other: str, base: str,
@@ -116869,6 +117085,7 @@ async def _integration_test_failures(
     timeout = float(caps.get("worker_timeout_sec")
                     or DEFAULT_CAPS["worker_timeout_sec"])
     trees: dict[str, Path] = {}
+    held: list[dict] = []
     id_files: dict[str, str] = parent_cache.setdefault("_id_files", {})
     try:
         # `serial`: the form of a run whose outcome decides. HEAD's first
@@ -116906,7 +117123,7 @@ async def _integration_test_failures(
             key = (rev, tuple(scope))
             if key not in parent_cache:
                 tree = await _integration_tree(st, sid, side, rev, caps,
-                                               log_path)
+                                               log_path, held)
                 if tree is None:
                     parent_cache[key] = (None, set())
                 else:
@@ -116926,7 +117143,7 @@ async def _integration_test_failures(
             if side not in trees:
                 tree = await _integration_tree(
                     st, sid, side, p1 if side == "integrated" else p2,
-                    caps, log_path)
+                    caps, log_path, held)
                 if tree is None:
                     return None
                 trees[side] = tree
@@ -116993,7 +117210,7 @@ async def _integration_test_failures(
             other = p2 if home == "integrated" else p1
             overlay = await _integration_tree(
                 st, sid, f"overlay-{home}", p1 if home == "integrated"
-                else p2, caps, log_path)
+                else p2, caps, log_path, held)
             stale: list[str] = []
             if overlay is not None and base:
                 trees[f"overlay-{home}"] = overlay
@@ -117028,8 +117245,8 @@ async def _integration_test_failures(
         out["test_failure"] += [c for c, h in confirmed if h is None]
         return out
     finally:
-        for tree in trees.values():
-            _integration_tree_remove(st, tree)
+        for lease in held:
+            _release_measurement_tree(lease)
 
 
 def _integration_test_defect(test_id: str) -> dict:

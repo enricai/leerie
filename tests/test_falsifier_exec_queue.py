@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import os
 import random
 import time
 import types
@@ -46,6 +47,13 @@ def _events_env(leerie, tmp_path, monkeypatch, *, lanes: int,
     async def kept_checkout(st, label, sha, *, writer):
         return checkout(st, label, sha, writer=writer)
     monkeypatch.setattr(leerie, "_falsifier_kept_checkout", kept_checkout)
+
+    # The confirm checkout is a clone of the run's measurement pool
+    # (`_probe_checkout`): the pool itself is real, only its move is stubbed.
+    async def pool_move(st, repo, wt, sha, **k):
+        (Path(wt) / "falsify_probe").mkdir(parents=True, exist_ok=True)
+        return None
+    monkeypatch.setattr(leerie, "_reuse_or_rebuild_kept_tree", pool_move)
 
     async def deps(*a, **k):
         return True
@@ -134,7 +142,18 @@ def _drive(leerie, st, caps, items: int) -> float:
             st, caps, {}, {}, sha="0" * 40, normalized=normalized,
             indices=list(range(items)), parts_by_idx={}, progress={})
         return time.monotonic() - t0
-    return asyncio.run(go())
+    took = asyncio.run(go())
+    _assert_pool_given_back(leerie, st)
+    return took
+
+
+def _assert_pool_given_back(leerie, st) -> None:
+    """The confirm's pool clone was taken once and given back, kept: the
+    call holds no measurement tree once it returns."""
+    pool = leerie._MEASURE_POOLS[(os.path.realpath(
+        leerie._run_worktrees(st.run_dir)), True)]
+    assert [(e["path"].name, e["lessees"]) for e in pool] == [
+        (leerie._helper_worktree_path(st, "measure-clone-1").name, 0)]
 
 
 def _per_item(events) -> dict[str, dict[str, float]]:

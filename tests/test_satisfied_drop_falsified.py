@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 from tests.conftest import run_git_out
@@ -119,9 +120,13 @@ def test_a_criterion_the_base_fails_keeps_the_subtask(
     assert not (st.run_dir / "acceptance" / "probes").exists()
     assert "delivery_gate" not in st.data
     # Its checkouts are kept for the run's next falsifier call (DESIGN §8
-    # *The falsifier's checkouts are kept too*).
+    # *The falsifier's checkouts are kept too*): the lane, and the confirm's
+    # clone of the run's measurement pool, given back.
     assert all(leerie._helper_worktree_path(st, n).is_dir()
-               for n in ("falsifier-confirm", "falsifier-lane0"))
+               for n in ("measure-clone-1", "falsifier-lane0"))
+    assert [(e["path"].name, e["lessees"]) for e in leerie._MEASURE_POOLS[
+        (os.path.realpath(leerie._run_worktrees(st.run_dir)), True)]] == [
+        (leerie._helper_worktree_path(st, "measure-clone-1").name, 0)]
 
 
 def test_the_payload_is_the_subtasks_words_on_the_runs_start(

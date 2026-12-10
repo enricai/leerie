@@ -3,8 +3,10 @@ commit with their install kept, the way every other kept tree is (DESIGN §8
 *The falsifier's checkouts are kept too*).
 
 Real git, the run's own repository and the real `_falsifier_kept_checkout`
-(a ref-less clone the first time, `_reuse_or_rebuild_kept_tree(
-writer_checkout=True)` and `_move_view` after), with a recipe whose install
+for a lane, `_probe_checkout` (a clone of the run's measurement pool) for
+the confirm checkout (a ref-less clone the first time,
+`_reuse_or_rebuild_kept_tree(writer_checkout=True)` and `_move_view`
+after), with a recipe whose install
 is incremental, as a package manager's is: it writes
 `node_modules/dep/index.js` from `package.json` only when that differs, and
 counts its runs under its own output. A falsifier worker writes its lane
@@ -65,15 +67,31 @@ def env(leerie, tmp_path, monkeypatch):
 def _prepare(leerie, st, caps, name: str, tip: str, *,
              writer: str | None) -> Path:
     """What `_falsify_items` does for one checkout: keep it at `tip`, then
-    run the recipe there."""
+    run the recipe there. Its lanes are its own kept checkouts
+    (`_falsifier_kept_checkout`); its confirm checkout (`name`
+    `falsifier-confirm`, leerie's alone) is a clone of the run's
+    measurement pool (`_probe_checkout`), given back once installed, as
+    the call's end gives it back."""
     async def go() -> Path:
-        wt = await leerie._falsifier_kept_checkout(st, name, tip,
-                                                   writer=writer)
+        lease = None
+        if name == "falsifier-confirm":
+            assert writer is None
+            lease = await leerie._probe_checkout(st, name, tip)
+            assert lease is not None
+            wt = lease["path"]
+        else:
+            wt = await leerie._falsifier_kept_checkout(st, name, tip,
+                                                       writer=writer)
         assert wt is not None
-        assert await leerie._ensure_worktree_deps(
-            str(wt), st, caps, log_path=st.run_dir / "falsifier-setup.log",
-            verbosity="quiet", label_prefix=name,
-            log_prefix="delivery detection")
+        try:
+            assert await leerie._ensure_worktree_deps(
+                str(wt), st, caps,
+                log_path=st.run_dir / "falsifier-setup.log",
+                verbosity="quiet", label_prefix=name,
+                log_prefix="delivery detection")
+        finally:
+            if lease is not None:
+                leerie._release_measurement_tree(lease)
         return wt
     return asyncio.run(go())
 
@@ -514,8 +532,10 @@ def test_falsify_items_keeps_its_checkouts_across_calls(
         pin, leerie, tmp_path, monkeypatch):
     """The real `_falsify_items`, called twice on one commit (phase 3's
     drop check, then detection): the second call finds both checkouts it
-    left and moves them with the install already there, not run again —
-    the same commit, nothing the install could observe differs (#701)."""
+    left — its lane, and the confirm's clone of the run's measurement pool
+    (`measure-clone-1`, given back and taken again for the same commit) —
+    and moves them with the install already there, not run again — the
+    same commit, nothing the install could observe differs (#701)."""
     from tests.test_delivery_detection import (
         EFFORTS, ITEM, MODELS, _claim, _falsifier_stub, _repo, _st, _staging)
     repo, _ = _repo(tmp_path)
@@ -545,12 +565,16 @@ def test_falsify_items_keeps_its_checkouts_across_calls(
     try:
         assert call()["enabled"] is True
         trees = [leerie._helper_worktree_path(st, n)
-                 for n in ("falsifier-confirm", "falsifier-lane0")]
+                 for n in ("measure-clone-1", "falsifier-lane0")]
         pins = [pin(_dep(t)) for t in trees]
         assert [_count(t) for t in trees] == [1, 1]
         assert call()["enabled"] is True
         assert all(p() for p in pins)              # the installs were kept
         assert [_count(t) for t in trees] == [1, 1]  # not run again
+        # One pool clone across both calls, given back after each.
+        assert [(e["path"], e["lessees"]) for e in leerie._MEASURE_POOLS[(
+            os.path.realpath(leerie._run_worktrees(st.run_dir)), True)]
+                ] == [(trees[0], 0)]
         for t in trees:
             _like_a_fresh_clone(leerie, t, head)
     finally:

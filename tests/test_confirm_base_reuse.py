@@ -1,12 +1,12 @@
-"""The base-paired confirm worktree (B*'s `confirm-base`) is kept across a
-run's confirms and reused with its install in place, the same kept-tree
-machinery the held-out evaluation tree uses (DESIGN §9 *The base confirm
-worktree is kept across the run's confirms*; §8 *A view moves to the next tip
-when the install's inputs are unchanged*).
+"""The base-paired confirm's base tree (a tree of the run's measurement pool,
+`measure-<n>`) is kept across a run's confirms and reused with its install in
+place, the same kept-tree machinery the held-out evaluation tree uses (DESIGN
+§9 *The base confirm worktree is kept across the run's confirms*; §8 *A view
+moves to the next tip when the install's inputs are unchanged*, *Leerie's
+measurement trees are keyed by what they hold, not by who asks*).
 
-Real git, the real scripts, the real `_confirm_against_base` (with
-`reuse=True`) building and moving a worktree whose install is incremental, as
-a package manager's is. Only `_capture_failing_test_ids` is stubbed — so no
+Real git, the real scripts, the real `_confirm_against_base` taking a pool
+tree and moving it, whose install is incremental, as a package manager's is. Only `_capture_failing_test_ids` is stubbed — so no
 Landlock sandbox and no worker runs — and it is stubbed to a *function of the
 base tree's on-disk state*: a correctly reused install yields one verdict, a
 corrupt or leaked tree another, so verdict-identity across confirms is a real
@@ -15,7 +15,8 @@ own guarantees (install-key guard, `_install_intact` re-check, failed-install
 not recorded) are pinned in `tests/test_eval_tree_reuse.py`; this file pins
 the confirm wiring on top: the tree is kept across confirms (not torn down),
 the base side always runs on a pristine, correctly-installed checkout, and
-`reuse=False` keeps the old disposable behaviour for the other callers.
+every caller gives its pool tree back (no caller tears it down any more: the
+old disposable `reuse=False` path is gone).
 """
 from __future__ import annotations
 
@@ -81,7 +82,7 @@ def env(leerie, tmp_path, monkeypatch):
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
               leerie._DEPS_REUSED,
-              leerie._INSTALL_OUTPUTS):
+              leerie._INSTALL_OUTPUTS, leerie._MEASURE_POOLS):
         d.clear()
 
 
@@ -123,14 +124,18 @@ def observed(leerie, monkeypatch):
     return obs
 
 
-def _confirm(leerie, st, caps, base_sha, staging, *, worktree="confirm-base",
-             reuse=True) -> dict:
+def _confirm(leerie, st, caps, base_sha, staging, *,
+             deps_label="final-base") -> dict:
     return asyncio.run(leerie._confirm_against_base(
         st, caps, base_sha=base_sha, final_tree=str(staging), cmd="pytest",
         candidates=["t_new"], id_files={"t_new": None}, label="final",
-        log_path=st.run_dir / "confirm.log", worktree=worktree,
-        deps_label="final-base", deps_log="confirm", run_prefix="final",
-        confirm_label="final", say_unavailable=True, reuse=reuse))
+        log_path=st.run_dir / "confirm.log",
+        deps_label=deps_label, deps_log="confirm", run_prefix="final",
+        confirm_label="final", say_unavailable=True))
+
+
+def _pool_entries(leerie) -> list[dict]:
+    return [e for pool in leerie._MEASURE_POOLS.values() for e in pool]
 
 
 def test_reuse_keeps_the_base_install_across_confirms(
@@ -140,7 +145,7 @@ def test_reuse_keeps_the_base_install_across_confirms(
     (mtime unchanged, count unchanged: not run again, #701), and the verdict is
     identical — outcome-identity on the reused tree."""
     st, staging, base, caps = env
-    wt = leerie._helper_worktree_path(st, "confirm-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
 
     v1 = _confirm(leerie, st, caps, base, staging)
     assert v1["new"] == ["t_new"]              # base passes it, final fails it
@@ -166,7 +171,7 @@ def test_a_changed_base_manifest_reinstalls(pin, leerie, env, observed):
     install key, so the kept tree is remade and the deps installed afresh —
     the guard against reusing a stale install for a different base."""
     st, staging, base, caps = env
-    wt = leerie._helper_worktree_path(st, "confirm-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
     _confirm(leerie, st, caps, base, staging)
     same = pin(_dep(wt))
 
@@ -190,7 +195,7 @@ def test_no_confirm_state_leaks_into_the_next(leerie, env, observed):
     next confirm: the move checks the tree out --detach --force and cleans it
     before reusing, so each base side runs on a pristine base checkout."""
     st, staging, base, caps = env
-    wt = leerie._helper_worktree_path(st, "confirm-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
     _confirm(leerie, st, caps, base, staging)
 
     # Simulate residue a prior base rerun left on the kept tree on disk.
@@ -214,29 +219,43 @@ def test_no_confirm_state_leaks_into_the_next(leerie, env, observed):
     assert all(o["porcelain"] == "" for o in observed)  # nothing left over
 
 
-def test_reuse_false_keeps_the_disposable_teardown(leerie, env, observed):
-    """The remaining disposable caller (`base-form-base`, `reuse=False`)
-    keeps the old behaviour: the worktree is torn down on exit and never
-    entered into the kept-tree memos."""
+def test_every_caller_gives_the_kept_pool_tree_back(leerie, env, observed):
+    """The caller that used to tear its base tree down (`base-form-base`,
+    the old `reuse=False`) now shares the pool like every other: the design
+    keeps pool trees for the next taker (DESIGN §8 *Leerie's measurement
+    trees are keyed by what they hold, not by who asks*), so what is pinned
+    is that the tree is kept (on disk, in the kept-tree memo) and its lease
+    is given back on exit — the next confirm takes the same tree, not a
+    second one."""
     st, staging, base, caps = env
-    wt = leerie._helper_worktree_path(st, "base-form-base")
-    v = _confirm(leerie, st, caps, base, staging, worktree="base-form-base",
-                 reuse=False)
+    wt = leerie._helper_worktree_path(st, "measure-1")
+    v = _confirm(leerie, st, caps, base, staging,
+                 deps_label="base-form-base")
     assert v["new"] == ["t_new"]
-    assert not wt.exists()                              # removed on exit
-    assert os.path.realpath(wt) not in leerie._KEPT_TREES
-    assert os.path.realpath(wt) not in leerie._KEPT_INSTALLS
+    assert wt.is_dir()                                  # kept, not removed
+    assert os.path.realpath(wt) in leerie._KEPT_TREES
+    [e] = _pool_entries(leerie)
+    assert e["path"] == wt and e["tip"] == base
+    assert e["lessees"] == 0                            # given back
+    st.data.pop("base_rerun_memo", None)
+    st.data.pop("bstar_verdict_memo", None)
+    _confirm(leerie, st, caps, base, staging)
+    assert [x["path"] for x in _pool_entries(leerie)] == [wt]  # reused
+    assert e["lessees"] == 0
 
 
 class _Stop(Exception):
     pass
 
 
-def test_the_confirm_base_caller_opts_into_reuse(leerie, env, monkeypatch):
+def test_the_confirm_base_caller_confirms_against_the_fixed_base(leerie, env, monkeypatch):
     """The production wiring: `_confirm_final_test_failures`'s base confirm
-    passes `reuse=True` (and `worktree="confirm-base"`), so a run's confirms
-    actually keep the tree. Driven through the real caller, capturing the
-    kwargs the confirm is called with — not a source scan."""
+    asks for the fixed base commit and names no tree of its own — the tree
+    is the pool's, chosen by commit (the old `worktree="confirm-base"` /
+    `reuse=True` kwargs no longer exist; keeping the tree is pinned above
+    through the real `_confirm_against_base`). Driven through the real
+    caller, capturing the kwargs the confirm is called with — not a source
+    scan."""
     st, staging, base, caps = env
     captured: dict = {}
 
@@ -259,6 +278,5 @@ def test_the_confirm_base_caller_opts_into_reuse(leerie, env, monkeypatch):
             st, caps, str(staging), post,
             log_path=st.run_dir / "confirm.log", label="final",
             tree_sha="deadbeef"))
-    assert captured.get("worktree") == "confirm-base"
-    assert captured.get("reuse") is True
+    assert "worktree" not in captured and "reuse" not in captured
     assert captured.get("base_sha") == base       # the fixed base commit

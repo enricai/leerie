@@ -317,8 +317,10 @@ def _establish(leerie, tmp_path, monkeypatch, report_for):
     st.repo_root = t
     seen: dict = {}
 
+    lease = {"path": wt}                 # a held measurement-pool tree
+
     async def wt_(st_, name, sha):
-        return wt
+        return lease
 
     async def prep(tree, recs, st_, caps, side, done=None):
         seen["prep"] = (tree, [r["prerequisites"] for r in recs])
@@ -335,13 +337,16 @@ def _establish(leerie, tmp_path, monkeypatch, report_for):
     monkeypatch.setattr(leerie, "_ci_worktree", wt_)
     monkeypatch.setattr(leerie, "_ci_prepare", prep)
     monkeypatch.setattr(leerie, "_ci_run", ci_run)
-    monkeypatch.setattr(leerie, "_ci_teardown", lambda *a: None)
+    monkeypatch.setattr(leerie, "_release_measurement_tree",
+                        lambda e: seen.setdefault("released", []).append(e))
     monkeypatch.setattr(leerie, "_measure_dir",
                         lambda st_, tree: tmp_path / "measure")
     (tmp_path / "measure").mkdir()
     ci = {"checks": [_rec("e2e", SUITE_ARGV, env=[("K", "v")],
                           pre=[["pnpm", "run", "db:generate"]])]}
     asyncio.run(leerie._establish_browser_suite(st, {}, ci, "basesha"))
+    # The base tree is given back once, after the suite ran (#1107).
+    assert seen["released"] == [lease]
     return ci, seen, wt
 
 

@@ -25713,20 +25713,83 @@ whichever set reads it: the set's files are placed in each run's sandbox,
 never on the tree's disk (*Every measurement reads the committed view*),
 and the kept install is the sandbox's read-only lower, which no run can
 mutate (§6 *A held-out evaluation runs alone*). So the validity tree is
-keyed by its commit (`acceptance-validity-<commit>`) and kept for the run,
-the way the evaluation tree is (*The evaluation tree is kept across a run's
-evaluations*): every set validated at that commit — the writers running
-side by side, a writer's own-start retry, a set's later rewrite, a resumed
-run's unmeasured sets — validates in the one tree, built and installed
-once. Its build is one at a time, so sets that need it together wait for
-the one install rather than each starting its own; once this process has
-installed it there, a set takes it as it is, since re-checking it would
-itself write a tree other sets are reading. A tree something writes into
-is not shared: the set audit places a set on its tree's disk, and the
-settled bar writes the change's tests onto its own, so each keeps a
-disposable tree of its caller's (`_acceptance_tree`). Like every kept tree,
-the validity tree lives no longer than the run and is reaped with its
-worktrees.
+keyed by its commit and kept for the run, the way the evaluation tree is
+(*The evaluation tree is kept across a run's evaluations*): every set
+validated at that commit — the writers running side by side, a writer's
+own-start retry, a set's later rewrite, a resumed run's unmeasured sets —
+validates in the one tree, built and installed once. It is a tree of the
+run's measurement pool (*Leerie's measurement trees are keyed by what they
+hold, not by who asks*, below) taken for shared reading: its preparation is
+one at a time, so sets that need it together wait for the one install
+rather than each starting its own; once it is prepared for reading at that
+commit, a set takes it as it is, since re-checking it would itself write a
+tree other sets are reading, and it stays prepared until a measurement that
+writes takes it. A tree something writes into is not shared: the set audit
+places a set on its tree's disk, and the settled bar writes the change's
+tests onto its own, so each keeps a disposable tree of its caller's
+(`_acceptance_tree`). Like every kept tree, the validity tree lives no
+longer than the run and is reaped with its worktrees.
+
+**Leerie's measurement trees are keyed by what they hold, not by who asks.**
+The validity tree was the one measurement tree keyed by its commit; every
+other tree leerie owns and no worker writes was named for the caller that
+asked for it — the merge checks' `ci-base`, `ci-browser`, `ci-round`,
+`ci-round-pre`, `ci-final`, `ci-confirm-base` and `item-commands`, the base
+confirms' `confirm-base`, `redrive-base`, `base-form-base` and `cases-base`,
+the held-out `acceptance-eval`, the probe checkouts `falsifier-confirm`,
+`flip-pre` and `flip-post`, the integration trees — and each was kept, if at
+all, for that one caller, moved only to that caller's next commit. Nothing
+handed a tree already at a commit, its install in place, to another caller
+that wanted the same commit. The install is bound to its path (*A kept
+tree's install survives a resume*: what it made inside the tree is that
+tree's), so each caller's tree of one commit paid its own install. Measured
+on the telemetry of 32 finished runs of one repository (#1107): 1,636 such
+installs, 419 command-minutes, in every run; in one run the own start was
+installed from nothing in three trees of leerie's (the validity tree, the
+baseline's CI tree and the staging view), and a later commit again in four
+(`falsifier-confirm`, `ci-confirm-base`, `redrive-base`, `ci-round-pre`),
+none of which writes it.
+
+So the trees a measurement only checks out, installs, runs in and leaves are
+one pool for the run, keyed by what each holds — its commit, its kind (a
+detached worktree of the run's repository, or a ref-less clone where a probe
+must reach no other ref) and the run repository it is of — never by the
+caller. A measurement asks the pool for a tree at its commit and takes, in
+order: a free tree of its kind already at that commit; else the free tree of
+its kind taken longest ago — the commit least recently asked for, as a cache
+keyed by commit evicts — moved to the commit; else a new one
+(`measure-<n>`, `measure-clone-<n>`). Whichever it takes, it is put at the
+commit by the kept-tree move every kept tree uses (*The evaluation tree is
+kept across a run's evaluations*): reused with its install in place when the
+install key there is the one the install was made from and the outputs are
+as it left them, else remade and installed afresh — at the same commit only
+the builds run (*A view moves to the next tip when the install's inputs are
+unchanged*), and a tree taken again at the commit its check prerequisites
+ran at keeps what they left (§9 *What leerie's own setup wrote is the
+tree's setup state*: the tree's, whoever ran them). What a measurement
+leaves (a check's build output, a placed probe, an overlaid file) is undone
+by that move before the next one runs, as it was between one caller's uses,
+so a tree handed on reaches the verdict a fresh one would.
+
+A measurement holds its tree until it is done, alone: a merge check, a
+confirm or a probe writes the tree, so two never share one. One that finds
+the tree at its commit taken takes another — it never waits, since a
+measurement holding one tree and asking for a second could otherwise wait
+on one that waits on it — so how many trees a run holds is how many
+measurements run at once, not how many callers there are. Validation is the
+one shared use: a set's validation only reads its tree, through the
+sandbox, so the sets validating at one commit take one tree together, as
+above. A tree a resumed process finds on disk joins the pool free, at the
+commit its checkout is at; that commit only orders the choice, since every
+take re-verifies the install. A tree a worker writes is never in the pool:
+the held-out writers' and the surrogate's checkouts, the falsifier lanes, the
+judges' checkouts, staging, and a worker tree's committed view, which is
+that tree's (*A view lives no longer than its tree*). The shipping tree's
+re-decision checkout (§9 *Where it runs, and what it starts from*), which a
+conformer writes, is kept for the run as a falsifier lane is (*The
+falsifier's checkouts are kept too*) — it used to be removed and cloned
+again on every call, its install with it, even at the same commit. The
+install stays bound to its path; what is shared is the tree.
 
 **An unmeasured held-out set is unfinished work, and resume measures it.** A set left unmeasured is no verdict, so the record that holds it is not finished: the acceptance record is a resume checkpoint by its content, not by its presence. Every `resume` of a run whose record lists unmeasured sets writes and validates again exactly those indices, at the run's own start, wherever the run is: before planning, after it, and on a run that has finalized. Nothing else of the record moves: a set already measured, valid or discarded, is kept as it is, never re-written or re-validated, and the settled bar taken at the run's own start stands (a run whose bar held wrote no set, so it has none to measure). A set that now validates joins the valid sets; one discarded by its own verdict joins the discards; one whose tree still cannot be built stays unmeasured with the new error in place of the old. No count of resumes limits this and no state carries a retry counter: what carries the set from one invocation to the next is that it is unfinished. A switch that turns the check off, or a repository with no scoped test command, makes the resume measure nothing, and the record stays exactly as it was, its unmeasured sets included, so they still keep the run from `done`: no early return replaces a record that exists.
 
@@ -25791,7 +25854,10 @@ the tree and installs afresh. I3 is untouched: the kept install is the
 sandbox's read-only lower, which no evaluation observes writing and none
 can mutate, and each evaluation still gets its own fresh overlay and the
 lock exclusive. Like a committed view, the evaluation tree lives no longer
-than the run and is reaped with its worktrees.
+than the run and is reaped with its worktrees. It is taken from the run's
+measurement pool (*Leerie's measurement trees are keyed by what they hold,
+not by who asks*), so the commit an evaluation runs on is the tree a merge
+check or a confirm already installed there, when one did.
 
 *The falsifier's checkouts are kept too.* Delivery detection's falsifier
 (*Delivery detection*) runs in checkouts of its own: `falsifier-confirm`,
@@ -25849,7 +25915,11 @@ confirm checkout is: one per side for the run, moved to the side's commit
 with the install kept when the install key is unchanged, never removed when
 a call ends. A probe runs in a held-out sandbox over the checkout, never on
 its disk, so a reused one is the pristine installed checkout a fresh one
-would be; the move's `_install_intact` refuses one that is not.
+would be; the move's `_install_intact` refuses one that is not. The confirm
+checkout and the flip checkouts, leerie's alone, are taken from the run's
+measurement pool of ref-less clones (*Leerie's measurement trees are keyed by
+what they hold, not by who asks*), so a commit one of them installed is not
+installed again by another; the lanes, which a worker writes, stay their own.
 
 A clone moves as a worktree does, with more steps, because a worker wrote
 it. The `.git` its last worker wrote — configuration, hooks, any ref it
@@ -32770,7 +32840,12 @@ install's outputs) before every confirm, so the base side always runs on a
 pristine checkout of the base commit: no file a prior confirm's base rerun
 left on disk — a tracked file an in-place substitution rewrote, an untracked
 report or cache — reaches the next confirm. Like a committed view, the worktree
-lives no longer than the run and is reaped with its worktrees.
+lives no longer than the run and is reaped with its worktrees. Since #1107
+it is not a tree of B\*'s own: B\*'s confirm, and the three below, take a
+tree of the run's measurement pool at the base commit (§8 *Leerie's
+measurement trees are keyed by what they hold, not by who asks*), so a base a
+merge check, an evaluation or another confirm already installed is reused
+whichever asked first.
 
 **The delivery re-drive's base confirm worktree is kept too.** The delivery
 re-drive and the acceptance ratchet confirm their own failing-test-ID diffs
@@ -32865,8 +32940,12 @@ not the commit, so a commit whose lockfiles and manifests are unchanged reuses
 the install and one that changed them reinstalls — the same rule that moves a
 committed view, whose commits are the run's too. `ci-confirm-base` has both of
 the base shapes, each already covered. `ci-base` and `ci-browser` stay
-disposable: each is used once per process, so keeping it would only hold its
-disk. The cost of the others is disk: each holds one install until the run's
+disposable no longer: each is used once per process, but the tree it
+installed is the next measurement's at that commit. Every one of these trees
+is now a tree of the run's measurement pool, the names here being the callers
+that take one (§8 *Leerie's measurement trees are keyed by what they hold,
+not by who asks*), so a commit one of them installed is not installed again
+by another. The cost is disk: each holds one install until the run's
 worktrees are reaped (or, for a run that stops early, until `prune`), as the
 other kept trees do. A move whose bounded git commands time out is a difference
 like any other: the tree is remade and installed afresh, for these and every

@@ -30,9 +30,8 @@ def _confirm(leerie, st, base, staging, cands, id_files, **caps):
     return asyncio.run(leerie._confirm_against_base(
         st, _caps(leerie, **caps), base_sha=base, final_tree=str(staging),
         cmd=CMD, candidates=cands, id_files=id_files, label="t",
-        log_path=st.run_dir / "logs" / "t.log", worktree="confirm-base",
-        deps_label="t-base", deps_log="t", run_prefix="t", confirm_label="t",
-        reuse=True))
+        log_path=st.run_dir / "logs" / "t.log",
+        deps_label="t-base", deps_log="t", run_prefix="t", confirm_label="t"))
 
 
 def _spy(leerie, monkeypatch, base_result=None):

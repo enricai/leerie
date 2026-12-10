@@ -10,13 +10,16 @@ unconverged on a correct tree.
 The real path is driven: `_delivery_judge_unmet` → `_passing_command_verdict`
 → `_ci_run`, over a real git repository. Only the workers (`claude_p`), the
 process boundary (`_run_contained`, which here runs the argv for real, so
-the exit codes are real) and the kept checkout (`_ci_worktree` → the
-repository at its HEAD, `_ci_prepare` → nothing to install) are stubbed.
+the exit codes are real) and the measurement-pool tree (`_ci_worktree` →
+the repository at its HEAD, held until `_release_measurement_tree`;
+`_ci_prepare` → nothing to install) are stubbed.
 """
 from __future__ import annotations
 
 import asyncio
 import subprocess
+
+import pytest
 
 from tests.stub_helpers import (_delivery_tree, _judge_verdict,
                                 _prompt_checklists)
@@ -24,6 +27,30 @@ from tests.test_requirement_coverage import EFFORTS, MODELS, _repo, _state
 
 
 NO_RECORD = "The record has no run of it"
+
+# Every measurement-pool tree the stubbed `_ci_worktree` handed out (#1107).
+_LEASES: list[dict] = []
+
+
+@pytest.fixture(autouse=True)
+def _every_tree_given_back():
+    """A command's run gives its pool tree back once it ran — the tree is
+    kept for the next measurement, never held past its use (#1107; it was
+    the kept `item-commands` checkout)."""
+    _LEASES.clear()
+    yield
+    assert [e["held"] for e in _LEASES] == [False] * len(_LEASES)
+
+
+def _lease(repo) -> dict:
+    e = {"path": repo, "held": True}
+    _LEASES.append(e)
+    return e
+
+
+def _give_back(e: dict) -> None:
+    assert e["held"]                # never given back twice
+    e["held"] = False
 
 
 def _items(cmd_item: dict) -> list[dict]:
@@ -65,9 +92,9 @@ def _setup(leerie, tmp_path, monkeypatch, *, contained=None, data=None):
         kw["log_path"].write_text(out)
         return {"rc": p.returncode, "timed_out": False, "tail": out}
 
-    async def wt(st_, name, sha, *, reuse=False):
-        assert name == "item-commands" and reuse and sha == head
-        return repo
+    async def wt(st_, name, sha):
+        assert name == "item-commands" and sha == head
+        return _lease(repo)
 
     async def prepare(*a, **k):
         return None
@@ -75,6 +102,7 @@ def _setup(leerie, tmp_path, monkeypatch, *, contained=None, data=None):
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     monkeypatch.setattr(leerie, "_run_contained", contained or real_contained)
     monkeypatch.setattr(leerie, "_ci_worktree", wt)
+    monkeypatch.setattr(leerie, "_release_measurement_tree", _give_back)
     monkeypatch.setattr(leerie, "_ci_prepare", prepare)
     return st, repo, head, prompts, runs
 
@@ -301,15 +329,16 @@ def test_a_crashed_final_judge_leaves_command_items_settled_not_unknown(
         return {"rc": p.returncode, "passed": p.returncode == 0,
                 "timed_out": False, "dirty": False, "log": ""}
 
-    async def wt(st_, name, sha, *, reuse=False):
+    async def wt(st_, name, sha):
         assert name == "item-commands" and sha == head
-        return repo
+        return _lease(repo)
 
     async def prepare(*a, **k):
         return None
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     monkeypatch.setattr(leerie, "_ci_run", ci_run)
     monkeypatch.setattr(leerie, "_ci_worktree", wt)
+    monkeypatch.setattr(leerie, "_release_measurement_tree", _give_back)
     monkeypatch.setattr(leerie, "_ci_prepare", prepare)
     asyncio.run(leerie._run_delivery_detection(
         st.run_dir, st, caps, D_MODELS, D_EFFORTS))

@@ -756,7 +756,7 @@ def test_e3_confirms_the_real_regression_and_types_the_flake(
     # The base worktree is kept for the run, not torn down per confirm, and
     # recorded as a kept tree so the next confirm reuses its install (DESIGN
     # §9 *The base confirm worktree is kept across the run's confirms*).
-    wt = leerie._helper_worktree_path(st, "confirm-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
     assert wt.exists()
     assert os.path.realpath(wt) in leerie._KEPT_TREES
     leerie._kept_teardown(leerie._run_repo(st), wt)   # don't leak the memo

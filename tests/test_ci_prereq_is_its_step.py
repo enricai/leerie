@@ -120,7 +120,10 @@ def test_the_step_check_is_the_setup_at_the_baseline_and_the_final(
     assert lab["builds"] == [("final-ci-build", "production")], lab["builds"]
     final = lab["st"].data["ci_parity"]["final"]
     assert final["results"]["ci-verify"]["rc"] == 0
-    tree = leerie._helper_worktree_path(lab["st"], "ci-final")
+    # The final pass's tree: the run's measurement-pool tree at the final
+    # commit (#1107), its build output from the baseline's use undone.
+    [tree] = [e["path"] for e in leerie._measure_pool(lab["st"], False)
+              if e["tip"] == final["sha"]]
     assert _runs(tree) == ["production"]
 
 
@@ -133,12 +136,16 @@ def test_a_step_out_of_the_pass_runs_in_its_own_environment(leerie, lab):
     verify = next(r for r in st.data["ci_parity"]["checks"]
                   if r["id"] == "ci-verify")
     sha = _git(lab["staging"], "rev-parse", "HEAD")
-    wt = _run(leerie._ci_worktree(st, "ci-alone", sha))
-    assert wt is not None
-    lab["builds"].clear()
-    _run(leerie._ci_prepare(wt, [verify], st, lab["caps"], "alone"))
-    assert lab["builds"] == [("alone-ci-verify-pre0", "production")]
-    assert _runs(wt) == ["production"]
+    lease = _run(leerie._ci_worktree(st, "ci-alone", sha))
+    assert lease is not None
+    wt = lease["path"]
+    try:
+        lab["builds"].clear()
+        _run(leerie._ci_prepare(wt, [verify], st, lab["caps"], "alone"))
+        assert lab["builds"] == [("alone-ci-verify-pre0", "production")]
+        assert _runs(wt) == ["production"]
+    finally:
+        leerie._release_measurement_tree(lease)
 
 
 def test_an_unselected_record_lends_no_environment(leerie, lab):
@@ -152,12 +159,16 @@ def test_an_unselected_record_lends_no_environment(leerie, lab):
     build.update({"selected": False, "reason": "not_merge_gating"})
     verify = next(r for r in checks if r["id"] == "ci-verify")
     sha = _git(lab["staging"], "rev-parse", "HEAD")
-    wt = _run(leerie._ci_worktree(st, "ci-unsel", sha))
-    assert wt is not None
-    lab["builds"].clear()
-    _run(leerie._ci_prepare(wt, [verify], st, lab["caps"], "unsel"))
-    assert lab["builds"] == [("unsel-ci-verify-pre0", "none")]
-    assert _runs(wt) == ["none"]
+    lease = _run(leerie._ci_worktree(st, "ci-unsel", sha))
+    assert lease is not None
+    wt = lease["path"]
+    try:
+        lab["builds"].clear()
+        _run(leerie._ci_prepare(wt, [verify], st, lab["caps"], "unsel"))
+        assert lab["builds"] == [("unsel-ci-verify-pre0", "none")]
+        assert _runs(wt) == ["none"]
+    finally:
+        leerie._release_measurement_tree(lease)
 
 
 def test_a_step_of_another_job_is_not_this_prerequisite(leerie, lab):
@@ -172,7 +183,8 @@ def test_a_step_of_another_job_is_not_this_prerequisite(leerie, lab):
 
 def test_the_baseline_runs_the_step_it_would_have_read(leerie, lab):
     """An axis's kept base result for the step check is not read: the
-    baseline runs it, since it is the verify check's setup in ci-base."""
+    baseline runs it, since it is the verify check's setup in the
+    baseline's tree."""
     lab["checks"][:] = _pair()
     st = lab["st"]
     _run(leerie._discover_ci_checks(lab["run_dir"], st, lab["caps"],

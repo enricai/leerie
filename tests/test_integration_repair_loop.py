@@ -526,12 +526,21 @@ class TestConflictedAreaTests:
         _git(staging, "commit", "-q", "-m", "repair")
         trees: dict[str, Path] = {"head": staging}
 
-        async def fake_tree(st_, sid, name, rev, caps, log_path):
+        # Each tree is a lease of the run's measurement pool, appended to the
+        # caller's `held` list and given back (never torn down) when the
+        # conflicted-area tests end.
+        self.leases: list[dict] = []
+        self.released: list[dict] = []
+
+        async def fake_tree(st_, sid, name, rev, caps, log_path, held):
             t = tmp_path / f"tree-{name}"
             (t / "tests").mkdir(parents=True, exist_ok=True)
             for f in ("test_app.py", "test_other.py"):
                 (t / "tests" / f).write_text("")
             trees[name] = t
+            lease = {"path": t, "tip": rev, "lessees": 1}
+            self.leases.append(lease)
+            held.append(lease)
             return t
 
         def which(tree: str) -> str:
@@ -550,8 +559,8 @@ class TestConflictedAreaTests:
         async def no_overlay(tree, other, base, globs):
             return None
         monkeypatch.setattr(leerie, "_integration_tree", fake_tree)
-        monkeypatch.setattr(leerie, "_integration_tree_remove",
-                            lambda st_, wt: None)
+        monkeypatch.setattr(leerie, "_release_measurement_tree",
+                            self.released.append)
         monkeypatch.setattr(leerie, "_capture_failing_test_ids", fake_ids)
         monkeypatch.setattr(leerie, "_overlay_other_side", no_overlay)
         monkeypatch.setattr(leerie, "resolve_blt",
@@ -560,9 +569,15 @@ class TestConflictedAreaTests:
                             lambda st_, files, tree=None: "pytest x")
         monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a: 0.0)
         caps = dict(leerie.DEFAULT_CAPS, confirm_pairs=1, **cap_over)
-        return asyncio.run(leerie._integration_test_failures(
+        out = asyncio.run(leerie._integration_test_failures(
             st, SID, staging, p1, p2, merge, caps,
             log_path=tmp_path / "log", parent_cache={}))
+        # Every pool tree taken is given back exactly once, whatever the
+        # routing decided.
+        assert self.leases
+        assert ([id(x) for x in self.released]
+                == [id(x) for x in self.leases])
+        return out
 
     def test_stale_and_code_failures_are_routed(self, leerie, tmp_path,
                                                 monkeypatch):

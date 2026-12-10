@@ -4,9 +4,9 @@
 A test the run wrote that passes on the base code too proves nothing about the
 change. So every case of a test file the run added or changed is run on the
 base: the run's OWN version of the file, laid over the base's code in a commit
-leerie makes in the run's repository, rerun under B* in the kept `cases-base`
-tree installed from the run's stores, through the repository's own test
-command. A case is `fails` (ran and failed in every base rerun), `passes`,
+leerie makes in the run's repository, rerun under B* in a kept tree of the
+run's measurement pool (`measure-<n>`, formerly `cases-base`) installed from
+the run's stores, through the repository's own test command. A case is `fails` (ran and failed in every base rerun), `passes`,
 `not_run` (its file did not load there, or it was never collected) or `flaky`.
 Only `fails` counts: as covering the change (`_measure_subtask_coverage`) and
 as a verified test citation of the delivery judge (`_verify_delivery_cite`) —
@@ -216,7 +216,11 @@ def test_each_status_rests_on_every_base_rerun(leerie, tmp_path, monkeypatch):
     rec = w.measure()
     assert rec["measured"] is True
     assert _by_name(rec)["tests/test_run.py::test_adds_two_numbers"] == "fails"
-    base_runs = [c for c in calls if c.endswith("-cases-base")]
+    # Side A runs in a tree of the run's measurement pool (`measure-<n>`,
+    # formerly the `cases-base` tree), at the commit leerie made.
+    pool = {e["path"].name for p in leerie._MEASURE_POOLS.values() for e in p}
+    assert pool
+    base_runs = [c for c in calls if c in pool]
     assert len(base_runs) == w.caps["confirm_pairs"]
     # One run of the tree's own files, never rerun.
     assert len(calls) - len(base_runs) == 1

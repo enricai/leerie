@@ -329,7 +329,11 @@ def test_baseline_decides_gates_by_execution(leerie, env):
     # Strict green at the baseline: the strict form is the gate.
     assert recs["lint"]["gate"] == "strict"
     assert recs["build"]["gate"] == "plain"
-    assert not (leerie._run_worktrees(env["run_dir"]) / "ci-base").exists()
+    # The baseline's tree is the pool's first, given back and kept for the
+    # run's next measurement (#1107), never torn down per use.
+    [e] = leerie._measure_pool(env["st"], False)
+    assert e["path"] == leerie._helper_worktree_path(env["st"], "measure-1")
+    assert e["path"].is_dir() and e["lessees"] == 0
 
 
 def test_red_final_gate_is_unmet_and_drives_the_outcome(leerie, env):
@@ -722,13 +726,16 @@ def test_a_database_check_runs_against_its_own_test_database(
     # own URL.
     assert recs["db"]["gate"] == "plain", recs["db"]
     assert recs["build"]["gate"] == "plain"
-    # Only the check that requires one is wrapped, once per run of it.
-    assert [t.endswith("ci-base") for t, _k in made] == [True]
+    # Only the check that requires one is wrapped, once per run of it, in
+    # the run's first measurement-pool tree (#1107).
+    prefix = env["st"].run_id[:12] + "-"
+    assert [Path(t).name for t, _k in made] == [prefix + "measure-1"]
     _commit(env, {"src/new.txt": "fine\n"})
     assert _final(env) == []
-    prefix = env["st"].run_id[:12] + "-"
-    assert [Path(t).name for t, _k in made] == [prefix + "ci-base",
-                                               prefix + "ci-final"]
+    # The final pass takes the same pool tree, moved to its commit: a tree is
+    # keyed by what it holds, not by which pass asks (DESIGN §8).
+    assert [Path(t).name for t, _k in made] == [prefix + "measure-1",
+                                               prefix + "measure-1"]
     # Each run of it is its own command, with its own database.
     assert len({k for _t, k in made}) == 2
 
@@ -839,15 +846,16 @@ def _fake_ci(leerie, monkeypatch, tmp_path, durations, fails):
                 "timed_out": False,
                 "log": str(tmp_path / f"{label}.log")}
 
-    async def fake_wt(st, name, sha, *, reuse=False):
-        return tmp_path / name
+    async def fake_wt(st, name, sha):
+        # A held pool tree (#1107), given back by the stub below.
+        return {"path": tmp_path / name}
 
     async def fake_prepare(*a, **k):
         return None
     monkeypatch.setattr(leerie, "_ci_run", fake_run)
     monkeypatch.setattr(leerie, "_ci_worktree", fake_wt)
     monkeypatch.setattr(leerie, "_ci_prepare", fake_prepare)
-    monkeypatch.setattr(leerie, "_ci_teardown", lambda st, wt: None)
+    monkeypatch.setattr(leerie, "_release_measurement_tree", lambda e: None)
     return seen
 
 

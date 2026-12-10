@@ -41,8 +41,18 @@ def _clear_deps_memo(leerie, monkeypatch):
 
 
 def _validity(leerie, st, head):
-    """The run's one validity tree at `head` (`_validity_tree`)."""
-    return leerie._helper_worktree_path(st, f"acceptance-validity-{head[:12]}")
+    """The run's one validity tree at `head` (`_validity_tree`): the first
+    tree of the run's measurement pool, `measure-1`, the only one these
+    tests' validation takes (DESIGN §8 *Leerie's measurement trees are keyed
+    by what they hold, not by who asks*)."""
+    return leerie._helper_worktree_path(st, "measure-1")
+
+
+def _pool_entry(leerie, path):
+    """The measurement pool's entry for the tree at `path`."""
+    (e,) = [e for pool in leerie._MEASURE_POOLS.values() for e in pool
+            if e["path"] == path]
+    return e
 
 
 def _write(leerie, st):
@@ -530,7 +540,7 @@ def test_a_failed_install_is_infrastructure_not_an_invalid_set(
     installs = []
 
     async def deps(path, *a, **k):
-        if "acceptance-validity-" not in str(path):
+        if str(path) != str(_validity(leerie, st, head)):
             return await real_deps(path, *a, **k)
         installs.append(path)
         return False
@@ -584,6 +594,9 @@ def test_a_failure_mid_validation_leaves_only_the_kept_tree(
     view = _validity(leerie, st, head)
     assert seen == [str(view)]
     assert view.is_dir()
+    # Kept, and given back to the pool for the next set: no lease outlives
+    # the failure.
+    assert _pool_entry(leerie, view)["lessees"] == 0
     assert _git(view, "status", "--porcelain") == ""
     assert not leerie._helper_worktree_path(st, "acceptance-1").exists()
     assert not (st.run_dir / "acceptance" / "set-1.written").exists()
@@ -1070,7 +1083,7 @@ def test_phase_records_a_build_failure_apart_from_a_discard(
     broken = []
 
     async def add(st_, wt, rev):
-        if broken and "acceptance-validity-" in str(wt):
+        if broken and str(wt) == str(_validity(leerie, st_, head)):
             return type("R", (), {"returncode": 128,
                                   "stderr": "fatal: boom-add",
                                   "stdout": ""})()
@@ -1078,7 +1091,8 @@ def test_phase_records_a_build_failure_apart_from_a_discard(
 
     async def tree(st_, caps, rev):
         # Set 3 (the sets run one at a time) finds the shared tree gone and
-        # cannot add it again.
+        # cannot add it again — gone though the pool still holds it as
+        # prepared, so it must be built again, not read where it no longer is.
         if sorted(leerie._run_worktrees(st_.run_dir).glob(
                 "*-acceptance-3")) and not broken:
             broken.append(True)

@@ -95,6 +95,15 @@ def _spy(leerie, monkeypatch) -> list[str]:
     return ran
 
 
+def _final_tree(leerie, env) -> Path:
+    """The final pass's tree: the run's measurement-pool tree at the commit
+    it measured (#1107; it was `ci-final`)."""
+    sha = env["st"].data["ci_parity"]["final"]["sha"]
+    [tree] = [e["path"] for e in leerie._measure_pool(env["st"], False)
+              if e["tip"] == sha]
+    return tree
+
+
 TYPED = [_pre("gen", ["tree"], False), _pre("seed", ["database"], True),
          _pre("migrate", ["tree", "database"], True)]
 
@@ -116,7 +125,7 @@ def test_a_database_only_step_sets_nothing_up_and_a_file_step_gets_no_database(
     ran.clear()
     _commit(env, {"note.txt": "change\n"})
     assert _final(env) == []
-    final = leerie._helper_worktree_path(env["st"], "ci-final")
+    final = _final_tree(leerie, env)
     assert _ran(final) == ["gen:nodb", "migrate:db"]
     assert ran == ["final-e2e-pre0", "final-e2e-pre2"]
     assert [k for _t, k in made] == ["ci-final-e2e-pre2", "ci-final-e2e"]
@@ -134,7 +143,7 @@ def test_a_record_from_before_the_fields_runs_as_written(leerie, env,
                                      "ci-base-e2e-pre2", "ci-base-e2e"]
     _commit(env, {"note.txt": "change\n"})
     assert _final(env) == []
-    final = leerie._helper_worktree_path(env["st"], "ci-final")
+    final = _final_tree(leerie, env)
     assert _ran(final) == ["gen:db", "seed:db", "migrate:db"]
 
 
