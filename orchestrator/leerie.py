@@ -7260,8 +7260,9 @@ class TerminalAuthFailure(BaseException):
     must propagate through asyncio's gather and broad `except Exception`
     handlers without being swallowed.
 
-    Carries only raw_message: str — the verbatim envelope `result` text,
-    surfaced to the user on exit."""
+    Carries only raw_message: str — the CLI's own message, verbatim
+    (`_cli_error_text`: the envelope's `result`, or its `errors` entries for
+    a start the CLI refused), surfaced to the user on exit."""
     def __init__(self, raw_message: str):
         super().__init__(raw_message)
         self.raw_message = raw_message
@@ -27537,6 +27538,55 @@ def _is_context_overflow(envelope: dict) -> bool:
     return "prompt is too long" in str(envelope.get("result") or "").lower()
 
 
+# The CLI's typed `startup_failure_reason` values whose documented fix is a
+# new sign-in, not a retry: `org_config_refused` (the session expired or was
+# revoked), `org_signin_ended`, `gateway_signin_required`. A refused start of
+# one of these is a refused login (DESIGN §6 *A start the CLI refused is no
+# worker output*).
+STARTUP_LOGIN_REFUSALS = frozenset({
+    "org_config_refused",
+    "org_signin_ended",
+    "gateway_signin_required",
+})
+
+
+def _cli_error_text(envelope: dict) -> str:
+    """The CLI's own message on an error envelope: `result`, else its
+    `errors` entries joined. A start the CLI refused carries no `result` and
+    puts its message in `errors` (issue #1095), so a reader of `result`
+    alone sees nothing."""
+    result = envelope.get("result")
+    if result:
+        return str(result)
+    errors = envelope.get("errors")
+    if isinstance(errors, list):
+        return "; ".join(str(e) for e in errors if e)
+    return ""
+
+
+def _startup_refusal(envelope: dict) -> str | None:
+    """The cause when the CLI refused to start the session at all, else None
+    (DESIGN §6 *A start the CLI refused is no worker output*).
+
+    Read from the CLI's typed fields: the zeroed `error_during_execution`
+    result it writes on a refused start is `is_error` with `num_turns == 0`,
+    and names a known cause in `startup_failure_reason`. A producer older than
+    that field says only `errors` with no `result` — `"unknown"`. `num_turns`
+    must be exactly 0: an `error_max_turns` result also lacks `result`, but a
+    session ran. A `_leerie_synthetic` envelope is leerie's own, never the
+    CLI's refusal."""
+    if not envelope.get("is_error") or envelope.get("_leerie_synthetic"):
+        return None
+    if envelope.get("num_turns") != 0:
+        return None
+    reason = envelope.get("startup_failure_reason")
+    if reason:
+        return str(reason)
+    if envelope.get("errors") and not envelope.get("result"):
+        return "unknown"
+    return None
+
+
 def _is_terminal_auth_failure(envelope: dict) -> bool:
     """True when auth cannot recover without a human running `claude
     /login` (or a fresh `CLAUDE_CODE_OAUTH_TOKEN`).
@@ -27565,15 +27615,24 @@ def _is_terminal_auth_failure(envelope: dict) -> bool:
     text says — and `_leerie_synthetic` envelopes are exempt, since the
     no-result-event envelope interpolates the worker's raw stderr into
     `result`, which can legitimately contain any of these markers without
-    the session's login actually having expired."""
+    the session's login actually having expired.
+
+    Primary signal: a start the CLI refused for a sign-in cause
+    (`_startup_refusal` in `STARTUP_LOGIN_REFUSALS`) — the CLI's typed field,
+    not its prose. The markers are the secondary, mechanical signal, read from
+    wherever the CLI puts its message (`_cli_error_text`: `result` or
+    `errors`); "session has expired" is the refused start's own sentence."""
     if not envelope.get("is_error"):
         return False
     if envelope.get("_leerie_synthetic"):
         return False
-    msg = str(envelope.get("result") or "").lower()
+    if _startup_refusal(envelope) in STARTUP_LOGIN_REFUSALS:
+        return True
+    msg = _cli_error_text(envelope).lower()
     return ("failed to authenticate" in msg
             or "oauth session expired" in msg
             or "session expired and could not be refreshed" in msg
+            or "session has expired" in msg
             or "not logged in" in msg)
 
 
@@ -27721,6 +27780,12 @@ def _classify_failure_kind(envelope: dict, parsed_ok: bool) -> str | None:
       leerie schema-authoring defect. Detected on fixed CLI diagnostic
       text (CLAUDE.md's regex carve-out for mechanical strings), never on
       worker-authored content.
+    - "startup:auth" / "startup:<cause>" — the CLI refused to start the
+      session at all (`_startup_refusal`: `is_error`, `num_turns == 0`, a
+      typed `startup_failure_reason` or `errors` with no `result`). "auth"
+      when it is a refused login (`_is_terminal_auth_failure`), else the
+      CLI's cause, or "unknown". Checked before "api_error": no request
+      reached a model.
     - None               — success (is_error false and parsed_ok true).
 
     KNOWN GAP (see the capture-site comment and DESIGN §14): the richest
@@ -27732,6 +27797,13 @@ def _classify_failure_kind(envelope: dict, parsed_ok: bool) -> str | None:
     sites; deferred."""
     if not envelope.get("is_error") and parsed_ok:
         return None
+    # A start the CLI refused: no request reached a model, so it is neither a
+    # gateway rejection nor the worker's output (DESIGN §6 *A start the CLI
+    # refused is no worker output*).
+    refused = _startup_refusal(envelope)
+    if refused is not None:
+        return ("startup:auth" if _is_terminal_auth_failure(envelope)
+                else f"startup:{refused}")
     if envelope.get("is_error"):
         # Same status→category map the auth/quota retry path keys on
         # (`_api_error_category`); a bare is_error with no matching numeric
@@ -41401,8 +41473,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                     if (login_config is None
                             or not await _await_later_login(login_config,
                                                             started_on)):
-                        raise TerminalAuthFailure(
-                            str(envelope.get("result") or ""))
+                        raise TerminalAuthFailure(_cli_error_text(envelope))
                     log(f"  [{sid}] login refused; the host has a later "
                         "one — running the worker again on it")
 
@@ -41414,6 +41485,16 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             # instead, before any retry, so the operator sees the real cause.
             if _is_context_overflow(envelope):
                 raise ContextOverflow(str(envelope.get("result") or ""))
+
+            # A start the CLI refused for a cause that is not the login (the
+            # login took the path above): no session ran, so it is no schema
+            # failure and a corrective re-prompt answers nothing (DESIGN §6
+            # *A start the CLI refused is no worker output*).
+            refused = _startup_refusal(envelope)
+            if refused is not None:
+                raise WorkerError(
+                    f"claude refused to start the session ({refused}): "
+                    f"{_cli_error_text(envelope)}")
 
             # Backoff (not immediate corrective retry) is needed for two
             # envelope classes that share the same remedy — a fresh session

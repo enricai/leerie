@@ -4809,13 +4809,31 @@ retrying only burns the `auth_retry_max_sec` budget).
 
 It mirrors `_is_auth_or_quota_failure`'s gating discipline: `False`
 unless `envelope["is_error"]` is truthy; `False` for any envelope
-carrying `_leerie_synthetic`. On a genuine `is_error` envelope, it
-lowercases `result` and matches any of four substrings: `"failed to
-authenticate"`, `"oauth session expired"`, `"session expired and could
-not be refreshed"`, `"not logged in"`. The second marker is
+carrying `_leerie_synthetic`. On a genuine `is_error` envelope it is
+`True` first when `_startup_refusal(envelope)` names a sign-in cause
+(`STARTUP_LOGIN_REFUSALS`: `org_config_refused`, `org_signin_ended`,
+`gateway_signin_required` — the CLI's typed `startup_failure_reason` values
+whose documented fix is a new sign-in). Otherwise, as a secondary mechanical
+signal, it lowercases `_cli_error_text(envelope)` — `result`, or the CLI's
+`errors` entries joined when there is no `result` — and matches any of five
+substrings: `"failed to authenticate"`, `"oauth session expired"`,
+`"session expired and could not be refreshed"`, `"not logged in"`,
+`"session has expired"`. The second marker is
 deliberately the full phrase rather than the shorter `"oauth"`, which
 appears often in worker `tool_result` blocks discussing OAuth and would
 misclassify ordinary worker output.
+
+`_startup_refusal(envelope) -> str | None` (DESIGN §6 *A start the CLI
+refused is no worker output*, issue #1095): `None` unless the envelope is
+`is_error`, not `_leerie_synthetic`, and `num_turns == 0` (exactly). Then it
+returns the CLI's `startup_failure_reason` when set, else `"unknown"` when the
+envelope carries `errors` and no `result` (a producer older than the typed
+field); else `None`. In `claude_p()`, a startup refusal that is not a refused
+login (after the terminal-auth path) raises `WorkerError` at once — "claude
+refused to start the session (<cause>): <message>" — never entering the
+corrective 2-attempt schema loop. `TerminalAuthFailure` carries
+`_cli_error_text(envelope)`, so a refusal whose message is only in `errors`
+still surfaces it.
 
 A match never enters the tenacity loop. When a login relay runs, the worker
 is first given the relay's chance to deliver a later login and is run again
@@ -21646,7 +21664,7 @@ post-run operation performed by the judge and heal skills.
 | `output_tokens` | int | `usage.output_tokens` from the CLI envelope |
 | `latency_ms` | int | wall-clock milliseconds from subprocess start to return |
 | `success` | bool | whether the call produced a schema-valid result |
-| `failure_kind` | str \| null | derived by `_classify_failure_kind`: `api_error` (`:auth`/`:quota`/`:overload`/`:transport` suffix), `incomplete` (non-`completed` `terminal_reason`), `malformed_tool_call` (CLI tool-call-parse-failure diagnostic — `anthropics/claude-code#49747`), or `schema_parse_failed` (the dominant case). Rate-limit/out-of-credits/hard-crash failures raise `RateLimitedExit`/`WorkerError` past the capture block and get no record. |
+| `failure_kind` | str \| null | derived by `_classify_failure_kind`: `startup:auth` / `startup:<cause>` (the CLI refused to start the session — `_startup_refusal`; `auth` for a `STARTUP_LOGIN_REFUSALS` cause, else the CLI's `startup_failure_reason` or `unknown`; checked first), `api_error` (`:auth`/`:quota`/`:overload`/`:transport` suffix), `incomplete` (non-`completed` `terminal_reason`), `malformed_tool_call` (CLI tool-call-parse-failure diagnostic — `anthropics/claude-code#49747`), or `schema_parse_failed` (the dominant case). Rate-limit/out-of-credits/hard-crash failures raise `RateLimitedExit`/`WorkerError` past the capture block and get no record. |
 | `cgroup_applied` | bool | whether per-worker cgroup memory/PID containment was active for this spawn |
 | `ts` | str (ISO-8601) | UTC timestamp when the line is written |
 

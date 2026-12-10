@@ -10863,7 +10863,9 @@ The fix is a **terminal** auth-failure class, checked before the transient
 classifier ever runs: envelope text carrying "failed to authenticate,"
 "oauth session expired," "session expired and could not be refreshed," or
 "not logged in" (measured against 611 historical `is_error` envelopes: 215
-true positives, 0 false positives) never enters the backoff loop, raising
+true positives, 0 false positives; the fifth, "session has expired", and
+reading the CLI's `errors` as well as `result` came with #1095 — see *A start
+the CLI refused is no worker output* below) never enters the backoff loop, raising
 immediately into the same **resumable pause** leerie already uses for
 out-of-credits (`EXIT_LOCKED`, exit 75) — worktree-only cleanup, state and
 branches preserved, a `leerie resume <id>` hint logged. Like a billing
@@ -10871,6 +10873,26 @@ shortfall, an expired session doesn't resolve on a clock, so auto-resume
 would spin uselessly; the run's completed work is preserved and picked
 back up on `resume` once the operator re-authenticates or sets
 `CLAUDE_CODE_OAUTH_TOKEN`.
+
+**A start the CLI refused is no worker output, and a refused sign-in is read
+from the CLI's typed fields** (issue #1095). The CLI can refuse to start a
+session at all: it then writes a zeroed `error_during_execution` result —
+`is_error`, `num_turns == 0`, no `result`, its message in `errors` — and, for a
+known cause, a typed `startup_failure_reason` (`_startup_refusal`). No request
+reached a model, so the attempt is never a schema failure: it is never answered
+with a "conform to the schema" retry and never reported as the worker failing
+to produce schema-valid output. A cause whose fix is a new sign-in
+(`org_config_refused` — an expired or revoked session —, `org_signin_ended`,
+`gateway_signin_required`) is a refused login: it takes the terminal-auth path
+above, so it is run again on the host's later login when the relay has one and
+is otherwise the resumable pause — never charged as the subtask's or worker's
+attempt. Any other cause raises at once, naming the CLI's cause and message.
+The text markers stay a secondary, mechanical signal, read from wherever the
+CLI puts its message (`result` or `errors`, `_cli_error_text`), never from
+`result` alone: in #1095 a host-login refresh produced six such refusals the
+classifier missed; a subtask was settled unconverged without a session ever
+running, its dependant was not run, and both went to the delivery re-drive. Telemetry tags the
+attempt `startup:auth` or `startup:<cause>`.
 
 **The same refresh-vs-static distinction applies to Bedrock auth.** The
 launcher's Bedrock support defaults to AWS SSO/profile auth:
