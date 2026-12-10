@@ -2834,6 +2834,39 @@ author, but the cleared defect is no case its change fixed, so
 asserts the same of NEW's entry beside LATE's. It fails on main 469ca61ef, and fails again with the
 `fixed` filter on `keep_fixed` removed.
 
+### A standing defect's `holds` is checked where the defect is (#1063)
+
+`tests/test_standing_defect_holds_at_location.py` pins DESIGN §9 *One claim,
+one decision* (a `holds` quote is the code at the defect's location), on the
+`tests/test_defect_standing_from_shipped_tree.py` harness (real git, State,
+run repository, `_run_final_conformance`, `_run_delivery_redrive` and
+`_redecide_final_defects`; only `claude_p` stubbed). Paths: a `holds`
+quoting a signature that is in the file but away from the defect's fixed
+line is no answer, so the defect leaves by the code exit (its control,
+quoting the defect's own still-wrong line, keeps it); a commit adding two
+lines above the defect after the pass carries its line 2 to line 4, and a
+`holds` quoting line 4 keeps it; with the defect's typed line stale on its
+judgment's tree, a `holds` quoting the line its review quote stands on is an
+answer, by the logged reason, with the review quote as written and with a
+leading diff marker; `_lines_carried` through a changed run, a deleted line
+and an unchanged tree; `_quote_at_lines` over every occurrence, across lines
+and blank lines; and the note asks for the code on the defect's lines and
+says a name or a signature elsewhere is no answer; and at several
+repositories the review quotes that locate a defect are the bound
+repository's own (`_own_repo_finding`), and with one repository, every
+finding at its lines. On main e5e8cb12d, 5 of the 8 tests then in the file
+fail (the control and both review-quote cases pass); on fb9c19d0e, the
+base it was rebased onto, the same 5 of those 8 fail. The bound-repository
+test reads the helper this change adds (main filtered the same list
+inline), and fails with the filter dropped from
+`_standing_defect_review_quotes`.
+Mutations: the whole-file substring check restored fails 1; the line
+carrying dropped fails 1; the review-quote locations dropped fails 2; only
+the review quote as written tried fails 1. The `holds` tests of
+`tests/test_standing_defect_answers_checked.py` and
+`tests/test_standing_defect_answered_by_id.py` quote the defect's own line,
+and pass unchanged.
+
 ### A set-aside linked to a standing defect adds no row of its own (#789)
 
 `tests/test_set_aside_restating_standing_defect_one_row.py` pins DESIGN §9
