@@ -245,9 +245,13 @@ def _slow_redrive_world(leerie, tmp_path, monkeypatch, *,
 
     def edit(w):
         (w.staging / "src" / "a.ts").write_text(RED)
-        tail = ("    # checked\n" if comment_only
-                else "    assert 1 + 1 == 2\n")
-        slow.write_text(slow.read_text() + tail)
+        # test_slow.py is a test the run added, which no re-drive round may
+        # change beyond its comments (DESIGN §8 *No re-drive round changes a
+        # test the run added*): the group's own change is production code
+        # only, whose reach nobody can scope, so its closure is the whole
+        # suite — the slow file.
+        if comment_only:
+            slow.write_text(slow.read_text() + "    # checked\n")
         _git(w.staging, "commit", "-qam", "fix: link-local mapped hosts")
     w.edits = [edit,
                lambda w: w.write(GREEN, "fix: narrowed")]
