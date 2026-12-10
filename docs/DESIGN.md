@@ -19539,7 +19539,18 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    case task-required (§11 *Intent conflicts are settled with evidence,
    else asked*, source (c)). Verdicts are kept per case and probe
    (`delivery_redrive.contradiction_verdicts[]`) and reused, since neither
-   input changes during the run. The judge runs only in the delivery
+   input changes during the run. The judge's answer is about the pair, not
+   the item that handed the probe, but every reader of a verdict — the
+   keep-both swing, the contest, the withdrawal, the note naming the item —
+   asks about one item's case. So when several items hand the same probe,
+   the answer is reused for each without another call, and each item gets
+   its own record of it: its own item, round and group, and its own intent
+   question (which names the item and carries its words), never the first
+   item's. Measured (#1097, one run of a TypeScript repository on
+   0.113.255): one probe confirmed for items 4, 5 and 8; the judge ruled
+   both pinned cases `both_can_hold` once, the record said item 4, so items
+   5 and 8 found no verdict, got no swing and were contested on a pair the
+   judge had ruled reconcilable. The judge runs only in the delivery
    re-drive: an acceptance repair round runs before final delivery
    detection, so no confirmed probe exists while it runs. JS/TS tests only,
    where the facts script reads assertion spans; elsewhere no verdict can

@@ -93586,6 +93586,11 @@ CONTRADICTION_DIRNAME = "contradiction"
 # How many characters of a verdict's explanation and of each quote are kept.
 _CONTRADICTION_TEXT_MAX = 1200
 _CONTRADICTION_QUOTES_KEPT = 12
+# A contradiction verdict's fields that are the asking item's, not the
+# judge's answer: an answer reused for another item handing the same probe
+# never carries them over (#1097).
+_CONTRADICTION_ASKER_FIELDS = frozenset(
+    {"item_index", "round", "group", "intent_qid", "intent_decision"})
 
 
 def _contradiction_code_files(g: dict, tests: Iterable[tuple[str, str]]
@@ -94008,9 +94013,14 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     way*), the verdict then carrying `set_case`,
     appended to `rec["contradiction_verdicts"]` — or the one already there
     for the same case and probe, since neither changes during a run (a call
-    that failed is asked again). The judge is given the pinned file as the
-    run's `base` has it, never a later form; the probe; and every production
-    module either reaches at `base` (`_contradiction_code_files`), in a
+    that failed is asked again). Several items can hand the same probe: the
+    answer is the pair's, the record the asking item's, so an answer given
+    for another item is reused with no call and appended for this one — its
+    item, round and group, never the other item's intent question
+    (`_CONTRADICTION_ASKER_FIELDS`), and `reused_from` (#1097). The judge
+    is given the pinned file as the run's `base` has it, never a later
+    form; the probe; and every production module either reaches at `base`
+    (`_contradiction_code_files`), in a
     payload directory it reads and nothing else of the run. Code verifies
     the evidence (`_contradiction_check`, over the facts script's assertion
     spans of each case) and decides (`_contradiction_status`). The spans
@@ -94055,9 +94065,22 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
         (out["case"], form, rel, prel, probe_src,
          *((set_case,) if set_case else ()))).encode()).hexdigest()[:16]
     out["key"] = key
-    for v in verdicts:
-        if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
-            return v
+    answered = [v for v in verdicts if isinstance(v, dict)
+                and v.get("key") == key and not v.get("error")]
+    own = next((v for v in answered if v.get("item_index") == item_index),
+               None)
+    if own is not None:
+        return own
+    if answered:
+        # The answer is the pair's; the record is the asking item's, since
+        # every reader asks about one item's case (#1097).
+        src = answered[0]
+        out.update({k: x for k, x in src.items()
+                    if k not in _CONTRADICTION_ASKER_FIELDS})
+        out["reused_from"] = {k: src.get(k)
+                              for k in ("item_index", "round", "group")}
+        verdicts.append(out)
+        return out
     g = await asyncio.to_thread(_js_source_graph, repo, at)
     code = {r: g["src"][r] for r in _contradiction_code_files(
         g, [(rel, pinned_src), (prel, probe_src)]) if r in g.get("src", {})}

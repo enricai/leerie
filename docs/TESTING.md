@@ -12355,6 +12355,17 @@ a second case `exclusive`/`unsettled` gets no swing; a first case that is
 neither stops the judging (no added judge calls); the task-required route
 stays all-or-nothing. The first two fail on the pre-fix code (barnacle
 #795 round 5: second case never judged, swing unreachable).
+`tests/test_contradiction_verdict_shared_probe.py` drives the real
+`_run_delivery_redrive` over `tests/test_contradiction_judge.py`'s `Judged`
+world with three required items unmet on one saved probe (DESIGN §8
+*Delivery re-drive* rule 4, #1097): the group makes the probe pass and breaks
+the pinned case, the judge is called once and its `both_can_hold` answer is
+recorded for each item (`reused_from` naming item 0's), every item gets its
+keep-both swing on opus/high and none is contested; an `unsettled` answer
+reused for item 1 asks item 1's own intent question (`-i1`, its words). Both
+fail on the pre-fix code (one record, item 0's: items 1 and 2 contested).
+Copying the intent fields across items fails neither: `_contradiction_intent`
+rewrites them from the record's `item_index`.
 `tests/test_redrive_unjudged_break_not_contested.py` drives the real
 `_run_delivery_redrive` over `tests/test_shown_probe_contest.py`'s world with
 a base test pinning `_REDRIVE_CONTEST_TESTS_MAX + 1` cases the honest fix
