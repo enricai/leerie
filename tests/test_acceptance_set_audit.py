@@ -141,11 +141,12 @@ def _good_rewrite(kw):
          "cases": ["zero"], "failure_mode": "assertion"}]}
 
 
-def _run(leerie, st, staging, sha, workers, monkeypatch, final=None):
+def _run(leerie, st, staging, sha, workers, monkeypatch, final=None,
+         witness=True):
     monkeypatch.setattr(leerie, "claude_p", workers)
     return asyncio.run(leerie._acceptance_audit_and_rewrite(
         st, _caps(leerie, 1), MODELS, EFFORTS, str(staging),
-        final or _failing(), sha))
+        final or _failing(), sha, witness=witness))
 
 
 async def _audit_on_rev(leerie, st, caps, models, efforts, rev, set_,
@@ -154,7 +155,8 @@ async def _audit_on_rev(leerie, st, caps, models, efforts, rev, set_,
     `_acceptance_audit_and_rewrite` makes it."""
     async with leerie._acceptance_reader_trees(st, caps) as tree_of:
         return await leerie._acceptance_audit_on_rev(
-            st, caps, models, efforts, tree_of, rev, set_, label)
+            st, caps, models, efforts, tree_of, rev, set_, label,
+            tree_note=leerie.ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR)
 
 
 # --- validity: a set needs a passing control ---------------------------------
@@ -483,7 +485,7 @@ def test_a_resumed_rewrite_reuses_its_recorded_verdict(leerie, tmp_path,
                                                        monkeypatch):
     repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)
     done = {"index": 1, "passed": True, "unmeasured": False,
-            "failing_files": []}
+            "failing_files": [], "sha": sha}
     st.data["acceptance"]["sets"][0].update(
         rewrite_rounds=1, rewrite={"outcome": "replaced", "result": done})
     w = Workers()
@@ -888,14 +890,16 @@ def test_a_surrogate_that_changes_nothing_abstains(leerie, tmp_path,
 
 # --- the gate runs it, and the outcome skips broken sets ----------------------
 
-def test_the_gate_audits_a_set_still_failing_after_repair(
+def test_the_gate_audits_a_failing_set_before_its_repair_rounds(
         leerie, tmp_path, monkeypatch):
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     _staging(st, repo)
     # Set 2 is sound: the repair fixes its case, which is the progress that
-    # keeps the repair (a round fixing no failing case is reset). Set 1
-    # still fails it — overspecified — and goes to the audit.
+    # keeps the repair (a round fixing no failing case is reset). Set 1 is
+    # overspecified: the audit, before any repair round, types it and it is
+    # rewritten (DESIGN §8 *A failing case is classified before a fixing
+    # round is spent on it*).
     st.data["acceptance"] = {"validity_base": head,
                              "sets": [_set(st, 1, OVERSPECIFIED),
                                       _set(st, 2, DEFECT_TEST)]}
@@ -906,12 +910,15 @@ def test_the_gate_audits_a_set_still_failing_after_repair(
     asyncio.run(leerie._run_acceptance_gate(
         st.run_dir, st, _caps(leerie, 2), MODELS, EFFORTS))
     keys = [c["schema_key"] for c in w.calls]
-    # Repair rounds first, then the audit, then the one rewrite.
-    assert keys.index("conformer") < keys.index("set_auditor") \
-        < keys.index("acceptance_writer")
+    # The audit first, then the one rewrite, then the repair round.
+    assert keys.index("set_auditor") < keys.index("acceptance_writer") \
+        < keys.index("conformer")
+    assert "surrogate_fixer" not in keys
     gate = st.data["acceptance"]["gate"]
     assert not gate["rounds"][0].get("rollback_reason")
-    assert gate["audited"] is True
+    assert gate["pre_audited"] is True
+    assert st.data["acceptance"]["sets"][0]["rewrite"]["triggers"] == [
+        "set_audit"]
     assert all(r["passed"] for r in gate["final"]) and "residual" not in gate
 
 

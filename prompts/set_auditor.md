@@ -3,8 +3,8 @@
 A run fixed a defect report. Before the run, a separate writer produced a
 HELD-OUT acceptance test set from the report alone. Some of the set's cases
 still fail on the tree under audit — the run's integrated tree after its
-implementation and repair rounds, or an independent fix of the report made
-without seeing the set (the payload says which). You decide, case by case,
+implementation (before its repair rounds, or after them), or an independent
+fix of the report made without seeing the set (the payload says which). You decide, case by case,
 whether each failure is the IMPLEMENTATION's fault (the reported contract
 is still unmet on this tree) or the TEST's fault (no correct fix of the
 report could make the case pass as written).

@@ -749,7 +749,8 @@ def test_no_worker_audits_or_rewrites_a_regressed_bar_set(leerie, tmp_path,
     final = [{"index": i, "passed": False, "failing_files": ["f"]}
              for i in (1, 2)]
     asyncio.run(leerie._acceptance_audit_and_rewrite(
-        st, dict(leerie.DEFAULT_CAPS), {}, {}, "staging", final, "sha"))
+        st, dict(leerie.DEFAULT_CAPS), {}, {}, "staging", final, "sha",
+        witness=True))
     assert audited == [1]
 
 

@@ -106,7 +106,7 @@ def test_the_audit_and_the_reaudit_read_the_recorded_results(
     monkeypatch.setattr(leerie, "claude_p", w)
     asyncio.run(leerie._acceptance_audit_and_rewrite(
         st, _caps(leerie, 1), MODELS, EFFORTS, str(staging),
-        [gate], sha))
+        [gate], sha, witness=True))
     s1 = st.data["acceptance"]["sets"][0]
     # The rewritten set was judged again on the tree, and still fails...
     assert spy.runs_of("acceptance-gate-rewrite-1")
@@ -157,7 +157,8 @@ def test_every_set_audited_on_a_commit_shares_one_uninstalled_checkout(
     w = Workers(audit=audit, rewrite=_good_rewrite)
     monkeypatch.setattr(leerie, "claude_p", w)
     asyncio.run(leerie._acceptance_audit_and_rewrite(
-        st, _caps(leerie, 1), MODELS, EFFORTS, str(staging), gate, sha))
+        st, _caps(leerie, 1), MODELS, EFFORTS, str(staging), gate, sha,
+        witness=True))
     audited = {c["sid"].split("-s")[0] for c in w.of("set_auditor")}
     assert audited == {"set-auditor-audit-1", "set-auditor-audit-2"}
     assert spy.runs_of("acceptance-audit-") == []
@@ -187,7 +188,8 @@ def test_the_witness_audit_reads_the_witness_run(leerie, tmp_path,
                 rewrite=_good_rewrite, surrogate=fix)
     monkeypatch.setattr(leerie, "claude_p", w)
     asyncio.run(leerie._acceptance_audit_and_rewrite(
-        st, _caps(leerie, 1), MODELS, EFFORTS, str(staging), [gate], sha))
+        st, _caps(leerie, 1), MODELS, EFFORTS, str(staging), [gate], sha,
+        witness=True))
     s1 = st.data["acceptance"]["sets"][0]
     assert s1["rewrite"]["triggers"] == ["surrogate_witness"]
     assert spy.runs_of("acceptance-surrogate-1")
@@ -215,10 +217,12 @@ def test_a_set_with_no_recorded_result_is_measured_once_and_recorded(
     async def twice():
         async with leerie._acceptance_reader_trees(st, caps) as tree_of:
             first = await leerie._acceptance_audit_on_rev(
-                st, caps, MODELS, EFFORTS, tree_of, sha, s1, "audit-1")
+                st, caps, MODELS, EFFORTS, tree_of, sha, s1, "audit-1",
+                tree_note=leerie.ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR)
             n = len(spy.runs)
             second = await leerie._acceptance_audit_on_rev(
-                st, caps, MODELS, EFFORTS, tree_of, sha, s1, "reaudit-1")
+                st, caps, MODELS, EFFORTS, tree_of, sha, s1, "reaudit-1",
+                tree_note=leerie.ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR)
             return first, n, second
     first, n_first, second = asyncio.run(twice())
     # Measured the way every set is: in the evaluation tree, recorded.

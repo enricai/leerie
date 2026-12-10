@@ -26820,11 +26820,15 @@ the report asks for. Measured on Q6's 58 own-start-valid sets: 33 still
 failed on a tree where the run's original sets passed, and a blind
 second labeller (hand-checked where it disagreed) found 19 of those 33
 were sets no correct fix could pass. Leaving such a set as a residual sends
-the next run after a contract the set itself got wrong. So after the
-repair rounds, each measured set that still fails goes through three
-triggers, in order, and **any trigger leads to exactly one rewrite at the
-run's own start** (`acceptance_rewrite_rounds`, a per-set counter); no
-trigger ever drops a case, a set or a residual on its own:
+the next run after a contract the set itself got wrong. So each measured
+set that fails goes through three triggers, in order, and **any trigger
+leads to exactly one rewrite at the run's own start**
+(`acceptance_rewrite_rounds`, a per-set counter); no trigger ever drops a
+case, a set or a residual on its own. The first two classify the set from
+what the gate already holds, so they run on the gate's first failing
+measurement, before the first repair round; the third is itself a fix of
+the report, so it runs only after the repair rounds (*A failing case is
+classified before a fixing round is spent on it*, below):
 
 - **Mechanical checks M1 and M2**, on code identifiers only (Q6/R5): M1,
   a set file reads a recorded mock call by position (`.mock.calls[0]`,
@@ -26933,7 +26937,8 @@ trigger ever drops a case, a set or a residual on its own:
   assertions, so identical assertions elsewhere say nothing about it. Its
   verdict is recorded as `set_harness`, which conflicts with nothing, and
   it is never withdrawn.
-- **The surrogate witness**, only when neither of the above fired: one
+- **The surrogate witness**, only after the repair rounds, for a set still
+  failing that neither of the above fired for: one
   independent `surrogate_fixer` per gate fixes the report in a ref-less
   clone of the own start (the writer's checkout) without ever seeing a set
   — its `Read` denies cover them as they cover the fixers. Leerie commits
@@ -26977,6 +26982,40 @@ rewrite, it does not count as unfinished work in the run outcome (§6 *The
 run outcome is decided once*), and it is kept out of the next run's
 residual (below). Only the audit types a set broken; M1/M2 and the
 surrogate are triggers only.
+
+**A failing case is classified before a fixing round is spent on it.**
+*Designed 2026-12-10 (#1079; found by a finished run's telemetry audit).*
+The audit's inputs — the set, the report, the integrated tree and each
+failing case's recorded runner message — and M1/M2's — the set and the
+own start — all exist at the gate's first measurement; nothing a repair
+round produces is one of them. Run after the repair rounds, the audit only
+added their cost to every set it would type broken, and sent a high-effort
+fixer after a case no correct fix can pass, pushing production code toward
+an over-specified assertion. Measured (leerie 0.113.253, a TypeScript
+repository): one set failed on a case pinning an entry count the task never
+asks to change; both repair rounds (about 37 minutes, two high-effort
+conformer sessions) were rolled back as fixing no failing case, and then all
+three audit samples typed it `test_bug` from the failure message recorded at
+the gate's start, in under a minute. **Invariant: the gate audits every
+failing set (M1/M2, then the c+ audit) on its first failing measurement,
+before any repair round; a set they trigger is rewritten once and judged
+again on the same tree; and the repair rounds are sent only after failures
+in sets not typed broken (and not the operator's, as before).** The audited
+verdict is the repair's start (`gate.initial`). After the repair rounds,
+each set still failing with its rewrite unspent goes through the three
+triggers as before: an audit already taken on that commit for that set is
+read, not taken again (it is the same measurement of the same content), so
+a gate whose rounds were all rolled back goes straight to the witness; a
+commit a kept round moved to is audited afresh. A rewrite's recorded
+re-judgement stands for its set only on the commit it was measured on, so
+the post-repair pass never reads the pre-repair re-judgement as the
+repaired tree's verdict. The witness stays after the repair rounds: it is
+one more fix of the report, not a reading of what the gate holds, and
+before the repair it would add a full fix and, on most fairly-failing sets
+(R7: 4 of 5), a rewrite to every gate whose real gap the repair goes on to
+close — measured in a TypeScript repository's saved runs, 2 of 7 gates
+with a failing set had every failing set fixed by a kept repair round with
+no trigger at all.
 
 **The writer gets one more try when nothing fails at the own start.**
 When no defect file fails on the own start — every one that ran passed,

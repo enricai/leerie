@@ -46,7 +46,8 @@ ITEMS = [{"item": "add returns the sum", "span": "S1",
 def _quiet(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
 
-    async def unchanged(st, caps, models, efforts, staging, final, sha):
+    async def unchanged(st, caps, models, efforts, staging, final, sha,
+                        **_kw):
         return final
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
     leerie._DEPS_INSTALLED.clear()

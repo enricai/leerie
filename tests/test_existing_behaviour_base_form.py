@@ -342,7 +342,8 @@ def test_a_repair_that_deletes_the_tests_it_disagrees_with_is_rolled_back(
     start = _git(w.staging, "rev-parse", "HEAD")
     w.st.data["acceptance"] = {"sets": _make_sets(leerie, w.st, 2)}
 
-    async def unchanged(st, caps, models, efforts, staging, final, sha):
+    async def unchanged(st, caps, models, efforts, staging, final, sha,
+                        **_kw):
         return final
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
 

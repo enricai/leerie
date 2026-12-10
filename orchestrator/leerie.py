@@ -69139,13 +69139,23 @@ def _acceptance_failure_unaccepted(set_: dict, result: dict) -> bool:
     return False
 
 
+def _acceptance_repairable_failure(set_: dict, result: dict) -> bool:
+    """Whether a failing result of `set_` is one a repair round goes after:
+    the set is not typed broken — the audit, run before the first round,
+    found its case one no correct fix can pass (DESIGN §8 *A failing case is
+    classified before a fixing round is spent on it*) — and the failure is
+    not one the operator accepted (`_acceptance_failure_unaccepted`)."""
+    return (not _acceptance_set_broken(set_)
+            and _acceptance_failure_unaccepted(set_, result))
+
+
 def _acceptance_repair_fails(results: list[dict], sets: list[dict]) -> bool:
     """`_acceptance_any_fails` for the repair rounds: a measured set failed
-    on something the operator did not accept
-    (`_acceptance_failure_unaccepted`). A variant is still repaired."""
+    on something a repair round goes after
+    (`_acceptance_repairable_failure`). A variant is still repaired."""
     by_index = {s_.get("index"): s_ for s_ in sets if isinstance(s_, dict)}
-    return any(_acceptance_failure_unaccepted(by_index.get(r["index"]) or {},
-                                              r)
+    return any(_acceptance_repairable_failure(
+                   by_index.get(r["index"]) or {}, r)
                for r in _acceptance_measured(results) if not r["passed"])
 
 
@@ -79540,10 +79550,11 @@ def _format_acceptance_failures_section(results: list[dict],
         if r["passed"] or r.get("unmeasured") or r["index"] not in shown:
             continue
         set_ = by_index[r["index"]]
-        # A case the operator accepted is not repaired, so not named
-        # (DESIGN §8 *An operator accepts a held-out case the task does not
-        # require*).
-        if not _acceptance_failure_unaccepted(set_, r):
+        # A case the operator accepted, or one in a set the audit typed
+        # broken, is not repaired, so not named (DESIGN §8 *An operator
+        # accepts a held-out case the task does not require*, *A failing
+        # case is classified before a fixing round is spent on it*).
+        if not _acceptance_repairable_failure(set_, r):
             continue
         shown_fails = True
         for rel in r["failing_files"]:
@@ -80235,9 +80246,11 @@ async def _acceptance_reader_trees(st: "State", caps: dict
 async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
                                    efforts: dict,
                                    tree_of: Callable[[str], Awaitable[Path]],
-                                   rev: str, set_: dict, label: str) -> dict:
+                                   rev: str, set_: dict, label: str, *,
+                                   tree_note: str) -> dict:
     """`_acceptance_audit_in` on commit `rev` (the integrated tree), staged
-    in `tree_of(rev)`: none of the set lands in staging. Its measurement is
+    in `tree_of(rev)`: none of the set lands in staging. `tree_note` tells
+    the auditor whether the repair rounds have run on it yet. Its measurement is
     the set's result recorded on `rev` for its current content
     (`_heldout_results_on`); only with none is the set measured there, as
     every set is, and that result recorded (DESIGN §8 *The audit reads the
@@ -80258,8 +80271,7 @@ async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
                   "sha": str(measured.get("sha") or rev)}
     return await _acceptance_audit_in(
         st, caps, models, efforts, wt, set_, measured=measured,
-        source=source, label=label, harness_rev=rev,
-        tree_note="after the run's implementation and repair rounds")
+        source=source, label=label, harness_rev=rev, tree_note=tree_note)
 
 
 async def _acceptance_surrogate(st: "State", caps: dict, models: dict,
@@ -80386,6 +80398,14 @@ def _rewrite_note(triggers: list[dict]) -> str:
 # What a set's `audit` record keeps (DESIGN §8): the counted findings, every
 # failing case's verdict and assertion key, and the cases reconciliation
 # withdrew.
+# What the auditor is told of the integrated tree it reads, per pass
+# (DESIGN §8 *A failing case is classified before a fixing round is spent
+# on it*).
+ACCEPTANCE_AUDIT_TREE_BEFORE_REPAIR = (
+    "after the run's implementation, before any repair round")
+ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR = (
+    "after the run's implementation and repair rounds")
+
 _AUDIT_RECORD_KEYS = ("findings", "kinds", "sample_kinds", "samples",
                       "skipped", "verdicts", "case_keys", "reconciled",
                       "failing_source")
@@ -80398,24 +80418,34 @@ _SET_FIELDS = ("dir", "defect_files", "control_files", "support_files",
 async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                                         models: dict, efforts: dict,
                                         staging: str, final: list[dict],
-                                        final_sha: str) -> list[dict]:
-    """After the repair rounds (DESIGN §8 *A set that keeps failing is
-    audited, and rewritten once*): every measured set still failing is
-    checked by M1/M2, then the c+ audit on the integrated tree, then — only
-    when neither fired — the surrogate witness. Any trigger leads to exactly
-    one rewrite at the run's own start (`acceptance_rewrite_rounds`); no
-    trigger drops a case. The rewritten set is re-judged on the same tree;
-    a set still typed broken (by the audit) after its rewrite is marked
-    `broken`. Returns `final` with each rewritten set's new verdict. State
-    is saved after every step, so a resume never repeats a rewrite."""
+                                        final_sha: str, *,
+                                        witness: bool) -> list[dict]:
+    """The gate's set audit (DESIGN §8 *A set that keeps failing is
+    audited, and rewritten once*): every measured failing set of `final`,
+    the verdict of commit `final_sha`, is checked by M1/M2, then the c+
+    audit on the integrated tree, then — with `witness`, and only when
+    neither fired — the surrogate witness. The gate runs it twice: before
+    the first repair round without the witness, which is itself a fix of
+    the report, and after the repair rounds with it (*A failing case is
+    classified before a fixing round is spent on it*). Any trigger leads to
+    exactly one rewrite at the run's own start (`acceptance_rewrite_rounds`);
+    no trigger drops a case. The rewritten set is re-judged on the same
+    tree; a set still typed broken (by the audit) after its rewrite is
+    marked `broken`. Returns `final` with each rewritten set's new verdict.
+    State is saved after every step, so a resume never repeats a rewrite,
+    and a set's audit recorded on this commit is read, never taken again."""
     acc = _repo_record(st.data).get("acceptance") or {}
     sets = acc.get("sets") or []
     by_index = {s_["index"]: s_ for s_ in sets}
     results = {r["index"]: r for r in final}
+    rev = final_sha or "HEAD"
     for s_ in sets:
         rw_ = s_.get("rewrite") or {}
         done = rw_.get("result")
-        if isinstance(done, dict):
+        # A rewrite's re-judgement is the set's verdict only on the commit
+        # it was measured on: the pre-repair pass's is no verdict of a
+        # commit a kept repair round moved to.
+        if isinstance(done, dict) and done.get("sha") == rev:
             results[s_["index"]] = done
         elif "outcome" not in rw_ and rw_.get("charge"):
             # A rewrite cut off before its outcome: its charge is handed
@@ -80427,7 +80457,10 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                        DEFAULT_CAPS["acceptance_rewrite_rounds"]))
     own = acc.get("validity_base") or _acceptance_own_start(st)
     task = st.data.get("task") or ""
-    rev = final_sha or "HEAD"
+    # The witness runs only after the repair rounds, so it says which
+    # integrated tree the auditor reads.
+    tree_note = (ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR if witness
+                 else ACCEPTANCE_AUDIT_TREE_BEFORE_REPAIR)
     sur: dict = {}
     # The witness's tree: a view of the surrogate's commit, installed from
     # its committed manifests (DESIGN §8 *Every measurement reads the
@@ -80460,14 +80493,25 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
         tree_of = await trees.enter_async_context(
             _acceptance_reader_trees(st, caps))
         # Every set is audited before any audit is acted on, so identical
-        # assertions in different sets get one verdict (DESIGN §8).
+        # assertions in different sets get one verdict (DESIGN §8). A set
+        # audited on this commit already — by the pass before the repair
+        # rounds when every round was rolled back, or before a resume — is
+        # not audited again: its record is that audit, already reconciled
+        # with the audits taken beside it.
+        fresh = False
         for idx in todo:
             s_ = by_index[idx]
+            prior = s_.get("audit") or {}
+            if (prior.get("failing_source") or {}).get("sha") == rev:
+                audits[idx] = copy.deepcopy(prior)
+                continue
             audits[idx] = await _acceptance_audit_on_rev(
-                st, caps, models, efforts, tree_of, rev, s_, f"audit-{idx}")
+                st, caps, models, efforts, tree_of, rev, s_, f"audit-{idx}",
+                tree_note=tree_note)
             s_["audit"] = _record(audits[idx])
+            fresh = True
             _save()
-        conflicts = _reconcile_audit_verdicts(audits)
+        conflicts = _reconcile_audit_verdicts(audits) if fresh else []
         if conflicts:
             acc.setdefault("audit_conflicts", []).extend(conflicts)
             for idx in audits:
@@ -80484,7 +80528,7 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
             if audit["findings"]:
                 triggers.append({"kind": "set_audit",
                                  "unsatisfiable_cases": audit["findings"]})
-            if not triggers and own:
+            if not triggers and own and witness:
                 if not sur:
                     sur.update(await _acceptance_surrogate(
                         st, caps, models, efforts, own) or {"abstained":
@@ -80534,8 +80578,10 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 st, [_acceptance_path("sets", {"index": idx},
                                       "rewrite_rounds")])
             _save()
-            log(f"  acceptance set {idx}: still failing after repair; "
-                f"rewriting once at the own start "
+            log(f"  acceptance set {idx}: "
+                + ("still failing after repair" if witness
+                   else "failing before any repair round")
+                + "; rewriting once at the own start "
                 f"({', '.join(t['kind'] for t in triggers)})")
             new = await _acceptance_rewrite_set(
                 idx, task, st, caps, models, efforts, own, s_,
@@ -80571,7 +80617,7 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 if not res.get("passed") and not res.get("unmeasured"):
                     again = await _acceptance_audit_on_rev(
                         st, caps, models, efforts, tree_of, rev, s_,
-                        f"reaudit-{idx}")
+                        f"reaudit-{idx}", tree_note=tree_note)
                     # Reconciled against the other sets' recorded verdicts
                     # (copies: their own records stand as acted on).
                     more = _reconcile_audit_verdicts(
@@ -81696,6 +81742,28 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
         await _heldout_control_task_required(
             st, caps, models, efforts, initial, sets,
             str(gate.get("initial_sha") or ""))
+    if (not gate.get("pre_audited") and not gate.get("before_sha")
+            and not gate["rounds"] and _acceptance_measured(initial)
+            and _acceptance_any_fails(initial)):
+        # A failing case is classified before a fixing round is spent on it
+        # (DESIGN §8): M1/M2 and the set audit read only what the gate
+        # already holds, so a set they trigger is rewritten and judged again
+        # now, and one still typed broken gets no repair round. The audited
+        # verdict is the repair's start; nothing has moved staging since it
+        # was measured, so its commit is the one audited. Advisory, as after
+        # the rounds.
+        try:
+            initial = await _acceptance_audit_and_rewrite(
+                st, caps, models, efforts, str(staging), initial,
+                gate.get("initial_sha", ""), witness=False)
+        except Exception as e:
+            log(f"  acceptance: set audit before repair stopped "
+                f"({type(e).__name__}: {e}) — verdicts kept as measured")
+        gate["initial"] = initial
+        gate["pre_audited"] = True
+        acc["gate"] = gate
+        _repo_record(st.data)["acceptance"] = acc
+        st.save()
     # The latest verdict with results: an errored round carries results
     # only when it committed (and was measured again); otherwise the round
     # before it still describes the tree. `final_sha` is the commit that
@@ -81714,9 +81782,9 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
     elif not resumed_repair and not _acceptance_repair_fails(initial, sets):
         if _acceptance_any_fails(initial):
             log("phase 5: acceptance gate — every failing held-out case on "
-                "the integrated tree is one the operator accepted as not "
-                "required by the task, or a control case the task requires "
-                "breaking; no repair")
+                "the integrated tree is in a set the audit typed broken, "
+                "one the operator accepted as not required by the task, or "
+                "a control case the task requires breaking; no repair")
     else:
         measured = _acceptance_measured(initial)
         log(f"phase 5: acceptance gate — "
@@ -82332,14 +82400,14 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
     if (not gate.get("audited") and _acceptance_measured(final)
             and _acceptance_any_fails(final)):
         # A set still failing after the repair rounds is audited and, on any
-        # trigger, rewritten once at the own start (DESIGN §8 *A set that
-        # keeps failing is audited, and rewritten once*). Advisory: a
-        # failure leaves the verdict as it was.
+        # trigger — the surrogate witness now among them — rewritten once at
+        # the own start (DESIGN §8 *A set that keeps failing is audited, and
+        # rewritten once*). Advisory: a failure leaves the verdict as it was.
         try:
             audit_sha = await _branch_head_sha(str(staging))
             final = await _acceptance_audit_and_rewrite(
                 st, caps, models, efforts, str(staging), final,
-                audit_sha or final_sha)
+                audit_sha or final_sha, witness=True)
         except Exception as e:
             log(f"  acceptance: set audit stopped ({type(e).__name__}: {e})"
                 " — verdicts kept as measured")
