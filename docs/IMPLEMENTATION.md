@@ -1335,7 +1335,7 @@ Maps to DESIGN §6 *Finalization*, *N>1 delivery*.
 
 **Per-repo host-finalize.** `host_finalize` runs once per `repos` entry, in `repo_merge_order` (provider first), after `host_bring_back_run_branch` has brought every run branch back. Each repository is rebased, preflighted, pushed and given its PR exactly as at N=1, against that entry's checkout, `pr_base_branch` and run branch. A repository with no changes is flagged unchanged and skipped. The launcher no longer passes `--no-push` at N>1.
 
-**The `repos` map.** `run.json` records per-alias delivery state in `repos.<alias>` (`branch`, `pushed_at`, `push_error`, `pr_url`, `pr_error`, `pr_refresh`); the flat `branch`/`pushed_at`/`push_error`/`pr_url`/`pr_error`/`pr_refresh` fields are retired (the schema itself is in the `run.json` section).
+**The `repos` map.** `run.json` records per-alias delivery state in `repos.<alias>` (`branch`, `pushed_at`, `push_error`, `pr_url`, `pr_error`, `pr_refresh`); the flat `branch`/`pushed_at`/`push_error`/`pr_url`/`pr_error`/`pr_refresh` fields are retired (the schema itself is in the `run.json` section). An older sidecar is rewritten by `_host_finalize_upgrade_run_json` (`host_finalize`, the `finalize` verb, the launcher's post-run push); until then `_run_json_repos`, the launcher's readers and the remote fetch scripts take the flat fields as the one repository's entry. At N>1 the finalize rebaser seam runs with `LEERIE_REPO_ALIAS=<alias>` and no `LEERIE_REPO_ALIASES`.
 
 **Linked PRs.** One PR per changed repository, titled `[i/n]` in `repo_merge_order`, each body linking every sibling PR, provider first. Links are refreshed once all PRs exist. Leerie never merges them and does not claim atomicity.
 

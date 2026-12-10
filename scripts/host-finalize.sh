@@ -57,7 +57,8 @@
 # (the full-/tmp case, N30), and are removed whether jq succeeds or not.
 # The run.json fields of one repository live under `repos.<alias>`; every other
 # key is run-level and stays flat. The flat `branch`, `pushed_at`, `pr_url`,
-# `push_error`, `pr_error` and `pr_refresh` are retired and never read.
+# `push_error`, `pr_error` and `pr_refresh` are retired: a sidecar written
+# with them is carried forward (`_host_finalize_upgrade_run_json`).
 _HOST_FINALIZE_REPO_KEYS=" branch pushed_at pr_url push_error pr_error pr_refresh "
 
 # _host_finalize_alias <run.json> — the alias this single-repository run's
@@ -1296,7 +1297,11 @@ result = m.run_rebaser(leerie_root, repo_root, run_id, worktree,
 out_path.write_text(json.dumps(result))
 PY
       # The verdict goes to its own file; stdout carries the worker's log.
-      ( python3 -I "$py" "$LEERIE_STATE_HOST_DIR" "$USER_REPO" "$run_id" \
+      # The seam serves this one repository: named by LEERIE_REPO_ALIAS
+      # alone, without the launcher's list, under which the orchestrator has
+      # no repository bound and raises.
+      ( unset LEERIE_REPO_ALIASES; export LEERIE_REPO_ALIAS="$alias"
+        python3 -I "$py" "$LEERIE_STATE_HOST_DIR" "$USER_REPO" "$run_id" \
           "$wt" "$branch" "${working_branch:-$pr_base_branch}" "$pr_base_branch" \
           "$_HOST_FINALIZE_CODE/orchestrator/leerie.py" "$out" >&2 ) || _rc=$?
       [ -f "$out" ] && _json="$(cat "$out" 2>/dev/null || true)"

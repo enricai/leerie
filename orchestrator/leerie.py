@@ -9513,14 +9513,23 @@ def _compute_subtask_branch(run_id: str, sid: str) -> str:
 
 # --- run.json sidecar invariants (IMPLEMENTATION.md §8) -----------------
 
+_RUN_JSON_REPO_KEYS = ("branch", "pushed_at", "pr_url", "push_error",
+                       "pr_error", "pr_refresh")
+
+
 def _run_json_repos(data: dict) -> dict:
     """The `repos` map of a `run.json`: `{alias: {branch, pushed_at, pr_url,
     push_error, pr_error, pr_refresh}}`, the only place a repository's
     delivery state lives (a run of one repository has one alias). Entries
-    that are not objects are dropped."""
+    that are not objects are dropped. A sidecar written before the map, with
+    those fields flat, reads as its one repository's entry (the host's
+    `_host_finalize_upgrade_run_json` rewrites it on disk)."""
     repos = (data or {}).get("repos")
-    if not isinstance(repos, dict):
-        return {}
+    if not isinstance(repos, dict) or not repos:
+        flat = {k: data[k] for k in _RUN_JSON_REPO_KEYS if k in (data or {})}
+        if not flat:
+            return {}
+        return {os.environ.get(REPO_ALIAS_ENV) or "repo": flat}
     return {a: r for a, r in repos.items() if isinstance(r, dict)}
 
 
@@ -11258,9 +11267,16 @@ def _write_run_json(run_dir: Path, **fields) -> None:
     # delivery state never drops another's.
     if isinstance(fields.get("repos"), dict):
         merged = {a: dict(r) for a, r in _run_json_repos(data).items()}
+        # Flat fields name no alias: they are the one repository being
+        # written, whatever the reader above keyed them by.
+        if not data.get("repos") and merged and len(fields["repos"]) == 1:
+            merged = {next(iter(fields["repos"])): next(iter(merged.values()))}
         for alias, entry in fields["repos"].items():
             merged.setdefault(alias, {}).update(entry or {})
         fields = {**fields, "repos": merged}
+        # Carried into the map above; the flat copies go.
+        for key in _RUN_JSON_REPO_KEYS:
+            data.pop(key, None)
     data.update(fields)
     _validate_run_json(data)
     tmp = sidecar.with_suffix(".tmp")

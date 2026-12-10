@@ -1018,7 +1018,9 @@ _json_repo_get() {
   python3 -I -c '
 import json, sys
 try:
-    r = json.load(open(sys.argv[1])).get("repos") or {}
+    d = json.load(open(sys.argv[1]))
+    # A run.json written before the `repos` map holds the field flat.
+    r = d.get("repos") or {"": d}
     v = next(iter(r.values())).get(sys.argv[2])
     print(v if v is not None else "")
 except Exception:
@@ -1044,7 +1046,9 @@ def _rf(d, k):
         e = next(iter(r.values()))
         if isinstance(e, dict):
             return e.get(k)
-    return None
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
 
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
@@ -1110,7 +1114,9 @@ def _rf(d, k):
         e = next(iter(r.values()))
         if isinstance(e, dict):
             return e.get(k)
-    return None
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
 
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
@@ -1179,7 +1185,9 @@ def _rf(d, k):
         e = next(iter(r.values()))
         if isinstance(e, dict):
             return e.get(k)
-    return None
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
 
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
@@ -3002,7 +3010,9 @@ def _rf(d, k):
         e = next(iter(r.values()))
         if isinstance(e, dict):
             return e.get(k)
-    return None
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
 
 from pathlib import Path
 import importlib.util
@@ -5290,7 +5300,9 @@ def _rf(d, k):
         e = next(iter(r.values()))
         if isinstance(e, dict):
             return e.get(k)
-    return None
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
 
 from pathlib import Path
 import importlib.util
@@ -5381,7 +5393,9 @@ def _rf(d, k):
         e = next(iter(r.values()))
         if isinstance(e, dict):
             return e.get(k)
-    return None
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
 
 from pathlib import Path
 state_dir = Path(sys.argv[1])
@@ -12415,6 +12429,11 @@ if [ "$RUNTIME" = "local" ]; then
   fi
   _ran_run_dir="$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id"
   _ran_run_json="$_ran_run_dir/run.json"
+  # A run started before the per-repository fields has them flat; carried
+  # forward before the gate below reads them, or a resumed one is never pushed.
+  # shellcheck disable=SC1091
+  . "$_code_dir/scripts/host-finalize.sh"
+  _host_finalize_upgrade_run_json "$_ran_run_dir" || exit $?
   if [ ! -f "$_ran_run_json" ] \
      || [ "$(jq -r '.finished_at // ""' "$_ran_run_json")" = "" ] \
      || [ "$(jq -r '((.repos // {}) | to_entries | .[0].value.branch) // ""' "$_ran_run_json")" = "" ] \
