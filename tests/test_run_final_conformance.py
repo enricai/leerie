@@ -972,3 +972,35 @@ def test_axes_are_measured_beside_the_rounds_transcript_never_in_it(env):
                           / "final-conformer-r0-axes.log"}
     assert c._worker_log_path(env["run_dir"], "final-conformer-r0",
                               "conformer") not in paths
+
+
+def test_a_round_that_deletes_a_test_file_it_reports_is_not_malformed(env):
+    """#1044: the final conformer deletes a test file on staging, commits,
+    and reports the deletion (wire `file_updates`). The path is missing
+    because the round removed it, read from git through the run
+    repository: the result is the pass's, with no malformed-result
+    warning."""
+    c = env["leerie"]
+    staging = env["staging"]
+    (staging / "tests").mkdir()
+    (staging / "tests" / "test_old.py").write_text("def test_x(): pass\n")
+    _run(["git", "add", "-A"], cwd=staging)
+    _run(["git", "commit", "-q", "-m", "wave-1: add test"], cwd=staging)
+
+    def deletes(wt: Path):
+        _run(["git", "rm", "-q", "tests/test_old.py"], cwd=wt)
+        _run(["git", "commit", "-q", "-m", "conformer: drop test"], cwd=wt)
+    entry = {"kind": "tests", "path": "tests/test_old.py",
+             "reason": "Deleted: it tested the reverted change."}
+    state = _stub_claude_p(c, [_clean_result(file_updates=[entry])],
+                           commits={0: deletes})
+    asyncio.run(c._run_final_conformance(
+        env["run_dir"], env["st"], env["caps"], env["models"],
+        env["efforts"]))
+    assert state["i"] >= 1
+    assert not (staging / "tests" / "test_old.py").exists()
+    block = env["st"].data["conformance"]["_final"]
+    assert [w for w in block["warnings"] if "malformed" in w] == [], \
+        block["warnings"]
+    assert block["result"]["tests_updates"] == [
+        {"path": entry["path"], "reason": entry["reason"]}]

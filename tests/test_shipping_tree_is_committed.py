@@ -90,7 +90,7 @@ def _quiet_conformer(leerie, monkeypatch, *, clean: bool = True) -> None:
         return {}
     monkeypatch.setattr(leerie, "claude_p", noop)
     monkeypatch.setattr(leerie, "_validate_conformance_result",
-                        lambda r, wt: None)
+                        lambda r, wt, *, deleted: None)
     monkeypatch.setattr(leerie, "check_production_evidence", lambda r: [])
     if clean:
         monkeypatch.setattr(leerie, "_conformance_clean", lambda r, b: True)

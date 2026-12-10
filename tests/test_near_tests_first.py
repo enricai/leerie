@@ -434,7 +434,7 @@ def _drive_final(run: Run, leerie, monkeypatch, conformer) -> None:
     run.st.data["required_items"] = [{"item": "x"}]
     monkeypatch.setattr(leerie, "resolve_blt", lambda root: {"test": CMD})
     monkeypatch.setattr(leerie, "_validate_conformance_result",
-                        lambda r, wt: None)
+                        lambda r, wt, *, deleted: None)
     monkeypatch.setattr(leerie, "check_production_evidence", lambda r: [])
     monkeypatch.setattr(leerie, "claude_p", conformer)
     run.caps["conformance_rounds"] = 3

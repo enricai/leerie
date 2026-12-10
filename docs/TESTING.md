@@ -6396,7 +6396,7 @@ threads the challenge text (detail values, not a key) into the
 `_run_conformer` call, a risk-free result threads `None`, and the real
 `_run_conformer` renders a given block into the worker's user prompt.
 The same file carries the producer-side survival pins for
-`conformer_repair_rolled_back`, one per flag-setting arm (six
+`conformer_repair_rolled_back`, one per flag-setting arm (seven
 assignment sites) plus the evasion shapes: protected-path rollback
 (`test_protected_path_rollback_neutralizes_repair_records`),
 strict-clobber rollback
@@ -6409,7 +6409,13 @@ cited path absent from the phase's own diff;
 `test_zero_commit_fixed_claim_is_neutralized` — fixed:true with zero
 phase commits; and the positive control
 `test_committed_cited_repair_is_not_neutralized`, proving a real
-committed repair still clears), and the clean-tree gate (I1, DESIGN
+committed repair still clears), a reported deleted test — a valid update,
+never malformed, but no repair
+(`test_a_round_that_deletes_a_test_file_it_reports_is_not_malformed`,
+#1044; its validator, final-pass and shipping-tree re-decision
+counterparts are in `tests/test_validate_conformance_result.py`,
+`tests/test_run_final_conformance.py` and
+`tests/test_final_defects_of_the_shipping_tree.py`), and the clean-tree gate (I1, DESIGN
 §8 *A worker leaves its tree clean*): a round left dirty past its re-asks
 is rolled back and neutralized
 (`test_conformer_left_dirty_is_rolled_back_and_recorded`), one committed

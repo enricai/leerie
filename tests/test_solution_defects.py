@@ -101,25 +101,29 @@ class TestValidateConformanceSolutionDefects:
         with tempfile.TemporaryDirectory() as wt:
             res = self._base()
             res["solution_defects"] = [_defect()]
-            assert leerie._validate_conformance_result(res, wt) is None
+            assert leerie._validate_conformance_result(res, wt,
+                                                       deleted=frozenset()) is None
 
     def test_empty_concrete_case_is_rejected(self, leerie):
         with tempfile.TemporaryDirectory() as wt:
             res = self._base()
             res["solution_defects"] = [_defect(case="")]
-            err = leerie._validate_conformance_result(res, wt)
+            err = leerie._validate_conformance_result(res, wt,
+                                                      deleted=frozenset())
             assert err is not None and "concrete_case" in err
 
     def test_empty_where_is_rejected(self, leerie):
         with tempfile.TemporaryDirectory() as wt:
             res = self._base()
             res["solution_defects"] = [_defect(where="")]
-            err = leerie._validate_conformance_result(res, wt)
+            err = leerie._validate_conformance_result(res, wt,
+                                                      deleted=frozenset())
             assert err is not None and "where" in err
 
     def test_empty_array_passes(self, leerie):
         with tempfile.TemporaryDirectory() as wt:
-            assert leerie._validate_conformance_result(self._base(), wt) is None
+            assert leerie._validate_conformance_result(self._base(), wt,
+                                                       deleted=frozenset()) is None
 
 
 class TestRobustnessKinds:

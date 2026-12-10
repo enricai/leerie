@@ -55174,7 +55174,28 @@ def _declared_node_heap_bytes(repo_root: Path) -> int | None:
     return max_mb * 1024 * 1024
 
 
-def _validate_conformance_result(result: dict, worktree: str) -> str | None:
+async def _round_deleted_paths(tree: str | Path, start: str) -> frozenset[str]:
+    """The worktree-relative paths of `start`'s tree that `tree`'s work
+    tree no longer has: what a round that began at `start` deleted,
+    whether it committed the removal or not, a rename's old path included
+    (DESIGN §9: a deletion is an update the round made; #1044). Read
+    through the run's settings (`_git_view`), so a ref-less clone is read
+    through leerie's git directory, never its own `.git`. Empty when git
+    cannot say, logged: a missing cited path is then rejected, as one
+    nothing shows the round removed."""
+    prefix, env = _git_view(tree)
+    r = await _run_proc(["git", *prefix, "diff", "--no-renames",
+                         "--name-only", "--diff-filter=D", "-z", start, "--"],
+                        env=env)
+    if r.returncode != 0:
+        log(f"  the round's deletions in {tree} since {start[:12]} could "
+            f"not be read: {(r.stderr or '').strip()[:200]}")
+        return frozenset()
+    return frozenset(p for p in r.stdout.split("\0") if p)
+
+
+def _validate_conformance_result(result: dict, worktree: str, *,
+                                deleted: frozenset[str]) -> str | None:
     """Cross-field invariants for the conformer's structured output.
     Returns None when valid, else a one-line error string.
 
@@ -55182,8 +55203,10 @@ def _validate_conformance_result(result: dict, worktree: str) -> str | None:
     types). This function enforces the cross-field rules the schema can't:
     a residual with no `axis` requires a non-empty `rules_files_read`, every
     fixed violation cites a non-empty `rule`, every docs/tests update cites
-    a path that actually exists in the worktree. A residual with an `axis`
-    is leerie's own rule, `build/lint/tests must pass`, which the prompt
+    a path inside the worktree that exists there or that the round deleted
+    (`deleted`, `_round_deleted_paths` of the round's start: a deletion is
+    an update the round made, never a fabricated path; #1044). A residual
+    with an `axis` is leerie's own rule, `build/lint/tests must pass`, which the prompt
     states and no repository file supplies: rejecting it for want of a
     rules file threw away the round's result (7 times in the 0.43.0
     barnacle runs, each a conformer reporting a red axis as told).
@@ -55209,10 +55232,10 @@ def _validate_conformance_result(result: dict, worktree: str) -> str | None:
             return f"rule_violations_fixed[{i}] has empty 'rule'"
 
     # Resolve the worktree once for path-traversal checking. Paths must
-    # both exist AND resolve inside the worktree — a `path` like
-    # "../../etc/passwd" or "/etc/passwd" is an honesty failure (the
-    # conformer claims to have updated a doc inside the subtask, but the
-    # path it cites escapes the worktree).
+    # resolve inside the worktree AND exist there or be one the round
+    # deleted — a `path` like "../../etc/passwd" or "/etc/passwd" is an
+    # honesty failure (the conformer claims to have updated a doc inside
+    # the subtask, but the path it cites escapes the worktree).
     try:
         wt_resolved = Path(worktree).resolve()
     except OSError:
@@ -55232,9 +55255,11 @@ def _validate_conformance_result(result: dict, worktree: str) -> str | None:
                 return (f"{kind}[{i}] path {rel!r} escapes the worktree "
                         f"(resolves to {resolved}); paths must stay inside "
                         f"the subtask's worktree")
-            if not resolved.exists():
-                return (f"{kind}[{i}] cites path {rel!r} which does not "
-                        f"exist in the worktree")
+            if (not resolved.exists()
+                    and str(resolved.relative_to(wt_resolved)) not in deleted):
+                return (f"{kind}[{i}] cites path {rel!r} which neither "
+                        f"exists in the worktree nor was deleted by the "
+                        f"round")
     # DESIGN §9 *The one gating axis: solution completeness*. Each
     # solution_defect must carry a non-empty concrete_case AND where — a
     # defect without them is non-actionable and MUST NOT gate (the
@@ -57355,7 +57380,9 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
         if crashed:
             break
 
-        err = _validate_conformance_result(last_res, worktree)
+        round_deletions = await _round_deleted_paths(worktree, before_sha)
+        err = _validate_conformance_result(last_res, worktree,
+                                           deleted=round_deletions)
         if err:
             warnings.append(f"conformer round {c_round}: malformed result: {err}")
             # A result that failed the honesty validator has no
@@ -57457,7 +57484,22 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
                      if not any(u == c or c == "." or u.startswith(c + "/")
                                 for u in phase_files)),
                     None)
-                if tests_paths and _uncovered is not None:
+                # A deleted test is a valid update (#1044) but exercises
+                # nothing, so it is no repair; `git diff --name-only` lists
+                # it among the phase's files all the same. The tree is clean
+                # here (I1), so the work tree is HEAD.
+                _phase_deleted = (await _round_deleted_paths(
+                    worktree, impl_head_sha) if tests_paths else frozenset())
+                _deleted_test = next(
+                    (c for c in sorted(tests_paths) if c in _phase_deleted),
+                    None)
+                if _deleted_test is not None:
+                    warnings.append(
+                        f"conformer round {c_round}: tests file_updates "
+                        f"entry {_deleted_test!r} was deleted by this phase "
+                        "— a deleted test is no mitigation repair")
+                    last_res["conformer_repair_rolled_back"] = True
+                elif tests_paths and _uncovered is not None:
                     warnings.append(
                         f"conformer round {c_round}: tests file_updates "
                         f"entry {_uncovered!r} does not appear in this "
@@ -103818,7 +103860,9 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # update entries. The worktree it resolves paths against is
         # the staging worktree here, mirroring how the per-subtask
         # call passes the subtask worktree.
-        err = _validate_conformance_result(res, str(staging))
+        round_deletions = await _round_deleted_paths(staging, before_sha)
+        err = _validate_conformance_result(res, str(staging),
+                                           deleted=round_deletions)
         if err:
             warnings.append(f"final conformer round {c_round}: "
                             f"malformed result: {err}")
@@ -105209,7 +105253,9 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             model=models["conformer"], effort=efforts["conformer"],
             sid="final-conformer-shipped")
         res = _expand_conformer_output(res)
-        err = _validate_conformance_result(res, str(wt))
+        round_deletions = await _round_deleted_paths(wt, commit)
+        err = _validate_conformance_result(res, str(wt),
+                                           deleted=round_deletions)
         if err:
             raise WorkerError(f"malformed result: {err}")
         # What the round changed is kept before its checkout goes: it does

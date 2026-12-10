@@ -187,13 +187,16 @@ def test_the_conformer_must_name_the_file(leerie, tmp_path):
     assert items["properties"]["file"] == {"type": "string", "minLength": 1}
     ok = _clean_result(solution_defects=[_defect("src/b.ts leadOf",
                                                  file=RUNNER)])
-    assert leerie._validate_conformance_result(ok, str(tmp_path)) is None
+    assert leerie._validate_conformance_result(ok, str(tmp_path),
+                                               deleted=frozenset()) is None
     bad = _clean_result(solution_defects=[_defect("src/b.ts leadOf",
                                                   file=" ")])
-    assert leerie._validate_conformance_result(bad, str(tmp_path)) \
+    assert leerie._validate_conformance_result(bad, str(tmp_path),
+                                               deleted=frozenset()) \
         == "solution_defects[0] has empty 'file'"
     zero = _clean_result(solution_defects=[_defect("src/b.ts leadOf",
                                                    file=RUNNER, line=0)])
-    assert leerie._validate_conformance_result(zero, str(tmp_path)) \
+    assert leerie._validate_conformance_result(zero, str(tmp_path),
+                                               deleted=frozenset()) \
         == "solution_defects[0] has 'line' that is not a line number"
     assert items["properties"]["line"] == {"type": "integer"}

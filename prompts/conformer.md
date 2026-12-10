@@ -531,7 +531,10 @@ Return your structured output. Be precise:
 - `file_updates` — ONE array covering both documentation and test files you
   changed, each entry discriminated by a required `kind`:
   - `kind: "docs"` — a documentation file you changed.
-  - `kind: "tests"` — a test file you added or amended.
+  - `kind: "tests"` — a test file you added, amended or deleted.
+
+  A file you deleted is listed like any other, by the path it had: the
+  orchestrator reads your deletions from git, so a deleted path is valid.
 
   Every entry needs `kind`, `path`, and `reason` (one sentence: for docs,
   what drift this update repairs; for tests, what the change covers).

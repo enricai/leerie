@@ -178,7 +178,8 @@ def test_expand_then_validate_round_trips_a_real_wire_payload(leerie, tmp_path):
         ],
     )
     out = leerie._expand_conformer_output(payload)
-    err = leerie._validate_conformance_result(out, str(tmp_path))
+    err = leerie._validate_conformance_result(out, str(tmp_path),
+                                              deleted=frozenset())
     assert err is None
 
 
