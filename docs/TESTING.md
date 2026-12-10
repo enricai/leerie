@@ -10956,7 +10956,12 @@ happened, by label) and `_ci_measure` (which check measurements happened), not
 by stubbing either. The closure's cost is what the run recorded: the start is
 measured for real, so `test_file_durations` holds the slow file's seconds; the
 checks' is the baseline's (`base.wall_sec`, set as the baseline writes it) in
-the acceptance case and a real final pass's in the re-drive case. A cheap red
+the acceptance case and a real final pass's in the re-drive case. The re-drive
+group's own change is production code only (`src/a.ts`), whose reach nobody can
+scope, so its closure is the whole suite, the slow file: that file is a test the
+run added, which no re-drive round may change beyond its comments (DESIGN §8 *No
+re-drive round changes a test the run added*); a group that changed it was
+rolled back for that before any check ran (#1021). A cheap red
 check rejects the round with no test run under its label and one measurement of
 its commit; a check recorded dearer than the tests keeps its place when the
 round worker's gate (#745) measured nothing of the commit (its measurement made

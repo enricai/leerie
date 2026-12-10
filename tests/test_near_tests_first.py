@@ -215,7 +215,10 @@ def test_a_flaky_near_test_does_not_reject_and_the_closure_runs(run, monkeypatch
 
 @pytest.mark.parametrize("name,text", [
     ("pytest_DOT_ini", "[pytest]\n"),
-    ("data_DOT_json", "{\"a\": 1}\n"),
+    # A fixture no graph holds, new: nothing opened it on the measured tree
+    # because it was not there (an edited one nothing opened is carried:
+    # tests/test_unread_path_reach.py).
+    ("fixture_DOT_json", "{\"a\": 1}\n"),
 ])
 def test_a_change_nobody_can_scope_has_no_near_tests(run, name, text):
     """Config, lockfile, fixture: reaches everything, so nothing is nearer."""

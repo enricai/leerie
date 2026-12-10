@@ -732,6 +732,8 @@ _UPDATE_REF_WRITERS = {
     "_reintegrate_settled_head": "the subtask branch, forward only",
     "_cases_base_commit": "refs/leerie/cases-base, the run's test files "
                           "laid over its base",
+    "_make_reader_repo": "the HEAD of the reader repository it has just "
+                         "made",
 }
 
 

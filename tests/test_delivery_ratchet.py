@@ -202,9 +202,12 @@ def test_the_ratchet_judge_sees_prior_evidence_and_the_round_diff(
     # A checkout of the commit after the group, never staging (DESIGN §8
     # *Every post-execution verdict is of the committed tree*;
     # tests/test_judges_read_the_committed_tree.py).
+    # The checkout is this call's own (DESIGN §8 *Such a checkout is one
+    # call's own*): `delivery-ratchet-<n>`, `n` the call's number.
     assert j["schema_key"] == "delivery_ratchet"
-    assert j["cwd"] == str(leerie._helper_worktree_path(st,
-                                                        "delivery-ratchet"))
+    n = j["cwd"].rsplit("-", 1)[1]
+    assert j["cwd"] == str(leerie._helper_worktree_path(
+        st, f"delivery-ratchet-{int(n)}"))
     assert j["allowed_tools"] == leerie.TREE_READER_TOOLS
 
 
