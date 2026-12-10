@@ -12828,6 +12828,25 @@ defect file is still validated, both files run, and kept. On origin/main's
 code five cases fail (the control runs and the reason is the old one); with
 the check disabled, the same five fail.
 
+## A validation run's result is read, not run again, when nothing it measured changed (#1057)
+
+`tests/test_acceptance_validates_in_view.py` drives the real
+`_write_acceptance_set` and `_collect_acceptance_set` (real checkout, install,
+`_validity_tree` and `_run_acceptance_file`, spied on to count each run and its
+tree) over real git and real pytest; only the writer (`claude_p`) is stubbed.
+Three new tests: a set whose defect file passes at the own start, its writer
+asked once more and returning its files byte-for-byte unchanged, runs each file
+once (two runs, not four) and still ends `fixed_on_head_by_execution`, the
+retry's note carrying the first pass's case status; a retry that rewrites its
+defect file runs both files again on the one tree (the placement changed for
+both) and the set is valid; and `_acceptance_validation_key` changes with each
+of its inputs (the commit, the file, the kind of run, a sibling's digest, a
+file's mode, a file no longer placed). `test_the_own_start_retry_reuses_the_one_tree`
+now rewrites its defect file on the retry, so it still sees four runs in the one
+tree. On origin/main's code the unchanged-retry test fails (four runs) and the
+key test fails (no such function); with the retry's collection not given the
+first pass's record, the unchanged-retry test fails.
+
 ## The validity tree is kept, one per commit (#889)
 
 `tests/test_validity_tree_shared.py` drives the real `_acceptance_write_indices`,
