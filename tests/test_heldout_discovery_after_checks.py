@@ -48,7 +48,8 @@ def _quiet(leerie, monkeypatch):
                 "readable": True}
     monkeypatch.setattr(leerie, "_confirm_gate", gate)
 
-    async def unchanged(st, caps, models, efforts, staging, final, sha):
+    async def unchanged(st, caps, models, efforts, staging, final, sha,
+                        **_kw):
         return final
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
     leerie._DEPS_INSTALLED.clear()

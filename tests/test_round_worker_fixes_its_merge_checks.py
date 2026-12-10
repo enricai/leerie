@@ -202,7 +202,8 @@ def test_an_acceptance_round_fixes_the_build_its_commit_broke_in_the_round(
     caps["acceptance_repair_rounds"] = 1
     _quiet_ci(leerie, monkeypatch, caps)
 
-    async def unchanged(st, caps, models, efforts, staging, final, sha):
+    async def unchanged(st, caps, models, efforts, staging, final, sha,
+                        **_kw):
         return final
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
     fixers = [lambda wt: ((wt / "calc.py").write_text(BREAKS),

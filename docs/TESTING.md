@@ -9736,6 +9736,23 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `implementation_gap` in another set withdraws nothing and records no
   conflict. Falsified by restoring main's `leerie.py`: the 4 positive
   cases fail, the 3 negative cases pass.
+- `tests/test_set_audit_before_repair.py`, a failing case is classified
+  before a fixing round is spent on it (DESIGN §8, issue #1079; 5 test
+  functions): on a real git repository with the real pytest runner and
+  the real gate, only `claude_p` stubbed, a set whose case no correct fix
+  passes is audited (the auditor told `ACCEPTANCE_AUDIT_TREE_BEFORE_REPAIR`),
+  rewritten and judged passing with no conformer call and no round; a set
+  still typed broken after its rewrite gets no repair round; a fair set on
+  an unfixed tree is audited, then repaired, with no surrogate witness; when
+  every round leaves the commit as it was, the post-repair pass reads the
+  pre-repair audit (3 auditor samples in all, not 6) and runs the witness
+  once; a rewrite's recorded verdict replaces the measured one only on the
+  commit it was measured on. All 5 fail on origin/main; undoing the
+  pre-repair pass fails 4, the broken-set skip in
+  `_acceptance_repairable_failure` 1, the same-commit audit read 1 and the
+  `sha` check on a rewrite's verdict 1. `tests/test_acceptance_set_audit.py`'s
+  `test_the_gate_audits_a_failing_set_before_its_repair_rounds` pins the
+  order (audit, rewrite, then the repair round) in a two-set gate.
 - `tests/test_set_audit_reads_recorded_measurement.py`, the audit reads the
   set's measurement (DESIGN §8 *The audit reads the set's measurement; it
   never takes it again*, issue #1053; 5 test functions): on a real git

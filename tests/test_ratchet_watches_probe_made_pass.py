@@ -611,7 +611,8 @@ def test_an_acceptance_round_whose_ratchet_raises_is_kept_only_unwatched(
     with nothing watched the round is kept as before; with a watched item
     it is rolled back with the reason, and the gate goes on to its next
     round, which is kept."""
-    async def unchanged(st, caps, models, efforts, staging, final, sha):
+    async def unchanged(st, caps, models, efforts, staging, final, sha,
+                        **_kw):
         return final
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)

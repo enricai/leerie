@@ -84,7 +84,8 @@ def _no_set_audit(leerie, monkeypatch):
     """The post-repair set audit and rewrite has its own file
     (tests/test_acceptance_set_audit.py); the gate tests here pin the repair
     rounds, whose fakes answer only the conformer."""
-    async def unchanged(st, caps, models, efforts, staging, final, sha):
+    async def unchanged(st, caps, models, efforts, staging, final, sha,
+                        **_kw):
         return final
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
 
@@ -4117,7 +4118,8 @@ def test_the_audit_caller_skips_on_a_failed_build(
     async def audit():
         async with leerie._acceptance_reader_trees(st, caps) as tree_of:
             return await leerie._acceptance_audit_on_rev(
-                st, caps, {}, {}, tree_of, head, {}, "t")
+                st, caps, {}, {}, tree_of, head, {}, "t",
+                tree_note=leerie.ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR)
     res = asyncio.run(audit())
     assert res["samples"] == 0 and res["failing_cases"] == []
     assert "audit tree not set up" in res["skipped"]

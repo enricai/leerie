@@ -214,7 +214,8 @@ def test_an_acceptance_round_a_cheap_base_form_check_rejects_runs_no_tests(
     _quiet_ci(leerie, monkeypatch, caps)
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
 
-    async def unchanged(st, caps, models, efforts, staging, final, sha):
+    async def unchanged(st, caps, models, efforts, staging, final, sha,
+                        **_kw):
         return final
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
 
