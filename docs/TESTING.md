@@ -11920,6 +11920,29 @@ drive tests fail (the leak is measured whole, then rolled back, with no
 re-ask); with the `committed_staged` reader taken out of
 `_redrive_commit_breaches_at`, both fail.
 
+An escalated round's gate (`_redrive_escalation_gate`: weakened tests, the
+schema scan, the AST script) is of that kind too (#1092): it reads only the
+round's diff, yet ran after the round's merge checks, sets, probes, the met
+items' read and its test runs. `tests/test_redrive_escalation_gate_at_commit.py`,
+over the same `World` with resumable transcripts and the gate's diff reading
+stubbed (it voids a commit whose `src/a.ts` says DEFAULTED), records the gate
+reads and merge-check gates in one ordered list: a void the re-ask leaves is
+given back once (`…-breach1`, each weakened test and schema hit named) and
+rolled back as `test_gate_void` with the gate read once and no merge check
+or set measured
+(`test_a_gate_the_re_ask_cannot_clear_rolls_back_with_nothing_measured`); a
+void the re-ask clears keeps the round, each commit's gate read once and
+before anything was measured, the verdict taking the drive's read, no set on
+the voided commit
+(`test_a_gate_the_re_ask_clears_keeps_the_round_measured_once`); an AST
+script that could not run asks nothing and measures nothing
+(`test_a_gate_that_could_not_run_asks_nothing_and_measures_nothing`); the
+re-ask's gate part lists weakened, schema and AST findings and is empty for
+a script that could not run
+(`test_the_gate_part_names_every_finding_the_worker_can_undo`). On
+origin/main all four fail; with the drive's `gates` set to None, the three
+drive tests fail.
+
 ## "Both can hold" does not keep a run-written case against an item
 
 `tests/test_redrive_run_written_contradiction.py` (DESIGN §8 *"Both can hold"

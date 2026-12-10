@@ -99747,7 +99747,11 @@ def _redrive_committed_staged(staging: Path, pre_sha: str, post_sha: str,
 # commit alone — paths and blobs — read at the commit by
 # `_redrive_commit_breaches_at` and named by `_redrive_rollback_why` (DESIGN
 # §8 *A breach the group's own commit made is decided, and given back, at
-# once*). A rule of that kind is added here, with its reader.
+# once*). A rule of that kind is added here, with its reader. The escalated
+# round's gate is of that kind too (#1092), but read beside them in
+# `_commit_breaches_of_head`: it runs a confined script, so it needs the
+# execution lock and the tree's grants, and its record is a dict
+# (`ge["gate"]`), not a list of paths.
 COMMIT_DECIDED_FIELDS = ("added_test_breach", "test_closure_breach",
                          "committed_staged")
 
@@ -99799,14 +99803,39 @@ EVIDENCE_LEAK_PART = (
     "A later commit that deletes it still leaves it in history, so redo "
     "your commits, for example `git reset --soft {base}` and then one new "
     "commit. Write your own test cases, never a copy of a shown one.\n")
+ESCALATION_GATE_PART = (
+    "It weakens a test, or hides missing required data or an error, which "
+    "this last round may not:\n"
+    "{findings}\n"
+    "Put each test named back as it was at the commit this round started "
+    "from ({base}), and make each fallback or guard named fail as the code "
+    "at {base} did instead of defaulting, returning success or swallowing "
+    "the error.\n")
 
 
-def _commit_breach_reask_note(breaches: dict[str, list[str]],
-                              pre_sha: str) -> str:
-    """`COMMIT_BREACH_REASK_NOTE` with a part per kind `breaches`
-    (`_redrive_commit_breaches_at`) holds: the test files (a run-added one by
+def _escalation_gate_rows(gate: dict) -> list[str]:
+    """One row per finding of an escalation gate's read
+    (`_redrive_escalation_gate`) the worker can undo: each weakened test with
+    how, each schema hit and each AST hit with its rule and the line or code
+    it names (D1 its base guard, D2 its head return, D3 its catch). An AST
+    script that could not run (`ast` None) is none."""
+    rows = [f"  - `{w['file']}`: {', '.join(w['why'])}"
+            for w in gate.get("weakened") or []]
+    rows += [f"  - `{h['file']}` ({h['rule']}, `{h['field']}`): {h['line']}"
+             for h in gate.get("schema") or []]
+    rows += [f"  - `{h['file']}` ({h['rule']}): "
+             f"{h.get('base') or h.get('head') or h.get('text') or ''}"
+             for h in gate.get("ast") or []]
+    return rows
+
+
+def _commit_breach_parts(breaches: dict, pre_sha: str) -> str:
+    """The parts of `COMMIT_BREACH_REASK_NOTE` for what `breaches`
+    (`_commit_breaches_of_head`) holds: the test files (a run-added one by
     its path, a closure entry not already named in its words), then the
-    shown source in history."""
+    shown source in history, then the escalation gate's findings
+    (`_escalation_gate_rows`). Empty when nothing there is the worker's to
+    undo."""
     base = str(pre_sha)[:12]
     added = [str(e) for e in breaches.get("added_test_breach") or []]
     rows = [f"  - `{e.removesuffix(_ADDED_TEST_WORDS)}`" for e in added]
@@ -99820,31 +99849,64 @@ def _commit_breach_reask_note(breaches: dict[str, list[str]],
         parts += EVIDENCE_LEAK_PART.format(
             base=base, files="\n".join(
                 f"  - `{p}`" for p in breaches["committed_staged"]))
-    return COMMIT_BREACH_REASK_NOTE.format(parts=parts)
+    gate_rows = _escalation_gate_rows(breaches.get("gate") or {})
+    if gate_rows:
+        parts += ESCALATION_GATE_PART.format(base=base,
+                                             findings="\n".join(gate_rows))
+    return parts
+
+
+def _commit_breach_reask_note(breaches: dict, pre_sha: str) -> str:
+    """`COMMIT_BREACH_REASK_NOTE` with `_commit_breach_parts`."""
+    return COMMIT_BREACH_REASK_NOTE.format(
+        parts=_commit_breach_parts(breaches, pre_sha))
+
+
+async def _redrive_escalation_gate_read(st: "State", staging: Path,
+                                        pre_sha: str, head: str) -> dict:
+    """`_redrive_escalation_gate` over `pre_sha`..`head`, under the
+    execution lock shared and off the event loop (its AST script's claim
+    may wait), with staging's measurement grants."""
+    async with _exec_lock().shared():
+        return await asyncio.to_thread(
+            _redrive_escalation_gate, staging, pre_sha, head,
+            grants=_measurement_grants(st, staging))
 
 
 async def _commit_breaches_of_head(st: "State", tree: Path, pre_sha: str,
                                    notes: list[dict], staged: list[dict],
-                                   prints: dict[int, frozenset[bytes]]
-                                   ) -> tuple[str | None,
-                                              dict[str, list[str]]]:
+                                   prints: dict[int, frozenset[bytes]], *,
+                                   gates: dict[str, dict] | None = None
+                                   ) -> tuple[str | None, dict]:
     """`tree`'s HEAD and `_redrive_commit_breaches_at` of `pre_sha`..HEAD
     against the run's base, with the repository's test globs; `{}` when
-    HEAD is unreadable or `pre_sha`."""
+    HEAD is unreadable or `pre_sha`. `gates` is given for an escalated round
+    (DESIGN §8 *A breach the group's own commit made is decided, and given
+    back, at once*; #1092): the escalation gate's read of HEAD
+    (`_redrive_escalation_gate_read`), kept in `gates` by commit and made
+    once per commit, joins the breaches as `gate` when it voids the round."""
     head = await _branch_head_sha(str(tree))
     if not head or head == pre_sha:
         return head, {}
-    return head, await asyncio.to_thread(
+    found = await asyncio.to_thread(
         _redrive_commit_breaches_at, _run_repo(st), _diff_base(st) or "",
         tree, pre_sha, head, notes, resolve_test_file_globs(st.repo_root),
         staged, prints)
+    if gates is not None:
+        if head not in gates:
+            gates[head] = await _redrive_escalation_gate_read(
+                st, tree, pre_sha, head)
+        if gates[head]["void"]:
+            found["gate"] = gates[head]
+    return head, found
 
 
 async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
                               notes: list[dict], staged: list[dict],
                               prints: dict[int, frozenset[bytes]], *,
                               caps: dict, label: str,
-                              reask: Callable[..., Awaitable[None]]
+                              reask: Callable[..., Awaitable[None]],
+                              gates: dict[str, dict] | None = None
                               ) -> list[dict]:
     """DESIGN §8 *A breach the group's own commit made is decided, and given
     back, at once*, called right after a re-drive group's worker returned
@@ -99853,6 +99915,9 @@ async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
     `caps["commit_breach_reasks"]` re-asks were spent, `reask(
     _commit_breach_reask_note(breaches, pre_sha), "breach")` (the same
     worker, `_clean_tree_reasker`); a re-ask that raises spends its attempt.
+    `gates` (an escalated round's) goes to `_commit_breaches_of_head`; a
+    breach with no part the worker can undo (an AST script that could not
+    run) asks nothing.
     Returns one `{post_sha, breaches, error?}` per re-ask. The caller checks
     I1 again after any re-ask and reads the breaches once more to decide."""
     cap = int(caps.get("commit_breach_reasks",
@@ -99860,8 +99925,8 @@ async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
     asked: list[dict] = []
     while len(asked) < cap:
         head, breaches = await _commit_breaches_of_head(
-            st, tree, pre_sha, notes, staged, prints)
-        if not breaches:
+            st, tree, pre_sha, notes, staged, prints, gates=gates)
+        if not breaches or not _commit_breach_parts(breaches, pre_sha):
             break
         asked.append({"post_sha": head, "breaches": breaches})
         log(f"  {label}: its commit holds a breach no later stage can "
@@ -105699,15 +105764,13 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 or bool(ge.get("test_closure_breach"))
                 or bool(ge.get("added_test_breach")))
         if escalate:
-            async def gate() -> dict:
-                async with _exec_lock().shared():
-                    # Off the event loop, as every AST script's
-                    # claim may wait.
-                    return await asyncio.to_thread(
-                        _redrive_escalation_gate,
-                        staging, pre_sha, post_sha,
-                        grants=_measurement_grants(st, staging))
-            eg = await _redrive_step(st, rec, vrec, "gate", post_sha, gate)
+            # Read at the drive's commit already (`_commit_breaches_of_head`,
+            # its step on record); read here only on a commit that moved
+            # after it — the follow-up's, the comment restore's.
+            eg = await _redrive_step(
+                st, rec, vrec, "gate", post_sha,
+                lambda: _redrive_escalation_gate_read(st, staging, pre_sha,
+                                                      post_sha))
             ge["gate"] = eg
             void = void or eg["void"]
         rat: dict = {}
@@ -106250,7 +106313,7 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
                                    prints: dict[int, frozenset[bytes]],
                                    sid: str | None = None,
                                    continue_note: str | None = None
-                                   ) -> tuple[list[str], dict[str, list[str]],
+                                   ) -> tuple[list[str], dict,
                                               dict, dict | None]:
     """A delivery re-drive group's implementer session (`_redrive_drive`)
     and every gate before its verdict — its probe objections recorded, a
@@ -106336,7 +106399,15 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
         reask=reask, branch=branch, base=pre_sha)
     drive_mc: dict = {}
     near_first: dict | None = None
-    breaches: dict[str, list[str]] = {}
+    breaches: dict = {}
+    # An escalated round's gate is decided by its commit alone, so it is
+    # read with the other such breaches, before any measurement (DESIGN §8
+    # *A breach the group's own commit made is decided, and given back, at
+    # once*; #1092): once per commit, kept on the drive record for the
+    # verdict to take on the commit it starts on.
+    gates: dict[str, dict] | None = (
+        drive.setdefault("escalation_gate", {}) if drive["escalate"]
+        else None)
     if not unclean:
         # A breach its own commit decided — a rule read from its commits
         # alone, which no later stage can license — goes back to the same
@@ -106345,7 +106416,7 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
         # I1 again.
         b_asked = await _commit_breach_gate(
             st, staging, pre_sha, gnotes, staged, prints, caps=caps,
-            label=f"redrive-r{rnd}g{gi}", reask=reask)
+            label=f"redrive-r{rnd}g{gi}", reask=reask, gates=gates)
         if b_asked:
             ge["commit_breach_reasks"] = b_asked
             unclean = await _clean_tree_gate(
@@ -106353,7 +106424,7 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
                 reask=reask, branch=branch, base=pre_sha)
     if not unclean:
         _h, breaches = await _commit_breaches_of_head(
-            st, staging, pre_sha, gnotes, staged, prints)
+            st, staging, pre_sha, gnotes, staged, prints, gates=gates)
     if not unclean and not breaches and not drive["bf_live"]:
         # Its near tests first when they cost less than the merge checks:
         # with no base-form case they alone decide the group (DESIGN §8 *A
@@ -106379,7 +106450,8 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
                 reask=reask, branch=branch, base=pre_sha)
             if not unclean:
                 _h, breaches = await _commit_breaches_of_head(
-                    st, staging, pre_sha, gnotes, staged, prints)
+                    st, staging, pre_sha, gnotes, staged, prints,
+                    gates=gates)
     return unclean, breaches, drive_mc, near_first
 
 
@@ -106387,7 +106459,7 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
                                models: dict, efforts: dict, staging: Path,
                                rec: dict, ge: dict, drive: dict,
                                unclean: list[str],
-                               breaches: dict[str, list[str]],
+                               breaches: dict,
                                drive_mc: dict, near_first: dict | None,
                                *, w0: float, basis: dict,
                                prints: dict | None) -> dict | None:
@@ -106459,12 +106531,17 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
     # runs.
     _charge_redrive_time(st, _worker_seconds() - w0)
     drive_sha = await _branch_head_sha(str(staging))
-    vrec = {k: v for k, v in drive.items() if k not in ("note", "db")}
+    vrec = {k: v for k, v in drive.items()
+            if k not in ("note", "db", "escalation_gate")}
+    steps = ({f"near@{drive_sha}": near_first["verdict"]}
+             if near_first and near_first["post_sha"] == drive_sha else {})
+    # The escalation gate's read of the drive's commit is the verdict's own
+    # `gate` step there, never made twice.
+    gate_read = (drive.get("escalation_gate") or {}).get(drive_sha)
+    if gate_read is not None:
+        steps[f"gate@{drive_sha}"] = gate_read
     vrec.update({"drive_sha": drive_sha, "head": drive_sha,
-                 "steps": ({f"near@{drive_sha}": near_first["verdict"]}
-                           if near_first and near_first["post_sha"]
-                           == drive_sha else {}),
-                 "merge_checks": drive_mc})
+                 "steps": steps, "merge_checks": drive_mc})
     rec["in_flight"].pop("drive", None)
     rec["in_flight"]["verdict"] = vrec
     # A resume finishes this group from its record: the same attempt
