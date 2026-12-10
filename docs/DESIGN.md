@@ -16406,7 +16406,18 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   the run's own records*). A first sample that leaves an item unknown
   draws the two dispute samples, as a flag does. The pack size stays:
   no sample reached its turn budget, so the budget a pack size sets is
-  not what left the items unread.
+  not what left the items unread. **An item that needs execution the
+  judge is not granted is asked of it once.** An item the verifiability
+  classifier typed `execution`, that code does not settle, and that a
+  read left `unknown` because its samples could not inspect it, cannot
+  be read by any later judge either: the judge has the same tools on
+  every commit, and what it lacked is a run, not a reading. That fact is
+  recorded (`judge_unreadable`: the item, the commit it was first left
+  uninspected on); every later read of any commit lists the item for a
+  human as `unknown` with that reason, as the read that found it did,
+  and asks no judge about it. Measured (0.113.261–267): two such items
+  were sent to the judge on the before pass, the after pass and every
+  re-drive read, 12 calls each read, every sample `not_inspected`.
 - **Code settles what code can.** An item typed
   `verifiability: external` (a PR description, a deploy, a human
   action) is never judged: it goes to `state.data
@@ -16441,7 +16452,26 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   failure, and the item goes to the judge. The command is taken only
   when it appears verbatim (whitespace-normalised) in the item's own
   words — a mechanical string check; otherwise the field is ignored and
-  the item is judged. One run per commit and command
+  the item is judged. **An item that names one of the repository's merge
+  checks without quoting its command is that check's to settle.** The
+  classifier reads the task before CI parity has found any check, so it
+  cannot link "<the module> passes <the syntax parse>" to the gating
+  check whose argv is that parse; the verifiability classifier, which
+  types the items once per run after the baseline has chosen its gating
+  checks, is handed those checks (id, kind, argv) and types the link: on
+  an item it types `execution`, the `check_id` of the gating check whose
+  passing is the item's whole content. Code keeps the link only when that
+  id is one of the run's gating checks, and writes the check's id and
+  argv onto the item (`passing_check`); the item is then a
+  `passing_command` item with that argv as its command, settled as above
+  — the check's own measurement on the commit judged
+  (`ci_parity.measured`) is that settlement. The link is made against the
+  set of checks it was offered, and asked again when that set changes.
+  Measured (0.113.261–267): an item "<the module> passes <the syntax
+  parse>" whose parse was a gating check measured rc 0 on every tree went
+  to the read-only judge on every read — 12 calls a read, every sample
+  `not_inspected` — and the PR asked a human to verify by hand what
+  leerie had measured green on that commit. One run per commit and command
   (`passing_command_runs`): every pass that reads the item on that commit
   reads the same exit code. A run of a CI check's argv is that check's
   measurement on that commit, and is kept where every CI pass reads one

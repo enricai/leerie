@@ -29,3 +29,11 @@ Clarification:
 
 Output: `items`, one entry per item you were given, each with `item_index` (copied from the input),
 `verifiability` (`in_tree` or `execution`) and `reason` (one sentence saying why).
+
+CI checks:
+- When the input lists CI CHECKS (the repository's own merge checks, each with an `id`, a `kind` and the
+  `command` it runs), set `check_id` on an `execution` item whose whole content is that exactly one of those
+  checks passes: the item names what that check runs ("the main module passes the syntax parse" where a check's
+  command is that parse) even without quoting its command. Copy the check's `id` exactly.
+- Leave `check_id` unset when the item names no listed check, when it would take several checks or a command no
+  check runs, when it also asks for anything else, and on every `in_tree` item.
