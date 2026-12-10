@@ -81535,20 +81535,49 @@ async def _falsify_no_work(st: "State", caps: dict, models: dict,
     """The required items the falsifier shows unmet on HEAD (the planning
     worktree's commit), as `{item_index, item, case, probe, reason}` (DESIGN
     §8 *No work rests on the bar a met item has, so the falsifier is asked
-    first*): every item `_falsifier_item` admits but a `test_id_diff` one
-    (HEAD is the run's start here: no change exists to regress), falsified
-    with `base_claim` as an already-satisfied drop is. Records
-    `no_work_falsifier: {sha, skipped?, confirmed[]}`. A falsifier that
-    cannot run shows nothing."""
+    first*): every item `_falsifier_item` admits, falsified with
+    `base_claim` as an already-satisfied drop is — but, as at every
+    falsifier entry, only what a probe can observe there: the observability
+    typing runs on HEAD first, and no `_no_work_unprobeable` item is asked
+    (HEAD is the run's start here: no change exists for a test outcome to
+    regress; DESIGN §8 *A falsifier is asked only what a probe can
+    observe*).
+    Records `no_work_falsifier: {sha, skipped?, confirmed[], not_asked[]}`.
+    A falsifier that cannot run shows nothing."""
     normalized = [_delivery_norm_item(it)
                   for it in st.data.get("required_items") or []]
-    todo = [i for i, it in enumerate(normalized)
-            if _falsifier_item(it) and not _test_id_diff_item(it)]
-    if not todo:
+    candidates = [i for i, it in enumerate(normalized) if _falsifier_item(it)]
+    if not candidates:
         return []
     await _ensure_planning_worktree(st)
-    sha = await _branch_head_sha(str(_judgment_cwd(st)))
+    cwd = _judgment_cwd(st)
+    sha = await _branch_head_sha(str(cwd))
     if not sha:
+        return []
+    try:
+        obs = await _observability_verdicts(
+            st, caps, models, efforts, staging=Path(cwd), sha=sha,
+            task=st.data.get("task", ""), normalized=normalized,
+            # Detection's indices, so detection on this commit reuses it.
+            indices=[i for i in candidates
+                     if not _test_id_diff_item(normalized[i])])
+    except Exception as e:
+        # Advisory, as at detection: only test outcomes are withdrawn.
+        log(f"  no work: observability judge raised {type(e).__name__}: "
+            f"{e} — every part but a test outcome counted observable")
+        obs = {}
+    not_asked = sorted(_no_work_unprobeable(normalized, obs)
+                       & set(candidates))
+    todo = [i for i in candidates if i not in not_asked]
+    if not_asked:
+        log(f"  no work: falsifier not asked about {len(not_asked)} "
+            "required item(s) whose every part is only the files' own text "
+            "or a test outcome, which nothing at the run's start can "
+            "regress (DESIGN §8)")
+    if not todo:
+        st.data["no_work_falsifier"] = {"sha": sha, "confirmed": [],
+                                        "not_asked": not_asked}
+        st.save()
         return []
     log(f"  no work: falsifier on {len(todo)} required item(s) on HEAD "
         f"{sha[:12]} — no work stands only when no probe shows one unmet "
@@ -81571,7 +81600,7 @@ async def _falsify_no_work(st: "State", caps: dict, models: dict,
                       "probe": str(s_.get("probe_path") or ""),
                       "reason": str(s_.get("reason") or "")[:600]})
     st.data["no_work_falsifier"] = {
-        "sha": sha, "confirmed": shown,
+        "sha": sha, "confirmed": shown, "not_asked": not_asked,
         **({"skipped": meta["skipped"]} if meta.get("skipped") else {})}
     st.save()
     if meta.get("skipped"):
@@ -87738,19 +87767,23 @@ _OBSERVABILITY_NEEDS_TEXT = {
 }
 
 
+def _observability_parts(it: dict) -> list[str]:
+    """An item's parts as the observability judge numbers them: the
+    classifier's non-empty `parts`, or the item itself as part 0 when it
+    has none."""
+    parts = [p for p in (it.get("parts") or [])
+             if isinstance(p, str) and p.strip()]
+    return parts or [it.get("item", "")]
+
+
 def _observability_payload(normalized: list[dict],
                            indices: Iterable[int]) -> list[dict]:
-    """The items the judge types, each with its parts numbered: the
-    classifier's `parts`, or the item itself as part 0 when it has none."""
-    out: list[dict] = []
-    for i in indices:
-        it = normalized[i]
-        parts = [p for p in (it.get("parts") or [])
-                 if isinstance(p, str) and p.strip()]
-        out.append({"item_index": i, "item": it.get("item", ""),
-                    "parts": [{"part_index": j, "part": p} for j, p in
-                              enumerate(parts or [it.get("item", "")])]})
-    return out
+    """The items the judge types, each with its parts numbered
+    (`_observability_parts`)."""
+    return [{"item_index": i, "item": normalized[i].get("item", ""),
+             "parts": [{"part_index": j, "part": p} for j, p in
+                       enumerate(_observability_parts(normalized[i]))]}
+            for i in indices]
 
 
 def _observability_user_prompt(task: str, payload: list[dict],
@@ -87837,14 +87870,14 @@ def _observability_unobservable(samples: list[dict | None],
     return out
 
 
-def _observability_reading_only(samples: list[dict | None],
-                                payload: list[dict]) -> list[int]:
-    """The items of `payload` every part of which each of
-    `OBSERVABILITY_SAMPLES` samples typed `reading`: only the files' own
-    text, which no runtime probe can show unmet, so the falsifier is not
-    asked about them (DESIGN §8 *A falsifier is asked only what a probe can
-    observe*). Unanimous, because it withdraws a check: a failed sample
-    (None), a missing answer or any other type keeps the item asked."""
+def _observability_reading_parts(samples: list[dict | None],
+                                 payload: list[dict]) -> dict[int, list[int]]:
+    """Per item of `payload`, the parts each of `OBSERVABILITY_SAMPLES`
+    samples typed `reading`: only the files' own text, which no runtime
+    probe can show unmet (DESIGN §8 *A falsifier is asked only what a probe
+    can observe*); an item with none is absent. Unanimous, because it
+    withdraws a check: a failed sample (None), a missing answer or any
+    other type keeps the part observable."""
     known = {e["item_index"]: {p["part_index"] for p in e["parts"]}
              for e in payload}
     reading: dict[int, list[set[int]]] = {i: [] for i in known}
@@ -87862,9 +87895,48 @@ def _observability_reading_only(samples: list[dict | None],
                         got[i].add(p["part_index"])
         for i in known:
             reading[i].append(got[i])
-    return sorted(i for i, per in reading.items()
-                  if known[i] and len(per) >= OBSERVABILITY_SAMPLES
-                  and all(s == known[i] for s in per))
+    out: dict[int, list[int]] = {}
+    for i, per in reading.items():
+        if len(per) < OBSERVABILITY_SAMPLES:
+            continue
+        both = set.intersection(*per)
+        if both:
+            out[i] = sorted(both)
+    return out
+
+
+def _observability_reading_only(samples: list[dict | None],
+                                payload: list[dict]) -> list[int]:
+    """The items of `payload` every part of which is in
+    `_observability_reading_parts`: only the files' own text, so the
+    falsifier is not asked about them (DESIGN §8 *A falsifier is asked only
+    what a probe can observe*)."""
+    parts = _observability_reading_parts(samples, payload)
+    return sorted(e["item_index"] for e in payload
+                  if e["parts"] and set(parts.get(e["item_index"]) or [])
+                  == {p["part_index"] for p in e["parts"]})
+
+
+def _no_work_unprobeable(normalized: list[dict], rec: dict) -> set[int]:
+    """The items the no-work falsifier at the run's start is not asked
+    about: each of whose `_observability_parts` the typing `rec` found
+    `reading` (`reading_parts`) or the classifier typed a test outcome
+    (every part of a `_test_id_diff_item`, else `_test_outcome_parts`). No
+    change exists at the start, so a test outcome has nothing to regress
+    (DESIGN §8 *A falsifier is asked only what a probe can observe*)."""
+    reading = rec.get("reading_parts") or {}
+    out: set[int] = set()
+    for i, it in enumerate(normalized):
+        parts = _observability_parts(it)
+        if _test_id_diff_item(it):
+            out.add(i)
+            continue
+        outcome = set(_test_outcome_parts(it))
+        settled = set(reading.get(str(i)) or []) | {
+            j for j, p in enumerate(parts) if p in outcome}
+        if settled >= set(range(len(parts))):
+            out.add(i)
+    return out
 
 
 def _falsifier_reading_only(st: "State", normalized: list[dict]) -> set[int]:
@@ -87886,7 +87958,8 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
                                   task: str, normalized: list[dict],
                                   indices: list[int]) -> dict:
     """`{sha, unobservable: {item_index: [part, ...]}, reading_only:
-    [item_index, ...], samples}` for the commit `sha`, cached in
+    [item_index, ...], reading_parts: {item_index: [part_index, ...]},
+    samples}` for the commit `sha`, cached in
     `delivery_gate.observability` and reused only on that commit. Advisory:
     a judge that fails leaves every part observable and every item asked of
     the falsifier, so the verdicts stand as the detectors left them."""
@@ -87896,7 +87969,7 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
         return rec
     if not indices:
         return {"sha": sha, "unobservable": {}, "reading_only": [],
-                "samples": 0}
+                "reading_parts": {}, "samples": 0}
     payload = _observability_payload(normalized, indices)
     user = _observability_user_prompt(
         task, payload, resolve_blt(st.repo_root).get("test"),
@@ -87925,7 +87998,10 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
     rec = {"sha": sha, "samples": sum(1 for s in samples if s is not None),
            "unobservable": {str(i): v for i, v in found.items()},
            "reading_only": _observability_reading_only(list(samples),
-                                                       payload)}
+                                                       payload),
+           "reading_parts": {
+               str(i): v for i, v in _observability_reading_parts(
+                   list(samples), payload).items()}}
     gate = dict(st.data.get("delivery_gate") or {})
     gate["observability"] = rec
     st.data["delivery_gate"] = gate

@@ -15923,8 +15923,9 @@ verdict only on a tree that changed*). A dropped subtask stands only when
 the falsifier cannot show its criterion unmet on the base (*A subtask is
 dropped as already satisfied only when the falsifier cannot show its
 criterion unmet on the base*). So before any of these three outcomes ends
-the run as no work, each required item the falsifier can probe is falsified
-on HEAD the same way (`base_claim`, the same samples, gates and B\*
+the run as no work, each required item the falsifier can probe (*A
+falsifier is asked only what a probe can observe*) is falsified on HEAD
+the same way (`base_claim`, the same samples, gates and B\*
 confirm). A confirmed sample is a dispute, like a failing set: the item and
 the case that shows it become the `no_work_dispute` evidence, it is recorded
 as the run's `acceptance_dispute` and counted by the same bound, and the run
@@ -17974,12 +17975,34 @@ falsifier calls and 636 of its 1,786 worker-seconds; every answer was
 observability sample typed those three items and the run's "fix the root
 cause" item `reading`. Over the 9 runs saved on the bench host that carry
 an observability typing (2026-12-09), 32 items were typed `reading` by
-every sample and no falsifier sample confirmed any of them. The no-work
-falsifier at the run's start (*No work rests on the bar a met item has*) is
-unchanged: no typing exists before it. The judge's own part `kind` was not
-used: it types `static` whatever it decided by reading code, behaviour
-included (a "no pseudo-header is copied into emitted headers" item,
-`static` on all nine of its parts).
+every sample and no falsifier sample confirmed any of them. The judge's
+own part `kind` was not used: it types `static` whatever it decided by
+reading code, behaviour included (a "no pseudo-header is copied into
+emitted headers" item, `static` on all nine of its parts).
+
+The rule holds at every falsifier entry point, the no-work falsifier at the
+run's start (*No work rests on the bar a met item has*) included. The
+typing needs only a commit and its files, so it runs on that HEAD before
+the no-work samples, over the items detection would type, and is kept by
+that commit, as at detection. At the run's start there is no change, so a
+test outcome has nothing to regress: a part the classifier typed a test
+outcome (`_test_outcome_parts`, or the whole of a `_test_id_diff_item`)
+gives the no-work falsifier nothing to show there. So an item draws no
+no-work sample when each of its parts is either typed `reading` by every
+sample or a test outcome; the unanimity bar is the same, and a typing that
+fails withdraws only the test-outcome parts. An item with any other part
+is asked whole, for the reason above. The decision is again the typed
+votes and the classifier's `part_checks`, aligned by part index, never the
+item's prose. Measured (#1056, leerie 0.113.252, outcome `no_work`,
+correct): of the no-work falsifier's 23 calls on all five items, 12 went to
+two such items — "no name taken from the report appears anywhere" and
+"fix the root cause and introduce no test regressions", its second part
+typed a test outcome — and 260 of its 615 worker-seconds. On the first, a
+re-ask's probe scanned an unrelated module that predates the task for two
+names the report mentions, B\* confirmed it 3/3, and only the intent
+resolver's "no" kept a correct no-work run from planning work to rewrite
+code the task never touched: at the run's start "anywhere" spans the whole
+repository, not a change.
 
 **A repository's browser suite is a channel the run provisions.** *Built
 2026-11-09 (lane BR).* The rule above made the responsive task honest — its

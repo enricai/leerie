@@ -8557,7 +8557,10 @@ The rule `_observability_reading_only`: every part from every one of
 out, a failed sample and fewer samples all keep the item asked.
 `_falsifier_reading_only` leaves out an item carrying a test outcome (a
 mixed `part_checks` item and a `test_id_diff` one), and a record without
-`reading_only` leaves every item asked. The re-drive's real
+`reading_only` leaves every item asked. `_observability_reading_only` is
+derived from `_observability_reading_parts`, the per-part unanimity the
+no-work falsifier also reads (`tests/test_no_work_falsified.py`, #1056). The
+re-drive's real
 `_redrive_falsify_met` hands `_falsify_items` the behaviour item only. All 6
 fail on the commit before the rule; with only the two exclusions undone
 (detection's `asked` and the re-drive's `todo`), 2 of 6 fail.
@@ -12588,6 +12591,26 @@ dispute accepts at the bound, a falsifier that cannot run leaves the no work,
 and budget exhaustion inside it stops the run. All 7 fail on the pre-fix code,
 whose settle takes no models or efforts. `tests/test_acceptance_no_work.py`'s
 wiring test now reads the call with them.
+
+Five more in the same file pin DESIGN §8 *A falsifier is asked only what a
+probe can observe* at the run's start (#1056), through the same real path
+with `claude_p` (the observability typing) and `_falsify_items` stubbed. The
+three observability samples run on HEAD before any falsifier sample, over
+detection's indices (never the external item nor a whole `test_id_diff`
+one), and record `delivery_gate.observability` with that `sha`, its
+`reading_only` and its `reading_parts`. The falsifier is then asked only
+about the behaviour item and the mixed behaviour-plus-test-outcome item;
+`no_work_falsifier.not_asked` names the text-only item, the text-plus-test-
+outcome item, the test-outcome-only item and the whole `test_id_diff` item.
+A split vote keeps the text items asked, a typing whose samples all fail
+withdraws only the two test-outcome items, a run whose every item is
+unprobeable draws no falsifier call and ends as no work, and detection on the
+same commit reuses the run-start typing with no new sample. All five fail on
+the pre-fix code (the reuse test at its first count, no typing having run);
+with `_no_work_unprobeable` made to withdraw nothing, four of them and
+`tests/test_regression_item_falsified.py`'s no-work test fail. The seven earlier
+tests here (through `_falsifier`), and that one, stub the typing to type
+nothing.
 
 ## A start with no report is an empty start
 
