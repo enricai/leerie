@@ -15744,9 +15744,35 @@ and saved as it finishes:
   <pre_sha> <commit>", reported_fixed}` under the entry's
   `redecision_changes`, with a `RE-DECISION CHANGE:` paragraph telling the
   fixer it is a fix made for this defect in a checkout that did not ship, a
-  candidate to start from, measured like any change. The group entry
-  records the `commit`s of every change its live notes carried as
-  `redecision_changes` (sorted, deduplicated), set where `pre_sha` is.
+  candidate to start from, measured like any change. At each group's
+  start, each `pending_controls` note carrying `run_case` (a case of a
+  test the run wrote, `_redrive_break_note`) rides in the group's notes as
+  a copy with `redecision_changes:
+  _redrive_run_case_redecision_changes(st, note)` when that is non-empty
+  (DESIGN §8 rule 8 *A re-decision's change to a run-written case is
+  handed with that case's decision*; #1006); the persisted note is never
+  changed. `_redrive_run_case_redecision_changes(st, note) -> list[dict]`
+  returns, oldest first, `{pre_sha, commit, case_decision}` for each
+  `conformance._redecisions` entry whose `change` is a dict that altered
+  the case, whatever its `residual`. A change alters the case when the
+  case's file, read in the run repository at `<pre_sha>:<file>` and
+  `<commit>:<file>` (`_object_lines`), differs and the case (`note["key"]`)
+  is not in `_unchanged_case_ids([key], <pre lines>, <commit lines or
+  []>)`. `case_decision` is `change_to_agree` for a `run_case` whose
+  `intent_decision` is `yes`, `keep_what_it_asserts` for `no`, and
+  `undecided` for none. `_redrive_note` renders each, on a
+  `control_regression` entry rendered as `{kind, test, detail}`, as
+  `{read_it: "git diff <pre_sha> <commit>", case_decision,
+  contradicts_decision}` under `redecision_changes` (`contradicts_decision`
+  true only for `keep_what_it_asserts`), with a `RE-DECISION CHANGE TO A
+  RUN-WRITTEN CASE:` paragraph: a `change_to_agree` change is a candidate
+  to check against the task and commit on the fixer's own tree; a
+  `contradicts_decision` change rewrote what the case asserts, which the
+  task requires (the case's intent question answered no), so it is never
+  taken as the case's fix; an `undecided` change is an attempt no decision
+  has read. The group entry records the `commit`s of every change its
+  notes, live or riding, carried as `redecision_changes` (sorted,
+  deduplicated), set where `pre_sha` is.
   `open_items()` also adds to each `unmet_item` note
   `_redrive_item_history(n, rec, _ratchet_watch(st).get(i, []), shown_idx,
   suite)` (DESIGN §8 rule 8 *An item unmet again on another input carries
@@ -16370,10 +16396,17 @@ and saved as it finishes:
   `kept=True`, for a group kept on its restores, says in either form that
   the re-drive kept the change that left it failing in place of the
   reverted sentence). Every other new failure's note is
-  `_redrive_break_note(k, settled, run_written, *, kept) -> dict`
-  (`{kind: control_regression, key: k, test: k, detail}`): a settled `k`
-  gets the task-required detail above; a `k` in `run_written` (the
-  `form: run` IDs of the group's last `_redrive_pinned_breaks`) "an
+  `_redrive_break_note(k, settled, run_written, *, kept, keeps=None) ->
+  dict` (`{kind: control_regression, key: k, test: k, detail}`, plus, for
+  a `k` in `run_written`, `run_case: {file: run_written[k]}`, with
+  `intent_qid` and `intent_decision` added — a settled `form: run` `k`'s
+  verdict's `intent_qid` and `yes`, else, when `keeps` holds a licence for
+  `k`, its `intent_qid` and `intent_decision`; DESIGN §8 rule 8 *A
+  re-decision's change to a run-written case is handed with that case's
+  decision*, #1006): a settled `k`
+  gets the task-required detail above; a `k` in `run_written` (`{id:
+  file}` of the `form: run` cases of the group's last
+  `_redrive_pinned_breaks`) "an
   earlier re-drive attempt broke this test case, which this run itself
   wrote earlier — not a test the repository had at the run's base —
   (confirmed against the tree before it) and was reverted. …", never

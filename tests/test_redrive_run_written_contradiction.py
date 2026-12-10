@@ -613,9 +613,11 @@ def test_a_task_required_both_can_hold_keeps_the_rest_judged(
 
 @pytest.mark.parametrize("kept", [False, True])
 def test_a_run_written_break_note_is_never_an_existing_test(leerie, kept):
-    note = leerie._redrive_break_note("t::c", {}, {"t::c"}, kept=kept)
+    note = leerie._redrive_break_note("t::c", {}, {"t::c": "t"}, kept=kept)
     assert (note["kind"], note["key"], note["test"]) == (
         "control_regression", "t::c", "t::c")
+    # It names its file, with no licence (#1006).
+    assert note["run_case"] == {"file": "t"}
     d = note["detail"]
     assert "this run itself wrote earlier" in d
     assert "never outranks a required item" in d
@@ -625,6 +627,8 @@ def test_a_run_written_break_note_is_never_an_existing_test(leerie, kept):
     # a case past that decision promises no judgment (#998).
     assert ("orchestrator judges" in d) is (not kept)
     # Any other new failure keeps the existing-test wording.
-    other = leerie._redrive_break_note("t::c", {}, set(), kept=kept)["detail"]
+    other_note = leerie._redrive_break_note("t::c", {}, {}, kept=kept)
+    assert "run_case" not in other_note
+    other = other_note["detail"]
     assert "existing test" in other
     assert ("Keep it passing." in other) is (not kept)

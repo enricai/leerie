@@ -3067,6 +3067,40 @@ in `row_key` fails the second; not setting `change_unread` fails the fourth.
 `tests/test_defect_rollback_is_no_verdict.py`'s pinned `_redecisions` entry
 carries `change: None` (its round changes nothing).
 
+### A re-decision's change to a run-written case is handed with that case's decision (#1006)
+
+`tests/test_redecision_run_case_change_is_handed.py` (6 tests) pins DESIGN
+§8 *Delivery re-drive* rule 8 *A re-decision's change to a run-written case
+is handed with that case's decision*. Real path, on the same harness as
+#964's file (the real `_run_final_conformance` and `_run_delivery_redrive`
+with the real re-decision inside it), only `claude_p` stubbed. The open
+control is the real `_redrive_break_note` of a kept round, seeded in
+`delivery_redrive.pending_controls`; the re-decision's conformer rewrites a
+case of the run's test file and reports only an unrelated defect. Paths
+covered, parametrized over the case's decision (no licence, licence `yes`,
+licence `no`, and settled task-required — its intent question's yes): the
+re-decision's `residual` holds only the unrelated key and its `change.fixed`
+is empty, yet the control entry in the implementer's note carries exactly
+`[{read_it: "git diff <pre> <commit>", case_decision: undecided |
+change_to_agree | keep_what_it_asserts, contradicts_decision}]`, the
+`RE-DECISION CHANGE TO A RUN-WRITTEN CASE:` paragraph is present, the
+command succeeds in the implementer's own tree and shows the case's
+rewrite, the group records the commit, the persisted control note is
+unchanged and the rewrite never ships. A fifth test: a rewrite of another
+case of the same file is not handed with the control. A sixth pins
+`_redrive_break_note`'s `run_case` values: the file alone with no
+decision, a licence's `intent_qid`/`intent_decision`, a settled `form: run`
+verdict's `intent_qid` with `yes`, and none for a base test's case, settled
+or not. On origin/main the four parametrized tests and the sixth fail and the
+fifth passes; disabling the group-start hand-on fails the four parametrized
+ones; dropping the `_unchanged_case_ids` check (any change to the file counts)
+fails the fifth; dropping the settled branch fails the settled variant and
+the sixth.
+`tests/test_redrive_run_written_contradiction.py`'s
+`test_a_run_written_break_note_is_never_an_existing_test` passes
+`run_written` as `{id: file}` and pins `run_case: {file}` on the note, and no
+`run_case` on an existing test's.
+
 ### The PR's conformance notes are the judgment the outcome reads (#676)
 
 `tests/test_pr_writer_reads_the_shipped_conformance.py` (5 tests) pins
