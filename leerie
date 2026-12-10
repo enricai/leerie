@@ -586,14 +586,14 @@ esac
 if [ "${1:-}" = config ] && [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
   _workspace_die "leerie config edits one repository's configuration, and this workspace names ${#WORKSPACE_PATHS[@]} ($WORKSPACE_FROM); name one: leerie --repo <path> config"
 fi
-# Chains and the remote runtimes serve one repository until stage 5 (DESIGN
-# §6 *N>1 before stages 3–5*). Refused here, before any container, image,
+# Chains and the remote runtimes serve one repository only: a multi-repository run is local-runtime only (DESIGN
+# §6). Refused here, before any container, image,
 # machine or cloud step. `re-seed` is Fly's, with or without the flag.
 if [ ${#WORKSPACE_PATHS[@]} -gt 1 ] && [ "${1:-}" != version ]; then
   _ws_what="this workspace names ${#WORKSPACE_PATHS[@]} repositories ($WORKSPACE_FROM)"
   case "${1:-}" in
-    chain) _workspace_die "leerie chain over more than one repository is not delivered until stage 5, and $_ws_what; name one: leerie --repo <path> chain ..." ;;
-    re-seed) _workspace_die "leerie re-seed (the Fly runtime) over more than one repository is not delivered until stage 5, and $_ws_what" ;;
+    chain) _workspace_die "leerie chain over more than one repository is not supported: a multi-repository run is local-runtime only, and $_ws_what; name one: leerie --repo <path> chain ..." ;;
+    re-seed) _workspace_die "leerie re-seed (the Fly runtime) over more than one repository is not supported: a multi-repository run is local-runtime only, and $_ws_what" ;;
   esac
   # The flag, else the environment. A remote runtime named by ANY --runtime
   # occurrence is refused, so conflicting flags cannot slip past by order.
@@ -613,7 +613,7 @@ if [ ${#WORKSPACE_PATHS[@]} -gt 1 ] && [ "${1:-}" != version ]; then
   done
   [ -z "$_ws_flag" ] || case "$_ws_runtime" in fly|ec2) ;; *) _ws_runtime="$_ws_flag" ;; esac
   case "$_ws_runtime" in
-    fly|ec2) _workspace_die "the $_ws_runtime runtime over more than one repository is not delivered until stage 5, and $_ws_what; run it locally (--runtime local)" ;;
+    fly|ec2) _workspace_die "the $_ws_runtime runtime over more than one repository is not supported: a multi-repository run is local-runtime only, and $_ws_what; run it locally (--runtime local)" ;;
   esac
   unset _ws_what _ws_runtime _ws_prev _ws_arg _ws_flag _ws_val
 fi
@@ -4864,7 +4864,7 @@ for line in out:
     # run branch to test, and no remote machine ran it.
     if _host_run_is_workspace "$_fin_run_dir/state.json"; then
       if [ "$_fin_runtime" != "local" ]; then
-        remote_log "error: finalize: run $_fin_run_id spans more than one repository; remote runtimes for such a run land in stage 5"
+        remote_log "error: finalize: run $_fin_run_id spans more than one repository; a multi-repository run is local-runtime only"
         exit 1
       fi
       # Per-repo outcome: a repository whose repos.<alias> holds a pr_url and
@@ -10964,7 +10964,7 @@ _identity = dict(child_env)
 # resulting literal is baked into the script piped to the Fly machine.
 child_env["USER_REPO"] = "$(basename "$USER_REPO")"
 # The repository alias the launcher resolved (DESIGN §6 *The workspace*):
-# the machine seeds /work until stage 5, so its run directory takes the
+# the machine seeds /work for one repository only, so its run directory takes the
 # alias from here, never from its working directory.
 child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
 child_env["LEERIE_REPO_ALIASES"] = "$REPO_ALIAS"
