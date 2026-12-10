@@ -10025,7 +10025,33 @@ def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
             line)
     for line in _uncovered_item_lines(state):
         add("Required items no planned subtask claimed", line)
+    for line in _unmeasured_gap_lines(state, in_pr):
+        add("Reported test gaps the run could not measure", line)
     return groups
+
+
+def _unmeasured_gap_lines(state: dict, in_pr: Callable[[str], bool]
+                          ) -> list[str]:
+    """The "Not verified by this run" lines for the `test_missing` /
+    `test_weak` risks no settle could measure — a command the task forbids,
+    no runner — each with why, of a subtask whose work the PR contains
+    (DESIGN §9 *Changed lines no test executes are re-driven*): never a
+    coverage round, and never dropped silently."""
+    recs = state.get("coverage_redrive") if isinstance(state, dict) else None
+    out: list[str] = []
+    for sid, rec in sorted(recs.items() if isinstance(recs, dict) else []):
+        if not in_pr(sid) or not isinstance(rec, dict):
+            continue
+        gaps = rec.get("unmeasured_gaps")
+        for g in gaps if isinstance(gaps, list) else []:
+            if isinstance(g, dict) and _pr_entry(g.get("detail")):
+                out.append(f"- [ ] **{sid}**: [{_pr_entry(g.get('gap'))}] "
+                           f"{_pr_entry(g.get('detail'))}"
+                           + _pr_paths(g.get("where_paths"),
+                                       _planned_repo(state, sid))
+                           + (f" — {_pr_entry(g.get('how'))}"
+                              if _pr_entry(g.get("how")) else ""))
+    return out
 
 
 def _uncovered_item_lines(state: dict) -> list[str]:
@@ -110925,7 +110951,20 @@ async def _changed_line_numbers(tree: Path, base_ref: str,
     return sorted(out)
 
 
-async def _cov_contained(argv: list[str], *, tree: Path, st: "State",
+def _cov_refusal(argv: list[str] | str,
+                 st: "State") -> ForbiddenByTask | None:
+    """The refusal the one gate `_cov_contained` launches through would
+    give `argv`, or None when it would run it (DESIGN §9 *Changed lines no
+    test executes are re-driven*: a measurement leerie will not run is
+    unmeasured, never open)."""
+    try:
+        _blt_shell_argv(argv, _forbidden_specs(st.data))
+    except ForbiddenByTask as e:
+        return e
+    return None
+
+
+async def _cov_contained(argv: list[str] | str, *, tree: Path, st: "State",
                          caps: dict, sid: str, tag: str,
                          log_path: Path | None = None,
                          kind: str = MEASURE_KIND) -> dict:
@@ -110978,31 +111017,12 @@ def _coverage_install_log(st: "State", sid: str) -> Path:
     return _logs_dir(st.run_dir) / f"coverage-{safe}-install.log"
 
 
-async def _vitest_run(exe: Path, tree: Path, tests: list[str],
-                      include: list[str], *, st: "State", caps: dict,
-                      sid: str, tag: str, coverage: bool = True,
-                      name_pattern: str | None = None
-                      ) -> tuple[dict[str, bool], dict[str, dict[int, int]]]:
-    """One vitest run of `tests`: `({test: passed}, {file: {line: hits}})`.
-    Pass status comes from vitest's JSON reporter, hits from the v8
-    `coverage-final.json` restricted to `include` (a statement's start line
-    carries its count; the line's count is the max over its statements).
-    `tree` is the subtask's measured tree (`_measure_subtask_coverage`).
-    `name_pattern`: only the cases whose full name it matches run (`-t`)."""
-    # The coverage output is the run's: in the tree's measurement directory.
-    work = (_measure_dir(st, tree) / "coverage"
-            / _CGROUP_NAME_UNSAFE_RE.sub("-", sid))
-    covdir = work / f"cov-{tag}"
-    report = work / f"res-{tag}.json"
-    # The measurement directory is the command's to write: every path in it
-    # is reached from its root without following a link (DESIGN §6 *Leerie
-    # never writes through a path confined code shaped*).
-    own = work.parent.parent
-    _mkdir_private(work, own)
-    with contextlib.suppress(OSError):
-        _remove_beneath(own, covdir)
-    with contextlib.suppress(OSError):
-        _unlink_beneath(own, report)
+def _vitest_argv(exe: Path, tests: list[str], include: list[str], *,
+                 report: Path | str, covdir: Path | str,
+                 coverage: bool = True,
+                 name_pattern: str | None = None) -> list[str]:
+    """The argv of one `_vitest_run`: the one form both its launch and a
+    settle's refusal check (`_settle_typed_gaps`) read."""
     argv = [str(exe), "run", "--reporter=json", f"--outputFile={report}"]
     if coverage:
         argv += ["--coverage.enabled=true", "--coverage.provider=v8",
@@ -111014,7 +111034,49 @@ async def _vitest_run(exe: Path, tree: Path, tests: list[str],
         argv.append("--coverage.enabled=false")
     if name_pattern:
         argv += ["-t", name_pattern]
-    await _cov_contained([*argv, *tests], tree=tree, st=st, caps=caps,
+    return [*argv, *tests]
+
+
+def _vitest_paths(st: "State", tree: Path, sid: str,
+                  tag: str) -> tuple[Path, Path, Path]:
+    """`(work, covdir, report)` of one `_vitest_run`: the coverage output
+    is the run's, in the tree's measurement directory."""
+    work = (_measure_dir(st, tree) / "coverage"
+            / _CGROUP_NAME_UNSAFE_RE.sub("-", sid))
+    return work, work / f"cov-{tag}", work / f"res-{tag}.json"
+
+
+async def _vitest_run(exe: Path, tree: Path, tests: list[str],
+                      include: list[str], *, st: "State", caps: dict,
+                      sid: str, tag: str, coverage: bool = True,
+                      name_pattern: str | None = None
+                      ) -> tuple[dict[str, bool], dict[str, dict[int, int]]]:
+    """One vitest run of `tests`: `({test: passed}, {file: {line: hits}})`.
+    Pass status comes from vitest's JSON reporter, hits from the v8
+    `coverage-final.json` restricted to `include` (a statement's start line
+    carries its count; the line's count is the max over its statements).
+    `tree` is the subtask's measured tree (`_measure_subtask_coverage`).
+    `name_pattern`: only the cases whose full name it matches run (`-t`).
+    Raises `ForbiddenByTask`, running nothing, when the gate refuses it."""
+    work, covdir, report = _vitest_paths(st, tree, sid, tag)
+    argv = _vitest_argv(exe, tests, include, report=report, covdir=covdir,
+                        coverage=coverage, name_pattern=name_pattern)
+    # A refused run is no measurement: never read its missing report as
+    # every file failing and no line executed.
+    refused = _cov_refusal(argv, st)
+    if refused is not None:
+        log(f"  coverage {sid} {tag}: not run — {refused}")
+        raise refused
+    # The measurement directory is the command's to write: every path in it
+    # is reached from its root without following a link (DESIGN §6 *Leerie
+    # never writes through a path confined code shaped*).
+    own = work.parent.parent
+    _mkdir_private(work, own)
+    with contextlib.suppress(OSError):
+        _remove_beneath(own, covdir)
+    with contextlib.suppress(OSError):
+        _unlink_beneath(own, report)
+    await _cov_contained(argv, tree=tree, st=st, caps=caps,
                          sid=sid, tag=tag)
     real = os.path.realpath(tree)
     status = {t: False for t in tests}
@@ -111160,6 +111222,21 @@ def _vitest_case_pattern(case_ids: list[str]) -> str:
 async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
                                     st: "State", caps: dict, *,
                                     measured: dict | None = None) -> dict:
+    """`_measure_subtask_lines`, unmeasured with its typed reason when the
+    gate refuses one of its vitest runs (DESIGN §9 *Changed lines no test
+    executes are re-driven*: a refused run is never read as every test
+    failing and no line executed)."""
+    try:
+        return await _measure_subtask_lines(sid, tree, base_ref, st, caps,
+                                            measured=measured)
+    except ForbiddenByTask as e:
+        return {"measured": False, "why": f"not run — {e}",
+                "skip_kind": "forbidden_by_task"}
+
+
+async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
+                                 st: "State", caps: dict, *,
+                                 measured: dict | None = None) -> dict:
     """The coverage detector (bench Q7/G v7 + v8) for one subtask's
     worktree: which changed executable lines of its changed production files
     its own tests execute, then which of the rest another importing test
@@ -111288,6 +111365,12 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
     return rec
 
 
+def _tsc_argv(exe: Path) -> list[str]:
+    """The type-check settle's argv (`_tsc_lists_paths`), the one form its
+    launch and `_settle_typed_gaps`' refusal check read."""
+    return [str(exe), "--noEmit", "--listFiles", "-p", "tsconfig.json"]
+
+
 async def _tsc_lists_paths(tree: Path, paths: list[str], *, st: "State",
                            caps: dict, sid: str) -> bool:
     """The type-check axis clears a `settle_by: typecheck|build` gap only
@@ -111300,8 +111383,7 @@ async def _tsc_lists_paths(tree: Path, paths: list[str], *, st: "State",
     log_path = _logs_dir(st.run_dir) / f"coverage-{sid}-tsc.log"
     with contextlib.suppress(OSError):
         log_path.unlink()
-    run = await _cov_contained([str(exe), "--noEmit", "--listFiles", "-p",
-                                "tsconfig.json"], tree=tree, st=st,
+    run = await _cov_contained(_tsc_argv(exe), tree=tree, st=st,
                                caps=caps, sid=sid, tag="tsc",
                                log_path=log_path)
     if run.get("rc") != 0:
@@ -111369,34 +111451,69 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
         settle_by = e.get("settle_by") or "test"
         row = {"detail": e.get("detail") or "", "gap": e["gap"],
                "where_paths": paths, "settle_by": settle_by,
-               "settled": False, "checkable": True, "how": ""}
+               "settled": False, "checkable": True, "skip_kind": "",
+               "how": ""}
+
+        def unmeasured(kind: str, why: str) -> None:
+            row.update(checkable=False, skip_kind=kind, how=f"not run: {why}")
+
         # A gap no mechanism here can settle never fires a re-drive: two
         # rounds with no way to tell when the work is done would only spend.
+        # Nor does one whose settle the gate would refuse — decided on the
+        # exact command before any round is charged (DESIGN §9 *Changed
+        # lines no test executes are re-driven*).
         if settle_by in ("typecheck", "build"):
-            row["checkable"] = ((tree / "node_modules" / ".bin" / "tsc")
-                                .exists()
-                                and (tree / "tsconfig.json").is_file())
-            if row["checkable"] and await _tsc_lists_paths(
-                    tree, paths, st=st, caps=caps, sid=sid):
+            tsc = tree / "node_modules" / ".bin" / "tsc"
+            refused = _cov_refusal(_tsc_argv(tsc), st)
+            if not (tsc.exists() and (tree / "tsconfig.json").is_file()):
+                unmeasured("no_runner", "no tsc and tsconfig.json in the "
+                           "tree")
+            elif refused is not None:
+                unmeasured("forbidden_by_task", str(refused))
+            elif await _tsc_lists_paths(tree, paths, st=st, caps=caps,
+                                        sid=sid):
                 row.update(settled=True, how="tsc passed and lists every "
                            "where_paths file")
         elif settle_by == "install":
-            row["checkable"] = any(
-                isinstance(x, dict) and x.get("kind") == "install"
-                for x in _tree_recipe(st, tree))
-            if row["checkable"] and await _install_settles(
-                    tree, st=st, caps=caps, sid=sid):
+            installs = [x for x in _tree_recipe(st, tree)
+                        if isinstance(x, dict) and x.get("kind") == "install"]
+            refused = next((r for x in installs
+                            if isinstance(x.get("command"), list)
+                            and (r := _cov_refusal(
+                                [str(a) for a in x["command"]], st))
+                            is not None), None)
+            if not installs:
+                unmeasured("no_runner", "the provision recipe has no "
+                           "install entry")
+            elif refused is not None:
+                unmeasured("forbidden_by_task", str(refused))
+            elif await _install_settles(tree, st=st, caps=caps, sid=sid):
                 row.update(settled=True, how="the provision install passed")
         else:
-            row["checkable"] = exe is not None
             cands = sorted({p for p in paths if _is_test_case_file(p, globs)}
                            | {t for p in paths
                               for t in _js_test_importers(graph, p, globs)})
             if e["gap"] == "test_weak":
                 cands = [t for t in cands if t in redrive_changed]
-            if exe is not None and cands:
+            cands = cands[:_COV_SETTLE_TESTS_PER_FILE]
+            refused = None
+            if exe is not None:
+                # The settle's own first run, over the files it would name —
+                # with none known yet, the where_paths (a run naming files).
+                _w, covdir, report = _vitest_paths(st, tree, sid,
+                                                   f"gap{i}-1")
+                refused = _cov_refusal(_vitest_argv(
+                    exe, cands or paths, paths, report=report,
+                    covdir=covdir), st)
+            if exe is None:
+                unmeasured("no_runner", "no vitest with @vitest/coverage-v8 "
+                           "in the tree")
+            elif refused is not None:
+                await _settle_gap_scoped(row, i, cands, refused, tree, st,
+                                         caps, sid=sid)
+            elif cands:
                 passed, _ft = await _vitest_pass_status(
-                    exe, tree, cands[:_COV_SETTLE_TESTS_PER_FILE], paths,
+                    exe, tree, cands, paths,
                     st=st, caps=caps, sid=sid, tag=f"gap{i}",
                     measured=measured)
                 if passed:
@@ -111404,6 +111521,62 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
                                how=f"{passed[0]} imports it and passes")
         out.append(row)
     return out
+
+
+async def _settle_gap_scoped(row: dict, i: int, cands: list[str],
+                             refused: ForbiddenByTask, tree: Path,
+                             st: "State", caps: dict, *,
+                             sid: str) -> None:
+    """A test gap whose coverage command the task forbids, settled by the
+    repo's scoped runner over its candidate tests — under a `touched_only`
+    limit only those the subtask added or changed — when that runner exists
+    and the gate runs it: settled on exit 0 (a failure is re-run once,
+    B*). With no candidate it may run, the gap stays open (a re-drive's own
+    test settles it) only when that runner exists and is not forbidden.
+    Otherwise `row` is unmeasured with its typed reason, never open
+    (DESIGN §9 *Changed lines no test executes are re-driven*)."""
+    def unmeasured(kind: str, why: str) -> None:
+        row.update(checkable=False, skip_kind=kind,
+                   how=f"not run: {refused}, and {why}")
+
+    files = [t for t in cands if (tree / t).is_file()]
+    if files and _test_selection_limit(st.data) is not None:
+        touched = set(await _changed_files(
+            str(tree), _compute_run_branch(st.run_id)))
+        files = [t for t in files if t in touched]
+    if not files:
+        # No test it may run yet: a re-drive's own new or changed test
+        # would be, through this same runner — so the gap is open only
+        # when that runner exists and the gate runs it.
+        template = resolve_test_files_scoped(st.repo_root)
+        also = _cov_refusal(template, st) if template else None
+        if not template:
+            unmeasured("no_scoped_runner", "the repo has no scoped test "
+                       "runner leerie can render")
+        elif also is not None:
+            unmeasured("forbidden_scoped_runner",
+                       f"its scoped runner is forbidden too ({also})")
+        return
+    cmd = _acceptance_cmd(st, files, str(tree))
+    if not cmd:
+        return unmeasured("no_scoped_runner", "the repo has no scoped test "
+                          "runner leerie can render over its tests")
+    also = _cov_refusal(cmd, st)
+    if also is not None:
+        return unmeasured("forbidden_scoped_runner",
+                          f"its scoped runner is forbidden too ({also})")
+    for attempt in (1, 2):
+        run = await _cov_contained(cmd, tree=tree, st=st, caps=caps,
+                                   sid=sid, tag=f"gap{i}-scoped-{attempt}")
+        if run.get("rc") == 0:
+            row.update(settled=True, how=f"its scoped runner passed over "
+                       f"{', '.join(files)}")
+            return
+        if run.get("timed_out"):
+            return unmeasured("timed_out", "its scoped run timed out")
+        if run.get("rc") is None:
+            return unmeasured("not_run", "its scoped run did not launch ("
+                              f"{run.get('error') or run.get('skipped')})")
 
 
 def _coverage_note(rec: dict, round_no: int, cap: int,
@@ -111550,7 +111723,8 @@ async def _redrive_uncovered_subtasks(
     and its earlier result restored; one a crash interrupts is rolled back
     on resume (`_mark_redrive_in_flight`), each subtask's marker clearing
     as its own round is decided. Persists `coverage_redrive[sid]`
-    `{rounds[], drawn, final}`; `final` is `covered` (nothing fires),
+    `{rounds[], drawn, final, unmeasured_gaps}`; `final` is `covered`
+    (nothing fires, and the lines were measured or a gap was checkable),
     `untested` (still firing when the budget is spent — listed in the PR,
     never `unconverged`), `rolled_back`, or `unmeasured`. Mutates
     `results`. `evaluated` holds the evaluations `settle` made as a
@@ -111591,9 +111765,15 @@ async def _redrive_uncovered_subtasks(
             rec = recs[s]
             entry = records.setdefault(s, {"rounds": []})
             entry["last"] = rec
+            # Listed in the PR as not verified, with why (DESIGN §9 *Changed
+            # lines no test executes are re-driven*).
+            entry["unmeasured_gaps"] = [g for g in rec.get("gaps") or []
+                                        if not g.get("checkable")]
             if not fires(rec):
                 entry["final"] = ("covered" if rec.get("measured")
-                                  or rec.get("gaps") else "unmeasured")
+                                  or any(g.get("checkable")
+                                         for g in rec.get("gaps") or [])
+                                  else "unmeasured")
                 entry["uncovered"] = rec.get("uncovered") or {}
             elif _coverage_redrive_allowed(st, caps, s):
                 due.append(s)

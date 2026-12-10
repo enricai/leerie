@@ -611,3 +611,221 @@ def test_coverage_cap_is_registered(leerie):
     assert leerie.DEFAULT_CAPS["coverage_uncovered_share"] == 0.25
     assert leerie.DEFAULT_CAPS["coverage_redrive_rounds"] == 2
     assert "coverage_redrive" in leerie.STATE_FIELDS
+
+
+# ---- a settle leerie will not run is unmeasured, never open (#1076) ----------
+#
+# DESIGN §9 *Changed lines no test executes are re-driven*: on three runs of a
+# task forbidding `vitest run`, every gap's settle was refused by the gate and
+# read as open, so it fired coverage rounds no worker (its runs denied too) and
+# no settle (refused again) could close; the line measurement read the refused
+# runs as every test failing.
+
+_FORBID_VITEST = {"entries": [{"command": "vitest run", "scope": "any",
+                               "evidence_quote": "never vitest run"}]}
+# A scoped runner leerie may run: fails when a named file holds FAIL.
+_SCOPED = ("import sys\n"
+           "sys.exit(1 if any('FAIL' in open(f).read() for f in "
+           "sys.argv[1:]) else 0)\n")
+
+
+def _forbid_vitest(env, tmp_path, **extra) -> None:
+    """The task forbids `vitest run`. The view's install is a script file,
+    so the gate reads its argv, never a `-c` body naming vitest."""
+    installer = tmp_path / "install_fake.py"
+    installer.write_text(
+        "import os, shutil, sys\n"
+        "os.makedirs('node_modules/.bin', exist_ok=True)\n"
+        "shutil.copy(sys.argv[1], 'node_modules/.bin/vitest')\n"
+        "os.chmod('node_modules/.bin/vitest', 0o755)\n"
+        "os.makedirs('node_modules/@vitest/coverage-v8', exist_ok=True)\n")
+    st = env["st"]
+    st.data["provision"]["recipe"][0]["command"] = [
+        sys.executable, str(installer), str(tmp_path / "fake-vitest")]
+    st.data["process_constraints"] = {**_FORBID_VITEST, **extra}
+
+
+def _scoped_runner(env, tmp_path) -> None:
+    script = tmp_path / "scoped.py"
+    script.write_text(_SCOPED)
+    cfg = env["repo"] / ".leerie" / "config.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(f'test_files_scoped = "{sys.executable} {script} '
+                   '{test_files}"\n')
+
+
+def _shell_runs(env, monkeypatch) -> list[str]:
+    """Every `bash -c` command leerie launches confined."""
+    lr = env["leerie"]
+    cmds: list[str] = []
+    inner = lr._run_contained
+
+    async def rec(argv, **kw):
+        if list(argv[:2]) == ["bash", "-c"]:
+            cmds.append(argv[2])
+        return await inner(argv, **kw)
+    monkeypatch.setattr(lr, "_run_contained", rec)
+    return cmds
+
+
+def _settle_gaps(env) -> list[dict]:
+    return _run(env["leerie"]._settle_typed_gaps(
+        "feat-001", env["tree"], env["st"], env["caps"],
+        redrive_changed=set()))
+
+
+_OWN_TEST = {"src/a.ts": A_NEW, "src/a.test.ts": (
+    'import { g } from "./a";\n// covers src/a.ts:5\n'
+    "// covers src/a.ts:6\n// covers src/a.ts:8\n")}
+
+
+def test_a_forbidden_settle_with_no_runner_left_is_unmeasured(leerie, env,
+                                                             tmp_path):
+    _commit(env["tree"], _OWN_TEST)
+    _forbid_vitest(env, tmp_path)
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    [row] = _settle_gaps(env)
+    assert (row["checkable"], row["settled"], row["skip_kind"]) == (
+        False, False, "no_scoped_runner")
+    assert row["how"].startswith("not run: the task forbids `vitest run`")
+    assert env["runs"] == []        # nothing refused was launched
+
+
+def test_a_forbidden_line_measurement_is_unmeasured_not_failed(leerie,
+                                                                env,
+                                                                tmp_path):
+    _commit(env["tree"], _OWN_TEST)
+    _forbid_vitest(env, tmp_path)
+    rec = _measure(env)
+    assert rec == {"measured": False,
+                   "why": "not run — the task forbids `vitest run`",
+                   "skip_kind": "forbidden_by_task"}
+    assert env["runs"] == []
+
+
+def test_an_unmeasurable_gap_fires_no_round_and_reaches_the_pr(leerie, env,
+                                                               tmp_path):
+    _commit(env["tree"], _OWN_TEST)
+    _forbid_vitest(env, tmp_path)
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    calls: list[str] = []
+    _results, rec = _redrive(env, _noop_settle(calls))
+    assert calls == []
+    assert rec.get("drawn", 0) == 0 and rec["rounds"] == []
+    assert rec["final"] == "unmeasured"
+    assert [(g["gap"], g["skip_kind"]) for g in rec["unmeasured_gaps"]] == [
+        ("test_missing", "no_scoped_runner")]
+    groups = leerie._pr_not_verified(env["st"].data, lambda _s: True)
+    [line] = groups["Reported test gaps the run could not measure"]
+    assert line.startswith("- [ ] **feat-001**: [test_missing] "
+                           "test_missing on ['src/a.ts']")
+    assert "the task forbids `vitest run`" in line
+
+
+def test_a_forbidden_settle_uses_the_scoped_runner(leerie, env, tmp_path,
+                                                   monkeypatch):
+    _commit(env["tree"], _OWN_TEST)
+    _scoped_runner(env, tmp_path)
+    _forbid_vitest(env, tmp_path)
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    cmds = _shell_runs(env, monkeypatch)
+    [row] = _settle_gaps(env)
+    assert (row["checkable"], row["settled"], row["how"]) == (
+        True, True, "its scoped runner passed over src/a.test.ts, "
+        "src/old.test.ts")
+    assert len(cmds) == 1 and cmds[0].endswith(
+        "src/a.test.ts src/old.test.ts")
+    assert env["runs"] == []
+
+
+def test_the_scoped_settle_runs_only_touched_tests_under_the_limit(
+        leerie, env, tmp_path, monkeypatch):
+    # src/old.test.ts imports src/a.ts but the run never touched it.
+    _commit(env["tree"], _OWN_TEST)
+    _scoped_runner(env, tmp_path)
+    _forbid_vitest(env, tmp_path, test_selection_limit={
+        "limit": "touched_only", "evidence_quote": "only touched tests"})
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    cmds = _shell_runs(env, monkeypatch)
+    [row] = _settle_gaps(env)
+    assert (row["settled"], row["how"]) == (
+        True, "its scoped runner passed over src/a.test.ts")
+    assert len(cmds) == 1 and "src/old.test.ts" not in cmds[0]
+
+
+def test_a_scoped_settle_that_fails_twice_stays_open(leerie, env, tmp_path,
+                                                     monkeypatch):
+    _commit(env["tree"], {"src/a.ts": A_NEW, "src/a.test.ts": (
+        'import { g } from "./a";\n// FAIL\n')})
+    _scoped_runner(env, tmp_path)
+    _forbid_vitest(env, tmp_path)
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    cmds = _shell_runs(env, monkeypatch)
+    [row] = _settle_gaps(env)
+    assert (row["checkable"], row["settled"], row["skip_kind"]) == (
+        True, False, "")
+    assert len(cmds) == 2           # B*: one re-run before it counts
+
+
+def _launches(env, monkeypatch) -> list[list[str]]:
+    """Every argv leerie launches confined."""
+    lr = env["leerie"]
+    argvs: list[list[str]] = []
+    inner = lr._run_contained
+
+    async def rec(argv, **kw):
+        argvs.append([str(a) for a in argv])
+        return await inner(argv, **kw)
+    monkeypatch.setattr(lr, "_run_contained", rec)
+    return argvs
+
+
+def test_a_forbidden_typecheck_settle_is_unmeasured(leerie, env, tmp_path,
+                                                    monkeypatch):
+    # The view's install puts a passing tsc there too; the task forbids it.
+    installer = tmp_path / "install_tsc.py"
+    installer.write_text(
+        "import os, sys\n"
+        "os.makedirs('node_modules/.bin', exist_ok=True)\n"
+        "p = 'node_modules/.bin/tsc'\n"
+        "open(p, 'w').write('#!/bin/sh\\nexit 0\\n')\n"
+        "os.chmod(p, 0o755)\n")
+    st = env["st"]
+    st.data["provision"]["recipe"][0]["command"] = [sys.executable,
+                                                   str(installer)]
+    st.data["process_constraints"] = {"entries": [{
+        "command": "tsc", "scope": "any", "evidence_quote": "never tsc"}]}
+    st.data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"], settle_by="typecheck")]}
+    _commit(env["tree"], {"src/a.ts": A_NEW, "tsconfig.json": "{}\n"})
+    argvs = _launches(env, monkeypatch)
+    [row] = _settle_gaps(env)
+    # On the code before #1076 the gap came back checkable, so open.
+    assert (row["checkable"], row["settled"]) == (False, False)
+    assert (row["skip_kind"], row["how"]) == (
+        "forbidden_by_task", "not run: the task forbids `tsc`")
+    assert not [a for a in argvs if a and a[0].endswith("/tsc")]
+
+
+def test_a_forbidden_install_settle_is_unmeasured(leerie, env, monkeypatch):
+    st = env["st"]
+    st.data["provision"]["recipe"][0]["command"] = [
+        "pnpm", "install", "--frozen-lockfile"]
+    st.data["process_constraints"] = {"entries": [{
+        "command": "pnpm install", "scope": "any",
+        "evidence_quote": "never pnpm install"}]}
+    st.data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"], settle_by="install")]}
+    _commit(env["tree"], {"src/a.ts": A_NEW})
+    argvs = _launches(env, monkeypatch)
+    [row] = _settle_gaps(env)
+    # On the code before #1076 the gap came back checkable, so open.
+    assert (row["checkable"], row["settled"]) == (False, False)
+    assert (row["skip_kind"], row["how"]) == (
+        "forbidden_by_task", "not run: the task forbids `pnpm install`")
+    assert not [a for a in argvs if a[:2] == ["pnpm", "install"]]
