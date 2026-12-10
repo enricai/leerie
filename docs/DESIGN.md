@@ -28041,9 +28041,19 @@ Two further disciplines sit at the §12 axis:
      (a result whose cited paths the validator itself rejected has no
      trustworthy repair records — measured, the validator caught a
      fabricated tests path and the risk pipeline then rewarded the
-     same lie). A risk left unanswered, marked `accepted`,
-     confirmed, or mitigated without a surviving recorded repair
-     **stays on the register** and reaches the PR. `confirmed_defect`
+     same lie). A cited path is fabricated when it is neither in the
+     round's tree nor a file the round deleted: a deletion is an update
+     the round made, read from git — the paths its change removed since
+     the round's start, committed or not — never from whether the file
+     is on disk. Asking only whether the file exists rejected every
+     honest report of a deleted test, and with it the round's verdict,
+     its set-aside answers and its fix (#1044). A deletion is a valid
+     update, but never the repair a `mitigated` answer records: a
+     deleted test exercises nothing, so a cited tests path the phase
+     deleted neutralizes the act like one absent from its commits. A
+     risk left unanswered,
+     marked `accepted`, confirmed, or mitigated without a surviving
+     recorded repair **stays on the register** and reaches the PR. `confirmed_defect`
      never reads as addressed, by design rather than omission: its
      defect entry belongs to the completeness gate, and a confirmed
      entry that still *appears* in a finalized PR is a case where that

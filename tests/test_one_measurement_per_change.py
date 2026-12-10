@@ -551,7 +551,7 @@ def test_final_rounds_and_phase_five_measure_only_what_changed(run, leerie,
     run.st.data["required_items"] = [{"item": "x"}]
     monkeypatch.setattr(leerie, "resolve_blt", lambda root: {"test": CMD})
     monkeypatch.setattr(leerie, "_validate_conformance_result",
-                        lambda r, wt: None)
+                        lambda r, wt, *, deleted: None)
     monkeypatch.setattr(leerie, "check_production_evidence", lambda r: [])
     monkeypatch.setattr(leerie, "_conformance_clean", lambda r, b: False)
     rounds = []

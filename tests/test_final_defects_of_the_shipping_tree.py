@@ -353,3 +353,37 @@ def test_a_new_set_aside_the_pass_never_settled_is_asked_and_adds_no_veto(
         (qid, None)]
     out, reasons = _outcome(env)
     assert _defect_reasons(reasons) == [], reasons
+
+
+def test_a_redecision_that_deletes_a_test_file_it_reports_keeps_its_result(
+        env, monkeypatch):  # noqa: F811
+    """#1044: the shipping-tree re-decision's conformer deletes a test file
+    in its checkout and reports it truthfully. The file is missing because
+    the round removed it — read from git against the shipped commit — so
+    the result is not malformed: the record carries the round's verdict,
+    no `error`, and the round's change (the deletion) is kept."""
+    leerie, st = env["leerie"], env["st"]
+    _final_pass(env, monkeypatch)
+    _commit(env["staging"], "test_src.py", "def test_f(): pass\n",
+            "re-drive: pin f")
+    shipping = leerie._shipping_commit(st)
+    entry = {"kind": "tests", "path": "test_src.py",
+             "reason": "Deleted: it tested the reverted change."}
+
+    def deletes(cwd: Path) -> dict:
+        (cwd / "test_src.py").unlink()
+        return _clean_result(file_updates=[entry],
+                             solution_defects=[DEFECT])
+    calls = _stub(leerie, monkeypatch, [deletes])
+    rec = _redecide(env)
+    assert len(calls) == 1
+    assert "error" not in rec, rec
+    assert rec["result"]["tests_updates"] == [
+        {"path": entry["path"], "reason": entry["reason"]}]
+    assert [d["concrete_case"] for d in rec["residual_defects"]] == [
+        DEFECT["concrete_case"]]
+    [last] = [r for r in st.data["conformance"]["_redecisions"]
+              if r["sha"] == shipping]
+    assert "error" not in last, last
+    assert last["change"]["pre_sha"] == shipping
+    assert last["change"]["commit"]

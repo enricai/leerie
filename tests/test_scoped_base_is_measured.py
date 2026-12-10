@@ -341,7 +341,7 @@ def test_a_final_pass_whose_failures_the_base_shares_spends_one_round(
     w = _world(leerie, tmp_path, monkeypatch, {"mod.py": "X = 2\n"})
     seen = _spies(leerie, monkeypatch)
     monkeypatch.setattr(leerie, "_validate_conformance_result",
-                        lambda r, wt: None)
+                        lambda r, wt, *, deleted: None)
     monkeypatch.setattr(leerie, "check_production_evidence", lambda r: [])
     prompts: list[str] = []
 

@@ -71,7 +71,7 @@ def _conformer_returns(leerie, monkeypatch, res: dict) -> None:
         return dict(res)
     monkeypatch.setattr(leerie, "claude_p", fake)
     monkeypatch.setattr(leerie, "_validate_conformance_result",
-                        lambda r, wt: None)
+                        lambda r, wt, *, deleted: None)
     monkeypatch.setattr(leerie, "check_production_evidence", lambda r: [])
 
 
@@ -94,7 +94,8 @@ def _break_malformed(leerie, monkeypatch, caps):
         return {}
     monkeypatch.setattr(leerie, "claude_p", fake)
     monkeypatch.setattr(leerie, "_validate_conformance_result",
-                        lambda r, wt: "residuals without rules files read")
+                        lambda r, wt, *, deleted:
+                            "residuals without rules files read")
     return caps
 
 

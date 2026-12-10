@@ -1537,3 +1537,45 @@ def test_axes_are_measured_beside_the_conformers_transcript_never_in_it(env):
     assert set(paths) == {env["run_dir"] / "logs"
                           / f"{env['sid']}-conformer-axes.log"}
     assert transcript not in paths
+
+
+def test_a_round_that_deletes_a_test_file_it_reports_is_not_malformed(env):
+    """#1044: the conformer deletes a committed test file, commits, and
+    reports the deletion in `file_updates`. The path is not on disk because
+    the round removed it — a valid update, not a fabricated path — so the
+    result is kept: no malformed-result warning, the entry as reported. A
+    deleted test exercises nothing, so it is no mitigation repair: a
+    `mitigated` answer resting on it stays unaddressed."""
+    c = env["leerie"]
+    wt = env["worktree"]
+    (wt / "tests").mkdir()
+    (wt / "tests" / "test_old.py").write_text("def test_x(): pass\n")
+    _run(["git", "add", "-A"], cwd=wt)
+    _run(["git", "commit", "-q", "-m", "implementer: add test"], cwd=wt)
+
+    def deletes(w: Path):
+        _run(["git", "rm", "-q", "tests/test_old.py"], cwd=w)
+        _run(["git", "commit", "-q", "-m", "conformer: drop test"], cwd=w)
+    entry = {"path": "tests/test_old.py",
+             "reason": "Deleted: it tested the reverted change."}
+    result = _clean_result(tests_updates=[entry],
+                           file_updates=[{"kind": "tests", **entry}])
+    state = _stub_run_conformer(c, [result], commits={0: deletes})
+    _stub_measure_axes(c, {})
+    res, warnings, _ = asyncio.run(c._run_conformance_phase(
+        env["sid"], env["run_dir"], str(wt), env["subtask"],
+        env["caps"], env["st"], env["models"], env["efforts"]))
+    assert state["i"] == 1
+    assert not (wt / "tests" / "test_old.py").exists()
+    assert [w for w in warnings if "malformed" in w] == []
+    assert res["tests_updates"] == [entry]
+    assert [w for w in warnings if "mitigation" in w] == [
+        "conformer round 0: tests file_updates entry 'tests/test_old.py' "
+        "was deleted by this phase — a deleted test is no mitigation "
+        "repair"]
+    assert res.get("conformer_repair_rolled_back") is True
+    risks = c._collect_subtask_risks(
+        {"production_evidence": {"exercised": False,
+                                 "unexercisable_reason": "r"}},
+        dict(res, risk_dispositions=["mitigated"]))
+    assert risks[0]["addressed"] is False
