@@ -728,8 +728,13 @@ check out is driven again as `other`, with the reason.
   mark the item met on a meaningless test. `input_outside_domain` (it
   asserts on an input this repository's code never gives the entry point
   it calls) or `contradicts_task` (it asserts behaviour the task forbids)
-  — name it in `probe_test_file`, give the `kind`, say why in `reason`; a
-  person reads it as your unverified words; it exempts nothing. The orchestrator itself re-runs the probe
+  — name it in `probe_test_file`, give the `kind`, say why in `reason`.
+  Leerie does not take it on your word: when the probe still fails on the
+  tree your round leaves, a judge is shown the probe's failure there and
+  rules whether the assertion fails on the deviation the item forbids or
+  on output the item permits, so say concretely what the assertion catches
+  that the item allows. Only a sustained objection withdraws the probe, and
+  the item is then judged again without it. The orchestrator itself re-runs the probe
   and the existing tests on your commit: a commit that leaves the probe
   failing is rolled back, and one that makes it pass but breaks a case an
   existing test pins is adjudicated — kept with the test changed where

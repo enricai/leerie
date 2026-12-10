@@ -1,9 +1,11 @@
-"""A fixer's probe objection is recorded and changes nothing (DESIGN §8
-*Delivery re-drive* rule 4): no routing, no verdict, no withdrawn probe, and
-no worker rules on it. The one shared verdict (`_probe_verdict`) reads a
-failure away from the quoted assertion as unmeasured and carries every
-failing run's messages. Drives the real `_run_delivery_redrive` through the
-fakes of tests/test_shown_probe_contest.py; synthetic placeholders only."""
+"""A fixer's probe objection is recorded, and taken on nobody's word (DESIGN
+§8 *Delivery re-drive* rule 4): one the objection judge overrules changes no
+routing, no verdict and withdraws no probe (a sustained one is
+tests/test_probe_objection_ruling.py). The one shared verdict
+(`_probe_verdict`) reads a failure away from the quoted assertion as
+unmeasured and carries every failing run's messages. Drives the real
+`_run_delivery_redrive` through the fakes of tests/test_shown_probe_contest.py;
+synthetic placeholders only."""
 from __future__ import annotations
 
 import pytest
@@ -15,28 +17,22 @@ OBJECTION = {"probe_test_file": PROBE_REL, "kind": "input_outside_domain",
              "reason": "synthetic reason"}
 
 
-def test_no_objection_worker_exists(leerie):
-    assert "probe_objection_judge" not in leerie.SCHEMAS
-    assert "probe_objection_judge" not in leerie.WORKER_TYPES
-    assert not hasattr(leerie, "_probe_objection_ruling")
-    assert not hasattr(leerie, "_redrive_withdraw_probe")
-    assert not any(n.startswith("PROBE_OBJECTION_") and n != "PROBE_OBJECTION_KINDS"
-                   for n in dir(leerie))
-
-
-def test_an_objection_is_recorded_and_changes_no_routing(
+def test_an_overruled_objection_is_recorded_and_changes_no_routing(
         leerie, tmp_path, monkeypatch):
     w = World(leerie, tmp_path)
     w.answers = [{"probe_objections": [OBJECTION]},
                  {"probe_objections": [OBJECTION]}]
     rec = w.run(monkeypatch)
-    # Still driven again: the objection exempted nothing, withdrew nothing.
+    # Still driven again: the overruled objection exempted nothing,
+    # withdrew nothing.
     assert len(w.calls) == 2
     assert [o["probe_test_file"] for o in rec["probe_objections"]] == [
         PROBE_REL, PROBE_REL]
-    assert all("ruling" not in o for o in rec["probe_objections"])
+    assert [o["ruling"]["status"] for o in rec["probe_objections"]] == [
+        "overruled", "overruled"]
     assert rec["contested_probes"] == []
-    assert not any("withdrawn" in k for k in rec)
+    assert "withdrawn_probes" not in rec
+    assert not any(g.get("objection_withdrawn") for g in _groups(rec))
     assert leerie._decide_outcome(w.st, any_commits=True) == "unconverged"
     reasons = w.st.data["outcome_reasons"]
     assert not any("unrouted" in r for r in reasons)

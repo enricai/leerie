@@ -331,6 +331,10 @@ def test_judgment_workers_pinned_set(leerie):
         # (DESIGN §8 *A new probe that pulls against a kept probe is a
         # trade-off*), benched at medium.
         "probe_tradeoff_judge",
+        # Whether a probe a fixer objected to fails on the deviation its
+        # item forbids (DESIGN §8 *A probe is evidence only while its
+        # failure shows its deviation*), benched at medium (#1047).
+        "probe_objection_judge",
     }
     # implementer/conformer — the code-writing workers — are pinned to
     # 'low' (cost/latency), distinct from the judgment workers' 'medium'

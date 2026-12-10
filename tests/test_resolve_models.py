@@ -38,7 +38,7 @@ WORKERS = ("classifier", "planner", "reconciler", "plan_overlap_judge",
            "observability_judge", "contradiction_judge",
            "task_contradiction_judge", "intent_resolver",
            "plan_item_checker", "tool_discovery", "restatement_judge",
-           "blt_discovery", "probe_tradeoff_judge")
+           "blt_discovery", "probe_tradeoff_judge", "probe_objection_judge")
 
 # The expected default per worker, with no overrides. Every worker now
 # defaults to sonnet — see the module docstring.
@@ -116,6 +116,10 @@ DEFAULTS = {
     # §8 *A new probe that pulls against a kept probe is a trade-off*): the
     # MODEL_DEFAULT fallback.
     "probe_tradeoff_judge": "sonnet",
+    # Whether a probe a fixer objected to fails on the deviation its item
+    # forbids (DESIGN §8 *A probe is evidence only while its failure shows
+    # its deviation*): the MODEL_DEFAULT fallback.
+    "probe_objection_judge": "sonnet",
 }
 
 

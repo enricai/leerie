@@ -13,7 +13,8 @@ Drives the real `_run_delivery_redrive` over the real git repository and
 pytest of tests/test_shown_probe_contest.py's `World` (the probe re-run in
 the held-out sandbox, B*, the pinned-break measurement, the contradiction
 judge). Only workers are stubbed: `claude_p` plays the implementer and its
-re-ask (told apart by `resume_session`), and the intent resolver
+re-ask (told apart by `resume_session`) and the objection judge, and the
+intent resolver
 `_contradiction_intent`. Synthetic placeholders only."""
 from __future__ import annotations
 
@@ -37,6 +38,12 @@ def _drive(leerie, w: World, monkeypatch, *, first: dict,
     monkeypatch.setattr(leerie, "_log_session_id", lambda _p: "sess-1")
 
     async def fake_claude_p(**kw):
+        if kw["schema_key"] == "probe_objection_judge":
+            # A `contradicts_task` objection to a probe still failing is
+            # ruled on (DESIGN §8 *A probe is evidence only while its
+            # failure shows its deviation*): `World`'s judge overrules it.
+            w.judged.append(kw["user_prompt"])
+            return w.ruling(kw["user_prompt"])
         assert kw["schema_key"] == "implementer", kw["schema_key"]
         seen.append({"sid": kw["sid"], "resume": kw.get("resume_session"),
                      "prompt": kw["user_prompt"]})

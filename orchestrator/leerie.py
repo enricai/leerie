@@ -2508,6 +2508,11 @@ EFFORT_DEFAULT_PER_WORKER: dict[str, str] = {
     # trade-off, not unmet evidence*): a judgment worker at the standard
     # `medium`, as benched (8 pairs x 3 samples, sonnet medium, 24/24).
     "probe_tradeoff_judge": "medium",
+    # Whether a probe a re-drive fixer objected to still fails on the
+    # deviation its item forbids or on output the item permits (DESIGN §8
+    # *A probe is evidence only while its failure shows its deviation*): a
+    # judgment worker at the standard `medium`, as benched (#1047).
+    "probe_objection_judge": "medium",
     "integrator": "medium",
     "pr_writer": "medium",
     "dep_capture": "medium",
@@ -2755,7 +2760,7 @@ WORKER_TYPES = ("classifier", "planner", "reconciler", "plan_overlap_judge",
                 "contradiction_judge", "task_contradiction_judge",
                 "intent_resolver", "plan_item_checker", "tool_discovery",
                 "blt_discovery", "restatement_judge",
-                "probe_tradeoff_judge")
+                "probe_tradeoff_judge", "probe_objection_judge")
 
 # PLANNING_WORKER_TYPES — the judgment bucket, i.e. every worker that runs
 # with `autonomous=False` against a tree it does not own. The partition
@@ -2788,7 +2793,7 @@ PLANNING_WORKER_TYPES = frozenset({
     "contradiction_judge", "task_contradiction_judge",
     "intent_resolver", "plan_item_checker", "tool_discovery",
     "blt_discovery", "restatement_judge",
-    "probe_tradeoff_judge",
+    "probe_tradeoff_judge", "probe_objection_judge",
 })
 # The complement: workers that legitimately act on files, inside a worktree
 # they own. `rebaser` is here by the DESIGN §12 scoped exception.
@@ -3715,11 +3720,26 @@ DEBIAN_PACKAGE_PATTERN = r"^[a-z0-9][a-z0-9+.-]+$"
 
 # The kinds of objection a re-drive implementer may raise against a shown
 # falsifier probe (DESIGN §8 *Delivery re-drive* rule 4): recorded and shown
-# to a person as the fixer's unverified words, never an exemption. Only a
-# measured conflict with an existing test contests a probe
-# (`_redrive_pinned_breaks`).
+# to a person as the fixer's words, never taken on its word. Only a measured
+# conflict with an existing test contests a probe (`_redrive_pinned_breaks`).
 PROBE_OBJECTION_KINDS = ("input_outside_domain", "contradicts_task",
                          "breaks_existing_test")
+# The two that say the probe itself is wrong: each is ruled on when the probe
+# still fails on the tree the group leaves (DESIGN §8 *A probe is evidence
+# only while its failure shows its deviation*, #1047). A
+# `breaks_existing_test` objection is the contradiction judge's question.
+PROBE_OBJECTION_RULED_KINDS = ("input_outside_domain", "contradicts_task")
+# The objection judge's one answer: the assertion fails because of the
+# deviation the item forbids, or on output the item permits.
+PROBE_OBJECTION_FAILS_ON = ("deviation", "permitted")
+# Independent draws per ruling; sustained only on a strict majority of them
+# answering `permitted` with checked quotes, as `PROBE_TRADEOFF_SAMPLES`.
+PROBE_OBJECTION_SAMPLES = 3
+# The judge's turn budget (payload-only, as `PROBE_TRADEOFF_MAX_TURNS`), and
+# how much of the probe's file and of its failure messages it is shown.
+PROBE_OBJECTION_MAX_TURNS = 6
+_PROBE_OBJECTION_SRC_MAX = 40_000
+_PROBE_OBJECTION_MESSAGES_MAX = 16_000
 
 # A re-drive implementer's typed answer to each solution defect it is handed,
 # by its key (DESIGN §8 *Delivery re-drive* rule 1, *A fixer answers every
@@ -6398,6 +6418,25 @@ SCHEMAS: dict[str, dict] = {
                     },
                 },
             },
+            "explanation": {"type": "string", "minLength": 1},
+        },
+    },
+    "probe_objection_judge": {
+        # Whether a probe a re-drive fixer objected to fails, on the tree the
+        # group leaves, because of the deviation its item forbids or on
+        # output the item permits (DESIGN §8 *A probe is evidence only while
+        # its failure shows its deviation*). Code checks both quotes
+        # (`_probe_objection_check`) and decides on a strict majority of
+        # draws (`_probe_objection_ruling`).
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["fails_on", "failure_quote", "item_quote",
+                     "explanation"],
+        "properties": {
+            "fails_on": {"type": "string",
+                         "enum": list(PROBE_OBJECTION_FAILS_ON)},
+            "failure_quote": {"type": "string"},
+            "item_quote": {"type": "string"},
             "explanation": {"type": "string", "minLength": 1},
         },
     },
@@ -10227,9 +10266,10 @@ def _pr_unmet_evidence_lines(state: dict) -> list[str]:
                             if len(conflicts) > 5 else ""))
             for o in e.get("objections") or []:
                 if isinstance(o, dict):
-                    b.append("- A fixer's objection, in its own words "
-                             "(not verified by leerie; it exempts "
-                             f"nothing): {_pr_entry(o.get('kind'))}: "
+                    b.append("- A fixer's objection, in its own words ("
+                             + _redrive_objection_ruling_text(
+                                 {"ruling": {"status": o.get("ruling")}})
+                             + f"): {_pr_entry(o.get('kind'))}: "
                              f"{_pr_entry(o.get('reason'))}")
         if e.get("artifact"):
             b.append(f"- Full file: {_pr_code(e['artifact'])}")
@@ -89344,13 +89384,18 @@ async def _saved_probe_rerun_verdict(st: "State", staging: Path,
     return "fail" if v == "fail" else "unmeasured"
 
 
-async def _redrive_probe_verdicts(st: "State", caps: dict, staging: Path,
-                                  probes: list[dict], label: str, *,
-                                  rev: str) -> dict[int, str]:
-    """item_index -> `pass` | `fail` | `unmeasured`: each shown probe a
-    group was handed (`_redrive_probe_sets`), re-run on `rev` as the
-    re-check runs a saved probe (DESIGN §8 *Delivery re-drive* rule 4). A
-    run that gives no verdict is `unmeasured`: no evidence either way."""
+async def _redrive_probe_runs(st: "State", caps: dict, staging: Path,
+                              probes: list[dict], label: str, *,
+                              rev: str) -> dict[int, dict]:
+    """item_index -> `{verdict, messages}`: each shown probe a group was
+    handed (`_redrive_probe_sets`), re-run on `rev` as the re-check runs a
+    saved probe (DESIGN §8 *Delivery re-drive* rule 4). `verdict` is `pass`
+    | `fail` | `unmeasured` (`_saved_probe_rerun_verdict`: a run that gives
+    no verdict is `unmeasured`, no evidence either way); `messages` the
+    run's failure messages of the probe's file, one `"<case> :: <message>"`
+    per failing run (`failing_run_messages`), at most
+    `_PROBE_OBJECTION_MESSAGES_MAX` characters in all, empty when it
+    passed."""
     if not probes:
         return {}
     sets = [_falsifier_probe_set(
@@ -89360,14 +89405,39 @@ async def _redrive_probe_verdicts(st: "State", caps: dict, staging: Path,
     res = await _evaluate_acceptance_sets(st, caps, str(staging), sets,
                                           label, rev=rev)
     by = {r.get("index"): r for r in res if isinstance(r, dict)}
-    out: dict[int, str] = {}
+    out: dict[int, dict] = {}
     for p_, s_ in zip(probes, sets):
+        rel = p_["defect_files"][0]
         r = by.get(s_["index"]) or {"unmeasured": True}
-        out[p_["item_index"]] = await _saved_probe_rerun_verdict(
-            st, staging, p_["dir"], p_["defect_files"][0],
-            str(p_.get("assertion_quote") or ""), r,
-            via_browser_suite=bool(p_.get("via_browser_suite")))
+        per = (r.get("failing_run_messages") or {}).get(rel) or {}
+        # Kept on the group's record: no more than the objection judge is
+        # shown and its quote check reads.
+        msgs: list[str] = []
+        room = _PROBE_OBJECTION_MESSAGES_MAX
+        for c, ms in sorted(per.items()):
+            for m in ms:
+                if room <= 0:
+                    break
+                line = f"{c} :: {m}"[:room]
+                msgs.append(line)
+                room -= len(line) + 1
+        out[p_["item_index"]] = {
+            "verdict": await _saved_probe_rerun_verdict(
+                st, staging, p_["dir"], rel,
+                str(p_.get("assertion_quote") or ""), r,
+                via_browser_suite=bool(p_.get("via_browser_suite"))),
+            "messages": msgs}
     return out
+
+
+async def _redrive_probe_verdicts(st: "State", caps: dict, staging: Path,
+                                  probes: list[dict], label: str, *,
+                                  rev: str) -> dict[int, str]:
+    """item_index -> `pass` | `fail` | `unmeasured`: the verdicts of
+    `_redrive_probe_runs`."""
+    runs = await _redrive_probe_runs(st, caps, staging, probes, label,
+                                     rev=rev)
+    return {i: r["verdict"] for i, r in runs.items()}
 
 
 def _redrive_pinned_breaks(repo: str | Path, base: str, post_sha: str,
@@ -89999,6 +90069,41 @@ def _contradiction_probe_not_required(st: "State", v: object) -> bool:
             and _intent_no_class(verdict) == "not_required")
 
 
+def _redrive_withdraw_sample(rec: dict, fi: object, i: int, probe: dict,
+                             why: dict) -> bool:
+    """Withdraw item `i`'s handed probe `probe` (`_redrive_probe_sets`) as
+    evidence: every confirmed sample of its row's falsifier record `fi`
+    whose saved probe is `probe` (same `dir`, `[file] == defect_files`) is
+    marked `confirmed: False` with `withdrawn` = `why`, its
+    `"<i>:" + _redrive_probe_key` leaves `rec["evidence_handed"]`, and
+    `fi["confirmed"]` is recomputed (DESIGN §8 *A probe the task does not
+    ask for is withdrawn*, *A probe is evidence only while its failure shows
+    its deviation*). Returns whether any sample was withdrawn. The caller
+    records the withdrawal, saves and drops the item's kept reads."""
+    hit = False
+    for s_ in (fi.get("samples") or []) if isinstance(fi, dict) else []:
+        saved = s_.get("probe_saved") if isinstance(s_, dict) else None
+        if (s_.get("confirmed") and isinstance(saved, dict)
+                and str(saved.get("dir")) == str(probe.get("dir"))
+                and [str(saved.get("file"))] == [
+                    str(f) for f in probe.get("defect_files") or []]):
+            # No evidence of the item, so its drive did not drive the item:
+            # rule 8 reads the item's later evidence as a first attempt
+            # (#848). Keyed while still confirmed.
+            hk = f"{i}:" + _redrive_probe_key(
+                {"falsifier": {"samples": [s_]}})
+            if hk in (rec.get("evidence_handed") or []):
+                rec["evidence_handed"] = [
+                    h for h in rec["evidence_handed"] if h != hk]
+            s_["confirmed"] = False
+            s_["withdrawn"] = dict(why)
+            hit = True
+    if hit:
+        fi["confirmed"] = any(isinstance(s_, dict) and s_.get("confirmed")
+                              for s_ in fi.get("samples") or [])
+    return hit
+
+
 def _redrive_withdraw_probes(st: "State", rec: dict,
                              probe_fixed: Iterable[int], pinned: list[dict],
                              probe_sets: list[dict], *, rnd: int,
@@ -90030,31 +90135,10 @@ def _redrive_withdraw_probes(st: "State", rec: dict,
         if (by is None or p_ is None or any(
                 _contradiction_rule(v) == "task_required" for v in vs)):
             continue
-        fi = (rows.get(i) or {}).get("falsifier")
-        hit = False
-        for s_ in (fi.get("samples") or []) if isinstance(fi, dict) else []:
-            saved = s_.get("probe_saved") if isinstance(s_, dict) else None
-            if (s_.get("confirmed") and isinstance(saved, dict)
-                    and str(saved.get("dir")) == str(p_.get("dir"))
-                    and [str(saved.get("file"))] == [
-                        str(f) for f in p_.get("defect_files") or []]):
-                # No evidence of the item, so its drive did not drive the
-                # item: rule 8 reads the item's later evidence as a first
-                # attempt (DESIGN §8 *A probe the task does not ask for is
-                # withdrawn*; #848). Keyed while still confirmed.
-                hk = f"{i}:" + _redrive_probe_key(
-                    {"falsifier": {"samples": [s_]}})
-                if hk in (rec.get("evidence_handed") or []):
-                    rec["evidence_handed"] = [
-                        h for h in rec["evidence_handed"] if h != hk]
-                s_["confirmed"] = False
-                s_["withdrawn"] = {"qid": by["intent_qid"], "round": rnd,
-                                   "group": gi}
-                hit = True
-        if not hit:
+        if not _redrive_withdraw_sample(
+                rec, (rows.get(i) or {}).get("falsifier"), i, p_,
+                {"qid": by["intent_qid"], "round": rnd, "group": gi}):
             continue
-        fi["confirmed"] = any(isinstance(s_, dict) and s_.get("confirmed")
-                              for s_ in fi.get("samples") or [])
         rec.setdefault("withdrawn_probes", []).append({
             "item_index": i,
             "probe_test_file": (p_.get("defect_files") or [""])[0],
@@ -91019,11 +91103,259 @@ async def _redrive_kept_run_cases(st: "State", caps: dict, staging: Path,
 
 
 def _redrive_objection_text(o: dict) -> str:
-    """A fixer's objection to a probe in words, marked unverified."""
+    """A fixer's objection to a probe in words, with leerie's ruling on it
+    when one was made (`_redrive_objection_ruling_text`), else marked
+    unverified."""
     return (f"item {o.get('item_index')}: a re-drive fixer objected to its "
             f"falsifier probe {o.get('probe_test_file')} ({o.get('kind')}): "
             f"\"{_normalize_risk_text(o.get('reason') or '', 300)}\" — its "
-            "own words, not verified by leerie; it exempts nothing")
+            "own words, " + _redrive_objection_ruling_text(o))
+
+
+def _redrive_objection_ruling_text(o: dict) -> str:
+    """What leerie made of an objection (`ruling.status`, DESIGN §8 *A probe
+    is evidence only while its failure shows its deviation*)."""
+    status = (o.get("ruling") or {}).get("status") if isinstance(
+        o.get("ruling"), dict) else None
+    if status == "sustained":
+        return ("sustained by leerie's objection judge: the probe failed on "
+                "output the item permits, so it was withdrawn and the item "
+                "judged again without it")
+    if status == "overruled":
+        return ("overruled by leerie's objection judge: the probe's failure "
+                "shows the deviation the item forbids")
+    return "not verified by leerie; it exempts nothing"
+
+
+def _probe_objection_prompt(item_text: str, parts: list[str], smp: dict,
+                            src: str, messages: list[str],
+                            objections: list[dict]) -> str:
+    """The objection judge's whole input (DESIGN §8 *A probe is evidence
+    only while its failure shows its deviation*): the item's words and
+    parts, the deviation the sample was confirmed on, the probe's file,
+    case and asserted line, its failure messages on the tree the group
+    leaves (at most `_PROBE_OBJECTION_MESSAGES_MAX` characters) and the
+    fixer's objections."""
+    saved = smp.get("probe_saved") if isinstance(
+        smp.get("probe_saved"), dict) else {}
+    msgs = "\n".join(messages)[:_PROBE_OBJECTION_MESSAGES_MAX]
+    lines = ["REQUIRED ITEM:", item_text]
+    if parts:
+        lines += ["", "ITS PARTS:", *[f"- {x}" for x in parts]]
+    lines += ["", "DEVIATION THE PROBE WAS CONFIRMED ON:",
+              str(smp.get("observed_deviation") or "").strip()
+              or "(none recorded)",
+              "", f"PROBE: test file {saved.get('file') or ''}, case "
+              f"\"{smp.get('case_name') or smp.get('case_id') or ''}\"",
+              "ASSERTED LINE:", str(smp.get("assertion_quote") or ""),
+              "", "PROBE FILE:", src,
+              "", "FAILURE MESSAGES ON THIS TREE:", msgs,
+              "", "THE FIXER'S OBJECTION:",
+              *[f"- {o.get('kind')}: {o.get('reason') or ''}"
+                for o in objections]]
+    return "\n".join(lines) + "\n"
+
+
+def _probe_objection_check(ans: dict, messages: list[str],
+                           item_texts: list[str]) -> list[str]:
+    """Code's check of one objection judge answer; no failures is a checked
+    answer. `failure_quote` must lie, whitespace aside, in the failure
+    messages the judge was shown, and `item_quote` in the item's words or
+    one of its parts."""
+    fails: list[str] = []
+    if ans.get("fails_on") not in PROBE_OBJECTION_FAILS_ON:
+        fails.append("fails_on is not an answer")
+    shown = _ws_norm("\n".join(messages)[:_PROBE_OBJECTION_MESSAGES_MAX])
+    fq = _ws_norm(str(ans.get("failure_quote") or ""))
+    if not fq or fq not in shown:
+        fails.append("failure_quote is not in the failure messages")
+    iq = _ws_norm(str(ans.get("item_quote") or ""))
+    if not iq or not any(iq in _ws_norm(x) for x in item_texts):
+        fails.append("item_quote is not in the item's words")
+    return fails
+
+
+async def _probe_objection_ruling(st: "State", caps: dict, models: dict,
+                                  efforts: dict, rec: dict, *,
+                                  item: dict, item_index: int, smp: dict,
+                                  messages: list[str],
+                                  objections: list[dict],
+                                  tree: str) -> dict:
+    """The ruling on the fixer's `objections` to item `item_index`'s probe,
+    the confirmed sample `smp`, which fails on commit `tree` with
+    `messages` (DESIGN §8 *A probe is evidence only while its failure shows
+    its deviation*, #1047): `PROBE_OBJECTION_SAMPLES` concurrent
+    `probe_objection_judge` draws; `status` `sustained` when a strict
+    majority of them answer `permitted` with checked quotes
+    (`_probe_objection_check`), else `overruled`, or `unsettled` with
+    `error` when every draw failed. Kept in `rec["objection_rulings"]` by
+    `key` — item, probe source and tree — and one already there is
+    returned, unless it has `error` (asked again)."""
+    saved = smp.get("probe_saved") if isinstance(
+        smp.get("probe_saved"), dict) else {}
+    src = (_probe_tradeoff_source(smp) or "")[:_PROBE_OBJECTION_SRC_MAX]
+    key = hashlib.sha256("\0".join((
+        str(item_index), str(saved.get("file") or ""), src,
+        tree)).encode()).hexdigest()[:16]
+    rulings = rec.setdefault("objection_rulings", [])
+    for v in rulings:
+        if isinstance(v, dict) and v.get("key") == key and not v.get("error"):
+            return v
+    item_text, parts = _item_text_parts(item)
+    model = models.get("probe_objection_judge", MODEL_DEFAULT_PER_WORKER.get(
+        "probe_objection_judge", MODEL_DEFAULT))
+    effort = efforts.get("probe_objection_judge", EFFORT_DEFAULT_PER_WORKER.get(
+        "probe_objection_judge"))
+    out: dict = {"key": key, "item_index": item_index,
+                 "probe_test_file": str(saved.get("file") or ""),
+                 "tree": tree, "status": "unsettled", "model": model,
+                 "effort": effort}
+    user = _probe_objection_prompt(item_text, parts, smp, src, messages,
+                                   objections)
+
+    async def _one(n: int) -> dict | str:
+        try:
+            st.bump_workers(caps)
+            res = await claude_p(
+                user_prompt=user,
+                system_prompt=_load_prompt("probe_objection_judge"),
+                schema_key="probe_objection_judge",
+                cwd=_payload_only_cwd(st), allowed_tools=PAYLOAD_ONLY_TOOLS,
+                max_turns=PROBE_OBJECTION_MAX_TURNS, autonomous=False,
+                caps=caps, st=st, model=model, effort=effort,
+                sid=f"probe_objection_judge-{key[:8]}-s{n}")
+        except (WorkerError, subprocess.TimeoutExpired) as e:
+            return _brief_worker_exc(e)
+        return res if isinstance(res, dict) else {}
+    answers = await asyncio.gather(*[_one(n) for n in
+                                     range(PROBE_OBJECTION_SAMPLES)])
+    rulings[:] = [v for v in rulings
+                  if not (isinstance(v, dict) and v.get("key") == key)]
+    if all(isinstance(a, str) for a in answers):
+        out["error"] = answers[0]
+        rulings.append(out)
+        st.save()
+        return out
+    texts = [item_text, *parts]
+    draws: list[dict] = []
+    for a in answers:
+        if isinstance(a, str):
+            draws.append({"error": a})
+            continue
+        draws.append({
+            "fails_on": a.get("fails_on"),
+            "failure_quote": _ws_norm(str(a.get("failure_quote") or ""))[
+                :_PROBE_TRADEOFF_TEXT_MAX],
+            "item_quote": _ws_norm(str(a.get("item_quote") or ""))[
+                :_PROBE_TRADEOFF_TEXT_MAX],
+            "explanation": str(a.get("explanation") or "")[
+                :_PROBE_TRADEOFF_TEXT_MAX],
+            "failures": _probe_objection_check(a, messages, texts)})
+    permitted = sum(1 for d in draws if d.get("fails_on") == "permitted"
+                    and not d.get("failures") and "error" not in d)
+    out["draws"] = draws
+    out["status"] = ("sustained"
+                     if permitted >= PROBE_OBJECTION_SAMPLES // 2 + 1
+                     else "overruled")
+    rulings.append(out)
+    st.save()
+    return out
+
+
+async def _redrive_rule_objections(leerie_dir: Path, st: "State", caps: dict,
+                                   models: dict, efforts: dict,
+                                   staging: Path, rec: dict, vrec: dict,
+                                   ge: dict, probe_sets: list[dict],
+                                   normalized: list[dict], *, rnd: int,
+                                   gi: int) -> None:
+    """Rule on the group's `input_outside_domain` / `contradicts_task`
+    objections (`ge["probe_objections"]`, `PROBE_OBJECTION_RULED_KINDS`) to
+    probes it was handed, on the tree it leaves — staging's HEAD once kept
+    or rolled back (DESIGN §8 *A probe is evidence only while its failure
+    shows its deviation*, #1047). Each objected probe is re-run there
+    (`_redrive_probe_runs`, a `_redrive_step` of that commit); one that
+    still `fail`s, whose row still holds its confirmed sample, is ruled on
+    (`_probe_objection_ruling`), and the ruling's `{key, status}` is put on
+    each of those objections in `rec["probe_objections"]`. A sustained one
+    withdraws the probe (`_redrive_withdraw_sample`, `withdrawn:
+    {objection, round, group}`, recorded in `rec["withdrawn_probes"]` and
+    `ge["objection_withdrawn"]`) and its item is re-judged at once on that
+    tree without it (`_redrive_recheck_items`, `_redrive_apply_read`)."""
+    sets = {p_["item_index"]: p_ for p_ in probe_sets}
+    objs: dict[int, list[dict]] = {}
+    for o in ge.get("probe_objections") or []:
+        if (isinstance(o, dict) and o.get("kind") in PROBE_OBJECTION_RULED_KINDS
+                and o.get("item_index") in sets):
+            objs.setdefault(o["item_index"], []).append(o)
+    head = await _branch_head_sha(str(staging)) if objs else None
+    if not head:
+        return
+    runs = await _redrive_step(
+        st, rec, vrec, "objected_probes", head,
+        lambda: _redrive_probe_runs(
+            st, caps, staging, [sets[i] for i in sorted(objs)],
+            f"redrive-r{rnd}g{gi}-objected", rev=head),
+        decode=lambda v: {int(k): x for k, x in v.items()})
+    gate = st.data.get("delivery_gate") or {}
+    rows = {r.get("item_index"): r for r in gate.get("items") or []
+            if isinstance(r, dict)}
+    withdrawn: set[int] = set()
+    for i in sorted(objs):
+        run = runs.get(i) or {}
+        fi = (rows.get(i) or {}).get("falsifier")
+        p_ = sets[i]
+        smp = next((s_ for s_ in ((fi.get("samples") or [])
+                                  if isinstance(fi, dict) else [])
+                    if isinstance(s_, dict) and s_.get("confirmed")
+                    and isinstance(s_.get("probe_saved"), dict)
+                    and str(s_["probe_saved"].get("dir")) == str(p_["dir"])
+                    and str(s_["probe_saved"].get("file"))
+                    == str(p_["defect_files"][0])), None)
+        if run.get("verdict") != "fail" or smp is None or not (
+                0 <= i < len(normalized)):
+            continue
+        ruling = await _probe_objection_ruling(
+            st, caps, models, efforts, rec, item=normalized[i],
+            item_index=i, smp=smp, messages=list(run.get("messages") or []),
+            objections=objs[i], tree=head)
+        mark = {"key": ruling["key"], "status": ruling["status"]}
+        for o in rec.get("probe_objections") or []:
+            if (isinstance(o, dict) and o.get("round") == rnd
+                    and o.get("group") == gi and o.get("item_index") == i
+                    and o.get("kind") in PROBE_OBJECTION_RULED_KINDS):
+                o["ruling"] = dict(mark)
+        # A group finished from its record rules again from the kept
+        # ruling: one entry per item.
+        ge["objection_rulings"] = [
+            x for x in ge.get("objection_rulings") or []
+            if x.get("item_index") != i] + [{"item_index": i, **mark}]
+        log(f"  delivery re-drive r{rnd} g{gi}: the fixer's objection to "
+            f"probe {p_['defect_files'][0]} {ruling['status']} by the "
+            "objection judge")
+        if ruling["status"] != "sustained" or not _redrive_withdraw_sample(
+                rec, fi, i, p_, {"objection": ruling["key"], "round": rnd,
+                                 "group": gi}):
+            continue
+        rec.setdefault("withdrawn_probes", []).append({
+            "item_index": i, "probe_test_file": p_["defect_files"][0],
+            "objection": ruling["key"], "round": rnd, "group": gi})
+        withdrawn.add(i)
+    st.data["delivery_redrive"] = rec
+    if not withdrawn:
+        st.save()
+        return
+    ge["objection_withdrawn"] = sorted(withdrawn)
+    st.data["delivery_gate"] = gate
+    st.save()
+    # The evidence changed, not the commit: no read made with the probe is
+    # reused, and the items are read now without it.
+    _drop_item_reads(st, withdrawn)
+    _redrive_apply_read(
+        st, await _redrive_recheck_items(leerie_dir, st, caps, models,
+                                         efforts, staging, sorted(withdrawn)),
+        head, await _committed_tree_sha(str(staging)))
+    st.data["delivery_redrive"] = rec
+    st.save()
 
 
 def _redrive_probe_objections(raw: object, probes: list[dict]
@@ -91032,9 +91364,9 @@ def _redrive_probe_objections(raw: object, probes: list[dict]
     when one names a probe the group was handed (`probes`,
     `_redrive_probe_sets`: its path, or a path ending in `/<path>`):
     `{item_index, probe_test_file, kind, reason}`, first 10 (DESIGN §8
-    *Delivery re-drive* rule 4). Nothing in it is checked as true: it is
-    the fixer's words for a person, and it changes no routing and no
-    verdict."""
+    *Delivery re-drive* rule 4). Nothing in it is taken as true: a
+    `breaks_existing_test` one is the fixer's words for a person, and the
+    other two are ruled on (`_redrive_rule_objections`)."""
     by_file = {p_["defect_files"][0]: p_ for p_ in probes}
     out: list[dict] = []
     for c in (raw if isinstance(raw, list) else [])[:10]:
@@ -98638,10 +98970,15 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "a meaningless test; say so in "
             "`probe_objections`, each `{probe_test_file` (its test_file "
             "above), `kind`, `reason}`. A `breaks_existing_test` objection "
-            "is optional commentary and never a reason to revert. The "
-            "person reads any objection as your unverified words; it "
-            "exempts nothing, and the item stays unmet unless the probe "
-            "passes."
+            "is optional commentary and never a reason to revert, and it "
+            "exempts nothing. An `input_outside_domain` or "
+            "`contradicts_task` objection is not taken on your word: when "
+            "the probe still fails on the tree your round leaves, a judge "
+            "is shown its failure there and rules whether it fails on the "
+            "deviation the item forbids or on output the item permits — say "
+            "concretely what the assertion catches that the item allows. "
+            "Unless the objection is sustained, the item stays unmet until "
+            "the probe passes."
             + (" An existing test listed above as a control_regression to "
                "keep passing is no exception: if a probe can pass only by "
                "changing what that test pins, commit the probe's change "
@@ -101518,6 +101855,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 log(f"  WARNING: {reason}")
     _redrive_base_form_settled(rec, bf_live, ge)
     _redrive_keep_both_settled(rec, kb_live, ge)
+    # A probe the fixer objected to as wrong, still failing on the tree the
+    # group leaves, is ruled on there (DESIGN §8 *A probe is evidence only
+    # while its failure shows its deviation*, #1047).
+    await _redrive_rule_objections(
+        leerie_dir, st, caps, models, efforts, staging, rec, vrec, ge,
+        probe_sets, normalized, rnd=rnd, gi=gi)
     if not ge.get("rolled_back"):
         handed = [n["key"] for n in live
                   if n["kind"] == "solution_defect"]
@@ -101768,6 +102111,13 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
         ge["rolled_back"] = True
         _redrive_base_form_settled(rec, drive["bf_live"], ge)
         _redrive_keep_both_settled(rec, drive["kb_live"], ge)
+        # Rolled back before any measurement, it still leaves a tree: a
+        # probe the fixer objected to as wrong is ruled on there (DESIGN §8
+        # *A probe is evidence only while its failure shows its deviation*),
+        # its step kept on the group's drive record.
+        await _redrive_rule_objections(
+            leerie_dir, st, caps, models, efforts, staging, rec, drive, ge,
+            drive["probe_sets"], basis["normalized"], rnd=rnd, gi=gi)
         _charge_redrive_time(st, _worker_seconds() - w0)
         await _settle_redrive_group(
             st, rec, staging, rnd, gi, _redrive_group_items(
@@ -113243,10 +113593,14 @@ def _collect_unmet_evidence(st: "State",
                 str(x.get("id")) for x in contests[i].get("tests") or []
                 if isinstance(x, dict)]
         if i in objections:
-            # The fixer's words, never checked as true.
+            # The fixer's words, never taken as true: with leerie's ruling
+            # on them when one was made (DESIGN §8 *A probe is evidence only
+            # while its failure shows its deviation*).
             entry["objections"] = [
                 {"kind": str(o.get("kind") or ""),
-                 "reason": str(o.get("reason") or "")[:_UNMET_MESSAGE_MAX]}
+                 "reason": str(o.get("reason") or "")[:_UNMET_MESSAGE_MAX],
+                 **({"ruling": str(o["ruling"].get("status") or "")}
+                    if isinstance(o.get("ruling"), dict) else {})}
                 for o in objections[i]]
         _unmet_attach(st, entry, dst, text, _acceptance_set_suite(st, s_))
         entries.append(entry)
