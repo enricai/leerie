@@ -83172,10 +83172,8 @@ def _intent_quote_in_commit_tree(quote: str, tree: Path, sha: str) -> bool:
     file holding the quote holds its longest whitespace-free run: `git grep`
     for that run names the files to read."""
     token = max(quote.split(), key=len)
-    g = subprocess.run(["git", *_tree_git_args(tree), "grep", "-l", "-z",
-                        "-F", "-e", token, sha, "--"],
-                       capture_output=True, text=True, errors="replace",
-                       check=False)
+    g = _git_z_output(["git", *_tree_git_args(tree), "grep", "-l", "-z",
+                       "-F", "-e", token, sha, "--"])
     if g.returncode != 0:
         return False
     for name in filter(None, g.stdout.split("\0")):
