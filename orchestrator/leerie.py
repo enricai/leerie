@@ -78462,14 +78462,16 @@ async def _prepare_eval_tree(st: "State", caps: dict, repo: Path, wt: Path,
 async def _evaluate_acceptance_sets(st: "State", caps: dict, tree: str,
                                     sets: list[dict], label: str, *,
                                     rev: str = "HEAD",
-                                    confirm: bool = True) -> list[dict]:
+                                    confirm: bool = True,
+                                    reuse: bool = True) -> list[dict]:
     """`_evaluate_acceptance_sets_inner`, never raising: any failure to set
     up or run the evaluation (a fork failure on `git worktree add`, a full
     disk) is no evidence from any set — never an exception that would skip
     a repair's rollback check."""
     try:
         return await _evaluate_acceptance_sets_inner(
-            st, caps, tree, sets, label, rev=rev, confirm=confirm)
+            st, caps, tree, sets, label, rev=rev, confirm=confirm,
+            reuse=reuse)
     except Exception as e:
         log(f"  acceptance: evaluation failed ({type(e).__name__}: {e}) — "
             "no evidence either way")
@@ -78481,7 +78483,8 @@ async def _evaluate_acceptance_sets(st: "State", caps: dict, tree: str,
 async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
                                           sets: list[dict], label: str, *,
                                           rev: str = "HEAD",
-                                          confirm: bool = True
+                                          confirm: bool = True,
+                                          reuse: bool = True
                                           ) -> list[dict]:
     """Run each valid set against `tree`'s `rev` commit (default HEAD), in
     the run's held-out evaluation tree at that commit — never in `tree`
@@ -78500,26 +78503,46 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
     placed: only a file that failed every rerun stays failing
     (`failing_files`); the rest are `resource_affected_files`, and a set
     whose failures were all resource-affected is no evidence either way
-    (DESIGN §8)."""
+    (DESIGN §8). With `reuse`, a set with a result recorded on that commit
+    under its current inputs takes it and is not run, and only the rest are
+    measured — no evaluation tree is prepared when none is left (DESIGN §8
+    *A finished verdict is reused only on the commit it was measured on*:
+    the lookup is the evaluation's own). Results come back in `sets`'
+    order."""
     log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
     repo = _run_repo(st)
     wt = _helper_worktree_path(st, "acceptance-eval")
 
-    def unmeasured_all(why: str) -> list[dict]:
+    def unmeasured(of: list[dict], why: str) -> list[dict]:
         return [{"index": s_["index"], "passed": False, "unmeasured": True,
                  "failing_files": [], "unmeasured_reason": why}
-                for s_ in sets]
+                for s_ in of]
     head = subprocess.run(["git", *_git_at(tree), "rev-parse", rev],
                           capture_output=True, text=True, check=False)
     if head.returncode != 0:
-        return unmeasured_all("no_commit")
-    status = await _prepare_eval_tree(st, caps, repo, wt, head.stdout.strip(),
+        return unmeasured(sets, "no_commit")
+    sha = head.stdout.strip()
+    kept = _heldout_results_on(st, sets, sha) if reuse else {}
+    todo = [s_ for s_ in sets if s_.get("index") not in kept]
+    if kept:
+        log(f"  acceptance: set(s) {sorted(kept)} already measured on "
+            f"{sha[:12]}; taking those results, measuring "
+            f"{[s_.get('index') for s_ in todo]}")
+
+    def in_order(res: list[dict]) -> list[dict]:
+        if not kept:
+            return res
+        got = {**{r.get("index"): r for r in res}, **kept}
+        return [got[s_.get("index")] for s_ in sets]
+    if not todo:
+        return in_order([])
+    status = await _prepare_eval_tree(st, caps, repo, wt, sha,
                                       log_path=log_path, label=label)
     if status != "ok":
-        return unmeasured_all(status)
+        return in_order(unmeasured(todo, status))
     suite = _browser_suite(st)
     if suite is not None and any(_acceptance_set_suite(st, s_)
-                                 for s_ in sets):
+                                 for s_ in todo):
         # A probe confirmed through the browser suite runs through it
         # here too: its prerequisites (a code generator, the runner's
         # browser) set this checkout up, as they set up the checkout it
@@ -78527,22 +78550,22 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
         # channel that confirmed it*).
         await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
                           f"acceptance-{label}")
-    res = await _acceptance_run_placed(st, caps, wt, sets, label,
+    res = await _acceptance_run_placed(st, caps, wt, todo, label,
                                        confirm=confirm)
     # The commit each result was measured on: what a saved probe's reading
     # is recorded against (DESIGN §8 *A saved probe's result on a commit is
     # measured once*), and what each set's result is recorded under, whoever
     # measured it (*A finished verdict is reused only on the commit it was
     # measured on*).
-    out = [{**r, "sha": head.stdout.strip()} for r in res]
+    out = [{**r, "sha": sha} for r in res]
     if confirm:
-        by_index = {s_.get("index"): s_ for s_ in sets}
+        by_index = {s_.get("index"): s_ for s_ in todo}
         for r in out:
             # A set whose discovery is still owed has no verdict yet: it is
             # recorded once `_acceptance_discover_deferred` ran it.
             if r.get("index") in by_index and not r.get("discovery_deferred"):
                 _heldout_result_put(st, by_index[r["index"]], r)
-    return out
+    return in_order(out)
 
 
 def _acceptance_set_suite(st: "State", s_: dict) -> dict | None | bool:
@@ -79213,9 +79236,15 @@ def _heldout_result_key(st: "State", s_: dict, sha: str) -> str | None:
 
 def _heldout_result_put(st: "State", s_: dict, result: dict) -> None:
     """Record a set's `result` on the commit it names (`result["sha"]`)
-    under `_heldout_result_key`; a result with no verdict records nothing."""
+    under `_heldout_result_key`; a result with no verdict records nothing,
+    nor one whose held-case discovery stopped short of its rounds: the next
+    measurement of the commit runs the rounds still owed (DESIGN §8 *A held
+    case that fails again*, rule 2), which a record served in its place
+    would never run."""
     sha = str(result.get("sha") or "")
-    if not sha or result.get("unmeasured"):
+    if (not sha or result.get("unmeasured")
+            or _acceptance_discovery_stopped_short(
+                result.get("discovery") or {})):
         return
     key = _heldout_result_key(st, s_, sha)
     if key is None:
@@ -81803,19 +81832,12 @@ async def _run_acceptance_gate(leerie_dir: Path, st: "State", caps: dict,
 async def _acceptance_sets_on(st: "State", caps: dict, tree: str,
                               sets: list[dict], sha: str,
                               label: str) -> list[dict]:
-    """The sets' verdict on commit `sha`, sorted by index: a set measured on
-    `sha` already, by whoever measured it, takes the recorded result
-    (`_heldout_results_on`; DESIGN §8 *A finished verdict is reused only on
-    the commit it was measured on*); only the rest are evaluated there."""
-    kept = _heldout_results_on(st, sets, sha)
-    todo = [s_ for s_ in sets if s_.get("index") not in kept]
-    if kept:
-        log(f"  acceptance: set(s) {sorted(kept)} already measured on "
-            f"{sha[:12]}; taking those results, measuring "
-            f"{[s_.get('index') for s_ in todo]}")
-    return sorted(list(kept.values()) + (
-        await _evaluate_acceptance_sets(st, caps, tree, todo, label,
-                                        rev=sha) if todo else []),
+    """The sets' verdict on commit `sha`, sorted by index: the evaluation
+    takes each set measured on `sha` already, by whoever measured it, and
+    measures only the rest there (DESIGN §8 *A finished verdict is reused
+    only on the commit it was measured on*)."""
+    return sorted(await _evaluate_acceptance_sets(st, caps, tree, sets,
+                                                  label, rev=sha),
                   key=lambda r: int(r.get("index") or 0))
 
 
@@ -82633,9 +82655,11 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                             gate["rounds"][-1]["results"] = retry
                             gate["rounds"][-1]["sha"] = retry_sha
                     else:
+                        # Asked whether anything can be measured now, which
+                        # no record of that commit answers: measured afresh.
                         control = await _evaluate_acceptance_sets(
                             st, caps, str(staging), sets, "gate-before",
-                            rev=before_sha)
+                            rev=before_sha, reuse=False)
                         if _acceptance_measured(control):
                             reason = "left the held-out sets unmeasurable"
                             causes = ["heldout_unmeasurable"]
