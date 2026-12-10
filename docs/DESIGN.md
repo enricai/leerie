@@ -289,7 +289,9 @@ subtask it tests). Three mechanisms reconcile that coupling:
   plan was cut.
 
   So when classification includes a defect-fix category, a read-only
-  `defect_scope_auditor` runs once before planning: given the task and
+  `defect_scope_auditor` runs once before planning (unless the task's
+  settled bar holds, which ends the run before it — §8 *Done is a fixed bar
+  per task*): given the task and
   the base tree, it states the defect *shape* (the repeated
   decision/idiom, not the symptom — or, when the cause is not yet
   diagnosed, the violated behavioral contract; see *The applicability
@@ -25067,9 +25069,9 @@ disposable tree of its caller's (`_acceptance_tree`). Like every kept tree,
 the validity tree lives no longer than the run and is reaped with its
 worktrees.
 
-**An unmeasured held-out set is unfinished work, and resume measures it.** A set left unmeasured is no verdict, so the record that holds it is not finished: the acceptance record is a resume checkpoint by its content, not by its presence. Every `resume` of a run whose record lists unmeasured sets writes and validates again exactly those indices, at the run's own start, wherever the run is: before planning, after it, and on a run that has finalized. Nothing else of the record moves: a set already measured, valid or discarded, is kept as it is, never re-written or re-validated, and the settled bar taken at the run's own start stands (a bar that holds withdraws the new sets' counted failures as it did the first ones'). A set that now validates joins the valid sets; one discarded by its own verdict joins the discards; one whose tree still cannot be built stays unmeasured with the new error in place of the old. No count of resumes limits this and no state carries a retry counter: what carries the set from one invocation to the next is that it is unfinished. A switch that turns the check off, or a repository with no scoped test command, makes the resume measure nothing, and the record stays exactly as it was, its unmeasured sets included, so they still keep the run from `done`: no early return replaces a record that exists.
+**An unmeasured held-out set is unfinished work, and resume measures it.** A set left unmeasured is no verdict, so the record that holds it is not finished: the acceptance record is a resume checkpoint by its content, not by its presence. Every `resume` of a run whose record lists unmeasured sets writes and validates again exactly those indices, at the run's own start, wherever the run is: before planning, after it, and on a run that has finalized. Nothing else of the record moves: a set already measured, valid or discarded, is kept as it is, never re-written or re-validated, and the settled bar taken at the run's own start stands (a run whose bar held wrote no set, so it has none to measure). A set that now validates joins the valid sets; one discarded by its own verdict joins the discards; one whose tree still cannot be built stays unmeasured with the new error in place of the old. No count of resumes limits this and no state carries a retry counter: what carries the set from one invocation to the next is that it is unfinished. A switch that turns the check off, or a repository with no scoped test command, makes the resume measure nothing, and the record stays exactly as it was, its unmeasured sets included, so they still keep the run from `done`: no early return replaces a record that exists.
 
-**A held-out set that is written is kept, whatever stops the phase.** Each set is its own unit of finished work, not a share of the phase's. The moment a writer's set is settled — valid, discarded on its own verdict, or unmeasured — it is recorded in run state, with the commit it was validated at, before any other writer finishes. A pause (a rate limit, an authentication failure), a crash or a cancelled writer therefore loses only the sets still being written: an invocation that writes held-out sets at that same commit writes only the indices with no verdict recorded, and takes every recorded verdict — valid, or discarded on its own verdict — exactly as it was recorded, never writing, installing or validating that set again, the way a resume keeps a set already measured. A set recorded unmeasured is no verdict, so it is unfinished and written again like any set with no record; a set recorded at another commit is no evidence there and is written afresh. The steps taken over the whole list — the scope judgement, whether the report's base reproduces it, the settled bar — run once every index has a record, over the full list; the per-set records are dropped in the same save that records the whole acceptance record, or a re-measure's merge into it; a re-measure that fails leaves the record as it was and the per-set records with it, so the next resume keeps the sets it finished. No cap, retry or counter is involved: what carries a set across an interruption is that it is finished.
+**A held-out set that is written is kept, whatever stops the phase.** Each set is its own unit of finished work, not a share of the phase's. The moment a writer's set is settled — valid, discarded on its own verdict, or unmeasured — it is recorded in run state, with the commit it was validated at, before any other writer finishes. A pause (a rate limit, an authentication failure), a crash or a cancelled writer therefore loses only the sets still being written: an invocation that writes held-out sets at that same commit writes only the indices with no verdict recorded, and takes every recorded verdict — valid, or discarded on its own verdict — exactly as it was recorded, never writing, installing or validating that set again, the way a resume keeps a set already measured. A set recorded unmeasured is no verdict, so it is unfinished and written again like any set with no record; a set recorded at another commit is no evidence there and is written afresh. The steps taken over the whole list — the scope judgement, whether the report's base reproduces it — run once every index has a record, over the full list (the settled bar ran before any set was written, and a regressed bar's set joins the list after them); the per-set records are dropped in the same save that records the whole acceptance record, or a re-measure's merge into it; a re-measure that fails leaves the record as it was and the per-set records with it, so the next resume keeps the sets it finished. No cap, retry or counter is involved: what carries a set across an interruption is that it is finished.
 
 A set that joins the valid sets after the gate has a verdict is measured where the gate's verdict is: the acceptance gate's final verdict covers every valid set or it is not finished, so a resumed gate whose `final` is of HEAD but was taken without a set — the record names the sets a resume added after the verdict, so a verdict holding fewer results than there are sets is never read as one — measures that set there and adds its result, with no repair round (*A finished verdict is reused only on the commit it was measured on*). On a finalized run the set is measured on the commit the run ships, its result added to the final verdict the same way (or every set measured there, when the final verdict is of another commit or there is none), and the run's outcome is decided again from the record, as an operator's acceptance decides it (§6 *An open PR follows its run's re-decided outcome*): a set that passes there lets a run that was `unconverged` only for it end `done`; a set that fails there is a held-out set that still fails, and keeps the run `unconverged`. A finalized run is never re-executed for it: no phase runs again and no repair round is spent; the resume measures and decides.
 
@@ -26821,9 +26823,10 @@ over-reach or test error), and 43bd4671's change introduced a real regression
 that the next run, 673a0cc6, spent itself fixing.
 
 The invariant: **a task that ended `done` stays done as long as the tests that
-passed when it finished still pass. A later run's new failures
-are reported as advisory and create no work; a failure of those recorded tests
-reopens the task. No LLM takes part in this decision.** It is deliberately not
+passed when it finished still pass. While they do, a later run samples no
+new tests, so it has no new failures to act on; a failure of those recorded
+tests reopens the task. No LLM takes part in this decision.** It is
+deliberately not
 a judgement of which fresh failures are real. Three benched attempts to have a
 worker make that judgement failed: the `set_auditor` dropped 2 of 17 bad cases,
 and `scope_judge` v4 and a structural version of it each lost genuine recall on
@@ -26867,9 +26870,15 @@ run exists only after a regression, or after a bar found unlanded. A bar found
 unlanded is replaced by the `done` run that found it, since nothing of it ever
 reached the tree.
 
-*At each later run's own start*, after the fresh sets are written and typed and
-before planning or any no-work settle, the bar is re-run per case in the
-held-out sandbox. A failing file runs once more and a case counts as failed
+*At each later run's own start*, first — once the repository is provisioned,
+and before the artifact registry, the defect-scope audit, any held-out set or
+planning — the bar is re-run per case in the held-out sandbox. A decisive
+check that is cheap and asks no worker runs before any expensive work whose
+result it would override: a bar that holds ends the run whatever that work
+would have produced, so it is not paid for. The bar needs no fresh set to
+decide. A run in which the bar holds writes no set and runs no audit; in any
+other case the audit and the fresh sets follow exactly as for a task with no
+bar. A failing file runs once more and a case counts as failed
 only when it failed both times, so one flake does not reopen a done task. Then:
 
 - A bar case that can no longer run — the runner reports that its file does
@@ -26890,12 +26899,13 @@ only when it failed both times, so one flake does not reopen a done task. Then:
   without the dispute bound, which exists to stop re-sampled tests, and it is
   never audited or rewritten, since no worker may type a regression away. Its
   names reach the planners as the no-work dispute does. A run that then changes
-  nothing is `unconverged`, not `no_work`. The fresh sets stand as typed in this
-  run: the task is no longer done, so the rule that withholds them has lapsed.
-- When every bar case passes, the bar **holds**. Every fresh counted failing
-  case is withdrawn from its set's counted cases and recorded as advisory, with
-  no auditor call and no contradiction check, and the run ends `no_work` before
-  planning.
+  nothing is `unconverged`, not `no_work`. The fresh sets are then written,
+  after it, and stand as typed in this run: the task is no longer done. The
+  regressed set is indexed past every fresh one, so neither takes the other's
+  number.
+- When every bar case passes, the bar **holds**, and the run ends `no_work`
+  before anything else starts: no defect-scope audit, no held-out set, no
+  artifact registry, no planning, no worker of any kind.
 
 *Nothing else starts work while a bar holds.* The rule is decided by the
 invariant, so it is not "no other work" in the sense of asking who else has an
@@ -26908,14 +26918,21 @@ the run. What bypasses the rule is what cannot measure it. An operator's
 scoped test command has no way to run one, and a bar that could not be measured
 or errored fails open to the run having no bar.
 
-*The user sees what was withheld.* The advisory cases are the rule's whole cost,
-so they are listed in the run's final log, its no-work reasons and `run.json`,
-each with its set, file and name, with the plain statement that the task stays
-done on its recorded tests and that editing the report or rewording the task
-starts a new bar. A PR would
-carry the same list in its advisory section; no run that withholds a case makes
-one today, since a held bar ends with no commits. They never reach the next
-run's residual: the run has no gate, so nothing is handed on.
+*A held bar withholds nothing, because it samples nothing.* Earlier, the
+fresh sets were written before the bar ran, and a bar that held withdrew their
+counted failures and listed them as advisory. No outcome could use them: the
+run ended `no_work` whatever they said, and with the bar's change on the base a
+set validates only when its defect file fails on a tree that already holds the
+fix, so a set that reads the report correctly is discarded, and one that
+validates asks for more than the accepted change did — exactly what a holding
+bar refuses. On one measured run (8ec580905205, a bug fix whose earlier run
+ended `done` with its change on the base) the defect-scope audit and the five
+sets took 409 of the run's 689 s and $1.45 of its $2.04, and all five sets were
+discarded. So a holding bar now ends the run before any of that is written. The
+run's no-work reason states that the task ended `done` on an earlier run and
+that its recorded tests still pass on this tree; editing the report or
+rewording the task starts a new bar. Nothing reaches the next run's residual:
+the run has no gate, so nothing is handed on.
 
 *A done run's change on the base settles the task.* The held-out half of the
 bar is narrow (one counted case in REST-GET's) and exists only for runs that
@@ -26948,8 +26965,8 @@ start, beside the held-out entries:
   reads as the regression it is, not as unlanded: the git answer has told the
   two apart.
 - Then the bar holds, regresses or is not measured exactly as for the held-out
-  entries, and a holding bar ends the run `no_work` before planning with every
-  fresh counted case listed as advisory. A change on the base whose test files
+  entries, and a holding bar ends the run `no_work` before any audit, held-out
+  set or planning. A change on the base whose test files
   have all been dropped, or that changed no test, holds on the git answer alone.
   A regressed change test's names reach the planners as a regressed bar case's
   do, through the no-work dispute, and a run that then changes nothing is
@@ -26993,7 +27010,9 @@ more is to reword the task or edit the report, which is a new key. This is an
 accepted cost, and the replay below shows it is not zero.
 
 **What was measured.** A mechanical replay of the recorded barnacle runs through
-`_record_settled_bar` and `_settled_bar_withdraw`, with no worker and no
+`_record_settled_bar` and the withdrawal of fresh counted cases this rule then
+made (a holding bar now samples none, which ends those runs the same way),
+with no worker and no
 repository code run; the bar's status at each own start was read from the
 commits. REST-GET's bar is 107cd8a3's one counted case and its set's control
 file. At 43bd4671's own start, which has #682 merged, it holds, so 43bd4671's 8
@@ -27018,10 +27037,11 @@ leaves these decisions as they are.
 **Known limits.**
 
 - *A real gap on a held tree creates no work. This is the accepted cost, and the
-  user chose it.* A real gap in a fresh sample, on a tree whose bar holds, is
-  listed as advisory and nothing more, until someone rewords the task or edits
-  the report. Its size is unmeasured: under the rule those samples are never
-  acted on, and no recorded run sampled a held tree after 43bd4671.
+  user chose it.* A tree whose bar holds is not sampled at all, so a real gap
+  the recorded tests do not cover is neither acted on nor listed until someone
+  rewords the task or edits the report. Its size is unmeasured: under the rule
+  such samples were never acted on, and no recorded run sampled a held tree
+  after 43bd4671.
 - *A regression of every report case reads as unlanded.* Squash merges leave no
   ancestry to tell the two apart, so a one-case bar's regression, or a total one,
   is ignored and left to the fresh sets. REST-GET's bar has one counted case.
@@ -27124,8 +27144,8 @@ else; `resume` acts on it.
   already-fixed check, the satisfied-probe protection, the delivery re-drive,
   the run outcome, the unmet evidence, the settled bar a `done` run records,
   and the next same-task run's residual. A whole set leaves with all its
-  counted cases (a set that was not bounded becomes bounded with none, as the
-  settled bar's withdrawal does). One thing differs from a variant: an
+  counted cases (a set that was not bounded becomes bounded with none). One
+  thing differs from a variant: an
   accepted case is not repaired. The gate's repair rounds run only while a
   failure that is not accepted remains, and an accepted case's name is not
   handed to them or to the next run's planner. A variant is repaired because

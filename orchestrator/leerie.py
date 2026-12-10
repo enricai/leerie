@@ -847,6 +847,11 @@ STATE_FIELDS = (
     # records `acceptance`, or a re-measure's merge into it; a re-measure
     # that raises keeps it for the next resume.
     "acceptance_written",
+    # settled_bar_own_start: the task's settled bar re-run at the own start
+    # before any held-out set is written (DESIGN §8 *Done is a fixed bar per
+    # task*), `_settled_bar_own_start_once`'s resume checkpoint. Dropped in
+    # the save that records `acceptance`.
+    "settled_bar_own_start",
     # skip_acceptance_check: --skip-acceptance-check resolved at run start.
     "skip_acceptance_check",
     # no_work_pending / no_work_acceptance / acceptance_dispute (DESIGN §8
@@ -9984,13 +9989,6 @@ def _pr_advisory(state: dict) -> list[str]:
                     + f"({_pr_entry(r.get('why')) or 'flagged'})")
     block("Contract literals another subtask may not honour",
           "contract_literal_checks", rows)
-    withheld = _settled_bar_advisory_lines(state)
-    if withheld:
-        # Whole, never capped: this list is the only place a withheld case
-        # is said (DESIGN §8 *Done is a fixed bar per task*).
-        out.extend(["**Held-out cases withheld by the task's settled bar**",
-                    *[f"- {_pr_entry(line.strip())}" for line in withheld],
-                    ""])
     acc = state.get("acceptance")
     gate = acc.get("gate") if isinstance(acc, dict) else None
     final = gate.get("final") if isinstance(gate, dict) else None
@@ -52693,11 +52691,7 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
         # The task's settled bar, when it has none yet (DESIGN §8 *Done is a
         # fixed bar per task, not re-sampled each run*).
         _record_settled_bar_safely(st)
-    withheld = _settled_bar_advisory(st.data)
-    _write_run_json(st.run_dir, outcome=outcome,
-                    **({"settled_bar_advisory": {
-                        "note": SETTLED_BAR_ADVISORY_NOTE,
-                        "cases": withheld}} if withheld else {}))
+    _write_run_json(st.run_dir, outcome=outcome)
     log(f"outcome: {outcome}"
         + (f" — {'; '.join(reasons)}" if reasons else ""))
     return outcome
@@ -52793,8 +52787,6 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
     log("done — task already satisfied on HEAD; no commits made, "
         "working branch unchanged" if outcome == "no_work" else
         f"done — {outcome}: no commits to push; working branch unchanged")
-    for line in _settled_bar_advisory_lines(st.data):
-        log(line)
     # Surface what the run cost — the classifier + one planner per
     # category still ran. Same shape as phase_finalize's run-weight
     # line so the no-work and normal paths report cost identically.
@@ -75450,18 +75442,16 @@ async def phase_acceptance_write(task: str, st: "State", caps: dict,
         # No sets to write, but the classifier does not decide whether a done
         # task stays done (DESIGN §8 *Done is a fixed bar per task*).
         skipped = {"skipped": "not a defect-fix run (no defect-scope audit)"}
-        base = _acceptance_own_start(st)
-        if not base or not resolve_test_files_scoped(st.repo_root):
+        pre = await _settled_bar_own_start_once(task, st, caps)
+        if "key" not in pre:
             return skipped
-        sets: list[dict] = []
-        key = _settled_bar_key(task, st.repo_root)
+        key, bar, sets = pre["key"], pre["bar"], list(pre["sets"])
         # Kept even with no bar yet: a `done` run records under it.
         keyed = {**skipped, **({"settled_bar_key": key} if key else {})}
-        bar = await _settled_bar_at_own_start(key, st, caps, sets, base)
         if not bar:
             return keyed
         if sets:
-            return {"validity_base": base,
+            return {"validity_base": pre["base"],
                     "report_base": _acceptance_report_base(st), "sets": sets,
                     "written": 0, "discarded": [], "settled_bar_key": key,
                     "settled_bar": bar}
@@ -75476,12 +75466,15 @@ async def phase_acceptance_write(task: str, st: "State", caps: dict,
         return {"skipped": "no scoped test command",
                 "skip_kind": "no_scoped_runner", "reason": why,
                 "test_command": canonical}
-    base = _acceptance_own_start(st)
-    if not base:
+    pre = await _settled_bar_own_start_once(task, st, caps)
+    if "key" not in pre:
         return {"skipped": "no validity base"}
-    # Before anything reads the report: a bar is recorded under the report
-    # this run worked from, whatever happens to the file meanwhile.
-    key = _settled_bar_key(task, st.repo_root)
+    base, key, bar = pre["base"], pre["key"], pre["bar"]
+    if (bar or {}).get("status") == "holds":
+        # A holding bar ends the run as no work whatever a fresh set says, so
+        # none is written (DESIGN §8 *Done is a fixed bar per task*).
+        return {"skipped": "settled bar holds", "settled_bar_key": key,
+                "settled_bar": bar}
     n = int(caps.get("acceptance_sets", DEFAULT_CAPS["acceptance_sets"]))
     log(f"phase 2: writing {n} held-out acceptance set(s) against the "
         f"run's own start {base[:12]} (DESIGN §8)")
@@ -75490,10 +75483,8 @@ async def phase_acceptance_write(task: str, st: "State", caps: dict,
     await _acceptance_scope_judge_sets(task, st, caps, models, efforts, sets)
     report_base = _acceptance_report_base(st)
     await _record_report_reproduced(st, caps, sets, base, report_base)
-    # The task's settled bar, re-run here at the own start before any
-    # planning or no-work settle (DESIGN §8 *Done is a fixed bar per task*).
-    bar = await _settled_bar_at_own_start(key, st, caps, sets, base,
-                                          written=n)
+    # A regressed bar's sets, indexed past these (`written=n`), join them.
+    sets += pre["sets"]
     return {"validity_base": base, "report_base": report_base,
             "sets": sets, "written": n, "discarded": discarded,
             **({"unmeasured": unmeasured} if unmeasured else {}),
@@ -75625,8 +75616,6 @@ async def _acceptance_measure_unmeasured(task: str, st: "State", caps: dict,
         log(f"  acceptance: measuring the unmeasured sets raised "
             f"{type(e).__name__}: {e} — the record stands")
         return []
-    if (acc.get("settled_bar") or {}).get("status") == "holds":
-        _settled_bar_withdraw(sets)
     # New entries only: what the record already holds is not touched.
     acc["sets"] = sorted([*(acc.get("sets") or []), *sets],
                          key=lambda s_: int(s_.get("index") or 0))
@@ -77981,10 +77970,6 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
 
 SETTLED_BARS_DIRNAME = "settled-bars"
 SETTLED_BAR_FILE = "bar.json"
-SETTLED_BAR_ADVISORY_NOTE = (
-    "This task stays done on its recorded tests: they still pass on this "
-    "tree, so these failing held-out cases created no work. Editing the "
-    "report or rewording the task starts a new bar.")
 
 
 def _settled_bar_key(task: str, repo_root: Path) -> str | None:
@@ -78398,31 +78383,6 @@ def _record_settled_bar_safely(st: "State") -> None:
         st.save()
 
 
-def _settled_bar_advisory(state: dict) -> list[dict]:
-    """The fresh cases this run's held bar withheld, `{set, file, case}`.
-    Reads a plain state dict: the PR composer has no `State`."""
-    acc = state.get("acceptance") if isinstance(state, dict) else None
-    bar = acc.get("settled_bar") if isinstance(acc, dict) else None
-    got = bar.get("advisory") if isinstance(bar, dict) else None
-    return [a for a in got if isinstance(a, dict)] if isinstance(got,
-                                                                 list) else []
-
-
-def _settled_bar_advisory_lines(state: dict) -> list[str]:
-    """What the run says about its withheld cases: the plain statement, then
-    each case with its set, file and name. [] when none was withheld."""
-    cases = _settled_bar_advisory(state)
-    if not cases:
-        return []
-    lines = [f"settled bar: {len(cases)} held-out case(s) withheld as "
-             f"advisory. {SETTLED_BAR_ADVISORY_NOTE}"]
-    for a in cases:
-        rel, case = str(a.get("file") or "?"), a.get("case")
-        name = str(case).removeprefix(f"{rel} :: ") if case else "(whole file)"
-        lines.append(f"  set {a.get('set')}: {rel} :: {name}")
-    return lines
-
-
 async def _run_settled_bar_file(st: "State", caps: dict, wt: Path,
                                 entry_dir: Path, entry: dict, rel: str,
                                 label: str) -> dict:
@@ -78470,18 +78430,48 @@ async def _run_settled_bar_file(st: "State", caps: dict, wt: Path,
     return again
 
 
+async def _settled_bar_own_start_once(task: str, st: "State",
+                                      caps: dict) -> dict:
+    """The task's settled bar, re-run at the own start before any held-out
+    set is written, the defect-scope audit or planning (DESIGN §8 *Done is a
+    fixed bar per task*): a holding bar ends the run whatever they would
+    say. Recorded in `settled_bar_own_start`, so it runs once per run:
+    `{bar: None}` when no check applies (`--skip-acceptance-check`, no scoped
+    test command, no own start), else `{base, key, bar, sets}` — `sets` the
+    sets a regressed bar injected, indexed past the fresh sets to come."""
+    got = st.data.get("settled_bar_own_start")
+    if isinstance(got, dict):
+        return got
+    rec: dict = {"bar": None}
+    base = _acceptance_own_start(st)
+    if (not st.data.get("skip_acceptance_check") and base
+            and resolve_test_files_scoped(st.repo_root)):
+        # Before anything reads the report: a bar is recorded under the
+        # report this run worked from, whatever happens to the file.
+        key = _settled_bar_key(task, st.repo_root)
+        n = (int(caps.get("acceptance_sets", DEFAULT_CAPS["acceptance_sets"]))
+             if "bug-fixing" in (st.data.get("categories") or []) else 0)
+        sets: list[dict] = []
+        bar = await _settled_bar_at_own_start(key, st, caps, sets, base,
+                                              written=n)
+        rec = {"base": base, "key": key, "bar": bar, "sets": sets}
+    st.data["settled_bar_own_start"] = rec
+    st.save()
+    return rec
+
+
 async def _settled_bar_at_own_start(key: str | None, st: "State", caps: dict,
                                     sets: list[dict], base: str, *,
                                     written: int = 0) -> dict | None:
-    """`_settled_bar_check`, failing open: any error leaves the fresh sets
-    as the scope judge typed them (behaviour as without a bar) and records
+    """`_settled_bar_check`, failing open: any error leaves the run as
+    without a bar (its fresh sets written and typed as usual) and records
     why."""
     try:
         return await _settled_bar_check(key, st, caps, sets, base,
                                         written=written)
     except Exception as e:
-        log(f"  settled bar: check failed ({type(e).__name__}: {e}) — the "
-            "fresh sets stand as typed")
+        log(f"  settled bar: check failed ({type(e).__name__}: {e}) — not "
+            "applied")
         return {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
 
 
@@ -78493,9 +78483,11 @@ async def _settled_bar_check(key: str | None, st: "State", caps: dict,
     case that can no longer run, for good; ignore a bar whose report cases
     all fail again, or whose change is not on this tree (`unlanded`); add
     the failing cases of a regressed bar as a counted set of their own
-    (`regressed`); and, when the bar `holds`, withdraw every fresh counted
-    failing case as advisory. A change on this tree (`_settled_change_landed`)
-    has its test files run in the form it shipped them, and with it a
+    (`regressed`), indexed past the `written` fresh sets to come; or find
+    that it `holds`, which ends the run before any fresh set is written
+    (`_settled_bar_settles_run`). A change on this tree
+    (`_settled_change_landed`) has its test files run in the form it shipped
+    them, and with it a
     failure of every case is a regression. No worker takes part. None with
     no key (`_settled_bar_key`) or no bar under it, after a backfill
     (`_settled_change_backfill`)."""
@@ -78517,7 +78509,7 @@ async def _settled_bar_check(key: str | None, st: "State", caps: dict,
         return None
     rec: dict = {"status": "empty", "entries": len(bar["entries"]),
                  "passed": 0, "failed": 0, "dropped": [], "skipped": [],
-                 "unmeasured": [], "advisory": [], "injected": [],
+                 "unmeasured": [], "injected": [],
                  "change_failed": []}
     landed = False
     if change:
@@ -78538,7 +78530,7 @@ async def _settled_bar_check(key: str | None, st: "State", caps: dict,
                                  "settled-bar"))
         except AcceptanceTreeError as ex:
             log("  settled bar: the own-start tree could not be set up — "
-                f"the fresh sets stand as typed ({ex})")
+                f"not applied ({ex})")
             return {**rec, "status": "unmeasured", "error": str(ex)}
         runs: list[tuple[dict, Path, dict]] = []   # (entry, dir, per file)
         changed = False
@@ -78656,10 +78648,8 @@ async def _settled_bar_check(key: str | None, st: "State", caps: dict,
                 "applied")
             return rec
         rec["status"] = "holds"
-        rec["advisory"] = _settled_bar_withdraw(sets)
         log(f"  settled bar: holds — {rec['passed']} accepted case(s) pass "
-            f"here; {len(rec['advisory'])} fresh failing case(s) withheld as "
-            "advisory")
+            "here; no held-out set is written")
     return rec
 
 
@@ -78767,59 +78757,29 @@ def _inject_settled_bar_sets(st: "State", sets: list[dict],
     return out
 
 
-def _settled_bar_withdraw(sets: list[dict]) -> list[dict]:
-    """While the bar holds: every fresh counted failing case leaves its
-    set's counted cases and is returned as advisory, `{set, file, case}`
-    (`case` None for a file that counted whole, with no per-case record).
-    A set the scope judge could not bound becomes bounded here, or its
-    failing files would still count."""
-    out: list[dict] = []
-    for s_ in sets:
-        scope = s_.get("scope") if isinstance(s_.get("scope"), dict) else {}
-        bounded = scope.get("bounded") is True
-        src = (scope.get("counted_cases") if bounded
-               else s_.get("base_failing_cases")) or {}
-        for rel, ids in src.items():
-            out.extend({"set": s_["index"], "file": rel, "case": str(c)}
-                       for c in ids or [])
-        if not bounded:
-            out.extend({"set": s_["index"], "file": rel, "case": None}
-                       for rel in s_.get("defect_files") or []
-                       if not src.get(rel))
-            scope = {"bounded": True, "by": "settled_bar", "judged": {},
-                     "unbounded_error": scope.get("error")}
-        scope["counted_cases"] = {}
-        s_["scope"] = scope
-    return out
-
-
 def _settled_bar_settles_run(st: "State") -> bool:
     """Act on this run's settled bar before any planning or no-work settle
     (DESIGN §8 *Done is a fixed bar per task*). A bar that holds ends the
-    run as no work, True, whatever the classifier, the `no_work_judge` or
-    the fresh sets said. A regressed bar overturns any held no-work
-    confirmation and tells the planners what regressed, without a re-measure
-    (the bar has just run on this tree) or the dispute bound (a bar case is
-    no re-sampled test). False on anything else: the run goes on as if it
-    had no bar."""
+    run as no work, True, whatever the classifier or the `no_work_judge`
+    said, before any held-out set is written. A regressed bar overturns any
+    held no-work confirmation and tells the planners what regressed, without
+    a re-measure (the bar has just run on this tree) or the dispute bound (a
+    bar case is no re-sampled test). False on anything else: the run goes on
+    as if it had no bar."""
     acc = st.data.get("acceptance")
     bar = acc.get("settled_bar") if isinstance(acc, dict) else None
     status = bar.get("status") if isinstance(bar, dict) else None
     if status == "holds":
         st.data.pop("no_work_pending", None)
-        withheld = _settled_bar_advisory_lines(st.data)[1:]
-        st.data["no_work_acceptance"] = {
-            "verdict": "settled_bar_holds",
-            "advisory": len(_settled_bar_advisory(st.data))}
+        st.data["no_work_acceptance"] = {"verdict": "settled_bar_holds"}
         ch = bar.get("change") if isinstance(bar.get("change"), dict) else {}
         on = (f"the change run {str(ch.get('run'))[:12]} shipped when this "
               "task ended done is on this tree, and " if ch.get("landed")
               else "")
         _finish_no_work_run(st, {"<settled bar holds>": (
             f"{on}this task's {int(bar.get('passed') or 0)} recorded test "
-            "case(s) still pass on this tree"
-            + (f". {SETTLED_BAR_ADVISORY_NOTE} Withheld: "
-               + "; ".join(x.strip() for x in withheld) if withheld else ""))},
+            "case(s) still pass on this tree. Editing the report or "
+            "rewording the task starts a new bar")},
             headline="settled bar: this task ended done on an earlier run "
                      "and its recorded tests still pass — nothing to plan")
         return True
@@ -114483,6 +114443,20 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 log_path=st.run_dir / "logs" / "planning-install.log",
                 verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
                 label_prefix="planning", log_prefix="planning-install")
+        # The task's settled bar, first (DESIGN §8 *Done is a fixed bar per
+        # task*): a bar that holds ends the run as no work whatever the
+        # registry, the defect-scope audit or the held-out sets below would
+        # say, so none of them runs. Any other bar leaves them as they were.
+        if (delivers and "acceptance" not in st.data
+                and "plans_after_plan" not in st.data
+                and ((await _settled_bar_own_start_once(task, st, caps))
+                     .get("bar") or {}).get("status") == "holds"):
+            st.data["acceptance"] = await _acceptance_write_or_skip(
+                task, st, caps, models, efforts)
+            st.data.pop("settled_bar_own_start", None)
+            st.save()
+            if _settled_bar_settles_run(st):
+                return
         # Shared artifact vocabulary (DESIGN §5 *Artifact-registry worker*).
         # Runs after classify (so it has the task) and before phase_plan (so
         # every planner sees it). Its own checkpoint key mirrors the
@@ -114529,10 +114503,10 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             # (DESIGN §8 *A held-out set that is written is kept, whatever
             # stops the phase*).
             st.data.pop("acceptance_written", None)
+            st.data.pop("settled_bar_own_start", None)
             st.save()
-        # A done task stays done unless its bar regresses, whatever the
-        # classifier, the judge or the fresh sets say (DESIGN §8 *Done is a
-        # fixed bar per task*).
+        # A regressed bar overturns a held no-work (DESIGN §8 *Done is a fixed
+        # bar per task*); a holding one ended the run above.
         if ("plans_after_plan" not in st.data
                 and _settled_bar_settles_run(st)):
             return

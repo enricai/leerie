@@ -7,7 +7,7 @@ demanding the opposite, and opened a PR reversing it. So a `done` run's change
 is part of the task's settled bar: at a later own start, git alone says whether
 it is on the base (every non-test hunk reverse-applies, each on its own), and
 its test files run in the form it shipped them. On the base and passing, the
-run ends `no_work` before planning with the fresh cases advisory; on the base
+run ends `no_work` before any held-out set is written; on the base
 and failing, the task is reopened on those tests; not on the base, nothing
 changes.
 
@@ -262,32 +262,42 @@ def _prep_drive(st):
 
 def test_a_merged_done_change_ends_the_next_run_no_work_before_planning(
         leerie, tmp_path, monkeypatch):
-    """The 73751002 → a79384a4 shape: fresh sets that fail on the merged
-    tree are advisory, and real `_run_phases` never reaches planning."""
+    """The 73751002 → a79384a4 shape, and #1043's: the done run's change is
+    on the base and its bar holds. Real `_run_phases`, from a run with no
+    acceptance record, audit or registry yet, ends `no_work` before any of
+    them: no held-out set is written and no worker is asked anything."""
     _repo, head, st = _merged_next_run(leerie, tmp_path, monkeypatch,
                                        later={"calc.py": LATER})
+    st.data.pop("defect_scope")
+    st.data.update({"plans_after_classify": [],
+                    "provision": {"recipe": [], "gate": {}}})
+    st.save()
     workers = _sets_failing()
-    acc = _write(leerie, st, monkeypatch, workers)
+    monkeypatch.setattr(leerie, "claude_p", workers)
+    audits: list = []
+
+    async def _audit(*a, **k):
+        audits.append(a)
+        return {"applicable": True, "sites": [], "defect_shape": "x"}
+    monkeypatch.setattr(leerie, "phase_defect_scope_audit", _audit)
+    calls = _drive_to_plan_or_end(leerie, monkeypatch, st)
+    assert workers.calls == [] and audits == []
+    assert "phase_artifact_registry" not in calls
+    assert "phase_plan" not in calls
+    acc = st.data["acceptance"]
+    assert acc["skipped"] == "settled bar holds" and "sets" not in acc
     bar = acc["settled_bar"]
     assert bar["status"] == "holds", bar
     assert bar["change"] == {"run": "run-done", "landed": True,
                              "backfilled": False}
     assert bar["passed"] == 2 and bar["failed"] == 0
-    withheld = {(a["file"], _name(a["case"])) for a in bar["advisory"]}
-    assert withheld == {("acc/test_fresh.py", "test_add_not_five"),
-                        ("acc/test_fresh.py", "test_add_strings")}
-    assert workers.keys() <= {"acceptance_writer", "scope_judge"}
-    _prep_drive(st)
-    calls = _drive_to_plan_or_end(leerie, monkeypatch, st)
-    assert "phase_plan" not in calls
     assert st.data["outcome"] == "no_work"
-    assert st.data["no_work_acceptance"] == {"verdict": "settled_bar_holds",
-                                             "advisory": 2}
+    assert st.data["no_work_acceptance"] == {"verdict": "settled_bar_holds"}
     reason = st.data["no_work_reasons"]["<settled bar holds>"]
     assert reason.startswith("the change run run-done shipped when this "
                              "task ended done is on this tree")
     rj = json.loads((st.run_dir / "run.json").read_text())
-    assert len(rj["settled_bar_advisory"]["cases"]) == 2
+    assert "settled_bar_advisory" not in rj
 
 
 def test_a_change_whose_tests_were_deleted_on_base_still_runs_them(
