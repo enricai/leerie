@@ -20201,6 +20201,30 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    handed that defect got the defect's words only and wrote a word-list
    band-aid the delivery judge failed, and a second round, about 75
    minutes later, arrived at the change the first had already made.
+   A re-decision's change to a run-written case is handed with that
+   case's decision (#1006). A re-decision's round may change a test the
+   run wrote as well as code, and what it changed there is no defect's.
+   So a defect key cannot be what hands it on. An open control that is a
+   case of a test the run wrote is handed on with that case's own
+   identity: its file, and its decision when it has one — the yes of the
+   intent question that settled it task-required (*A test the run wrote
+   is judged too*), else its intent licence (*A base case the task keeps
+   outranks a test the run wrote*, *A run-written case the sides keep is
+   handed back, not a veto*). Each group that
+   control rides with gets every re-decision change that altered that
+   case's lines, whatever defects that re-decision reported, each with
+   the case's decision. Licensed `yes` (change it to agree with the
+   sides), the change is a candidate for the fixer. Licensed `no` (keep
+   what it asserts), the change contradicts the decision and is named as
+   such, never offered as a way to make the case pass. With no licence,
+   it is an attempt no decision has read. A change is never dropped
+   because no defect key names it. Measured (#998, point 5): the
+   shipping-tree re-decision's conformer rewrote a case the run wrote, one
+   a kept re-drive round had left failing, to agree with the regression
+   ("align the test with non-aborting error report") and reported no
+   defect. Nothing handed that change on. Dropping it was the right
+   outcome there, since it weakened a test of required behaviour, but no
+   judgment made that call.
 
 *One routing table.* Every confirmed finding goes to the owners its kind names, each a worker
 handed evidence it can run or read on its own tree, or it becomes one question to the user, or

@@ -89985,7 +89985,7 @@ def _redrive_task_required_detail(v: dict, *, kept: bool = False) -> str:
 
 
 def _redrive_break_note(k: str, settled: dict[str, dict],
-                        run_written: set[str], *, kept: bool,
+                        run_written: dict[str, str], *, kept: bool,
                         keeps: dict[str, dict] | None = None) -> dict:
     """The `control_regression` note for a confirmed new failure `k` a
     re-drive group's commit caused (`kept`: the group was kept for the
@@ -90008,7 +90008,12 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
     it asserts what the task requires and those sides keep, so what it
     asserts stays and only the code or its form changes (*A run-written case
     the sides keep is handed back, not a veto*). Any other case is an
-    existing test's."""
+    existing test's. A run-written case carries `run_case`: its file
+    (`run_written` is `{id: file}`) and its decision when it has one — the
+    yes of the intent question that settled it task-required, else its
+    licence — so a re-decision's change to it is handed on with it (DESIGN
+    §8 rule 8 *A re-decision's change to a run-written case is handed with
+    that case's decision*; #1006)."""
     if k in settled:
         detail = _redrive_task_required_detail(settled[k], kept=kept)
     elif (keeps or {}).get(k, {}).get("intent_decision") == "no":
@@ -90091,8 +90096,20 @@ def _redrive_break_note(k: str, settled: dict[str, dict],
         detail = ("an earlier re-drive attempt broke this existing test "
                   "(confirmed against the tree before it) and was reverted. "
                   "Keep it passing.")
-    return {"kind": "control_regression", "key": k, "test": k,
+    note = {"kind": "control_regression", "key": k, "test": k,
             "detail": detail}
+    if k in run_written:
+        note["run_case"] = {"file": run_written[k]}
+        lic = (keeps or {}).get(k)
+        if k in settled and settled[k].get("form") == "run":
+            # Settled task-required: its intent question answered yes
+            # (`_redrive_task_required_detail`).
+            note["run_case"].update(intent_qid=settled[k].get("intent_qid"),
+                                    intent_decision="yes")
+        elif k not in settled and lic is not None:
+            note["run_case"].update(intent_qid=lic.get("intent_qid"),
+                                    intent_decision=lic.get("intent_decision"))
+    return note
 
 
 def _redrive_run_test_licence(newv: dict, settled: dict[str, dict],
@@ -96432,6 +96449,45 @@ def _redrive_redecision_changes(st: "State", key: str) -> list[dict]:
     return out
 
 
+_RUN_CASE_DECISIONS = {"yes": "change_to_agree", "no": "keep_what_it_asserts"}
+
+
+def _redrive_run_case_redecision_changes(st: "State",
+                                         note: dict) -> list[dict]:
+    """What each re-decision changed of the run-written case an open
+    control `note` names (its `run_case`, `_redrive_break_note`), whatever
+    defects that re-decision reported (DESIGN §8 *Delivery re-drive* rule 8
+    *A re-decision's change to a run-written case is handed with that
+    case's decision*; #1006), oldest first: `{pre_sha, commit,
+    case_decision}` of every `conformance._redecisions` entry with a
+    `change` whose commit altered that case's lines in its file —
+    `_unchanged_case_ids` over the file's text at `pre_sha` and at the
+    commit, in the run's own repository. `case_decision` is the case's
+    licence: `change_to_agree` (`yes`), `keep_what_it_asserts` (`no`), or
+    `undecided` when it has none."""
+    rc = note.get("run_case")
+    rel = str((rc or {}).get("file") or "")
+    if not rel:
+        return []
+    key = str(note["key"])
+    decision = _RUN_CASE_DECISIONS.get(rc.get("intent_decision"),
+                                       "undecided")
+    repo = _run_repo(st)
+    out: list[dict] = []
+    for r in (st.data.get("conformance") or {}).get("_redecisions") or []:
+        ch = r.get("change") if isinstance(r, dict) else None
+        if not isinstance(ch, dict):
+            continue
+        before = _object_lines(repo, f"{ch['pre_sha']}:{rel}")
+        after = _object_lines(repo, f"{ch['commit']}:{rel}")
+        if before == after or key in _unchanged_case_ids([key], before,
+                                                         after or []):
+            continue
+        out.append({"pre_sha": ch["pre_sha"], "commit": ch["commit"],
+                    "case_decision": decision})
+    return out
+
+
 def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
     """The earlier attempts at solution defect `key` that a judgment found
     did not fix it (`_redrive_defects_refound`), in order: each kept group's
@@ -97453,8 +97509,15 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                           "cases": list(n.get("cases") or [])
                           [:_REDRIVE_CASES_MAX]})
         elif k == "control_regression":
-            shown.append({"kind": k, "test": n.get("test"),
-                          "detail": n.get("detail")})
+            e_ = {"kind": k, "test": n.get("test"), "detail": n.get("detail")}
+            if n.get("redecision_changes"):
+                e_["redecision_changes"] = [
+                    {"read_it": f"git diff {c['pre_sha']} {c['commit']}",
+                     "case_decision": c["case_decision"],
+                     "contradicts_decision":
+                         c["case_decision"] == "keep_what_it_asserts"}
+                    for c in n["redecision_changes"]]
+            shown.append(e_)
         elif k == "unmet_item":
             e_ = {"kind": k, "item": n.get("item"),
                   "evidence": str(n.get("evidence") or "")
@@ -97646,6 +97709,24 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "from, not a verdict: check it against the defect's concrete "
             "case and the task, keep what holds, and commit the fix on "
             "your tree, where it is measured like any change.")
+    if any(n.get("redecision_changes") for n in notes
+           if n["kind"] == "control_regression"):
+        parts.append(
+            "RE-DECISION CHANGE TO A RUN-WRITTEN CASE: a control_regression "
+            "with `redecision_changes` is a test case this run wrote, and "
+            "the final conformance, decided again on the tree that ships, "
+            "changed that case in a checkout that does not ship. Read each "
+            "change with its `read_it` command. `case_decision` is what was "
+            "decided about the case. `change_to_agree`: the case is to "
+            "change to agree with the sides named in its `detail`, and the "
+            "change is a candidate to start from; check it against the task "
+            "and commit the change on your tree, where it is measured like "
+            "any change. `keep_what_it_asserts` (`contradicts_decision`): "
+            "the task requires what the case asserts, so a change that "
+            "rewrites what it asserts contradicts that decision. Never take "
+            "it as the case's fix; keep the behaviour the case asserts. "
+            "`undecided`: no decision has read the case or the change, so "
+            "it is an attempt, not a verdict.")
     if any(n.get("introduced_by") for n in notes
            if n["kind"] == "solution_defect"):
         parts.append(
@@ -99853,8 +99934,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 or defect_sides else [])
             # A test the run wrote is never noted as an existing
             # one (`_redrive_break_note`).
-            run_written = {str(c["id"]) for c in breaks
-                           if c.get("form") == "run"}
+            run_written = {str(c["id"]): str(c.get("file") or "")
+                           for c in breaks if c.get("form") == "run"}
             # Only a passing probe can be contested by what it
             # broke; a set case's break is the trade rule's.
             pinned = breaks if probe_fixed else []
@@ -101961,6 +102042,16 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 pend = [*[n for n in rec["pending_controls"]
                           if n["key"] not in {x["key"] for x in live}],
                         *_redrive_base_form_riding(rec)]
+                # An open control of a case the run wrote rides with what
+                # each re-decision changed of that case and the case's
+                # decision, whatever defects that re-decision reported; a
+                # copy, so the kept note is never changed (rule 8; #1006).
+                for j, n in enumerate(pend):
+                    made = (await asyncio.to_thread(
+                        _redrive_run_case_redecision_changes, st, n)
+                        if n.get("run_case") else [])
+                    if made:
+                        pend[j] = {**n, "redecision_changes": made}
                 gnotes = live + pend
                 set_idx = {n["set_index"] for n in live if "set_index" in n}
                 escalate = _redrive_escalate(st, caps, members, set_idx,
@@ -101975,7 +102066,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # Which re-decision changes it was handed, so a lost fix is
                 # measurable across runs (rule 8; #964).
                 handed_changes = sorted({
-                    c["commit"] for n in live
+                    c["commit"] for n in gnotes
                     for c in n.get("redecision_changes") or ()})
                 if handed_changes:
                     ge["redecision_changes"] = handed_changes
