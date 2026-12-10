@@ -3219,10 +3219,13 @@ round's continuation, not a first attempt*. Real path, on the
 `_run_final_conformance` and `_run_delivery_redrive` with the real
 re-decision), only `claude_p` stubbed: round 1's kept commit fixes LATE and
 writes NEW, which the judgment after it reports with `introduced_by` naming
-round 1. With one round per owner NEW is not driven (one round, no
-`extra_swing`, `redrive_rounds` stays at the cap, NEW stays on the tree that
-ships); with two, the pass re-enters and drives it as an ordinary round; a
-defect no kept round wrote, its owner's counter spent, still gets its swing,
+round 1. Since #1121 a defect a round's own lines wrote is given back to
+that round's worker inside the round, and is a continuation only when a
+later judgment first reports it; the cap-1 test now drives the hand-back's
+failure path (no session to resume): the re-ask's error is recorded, NEW is
+never handed, no round 2 and no `extra_swing` start, `redrive_rounds` stays
+at the cap and NEW stays on the tree that ships. With two rounds per
+owner, the pass re-enters and drives it as an ordinary round; a defect no kept round wrote, its owner's counter spent, still gets its swing,
 and `swing_basis` names it on the group and on the round's `begin` event in
 `rounds.ndjson`. Unit tests pin `_redrive_swing_basis` and
 `_redrive_continuation_open` (the authoring group's members' counters). On
@@ -3233,6 +3236,35 @@ run and the basis unit test); with the continuation re-entry undone, the
 cap-2 test fails, and so do 2 of `tests/test_introduced_defect_carries_its_fix.py`'s
 tests and 1 of `tests/test_defect_keeps_items_its_lines_made_hold.py`'s (round 2
 never runs).
+
+### A defect the group's own lines introduce is judged, and given back, in the round (#1121)
+
+`tests/test_redrive_own_defect_in_round.py` (3 tests) pins DESIGN §8 *A
+defect the group's own lines introduce is judged, and given back, in the
+round* and §9 *A judgment of a commit the run branch no longer holds judges
+nothing that ships*. Real path, on the
+`tests/test_round_worker_fixes_its_merge_checks.py` harness (the real
+`_run_final_conformance`, `_run_delivery_redrive` and re-decision), only
+`claude_p` stubbed: with one round per owner, the round's commit fixes LATE
+and writes NEW; the judgment inside the round reports NEW in the round's own
+lines, the same worker session (`S-delivery-redrive-r1-g0`) is resumed with
+a note naming NEW under DEFECTS and LATE under KEEP, its repair is kept, the
+run ends `done` with no residual and `redrive_rounds` at the cap. A repair
+that leaves NEW is a conflict (`own_defect`, pairs `[NEW, LATE]`), the run
+`unconverged` with its reason, never another round. The third test runs on
+the `env` harness of `tests/test_final_defects_of_the_shipping_tree.py`
+(the final pass, a real re-decision, a real git rollback, then
+`_decide_outcome`): a judgment of a commit the rollback took off the run
+branch is skipped by `_final_defects_record`, so the outcome is
+`unconverged`, not main's false `done`; a judgment of an ancestor of the
+run branch's head is kept. On
+origin/main all 3 fail; with the gate disabled tests 1 and 2 fail; with
+`_judged_commit_left` always False test 3 fails. With
+`_redrive_judged_in_round` a no-op, 2 tests of
+`tests/test_handed_defect_progress.py` fail (the kept group is never marked
+judged), and with the in-flight attribution in `_redrive_defect_introduced_by`
+removed the cap-1 test of `tests/test_redrive_defect_continuation.py` fails
+(round 2 gets an `extra_swing`).
 
 ### A re-decision's own change is handed on (#964)
 

@@ -71,17 +71,24 @@ def _begins(w) -> dict[str, dict]:
 
 def test_a_defect_a_kept_round_wrote_gets_no_swing_past_the_cap(
         leerie, tmp_path, monkeypatch):
-    """#1033's shape: round 1 draws s2's one round and its kept commit writes
-    NEW. The judgment after it reports NEW, a key no worker was handed, in
-    round 1's own lines. With s2's counter spent it is not driven: no round 2,
-    no `extra_swing`, no draw past the cap, and NEW stays open on the tree
-    that ships with the record of who wrote it."""
+    """#1033's shape: round 1 draws s2's one round and its commit writes NEW.
+    The judgment of that commit, made in the round (#1121), finds NEW in its
+    lines and asks its worker back — but this harness leaves no session to
+    resume, so the hand-back fails and the worker is shown nothing (the
+    in-round repair is `tests/test_redrive_own_defect_in_round.py`'s). NEW is
+    then what #1033 left: no key handed, no swing past the cap, no draw past
+    it — the round left for it is skipped for budget — and NEW stays open on
+    the tree that ships with the record of who wrote it."""
     w, wk = _run(leerie, tmp_path, monkeypatch, cap=1, spent=0)
     rec = w.st.data["delivery_redrive"]
     late_key = leerie._solution_defect_key(_reported(LATE))
     new_key = leerie._solution_defect_key(_reported(NEW))
-    [r1] = _groups(rec)
+    r1, r2 = _groups(rec)
     assert r1["defects_driven"] == [late_key] and not r1.get("rolled_back")
+    [reask] = r1["own_defect_reasks"]
+    assert reask["defects"] == [new_key]
+    assert "no session recorded" in reask["error"]
+    assert r2["skipped"] == "budget"
     assert [x["round"] for x in rec["defects_introduced"][new_key]] == [1]
     assert not any(g.get("extra_swing") for g in _groups(rec))
     assert w.st.data["redrive_rounds"] == {"s2": 1}

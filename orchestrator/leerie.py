@@ -101377,6 +101377,220 @@ async def _commit_breaches_of_head(st: "State", tree: Path, pre_sha: str,
     return head, found
 
 
+# DESIGN §8 *A defect the group's own lines introduce is judged, and given
+# back, in the round* (#1121): the one message a re-drive group's worker is
+# re-asked with when the judgment of its own commit finds solution defects in
+# lines that commit wrote.
+OWN_DEFECT_REASK_NOTE = (
+    "The judgment of your commit found solution defect(s) in lines this round "
+    "wrote (git blame puts them in your commits since {base}). They are part "
+    "of this round, not later work: fix each one now, in this round, and "
+    "commit.\n"
+    "DEFECTS: {defects}\n"
+    "KEEP: {keep}\n"
+    "KEEP is what this round fixed — a defect you were handed that the same "
+    "judgment found gone, an item whose probe your self-check runs. Your "
+    "repair keeps every one of them fixed: never undo the round's fix to "
+    "remove a defect; change how it is done. Never edit, skip or loosen a "
+    "test to do it.\n"
+    "Answer every defect above in `defect_answers`, one entry `{{defect_key` "
+    "(its `defect_key`), `answer`, `quote`, `ran}}` each, as the note you "
+    "started from describes. Your commit is judged again: a defect still in "
+    "the lines this round wrote is recorded as a conflict with what the round "
+    "fixed, for a person, and is not handed to you again. Leave the tree "
+    "clean, then return the JSON object per your schema.")
+
+
+def _own_defect_reask_note(rows: list[dict], keep_fixed: list[dict],
+                           keep_notes: list[dict], pre_sha: str) -> str:
+    """`OWN_DEFECT_REASK_NOTE` for a re-drive group's own defects `rows`
+    (DESIGN §8 *A defect the group's own lines introduce is judged, and given
+    back, in the round*; #1121): each as a typed defect, with what the round
+    fixed that the repair must keep — the handed defects the judgment cleared
+    (`keep_fixed`) and the handed items (`keep_notes`)."""
+    defects = [{"defect_key": _solution_defect_key(d),
+                "defect_kind": d.get("kind"), "where": d.get("where"),
+                "file": d.get("file"), "concrete_case": d.get("concrete_case"),
+                "why_ships_a_defect": d.get("why_ships_a_defect")}
+               for d in rows]
+    keep = ([{"kind": "fixed_defect", "where": d.get("where"),
+              "file": d.get("file"), "concrete_case": d.get("concrete_case")}
+             for d in keep_fixed]
+            + [{"kind": n["kind"], "item_index": n.get("item_index"),
+                "item": n.get("item")} for n in keep_notes])
+    return OWN_DEFECT_REASK_NOTE.format(
+        base=pre_sha[:12], defects=json.dumps(defects, ensure_ascii=False),
+        keep=json.dumps(keep, ensure_ascii=False))
+
+
+def _own_defect_conflict_reason(rnd: int, gi: int, rows: list[dict],
+                                keys: list[str]) -> str:
+    """The outcome reason of an own-defect conflict (#1121)."""
+    shown = "; ".join(f"[{d.get('kind')}] {d.get('where')}" for d in rows)
+    return ("the delivery re-drive declared a conflict: round "
+            f"r{rnd} g{gi}'s own lines still carry solution defect(s) {shown} "
+            "after its worker was given them back once — the defect and what "
+            f"the round fixed ({', '.join(keys) or 'nothing named'}) cannot "
+            "both hold with the approaches tried, so the defect is not driven "
+            "again — a person decides")
+
+
+def _redrive_own_defects(st: "State", before: set[str], pre_sha: str,
+                         head: str) -> tuple[list[dict], set[str]] | None:
+    """The solution defects the judgment of `head` reports in lines a
+    re-drive group's own commits wrote (DESIGN §8 *A defect the group's own
+    lines introduce is judged, and given back, in the round*; #1121), with
+    the keys that judgment reports: of the bound repository's finished
+    `conformance._shipped` stamped on `head`, each residual row whose
+    `_solution_defect_key` is not in `before` (the latest judgment before the
+    round) nor a conflict's, and whose typed lines (`_defect_location`) git
+    blame at `head` puts in a commit of `pre_sha..head`. None when no
+    finished judgment of `head` exists."""
+    j = (_repo_record(st.data).get("conformance") or {}).get("_shipped")
+    if not isinstance(j, dict) or "error" in j or j.get("sha") != head:
+        return None
+    rows = [d for d in j.get("residual_defects") or [] if isinstance(d, dict)]
+    reported = {_solution_defect_key(d) for d in rows}
+    conflicted = _redrive_conflicted(
+        _repo_record(st.data).get("delivery_redrive") or {})
+    git_args = _git_at(_run_repo(st))
+    r = subprocess.run(["git", *git_args, "rev-list", f"{pre_sha}..{head}"],
+                       capture_output=True, text=True, check=False)
+    ours = set(r.stdout.split()) if r.returncode == 0 else set()
+    own: list[dict] = []
+    for d in rows:
+        k = _solution_defect_key(d)
+        if k in before or k in conflicted:
+            continue
+        path, lo, hi = _defect_location(d)
+        if (path and lo is not None and hi is not None and ours
+                and _blamed_commits(git_args, head, path, lo,
+                                    max(lo, hi)) & ours):
+            own.append(d)
+    return own, reported
+
+
+async def _own_defect_judge(leerie_dir: Path, st: "State", caps: dict,
+                            models: dict, efforts: dict, staging: Path,
+                            rec: dict, ge: dict, drive: dict,
+                            before: set[str]
+                            ) -> tuple[str, list[dict], set[str]] | None:
+    """Judge the commit staging is on with the pass's own re-decision
+    (`_redecide_every_repository`) and read the group's own defects there
+    (`_redrive_own_defects`): `(head, own rows, reported keys)`, None when
+    nothing judged that commit. `rec` is the state's record (the re-decision
+    reads and updates it, and saves); the judgment's worker time is added to
+    `drive["judged_sec"]`, which the group's charge leaves out, and what it
+    reported is kept as `ge["judged_in_round"]` `{sha, reported}`, the
+    verdict on the defects the group was handed when the group is kept on
+    that commit (`_redrive_judged_in_round`; #1121)."""
+    head = await _branch_head_sha(str(staging))
+    if not head:
+        return None
+    _repo_record(st.data)["delivery_redrive"] = rec
+    t0 = _worker_seconds()
+    try:
+        await _redecide_every_repository(leerie_dir, st, caps, models,
+                                         efforts)
+    finally:
+        drive["judged_sec"] = (float(drive.get("judged_sec") or 0.0)
+                               + _worker_seconds() - t0)
+        st.data["current_phase"] = "phase 5: delivery re-drive"
+    got = _redrive_own_defects(st, before, str(drive["pre_sha"]), head)
+    if got is None:
+        return None
+    ge["judged_in_round"] = {"sha": head, "reported": sorted(got[1])}
+    return head, *got
+
+
+async def _own_defect_gate(leerie_dir: Path, st: "State", caps: dict,
+                           models: dict, efforts: dict, staging: Path,
+                           rec: dict, ge: dict, drive: dict, *,
+                           reask: Callable[..., Awaitable[dict | None]]
+                           ) -> set[str] | None:
+    """DESIGN §8 *A defect the group's own lines introduce is judged, and
+    given back, in the round* (#1121), called by `_redrive_drive_and_gates`
+    after every other gate, on a clean tree whose HEAD moved and that no gate
+    decided to roll back: the commit is judged (`_own_defect_judge`) and,
+    when it carries own defects, the same worker is re-asked once with them
+    (`_own_defect_reask_note`; they join `defects_handed` once it was),
+    recorded on
+    `ge["own_defects"]` / `ge["own_defect_reasks"]`. Returns the keys of the
+    latest judgment before the round when it re-asked successfully — the
+    caller then checks I1 and the decided breaches again and settles the
+    repaired commit with `_own_defect_settle` — else None. Draws nothing."""
+    pre_sha = str(drive["pre_sha"])
+    got0 = _final_defects_record(st)
+    before = {_solution_defect_key(d)
+              for d in ((got0[0].get("residual_defects") if got0 else None)
+                        or []) if isinstance(d, dict)}
+    judged = await _own_defect_judge(leerie_dir, st, caps, models, efforts,
+                                     staging, rec, ge, drive, before)
+    if judged is None or not judged[1]:
+        return None
+    head, own, reported = judged
+    rnd, gi = int(drive["round"]), int(drive["group"])
+    keys = [_solution_defect_key(d) for d in own]
+    ge.setdefault("own_defects", []).append({"sha": head, "keys": keys})
+    live = drive["live"]
+    cleared = rec.get("defects_cleared") or {}
+    keep_fixed = [cleared[n["key"]] for n in live
+                  if n.get("kind") == "solution_defect"
+                  and n["key"] not in reported and n["key"] in cleared]
+    keep_notes = [n for n in live
+                  if n.get("kind") in ("unmet_item", "keep_both_case")]
+    entry: dict = {"post_sha": head, "defects": keys}
+    ge.setdefault("own_defect_reasks", []).append(entry)
+    log(f"  delivery re-drive r{rnd} g{gi}: the judgment of its commit finds "
+        f"{len(own)} solution defect(s) in lines it wrote ("
+        + "; ".join(f"[{d.get('kind')}] {d.get('where')}" for d in own)
+        + ") — given back to its worker, in the round")
+    try:
+        res = await reask(_own_defect_reask_note(own, keep_fixed, keep_notes,
+                                                 pre_sha), "defect")
+    except Exception as e:
+        entry["error"] = _brief_worker_exc(e)
+        log(f"  delivery re-drive r{rnd} g{gi}: the re-ask failed "
+            f"({entry['error']}) — its own defects stay open")
+        return None
+    # Shown to its worker: handed, as any defect a group carries is (rule 8).
+    dh = rec.setdefault("defects_handed", [])
+    dh += [k for k in keys if k not in dh]
+    answers = _redrive_defect_answers(
+        (res or {}).get("defect_answers"),
+        [{"kind": "solution_defect", "key": k} for k in keys])
+    if answers:
+        entry["answers"] = answers
+    return before
+
+
+async def _own_defect_settle(leerie_dir: Path, st: "State", caps: dict,
+                             models: dict, efforts: dict, staging: Path,
+                             rec: dict, ge: dict, drive: dict,
+                             before: set[str]) -> None:
+    """The repaired commit of `_own_defect_gate`'s re-ask, judged again: an
+    own defect it still carries is a conflict for a person (rule 5), paired
+    with each note the round was handed, never handed again (DESIGN §8 *A
+    defect the group's own lines introduce is judged, and given back, in the
+    round*: *A repeat is a conflict, not another round*; #1121) — with the
+    group itself (`r<n>g<i>`) when it was handed no note."""
+    judged = await _own_defect_judge(leerie_dir, st, caps, models, efforts,
+                                     staging, rec, ge, drive, before)
+    if judged is None or not judged[1]:
+        return
+    head, own, _reported = judged
+    rnd, gi = int(drive["round"]), int(drive["group"])
+    keys = [_solution_defect_key(d) for d in own]
+    ge.setdefault("own_defects", []).append({"sha": head, "keys": keys})
+    handed = sorted({str(n["key"]) for n in drive["live"] if n.get("key")})
+    reason = _own_defect_conflict_reason(rnd, gi, own, handed)
+    rec.setdefault("conflicts", []).append(
+        {"pairs": [[k, h] for k in keys for h in handed] or
+                  [[k, f"r{rnd}g{gi}"] for k in keys],
+         "round": rnd, "group": gi, "own_defect": True, "reason": reason})
+    log(f"  WARNING: {reason}")
+
+
 async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
                               notes: list[dict], staged: list[dict],
                               prints: dict[int, frozenset[bytes]], *,
@@ -102550,6 +102764,26 @@ def _redrive_defects_unkept(rec: dict) -> None:
                              if k not in gone]
 
 
+def _redrive_judged_in_round(ge: dict, handed: list[str]) -> list[str]:
+    """A kept group judged in its round (`judged_in_round`,
+    `_own_defect_judge`) on the very commit it is kept on (`post_sha`) has
+    had the judgment that is the verdict on the defects it was handed
+    (DESIGN §8 rule 1; #1121): it is judged (`defects_judged`), the handed
+    keys that judgment reported are its `defects_refound`, and the rest —
+    the keys that join `defects_driven` — are returned. A group not judged on
+    its kept commit (never, or it moved since) is left to the next judgment:
+    `handed` is returned unchanged."""
+    j = ge.get("judged_in_round")
+    if not handed or not isinstance(j, dict) or j.get("sha") != ge.get(
+            "post_sha"):
+        return handed
+    again = sorted(set(handed) & set(j.get("reported") or ()))
+    if again:
+        ge["defects_refound"] = again
+    ge["defects_judged"] = True
+    return [k for k in handed if k not in again]
+
+
 def _redrive_defects_refound(rec: dict, again: Iterable[str]) -> None:
     """A judgment of the solution defects is the verdict on the kept groups
     handed them since the judgment before (DESIGN §8 *Delivery re-drive* rule
@@ -102687,7 +102921,13 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
     fixer answers every defect it is handed, typed*; #979). `keep_items` the
     sorted indices of the required items whose confirmed probe that group
     turned to pass (`probes_after` reads `pass`): its lines carry them too
-    (rule 1; #1034). Empty for a row with no file or no lines."""
+    (rule 1; #1034). Empty for a row with no file or no lines.
+    The group in flight (`in_flight` with its `drive`, judged in its round by
+    `_own_defect_gate`) is one too: its range `pre_sha..commit`, its handed
+    defects its drive's; its entry is marked `in_round`, and
+    `_redrive_defect_introducers` reads its commit and items from the group
+    once its verdict has kept it (DESIGN §8 *A defect the group's own lines
+    introduce is judged, and given back, in the round*; #1121)."""
     path, lo, hi = _defect_location(row)
     if not path or lo is None or hi is None:
         return []
@@ -102696,8 +102936,18 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
     if not blamed:
         return []
     cleared = rec.get("defects_cleared") or {}
+    groups = list(_redrive_kept_groups(rec))
+    fl = rec.get("in_flight")
+    if (isinstance(fl, dict) and fl.get("pre_sha")
+            and fl["pre_sha"] != commit and isinstance(fl.get("drive"), dict)):
+        r_, g_ = int(fl.get("round") or 0), int(fl.get("group") or 0)
+        groups.append((r_, g_, {
+            **_redrive_group_entry(rec, r_, g_), "pre_sha": fl["pre_sha"],
+            "post_sha": commit, "in_round": True,
+            "defects_driven": [n["key"] for n in fl["drive"]["live"]
+                               if n.get("kind") == "solution_defect"]}))
     out: list[dict] = []
-    for rnd, gi, ge in _redrive_kept_groups(rec):
+    for rnd, gi, ge in groups:
         r = subprocess.run(["git", *git_args, "rev-list",
                             f"{ge['pre_sha']}..{ge['post_sha']}"],
                            capture_output=True, text=True, check=False)
@@ -102713,7 +102963,8 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
                     "keep_items": sorted(
                         int(i) for i, v in (ge.get("probes_after")
                                             or {}).items()
-                        if v == "pass")})
+                        if v == "pass"),
+                    **({"in_round": True} if ge.get("in_round") else {})})
     return out
 
 
@@ -102721,10 +102972,22 @@ def _redrive_defect_introducers(rec: dict, key: str) -> list[dict]:
     """The groups a judgment found wrote solution defect `key`'s lines
     (`defects_introduced`, `_redrive_defect_introduced_by`) that are still
     kept: a group rolled back since is not one, its lines being gone from
-    the tree (DESIGN §8 rule 1; #980)."""
-    kept = {(r, g) for r, g, _ in _redrive_kept_groups(rec)}
-    return [a for a in (rec.get("defects_introduced") or {}).get(key) or []
-            if (a.get("round"), a.get("group")) in kept]
+    the tree (DESIGN §8 rule 1; #980). An entry recorded while its group was
+    judged in its round (`in_round`) takes the group's kept commit and the
+    items its probes made pass from the group, whose verdict wrote them
+    after that judgment (#1121)."""
+    kept = {(r, g): ge for r, g, ge in _redrive_kept_groups(rec)}
+    out: list[dict] = []
+    for a in (rec.get("defects_introduced") or {}).get(key) or []:
+        ge = kept.get((a.get("round"), a.get("group")))
+        if ge is None:
+            continue
+        if a.get("in_round"):
+            a = {**a, "post_sha": ge["post_sha"], "keep_items": sorted(
+                int(i) for i, v in (ge.get("probes_after") or {}).items()
+                if v == "pass")}
+        out.append(a)
+    return out
 
 
 def _redrive_defect_keep_items(introduced_by: Iterable[dict],
@@ -107882,6 +108145,10 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                   if n["kind"] == "solution_defect"]
         if handed:
             ge["defects_driven"] = handed
+        # Judged in its round on the commit it is kept on, its handed
+        # defects have their verdict already (#1121): one reported again is
+        # open again, never driven.
+        handed = _redrive_judged_in_round(ge, handed)
         rec["defects_driven"] += [
             k for k in handed if k not in rec["defects_driven"]]
     _charge_redrive_time(st, _worker_seconds() - w0)
@@ -107966,7 +108233,8 @@ def _redraw_round_charge(st: "State", cells: list[dict]) -> str | None:
 
 
 async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
-                                   models: dict, staging: Path, rec: dict,
+                                   models: dict, efforts: dict,
+                                   staging: Path, rec: dict,
                                    ge: dict, drive: dict, sc: dict | None, *,
                                    prints: dict[int, frozenset[bytes]],
                                    sid: str | None = None,
@@ -107980,7 +108248,10 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
     (`_commit_breach_gate`, `_commit_breaches_of_head`, against the
     held-out fingerprints `prints`), its near
     tests when they cost less than the merge checks (`_near_before_gate`),
-    the merge checks its commit broke — from its drive record `drive`
+    the merge checks its commit broke, then its own defects
+    (`_own_defect_gate`, `_own_defect_settle`, judged with `efforts`; DESIGN
+    §8 *A defect the group's own lines introduce is judged, and given back,
+    in the round*) — from its drive record `drive`
     (`in_flight.drive`) and its prepared self-check `sc`. The group loop
     calls it, and `_redrive_continue_paused` calls it for a group leerie's
     own account pause cut off (`sid`, `continue_note`: `_redrive_drive`'s),
@@ -108120,6 +108391,30 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
                 _h, breaches = await _commit_breaches_of_head(
                     st, staging, pre_sha, gnotes, staged, prints,
                     gates=gates)
+    # A defect its own lines wrote is the round's own result: judged on the
+    # commit the verdict would measure and given back to the same worker
+    # before the group is kept or its draw stands (DESIGN §8 *A defect the
+    # group's own lines introduce is judged, and given back, in the round*;
+    # #1121). The judgments are measurement, never the group's charge.
+    drive["judged_sec"] = 0.0
+    if (not unclean and not breaches
+            and (near_first or {}).get("verdict") is None
+            and await _branch_head_sha(str(staging)) not in ("", pre_sha)):
+        before = await _own_defect_gate(
+            leerie_dir, st, caps, models, efforts, staging, rec, ge, drive,
+            reask=reask)
+        if before is not None:
+            unclean = await _clean_tree_gate(
+                staging, caps=caps, label=f"delivery re-drive r{rnd} g{gi}",
+                reask=reask, branch=branch, base=pre_sha)
+            if not unclean:
+                _h, breaches = await _commit_breaches_of_head(
+                    st, staging, pre_sha, gnotes, staged, prints,
+                    gates=gates)
+            if not unclean and not breaches:
+                await _own_defect_settle(leerie_dir, st, caps, models,
+                                         efforts, staging, rec, ge, drive,
+                                         before)
     return unclean, breaches, drive_mc, near_first
 
 
@@ -108158,6 +108453,9 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
             "any measurement")
     if early:
         ge["rollback_reason"] = early[0]
+        # The own-defect judgments are measurement, never the group's charge
+        # (#1121).
+        w0 += float(drive.get("judged_sec") or 0.0)
         # Neither rule read the defects it was handed: the first time, their
         # keys read unhanded again (rule 8; #882).
         reprieved = _redrive_defect_rollback_reprieve(
@@ -108201,10 +108499,11 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
     # delivery re-drive group whose commit is on record is finished, never
     # redone*). Its drive's worker time is charged now, the verdict's as it
     # runs.
-    _charge_redrive_time(st, _worker_seconds() - w0)
+    _charge_redrive_time(st, _worker_seconds() - w0
+                         - float(drive.get("judged_sec") or 0.0))
     drive_sha = await _branch_head_sha(str(staging))
     vrec = {k: v for k, v in drive.items()
-            if k not in ("note", "db", "escalation_gate")}
+            if k not in ("note", "db", "escalation_gate", "judged_sec")}
     steps = ({f"near@{drive_sha}": near_first["verdict"]}
              if near_first and near_first["post_sha"] == drive_sha else {})
     # The escalation gate's read of the drive's commit is the verdict's own
@@ -108303,8 +108602,8 @@ async def _redrive_continue_paused(leerie_dir: Path, st: "State",
                                         label, probes=sc_probes)
             (unclean, breaches, drive_mc,
              near_first) = await _redrive_drive_and_gates(
-                leerie_dir, st, caps, models, staging, rec, ge, drive, sc,
-                prints=prints,
+                leerie_dir, st, caps, models, efforts, staging, rec, ge,
+                drive, sc, prints=prints,
                 sid=f"{label}-cont{len(ge['continued_after_pause'])}",
                 continue_note=_redrive_pause_note(str(paused), pre_sha))
         finally:
@@ -109708,8 +110007,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     _save()
                     (unclean, breaches, drive_mc,
                      near_first) = await _redrive_drive_and_gates(
-                        leerie_dir, st, caps, models, staging, rec, ge, drive,
-                        sc, prints=prints)
+                        leerie_dir, st, caps, models, efforts, staging, rec,
+                        ge, drive, sc, prints=prints)
                 finally:
                     if sc:
                         calls = _selfcheck_calls(sc)
@@ -110790,6 +111089,24 @@ def _format_final_defects_note(defects: list[dict]) -> str:
             + json.dumps(rows, indent=1))
 
 
+def _judged_commit_left(st: "State", sha: object, shipping: str) -> bool:
+    """Whether a judgment stamped on commit `sha` describes a commit the run
+    branch no longer holds (DESIGN §9 *A judgment of a commit the run branch
+    no longer holds judges nothing that ships*; #1121): `sha` is a commit of
+    the run's own repository that is neither `shipping` (the run branch's
+    head) nor an ancestor of it. False when either is unknown or git cannot
+    read `sha` as a commit, so nothing is left out on a guess."""
+    if not (isinstance(sha, str) and sha and shipping) or sha == shipping:
+        return False
+    git = ["git", *_git_at(_run_repo(st))]
+    if subprocess.run([*git, "cat-file", "-e", f"{sha}^{{commit}}"],
+                      capture_output=True, check=False).returncode != 0:
+        return False
+    return subprocess.run([*git, "merge-base", "--is-ancestor", sha,
+                           shipping], capture_output=True,
+                          check=False).returncode == 1
+
+
 def _final_defects_record(st: "State") -> tuple[dict, str] | None:
     """The latest finished judgment of the run's solution defects, with the
     tree it is of (DESIGN §9 *The final conformance's verdict is of the tree
@@ -110808,6 +111125,14 @@ def _final_defects_record(st: "State") -> tuple[dict, str] | None:
                         *reversed(list((conf.get("_shipped_earlier")
                                         or {}).values()))]
             if isinstance(r, dict) and "error" not in r]
+    # A judgment of a commit a rollback took off the run branch judges no
+    # tree that ships, nor any it was built from (DESIGN §9 *A judgment of a
+    # commit the run branch no longer holds judges nothing that ships*;
+    # #1121).
+    if done:
+        ship = _shipping_commit(st)
+        done = [r for r in done
+                if not _judged_commit_left(st, r.get("sha"), ship)]
     if done:
         # Which is of the tree that ships matters only among several.
         tree = _shipping_tree(st) if len(done) > 1 else ""
