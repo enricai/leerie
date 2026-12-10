@@ -54018,8 +54018,8 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
     would fail its non-empty-branch check, and the PLANNING-time callers
     have no run worktree to remove.
 
-    The post-execution callers, whose waves did run, do: `phase_finalize`,
-    `_finalize_workspace_run` and `_finish_if_every_fix_absent_on_base` each
+    The post-execution callers, whose waves did run, do: `phase_finalize`
+    and `_finish_if_every_fix_absent_on_base` each
     run `_cleanup_run_worktrees` (worktrees only; no branch is deleted —
     DESIGN §6 *Branch cleanup at finalize*) ITSELF right AFTER calling this,
     so the removal never holds the terminal state back (DESIGN §6 *Removing
