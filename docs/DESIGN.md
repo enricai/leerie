@@ -19100,7 +19100,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    XPayloadSchema` input the declaration matcher misses.
 
    *A shown probe is contested only by a measured conflict with an
-   existing test; a fixer's objection is a note, never an exemption.* A
+   existing test; a fixer's objection is ruled on, never taken on its
+   word.* A
    shown probe never forces a change that breaks what an existing test
    pins. After a group that was handed a probe commits, the probe is
    re-run on the commit in a sandbox, as at the re-check
@@ -19159,7 +19160,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    probe is itself wrong — an input the product never gives the entry
    point (`input_outside_domain`), a behaviour the task forbids
    (`contradicts_task`) — in `probe_objections[]` (`{probe_test_file,
-   kind, reason}`); for those it need not make the probe pass. A
+   kind, reason}`); for those it need not make the probe pass, and the
+   objection is ruled on (*A probe is evidence only while its failure
+   shows its deviation*, below). A
    `breaks_existing_test` objection is different: it does not say the
    probe is wrong, only that passing it breaks an existing test — and
    that is not a reason to withhold the change. The fixer must still make
@@ -19187,7 +19190,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    pins is committed anyway and the trade adjudicated. Code keeps only an
    objection naming a probe the group was handed, records it
    (`delivery_redrive.probe_objections[]`) and puts it in the PR as the
-   fixer's unverified words; it changes no routing and no verdict. Measured
+   fixer's words, with the ruling when one was made; a
+   `breaks_existing_test` objection changes no routing and no verdict.
+   Measured
    (#930, a TypeScript repository on 0.113.184): a fixer handed a confirmed
    probe and four "keep it passing" notes reverted its fix, returned a
    `breaks_existing_test` objection and committed nothing in the item's
@@ -19228,7 +19233,62 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    line of the probe is still a failure of that case (some runners, `go
    test -json` among them, give a failing case no location at all).
 
-   Neither the conflict nor the objection judges whether the probe is
+   *A probe is evidence only while its failure shows its deviation.*
+   Confirmation decides two things: that the task requires the behaviour
+   the probe asserts (the reading question), and that the probe fails at
+   its quoted assertion (`_probe_verdict`). Neither says that the
+   assertion fails *only* on the deviation the sample reported
+   (`observed_deviation`). An assertion can be a proxy for that
+   deviation — the absence of a token from generated text, a pattern
+   over output — and a tree with the deviation gone can still fail it on
+   output the item permits. Measured (#1047, a TypeScript repository on
+   0.113.223): an item forbade emitting an iteration over a list the
+   flow's writes never use; the confirmed probe asserted that the
+   generated text matched none of the list field's name, its item
+   field's name or two item values. Every fixer handed it from round 2 on
+   removed the iteration and objected, with specifics, that the pattern
+   still matched the field's name in an emitted response schema, a read
+   of the first item's id and an input enum. Each objection was recorded
+   as unverified, four more rounds (about 4 h) were handed the same
+   probe, and the run ended `unconverged` on that item alone.
+   So an `input_outside_domain` or `contradicts_task` objection to a
+   probe the group was handed is ruled on when that probe still fails
+   (`fail`, never `broken` or unmeasured) on the tree the group leaves —
+   its commit when kept, its start when rolled back or empty. The probe
+   is re-run on that tree, and a `probe_objection_judge` is shown the
+   item's words, the confirmed sample's `observed_deviation`, its case
+   and asserted line, the probe's file, the probe's failure messages on
+   that tree and the fixer's objections, and answers one question: does
+   the assertion fail because of the deviation the item forbids
+   (`deviation`), or on output the item permits (`permitted`)? It quotes
+   the failure messages and the item's words its answer rests on, and
+   code checks both quotes; a draw whose quote fails, or whose call
+   failed, is no `permitted`. `PROBE_OBJECTION_SAMPLES` (3) draws are
+   taken, and the objection is sustained only when a strict majority of
+   them answer `permitted` with checked quotes; otherwise it is
+   overruled and changes nothing, as before. A sustained objection
+   **withdraws** the probe exactly as a resolver's `not_required` does
+   (*A probe the task does not ask for is withdrawn*, below): the sample
+   is marked unconfirmed with the ruling that withdrew it, its evidence
+   key leaves `evidence_handed`, no read made with it is reused — and the
+   item is re-judged at once on that tree without the probe, by its
+   other sources and, when the probe was its only one, the delivery judge
+   then a fresh falsifier. That re-judge is what the first ruling worker
+   lacked (a candidate branch of #482, removed before #493 landed because
+   nothing judged the item again after a withdrawal): a withdrawn probe
+   never leaves its item met by default, and a fresh falsifier that finds
+   the deviation still there writes new evidence with its own key. A
+   ruling is kept per item, probe and tree (`objection_rulings`), so a
+   later group on the same tree reads it rather than asking again; one
+   whose every draw failed is asked again. A `breaks_existing_test`
+   objection is never ruled here: whether that test or the probe is
+   right is the contradiction judge's question below. Bench (synthetic
+   #1047 shape, sonnet medium, three draws each): the proxy failure on a
+   tree with the iteration gone read `permitted` 3 of 3, the same
+   objection on a tree still iterating read `deviation` 3 of 3, every
+   quote checked.
+
+   The conflict does not judge whether the probe is
    right. A probe can be right and the existing test wrong, a test that
    pins the very defect the task reports (navegando e0d101e3 item 0: the
    audit table's existing test finds its column by the hardcoded Spanish

@@ -131,9 +131,9 @@ def test_probe_flips_read_the_shared_verdict(leerie, world, tmp_path,
     assert out["post"] == post and out["flip"] is flip
 
 
-# --- a fixer's probe objection is kept as its words, never ruled on ---
+# --- a fixer's probe objection is kept as its words; filtering it rules nothing ---
 
-def test_objection_is_kept_unverified_and_never_ruled_on(leerie, monkeypatch):
+def test_objection_filter_rules_nothing_and_reads_unruled(leerie, monkeypatch):
     async def no_worker(*a, **k):
         raise AssertionError("no worker may be called to rule")
     monkeypatch.setattr(leerie, "claude_p", no_worker)

@@ -138,6 +138,21 @@ SUITE = {"check_id": "e2e", "argv": [SUITE_RUNNER_REL, "test",
          "source": {}, "viable": True}
 
 
+def judge_answer(fails_on: str, *, item_quote: str = ITEM.split(",")[0],
+                 failure_quote: str | None = None):
+    """An objection judge that answers `fails_on`, quoting the first line of
+    the failure messages it was shown (or `failure_quote`) and `item_quote`
+    of the item."""
+    def answer(prompt: str) -> dict:
+        shown = prompt.split("FAILURE MESSAGES ON THIS TREE:\n", 1)[1]
+        first = shown.split("\n", 1)[0]
+        return {"fails_on": fails_on,
+                "failure_quote": (first if failure_quote is None
+                                  else failure_quote),
+                "item_quote": item_quote, "explanation": "synthetic"}
+    return answer
+
+
 @pytest.fixture(autouse=True)
 def _quiet_host(leerie, monkeypatch):
     # B*'s gate reads the host's PSI; pin it quiet so a loaded host cannot
@@ -280,6 +295,8 @@ class World:
         self.calls: list[dict] = []
         self.edits: list = []
         self.answers: list[dict] = []
+        self.judged: list[str] = []
+        self.ruling = judge_answer("deviation")
 
     def _caps(self) -> dict:
         caps = dict(self.L.DEFAULT_CAPS)
@@ -299,6 +316,12 @@ class World:
         world = self
 
         async def fake_claude_p(**kw):
+            if kw["schema_key"] == "probe_objection_judge":
+                # The objection judge (DESIGN §8 *A probe is evidence only
+                # while its failure shows its deviation*): `world.ruling`
+                # answers, by default that the probe fails on the deviation.
+                world.judged.append(kw["user_prompt"])
+                return world.ruling(kw["user_prompt"])
             assert kw["schema_key"] == "implementer", kw["schema_key"]
             world.calls.append({"prompt": kw["user_prompt"],
                                 "cwd": kw["cwd"]})
@@ -460,11 +483,13 @@ def test_a_probe_made_to_pass_without_a_conflict_is_kept(
     assert w.st.data["delivery_gate"]["unmet_final"] == []
 
 
-def test_a_fixer_objection_is_its_words_and_exempts_nothing(
+def test_an_overruled_fixer_objection_exempts_nothing(
         leerie, tmp_path, monkeypatch):
     """A `contradicts_task` objection quoting the task verbatim, the
     contest the first form of this rule accepted: kept as the fixer's
-    words, and the probe is driven again."""
+    words, ruled on — the judge finds the probe's failure shows the
+    deviation — and the probe is driven again (DESIGN §8 *A probe is
+    evidence only while its failure shows its deviation*)."""
     w = World(leerie, tmp_path)
     objection = {"probe_test_file": "/x/selfcheck/sets/probe-i0/"
                  + PROBE_REL, "kind": "contradicts_task",
@@ -483,8 +508,16 @@ def test_a_fixer_objection_is_its_words_and_exempts_nothing(
     assert leerie._decide_outcome(w.st, any_commits=True) == "unconverged"
     lines = [r for r in w.st.data["outcome_reasons"]
              if "objected to its falsifier probe" in r]
-    assert len(lines) == 2 and lines[0].endswith(
-        "its own words, not verified by leerie; it exempts nothing")
+    assert len(lines) == 2 and all(x.endswith(
+        "its own words, overruled by leerie's objection judge: the probe's "
+        "failure shows the deviation the item forbids") for x in lines)
+    # Both rounds left the base tree: one ruling of it, read by the second.
+    assert len(w.judged) == leerie.PROBE_OBJECTION_SAMPLES
+    [ruling] = rec["objection_rulings"]
+    assert (ruling["status"], ruling["tree"]) == ("overruled", w.head)
+    assert [o["ruling"] for o in rec["probe_objections"]] == [
+        {"key": ruling["key"], "status": "overruled"}] * 2
+    assert "withdrawn_probes" not in rec
 
 
 def test_the_pr_shows_the_conflict_and_the_objection(

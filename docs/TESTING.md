@@ -12690,8 +12690,8 @@ for the same run. Confirmation (`_falsifier_gates`) calls the same
 `_probe_verdict`; no test here drives confirmation end to end. Those tests stub
 `_evaluate_acceptance_sets` with the `failing_run_messages` shape that
 `_acceptance_run_placed` returns. `tests/test_probe_objections_recorded_only.py`:
-a probe objection is recorded and handed on as unverified, never ruled on, and
-the removed ruling worker, prompt and schema stay absent.
+a probe objection is recorded, and one the objection judge overrules changes no
+routing, no verdict and withdraws no probe.
 
 `tests/test_probe_verdict_caseless_failure.py` (DESIGN §8 *A probe has one
 verdict*, #786) drives the real `_redrive_probe_verdicts` and
@@ -14551,3 +14551,32 @@ asserts `_delivery_answered_entries` returns `{2, 3}` (with and without a tree)
 for a verdict whose entries 0 and 1 are answered only by `test_outcome` parts,
 the set `_drop_test_outcome_parts` keeps. All three fail on the
 base commit, and removing the skip from `_delivery_answered_entries` fails all 3.
+
+## A probe is evidence only while its failure shows its deviation (#1047)
+
+A confirmed falsifier probe whose assertion was a text proxy (a token the item
+allows had to be absent from generated output) kept its item unmet for four
+more re-drive rounds after every fixer removed the deviation and objected;
+each objection was recorded as unverified. `tests/test_probe_objection_ruling.py`
+(6 tests) drives the real `_run_delivery_redrive` over the real git repository
+and pytest of `tests/test_shown_probe_contest.py`'s `World`, the probe re-run in
+the held-out sandbox giving the judge its real failure messages; stubbed are
+`claude_p` (implementer and `probe_objection_judge`) and the item re-judge's
+workers. Pinned by value: a `contradicts_task` objection to a probe still
+failing on the tree is ruled on by 3 draws, each shown the item, the sample's
+`observed_deviation`, the asserted line, the objection's reason and pytest's
+own failure (`-1 == 5`); a sustained ruling (`tree` the base, every draw's
+quotes checked) withdraws the probe (`withdrawn_probes` row with the ruling's
+key), the item is re-judged at once — delivery judge then a fresh falsifier,
+read met — and never driven again; with the judge still finding it unmet, the
+sample is `confirmed: False` with `withdrawn{objection, round, group}` and the
+next round is driven without the probe; one `permitted` of three, or three
+whose two quote a failure the probe never gave, is overruled and the probe
+handed again; a group rolled back before any measurement (its fixer left a
+stray file) is ruled on the base it leaves, and its sustained objection
+withdraws the probe too; a `breaks_existing_test` objection and a probe the
+group made pass reach no judge. Of the five tests other than the early-rollback
+one, four fail on `origin/main` (the branch's test files run against main's
+code) and with the ruling's call removed from `_redrive_group_verdict`
+(mutation), and the one that pins that nothing is ruled passes either way; the
+early-rollback test fails with the call removed from `_redrive_after_drive`.
