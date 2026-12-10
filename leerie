@@ -1011,6 +1011,21 @@ except Exception:
 ' "$file" "$key"
 }
 
+# _json_repo_get <run.json> <key> — a field of the run's one repository,
+# `repos.<alias>.<key>` (the flat run.json fields are retired).
+_json_repo_get() {
+  local file="$1" key="$2"
+  python3 -I -c '
+import json, sys
+try:
+    r = json.load(open(sys.argv[1])).get("repos") or {}
+    v = next(iter(r.values())).get(sys.argv[2])
+    print(v if v is not None else "")
+except Exception:
+    pass
+' "$file" "$key"
+}
+
 # Idempotency probe for the chain wave loop. Returns 0 (success) when
 # every run with chain_id=<id> AND wave_idx=<idx> has pushed_at set,
 # AND the count of such runs equals the expected wave size <n_expected>
@@ -1023,6 +1038,14 @@ _wave_already_done() {
   python3 -I - "$LEERIE_STATE_HOST_DIR" "$chain_id" "$wave_idx" "$n_expected" <<'PY'
 import json, sys
 from pathlib import Path
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+    return None
+
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
 wave_idx_target = sys.argv[3]
@@ -1043,7 +1066,7 @@ for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
     if str(data.get("wave_idx", "")) != wave_idx_target:
         continue
     matched += 1
-    if data.get("pushed_at"):
+    if _rf(data, "pushed_at"):
         pushed += 1
 sys.exit(0 if (matched == n_expected and pushed == n_expected) else 1)
 PY
@@ -1081,6 +1104,14 @@ _chain_runs_filter() {
   python3 -I - "$LEERIE_STATE_HOST_DIR" "$chain_id" "$verb" <<'PY'
 import json, sys
 from pathlib import Path
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+    return None
+
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
 verb = sys.argv[3]
@@ -1090,7 +1121,7 @@ def matches(data: dict, verb: str) -> bool:
     if verb == "stop":
         # Running (has machine, no terminal state).
         return (
-            not data.get("pushed_at")
+            not _rf(data, "pushed_at")
             and not data.get("killed_at")
             and not data.get("paused_at")
             and bool(data.get("fly_machine_id"))
@@ -1100,7 +1131,7 @@ def matches(data: dict, verb: str) -> bool:
         return data.get("killed_at") is None and bool(data.get("fly_machine_id"))
     if verb == "finalize":
         # Not pushed yet, not killed.
-        return not data.get("pushed_at") and not data.get("killed_at")
+        return not _rf(data, "pushed_at") and not data.get("killed_at")
     if verb == "resume":
         # Paused, not killed.
         return bool(data.get("paused_at")) and not data.get("killed_at")
@@ -1109,7 +1140,7 @@ def matches(data: dict, verb: str) -> bool:
         return (
             bool(data.get("fly_machine_id"))
             and bool(data.get("chain_id"))
-            and not data.get("pushed_at")
+            and not _rf(data, "pushed_at")
             and not data.get("paused_at")
             and not data.get("killed_at")
         )
@@ -1142,6 +1173,14 @@ _wave_branches() {
   python3 -I - "$LEERIE_STATE_HOST_DIR" "$chain_id" "$wave_idx" <<'PY'
 import json, sys
 from pathlib import Path
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+    return None
+
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
 wave_idx_target = sys.argv[3]
@@ -1158,7 +1197,7 @@ for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
         continue
     if str(data.get("wave_idx", "")) != wave_idx_target:
         continue
-    branch = data.get("branch") or ""
+    branch = _rf(data, "branch") or ""
     if branch:
         print(branch)
 PY
@@ -2939,6 +2978,14 @@ PY
     if [ "$_list_chains_only" = "1" ]; then
       LEERIE_TERMINAL_TEXT="$LEERIE_REPO/scripts/terminal-text.py" python3 -I - "$LEERIE_STATE_HOST_DIR" <<'PY'
 import json, os, sys
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+    return None
+
 from pathlib import Path
 import importlib.util
 # Every cell through leerie's terminal rule (DESIGN §6 *No text leerie
@@ -2985,7 +3032,7 @@ for cid, info in chains.items():
     n_runs = len(info["runs"])
     n_waves = len(info["waves"])
     started = min((r.get("started_at", "") for r in info["runs"] if r.get("started_at")), default="")
-    n_pushed = sum(1 for r in info["runs"] if r.get("pushed_at"))
+    n_pushed = sum(1 for r in info["runs"] if _rf(r, "pushed_at"))
     n_paused = sum(1 for r in info["runs"] if r.get("paused_at"))
     n_killed = sum(1 for r in info["runs"] if r.get("killed_at"))
     if n_killed:
@@ -4835,7 +4882,7 @@ for line in out:
     # through so host_finalize can re-push the complete branch.
     _fin_sidecar="$_fin_run_dir/run.json"
     if [ -f "$_fin_sidecar" ]; then
-      _already="$(_json_get "$_fin_sidecar" "pushed_at")"
+      _already="$(_json_repo_get "$_fin_sidecar" "pushed_at")"
       if [ -n "$_already" ]; then
         # Tip-aware short-circuit (DESIGN §6 *Finalization*). pushed_at
         # records *that* a push happened, not *what* it pushed. Only the
@@ -4846,7 +4893,7 @@ for line in out:
         # (a Fly run not yet fetched, or a no-work run — nothing local to
         # compare or re-push), or branch present and origin already
         # matching.
-        _fin_branch="$(_json_get "$_fin_sidecar" "branch")"
+        _fin_branch="$(_json_repo_get "$_fin_sidecar" "branch")"
         _fin_repush="false"
         if [ -n "$_fin_branch" ] && \
            git -C "$USER_REPO" rev-parse --verify "refs/heads/$_fin_branch" >/dev/null 2>&1; then
@@ -4905,7 +4952,7 @@ for line in out:
     if [ -f "$_fin_run_dir/run.json" ] && [ -f "$_fin_run_dir/state.json" ]; then
       _has_finished="$(_json_get "$_fin_run_dir/run.json" "finished_at")"
       if [ -n "$_has_finished" ]; then
-        _run_branch="$(_json_get "$_fin_run_dir/run.json" "branch")"
+        _run_branch="$(_json_repo_get "$_fin_run_dir/run.json" "branch")"
         _run_no_push="$(python3 -I -c '
 import json, sys
 try:
@@ -4953,7 +5000,7 @@ except Exception:
       # catches the other shape — a run whose branch was never created, or
       # was deleted — where host_finalize would otherwise fail further in
       # with a message about run.json rather than about the missing branch.
-      _fin_local_branch="$(_json_get "$_fin_run_dir/run.json" "branch")"
+      _fin_local_branch="$(_json_repo_get "$_fin_run_dir/run.json" "branch")"
       # The run branch lives in the run's own repository until it is brought
       # back into yours (DESIGN §6 *The run's own repository*).
       # shellcheck source=scripts/host-finalize.sh
@@ -5194,6 +5241,14 @@ except Exception:
     if grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$_st_id"); then
       LEERIE_TERMINAL_TEXT="$LEERIE_REPO/scripts/terminal-text.py" python3 -I - "$LEERIE_STATE_HOST_DIR" "$_st_id" <<'PY'
 import json, os, sys
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+    return None
+
 from pathlib import Path
 import importlib.util
 # Every cell through leerie's terminal rule (DESIGN §6 *No text leerie
@@ -5228,8 +5283,8 @@ def status_of(d):
     if d.get("killed_at"): return "killed"
     if d.get("paused_at"): return "paused"
     if d.get("sync_failed_at"): return "sync-failed"
-    if d.get("pr_url"): return "done-pr"
-    if d.get("pushed_at"): return "done-pushed"
+    if _rf(d, "pr_url"): return "done-pr"
+    if _rf(d, "pushed_at"): return "done-pushed"
     if d.get("finished_at"): return "done-local"
     return "in-progress"
 
@@ -5239,8 +5294,8 @@ for rid, d in matched:
         d.get("wave_idx", "?"),
         rid,
         status_of(d),
-        d.get("branch", ""),
-        d.get("pr_url", "") or d.get("push_error", "") or d.get("pause_reason", ""),
+        _rf(d, "branch") or "",
+        _rf(d, "pr_url") or "" or d.get("push_error", "") or d.get("pause_reason", ""),
     ))
 rows.sort(key=lambda r: (str(r[0]), r[1]))
 
@@ -5277,6 +5332,14 @@ PY
       while :; do
         _at_done="$(python3 -I - "$LEERIE_STATE_HOST_DIR" "$_at_id" <<'PY'
 import json, sys
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+    return None
+
 from pathlib import Path
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
@@ -5294,7 +5357,7 @@ for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
     if data.get("chain_id") != chain_id:
         continue
     matched += 1
-    if (data.get("pushed_at") or data.get("paused_at") or
+    if (_rf(data, "pushed_at") or data.get("paused_at") or
         data.get("killed_at") or data.get("sync_failed_at")):
         terminal += 1
 print(f"{matched} {terminal}")
@@ -12281,13 +12344,13 @@ if [ "$RUNTIME" = "local" ]; then
   _ran_run_json="$_ran_run_dir/run.json"
   if [ ! -f "$_ran_run_json" ] \
      || [ "$(jq -r '.finished_at // ""' "$_ran_run_json")" = "" ] \
-     || [ "$(jq -r '.branch // ""' "$_ran_run_json")" = "" ] \
+     || [ "$(jq -r '((.repos // {}) | to_entries | .[0].value.branch) // ""' "$_ran_run_json")" = "" ] \
      || [ "$(jq -r '.working_branch // ""' "$_ran_run_json")" = "" ]; then
     echo "[leerie] finalize: run $_ran_run_id is not finished; nothing to push" >&2
     exit 0
   fi
-  if [ "$(jq -r '.pushed_at // ""' "$_ran_run_json")" != "" ]; then
-    if [ "$(jq -r '.pr_refresh | type' "$_ran_run_json" 2>/dev/null || true)" = "object" ]; then
+  if [ "$(jq -r '((.repos // {}) | to_entries | .[0].value.pushed_at) // ""' "$_ran_run_json")" != "" ]; then
+    if [ "$(jq -r '((.repos // {}) | to_entries | .[0].value.pr_refresh) | type' "$_ran_run_json" 2>/dev/null || true)" = "object" ]; then
       # The resume re-decided the outcome of a pushed run (the operator
       # accepted held-out cases): host_finalize brings its open PR up to it
       # and pushes nothing new (DESIGN §6 *An open PR follows its run's

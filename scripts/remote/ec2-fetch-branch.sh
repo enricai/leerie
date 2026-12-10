@@ -152,12 +152,13 @@ for name in os.listdir(runs_dir):
         continue
     if not d.get(\"finished_at\"):
         continue
-    if d.get(\"pushed_at\"):
+    _r = next(iter((d.get(\"repos\") or {}).values()), None) or {}
+    if _r.get(\"pushed_at\"):
         continue
     mtime = os.stat(rj).st_mtime
     if mtime > best_mtime:
         best_mtime = mtime
-        best = (name, d.get(\"branch\", \"\"), d.get(\"working_branch\", \"\"),
+        best = (name, _r.get(\"branch\", \"\"), d.get(\"working_branch\", \"\"),
                 \"true\" if d.get(\"no_push\") else \"false\")
 
 if best is None:
