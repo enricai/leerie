@@ -7985,7 +7985,11 @@ for on a tree is not paid for again*, #738) drives the real
 evaluation worktree and real pytest, with only the clock discovery reads
 driven so a measurement fits exactly 6 reruns: a second measurement of the
 same commit is credited the first's 6 clean reruns, runs only
-`discover7`–`discover10` and finishes, and a third reruns nothing; a new
+`discover7`–`discover10` and finishes, and a third reruns nothing, taking
+the second's recorded result (#1089: a result whose discovery stopped
+short is never recorded, so the first's is not; recording it fails this
+test: the second measurement takes the first's cut-short result and runs
+none of the rounds owed); a new
 commit and a changed set file are credited nothing; a rerun that found the
 held case failing is not kept. All 4 fail on the pre-fix code. Mutation:
 crediting nothing fails the first (1 of 4); dropping the tree and the placed
@@ -11503,6 +11507,21 @@ nothing; a set with the same bytes as another but its own index takes
 only its own record. Falsified by making `_heldout_results_on` return
 nothing: four of the first five go red, the other-commit case (measured
 either way) is the control; on origin/main 38835ef9a the same four fail.
+Since #1089 the lookup is the evaluation's own. A kept re-drive round's real
+`_redrive_probe_runs` on X, then the real `_redrive_recheck_items` on X
+(only the AST facts reader, `_rerun_probe_verdict`, stubbed), runs the
+probe once, and the re-check's verdict is the measured one (item 0 unmet
+by `falsifier`, its evidence kept). Sets {1, 2} on record and set 3 not,
+asked in the order 3, 2, 1: set 3 alone runs and the results keep that
+order; every set on record prepares no evaluation tree. `reuse=False`
+(the gate's pre-repair control) measures though a record exists. A
+derivation guard pins the callers: `_evaluate_acceptance_sets_inner` only
+from `_evaluate_acceptance_sets`, `_acceptance_run_placed` only from it
+and the surrogate witness (`_acceptance_audit_and_rewrite`), and
+`reuse=False` only in `_run_acceptance_gate_inner`. All four fail on
+origin/main 2858427af; with the lookup off, the three behavioural ones
+fail, and three of the earlier tests with them (through
+`_acceptance_sets_on`, which now hands off to the evaluation).
 
 `tests/test_item_read_once_per_commit.py` (#823; DESIGN §8 *A finished read
 of an item is reused on the commit it was made on*) pins that an item's

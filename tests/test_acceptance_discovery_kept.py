@@ -104,12 +104,15 @@ def test_a_second_measurement_of_the_tree_runs_only_the_rounds_owed(
     assert second["passed"] is True
     assert list(st.data["acceptance_discovery_kept"].values()) == [10]
 
-    # A third measurement of the same tree reruns nothing at all.
+    # A third measurement of the same tree reruns nothing at all: the
+    # second's finished result is recorded on the commit and taken (DESIGN
+    # §8 *A finished verdict is reused only on the commit it was measured
+    # on*, #1089); the first's, cut short, was not.
     reruns.clear()
     third = _evaluate(leerie, st, repo, s_, caps, "head")
     assert reruns == []
+    assert third == second
     assert third["discovery"]["repeats_run"] == 10
-    assert third["discovery"]["kept_runs"] == {REL: 10}
     assert third["discovery"]["incomplete"] is False
 
 

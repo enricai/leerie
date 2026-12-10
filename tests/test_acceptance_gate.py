@@ -446,7 +446,9 @@ def test_each_evaluation_installs_into_its_fresh_worktree(
     evaluation still runs the recipe in it (a kept install incrementally,
     a remade one afresh), so both evaluations are measured — a memo that
     skipped the second evaluation's install would read as every test
-    failing."""
+    failing. The second is of a later commit: on the same commit the set's
+    recorded result is taken and nothing runs (DESIGN §8 *A finished
+    verdict is reused only on the commit it was measured on*, #1089)."""
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     staging = _staging(st, repo)
@@ -460,9 +462,11 @@ def test_each_evaluation_installs_into_its_fresh_worktree(
         return ok
     monkeypatch.setattr(leerie, "_ensure_worktree_deps", spy)
     sets = _make_sets(leerie, st, 1)
-    results = [asyncio.run(leerie._evaluate_acceptance_sets(
-        st, _caps(leerie, 1), str(staging), sets, label))
-        for label in ("one", "two")]
+    results = []
+    for label in ("one", "two"):
+        results.append(asyncio.run(leerie._evaluate_acceptance_sets(
+            st, _caps(leerie, 1), str(staging), sets, label)))
+        _git(staging, "commit", "-q", "--allow-empty", "-m", label)
     assert installs == [True, True]
     # The spy passes the install's verdict on, so both runs measured.
     assert all(not r[0]["unmeasured"] for r in results)
@@ -3425,9 +3429,12 @@ def test_a_one_off_install_failure_mid_loop_keeps_the_next_round(
     _staging(st, repo)
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5)}
     # Call 2 is staging's committed view (the gate's test IDs); call 3 is
-    # round 1's evaluation.
+    # round 1's evaluation. The round commits, so its evaluation is of a
+    # commit nothing measured yet: the pre-repair commit's result would be
+    # taken from the record (#1089).
     _counted_recipe(leerie, monkeypatch, st, 3, 3)       # round 1's evaluation fails
-    calls = _run_gate(leerie, monkeypatch, st, lambda _p: None,
+    calls = _run_gate(leerie, monkeypatch, st, lambda p: _git(
+        p, "commit", "-q", "--allow-empty", "-m", "conformer: no fix"),
                       measured=[{"passed": True, "measured": True}])
     gate = st.data["acceptance"]["gate"]
     assert len(calls) == 2

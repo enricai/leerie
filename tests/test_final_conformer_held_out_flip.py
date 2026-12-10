@@ -105,15 +105,15 @@ def run(leerie, tmp_path, monkeypatch):
         return {a: {"ran": True, "measured": True, "passed": True,
                     "command": c, "summary": ""} for a, c in axes_.items()}
     monkeypatch.setattr(leerie, "_measure_axes", green)
-    # Every held-out evaluation actually run: (label, commit).
+    # Every held-out evaluation actually run: (label, commit) — the sets
+    # placed in the evaluation tree, not an evaluation the record served.
     evals: list[tuple[str, str]] = []
-    real_eval = leerie._evaluate_acceptance_sets
+    real_run = leerie._acceptance_run_placed
 
-    async def spy(st_, caps, tree, sets, label, **kw):
-        evals.append((label, _git(Path(tree), "rev-parse",
-                                  kw.get("rev") or "HEAD")))
-        return await real_eval(st_, caps, tree, sets, label, **kw)
-    monkeypatch.setattr(leerie, "_evaluate_acceptance_sets", spy)
+    async def spy(st_, caps, wt, sets, label, **kw):
+        evals.append((label, _git(Path(wt), "rev-parse", "HEAD")))
+        return await real_run(st_, caps, wt, sets, label, **kw)
+    monkeypatch.setattr(leerie, "_acceptance_run_placed", spy)
     return {"leerie": leerie, "st": st, "staging": staging,
             "caps": _caps(leerie, 5), "monkeypatch": monkeypatch,
             "axes": axes, "evals": evals}

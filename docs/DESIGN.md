@@ -23093,9 +23093,13 @@ re-measure of its final one — measures only the sets with no result
 recorded there, taking the rest from the record. A set whose files, bytes
 or held cases change after (a rewrite, a scope judgment) is another key and
 is measured again; a set that gave no verdict, and an evaluation that does
-not confirm its failures under B\*, record nothing. No budget is in the key:
-a verdict, unlike a timeout, does not depend on the time it was given (*A
-saved probe's result on a commit is measured once*). CI parity reuses a
+not confirm its failures under B\*, record nothing, nor does a set whose
+held-case discovery stopped short of its rounds: the commit's next
+measurement runs the rounds still owed (*A held case that fails again*,
+rule 2), which a record served in its place would never run. No budget is
+in the key: a verdict, unlike a timeout, does not depend on the time it
+was given (*A saved probe's result on a commit is measured once*). CI
+parity reuses a
 repair round's run of the merge checks on the same commit the same way
 (`ci_parity.measured`). Until #872 the re-drive's end re-measured every set
 whenever the gate's verdict was of another commit, though the last kept
@@ -23103,6 +23107,20 @@ round had just measured the shown sets on the commit that ships: on one
 TypeScript run, 13 set files (sets 1–3) ran again on that commit, one after
 another, 12.8 min under the exclusive execution lock; only sets 4 and 5,
 held back from the round, needed measuring there.
+The lookup is the evaluation's own, not its callers': every evaluation of
+sets on a commit — a set, or a saved probe run as a one-file set — first
+takes each set's result recorded there and measures only the rest, and
+with none left prepares no tree. So no caller, present or added later,
+re-measures a set on a commit by not knowing a record exists. Until #1089
+only the gate's own readers looked: after a kept re-drive round, the
+re-check of the items it was handed re-ran each handed probe (a plain run
+and B\*'s three confirms) on the commit the round's own probe step had
+just measured — on one run five probes, 20 test-file runs, 5.4 min, on
+every kept round. One measurement asks another question and is taken
+afresh: the acceptance gate's pre-repair control, which measures the
+pre-repair commit after the repaired tree measured nothing only to learn
+whether anything can be measured now. A record of that commit says what
+it was, not whether the environment can measure it now.
 The re-drive's own verdict is re-keyed rather than
 re-measured: when the detection it routed from was of the commit it
 started on, and it has re-checked on the commit it ends on every item
