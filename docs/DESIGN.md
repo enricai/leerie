@@ -25292,8 +25292,17 @@ facts — `same_behaviour` and `mutually_exclusive` — with a `task_quote` and 
   at most 300 characters: one sentence, not the task.
 - `term` ties them: a word of at least 3 characters that occurs whole
   (letter case aside) in `task_quote` and in the failing line or the case's
-  own name (the id after ` :: `, the runner's name for it), and in no word
-  of the test file's path (`_bounded_occurs`, `_task_contradiction_check`).
+  own name (`_bounded_occurs`, `_task_contradiction_check`). The case's own
+  name is the id after ` :: ` (the runner's name for it) less the leading
+  segments the id repeats from the test file's path (`_case_own_name`): a
+  JUnit-style id carries its module or class path (`tests.test_client.` in
+  `tests.test_client.test_does_not_retry_a_500`, `com.example.HttpClientTest.`,
+  `ClientTest#`), and a word the id has only from the path is the file's, not
+  the case's. A segment (split at `.`, `::`, `/` or `#`) is the path's when
+  its words — split as below, letter case aside — are those of a part of the
+  path (split at `/` and `.`): `TestClient` and `ClientTest` are
+  `test_client.py`'s and `client_test.rb`'s however the language joins them.
+  The last segment is always the case's.
   Whole means bounded on each side by a non-alphanumeric or by an
   identifier-part boundary: a lower-case letter or digit followed by a
   capital, or the capital that ends a run of capitals and starts a
@@ -25304,8 +25313,23 @@ facts — `same_behaviour` and `mutually_exclusive` — with a `task_quote` and 
   `duration` of `durationSeconds`, while `retrying` stays another word.
   "Retry every request that fails with a 5xx" ties to "does not retry a
   500" by `retry`; a sentence every task carries ("fix the root cause")
-  ties to no case; a word of the file's name (`client` in `test_client.py`,
-  or in `httpClient.test.ts`) names the file, not a behaviour.
+  ties to no case; `client` ties nothing to
+  `tests.test_client.test_does_not_retry_a_500` when its failing line does
+  not name the client, since the id has it only from the path. Whether the
+  file is *also* named after the behaviour plays no part: a repository
+  commonly names a test file after the behaviour it pins
+  (`retry-policy.test.ts` holding "does not retry a 502"), and the word that
+  names that behaviour in the case is the most specific tie the judge can
+  give. Until #1113 a term in any word of the path was rejected, so such a
+  case could never be excused; the re-drive restored the old behaviour
+  against the required items that asked for the new one, was rolled back for
+  it, and the run ended `unconverged`. Replayed over 228 recorded verdicts,
+  that rejection fired on 14, and the judge had said both facts on one —
+  that case; the other 13 were `mutually_exclusive: false`, which no tie
+  makes `exclusive`. The judge's prompt is still the benched one, which
+  asks for a word not in the file's path: advice, stricter than the check,
+  that changes no verdict code verifies (#1113's judge gave the path's word
+  all the same), and stays until a bench measures a prompt that drops it.
 Only when both facts are true and every check holds is the verdict
 `exclusive`, and the case is task-required: it moves from
 `existing_behaviour.changed` (or a round's `base_form_changed`) to
@@ -25355,7 +25379,8 @@ capture structurally unrelated to the flow"); the judge said
 `mutually_exclusive` on none of the 36, and the checks also failed three
 controls' answers on their own (the parser case: `retry` is in neither its
 failing line nor its name; the 4xx case: the sentence quoted says
-"retrying", not "retry"; the vague task: `client` names the test file).
+"retrying", not "retry"; the vague task: `client` is in neither the
+failing line nor the case's own name, only in the path its id repeats).
 Sonnet at medium scored the same on these 60 (24/24, 0/36); the tier
 follows B3's measured split on the same class of error, not this bench,
 which did not separate them. An opus call cost about $0.02 and took 8 s

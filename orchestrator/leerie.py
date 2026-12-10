@@ -102459,6 +102459,50 @@ def _bounded_occurs(term: str, text: str) -> bool:
     return False
 
 
+def _identifier_words(text: str) -> list[str]:
+    """`text`'s words, lower-cased: runs of letters and digits, split at
+    every `_identifier_part_edge` (`TestClient` and `test_client` are both
+    `["test", "client"]`)."""
+    out: list[str] = []
+    cur = ""
+    for i, c in enumerate(text):
+        if not c.isalnum():
+            if cur:
+                out.append(cur.lower())
+            cur = ""
+            continue
+        if cur and _identifier_part_edge(text, i):
+            out.append(cur.lower())
+            cur = ""
+        cur += c
+    if cur:
+        out.append(cur.lower())
+    return out
+
+
+_CASE_ID_SEGMENT_SEP_RE = re.compile(r"\.|::|/|#")
+
+
+def _case_own_name(case: str, rel: str) -> str:
+    """`case` (a case id after ` :: `) less the leading segments it repeats
+    from its test file's path `rel`: a JUnit-style id carries its module or
+    class path (`tests.test_client.` in
+    `tests.test_client.test_does_not_retry_a_500`), and a word it has only
+    from there is the file's, not the case's (DESIGN §8 *An excuse needs
+    evidence code ties to that case*; #1113). A segment is the path's when
+    its words (`_identifier_words`) are those of a part of `rel` split at
+    `/` and `.`; the last segment is always the case's. Path arithmetic on
+    leerie's own mechanical strings (DESIGN §12)."""
+    parts = {tuple(_identifier_words(p)) for p in re.split(r"[/.]", rel)}
+    parts.discard(())
+    start = 0
+    for m in _CASE_ID_SEGMENT_SEP_RE.finditer(case):
+        if tuple(_identifier_words(case[start:m.start()])) not in parts:
+            break
+        start = m.end()
+    return case[start:]
+
+
 def _task_contradiction_check(res: dict, *, task: str, line: str,
                               case: str, rel: str,
                               evidence_items: Iterable[int] = ()
@@ -102470,7 +102514,8 @@ def _task_contradiction_check(res: dict, *, task: str, line: str,
     and at most `_TASK_CONTRADICTION_QUOTE_MAX` characters; `term` ties the
     two: at least `_TASK_CONTRADICTION_TERM_MIN` characters with a letter
     or digit, a whole word of `task_quote` and of the failing line or the case's
-    name, and no word of the test file's path (`_bounded_occurs`). An
+    own name (`_bounded_occurs`, `_case_own_name`) — whether the test file is
+    also named after it plays no part (#1113). An
     `item_index` among `evidence_items` — a required item a rolled-back
     round that kept this case regressed (`_task_contradiction_evidence`) —
     ties them in place of `term`: the tie is the measured rollback (DESIGN
@@ -102495,12 +102540,10 @@ def _task_contradiction_check(res: dict, *, task: str, line: str,
     else:
         if q and not _bounded_occurs(term, q):
             fails.append(f"the term {term[:40]!r} is not in the task quote")
-        if not (_bounded_occurs(term, line) or _bounded_occurs(term, case)):
+        if not (_bounded_occurs(term, line)
+                or _bounded_occurs(term, _case_own_name(case, rel))):
             fails.append(f"the term {term[:40]!r} is neither in the failing "
                          "line nor in the case's name")
-        if _bounded_occurs(term, rel):
-            fails.append(f"the term {term[:40]!r} names the test file, not "
-                         "a behaviour")
     return fails
 
 
