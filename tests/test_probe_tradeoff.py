@@ -98,6 +98,17 @@ def _judge_calls(calls):
     return [c for c in calls if c["schema_key"] == "probe_tradeoff_judge"]
 
 
+def _one_verdicts_draws(leerie, calls) -> dict:
+    """The judge calls of one verdict: `PROBE_TRADEOFF_SAMPLES` draws of
+    one payload, each its own session (DESIGN §8 point 7, #1025). Returns
+    the first."""
+    judge = _judge_calls(calls)
+    assert len(judge) == leerie.PROBE_TRADEOFF_SAMPLES
+    assert len({c["user_prompt"] for c in judge}) == 1
+    assert len({c["sid"] for c in judge}) == len(judge)
+    return judge[0]
+
+
 class TestAProbePullingAgainstAKeptProbeIsATradeoff:
     def test_a_verified_pull_is_not_unmet_evidence(
             self, leerie, tmp_path, monkeypatch):
@@ -124,7 +135,7 @@ class TestAProbePullingAgainstAKeptProbeIsATradeoff:
                 p["failures"]) == (3, KEPT_CASE, "pulls", [])
         assert p["separating_property"] == PROPERTY
         # The judge was shown the task, every item, both probes' sources.
-        (call,) = _judge_calls(calls)
+        call = _one_verdicts_draws(leerie, calls)
         assert call["allowed_tools"] == leerie.PAYLOAD_ONLY_TOOLS
         assert call["autonomous"] is False
         prompt = call["user_prompt"]
@@ -270,7 +281,7 @@ def test_a_new_probe_is_compared_with_every_kept_probe_of_an_item(
         _pair(kept=0, same_entry_point=False),
         _pair(kept=1, kept_quote=KEPT2_QUOTE)], "explanation": "x"})
     _gate, _row0, smp = _detect(leerie, st, caps)
-    (call,) = _judge_calls(calls)
+    call = _one_verdicts_draws(leerie, calls)
     prompt = call["user_prompt"]
     assert "KEPT probe 0 (it passes), for item 3" in prompt
     assert "KEPT probe 1 (it passes), for item 3" in prompt
@@ -337,7 +348,7 @@ class TestAReadingSettledYesDoesNotExemptTheProbe:
         (v,) = st.data["probe_tradeoffs"]
         assert smp["tradeoff"] == {"key": v["key"], "status": "pulls",
                                    "pulls_against": [3]}
-        assert len(_judge_calls(calls)) == 1
+        assert len(_judge_calls(calls)) == leerie.PROBE_TRADEOFF_SAMPLES
         # No answer could make a pulling probe evidence: never asked.
         assert "reading" not in smp
         assert _resolver_calls(calls) == []
@@ -358,7 +369,7 @@ class TestAReadingSettledYesDoesNotExemptTheProbe:
         assert smp["tradeoff"]["pulls_against"] == []
         assert smp["reading"]["decision"] == "yes"
         assert smp["confirmed"] is True
-        assert len(_judge_calls(calls)) == 1
+        assert len(_judge_calls(calls)) == leerie.PROBE_TRADEOFF_SAMPLES
         assert len(_resolver_calls(calls)) == 1
         # The question keeps the sample with its trade-off verdict, so a
         # resume that replays it reads the same one.

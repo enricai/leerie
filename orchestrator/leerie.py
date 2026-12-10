@@ -86219,6 +86219,10 @@ def _falsifier_apply_readings(st: "State", done: dict) -> bool:
 # `TASK_CONTRADICTION_MAX_TURNS`), how much of each probe's file it is shown,
 # and how much of its text is kept.
 PROBE_TRADEOFF_MAX_TURNS = 6
+# DESIGN §8 point 7 (#1025): every fact a trade-off pair is decided on is the
+# one a strict majority of this many independent draws gives, as the
+# delivery judge's reads are (`_delivery_unmet_majority`).
+PROBE_TRADEOFF_SAMPLES = 3
 _PROBE_TRADEOFF_SRC_MAX = 40_000
 _PROBE_TRADEOFF_TEXT_MAX = 1200
 
@@ -86442,6 +86446,78 @@ def _probe_tradeoff_status(pair: dict, failures: list[str]) -> str:
     return "pulls"
 
 
+_PROBE_TRADEOFF_FACTS = ("same_entry_point", "opposite_outcomes",
+                         "line_stated", "line_exact", "line_side",
+                         "same_line_as")
+
+
+def _probe_tradeoff_agree(draws: Sequence[dict | None],
+                          threshold: int) -> tuple[dict, list[str], list]:
+    """`(pair, failures, draws_record)` for one kept probe from every draw
+    taken (DESIGN §8 point 7, #1025): each draw `{pair, failures}`, or None
+    when its call failed or it named no such kept probe. A draw is verified
+    with a pair and no failures; a draw that is not votes for no fact.
+    Fewer than `threshold` verified draws: the first draw's failures (or a
+    no-majority failure). Else every fact code decides on is the one at
+    least `threshold` verified draws give: `same_entry_point`;
+    `opposite_outcomes` as both it and `same_entry_point`; the line's
+    (`line_stated`, `line_exact`, `line_side`) together, else not stated,
+    not exact, `neither`; `same_line_as`, else `""`. The text fields come
+    from the first verified draw whose facts are the agreed ones, else the
+    first whose line is the agreed line, else the first verified draw.
+    `draws_record` keeps each draw's facts, failures and own status (None
+    for no answer)."""
+    record: list = []
+    verified: list[dict] = []
+    for d in draws:
+        if d is None:
+            record.append(None)
+            continue
+        p_, fails = d["pair"], d["failures"]
+        record.append({**{f: p_.get(f) for f in _PROBE_TRADEOFF_FACTS},
+                       "failures": fails,
+                       "status": _probe_tradeoff_status(p_, fails)})
+        if not fails:
+            verified.append(p_)
+    if len(verified) < threshold:
+        first = next((d["failures"] for d in draws
+                      if d is not None and d["failures"]), None)
+        return {}, first or ["no majority of draws answered this kept "
+                             "probe verifiably"], record
+
+    def facts(p_: dict) -> dict:
+        same = p_.get("same_entry_point") is True
+        return {"same_entry_point": same,
+                "opposite_outcomes": same
+                and p_.get("opposite_outcomes") is True,
+                "line": (p_.get("line_stated") is True,
+                         p_.get("line_exact") is True,
+                         str(p_.get("line_side") or "")),
+                "same_line_as": str(p_.get("same_line_as") or "")}
+    votes = [facts(p_) for p_ in verified]
+    nothing = {"same_entry_point": False, "opposite_outcomes": False,
+               "line": (False, False, "neither"), "same_line_as": ""}
+    agreed: dict = {}
+    for f, none in nothing.items():
+        value, n = Counter(v[f] for v in votes).most_common(1)[0]
+        agreed[f] = value if n >= threshold else none
+    # The quotes the PR shows are one draw's that agrees with the decision:
+    # every fact, else at least the line (whose `task_quote` it shows).
+    text = next((p_ for p_, v in zip(verified, votes) if v == agreed),
+                next((p_ for p_, v in zip(verified, votes)
+                      if v["line"] == agreed["line"]), verified[0]))
+    pair = {"same_entry_point": agreed["same_entry_point"],
+            "opposite_outcomes": agreed["opposite_outcomes"],
+            "line_stated": agreed["line"][0],
+            "line_exact": agreed["line"][1],
+            "line_side": agreed["line"][2],
+            "same_line_as": agreed["same_line_as"],
+            **{f: text.get(f) for f in (
+                "separating_property", "task_quote", "new_quote",
+                "kept_quote")}}
+    return pair, [], record
+
+
 async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
                                   efforts: dict, normalized: list[dict],
                                   i: int, rec: dict) -> dict:
@@ -86449,10 +86525,13 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     `rec` against every probe the run kept and still measures passing (the
     ratchet's watched set, any item: `_ratchet_watch`), appended to
     `probe_tradeoffs` — or the one already there for the same task and
-    probes (a call that failed is asked again). `status` `yields` when any
-    kept probe's pair yields, else `pulls` when any pulls (DESIGN §8 *A new
-    probe that pulls against a kept probe is a trade-off, not unmet
-    evidence*, and point 5 after it); a new probe or every kept probe
+    probes (one whose every draw failed is asked again). Each pair is
+    decided on the facts a strict majority of `PROBE_TRADEOFF_SAMPLES`
+    draws give (`_probe_tradeoff_agree`, DESIGN §8 point 7, #1025).
+    `status` `yields` when any kept probe's pair yields, else `pulls` when
+    any pulls (DESIGN §8 *A new probe that pulls against a kept probe is a
+    trade-off, not unmet evidence*, and point 5 after it); a new probe or
+    every kept probe
     unreadable makes no call and is `unsettled`. A pair on a line already
     settled is decided on that line, whatever this draw says of it
     (`_probe_tradeoff_apply_line`, DESIGN §8 *A line is settled once per
@@ -86516,39 +86595,56 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     effort = efforts.get("probe_tradeoff_judge",
                          EFFORT_DEFAULT_PER_WORKER.get("probe_tradeoff_judge"))
     out.update(model=model, effort=effort)
-    try:
-        st.bump_workers(caps)
-        res = await claude_p(
-            user_prompt=_probe_tradeoff_prompt(task, normalized, new, kept,
-                                               readings),
-            system_prompt=_load_prompt("probe_tradeoff_judge"),
-            schema_key="probe_tradeoff_judge", cwd=_payload_only_cwd(st),
-            allowed_tools=PAYLOAD_ONLY_TOOLS,
-            max_turns=PROBE_TRADEOFF_MAX_TURNS, autonomous=False, caps=caps,
-            st=st, model=model, effort=effort,
-            sid=f"probe_tradeoff_judge-{key[:8]}")
-    except (WorkerError, subprocess.TimeoutExpired) as e:
-        out["error"] = _brief_worker_exc(e)
+    user = _probe_tradeoff_prompt(task, normalized, new, kept, readings)
+
+    async def _one(n: int) -> dict | str:
+        try:
+            st.bump_workers(caps)
+            res = await claude_p(
+                user_prompt=user,
+                system_prompt=_load_prompt("probe_tradeoff_judge"),
+                schema_key="probe_tradeoff_judge", cwd=_payload_only_cwd(st),
+                allowed_tools=PAYLOAD_ONLY_TOOLS,
+                max_turns=PROBE_TRADEOFF_MAX_TURNS, autonomous=False,
+                caps=caps, st=st, model=model, effort=effort,
+                sid=f"probe_tradeoff_judge-{key[:8]}-s{n}")
+        except (WorkerError, subprocess.TimeoutExpired) as e:
+            return _brief_worker_exc(e)
+        return res if isinstance(res, dict) else {}
+    # Every fact a pair is decided on is the one a strict majority of the
+    # draws taken gives, never one draw's (DESIGN §8 point 7, #1025).
+    answers = await asyncio.gather(*[_one(n) for n in
+                                     range(PROBE_TRADEOFF_SAMPLES)])
+    if all(isinstance(r_, str) for r_ in answers):
+        out["error"] = answers[0]
         verdicts.append(out)
         st.save()
         return out
-    res = res if isinstance(res, dict) else {}
     texts = [task]
     for it in normalized:
         text, parts = _item_text_parts(it)
         texts += [text, *parts]
+    # Per draw, its verified-or-not answer for each kept probe it names.
+    per_draw: list[dict[int, dict]] = []
+    for res in answers:
+        named: dict[int, dict] = {}
+        for p_ in (res.get("pairs") or [] if isinstance(res, dict) else []):
+            k = p_.get("kept") if isinstance(p_, dict) else None
+            if (not isinstance(k, int) or isinstance(k, bool)
+                    or not 0 <= k < len(kept) or k in named):
+                continue
+            x = kept[k]
+            named[k] = {"pair": p_, "failures": _probe_tradeoff_check(
+                p_, new["src"], x["src"], texts,
+                [a["id"] for a in x["earlier"]]
+                + [r_["qid"] for r_ in readings])}
+        per_draw.append(named)
+    threshold = PROBE_TRADEOFF_SAMPLES // 2 + 1
     pairs: list[dict] = []
-    seen: set[int] = set()
-    for p_ in res.get("pairs") or []:
-        k = p_.get("kept") if isinstance(p_, dict) else None
-        if (not isinstance(k, int) or isinstance(k, bool)
-                or not 0 <= k < len(kept) or k in seen):
-            continue
-        seen.add(k)
+    for k in sorted({k for named in per_draw for k in named}):
         x = kept[k]
-        fails = _probe_tradeoff_check(
-            p_, new["src"], x["src"], texts,
-            [a["id"] for a in x["earlier"]] + [r_["qid"] for r_ in readings])
+        p_, fails, record = _probe_tradeoff_agree(
+            [named.get(k) for named in per_draw], threshold)
         status = _probe_tradeoff_status(p_, fails)
         pair = {
             "kept": k, "id": f"{key}-k{k}", "item_index": x["item_index"],
@@ -86568,11 +86664,14 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
             # words decide for the new one (DESIGN §8 point 5, #910).
             "withdraws_kept": (status == "holds"
                                and p_.get("same_entry_point") is True
-                               and p_.get("opposite_outcomes") is True)}
+                               and p_.get("opposite_outcomes") is True),
+            "draws": record}
         _probe_tradeoff_apply_line(st, pair)
         pairs.append(pair)
     out.update(pairs=pairs,
-               explanation=str(res.get("explanation") or "")[:cut],
+               explanation=str(next((r_.get("explanation") for r_ in answers
+                                     if isinstance(r_, dict)), "")
+                               or "")[:cut],
                status=_probe_tradeoff_verdict_status(pairs))
     verdicts.append(out)
     st.save()

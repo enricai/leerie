@@ -8535,6 +8535,30 @@ with `_probe_tradeoff_apply_line` doing nothing, the 3 positive cases fail;
 with the line not re-applied to a reused verdict, only the reuse case
 fails.
 
+`tests/test_probe_tradeoff_agreement.py` (11 tests; DESIGN §8 *A confirmed
+probe's reading is the task's to settle*, point 7, #1025), through the real
+`_run_delivery_detection` / `_falsify_items`, only `claude_p` stubbed, each
+of the `PROBE_TRADEOFF_SAMPLES` draws answering by its index (`-s<n>` in its
+sid): one opposed draw of three (the #1025 shape) leaves the sample
+confirmed, the pair `holds` with nothing withdrawn, item 0 in
+`unmet_final`, the PR listing no trade-off, each draw's own status
+recorded, and three draws of one payload in three sessions; two opposed
+draws pull; one draw stating the line on the new probe's side withdraws
+nothing (item 3 stays watched) while two withdraw it, with the agreed
+draw's task quote; three opposed draws placing the line three ways pull and
+settle no line; a failed draw votes for nothing (failed, pull, compatible
+holds; failed, pull, pull pulls; failed, failed, pull is `unsettled`, with
+no `error`). Plus `_probe_tradeoff_agree` on its own: `same_line_as` needs a
+majority; too few verified draws carry the first draw's failures; with no
+draw agreeing on every fact, the quotes come from a draw on the agreed line.
+On origin/main 10 of 11 fail (the core one at `assert False is True`: the
+one draw's pull unconfirmed the sample; the helper's three at
+`AttributeError`); with `PROBE_TRADEOFF_SAMPLES` set to 1 (one draw decides
+again), the 7 detection-path tests fail. `tests/test_probe_tradeoff.py` and
+`tests/test_probe_tradeoff_settled.py` now pin a verdict's judge calls as
+three draws of one payload in distinct sessions (`_one_verdicts_draws`)
+instead of one call.
+
 `tests/test_reading_split_settled.py` (7 tests; DESIGN §8 *Reads that split
 on unchanged lines are a reading of the task, asked once*, §11 source (f),
 #809), through the real `_delivery_judge_unmet` over a real git tree, a new
