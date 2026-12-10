@@ -1107,14 +1107,250 @@ _host_remote_host() {
   printf '%s' "$h"
 }
 
+# _host_record_repo_fields <run.json> <alias> <key=value...> — set each
+# `repos[<alias>].<key>` (null for an empty value). Values reach jq through
+# argv-free files, as in `_host_finalize_update_run_json`.
+_host_record_repo_fields() {
+  local run_json="$1" alias="$2" vals kv key n=0 rc=0
+  shift 2
+  [ -f "$run_json" ] || return 0
+  vals="$(mktemp -d "$run_json.vals.XXXXXX")" || return 1
+  local filter='.' args=(--arg __alias "$alias")
+  for kv in "$@"; do
+    key="${kv%%=*}"
+    if [ -z "${kv#*=}" ]; then
+      filter="$filter | .repos[\$__alias].$key = null"
+    else
+      filter="$filter | .repos[\$__alias].$key = \$$key"
+      printf '%s' "${kv#*=}" > "$vals/$n"
+      args+=(--rawfile "$key" "$vals/$n")
+      n=$((n + 1))
+    fi
+  done
+  jq "${args[@]}" "$filter" "$run_json" > "$run_json.tmp" || rc=$?
+  rm -rf "$vals"
+  if [ "$rc" -ne 0 ]; then rm -f "$run_json.tmp"; return "$rc"; fi
+  mv "$run_json.tmp" "$run_json"
+}
+
+# _host_finalize_deliver_repo <run-dir> <alias> <checkout> — rebase, push and
+# open the pull request of one changed repository of a multi-repository run,
+# from its host <checkout>. The outcome is recorded in run.json
+# `repos[<alias>]` (`pushed_at`, `push_error`, `pr_url`, `pr_error`); a failed
+# push returns 1 and touches no other repository. A failed PR is not fatal
+# (the branch is pushed), as for a single repository.
+_host_finalize_deliver_repo() {
+  local run_dir="$1" alias="$2" USER_REPO="$3"
+  local run_json="$run_dir/run.json" state_json="$run_dir/state.json"
+  local run_id branch working_branch pr_base_branch tag
+  run_id="$(basename "$run_dir")"
+  branch="leerie/runs/$run_id"
+  tag="repository $(_terminal_safe "$alias")"
+  working_branch="$(jq -r --arg a "$alias" '.repos[$a].working_branch // ""' "$state_json" 2>/dev/null || true)"
+  pr_base_branch="$(jq -r --arg a "$alias" '.repos[$a].pr_base_branch // ""' "$state_json" 2>/dev/null || true)"
+  [ -n "$pr_base_branch" ] || pr_base_branch="$working_branch"
+  if [ -z "$pr_base_branch" ]; then
+    _host_record_repo_error "$run_json" "$alias" push_error \
+      "no base branch recorded for repository $alias" || true
+    echo "leerie: error: $tag: no base branch recorded in state.json" >&2
+    return 1
+  fi
+  if ! git -C "$USER_REPO" rev-parse --verify -q "refs/heads/$branch" >/dev/null 2>&1; then
+    echo "[leerie] finalize: $tag: run branch absent locally; nothing to deliver" >&2
+    return 0
+  fi
+
+  # --- best-effort rebase onto the latest base (as host_finalize) ---------
+  local diag_note="" _status="" _json="" _rc=0
+  if git -C "$USER_REPO" rev-parse --verify -q "refs/heads/$pr_base_branch" >/dev/null 2>&1 \
+     || _repo_git_from_root "$USER_REPO" ls-remote --exit-code --heads origin \
+          "$pr_base_branch" >/dev/null 2>&1; then
+    local scratch wt rrepo pre py out scratch_ref
+    pre="$(git -C "$USER_REPO" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null || true)"
+    scratch="$(mktemp -d)"
+    wt="$scratch/rebase-${run_id}"
+    rrepo="$scratch/rebase-${run_id}.git"
+    scratch_ref="refs/leerie-rebase-scratch/${run_id}-${alias}"
+    if _host_finalize_rebase_repo "$rrepo" "$branch" "$pr_base_branch" \
+       && git --git-dir="$rrepo" -c core.hooksPath=/dev/null worktree add \
+            "$wt" "$branch" >/dev/null 2>&1; then
+      echo "[leerie] finalize: $tag: attempting rebase of $(_terminal_safe "$branch") onto $(_terminal_safe "$pr_base_branch")" >&2
+      py="$scratch/rebaser.py"
+      out="$scratch/rebaser.json"
+      cat > "$py" <<'PY'
+import json, sys, importlib.util, pathlib
+
+leerie_root, repo_root, run_id, worktree, run_branch, working_branch, \
+    pr_base_branch, orch_path, out_path = (
+        pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3],
+        pathlib.Path(sys.argv[4]), sys.argv[5], sys.argv[6], sys.argv[7],
+        pathlib.Path(sys.argv[8]), pathlib.Path(sys.argv[9]),
+    )
+spec = importlib.util.spec_from_file_location("leerie_orch", orch_path)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.admit_operator_import_paths([repo_root, worktree])
+result = m.run_rebaser(leerie_root, repo_root, run_id, worktree,
+                        run_branch, working_branch, pr_base_branch)
+out_path.write_text(json.dumps(result))
+PY
+      # The verdict goes to its own file; stdout carries the worker's log.
+      ( python3 -I "$py" "$LEERIE_STATE_HOST_DIR" "$USER_REPO" "$run_id" \
+          "$wt" "$branch" "${working_branch:-$pr_base_branch}" "$pr_base_branch" \
+          "$_HOST_FINALIZE_CODE/orchestrator/leerie.py" "$out" >&2 ) || _rc=$?
+      [ -f "$out" ] && _json="$(cat "$out" 2>/dev/null || true)"
+      if [ "$_rc" -eq 0 ] && [ -n "$_json" ]; then
+        _status="$(printf '%s' "$_json" | jq -r '.status // ""' 2>/dev/null || true)"
+      else
+        echo "[leerie] finalize: $tag: rebaser python seam failed (rc=$_rc); skipping rebase" >&2
+      fi
+      git -C "$USER_REPO" -c core.hooksPath=/dev/null fetch \
+        --no-write-fetch-head --no-auto-maintenance --no-recurse-submodules \
+        "$wt" "HEAD:$scratch_ref" --force >/dev/null 2>&1 || true
+      rm -rf "$scratch" 2>/dev/null || true
+      case "$_status" in
+        rebased)
+          local _rebased
+          if _rebased="$(git -C "$USER_REPO" rev-parse --verify -q "$scratch_ref^{commit}" 2>/dev/null)" \
+             && git -C "$USER_REPO" update-ref "refs/heads/$branch" "$_rebased" "$pre"; then
+            _host_record_repo_fields "$run_json" "$alias" \
+              "rebased_from_sha=$pre" "rebased_sha=$_rebased" || true
+            echo "[leerie] finalize: $tag: rebased $(_terminal_safe "$branch") onto $(_terminal_safe "$pr_base_branch")" >&2
+          else
+            echo "[leerie] finalize: $tag: rebaser reported 'rebased' but fetch-back failed; pushing original branch" >&2
+          fi ;;
+        irreconcilable|failed)
+          local _d
+          _d="$(printf '%s' "$_json" | jq -r '.diagnosis // ""' 2>/dev/null || true)"
+          if [ -n "$_d" ] && [ "$_d" != "null" ]; then
+            diag_note="
+
+## ⚠ Rebase onto \`$pr_base_branch\` was not applied
+
+$_d"
+          fi
+          echo "[leerie] finalize: $tag: rebase not applied ($_status); pushing as-is" >&2 ;;
+        *)
+          echo "[leerie] finalize: $tag: rebaser returned no usable status; pushing as-is" >&2 ;;
+      esac
+      git -C "$USER_REPO" update-ref -d "$scratch_ref" >/dev/null 2>&1 || true
+    else
+      rm -rf "$scratch" 2>/dev/null || true
+      echo "[leerie] finalize: $tag: could not create rebase worktree; skipping rebase" >&2
+    fi
+  fi
+
+  # --- push ---------------------------------------------------------------
+  local push_args=(_repo_git_push "$USER_REPO" -u origin "$branch")
+  [ "${NO_VERIFY_PUSH:-false}" = "true" ] && push_args+=(--no-verify)
+  local _po _pe _prc=0 push_all push_persist
+  _po="$(mktemp)"; _pe="$(mktemp)"
+  echo "[leerie] finalize: $tag: pushing $(_terminal_safe "$branch") to origin" >&2
+  "${push_args[@]}" >"$_po" 2>"$_pe" || _prc=$?
+  push_all="$(cat "$_pe")"
+  if [ -s "$_po" ]; then
+    push_all="$push_all
+--- pre-push hook output (stdout) ---
+$(cat "$_po")"
+  fi
+  rm -f "$_po" "$_pe" 2>/dev/null || true
+  if [ "$_prc" -ne 0 ]; then
+    push_persist="$(_host_finalize_tail_bytes 32768 "$push_all")"
+    if [ "$push_persist" != "$push_all" ]; then
+      push_persist="…(truncated to the last 32 KiB)…
+$push_persist"
+    fi
+    _host_record_repo_fields "$run_json" "$alias" \
+      "pushed_at=" "push_error=${push_persist:-git push failed}" \
+      "pr_url=" "pr_error=" || true
+    echo "leerie: error: $tag: git push failed for branch \`$(_terminal_safe "$branch")\`; other repositories are unaffected." >&2
+    echo "  Retry manually: git -C $(_terminal_safe "$USER_REPO") push -u origin $(_terminal_safe "$branch")" >&2
+    printf '%s\n' "$(_host_finalize_tail_bytes 4000 "$push_all")" | sed 's/^/    /' | _terminal_relay >&2
+    return 1
+  fi
+  _host_record_repo_fields "$run_json" "$alias" \
+    "branch=$branch" "pushed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" "push_error=" || true
+  echo "[leerie] finalize: $tag: pushed $(_terminal_safe "$branch")" >&2
+
+  # --- pull request --------------------------------------------------------
+  local gd open_url open_state=""
+  gd="$(git -C "$USER_REPO" rev-parse --absolute-git-dir 2>/dev/null || true)"
+  open_url="$(jq -r --arg a "$alias" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
+  if [ -n "$open_url" ]; then
+    open_state="$( ( cd / && GIT_DIR="$gd" GIT_WORK_TREE="$USER_REPO" \
+      gh pr view "$open_url" --json state --jq .state ) 2>/dev/null || true)"
+    if [ "$open_state" = "OPEN" ]; then
+      echo "[leerie] finalize: $tag: PR $(_terminal_safe "$open_url") follows the push" >&2
+      return 0
+    fi
+  fi
+  local title body task
+  task="$(jq -r '.task // ""' "$state_json" 2>/dev/null || true)"
+  title="$(jq -r '.pr_title // ""' "$run_json" 2>/dev/null || true)"
+  title="leerie: ${title:-$run_id} ($alias)"
+  body="$(jq -r --arg a "$alias" '.pr_body // ""' "$run_json" 2>/dev/null || true)"
+  if [ -z "$body" ]; then
+    body="## Task
+
+$task
+
+## Run summary
+
+- Run ID: $run_id
+- Repository: \`$alias\` (run over more than one repository)
+
+See \`.leerie/runs/$run_id/state.json\` for full run state."
+  fi
+  body="$body$diag_note"
+  if ! _repo_git_from_root "$USER_REPO" ls-remote --exit-code --heads origin "$pr_base_branch" >/dev/null 2>&1; then
+    local def
+    def="$(_repo_git_from_root "$USER_REPO" remote show origin 2>/dev/null | sed -n 's/.*HEAD branch: //p')"
+    if [ -n "$def" ]; then
+      echo "[leerie] finalize: $tag: base $(_terminal_safe "$pr_base_branch") no longer exists on origin; falling back to $def" >&2
+      pr_base_branch="$def"
+    fi
+  fi
+  local draft=""
+  [ "$(jq -r '.outcome // ""' "$run_json" 2>/dev/null)" = "unconverged" ] && draft="--draft"
+  local pr_output="" pr_ok=false d
+  for d in 0 5 10 20 30; do
+    if [ "$d" -gt 0 ]; then
+      _host_finalize_pr_create_rejected "$pr_output" && break
+      echo "[leerie] finalize: $tag: gh pr create failed; retrying in ${d}s…" >&2
+      sleep "$d"
+    fi
+    if pr_output="$(printf '%s\n' "$body" \
+                    | _host_finalize_pr_body_to_send "$run_dir" \
+                    | ( cd / && GIT_DIR="$gd" GIT_WORK_TREE="$USER_REPO" gh pr create \
+                      ${draft:+"$draft"} --base "$pr_base_branch" --head "$branch" \
+                      --title "$title" --body-file - 2>&1 ))"; then
+      pr_ok=true
+      break
+    fi
+  done
+  _host_finalize_pr_body_sent "$run_dir" "$pr_ok"
+  if [ "$pr_ok" != "true" ]; then
+    _host_record_repo_fields "$run_json" "$alias" \
+      "pr_url=" "pr_error=${pr_output:-gh pr create failed}" || true
+    echo "⚠  $tag: \`gh pr create\` failed; branch was pushed successfully." >&2
+    printf '%s\n' "$pr_output" | sed 's/^/    /' | _terminal_relay >&2
+    return 0
+  fi
+  local url
+  url="$(printf '%s' "$pr_output" | tail -n 1)"
+  _host_record_repo_fields "$run_json" "$alias" "pr_url=$url" "pr_error=" || true
+  echo "[leerie] finalize: $tag: opened PR $url" >&2
+  return 0
+}
+
 # _host_finalize_workspace <run-dir> — host_finalize for a run over more than
 # one repository, up to the bring-back: every run branch is brought back from
 # its own run repository (`$run_dir/repo.<alias>`), a repository whose run
 # branch holds no commit past its base is named unchanged, and each changed
 # one is checked for a stale base and preflighted (`gh` auth once per remote
 # host). A failure is recorded in run.json `repos[<alias>].push_error` and
-# stops only that repository. Rebase, push and PR creation land in a later
-# step, so nothing here reaches a remote. Returns 1 when anything failed.
+# stops only that repository. Each changed repository is then rebased, pushed and given
+# a pull request; one repository's failure leaves the others delivered. Returns 1 when anything failed.
 _host_finalize_workspace() {
   local run_dir="$1" run_id rc=0 entries alias name base tip
   local run_json="$run_dir/run.json" checkout host msg
@@ -1190,9 +1426,15 @@ _host_finalize_workspace() {
     fi
     changed="$changed $alias"
   done 3<<<"$entries"
-  echo "[leerie] finalize: run $(_terminal_safe "$run_id") spans more than one repository; delivering it (rebase, push, pull requests) lands in a later step — nothing pushed, no PR opened or updated${changed:+; ready to deliver:$(_terminal_safe "$changed")}" >&2
+  local deliver_rc=0
+  for alias in $changed; do
+    checkout="$(_host_workspace_checkout "$alias")" || continue
+    _host_finalize_deliver_repo "$run_dir" "$alias" "$checkout" || deliver_rc=1
+  done
+  [ "$deliver_rc" -eq 0 ] || rc=1
+  [ -n "$changed" ] || echo "[leerie] finalize: run $(_terminal_safe "$run_id") spans more than one repository; no repository has changes to deliver" >&2
   if [ "$rc" -ne 0 ]; then
-    echo "leerie: error: not every repository's run branch was brought back and preflighted (see above); keep $run_dir" >&2
+    echo "leerie: error: not every repository was delivered (see above); keep $run_dir" >&2
     return 1
   fi
   return 0
