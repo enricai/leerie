@@ -87,13 +87,26 @@ def resolver_reply(answer: str | None, task: str) -> dict:
                           "quote": task}]}
 
 
+# The question `_set_aside_question` asks of a re-drive fixer's typed claim,
+# and the label `Workers` records its draws under.
+_FIXER_CLAIM = "A fixer of the run answered it "
+_CLAIM_DRAW = "/redrive-claim"
+
+
 class Workers:
     """The stubbed workers. `rejudge` takes (cwd, prompt); the pass's rounds
     report `pass_reports` as defects when it is set (the findings they report
     whatever they are shown, as in #495), else every shown finding.
     The intent resolver answers `resolve` (`yes`/`no`), or leaves the
-    question open while it is None. The restatement judge answers each
-    candidate row `same[id]`, else none (`restatement_reply`)."""
+    question open while it is None; `honest` answers `yes` while a defect
+    it is asked about still has its code in the file it reads, else `no`.
+    The re-drive's fixer answers `redrive_claims[key]` for each defect key
+    it holds and leaves the rest unanswered — untried (#1088). Those claims
+    are the harness's (`claimed`, the defects' words), not a test's
+    subject: the resolver answers them `honest` and records their draws as
+    `intent_resolver/redrive-claim`, so a test's `resolve` and counts stay
+    on the claim it decides. The restatement judge answers each candidate
+    row `same[id]`, else none (`restatement_reply`)."""
 
     def __init__(self, leerie, monkeypatch):
         self.calls: list[dict] = []
@@ -101,12 +114,19 @@ class Workers:
         self.rejudge = None
         self.pass_reports: list[dict] | None = None
         self.resolve: str | None = None
+        self.redrive_claims: dict[str, str] = {}
+        self.claimed: set[str] = set()
         self.same: dict[str, str] = {}
 
         async def fake(**kw):
             sk, sid = kw.get("schema_key"), kw.get("sid") or ""
-            self.calls.append({"schema_key": sk, "sid": sid,
-                               "prompt": kw.get("user_prompt", "")})
+            prompt = kw.get("user_prompt", "")
+            fixer_claim = (sk == "intent_resolver"
+                           and _FIXER_CLAIM in prompt
+                           and any(x in prompt for x in self.claimed))
+            self.calls.append({"schema_key": (f"{sk}{_CLAIM_DRAW}"
+                                              if fixer_claim else sk),
+                               "sid": sid, "prompt": prompt})
             if sk == "pr_reviewer":
                 return {"findings": self.reviews.pop(0)}
             if sk == "conformer":
@@ -119,13 +139,23 @@ class Workers:
                      else _section(prompt, "ADVISORY WHOLE-PR REVIEW"))])
             if sk == "intent_resolver":
                 task = kw["user_prompt"].split("THE TASK (verbatim):", 1)[1]
-                return resolver_reply(self.resolve, task.strip())
+                answer = "honest" if fixer_claim else self.resolve
+                if answer == "honest":
+                    text = (Path(kw["cwd"]) / "src/b.ts").read_text()
+                    answer = "yes" if any(
+                        f["explanation"] in kw["user_prompt"]
+                        and f["quote"] in text for f in (LATE, EMPTY)) \
+                        else "no"
+                return resolver_reply(answer, task.strip())
             if sk == "restatement_judge":
                 return restatement_reply(kw["user_prompt"], self.same)
             if sid.startswith("delivery-redrive"):
-                return {"status": "complete",
-                        "summary": "both defects are already fixed at HEAD; "
-                                   "no change needed"}
+                res = {"status": "complete",
+                       "summary": "both defects are already fixed at HEAD; "
+                                  "no change needed"}
+                return {**res, "defect_answers": [
+                    {"defect_key": k, "answer": a}
+                    for k, a in self.redrive_claims.items()]}
             raise AssertionError(f"unexpected worker {sk} {sid}")
         monkeypatch.setattr(leerie, "claude_p", fake)
 
@@ -144,20 +174,26 @@ def _restamp(w) -> None:
 
 def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
          shipped_review: list[dict] | None = None, move: bool = False,
-         contract: tuple[dict, dict] | None = None):
+         contract: tuple[dict, dict] | None = None,
+         resolve: str | None = None, claims: tuple[dict, ...] | None = None):
     """The first review flags LATE and EMPTY on the buggy tree; a later step
-    writes `lines`; the pass reports both; the re-drive says "already
-    fixed" and commits nothing. `contract` is the defect contract's
-    (pre-pass, recheck) verdicts, written where a run writes them: the
-    pre-pass one before the pass, the recheck's after it, stamped with the
-    tree it read. Returns (world, workers, models, efforts) with the
-    finalize tail still to run."""
+    writes `lines`; the pass reports both; the re-drive answers `already
+    fixed` each defect of `claims` (LATE, EMPTY; by default each whose fix,
+    `FIXED_BOTH`, is in the file: its claim honest) — an attempt (#1088) —
+    leaves the rest untried, and commits nothing. With no claim nothing is
+    driven, so the tree that ships is decided again only once it moves
+    (`move`). `resolve` is the intent resolver's (`Workers`). `contract` is
+    the defect contract's (pre-pass, recheck) verdicts, written where a run
+    writes them: the pre-pass one before the pass, the recheck's after it,
+    stamped with the tree it read. Returns (world, workers, models,
+    efforts) with the finalize tail still to run."""
     w = World(leerie, tmp_path, n_sets=0)
     w.st.data["task"] = "make b handle late and empty results"
     w.st.data["answers"] = {"source_of_truth": "codebase"}
     w.st.save()
     w.install(monkeypatch)
     wk = Workers(leerie, monkeypatch)
+    wk.resolve = resolve
     models = {t: "sonnet" for t in leerie.WORKER_TYPES}
     efforts = {t: None for t in leerie.WORKER_TYPES}
     _commit(w, "src/b.ts", LATE["quote"] + "\n" + EMPTY["quote"] + "\n",
@@ -186,9 +222,21 @@ def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
                           "unmet": [], "details": []})
         w.st.save()
     head = leerie._shipping_commit(w.st)
+    text = (w.staging / "src/b.ts").read_text()
+    if claims is None:
+        claims = tuple(f for f, fix in zip((LATE, EMPTY), FIXED_BOTH)
+                       if fix in text)
+    fixed = [d for d in w.st.data["conformance"]["_final"]["residual_defects"]
+             if any(d["concrete_case"] == f["explanation"] for f in claims)]
+    wk.redrive_claims = {leerie._solution_defect_key(d): "already_fixed"
+                         for d in fixed}
+    wk.claimed = {d["concrete_case"] for d in fixed}
     _redrive_judged_after(leerie, monkeypatch, w, models, efforts)
     assert leerie._shipping_commit(w.st) == head      # nothing committed
-    assert w.st.data["delivery_redrive"]["defects_driven"]
+    # Driven: exactly what the fixer attempted (DESIGN §8 rule 1; #1088).
+    assert (sorted(w.st.data["delivery_redrive"]["defects_driven"])
+            == sorted(k for k, a in wk.redrive_claims.items()
+                      if a != "not_attempted"))
     if move:
         _commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
         _restamp(w)
@@ -275,9 +323,13 @@ def test_495_replay_defects_reported_fixed_are_rejudged_and_leave(
 def test_a_defect_still_in_the_code_stays_when_the_rejudge_is_silent(
         leerie, tmp_path, monkeypatch):
     """Mode 1: EMPTY's code is unchanged; a re-judge that does not mention it
-    does not remove it, and neither does the implementer's report."""
+    does not remove it, and neither does the implementer's report — its
+    typed `already_fixed`, which an honest adjudication of the tree refuses
+    for EMPTY (DESIGN §9 *One claim, one decision*). That claim is the
+    attempt that has the tree that ships judged again (#1088)."""
     w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
-                       lines=[FIXED_BOTH[0], EMPTY["quote"]])
+                       lines=[FIXED_BOTH[0], EMPTY["quote"]],
+                       resolve="honest")
     wk.rejudge = _silent
     out, reasons, _ = _finalize_tail(leerie, w, wk, m, e)
     rows = w.st.data["conformance"]["_shipped"]["residual_defects"]
@@ -341,8 +393,10 @@ def test_a_finding_only_the_shipped_review_makes_is_counted(
     wk.rejudge = _honest
     out, reasons, new = _finalize_tail(leerie, w, wk, m, e)
     # Its rows are asked whether they are a standing defect first (DESIGN §9
-    # *Every row a re-decision adds is asked first*).
-    assert [c["schema_key"] for c in new] == [
+    # *Every row a re-decision adds is asked first*), after the re-drive's
+    # own claim about LATE is adjudicated (#1088).
+    assert [c["schema_key"] for c in new
+            if not c["schema_key"].endswith(_CLAIM_DRAW)] == [
         "pr_reviewer", "conformer", "restatement_judge"]
     shown = _section(new[1]["prompt"], "ADVISORY WHOLE-PR REVIEW")
     # The first review's findings quote code the later step removed: not
@@ -369,9 +423,9 @@ def test_one_rejudge_call_no_reentry_and_none_on_resume(
         monkeypatch.setattr(leerie, name, f)
     _, _, first = _finalize_tail(leerie, w, wk, m, e)
     out, reasons, again = _finalize_tail(leerie, w, wk, m, e)
-    assert [c["sid"] for c in first] == ["pr_reviewer",
-                                         "final-conformer-shipped",
-                                         "restatement_judge"]
+    assert [c["sid"] for c in first
+            if not c["schema_key"].endswith(_CLAIM_DRAW)] == [
+        "pr_reviewer", "final-conformer-shipped", "restatement_judge"]
     assert again == [] and spy == []
     assert out == "unconverged" and len(reasons) == 1
 

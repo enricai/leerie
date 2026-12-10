@@ -30,7 +30,7 @@ import subprocess
 from pathlib import Path
 
 from tests.test_defect_standing_from_shipped_tree import (
-    EMPTY, _commit, _git, _restamp)
+    _FIXER_CLAIM, EMPTY, _commit, _git, _restamp)
 from tests.test_intent_resolver import (
     FINDING, _final, _review, _setup, _stub, _verdict)
 from tests.test_run_final_conformance import _clean_result, env  # noqa: F401
@@ -49,7 +49,10 @@ def _truthful_resolver(leerie, monkeypatch) -> list[dict]:
     real = leerie.claude_p
 
     async def fake(**kw):
-        if kw.get("schema_key") != "intent_resolver":
+        # The re-drive fixer's own claim about LATE (#1088) is the harness's
+        # to answer; these are the set-aside's draws.
+        if (kw.get("schema_key") != "intent_resolver"
+                or _FIXER_CLAIM in kw["user_prompt"]):
             return await real(**kw)
         cwd = Path(kw["cwd"])
         text = (cwd / "src/b.ts").read_text() if (

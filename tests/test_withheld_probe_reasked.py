@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 
+from tests.conftest import attempted_handed_targets
 from tests.test_shown_probe_contest import (  # noqa: F401
     HONEST, PIN_ID, PIN_REL, PROBE_REL, World, _groups, _quiet_host)
 
@@ -50,8 +51,11 @@ def _drive(leerie, w: World, monkeypatch, *, first: dict,
         if kw.get("resume_session") or commit_first:
             w.commit({"calc.py": HONEST})
             if kw.get("resume_session"):
-                return {"status": "complete", "summary": "committed"}
-        return {"status": "failed", "summary": "reverted", **first}
+                return attempted_handed_targets(
+                    kw, {"status": "complete", "summary": "committed"})
+        # It ran the probe through its self-check before objecting (#1088).
+        return attempted_handed_targets(
+            kw, {"status": "failed", "summary": "reverted", **first})
 
     async def no_intent(*_a, **_k):
         return None

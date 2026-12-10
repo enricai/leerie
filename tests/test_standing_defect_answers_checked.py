@@ -57,7 +57,8 @@ def _answers(*entries: tuple[str, str, str]):
 class _Answering(shipped.Workers):
     """The shipped-tree harness's workers, with the re-drive implementer
     answering EMPTY's key `ANSWER` (a typed answer, quote included), as the
-    real worker returns it in `defect_answers`."""
+    real worker returns it in `defect_answers`, beside the harness's own
+    answers; that claim is this test's, so the harness does not decide it."""
     ANSWER: dict | None = None
 
     def __init__(self, leerie, monkeypatch):
@@ -69,8 +70,12 @@ class _Answering(shipped.Workers):
             if ((kw.get("sid") or "").startswith("delivery-redrive")
                     and self.ANSWER is not None):
                 key = leerie._solution_defect_key(_reported(EMPTY))
+                self.claimed.discard(EMPTY["explanation"])
+                self.redrive_claims[key] = self.ANSWER["answer"]
                 out = {**out, "defect_answers": [
-                    {"defect_key": key, **self.ANSWER}]}
+                    a for a in out.get("defect_answers") or []
+                    if a["defect_key"] != key]
+                    + [{"defect_key": key, **self.ANSWER}]}
             return out
         monkeypatch.setattr(leerie, "claude_p", fake)
 
@@ -128,8 +133,8 @@ def test_a_redrive_already_fixed_answer_is_adjudicated_over_holds(
     # The producer: the group's typed answer, recorded by its key.
     [ge] = [ge for rd in w.st.data["delivery_redrive"]["rounds"]
             for ge in rd["groups"]]
-    assert ge["defect_answers"] == {key: {"answer": "already_fixed",
-                                          "quote": FIXED_BOTH[1]}}
+    assert ge["defect_answers"][key] == {"answer": "already_fixed",
+                                         "quote": FIXED_BOTH[1]}
     wk.rejudge = _answers(("defect-1", leerie.STANDING_DEFECT_HOLDS,
                            FIXED_BOTH[1]))
     wk.resolve = resolve
@@ -185,6 +190,8 @@ def test_an_untried_round_is_not_handed_on_as_an_attempt(
             lines = (w.staging / "src/b.ts").read_text().splitlines()
             lines[0] = GOOD_B
             _commit(w, "src/b.ts", "\n".join(lines) + "\n", "s2: late")
+            # This try is an attempt, answered as one (#1088).
+            wk.answer.pop(LATE["explanation"], None)
 
         def new_fix() -> None:
             lines = (w.staging / "src/b.ts").read_text().splitlines()
@@ -201,7 +208,10 @@ def test_an_untried_round_is_not_handed_on_as_an_attempt(
     late_key = leerie._solution_defect_key(_reported(LATE))
     r1 = rec["rounds"][0]["groups"][0]
     assert r1["defect_answers"] == {late_key: {"answer": "not_attempted"}}
-    assert r1["defects_refound"] == [late_key]
+    # Untried, it is not driven: its key went back, and no judgment of
+    # round 1 can refind it (DESIGN §8 rule 1; #1088).
+    assert "defects_driven" not in r1 and "defects_refound" not in r1
+    assert r1["untried_handed_back"] == [late_key]
     assert leerie._redrive_defect_attempts(rec, late_key) == []
     assert LATE["explanation"] in notes[1]
     assert "PREVIOUS ATTEMPTS" not in notes[1]
@@ -209,8 +219,9 @@ def test_an_untried_round_is_not_handed_on_as_an_attempt(
                                                   LATE["explanation"])
     # Round 1 wrote NEW's lines, so NEW is handed with it (#980), but
     # LATE, which it answered `not_attempted`, is no case it fixed.
+    new_note = next(n for n in notes if NEW["explanation"] in n)
     assert [(a["round"], a["group"], a["keep_fixed"]) for a in _entry(
-        notes[1], NEW["explanation"])["introduced_by"]] == [(1, 0, [])]
+        new_note, NEW["explanation"])["introduced_by"]] == [(1, 0, [])]
 
     notes, rec = run("fixed")
     r1 = rec["rounds"][0]["groups"][0]

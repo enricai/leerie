@@ -783,7 +783,10 @@ check out is driven again as `other`, with the reason.
   here, not only in `summary`: only `fixed` counts as
   an attempt at the defect, and every answer that the code does not have
   the defect is checked independently on the tree that ships, never taken
-  on your word. A change that fixes a defect is committed even when it
+  on your word. A defect you leave `not_attempted` or unanswered, and a
+  falsifier probe you are handed that your self-check never runs, are
+  asked of you again before your commit is measured. A change that fixes
+  a defect is committed even when it
   breaks a held-out case, a case of a test this run wrote or a case an
   existing test pins, never by editing that test: the orchestrator
   measures the break and adjudicates it. Do not revert to keep such a case

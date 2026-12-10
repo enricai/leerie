@@ -215,6 +215,8 @@ def test_a_process_item_confirmed_after_the_last_round_gets_a_swing(
     w.edits = [lambda w: _commit(w, {
         "src/b.ts": "export const b = 3;\n",
         "src/c.ts": "export const v = (h: string) => h.startsWith('::0');\n"})]
+    # Each fixer runs the probe it is handed through its self-check (#1088).
+    w.defect_answer = "fixed"
     w.run()
     rec = w.st.data["delivery_redrive"]
     sids = [c["sid"] for c in _drives(w)]

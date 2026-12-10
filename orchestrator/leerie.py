@@ -371,6 +371,14 @@ DEFAULT_CAPS = {
     # (`_withheld_change_gate`, DESIGN §8 *Delivery re-drive* rule 4; #930,
     # #1067). Each re-ask is a worker, drawn in the group's round.
     "withheld_probe_reasks": 1,
+    # How many times a re-drive group's worker that left a handed target
+    # untried — a solution defect answered `not_attempted` or not at all, a
+    # handed probe no self-check call ran — is re-asked, its own session
+    # resumed, to attempt them before anything of its commit is measured
+    # (`_untried_target_gate`, DESIGN §8 *Delivery re-drive* rule 1
+    # *Handing a round a target is not attempting it*; #1088). Each re-ask
+    # is a worker, drawn in the group's round.
+    "untried_target_reasks": 1,
     # Extra attempts of the final delivery judge after it crashes (a
     # WorkerError or a timeout) before its items are `unknown` and go to a
     # human — never `met` with no read of the commit (review round 13
@@ -93586,18 +93594,25 @@ def _redrive_charge_handed(rec: dict, live: Iterable[dict]) -> list[dict]:
 
 
 def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None,
-                           paused: str | None = None) -> None:
+                           paused: str | None = None, *,
+                           untried: bool = False) -> list[str]:
     """Hand back the key charge of a group cut off before its verdict, once
     per draw, each key to the list it was charged to (`defects_handed` for a
     `solution_defect` entry, else `evidence_handed`; #1002): a `"<key>@<n>"`
-    already in `handed_refunds` (its draw was interrupted before) stays
+    already in `handed_refunds` (its draw was handed back before) stays
     spent. Without this bound a run killed on every attempt is granted the
     same swing on every resume (#544). A group leerie's own account pause cut
     off (`paused`) hands every key back, however often, and counts none
-    (DESIGN §13 *An account pause is not charged*)."""
+    (DESIGN §13 *An account pause is not charged*). `untried`: the keys of
+    targets a kept group's worker left untried, handed back by the same
+    once-per-draw bound (DESIGN §8 rule 1 *Handing a round a target is not
+    attempting it*; #1088). Returns the keys handed back."""
     charge = list(charge or ())
     if not charge:
-        return
+        return []
+    why = ("was left untried by its kept group" if untried
+           else "was cut off before a verdict")
+    out: list[str] = []
     refunds = rec.setdefault("handed_refunds", [])
     handed = set(rec.get("evidence_handed") or ())
     dh = list(rec.get("defects_handed") or [])
@@ -93607,24 +93622,26 @@ def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None,
                 else "evidence")
         did = f"{c['key']}@{int(c['n'])}"
         if did in refunds and not paused:
-            log(f"  delivery re-drive: {what} {c['key']} was cut off before "
-                "a verdict again — it stays handed")
+            log(f"  delivery re-drive: {what} {c['key']} {why} again — it "
+                "stays handed")
             continue
         if what == "evidence":
             handed.discard(c["key"])
         else:
             dh = [k for k in dh if k != c["key"]]
         draws[c["key"]] = int(c["n"]) - 1
+        out.append(c["key"])
         if paused:
             log(f"  delivery re-drive: {what} {c['key']} was cut off by "
                 f"leerie's own {paused} pause — handed back, uncounted")
             continue
         refunds.append(did)
-        log(f"  delivery re-drive: {what} {c['key']} was cut off before a "
-            "verdict — handed back once")
+        log(f"  delivery re-drive: {what} {c['key']} {why} — handed back "
+            "once")
     rec["evidence_handed"] = sorted(handed)
     if any(c.get("kind") == "solution_defect" for c in charge):
         rec["defects_handed"] = dh
+    return out
 
 
 def _redrive_log_skip(rnd: int, gi: int, reason: str,
@@ -101751,6 +101768,148 @@ async def _withheld_change_gate(tree: Path, pre_sha: str,
     return asked
 
 
+def _redrive_untried_targets(live: Iterable[dict],
+                             probe_sets: Iterable[dict],
+                             answers: dict[str, dict],
+                             calls: list[dict] | None) -> dict[str, list]:
+    """What a re-drive group was handed and did not attempt (DESIGN §8
+    *Delivery re-drive* rule 1 *Handing a round a target is not attempting
+    it*; #1088), from typed records only: `defects`, each `solution_defect`
+    key of `live` whose answer in `answers` (`_redrive_defect_answers`) is
+    `not_attempted` or absent; `probes`, `[{item_index, file}]` for each
+    handed probe of `probe_sets` (`_redrive_probe_sets`) no self-check call
+    in `calls` (`_selfcheck_calls`) ran — a call naming no file runs every
+    one. `calls` None (the group had no self-check command to run a probe
+    with) leaves no probe untried."""
+    defects = sorted(n["key"] for n in live
+                     if n.get("kind") == "solution_defect"
+                     and (answers.get(n["key"]) or {}).get("answer")
+                     in (None, "not_attempted"))
+    probes: list[dict] = []
+    if calls is not None:
+        every = any(not c.get("subset") for c in calls)
+        ran = {f for c in calls for f in c.get("subset") or ()}
+        probes = [{"item_index": p_["item_index"],
+                   "file": p_["defect_files"][0]} for p_ in probe_sets
+                  if not every and p_["defect_files"][0] not in ran]
+    return {"defects": defects, "probes": probes}
+
+
+def _untried_target_reask_note(untried: dict[str, list]) -> str:
+    """The re-ask `_untried_target_gate` gives a worker that left handed
+    targets untried."""
+    parts = ["Before anything you committed is measured: you were handed "
+             "targets you did not attempt."]
+    if untried["defects"]:
+        parts.append(
+            "You answered the solution defect(s) " + ", ".join(
+                f"`{k}`" for k in untried["defects"]) + " `not_attempted`, "
+            "or did not answer them. Attempt each now: make the production "
+            "change that fixes it, commit it, and answer each of them again "
+            "in `defect_answers`.")
+    if untried["probes"]:
+        parts.append(
+            "Your self-check never ran the falsifier probe(s) " + ", ".join(
+                f"`{p_['file']}`" for p_ in untried["probes"]) + ". Run "
+            "each with the self-check, make the production change that "
+            "makes it pass, and commit it.")
+    parts.append(
+        "Never edit, skip or loosen a test to do it. A target you attempt "
+        "and cannot fix, say so in its typed answer. Leave the tree clean.")
+    return " ".join(parts)
+
+
+async def _untried_target_gate(tree: Path, live: list[dict],
+                               probe_sets: list[dict],
+                               answers: dict[str, dict],
+                               calls: Callable[[], list[dict] | None], *,
+                               caps: dict, label: str,
+                               reask: Callable[..., Awaitable[dict | None]]
+                               ) -> tuple[list[dict], dict[str, list]]:
+    """DESIGN §8 *Delivery re-drive* rule 1 *Handing a round a target is
+    not attempting it* (#1088), called after a re-drive group's worker
+    returned and its withheld changes were re-asked, before any gate that
+    measures its commit: while `_redrive_untried_targets(live, probe_sets,
+    answers, calls())` names a target and fewer than
+    `caps["untried_target_reasks"]` re-asks were spent,
+    `reask(_untried_target_reask_note(untried), "untried")` (the same
+    worker, `_clean_tree_reasker`); a re-ask that raises spends its
+    attempt. Returns `(asked, untried)`: one `{defects, probes, post_sha,
+    answers?, error?}` per re-ask — `answers` the re-ask's own typed
+    answers, which replace the group's for their keys — and what is still
+    untried after the last."""
+    cap = int(caps.get("untried_target_reasks",
+                       DEFAULT_CAPS["untried_target_reasks"]))
+    asked: list[dict] = []
+    cur = dict(answers)
+    while True:
+        untried = _redrive_untried_targets(live, probe_sets, cur, calls())
+        if len(asked) >= cap or not (untried["defects"]
+                                     or untried["probes"]):
+            return asked, untried
+        asked.append(dict(untried))
+        log(f"  {label}: left {len(untried['defects'])} handed solution "
+            f"defect(s) and {len(untried['probes'])} handed probe(s) "
+            "untried — re-asking its worker to attempt them before its "
+            f"commit is measured ({len(asked)}/{cap})")
+        try:
+            res = await reask(_untried_target_reask_note(untried), "untried")
+        except Exception as e:
+            asked[-1]["error"] = _brief_worker_exc(e)
+            log(f"  {label}: the re-ask failed ({asked[-1]['error']})")
+        else:
+            got = _redrive_defect_answers(
+                (res or {}).get("defect_answers"), live)
+            if got:
+                asked[-1]["answers"] = got
+                cur.update(got)
+        asked[-1]["post_sha"] = await _branch_head_sha(str(tree)) or ""
+
+
+def _redrive_untried_after(ge: dict) -> dict[str, list]:
+    """A kept group's targets still untried at its verdict (#1088): its
+    gate's `untried` (`_untried_target_gate`), less a probe whose item's
+    `probes_after` reads `pass` on the group's commit — that probe was made
+    to pass, whatever ran it."""
+    u = ge.get("untried") or {}
+    passed = {k for k, v in (ge.get("probes_after") or {}).items()
+              if v == "pass"}
+    return {"defects": list(u.get("defects") or []),
+            "probes": [p_ for p_ in u.get("probes") or []
+                       if str(p_["item_index"]) not in passed]}
+
+
+def _redrive_untried_hand_back(rec: dict, ge: dict, live: list[dict],
+                               charge: Iterable[dict] | None
+                               ) -> tuple[list[str], bool]:
+    """A kept group's untried targets go back (DESIGN §8 rule 1 *Handing a
+    round a target is not attempting it*; #1088): of `charge` (its
+    `in_flight.handed`), each untried defect's key and each untried probe's
+    falsifier evidence keys (`"<item>:falsifier:…"`) are handed back through
+    `_redrive_refund_handed` — once per draw. Returns `(keys, nothing)`:
+    the keys handed back, and whether the group attempted nothing at all —
+    every note in `live` a defect or a note carrying a probe, each one
+    untried — which hands its members' round back too
+    (`_settle_redrive_group(refund=…)`)."""
+    u = _redrive_untried_after(ge)
+    probe_items = {p_["item_index"] for p_ in u["probes"]}
+    keys = set(u["defects"]) | {
+        f"{n['item_index']}:{k}" for n in live
+        if n.get("kind") == "unmet_item" and n.get("item_index") in probe_items
+        for k in n.get("evidence_keys") or ()
+        if str(k).startswith("falsifier:")}
+    back = _redrive_refund_handed(
+        rec, [c for c in charge or () if c["key"] in keys], untried=True)
+    targets = [n for n in live
+               if n.get("kind") == "solution_defect"
+               or (n.get("kind") in ("unmet_item", "keep_both_case")
+                   and isinstance(n.get("probe"), dict))]
+    nothing = bool(live) and len(targets) == len(live) and all(
+        n["key"] in u["defects"] if n.get("kind") == "solution_defect"
+        else n.get("item_index") in probe_items for n in targets)
+    return sorted(back), nothing
+
+
 # --- An existing test that pins text the run moved to the message files ------
 # DESIGN §8 *A case pinning a moved literal gets no round*. Paths and code
 # literals only (DESIGN §12): a message file by its path, a literal by the
@@ -108140,9 +108299,17 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         st, caps, models, efforts, staging, rec, vrec, ge, basis,
         rnd=rnd, gi=gi)
     F = _redrive_apply_set_ruling(F, ge)
+    nothing_tried = False
     if not ge.get("rolled_back"):
+        # Only an attempt spends a target's turn (DESIGN §8 rule 1 *Handing
+        # a round a target is not attempting it*; #1088): a defect its
+        # worker left untried is not driven — the round's later groups that
+        # hold it are handed it — and its key, with an untried probe's, is
+        # handed back.
+        untried = set(_redrive_untried_after(ge)["defects"])
         handed = [n["key"] for n in live
-                  if n["kind"] == "solution_defect"]
+                  if n["kind"] == "solution_defect"
+                  and n["key"] not in untried]
         if handed:
             ge["defects_driven"] = handed
         # Judged in its round on the commit it is kept on, its handed
@@ -108151,10 +108318,17 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         handed = _redrive_judged_in_round(ge, handed)
         rec["defects_driven"] += [
             k for k in handed if k not in rec["defects_driven"]]
+        back, nothing_tried = _redrive_untried_hand_back(
+            rec, ge, live, (rec.get("in_flight") or {}).get("handed"))
+        if back:
+            ge["untried_handed_back"] = back
+        if nothing_tried:
+            ge["attempted_nothing"] = True
     _charge_redrive_time(st, _worker_seconds() - w0)
     await _settle_redrive_group(
         st, rec, staging, rnd, gi, _redrive_group_items(
-            live, after_fail, ge.get("probes_after"), ge))
+            live, after_fail, ge.get("probes_after"), ge),
+        refund=nothing_tried)
     _settle(st, "redrive")
     _save()
     return result()
@@ -108203,12 +108377,22 @@ def _redrive_group_items(live: list[dict], failing: dict | None,
 
 async def _settle_redrive_group(st: "State", rec: dict, staging: Path,
                                 rnd: int, gi: int,
-                                items: dict[str, str]) -> None:
+                                items: dict[str, str], *,
+                                refund: bool = False) -> None:
     """A delivery re-drive group reached its verdict: its in-flight record
     and charge close, and its ledger round ends on staging's HEAD (DESIGN
-    §14 *The round ledger*). The caller's save writes both."""
-    _close_round_charge(
-        st, (rec.pop("in_flight", None) or {}).get("charge"))
+    §14 *The round ledger*). The caller's save writes both. `refund`: a
+    kept group that attempted nothing it was handed
+    (`_redrive_untried_hand_back`) hands its members' round back, once per
+    draw, rather than closing it spent (DESIGN §8 rule 1 *Handing a round a
+    target is not attempting it*; #1088)."""
+    charge = (rec.pop("in_flight", None) or {}).get("charge")
+    if refund:
+        _refund_round_charge(st, charge, reason=(
+            f"(delivery re-drive r{rnd}g{gi}) attempted none of the "
+            "targets it was handed"))
+    else:
+        _close_round_charge(st, charge)
     _close_round(st, "delivery re-drive", f"r{rnd}g{gi}",
                  end_sha=await _branch_head_sha(str(staging)), items=items)
 
@@ -108332,6 +108516,30 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
         for a in w_asked:
             if a.get("answers"):
                 ge.setdefault("defect_answers", {}).update(a["answers"])
+    # Handing a round a target is not attempting it (DESIGN §8 rule 1;
+    # #1088): what it left untried — read from its typed answers and its
+    # self-check's call log — goes back to the same session before anything
+    # of its commit is measured. A worker whose call failed has no session
+    # to resume, and attempted nothing.
+
+    def calls() -> list[dict] | None:
+        return _selfcheck_calls(sc) if sc and sc.get("command") else None
+    if ge["implementer"].get("error"):
+        untried = _redrive_untried_targets(
+            drive["live"], drive["probe_sets"],
+            ge.get("defect_answers") or {}, calls())
+    else:
+        u_asked, untried = await _untried_target_gate(
+            staging, drive["live"], drive["probe_sets"],
+            ge.get("defect_answers") or {}, calls, caps=caps,
+            label=f"delivery re-drive r{rnd} g{gi}", reask=reask)
+        if u_asked:
+            ge["untried_reasks"] = u_asked
+            for a in u_asked:
+                if a.get("answers"):
+                    ge.setdefault("defect_answers", {}).update(a["answers"])
+    if untried["defects"] or untried["probes"]:
+        ge["untried"] = untried
     branch = _compute_run_branch(st.run_id)
     unclean = await _clean_tree_gate(
         staging, caps=caps, label=f"delivery re-drive r{rnd} g{gi}",
@@ -112123,8 +112331,9 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     finished re-decision of the tree that ships, else the latest finished
     one, else `_final`). It runs when they are
     not empty and either that judgment's tree is not the tree that ships or
-    a kept re-drive group was handed one of them since it was made (still in
-    `delivery_redrive.defects_driven`), whatever that round committed; or
+    a kept re-drive group attempted one of them since it was made (still in
+    `delivery_redrive.defects_driven`, which an untried defect never joins,
+    #1088), whatever that round committed; or
     when the review of the tree that ships has a verified finding the first
     review did not make (`_shipped_review_new_findings`).
 
@@ -112871,7 +113080,8 @@ def _round_draw_stands(st: "State", path: list, n: int) -> bool:
     return got is not None and int(got[0].get(got[1]) or 0) >= int(n)
 
 
-def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
+def _refund_round_charge(st: "State", ident: str | None, *,
+                         reason: str | None = None) -> list[str]:
     """Hand back the charge of a round a crash interrupted before its
     verdict — the one refund path of every round-charged loop. Each draw is
     handed back once: a draw already handed back (`round_refunds`), or whose
@@ -112883,7 +113093,11 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
     (`{path, equals}`: the state value that stands for its round having no
     verdict yet) no longer holds was decided, and is closed spent.
     Idempotent: a record already settled is gone. Returns the draws handed
-    back; the caller saves."""
+    back; the caller saves. `reason`, when given, is why a round that
+    reached its verdict is handed back by the same once-per-draw bound (a
+    kept delivery re-drive group that attempted nothing, DESIGN §8 rule 1
+    *Handing a round a target is not attempting it*; #1088): it words the
+    log in place of the interruption."""
     charges = st.data.get("round_charges")
     rec = charges.get(ident) if ident and isinstance(charges, dict) else None
     if not isinstance(rec, dict):
@@ -112901,8 +113115,10 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
         did = _round_draw_id(c["path"], int(c["n"]))
         got = _round_counter_box(st.data, list(c["path"]))
         if did in refunds and not paused:
-            _log_refund_once(st, f"  round {did} was interrupted again — its "
-                             "charge stays spent")
+            _log_refund_once(st, f"  round {did} "
+                             + (f"{reason}, and was handed back once already"
+                                if reason else "was interrupted again")
+                             + " — its charge stays spent")
             continue
         if got is None or int(got[0].get(got[1]) or 0) != int(c["n"]):
             # A later draw moved the counter and stays spent (refunds run
@@ -112916,8 +113132,9 @@ def _refund_round_charge(st: "State", ident: str | None) -> list[str]:
                              "uncounted")
             continue
         refunds[did] = now()
-        _log_refund_once(st, f"  round {did} was interrupted before it "
-                         "reached a verdict — its charge is handed back")
+        _log_refund_once(st, f"  round {did} "
+                         + (reason or "was interrupted before it reached a "
+                            "verdict") + " — its charge is handed back")
     if not refunds:
         st.data.pop("round_refunds", None)
     _round_refunded(st, rec, back)

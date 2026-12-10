@@ -15684,3 +15684,37 @@ test's group shows `added_test_breach == ["src/parse.test.ts (a test this run
 added)"]`). Mutations: the licence's solution-defect branch removed — 3 fail;
 an undecided defect handed anyway — 1 fails; the decision step reading no
 rows — 5 fail; the `in_run_test` answer ignored — 1 fails.
+
+## Handing a round a target is not attempting it (#1088)
+
+`tests/test_redrive_untried_targets.py` (DESIGN §8 *Delivery re-drive* rule
+1, *Handing a round a target is not attempting it*): the real
+`_run_delivery_redrive` on the solution-defect World
+(`tests/test_solution_defect_driven_once.py`), real git, State and round
+ledger; only `claude_p` (and the session id the re-ask resumes) stubbed. A
+group whose worker answers its handed defect `not_attempted` is re-asked
+once in its own session (sid `…-untried1`), recorded in `untried_reasks`;
+still untried, the defect is not driven, its key leaves `defects_handed`
+once (`handed_refunds` `<key>@1`), the round's next group holding it is
+handed it and drives it, and the group that attempted nothing has its
+member's round draw handed back (`redrive_rounds` 0). A defect with no
+answer at all is untried the same way; a re-ask that answers it `fixed`
+drives it in the same group; a defect answered `fixed` is never re-asked
+(the control). Three unit tests pin `_redrive_untried_targets` (typed
+answers, and a self-check call log in which a call naming no file runs
+every probe), the once-per-draw hand-back of defect and falsifier evidence
+keys, and that only a group whose every handed target is an untried defect
+or probe attempted nothing. With origin/main's `leerie.py`, 6 of the 7 fail
+(the `fixed` control passes). Mutations: `untried_target_reasks` 0 — 3
+fail; the verdict's untried filter removed — 2 fail; the round refund
+turned off — 1 fails.
+
+Harnesses whose stub worker returned no typed answer now say what their
+worker does: a stub that commits a defect's fix answers it `fixed`
+(`attempted_handed_targets` in `tests/conftest.py`, `World.defect_answer`).
+The shipped-tree harness (`tests/test_defect_standing_from_shipped_tree.py`)
+has the re-drive claim `already_fixed` exactly the defects whose fix is in
+the file (`_run(claims=)`, default), answers those claims' questions from
+the code and records their draws as `intent_resolver/redrive-claim`, so a
+test's own `resolve` and counts stay on the claim it decides; tests about a
+round's answers alone pass `claims=()` and `move=True`.
