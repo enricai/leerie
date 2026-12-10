@@ -5944,7 +5944,17 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   passes it on each placed run and adds every run's paths. Only
   `_falsifier_gates` asks for it. The
   readers take the bytes: `_runner_report_cases(kind, report: bytes |
-  None, tree=None, *, class_files=True)`,
+  None, tree=None, *, class_files=True)` (each case's `message` stored
+  through `_case_message(message, file)`: cut to `_CASE_MESSAGE_MAX` (4000)
+  characters, and when the cut copy names no `<file>:<N>` of the case's own
+  file but the whole message does, its first such frame — the path token
+  ending `<file>:<N>`, found by `_evidence_frame`, the one frame pattern
+  `_evidence_line` also reads — ends the kept copy, so `_evidence_line` of
+  the stored message is that of the whole message; a JUnit case with no
+  file of its own keeps the frame of `_junit_class_frame_file(classname,
+  message)`, the longest dotted prefix of its class the message names as
+  `<prefix as a path>.<ext>:<N>`, its row's `file` and ID unchanged; DESIGN
+  §8 *An excuse needs evidence code ties to that case*),
   `_runner_report_failing_ids(kind, report, tree)`,
   `_runner_report_file_durations(kind, report, tree=None)`,
   `_parse_runner_report(kind, report, tree)` (JUnit through
