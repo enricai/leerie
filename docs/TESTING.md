@@ -5884,6 +5884,28 @@ test for that part:
 On origin/main the launcher case fails on the staged `refreshToken`, and the
 `_invoke` cases fail because `_HOST_LOGIN` does not exist.
 
+## A start the CLI refused is no worker output (#1095)
+
+`tests/test_startup_refusal.py` pins DESIGN §6 *A start the CLI refused is no
+worker output*, on the real `claude_p` with only `_invoke` stubbed (the #949
+harness below, imported from `tests/test_refused_login_waits_for_relay.py`),
+fed the verbatim #1095 envelope (`error_during_execution`, `num_turns: 0`, no
+`result`, the message in `errors`, `startup_failure_reason:
+org_config_refused`):
+
+- with the relay staging a later login: run again on it, its result returned,
+  two spawns and no schema re-prompt between them;
+- with no relay: `TerminalAuthFailure` whose message is the CLI's `errors`
+  sentence, after one spawn (main spawned twice and raised a schema
+  `WorkerError`);
+- a refused start for another cause (`cwd_unavailable`): `WorkerError` "claude
+  refused to start the session (cwd_unavailable): …" after one spawn;
+- `_classify_failure_kind`: `startup:auth`, `startup:cwd_unavailable`,
+  `startup:unknown` (no typed cause), and `api_error` for a session that ran
+  (`num_turns: 7`) or a `_leerie_synthetic` envelope;
+- `_is_terminal_auth_failure` decides on the typed cause when no marker
+  matches the message, and reads the message from `errors`.
+
 ## A refused login is terminal only once the relay has had its chance (#949)
 
 `tests/test_refused_login_waits_for_relay.py` pins DESIGN §6 *A refused login
