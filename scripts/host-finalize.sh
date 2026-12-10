@@ -1684,8 +1684,11 @@ _host_finalize_workspace() {
     echo "leerie: error: cannot read repo_merge_order of $run_dir/state.json; nothing delivered" >&2
     return 1
   fi
-  # n and i count the changed repositories only, in merge order.
-  local _cord=""
+  # n and i count the changed repositories only, in the recorded merge order.
+  # `[i/n]` is a place in that order, so a changed repository the order does
+  # not name leaves no title numbered: a number the run did not decide would
+  # read as a merge order.
+  local _cord="" _unplaced=""
   while IFS= read -r _a; do
     [ -n "$_a" ] || continue
     case " $all_changed " in *" $_a "*) _cord="$_cord$_a
@@ -1696,12 +1699,12 @@ _host_finalize_workspace() {
     case "
 $_cord" in *"
 $_a
-"*) ;; *) _cord="$_cord$_a
-" ;; esac
+"*) ;; *) _unplaced=1 ;; esac
   done
   # `grep -c` exits 1 on a count of 0 (no repository changed), which under
   # the launcher's `set -e` would end it here.
   _on="$(printf '%s' "$_cord" | grep -c . || true)"
+  [ -z "$_unplaced" ] || _on=0
   # Deliver in merge order, then any changed repository the order omits.
   while IFS= read -r _a; do
     [ -n "$_a" ] || continue
@@ -1739,7 +1742,8 @@ $_a
         continue
       fi
       [ -n "$_pr" ] || continue
-      ( USER_REPO="$checkout"; _HOST_FINALIZE_ALIAS="$_a"; _host_finalize_refresh_pr "$run_json" )
+      # Scoped to the call: bash restores both once the function returns.
+      USER_REPO="$checkout" _HOST_FINALIZE_ALIAS="$_a" _host_finalize_refresh_pr "$run_json"
     done
   fi
   [ "$deliver_rc" -eq 0 ] || rc=1

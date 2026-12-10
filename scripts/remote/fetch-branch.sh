@@ -144,7 +144,7 @@ for name in os.listdir(runs_dir):
         continue
     if not d.get("finished_at"):
         continue
-    # A run.json written before the `repos` map holds the fields flat.
+    # A run.json written before the repos map holds the fields flat.
     repos = d.get("repos") or {"": d}
     entries = [r for r in repos.values() if isinstance(r, dict)]
     if entries and all(r.get("pushed_at") for r in entries):

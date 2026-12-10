@@ -1,10 +1,10 @@
 """The stage-2 boundary of a run of several repositories (IMPLEMENTATION
-§0.5 *Stage 2: the boundary at N>1*): what is not delivered is recorded
-unavailable, never passed, and the outcome claims no verified delivery."""
+§0.5 *Stage 2: the boundary at N>1*), as stages 3 and 4 left it: every step
+runs per repository, and the outcome is decided from the verdicts as at N=1
+(*Stage 3*, **The outcome at N>1**) — `done` only when every one holds."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import types
 from pathlib import Path
 
@@ -23,14 +23,15 @@ def _state(tmp_path, **data):
 
 
 @pytest.mark.parametrize("any_commits,data,expected", [
-    (True, {}, "unconverged"),
+    (True, {}, "done"),
+    (True, {"subtask_status": {"s1": "unconverged"}}, "unconverged"),
     (False, {}, "no_work"),
     (False, {"subtask_status": {"s1": "unconverged"}}, "unconverged"),
     (False, {"unclean_trees": {"conformer:s1": {
         "worker": "conformer", "where": "s1", "lines": [" M a"]}}},
      "unconverged"),
 ])
-def test_outcome_at_n_over_one_is_never_done(
+def test_outcome_at_n_over_one_is_decided_from_its_verdicts(
         leerie, two_repos, tmp_path, any_commits, data, expected):
     st = _state(tmp_path, **data)
     assert leerie._decide_outcome(st, any_commits=any_commits) == expected

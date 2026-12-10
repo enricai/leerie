@@ -133,7 +133,18 @@ def test_host_finalize_with_no_push_brings_back_and_delivers_nothing(ws, known):
     assert "repository alpha: unchanged" not in r.stderr
     after = _run_json(run_dir)
     after.pop("brought_back")
-    assert after == before                  # nothing pushed, no PR recorded
+    # Nothing pushed, no PR recorded; beta, with no commit past its base,
+    # is recorded unchanged for the outcome line, and alpha is not.
+    repos = after.pop("repos")
+    assert repos["beta"] == {"unchanged": "true"}
+    assert after == before
+    if known == ALIASES:
+        assert set(repos) == {"beta"}
+    else:                                   # alpha's checkout is unknown
+        assert repos["alpha"]["push_error"].startswith(
+            "no checkout of repository alpha is known on this host")
+        assert not repos["alpha"].get("pushed_at")
+        assert not repos["alpha"].get("pr_url")
 
 
 # --- the launcher's verbs on such a run --------------------------------------

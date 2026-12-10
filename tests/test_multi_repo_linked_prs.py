@@ -5,7 +5,7 @@ Titles carry `[i/n]`, the repository's position in `repo_merge_order`
 (`_host_finalize_link_prs`) rewrites each body with the sibling table, a
 `Depends-On:` line naming the PR merged just before it, the merge order, its
 reverse as the revert order, and the provider compatibility note (expand
-before contract). Written, not run.
+before contract).
 """
 from __future__ import annotations
 
@@ -36,8 +36,8 @@ def _body(ws, alias: str) -> str:
 def test_titles_carry_position_in_merge_order_for_two_repos(tmp_path):
     ws = _workspace(tmp_path, ["api", "web"], order=["api", "web"])
     assert _finalize(ws).returncode == 0
-    assert _title(ws, "api") == "leerie: [1/2] the task (api)"
-    assert _title(ws, "web") == "leerie: [2/2] the task (web)"
+    assert _title(ws, "api") == "leerie: [1/2] the api change (api)"
+    assert _title(ws, "web") == "leerie: [2/2] the web change (web)"
 
 
 def test_titles_follow_repo_merge_order_not_alias_order(tmp_path):
@@ -51,13 +51,24 @@ def test_single_repo_merge_order_gets_no_prefix(tmp_path):
     ws = _workspace(tmp_path, ["api", "web"], changed=["api"], order=["api"])
     assert _finalize(ws).returncode == 0
     t = _title(ws, "api")
-    assert "[" not in t and t == "leerie: the task (api)"
+    assert "[" not in t and t == "leerie: the api change (api)"
 
 
 def test_no_recorded_order_gets_no_prefix(tmp_path):
     ws = _workspace(tmp_path, ["api", "web"])
     assert _finalize(ws).returncode == 0
-    assert "[" not in _title(ws, "api") and "[" not in _title(ws, "web")
+    assert _title(ws, "api") == "leerie: the api change (api)"
+    assert _title(ws, "web") == "leerie: the web change (web)"
+
+
+def test_an_order_that_omits_a_changed_repo_numbers_no_title(tmp_path):
+    """`lib` changed but the recorded order names only `api` and `web`: no
+    title gets a place the run did not decide (`[1/2]`, `[2/2]` beside a
+    third PR), and every repository is still delivered."""
+    ws = _workspace(tmp_path, ["api", "lib", "web"], order=["api", "web"])
+    assert _finalize(ws).returncode == 0
+    for a in ("api", "lib", "web"):
+        assert _title(ws, a) == f"leerie: the {a} change ({a})"
 
 
 def test_pass_two_body_has_sibling_table_with_pr_urls(tmp_path):
@@ -104,7 +115,7 @@ def test_original_body_is_kept_above_the_linked_section(tmp_path):
     ws = _workspace(tmp_path, ["api", "web"], order=["api", "web"])
     assert _finalize(ws).returncode == 0
     body = _body(ws, "api")
-    assert body.index("## Task") < body.index(BEGIN)
+    assert body.index("what the api change does") < body.index(BEGIN)
 
 
 def test_single_repo_order_gets_no_linked_section(tmp_path):

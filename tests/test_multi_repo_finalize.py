@@ -16,6 +16,7 @@ These drive the real script with real git; only `gh` and the rebaser's
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
 import subprocess
@@ -23,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import HAS_JQ
+from tests.conftest import HAS_JQ, run_git_out
 from tests.test_host_finalize_rebase import (
     HOST_FINALIZE_SH, REPO_ROOT, _make_stub_bin, _make_stub_python3,
 )
@@ -42,6 +43,8 @@ LEERIE = REPO_ROOT / "leerie"
 _GH = r'''
 d="__BIN__"
 echo "$*" >> "$d/gh.calls"
+# The checkout each call is made against (gh finds it by GIT_WORK_TREE).
+echo "$1 $2 $3 ${GIT_WORK_TREE:-}" >> "$d/gh.worktrees"
 case "$1 $2" in
   "auth status")
     host=""; while [ $# -gt 0 ]; do [ "$1" = "--hostname" ] && host="$2"; shift; done
@@ -58,9 +61,14 @@ case "$1 $2" in
   "pr view")
     url="$3"; alias="$(printf '%s' "$url" | sed 's#.*/o/\([a-z0-9-]*\)/pull.*#\1#')"
     case "$*" in
+      *isDraft*)
+        draft=false; grep -q -- --draft "$d/pr-create.$alias" && draft=true
+        jq -Rs --argjson dr "$draft" '{body: ., isDraft: $dr}' < "$d/body.$alias" ;;
       *state*) echo OPEN ;;
       *) cat "$d/body.$alias" ;;
     esac ;;
+  "pr ready")
+    echo "$3" >> "$d/ready" ;;
   "pr edit")
     url="$3"; alias="$(printf '%s' "$url" | sed 's#.*/o/\([a-z0-9-]*\)/pull.*#\1#')"
     cat > "$d/body.$alias" ;;
@@ -69,10 +77,7 @@ esac
 '''
 
 
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(cwd), "-c", "user.email=t@x", "-c", "user.name=t",
-         *args], check=True, capture_output=True, text=True).stdout.strip()
+_git = functools.partial(run_git_out, config=("user.email=t@x", "user.name=t"))
 
 
 def _workspace(tmp_path: Path, aliases: list[str], *, changed: list[str] | None = None,
@@ -119,7 +124,12 @@ def _workspace(tmp_path: Path, aliases: list[str], *, changed: list[str] | None 
     if order is not None:
         state["repo_merge_order"] = order
     (run_dir / "state.json").write_text(json.dumps(state))
-    run = {"repos": {a: {} for a in aliases}, "pr_title": "the task"}
+    # Each repository's own PR text, as `_compose_pr_via_llm` writes it at
+    # N>1; a run-level flat title is no repository's and must not be read.
+    run = {"repos": {a: {"pr_title": f"the {a} change",
+                         "pr_body": f"what the {a} change does"}
+                     for a in aliases},
+           "pr_title": "a flat title no repository owns"}
     if outcome:
         run["outcome"] = outcome
     (run_dir / "run.json").write_text(json.dumps(run))
@@ -357,11 +367,82 @@ def test_outcome_line_when_everything_landed_or_nothing_did(tmp_path):
     assert out == "landed: none; not landed: a,b"
 
 
-def test_launcher_skips_host_finalize_only_when_every_repo_landed():
-    src = LEERIE.read_text()
-    assert '*"not landed: none") _fin_skip=true' in src
-    assert "every repository already landed; nothing to retry" in src
-    assert 'host_finalize "$_fin_run_dir"; _fin_rc=$?' in src
+def test_a_finalize_after_every_repo_landed_delivers_nothing_again(tmp_path):
+    ws = _workspace(tmp_path, ["api", "web"], order=["api", "web"])
+    assert _finalize(ws).returncode == 0
+    first = _run_json(ws)
+    r = _finalize(ws)
+    assert r.returncode == 0, r.stderr
+    for a in ("api", "web"):
+        assert f"repository {a}: already landed; skipping" in r.stderr
+        assert (ws["bin"] / f"pr-create.{a}").read_text().count("pr create") == 1
+        assert _run_json(ws)["repos"][a]["pushed_at"] == first["repos"][a]["pushed_at"]
+    assert "every changed repository already landed; nothing to retry" in r.stderr
+    assert "attempting rebase" not in r.stderr
+
+
+def test_a_re_decided_outcome_refreshes_each_repos_own_pr(tmp_path):
+    """After the PRs opened as drafts, the run's outcome was re-decided:
+    each repository's open PR gets the new end state in place of the one it
+    was opened with, through its own checkout, and is marked ready."""
+    ws = _workspace(tmp_path, ["api", "web"], order=["api", "web"],
+                    outcome="unconverged")
+    assert _finalize(ws).returncode == 0
+    run = _run_json(ws)
+    run["outcome"] = "done"
+    run["pr_end_state"] = "## End state\n\nevery required item holds"
+    for a in ("api", "web"):
+        run["repos"][a]["pr_refresh"] = {
+            "end_state_was": f"what the {a} change does", "outcome": "done"}
+    (ws["run_dir"] / "run.json").write_text(json.dumps(run))
+    r = _finalize(ws)
+    assert r.returncode == 0, r.stderr
+    calls = (ws["bin"] / "gh.worktrees").read_text().splitlines()
+    for a in ("api", "web"):
+        url = f"https://github.com/o/{a}/pull/1"
+        body = (ws["bin"] / f"body.{a}").read_text()
+        assert "every required item holds" in body
+        assert f"what the {a} change does" not in body
+        assert f"pr edit {url} {ws['checkouts'][a]}" in calls
+        assert _run_json(ws)["repos"][a].get("pr_refresh") is None
+    assert (ws["bin"] / "ready").read_text().split() == [
+        "https://github.com/o/api/pull/1", "https://github.com/o/web/pull/1"]
+
+
+def _outcome_of(ws: dict) -> str:
+    return subprocess.run(
+        ["jq", "-r", _launcher_outcome_line({}), str(ws["run_dir"] / "run.json")],
+        capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_outcome_line_lists_an_unchanged_repo_apart_from_an_undelivered_one(
+        tmp_path):
+    """`lib` has nothing past its base; `web` changed but its push was
+    refused. Only `lib` is unchanged."""
+    ws = _workspace(tmp_path, ["api", "lib", "web"], changed=["api", "web"],
+                    order=["api", "lib", "web"])
+    hook = ws["origins"]["web"] / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    assert _finalize(ws).returncode != 0
+    assert _run_json(ws)["repos"]["lib"]["unchanged"] == "true"
+    assert _outcome_of(ws) == "landed: api; not landed: web; unchanged: lib"
+
+
+def test_a_repo_with_no_pr_text_gets_the_fallback_body_and_end_state(tmp_path):
+    ws = _workspace(tmp_path, ["api", "web"], order=["api", "web"])
+    run = _run_json(ws)
+    del run["repos"]["web"]["pr_body"]
+    run["pr_end_state"] = "## End state\n\nthe run's end state"
+    (ws["run_dir"] / "run.json").write_text(json.dumps(run))
+    assert _finalize(ws).returncode == 0
+    web = (ws["bin"] / "body.web").read_text()
+    assert "Repository: `web`" in web
+    assert "the run's end state" in web
+    # A body the writer composed is sent as written, with no second end state.
+    api = (ws["bin"] / "body.api").read_text()
+    assert api.startswith("what the api change does")
+    assert "the run's end state" not in api
 
 
 def test_fly_and_ec2_die_for_a_multi_repo_run():

@@ -354,7 +354,8 @@ def _a_run(state: Path, run_id: str, repo: dict | None = None,
     d.mkdir()
     (d / "run.json").write_text(json.dumps(
         {"run_id": run_id, "working_branch": "main",
-         "repos": {"repo": {"branch": f"leerie/runs/{run_id}", **repo}},
+         "repos": {"repo": {"branch": f"leerie/runs/{run_id}",
+                            **(repo or {})}},
          **fields}))
     return d
 

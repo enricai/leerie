@@ -18,45 +18,17 @@ from tests.fly_stub import make_fake_flyctl
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FETCH_SH = REPO_ROOT / "scripts" / "remote" / "fetch-branch.sh"
 
-# Python snippet that the real fetch-branch.sh sends to the machine to
-# discover the completed run-id.  We replicate its logic in the stub.
-# Keep this in lockstep with scripts/remote/fetch-branch.sh's discover
-# script (Step 1) — the no_push fourth-line output lets Step 2 skip the
-# bundle fetch for cleared-but-empty terminal-state runs (DESIGN §8).
-_DISCOVER_SNIPPET = """\
-import os, json, sys
-runs_dir = RUNS_DIR_PLACEHOLDER
-if not os.path.isdir(runs_dir):
-    sys.exit(1)
-best = None
-best_mtime = 0
-for name in os.listdir(runs_dir):
-    rj = os.path.join(runs_dir, name, "run.json")
-    if not os.path.isfile(rj):
-        continue
-    try:
-        d = json.load(open(rj))
-    except Exception:
-        continue
-    if not d.get("finished_at"):
-        continue
-    repos = d.get("repos") or {}
-    entries = [r for r in repos.values() if isinstance(r, dict)]
-    if entries and all(r.get("pushed_at") for r in entries):
-        continue
-    mtime = os.stat(rj).st_mtime
-    if mtime > best_mtime:
-        best_mtime = mtime
-        best = (name, (entries[0].get("branch") if entries else "") or "", d.get("working_branch", ""),
-                "true" if d.get("no_push") else "false")
-if best is None:
-    print("ERROR: no completed unpushed run found on machine")
-    sys.exit(1)
-print(best[0])
-print(best[1])
-print(best[2])
-print(best[3])
-"""
+def _discover_snippet() -> str:
+    """The discovery script fetch-branch.sh sends to the machine (Step 1),
+    read from the script itself so the stub runs the shipped code, not a
+    copy of it; its in-machine runs path is the placeholder the stub
+    rewrites. The no_push fourth-line output lets Step 2 skip the bundle
+    fetch for cleared-but-empty terminal-state runs (DESIGN §8)."""
+    src = FETCH_SH.read_text()
+    start = src.index("discover_output=\"$(_fetch_machine_exec python3 -I -c '")
+    body = src[src.index("\n", start) + 1:src.index("\n' 2>\"$_discover_err\")", start)]
+    assert '"/work/.leerie/runs"' in body, body
+    return body.replace('"/work/.leerie/runs"', "RUNS_DIR_PLACEHOLDER") + "\n"
 
 
 def _flyctl_stub(
@@ -83,7 +55,7 @@ def _flyctl_stub(
     # Write the discovery helper script as a separate file to avoid quoting
     # nightmares when embedding multi-line Python in a bash heredoc.
     discover_py = tmp_path / "_discover_helper.py"
-    snippet = _DISCOVER_SNIPPET.replace(
+    snippet = _discover_snippet().replace(
         "RUNS_DIR_PLACEHOLDER", repr(str(machine_runs_dir))
     )
     discover_py.write_text(snippet)
