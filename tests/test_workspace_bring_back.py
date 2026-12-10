@@ -121,12 +121,14 @@ def test_each_repository_has_its_own_unsettled_commits(ws):
 
 
 @pytest.mark.parametrize("known", [ALIASES, ("beta",)])
-def test_host_finalize_brings_back_and_delivers_nothing(ws, known):
+def test_host_finalize_with_no_push_brings_back_and_delivers_nothing(ws, known):
     run_dir, users, tips = ws
+    (run_dir / "run.json").write_text(json.dumps(
+        {"run_id": RUN_ID, "branch": BRANCH, "no_push": True}))
     before = _run_json(run_dir)
     r = _call("host_finalize", run_dir, {a: users[a] for a in known})
     assert r.returncode == (0 if known == ALIASES else 1), r.stderr
-    assert "stage 4" in r.stderr
+    assert "stage 4" not in r.stderr
     assert "repository beta: unchanged" in r.stderr
     assert "repository alpha: unchanged" not in r.stderr
     after = _run_json(run_dir)
@@ -155,11 +157,14 @@ def launched(ws, tmp_path_factory: pytest.TempPathFactory):
     return state, moved, users, tips
 
 
-def test_the_finalize_verb_brings_back_and_delivers_nothing(launched):
-    state, _run_dir, users, tips = launched
+def test_the_finalize_verb_with_no_push_brings_back_and_delivers_nothing(
+        launched):
+    state, run_dir, users, tips = launched
+    (run_dir / "run.json").write_text(json.dumps(
+        {"run_id": RUN_ID, "branch": BRANCH, "no_push": True}))
     r = _launcher(state, users, "finalize", RUN_ID)
     assert r.returncode == 0, r.stderr
-    assert "lands in stage 4" in r.stderr
+    assert "stage 4" not in r.stderr
     for alias, user in users.items():
         assert _ref(user) == tips[alias]
 

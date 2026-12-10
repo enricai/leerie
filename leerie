@@ -4859,7 +4859,7 @@ for line in out:
       exit 1
     fi
     # A run over more than one repository: host_finalize brings every run
-    # branch back, says delivering it lands in stage 4 and reaches no remote.
+    # branch back, rebases, pushes and opens a pull request per repository.
     # Nothing below applies to it: it has no one checkout, push record or
     # run branch to test, and no remote machine ran it.
     if _host_run_is_workspace "$_fin_run_dir/state.json"; then
@@ -12308,8 +12308,8 @@ fi
 _ran_run_id=""
 [ "$RUNTIME" != "local" ] || _read_ran_run_id
 # A run over more than one repository, whatever this command line says about
-# pushing: host_finalize brings its run branches back, says delivering it
-# lands in stage 4 and reaches no remote.
+# pushing: host_finalize brings its run branches back and delivers it
+# delivers each changed repository separately.
 if [ "$container_rc" -eq 0 ] && [ -n "$_ran_run_id" ] \
    && _host_run_is_workspace "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id/state.json"; then
   # shellcheck disable=SC1091
