@@ -20229,6 +20229,48 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    existing test pins broken — their keys stayed spent, and the later
    rounds skipped them for `budget`, with 3,461 and 7,728 of 14,400
    re-drive seconds spent. Both runs ended `unconverged` on them.
+   A defect's fix that breaks a pinned case is one question (#1001).
+   Whether the task requires changing what an existing test pins was
+   decided twice, from inputs that never met: the task-contradiction judge
+   (*Every broken pinned case is judged against the task before anything
+   restores it*) saw the case and the task but never the defect whose fix
+   broke it, and the set-aside resolver (§9) saw the defect but never the
+   case. Each restoring round became a refused set-aside, each removing
+   round was rolled back for the case, and the re-decision found the same
+   defect under a new key each time, so the per-key bound above never
+   applied. So the pair is one adjudication. A group's base-form check
+   hands the judge, for each case its commit broke, the solution defects
+   the group was handed: each defect's concrete case and why it ships a
+   defect, which for a refused set-aside is the resolver's own answer. The
+   judge's input and its verdict's key carry them, so no verdict given
+   without them is reused, and a defect's required item may stand for the
+   case's other side as a rolled-back keep-both round's item does (the
+   tie is the measured break). `exclusive` moves the case to
+   `task_required` before the verdict reads it, so the fix is kept. Any
+   other verdict rolls the group back as before, and the pair is recorded
+   **by the case** (`delivery_redrive.defect_case_rollbacks[<case>]`: the
+   round, the group, its start and commit, the defects, the verdict). A
+   later solution defect with one of those defects' keys, or on a file one
+   of them named (the re-decision re-finds a defect under a new key), is
+   that pair's, read at each group's start since a rollback earlier in the
+   same round may have recorded it: its note carries the case, its test
+   file and the verdict (the joint behaviour both can hold, as the judge
+   states it), and its group is driven on the keep-both escalation. The set-aside resolver's question
+   whether the task requires resolving a finding on that file carries the
+   same case and verdict, which are part of the question, so an answer
+   given without them is not reused (a claim that the code lacks the
+   defect is asked of the code, as before). A second recorded rollback of the same case, under any defect
+   key, is a declared conflict naming both sides (`conflicts`, its
+   `defect_case`), and no solution defect with those keys or on those files
+   is handed to a group again, whatever budget its owners have left. Linking by the typed file is coarse: an unrelated defect on
+   the same file after a conflict is not driven either; it stays a
+   residual defect, so the run's outcome still names it. Measured (#1001,
+   leerie 0.113.201): two pinned cases alternated over seven rounds, about
+   3 h, the judge answered `both_can_hold` three times on one case while
+   the resolver ruled "the old test is no reason" on the code that kept it,
+   and no conflict was ever declared. No bench measured the judge's or the
+   resolver's answers with the other side shown; the bound holds whatever
+   they answer.
    The same audit had read the outcome "found by the final conformance
    decided again there after a later step moved the run branch" as a step
    after the re-drive introducing them. In every one of its re-drives that
@@ -24748,8 +24790,10 @@ required items rolled back is evidence about the case*, below).
 
 One verdict per case and evidence: it is kept in
 `task_contradiction_verdicts`, keyed by the case, its failing line, the base,
-the task and the evidence of rolled-back keep-both rounds (none for most
-cases), and reused by every later check (a call that failed is asked again).
+the task, the evidence of rolled-back keep-both rounds and the solution
+defects whose fix broke the case (*Delivery re-drive* rule 8 *A defect's fix
+that breaks a pinned case is one question*; none of either for most cases),
+and reused by every later check (a call that failed is asked again).
 So a run pays one judge call per broken pinned case, and one more per round
 that adds evidence.
 
