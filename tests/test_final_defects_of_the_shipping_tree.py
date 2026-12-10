@@ -249,9 +249,7 @@ def _set_aside_env(env, *, still_unmet: bool):
     # runs; the re-drive then moves the branch.
     st.data["conformance"] = {"_final": {
         "result": _clean_result(), "warnings": [], "blocked": False,
-        "tree_sha": pre_tree, "round_starts": [],
-        "end_sha": leerie._shipping_commit(st),
-        "residual_defects": [DEFECT]}}
+        "tree_sha": pre_tree, "residual_defects": [DEFECT]}}
     st.save()
     shipping = _redrive_fixes(env)
     ship_tree = leerie._shipping_tree(st)

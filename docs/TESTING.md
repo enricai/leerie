@@ -14411,3 +14411,27 @@ rejected). The set auditor's four quotes are pinned by value:
 `origin/main`'s prompt (the set-auditor test); changing `test_quote`'s stated
 form to `""` reddens both rule tests (mutation). A statement naming no field
 is not checked.
+
+## A final-conformer round's held-out break is rolled back before the next round (#1023)
+
+The final conformer's held-out check ran only after the whole pass, from the
+acceptance gate, which rolled back to the first breaking round's start and
+took every later round with it (run b15-1009: rounds 1 and 2, ~1h42m, thrown
+away). `tests/test_final_conformer_held_out_flip.py` (5 tests) drives the
+real `_run_final_conformance` and `_run_acceptance_gate` on real git and real
+pytest held-out sets; only the conformer and repair (`claude_p`), the
+build/lint/test axes, B* reruns and the set audit are stubbed, and every held-out
+evaluation is recorded by label and commit. Pinned by value: round 0 breaking
+sets 2-5 is rolled back on its own commit (`round_rollbacks` row with reason,
+`broke_heldout_case`, `pre_sha` the start, `post_sha` round 0's commit), its
+post-measurement never runs (axis labels `["final-pre", "final-post"]` for the
+whole pass), round 1's commit has the pass's start as its parent and its file
+reaches the gate; evaluations are exactly `conformer-start`, `conformer-r0`,
+`conformer-r1`, and the gate's `initial` is round 1's verdict taken from the
+record (no `gate-initial` evaluation). A harmless round is kept; only a
+breaking round 1 goes, to round 0's commit, whose verdict is not measured again;
+no sets, or no committing round, evaluates nothing.
+`tests/test_settled_bring_back.py::test_the_final_conformer_held_out_rollback_writes_ahead`
+pins that the reset's target is on disk as `rewind` when the reset runs. Three
+of the five fail on the base commit; disabling the rollback (`if False and
+broken`) fails two.
