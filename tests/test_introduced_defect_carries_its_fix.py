@@ -78,13 +78,14 @@ def test_a_defect_in_a_kept_fixs_lines_is_handed_with_that_fix(
     assert rec["defects_introduced"][new_key] == [
         {"round": 1, "group": 0, "pre_sha": r1["pre_sha"],
          "post_sha": r1["post_sha"],
-         "keep_fixed": [rec["defects_cleared"][late_key]]}]
+         "keep_fixed": [rec["defects_cleared"][late_key]],
+         "keep_items": []}]
     # Telemetry: that re-decision names round 1 as NEW's author.
     first_redecision = next(
         x for x in w.st.data["conformance"]["_redecisions"]
         if new_key in (x.get("new_defects") or []))
     assert first_redecision["introduced_by"] == {
-        new_key: [{"round": 1, "group": 0}]}
+        new_key: [{"round": 1, "group": 0, "keep_items": []}]}
 
     first, second = wk.redrives()
     assert "INTRODUCED BY" not in first
@@ -135,7 +136,8 @@ def test_a_cleared_defect_the_author_did_not_answer_fixed_is_no_keep_fixed(
         LATE["explanation"])
     assert rec["defects_introduced"][new_key] == [
         {"round": 1, "group": 0, "pre_sha": r1["pre_sha"],
-         "post_sha": r1["post_sha"], "keep_fixed": []}]
+         "post_sha": r1["post_sha"], "keep_fixed": [],
+         "keep_items": []}]
     entry = _entry(wk.redrives()[1], NEW["explanation"])
     assert entry["introduced_by"] == [{
         "round": 1, "group": 0,

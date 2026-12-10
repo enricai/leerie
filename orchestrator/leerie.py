@@ -96899,13 +96899,15 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
     is handed with that fix*; #980): git blame of those lines in the run's
     own repository names the commits that wrote them, and a group not
     rolled back whose `pre_sha..post_sha` holds one wrote them. Each is
-    `{round, group, pre_sha, post_sha, keep_fixed}`, in the order they
-    landed; `keep_fixed` the rows of the defects that group was handed
+    `{round, group, pre_sha, post_sha, keep_fixed, keep_items}`, in the
+    order they landed; `keep_fixed` the rows of the defects that group was handed
     (`defects_driven`), answered `fixed` (`defect_answers`) and a judgment
     cleared (`defects_cleared`): a defect it answered otherwise its change
     did not fix, and telling the next fixer it did is false (rule 1 *A
-    fixer answers every defect it is handed, typed*; #979). Empty for a row
-    with no file or no lines."""
+    fixer answers every defect it is handed, typed*; #979). `keep_items` the
+    sorted indices of the required items whose confirmed probe that group
+    turned to pass (`probes_after` reads `pass`): its lines carry them too
+    (rule 1; #1034). Empty for a row with no file or no lines."""
     path, lo, hi = _defect_location(row)
     if not path or lo is None or hi is None:
         return []
@@ -96927,7 +96929,11 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
                         cleared[k] for k in ge.get("defects_driven") or []
                         if k in cleared
                         and ((ge.get("defect_answers") or {}).get(k)
-                             or {}).get("answer") == "fixed"]})
+                             or {}).get("answer") == "fixed"],
+                    "keep_items": sorted(
+                        int(i) for i, v in (ge.get("probes_after")
+                                            or {}).items()
+                        if v == "pass")})
     return out
 
 
@@ -96939,6 +96945,146 @@ def _redrive_defect_introducers(rec: dict, key: str) -> list[dict]:
     kept = {(r, g) for r, g, _ in _redrive_kept_groups(rec)}
     return [a for a in (rec.get("defects_introduced") or {}).get(key) or []
             if (a.get("round"), a.get("group")) in kept]
+
+
+def _redrive_defect_keep_items(introduced_by: Iterable[dict],
+                               watched: dict[int, list[dict]],
+                               normalized: list[dict], shown_idx: Iterable,
+                               suite: dict | None) -> list[dict]:
+    """The required items a solution defect's introducing groups made hold
+    in its lines (DESIGN §8 rule 1 *A defect a kept fix wrote is handed with
+    that fix*; #1034): each item of their `keep_items` once, in index order,
+    as `{item_index, item, probes}` — `item` its words, `probes` each of its
+    watched probes (`watched`, `_ratchet_watch`) a fixer may be shown
+    (`_falsifier_shown_probe`, rule 4) as `{dir, file, case_name,
+    assertion_quote, reason, via_browser_suite?, passes_on}`, `passes_on`
+    the commit it was measured passing on."""
+    shown_idx = set(shown_idx)
+    out: list[dict] = []
+    for i in sorted({i for a in introduced_by
+                     for i in a.get("keep_items") or ()}):
+        probes: list[dict] = []
+        for e in watched.get(i) or ():
+            p_ = _falsifier_shown_probe({"falsifier": {"samples": [
+                e["sample"]]}}, shown_idx, suite)
+            if p_ is not None:
+                probes.append({"dir": p_["dir"], "file": p_["file"],
+                               "case_name": p_["case_name"],
+                               "assertion_quote": p_["assertion_quote"],
+                               "reason": p_["reason"],
+                               **({"via_browser_suite": True}
+                                  if p_.get("via_browser_suite") else {}),
+                               "passes_on": str(e.get("sha"))})
+        out.append({"item_index": i, "item": normalized[i]["item"],
+                    "probes": probes})
+    return out
+
+
+def _redrive_keep_probe_sets(notes: Iterable[dict],
+                             taken: Iterable[str]) -> list[dict]:
+    """The watched probes of the items a group's solution defects' lines
+    carry (`keep_items`, `_redrive_defect_keep_items`), as self-check sets
+    whose file is a control (DESIGN §8 rule 1; #1034): `{index:
+    "keep-i<k>-<n>", item_index, dir, defect_files: [], control_files:
+    [file], support_files: [], via_browser_suite?}`, one per probe file not
+    in `taken` (the group's own probes' files) nor listed already — two sets
+    never place one path. Never among `_redrive_probe_sets`: a control is no
+    probe the group was handed, so it reads no `probes_after`."""
+    seen = set(taken)
+    out: list[dict] = []
+    for n in notes:
+        if n.get("kind") != "solution_defect":
+            continue
+        for ki in n.get("keep_items") or ():
+            i = ki["item_index"]
+            for p_ in ki["probes"]:
+                if p_["file"] in seen:
+                    continue
+                seen.add(p_["file"])
+                k = sum(1 for x in out if x["item_index"] == i)
+                out.append({"index": f"keep-i{i}-{k}", "item_index": i,
+                            "dir": p_["dir"], "defect_files": [],
+                            "control_files": [p_["file"]],
+                            "support_files": [],
+                            **({"via_browser_suite": True}
+                               if p_.get("via_browser_suite") else {})})
+    return out
+
+
+def _redrive_defect_keeps(live: Iterable[dict]) -> dict[str, list[int]]:
+    """`{defect_key: [item indices]}`: the `keep_items` of each solution
+    defect note's introducing groups in `live`, the items a fix of that
+    defect must keep met (DESIGN §8 rule 1; #1034). A note with none is
+    absent."""
+    out: dict[str, list[int]] = {}
+    for n in live:
+        if n.get("kind") != "solution_defect":
+            continue
+        got = sorted({i for a in n.get("introduced_by") or ()
+                      for i in a.get("keep_items") or ()})
+        if got:
+            out[n["key"]] = got
+    return out
+
+
+def _redrive_defect_probe_pairs(keeps: dict[str, list[int]],
+                                flipped: dict[int, list[dict]]
+                                ) -> list[dict]:
+    """Each solution defect a group was handed against each flipped probe
+    (`flipped`, item -> the confirmed samples that went from passing to
+    failing on its commit) of an item its lines carry (`keeps`,
+    `_redrive_defect_keeps`): `{defect_key, item_index, probe_key,
+    case_id}`, in trade-pair order. Its trade pair is `(defect_key,
+    "<item_index>:<probe_key>")` (DESIGN §8 rule 1, *A confirmed probe's
+    reading is the task's to settle* point 5; #1034). A flipped sample
+    whose key reads no saved probe pairs with nothing."""
+    out: dict[tuple[str, str], dict] = {}
+    for key, items in keeps.items():
+        for i in items:
+            for smp in flipped.get(i) or ():
+                k = _redrive_probe_key({"falsifier": {"samples": [smp]}})
+                if k.startswith("falsifier:"):
+                    out[(key, f"{i}:{k}")] = {
+                        "defect_key": key, "item_index": i, "probe_key": k,
+                        "case_id": str(smp.get("case_id") or "")}
+    return [out[p] for p in sorted(out)]
+
+
+def _redrive_defect_conflicts(rec: dict, met: list[dict],
+                              trade_pairs: set, *, rnd: int) -> set[str]:
+    """Record a group's defect-against-probe trades (`met`,
+    `_redrive_defect_probe_pairs`) in `trade_pairs` (updated in place, and
+    `rec["trade_pairs"]`); a pair met before and in no conflict yet is a
+    conflict (DESIGN §8 rule 5, rule 1; #1034): one `conflicts` entry per
+    defect, `{pairs, round, reason}`, the reason naming the defect and the
+    item's probe as two readings for a person to decide. Returns the defect
+    keys of the new conflicts."""
+    known = {tuple(p) for c in _redrive_conflicts(rec)
+             for p in c.get("pairs") or []}
+    by_defect: dict[str, list[dict]] = {}
+    for m in met:
+        pair = (m["defect_key"], f"{m['item_index']}:{m['probe_key']}")
+        if pair in trade_pairs and pair not in known:
+            by_defect.setdefault(m["defect_key"], []).append(m)
+        trade_pairs.add(pair)
+    rec["trade_pairs"] = [list(p) for p in sorted(trade_pairs)]
+    for key, ms in sorted(by_defect.items()):
+        reason = (
+            "the delivery re-drive declared a conflict: fixing solution "
+            f"defect {key} turned "
+            + "; ".join(f"required item {m['item_index']}'s confirmed probe "
+                        f"case {m['case_id']}" for m in ms)
+            + " from passing to failing again, after the earlier attempt "
+            "that did so was rolled back — a kept change wrote those lines "
+            "to make that probe pass, and the defect and the probe read "
+            "them two ways with the approaches tried; a person decides, "
+            "and the defect is not driven again")
+        rec["conflicts"].append({
+            "pairs": [[key, f"{m['item_index']}:{m['probe_key']}"]
+                      for m in ms],
+            "round": rnd, "reason": reason})
+        log(f"  WARNING: {reason}")
+    return set(by_defect)
 
 
 def _redrive_defect_rollback_reprieve(rec: dict, live: Iterable[dict], *,
@@ -98193,6 +98339,15 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                      "judge_explanation": str(c.get("explanation") or "")
                      [:_REDRIVE_EVIDENCE_MAX]}
                     for c in n["pinned_cases"]]
+            if n.get("keep_items"):
+                e_["keep_items"] = [
+                    {"item": ki["item"],
+                     "keep_passing": [
+                         {"test_file": p_["file"], "case": p_["case_name"],
+                          "assertion": p_["assertion_quote"],
+                          "passes_on": p_["passes_on"]}
+                         for p_ in ki["probes"]]}
+                    for ki in n["keep_items"]]
             pr_ = n.get("previous_rollback")
             if isinstance(pr_, dict):
                 e_["previous_rollback"] = {
@@ -98338,6 +98493,23 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "still holds: never by undoing or loosening that change back "
             "into the case it fixed. Find the rule that handles both this "
             "concrete case and every `keep_fixed` one.")
+    if any(n.get("keep_items") for n in notes
+           if n["kind"] == "solution_defect"):
+        parts.append(
+            "KEEP ITEMS: a solution_defect with `keep_items` is in lines "
+            "that earlier attempt wrote to make each listed required item "
+            "of the task met: its confirmed probe failed before that change "
+            "and passes now (`keep_passing`, each a test file in your "
+            "self-check, where it must keep passing). This defect and each "
+            "of those items are required of the same lines: a fix that "
+            "removes the defect by making a `keep_passing` probe fail again "
+            "is no fix, and is rolled back. Run your self-check with those "
+            "files before you commit, and find the change that satisfies "
+            "the defect's concrete case and every listed item together; a "
+            "`redecision_changes` change handed with such a defect was "
+            "never run against those probes, so check it against them too. "
+            "If you find none, leave those lines as they are and say why in "
+            "your summary.")
     if any(n["kind"] == "solution_defect" for n in notes):
         # Rule 1 *A fixer answers every defect it is handed, typed* (#979):
         # what it found goes in typed fields, never only in `summary`.
@@ -101053,6 +101225,17 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 rec["contested_probes"].append(c_)
                 log(f"  WARNING: delivery re-drive r{rnd} g{gi}: "
                     + _redrive_contest_text(c_))
+            # A defect handed in lines a kept change wrote to make an
+            # item's probe pass, whose fix turned that probe from passing
+            # to failing: a trade between the two, and the same pair twice
+            # is a conflict (DESIGN §8 rule 1, rule 5; #1034).
+            dvp = _redrive_defect_probe_pairs(
+                _redrive_defect_keeps(live),
+                _ratchet_flipped_samples(rat, _ratchet_watch(st)))
+            if dvp:
+                ge["defect_vs_probe"] = dvp
+            conflicted_defects = _redrive_defect_conflicts(
+                rec, dvp, trade_pairs, rnd=rnd)
             ge["rollback_reason"] = _redrive_rollback_reason(ge)
             await _roll_back_round(
                 st, staging, pre_sha, worker="delivery re-drive",
@@ -101062,9 +101245,13 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 branch=_compute_run_branch(st.run_id))
             ge["rolled_back"] = True
             # No rule of this verdict read the defects it was handed: the
-            # first time, their keys read unhanded again (rule 8; #882).
+            # first time, their keys read unhanded again (rule 8; #882) —
+            # but a defect this verdict found in conflict with an item's
+            # probe gets no reprieve (#1034).
             reprieved = _redrive_defect_rollback_reprieve(
-                rec, live, rnd=rnd, gi=gi, pre_sha=pre_sha,
+                rec, [n for n in live
+                      if n.get("key") not in conflicted_defects],
+                rnd=rnd, gi=gi, pre_sha=pre_sha,
                 commit=post_sha, reason=ge["rollback_reason"])
             if reprieved:
                 ge["defect_rollback"] = reprieved
@@ -101621,13 +101808,18 @@ async def _redrive_continue_paused(leerie_dir: Path, st: "State",
     try:
         try:
             suite = _browser_suite(st)
+            # The same self-check the group was given, its keep items'
+            # controls included (#1034); a drive recorded before them has
+            # none.
+            sc_probes = [*drive["probe_sets"],
+                         *(drive.get("keep_probe_sets") or [])]
             if suite is not None and any(p_.get("via_browser_suite")
-                                         for p_ in drive["probe_sets"]):
+                                         for p_ in sc_probes):
                 await _ci_prepare(staging, [_browser_suite_rec(suite)], st,
                                   caps, "redrive", done=set())
-            if basis["shown"] or drive["probe_sets"]:
+            if basis["shown"] or sc_probes:
                 sc = _selfcheck_prepare(st, caps, staging, basis["shown"],
-                                        label, probes=drive["probe_sets"])
+                                        label, probes=sc_probes)
             (unclean, breaches, drive_mc,
              near_first) = await _redrive_drive_and_gates(
                 leerie_dir, st, caps, models, staging, rec, ge, drive, sc,
@@ -102113,12 +102305,15 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         got = _final_defects_record(st)
         rows = got[0].get("residual_defects") if got else None
         allf = sorted({f for fs in subfiles.values() for f in fs})
+        # A defect a conflict named (rule 5; #1034) is not driven again.
+        conflicted = _redrive_conflicted(rec)
+        watched = _ratchet_watch(st)
         out = []
         for d in rows or []:
             if not isinstance(d, dict):
                 continue
             key = _solution_defect_key(d)
-            if key in rec["defects_driven"]:
+            if key in rec["defects_driven"] or key in conflicted:
                 continue
             f = _solution_defect_file(d, allf)
             n = {"kind": "solution_defect", "key": key,
@@ -102154,6 +102349,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             wrote = _redrive_defect_introducers(rec, key)
             if wrote:
                 n["introduced_by"] = wrote
+                # And with the required items it made hold in those lines,
+                # their passing probes as cases to keep (#1034).
+                keep = _redrive_defect_keep_items(
+                    wrote, watched, normalized,
+                    {s_.get("index") for s_ in shown}, _browser_suite(st))
+                if keep:
+                    n["keep_items"] = keep
             # A group rolled back for harm elsewhere is handed on with it,
             # its change and why (rule 8 *A rollback is no verdict on a
             # defect*; #882).
@@ -102397,6 +102599,20 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 continue
             rec["contested_probes"].append(c_)
             log("  WARNING: delivery re-drive: " + _redrive_contest_text(c_))
+        # A culprit handed a defect in lines a kept change wrote to make the
+        # flipped item's probe pass: a defect-against-probe trade (DESIGN §8
+        # rule 1, rule 5; #1034).
+        for r_, g_ in sorted(by_group):
+            ge_ = groups[(r_, g_)]
+            flipped_by: dict[int, list[dict]] = {}
+            for c, smp in culprits:
+                if (c["round"], c["group"]) == (r_, g_):
+                    flipped_by.setdefault(c["item_index"], []).append(smp)
+            dvp = _redrive_defect_probe_pairs(
+                ge_.get("handed_defect_keeps") or {}, flipped_by)
+            if dvp:
+                ge_["defect_vs_probe"] = dvp
+                _redrive_defect_conflicts(rec, dvp, trade_pairs, rnd=r_)
         _redrive_read_by_detection_bar(st, [c["item_index"]
                                             for c, _s in culprits])
         have = {n["key"] for n in rec["pending_controls"]}
@@ -102654,6 +102870,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 handed_probes = _redrive_handed_probe_keys(live)
                 if handed_probes:
                     ge["handed_probes"] = handed_probes
+                # Its defects' keep items likewise: a later flip of one of
+                # their probes by its commit is a defect-against-probe trade
+                # (DESIGN §8 rule 1; #1034).
+                defect_keeps = _redrive_defect_keeps(live)
+                if defect_keeps:
+                    ge["handed_defect_keeps"] = defect_keeps
                 if not live:
                     ge["skipped"] = "nothing_left"
                     _redrive_log_skip(rnd, gi, "nothing_left", live)
@@ -102795,8 +103017,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # commits from*); the sets themselves never enter staging.
                 # A shown probe the group holds is a shown file too (rule 4).
                 probe_sets = _redrive_probe_sets(live)
+                # The passing probes of the items its defects' lines carry,
+                # as controls of its self-check (rule 1; #1034).
+                keep_sets = _redrive_keep_probe_sets(
+                    live, [f for p_ in probe_sets
+                           for f in p_["defect_files"]])
                 staged = [{"dir": s_["dir"], "files": _set_files(s_)}
-                          for s_ in [*shown, *probe_sets] if s_.get("dir")]
+                          for s_ in [*shown, *probe_sets, *keep_sets]
+                          if s_.get("dir")]
                 prints = await asyncio.to_thread(
                     _heldout_fingerprints, staging, staged, pre_sha)
                 sc: dict | None = None
@@ -102829,7 +103057,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 try:
                     suite = _browser_suite(st)
                     if suite is not None and any(p_.get("via_browser_suite")
-                                                 for p_ in probe_sets):
+                                                 for p_ in [*probe_sets,
+                                                            *keep_sets]):
                         # A probe confirmed through the browser suite runs
                         # through it in the fixer's self-check, over a copy of
                         # staging that shares its ignored paths and its stores,
@@ -102842,9 +103071,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         # writes it*).
                         await _ci_prepare(staging, [_browser_suite_rec(suite)],
                                           st, caps, "redrive", done=suite_prepared)
-                    if shown or probe_sets:
+                    if shown or probe_sets or keep_sets:
                         sc = _selfcheck_prepare(st, caps, staging, shown,
-                                                label, probes=probe_sets)
+                                                label, probes=[*probe_sets,
+                                                               *keep_sets])
                     merged = [{"id": m,
                                "title": (specs.get(m) or {}).get("title"),
                                "intent": (specs.get(m) or {}).get("intent")}
@@ -102874,6 +103104,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         "round": rnd, "group": gi, "members": members,
                         "live": live, "gnotes": gnotes, "bf_live": bf_live,
                         "kb_live": kb_live, "probe_sets": probe_sets,
+                        "keep_probe_sets": keep_sets,
                         "staged": staged, "bf_start": bf_start,
                         "escalate": escalate, "effort": effort,
                         "model": drive_models.get("implementer",
@@ -102885,7 +103116,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             "round_charges") or {}).get(charge_id) or {}).get(
                             "cells") or []] if charge_id else [],
                         "trade_pairs": [list(p) for p in sorted(trade_pairs)],
-                        "note": note, "db": bool(shown or probe_sets)}
+                        "note": note,
+                        "db": bool(shown or probe_sets or keep_sets)}
                     rec["in_flight"]["drive"] = drive
                     _save()
                     (unclean, breaches, drive_mc,
@@ -105119,7 +105351,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                     if made:
                         rd.setdefault("defects_introduced", {})[k] = made
                         record["introduced_by"][k] = [
-                            {"round": a["round"], "group": a["group"]}
+                            {"round": a["round"], "group": a["group"],
+                             "keep_items": a["keep_items"]}
                             for a in made]
         # The standing defects the round linked to an open set-aside's
         # finding: the operator's `no` at the stop after this is the decision

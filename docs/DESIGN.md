@@ -18563,7 +18563,11 @@ consulted. So:
    point 3's pair of one item's probes is. The same pair a second time
    contests the handed probe (`contested_probes`, kind `probe_pair`, naming
    both): it is not driven again, the item stays unmet, and the outcome
-   names both probes for a person to decide.
+   names both probes for a person to decide. A solution defect in lines a
+   kept attempt wrote to make an item's probe pass pairs the same way with
+   that item's flipped probe (rule 1 *A defect a kept fix wrote is handed
+   with that fix*, #1034): the defect is the handed side, and the pair met
+   twice is a rule 5 conflict, the defect not handed again.
 6. *A line is settled once per item and kept probe, not once per probe
    file.* Whether the task's words state the line between an item's probes
    and a kept probe, and whose side they state, is a fact about the task,
@@ -18778,6 +18782,36 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    again, and the run's residual defects went 2, 2, 3. The rate at which a kept
    fix introduces the next defect is read from each re-decision's
    `introduced_by`.
+   A kept attempt's lines carry everything that attempt made hold, not
+   only the defects it cleared: each required item whose confirmed probe
+   it turned from failing to passing (its `probes_after` reads `pass`) is
+   required of the same lines (`keep_items`, recorded beside `keep_fixed`
+   on each `introduced_by` entry and on the re-decision's). The new
+   defect's note carries each such item's words and the item's watched
+   probes that still pass, as a fixer may be shown them (rule 4), as cases
+   that must keep holding, and those probes join the group's self-check as
+   control files, so the fixer can run the one case its obvious fix breaks
+   before it commits. It is told the defect and the item are both required
+   of those lines and that a fix must satisfy both; a re-decision's change
+   handed with the defect is checked against them too, never measured on
+   them before. A fix of the defect that still turns a watched probe of
+   such an item from passing to failing (the ratchet's flip, at the group's
+   own verdict or a later re-check's) is a trade: the defect's key and the
+   flipped probe's (`"<item>:<evidence key>"`) are a trade pair
+   (`trade_pairs`), recorded on the group (`defect_vs_probe`), and the same
+   pair a second time is a conflict (rule 5, `conflicts`, naming the
+   defect and the item's probe as two readings for a person to decide):
+   the defect is not handed again and gets no further rollback reprieve
+   (rule 8 *A rollback is no verdict on a defect*). Measured (#1034, leerie
+   0.113.223): a kept extra swing made item 5's confirmed probe pass by
+   loosening one comparison; the final conformance, decided again on the
+   tree that ships, found a new defect at exactly that comparison whose
+   case was the reverse of the swing's change. The defect's note carried
+   the swing as `introduced_by` with an empty `keep_fixed`, no item 5 and
+   no item 5 probe in its self-check, and its fixer made the reverse edit,
+   passing every file it was given; only the ratchet a round later could
+   find the flip, and the rollback's reprieve let the next swing make the
+   same edit again.
    *A fixer answers every defect it is handed, typed* (#979). Being
    handed a defect is not attempting it: a group handed eight defects may
    fix one probe and leave the rest untouched, or find one already fixed
