@@ -4263,6 +4263,23 @@ commands — a false denial, never a missed command. With the commit's
 parent's `leerie.py` 7 of the 25 fail; with the rule as this commit had it before
 review round 30's fold, 17.
 
+## A conformer cannot re-run a whole axis
+
+`tests/test_conformer_whole_axis_deny.py` (27) covers DESIGN §9 *A
+conformer cannot re-run a whole axis, and code enforces it* (#1051) on the
+real path: the real `claude_p` with only `_invoke` stubbed, its
+`--disallowedTools`, its prompt notice, and the real
+`scripts/forbidden-command-hook.py` process run from its `--settings`. The
+first two hook cases are verbatim conformer commands from the incident
+(the repo's lint with flags and a pipe after it); a toolchain table (cargo,
+ruff, tsc, rubocop, gradle) pins that flags never decide a whole run and a
+named file scopes one. On origin/main 19 of the 27 fail (the 8 that pass are
+the scoped-run and other-worker controls); with `WHOLE_AXIS_WORKERS` emptied
+18 fail, and with the hook script's `_needs_matcher` not passing an `axes`
+payload 16 fail. The after-the-fact "ran the full <AXIS> axis" warning it
+replaces is gone from `tests/test_bash_axis_warnings.py`, which now pins
+that a refused whole-axis call is not reported as a run.
+
 ## Pre-push preflight probe
 
 `tests/test_prepush_preflight.py` (25) covers `host_prepush_preflight`, the

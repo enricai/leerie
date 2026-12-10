@@ -28525,6 +28525,58 @@ keeps **targeted falsifiers**, promoted from exception to primary tool:
 changed against the repo as it is, scoped work by construction and not a
 suite run.
 
+**A conformer cannot re-run a whole axis, and code enforces it.** "Must
+not re-run a full axis" was held by the prompt alone for build and lint;
+only tests had a deny (*The whole suite is orchestrator-owned*, for every
+worker). Code saw a violation only afterwards, in the worker's transcript,
+and fed "ran the full LINT axis" into the next round. Measured on one
+repository (#1051, 2026-12-10): 83 such warnings over 35 runs, all on the
+conformer (81 lint, 2 build); every lint one read in that repository's
+transcripts was its own lint command with flags or a pipe after it
+(`<lint> --max-diagnostics=500 2>&1 | grep …`). The feedback did reach the next round, which then stopped, but a
+warning can only follow a violation: the first round of every subtask and
+every final conformer paid the whole command once before any warning
+existed. Only a deny before the command runs prevents that one.
+
+So every conformer call — the per-subtask rounds and the final pass, which
+the orchestrator measures around each round, and the final pass's re-decide
+and the acceptance repair's rounds, which run under the same §4 rule —
+carries the repository's canonical build and lint commands (the declared or inferred ones, `resolve_blt`'s precedence)
+as whole-axis denials, through the same three layers as the suite deny:
+
+- *What a whole-axis run is.* A command whose normalised argv (wrappers,
+  shells, runner proxies and package-manager spellings unwrapped by the
+  forbidden-command matcher) starts with the canonical command's leading
+  words — up to its first flag, a trailing repository root dropped — and
+  names no operand the canonical command does not. Flags never decide it:
+  `cargo clippy` is the whole of `cargo clippy --all-targets -- -D
+  warnings`, `ruff check --fix .` the whole of `ruff check .`. A run that
+  names a file or directory the canonical command does not is scoped, and
+  runs: those are the targeted falsifiers §4 asks for. A package script
+  has both its spellings (`<pm> run <script>` and, for the managers that
+  run a script by name, `<pm> <script>`). One rule, no table of tools. A
+  canonical command of several commands (`<install> && <build>`) has no
+  single whole run and is not denied: its parts can be what a worker runs
+  for another reason, an install among them.
+- *The layers.* `Bash(<form>)` deny rules for the canonical text (what a
+  rule can see); the PreToolUse hook for every other spelling, with its own
+  reason naming the axis and `BLT_RESULTS:`; and a paired notice. Deny
+  without notice is the measured `blocked` failure (#292).
+- *Only the conformer.* It is the worker handed the measurement. The
+  implementer's prompt has it lint before committing and it receives no
+  measurement, and no other worker is handed one either.
+- *A user instruction outranks it, as for the suite.* A command the task
+  prescribes that is such a run lifts that axis' denial. An axis whose
+  command the task forbids keeps the task's own deny and notice instead:
+  the orchestrator does not measure it, so "it was measured for you" would
+  be false.
+
+The after-the-fact warning is removed rather than kept beside the deny: a
+denied call stays in the transcript as a Bash call whose result is the
+hook's refusal, so counting calls would report every refused attempt as a
+whole-axis run. The retry-after-background warning stays; it is about a
+command the worker was allowed to run.
+
 **Per-subtask scope: a delta proxy, not the suite.** A subtask's conformer
 does not need to know whether the repo's whole suite is green — the
 whole-tree pass (§6) is where that question is asked, and it is the only
