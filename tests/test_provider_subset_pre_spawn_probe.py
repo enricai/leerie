@@ -197,10 +197,10 @@ class TestTheFlagAloneNeverSettles:
         """The guard is membership in the flagged list, not a truthiness test
         that an empty list would still pass per-subtask."""
         src = inspect.getsource(leerie._settle_subtask)
-        # Joined by the stage-2 boundary (`_workspace_delivers`), which only
-        # narrows it.
-        assert ('if (sid in (st.data.get("provider_subset_sids") or [])\n'
-                '            and _workspace_delivers(st)):') in src
+        # Stage 3: no `_workspace_delivers` narrowing; the probe runs at N>1.
+        assert 'if sid in (st.data.get("provider_subset_sids") or []):' in src
+        assert "_workspace_delivers(st)" not in src[
+            src.index('provider_subset_sids'):][:300]
 
     def test_a_run_with_no_flag_key_does_not_crash(self, leerie):
         """Every resume from a state.json written before this key existed."""

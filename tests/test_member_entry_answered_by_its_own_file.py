@@ -162,3 +162,38 @@ def test_every_entry_kind_with_a_place_is_answerable_by_its_own_lines(
     assert unlisted
     for e in unlisted:
         assert status(IMPORT, e, tree, rec, {}) == "test_outside_case", e
+
+
+def test_a_member_is_answered_only_in_its_own_repository(
+        leerie, tmp_path, monkeypatch):
+    """At several repositories a path names its repository (IMPLEMENTATION
+    *Stage 3* *The `repo` field*), so a member's place is that file in that
+    repository. Two repositories hold the same run-written test file: a
+    citation of the member's own import line answers the member only when
+    it names the member's repository; the same lines in the other
+    repository are outside the place and keep the base-status rule."""
+    monkeypatch.setenv(leerie.REPO_ALIASES_ENV, "alpha,beta")
+    monkeypatch.delenv(leerie.REPO_ALIAS_ENV, raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for alias in ("alpha", "beta"):
+        (tmp_path / f"src-{alias}").mkdir()
+        tree, _ = _tree(tmp_path / f"src-{alias}")
+        tree.rename(ws / alias)
+    # Each repository's run-written test file, keyed by its label as the
+    # record holds them at several repositories: one case fails on the
+    # base, one passes there.
+    one = _record(leerie, ws / "alpha").base_status[TEST_FILE]
+    rec = leerie._ExecutedRecord("", "", [], {
+        leerie._repo_path_label(a, TEST_FILE): one
+        for a in ("alpha", "beta")})
+    entry = {"checklist_index": 1, "member_of": 0, "path": TEST_FILE,
+             "repo": "alpha", "line": 1,
+             "part": f"alpha/{TEST_FILE}:1 — matches the search"}
+    status = leerie._delivery_entry_cite_status
+    own = {**IMPORT, "repo": "alpha"}
+    other = {**IMPORT, "repo": "beta"}
+    assert status(own, entry, ws, rec, {}) == "ok"
+    assert leerie._verify_delivery_cite(other, ws, rec, {}) == (
+        "test_outside_case")
+    assert status(other, entry, ws, rec, {}) == "test_outside_case"

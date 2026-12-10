@@ -194,7 +194,7 @@ def test_the_shipping_review_never_reaches_a_fixer(env, monkeypatch):  # noqa: F
                leerie._set_aside_findings(env["st"], [], None).values())
     src = inspect.getsource(leerie._run_phases)
     at = src.index("await _run_shipping_pr_review(")
-    assert src.rindex("await _run_delivery_redrive(") < at
+    assert src.rindex("await _redrive_every_repository(") < at
     assert src.rindex("await _check_existing_behaviour(") < at
     # The delivering path's finalize, the last: a run of several
     # repositories finalizes earlier, on a path that runs no review.

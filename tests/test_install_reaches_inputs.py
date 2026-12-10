@@ -205,6 +205,13 @@ def _reads_prerequisites(fn: ast.AST) -> bool:
                for c in ast.walk(fn))
 
 
+def _applies_links(fn: ast.AST) -> bool:
+    """`<link_step>.render_links(...)`: a link's commands install the
+    provider into the consumer's tree (IMPLEMENTATION *Link step*)."""
+    return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+               and c.func.attr == "render_links" for c in ast.walk(fn))
+
+
 def _names(fn: ast.AST, name: str) -> bool:
     return any(isinstance(c, ast.Name) and c.id == name
                for c in ast.walk(fn))
@@ -212,18 +219,19 @@ def _names(fn: ast.AST, name: str) -> bool:
 
 def _install_runners(tree: ast.Module) -> dict[str, ast.AST]:
     """Every function that runs an install: it reads a recipe's install
-    entries or a CI check's prerequisites, and spawns."""
+    entries or a CI check's prerequisites, or applies links, and spawns."""
     return {fn.name: fn for fn in _functions(tree)
             if _calls_a_runner(fn)
-            and (_reads_install_entries(fn) or _reads_prerequisites(fn))}
+            and (_reads_install_entries(fn) or _reads_prerequisites(fn)
+                 or _applies_links(fn))}
 
 
 def test_every_install_leerie_runs_uses_the_install_kind():
     tree = ast.parse(SRC.read_text())
     runners = _install_runners(tree)
-    # Anti-vacuity: the three install sites the design names.
-    assert {"_ensure_worktree_deps", "_ci_prepare",
-            "_install_settles"} <= set(runners), sorted(runners)
+    # Anti-vacuity: the install sites the design names, the link step's too.
+    assert {"_ensure_worktree_deps", "_ci_prepare", "_install_settles",
+            "_apply_links"} <= set(runners), sorted(runners)
     missing = sorted(n for n, fn in runners.items()
                      if not _names(fn, "INSTALL_KIND"))
     assert missing == [], (

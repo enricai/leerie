@@ -50,7 +50,7 @@ def _conformance_write_sites(leerie) -> list[str]:
     pins neither.
     """
     src = inspect.getsource(leerie)
-    marker = 'st.data.setdefault("conformance", {})[sid] = {'
+    marker = '_sid_record(st, sid).setdefault("conformance", {})[sid] = {'
     out = []
     for chunk in src.split(marker)[1:]:
         # Bounded SEMANTICALLY, at the `st.save()` that closes each block,

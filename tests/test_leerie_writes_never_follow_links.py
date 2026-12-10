@@ -485,6 +485,11 @@ _LEERIE_ONLY = {
     # `<run-dir>/reader-repos/` (a base-tree reader's repository), which no
     # grant names for writing: a reader's grant only reads it.
     "_make_reader_repo",
+    # `<run-dir>/workspace-checkouts/<name>/<alias>`, leerie's link to that
+    # repository's checkout, in a directory `_mkdir_private` just made and
+    # no grant names for writing (a workspace checkout's worker only reads
+    # it).
+    "_judge_workspace_checkout",
     # A grant root itself, whose entry lies in a directory no grant names:
     # making it follows no link a confined process could have planted.
     "_payload_only_cwd", "_acceptance_scope_judge_sets",

@@ -668,9 +668,13 @@ class TestWiring:
 
     def test_unmet_list_is_actually_passed_through(self, leerie):
         """The prejudge result must reach _run_final_conformance — a
-        call passing nothing would make the routing dead code."""
+        call passing nothing would make the routing dead code. Each
+        repository's pass gets the items routed to it
+        (`_unmet_items_of_repo`)."""
         src = inspect.getsource(leerie._run_phases)
-        assert "unmet_required_items=unmet_delivery" in src
+        assert ("unmet_required_items=_unmet_items_of_repo(\n"
+                "                        leerie_dir, unmet_delivery, alias)"
+                in src)
 
     def test_recheck_spawns_on_either_flagged_half(self, leerie):
         """The recheck call site must fire on unmet ITEMS or an unmet

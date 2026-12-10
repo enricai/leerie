@@ -217,3 +217,43 @@ def test_a_failed_hook_publishes_no_layer_and_a_rerun_starts_empty(
     layer = st.run_dir / leerie.RUN_LAYER_NAME
     assert layer.is_dir() and not (layer / "mise" / "installs").exists()
     assert not (st.run_dir / leerie.RUN_LAYER_NEW_NAME).exists()
+
+
+def test_a_second_repositorys_hook_writing_the_layer_stops_the_run(
+        leerie, tmp_path, monkeypatch):
+    """One layer serves the run (DESIGN §6 *The setup hook writes the run
+    layer*, 7): beta's hook writing beneath `~` after alpha's published the
+    layer stops the run naming both, and alpha's layer stands."""
+    monkeypatch.setenv("LEERIE_REPO_ALIASES", "alpha,beta")
+    monkeypatch.delenv("LEERIE_REPO_ALIAS", raising=False)
+    st = _make_state(leerie, tmp_path)
+    st.data["repos"] = {"alpha": {"provision": {"sh_hook_ran": True}},
+                        "beta": {}}
+    published = st.run_dir / leerie.RUN_LAYER_NAME / "home" / "alpha-tool"
+    published.parent.mkdir(parents=True)
+    published.write_text("alpha's")
+    hook = _repo(tmp_path) / ".leerie-setup.sh"
+    hook.write_text("#!/usr/bin/env bash\n")
+
+    async def hook_writes_home(argv, **kw):
+        new = st.run_dir / leerie.RUN_LAYER_NEW_NAME / "home"
+        new.mkdir(parents=True)
+        (new / "beta-tool").write_text("beta's")
+        return 0, ""
+
+    def stop(msg, code=1):
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(leerie, "_run_streaming", hook_writes_home)
+    monkeypatch.setattr(leerie, "_measurement_grants",
+                        lambda *a, **k: object())
+    monkeypatch.setattr(leerie, "die", stop)
+    with leerie._bound_repo("beta"), pytest.raises(RuntimeError) as got:
+        asyncio.run(leerie._run_setup_hook(_repo(tmp_path),
+                                           st.run_dir / "logs", st))
+    assert str(got.value).startswith(
+        ".leerie-setup.sh of beta wrote to the run layer the "
+        ".leerie-setup.sh of alpha already published")
+    assert published.read_text() == "alpha's"
+    assert not st.data["repos"]["beta"].get("provision", {}).get(
+        "sh_hook_ran")

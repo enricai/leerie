@@ -450,7 +450,8 @@ async def ci_parity_baseline_to_end(leerie, leerie_dir, st, caps, models,
         if task is not None:
             await task
     finally:
-        leerie._CI_PARITY_BASELINE_TASKS.pop(str(st.run_dir), None)
+        for key in leerie._ci_parity_baseline_keys(st):
+            leerie._CI_PARITY_BASELINE_TASKS.pop(key, None)
 
 
 def run_bash(

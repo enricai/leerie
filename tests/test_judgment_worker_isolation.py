@@ -306,7 +306,7 @@ class TestL3AllowlistWidening:
         repo = tmp_path / "repo"
         repo.mkdir()
         (repo / "package.json").write_text('{"name": "r"}')
-        monkeypatch.setattr(leerie, "_DISCOVERED_BLT", None)
+        monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
         first = _drive(leerie, monkeypatch, tmp_path, schema_key="classifier",
                        cwd=str(tmp_path / "wt"), repo_root=repo,
                        skip_perms=True, allowed_tools=leerie.INSPECT_TOOLS)
