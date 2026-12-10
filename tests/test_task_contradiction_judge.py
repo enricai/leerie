@@ -69,7 +69,8 @@ class World:
     tests, and a run whose staging is on its own branch."""
 
     def __init__(self, leerie, tmp_path, task: str = TASK,
-                 client: str = CLIENT, client_tests: str = CLIENT_TESTS):
+                 client: str = CLIENT, client_tests: str = CLIENT_TESTS,
+                 test_file: str = "test_client.py"):
         self.leerie = leerie
         repo = tmp_path / "repo"
         repo.mkdir()
@@ -88,7 +89,7 @@ class World:
             ' {test_files}"\n')
         (repo / ".gitignore").write_text("__pycache__/\n.leerie/\n")
         (repo / "tests").mkdir()
-        (repo / "tests" / "test_client.py").write_text(client_tests)
+        (repo / "tests" / test_file).write_text(client_tests)
         (repo / "tests" / "test_parse.py").write_text(PARSE_TESTS)
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "base")
@@ -241,13 +242,103 @@ def test_the_check_reads_a_camel_case_line_by_its_words(leerie, term, fails):
     assert got == fails
 
 
-def test_a_camel_case_word_of_the_file_path_names_the_file(leerie):
+def test_a_file_named_after_the_behaviour_takes_no_tie_away(leerie):
+    """#1113: a repository names a test file after the behaviour it pins, so
+    the word naming that behaviour in the failing line or the case's own
+    name is in the file's path too. That is no failure: the tie is what the
+    case states."""
     quote = "Retry every request that fails with a 5xx status."
-    got = leerie._task_contradiction_check(
-        {"task_quote": quote, "term": "retry"}, task=quote,
-        line="expect(shouldRetry(500)).toBe(false);",
-        case="a 500 is final", rel="test/httpRetryPolicy.test.ts")
-    assert got == ["the term 'retry' names the test file, not a behaviour"]
+    for line, case, rel in (
+            ("expect(shouldRetry(500)).toBe(false);", "a 500 is final",
+             "test/httpRetryPolicy.test.ts"),
+            # The issue's shape: the failing line names no retry, the
+            # case's name does, and so does the file's.
+            ("  expect(output).toMatch(/gave up/);", "does not retry a 502",
+             "test/retry-policy.test.ts"),
+            ("    assert decide(500) is False",
+             "tests.test_retry.test_does_not_retry_a_500",
+             "tests/test_retry.py")):
+        assert leerie._task_contradiction_check(
+            {"task_quote": quote, "term": "retry"}, task=quote, line=line,
+            case=case, rel=rel) == [], (case, rel)
+
+
+@pytest.mark.parametrize("case,rel,own", [
+    ("tests.test_client.test_does_not_retry_a_500", "tests/test_client.py",
+     "test_does_not_retry_a_500"),
+    # A class named after the file is the file's, however the words join.
+    ("tests.test_client.TestClient.test_x", "tests/test_client.py",
+     "test_x"),
+    ("com.example.HttpClientTest.testRetries",
+     "src/test/java/com/example/HttpClientTest.java", "testRetries"),
+    ("ClientTest#test_retries_a_500", "test/client_test.rb",
+     "test_retries_a_500"),
+    ("tests::client::retries", "tests/client.rs", "retries"),
+    # The last segment is always the case's.
+    ("tests.test_retry.test_retry", "tests/test_retry.py", "test_retry"),
+    # A class not named after the file is the case's.
+    ("tests.test_client.TestRetries.test_x", "tests/test_client.py",
+     "TestRetries.test_x"),
+    # A title carries no path: nothing is dropped, whatever the file is named.
+    ("does not retry a 502", "test/retry-policy.test.ts",
+     "does not retry a 502"),
+    ("parses foo.json", "test/foo.test.ts", "parses foo.json"),
+])
+def test_the_case_own_name_drops_only_the_path_its_id_repeats(
+        leerie, case, rel, own):
+    assert leerie._case_own_name(case, rel) == own
+
+
+@pytest.mark.parametrize("case,rel", [
+    ("tests.test_client.test_does_not_retry_a_500", "tests/test_client.py"),
+    ("com.example.HttpClientTest.testRetries",
+     "src/test/java/com/example/HttpClientTest.java"),
+    ("ClientTest#test_retries_a_500", "test/client_test.rb"),
+])
+def test_a_word_the_case_id_has_only_from_its_path_ties_nothing(
+        leerie, case, rel):
+    """The vague-task control: "client" is in the id only through the path
+    a JUnit-style id repeats, not in the failing line or the case's own
+    name, so it ties no sentence to the case."""
+    quote = "Make the HTTP client more robust."
+    assert leerie._task_contradiction_check(
+        {"task_quote": quote, "term": "client"}, task=quote,
+        line="    assert send() == 1", case=case, rel=rel) == [
+        "the term 'client' is neither in the failing line nor in the "
+        "case's name"]
+
+
+RETRY_TESTS = (
+    "from client import should_retry as decide\n\n"
+    "def test_does_not_retry_a_500():\n"
+    "    assert decide(500) is False\n")
+RETRY_REWRITTEN = RETRY_TESTS.replace(
+    "def test_does_not_retry_a_500():\n    assert decide(500) is False",
+    "def test_retries_a_500():\n    assert decide(500) is True")
+
+
+def test_a_case_in_a_file_named_after_its_behaviour_is_excused(
+        leerie, tmp_path, monkeypatch):
+    """#1113: the pinned file is named after the behaviour it pins
+    (`tests/test_retry.py`), its failing line names no retry, and the case's
+    own name does. The judge's verified contradiction excuses the case: it
+    is task-required, gets no base-form note and is no `unconverged`
+    reason, where it used to stay a regression the re-drive restored
+    against the required item."""
+    w = World(leerie, tmp_path, client_tests=RETRY_TESTS,
+              test_file="test_retry.py")
+    w.commit({"client.py": RETRY_500, "tests/test_retry.py": RETRY_REWRITTEN})
+    judge = Judge(leerie, _answer())
+    monkeypatch.setattr(leerie, "claude_p", judge)
+    rec = w.check()
+    (v,) = w.st.data["task_contradiction_verdicts"]
+    assert v["file"] == "tests/test_retry.py"
+    assert v["line_text"] == "assert decide(500) is False"
+    assert (v["status"], v["failures"]) == ("exclusive", [])
+    assert _names(rec["task_required"]) == ["test_does_not_retry_a_500"]
+    assert rec["changed"] == []
+    assert _notes(leerie, w) == []
+    assert not _base_form_reasons(leerie, w)
 
 
 def test_the_same_case_on_the_tree_that_ships_is_not_judged_again(
@@ -315,7 +406,7 @@ def _still_a_regression(leerie, w, rec, name: str) -> None:
     (_answer(quote=TASK + " " + TASK), "longer than one sentence"),
     (_answer(term="re"), "term too short"),
     (_answer(term="status"), "term in neither the failing line nor the name"),
-    (_answer(term="client"), "term names the test file"),
+    (_answer(term="client"), "term not in the task quote"),
     (_answer(term="retr"), "term not a whole word"),
 ])
 def test_an_answer_code_cannot_verify_leaves_a_regression(

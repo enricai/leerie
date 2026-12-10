@@ -12337,7 +12337,9 @@ run's rewrite; `exclusive` moves it to `task_required`, offers no note, and
 leaves no `existing_behaviour_changed` reason; a second check on a moved tree
 makes no second call. A `both_can_hold`, a `same_behaviour` false, a quote
 not verbatim, a quote longer than a sentence, and terms too short, absent
-from the failing line and name, naming the file or not a whole word each
+from the failing line and name, only in the path the case id repeats
+(`client` in `tests.test_client.test_does_not_retry_a_500`) or not a whole
+word each
 leave the case a regression with its note and its outcome reason; so do a
 failed worker (no operator question; asked again next check), a parser case
 the task never mentions (an adversarial `retry` answer rejected), a vague
@@ -12350,11 +12352,26 @@ False`) is tied by `retry` all the same and moved
 (`test_a_term_ties_through_a_camel_case_identifier_of_the_failing_line`):
 `_bounded_occurs` reads an identifier's words at a lower-case letter or
 digit before a capital and at a capital ending a run of capitals, not only
-at non-alphanumerics, and the term check applies the same reading to the
-file's path (`httpRetryPolicy.test.ts` names `retry`). Value cases pin
+at non-alphanumerics. Value cases pin
 `shouldRetry`, `ShouldRetry`, `durationSeconds`, `HTTPRetryPolicy` and
 `http2Client` as tying and `shouldRetrying`, `parseURLs`, `try` in
 `shouldRetry` as not.
+A file named after the behaviour it pins takes no tie away (#1113): the
+pinned file `tests/test_retry.py`, whose failing line (`assert decide(500)
+is False`) names no retry and whose case does, is moved to `task_required`
+with no note and no outcome reason
+(`test_a_case_in_a_file_named_after_its_behaviour_is_excused`, failing on
+the code before #1113 with "names the test file"); value cases tie `retry`
+in `httpRetryPolicy.test.ts`, `retry-policy.test.ts` (a jest title) and
+`tests/test_retry.py`. `_case_own_name` drops only the leading segments an
+id repeats from its path, compared by words: pytest's
+`tests.test_client.` and a `TestClient` class, Java's
+`com.example.HttpClientTest.`, minitest's `ClientTest#`, `tests::client::`;
+it keeps the last segment (`tests.test_retry.test_retry`), a class not named
+after the file, and every title. A word an id has only from its path ties
+nothing for the pytest, Java and minitest forms. Mutations: the path clause
+put back fails 5 tests; `_case_own_name` returning the whole id fails 11,
+including the vague-task test.
 The prompt is pinned by sha256 (`test_the_prompt_is_the_benched_one`).
 
 ## A pinned case a required item's probe contradicts is task-required
