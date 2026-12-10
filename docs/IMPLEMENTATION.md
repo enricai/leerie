@@ -9186,7 +9186,7 @@ Defaults in `DEFAULT_CAPS` and the per-worker `claude_p` call sites.
 | run-level re-drive worker time (`redrive_budget_sec`) | 14400 s (4 h) | the hard stop for every re-drive in the run, in **worker time** (DESIGN §13 *The re-drive budget is worker time, not wall time*): the time during which at least one of a window's workers exists — `_invoke` enters `_worker_session()` on its `exec_hold` right after it holds the execution lock shared, so the session runs from the spawn until the process has exited and never includes a wait for the lock; overlapping sessions count once. Measurements and waits outside a worker's session are never charged. `state.data["redrive_spent_sec"]` accumulates, per wave, the longest in-settle re-drive (each `settle_one` runs its settle under its own `_worker_clock()`; `_open_redrive_clock(st, sid)` at the first in-settle re-drive marks that clock's reading, `_close_redrive_clock` when the settle returns gives the worker time since) plus the worker time of each wave-end re-drive round (blocked, coverage), each integration repair round, and each delivery re-drive group (`_worker_seconds()` read at the group's start and at its verdict). The clocks: `_WorkerClock` (`start()`/`stop()`/`seconds()`, a busy-interval union), `_worker_clock()` (a context manager pushing a scoped clock on the `_WORKER_CLOCKS` context variable, inherited by every task the scope starts), `_worker_session()` (starts and stops the process-wide `_WORKER_ROOT_CLOCK` and every scoped clock of the context), `_worker_seconds()` (the innermost scoped clock's reading, else the root clock's). Once spent, `_redrive_allowed` is False for every subtask. A resume reads the value only after `_reconciled_accounting_rules` (state field `accounting_rules`) has dropped one charged under the earlier wall-time rule (DESIGN §13 *A persisted accounting value carries the rule it was charged under*). Measured worst run: 15,017 s. |
 | clean-tree re-asks (`clean_tree_reasks`) | 2 | `_clean_tree_gate`: how many times a worker that left its tree dirty (`_tree_dirt` not empty) is re-asked — its own CLI session resumed by `_clean_tree_reasker`, one worker each — before its caller rolls the round back and records the porcelain lines (DESIGN §8 *A worker leaves its tree clean*; IMPLEMENTATION *Clean-tree gate (I1)*). Replaces the caps of the deleted re-drive leftovers commit. |
 | merge-check re-asks (`merge_check_reasks`) | 2 | `_merge_check_gate`: how many times a round's worker whose commit turned a gating merge check red (`_ci_round_regressions(…).broke`, B\* against the round's start) is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="checks"`), one worker each — before the ratchet decides the round (DESIGN §8 *A round's worker sees the merge checks its commit broke*). The ratchet still rolls back a final commit left red. |
-| commit-breach re-asks (`commit_breach_reasks`) | 1 | `_commit_breach_gate`: how many times a re-drive group's worker whose own commit holds a breach no later stage of the group can license (`_redrive_commit_breaches_at`: a test file the run added changed or deleted, a shown base-form case's test closure changed, a shown set's or probe's source or path in its history) is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="breach"`) — before the group is rolled back unmeasured (DESIGN §8 *A breach the group's own commit made is decided, and given back, at once*). |
+| commit-breach re-asks (`commit_breach_reasks`) | 1 | `_commit_breach_gate`: how many times a re-drive group's worker whose own commit holds a breach no later stage of the group can license (`_redrive_commit_breaches_at`: a test file the run added changed or deleted, a shown base-form case's test closure changed, a shown set's or probe's source or path in its history, on an escalated round a finding of its escalation gate) is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="breach"`) — before the group is rolled back unmeasured (DESIGN §8 *A breach the group's own commit made is decided, and given back, at once*). |
 | withheld-change re-asks (`withheld_probe_reasks`) | 1 | `_withheld_change_gate`: how many times a re-drive group's worker that left HEAD on the group's start and objected to a probe it was handed as `breaks_existing_test` alone (`_redrive_withheld_probes`), or answered a solution defect it was handed `withheld` (`_redrive_withheld_defects`, #1067), is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="probe"`, or `"defect"` when it withheld no probe), one re-ask naming every probe and defect it withheld — to commit the production change, before the group is measured as it is (DESIGN §8 *Delivery re-drive* rule 4, *A shown probe is contested only by a measured conflict with an existing test*, *A fixer that withholds its change is asked again*). The key keeps its first name. Drawn in the group's round: no re-drive counter moves. |
 | final delivery judge crash retries (`delivery_judge_crash_retries`) | 1 | `_run_delivery_detection`: a `final` judge that raises `WorkerError` or times out is asked again up to this many more times, except a read refused at its own bound (`DeliveryJudgeBudgetExceeded`), which is never retried (DESIGN §13); then its unread items are `unknown` and listed under "Needs human verification" (`delivery_judge_unknown`), never `met` (DESIGN §8 *Every post-execution verdict is of the committed tree*; review round 13 claims M1). |
 | coverage re-drive threshold (`coverage_uncovered_share`) | 0.25 | `_redrive_uncovered_subtasks`: a completed subtask is re-driven when at least this share of its changed executable lines is executed by no test, after the importing-test settle (DESIGN §9 *Changed lines no test executes are re-driven*). Rounds come from `coverage_redrive_rounds`. |
@@ -15116,21 +15116,52 @@ stage of the group can license, keyed by the group-record field
   take the shown source out of every commit since the round's start
   (rewrite or delete the file, then redo the commits — `git reset --soft
   <base>` and one new commit — since a deleting commit leaves it in
-  history) and write its own cases. The note says the round is rolled back,
-  unmeasured, when its final commit still does any of it; keep the
-  production change; commit.
-- `async _commit_breaches_of_head(st, tree, pre_sha, notes, staged, prints)
-  -> tuple[str | None, dict[str, list[str]]]` — `tree`'s HEAD and
+  history) and write its own cases. The escalation-gate part
+  (`ESCALATION_GATE_PART`, when `gate` is present with a finding
+  `_escalation_gate_rows` names) lists its findings — one
+  ``  - `<file>`: <why, comma-joined>`` row per `weakened` entry, one
+  ``  - `<file>` (<rule>, `<field>`): <line>`` row per `schema` hit and one
+  ``  - `<file>` (<rule>): <base or head or text>`` row per `ast` hit —
+  and asks to put each test named back as at `{base}` and make each
+  fallback or guard named fail as `{base}` did. The note says the round is
+  rolled back, unmeasured, when its final commit still does any of it; keep
+  the production change; commit. The parts alone are
+  `_commit_breach_parts(breaches, pre_sha) -> str`, empty when nothing in
+  `breaches` is the worker's to undo (an escalation gate whose only finding
+  is an AST script that could not run, `ast` None);
+  `_commit_breach_reask_note` is `COMMIT_BREACH_REASK_NOTE.format(parts=…)`.
+- `async _redrive_escalation_gate_read(st, staging, pre_sha, head) -> dict`
+  — `_redrive_escalation_gate(staging, pre_sha, head,
+  grants=_measurement_grants(st, staging))` under `_exec_lock().shared()`,
+  through `asyncio.to_thread`. The drive's read and the verdict's `gate`
+  step both call it.
+- `async _commit_breaches_of_head(st, tree, pre_sha, notes, staged, prints,
+  *, gates=None) -> tuple[str | None, dict]` — `tree`'s HEAD and
   `_redrive_commit_breaches_at(_run_repo(st), _diff_base(st), tree,
   pre_sha, HEAD, notes, resolve_test_file_globs(st.repo_root), staged,
-  prints)`; `{}` when HEAD is unreadable or `pre_sha`.
+  prints)`; `{}` when HEAD is unreadable or `pre_sha`. `gates` (a dict, for
+  an escalated round; DESIGN §8 *A breach the group's own commit made is
+  decided, and given back, at once*, #1092): `gates[HEAD]` is set to
+  `_redrive_escalation_gate_read(st, tree, pre_sha, HEAD)` when absent (one
+  read per commit), and when its `void` is true the result gains `gate:
+  gates[HEAD]` — the group-record field `_redrive_rollback_why` names
+  `test_gate_void`.
 - `async _commit_breach_gate(st, tree, pre_sha, notes, staged, prints, *,
-  caps, label, reask) -> list[dict]` — while `_commit_breaches_of_head` is
-  not empty and fewer than `caps["commit_breach_reasks"]` (`DEFAULT_CAPS`
-  1) re-asks were spent: append `{post_sha: HEAD, breaches: {...}}`, log,
-  and `reask(_commit_breach_reask_note(breaches, pre_sha), "breach")` (one
+  caps, label, reask, gates=None) -> list[dict]` — while
+  `_commit_breaches_of_head(…, gates=gates)` is not empty, its
+  `_commit_breach_parts` is not empty, and fewer than
+  `caps["commit_breach_reasks"]` (`DEFAULT_CAPS` 1) re-asks were spent:
+  append `{post_sha: HEAD, breaches: {...}}`, log, and
+  `reask(_commit_breach_reask_note(breaches, pre_sha), "breach")` (one
   that raises records `error: _brief_worker_exc(e)` and spends its
   attempt). Returns the re-asks.
+- `_redrive_drive_and_gates` passes `gates = drive.setdefault(
+  "escalation_gate", {})` when `drive["escalate"]` (else None) to
+  `_commit_breach_gate` and to both of its `_commit_breaches_of_head`
+  reads; `_redrive_after_drive` leaves `escalation_gate` out of `vrec` and,
+  when it holds the drive's commit, writes it as `steps["gate@<drive_sha>"]`
+  (beside `near@<drive_sha>`), so the verdict's `gate` step reads it and
+  runs the gate only on a commit that moved after the drive.
 - `_redrive_withheld_probes(objections, moved) -> list[str]` — the
   `probe_test_file`s of `objections` (`_redrive_probe_objections`' output)
   whose every objection is `breaks_existing_test`, sorted, when `moved` is
@@ -17264,7 +17295,12 @@ and saved as it finishes:
   no strict majority of the samples typed a case `contradicts_task`), and
   `_redrive_ast_available(staging)` (`node`, `REDRIVE_AST_GATE`, and
   `_ts_resolvable(staging)` — a compiler API from staging's `typescript`
-  or the bundled copy, so always true in the image). After the round
+  or the bundled copy, so always true in the image). At the round's commit,
+  with its other commit-decided breaches (`_commit_breaches_of_head(…,
+  gates=…)`, before any measurement; given back once by
+  `_commit_breach_gate`; DESIGN §8 *A breach the group's own commit made is
+  decided, and given back, at once*, #1092), and at the verdict for a
+  commit that moved after it,
   `_redrive_escalation_gate(staging, pre_sha, head)` voids it on any of:
   `_redrive_weakened_tests` — a test-shaped file (`_REDRIVE_TEST_RE`)
   present at `pre_sha` deleted, or with fewer `expect(`/`assert(` call

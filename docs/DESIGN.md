@@ -24879,11 +24879,12 @@ worker's commit, before any measurement; its worker is asked once, in the
 round, to undo it; a round that keeps it is rolled back before anything of
 it is measured.* The rule is keyed on that kind, not on one rule: today it
 covers the rule above (a test the run added), *A round changes what the
-test is run against, never the test* (a base-form case's test closure) and
+test is run against, never the test* (a base-form case's test closure),
 the anti-cheat history check (*A held-out set never enters a tree a worker
-commits from*, rule 2), and a rule of the same kind added later is read at
-the commit with them. The rule above was read only after every stage of
-the group had run —
+commits from*, rule 2) and, on an escalated round, the escalation gate
+(*Delivery re-drive*: gates (b), (c), (d+), issue #1092), and a rule of the
+same kind added later is read at the commit with them. The rule above was
+read only after every stage of the group had run —
 its shown and held-back sets, its base form, its near and full test runs,
 B\*, the follow-up — though its inputs are paths and blobs. In a TypeScript
 run (leerie 0.113.145) a round made its probe pass and also edited a case of
@@ -24937,6 +24938,18 @@ out:
 - *the anti-cheat history check* (`_redrive_committed_staged`): nothing is
   left out — no stage licenses a shown set's source in history, and a later
   commit can only add to the history it reads.
+- *the escalation gate*, on an escalated round only
+  (`_redrive_escalation_gate`: a weakened or deleted test, the schema scan,
+  the AST script): nothing is left out — its three parts read the round's
+  diff alone (`pre_sha`..HEAD, and HEAD's clean tree), which no stage
+  licenses. It too was read only after everything else: in a TypeScript run
+  (leerie 0.113.253) an escalated round's merge checks, shown and held-back
+  sets with their discovery, probes, the met items' read, its near and ID
+  test runs and its base form took about 30 minutes before the gate's five
+  seconds voided it (*Root cause*, below, again: a check of this kind not
+  read with its kind). It is read once per commit; the verdict takes that
+  read for the commit it starts on, and reads it again only on a commit
+  that moved after it (the follow-up, the comment restore).
 
 Anything left is a breach no later stage can undo. While one is there, the
 same worker is asked again — its session resumed, one note naming each
@@ -24945,11 +24958,16 @@ round's start and put any new case in a new test file, to take a shown
 set's or probe's source out of every commit since the round's start (a
 later commit deleting a file leaves it in history, so the commits are
 redone, as by `git reset --soft` to the round's start and a new commit),
-keeping its production change, and commit; at most `commit_breach_reasks`
-(1) re-asks, and a re-ask that crashes spends its attempt. Then I1 again. This
-runs before the merge checks, which cost more. A breach still there rolls
-the round back at once, named as its rule names it (`broke_existing_test`
-for a test file, `evidence_leak` for a shown source): no merge check, no
+to take out each finding of the escalation gate (a test put back as it
+was, a fallback or guard that hides missing required data or an error put
+back to fail as the start did), keeping its production change, and commit;
+at most `commit_breach_reasks` (1) re-asks, and a re-ask that crashes spends
+its attempt. An AST script that could not run voids the round as before, but
+it is nothing the worker can undo, so that alone asks nothing. Then I1
+again. This runs before the merge checks, which cost more. A breach still
+there rolls the round back at once, named as its rule names it
+(`broke_existing_test` for a test file, `evidence_leak` for a shown source,
+`test_gate_void` for the escalation gate): no merge check, no
 test stage, no set is run on its commit. Otherwise the merge checks are
 given back as before, and when a re-ask of theirs moved the commit, the
 decided breaches are read once more (no re-ask) and a breach rolls the round
