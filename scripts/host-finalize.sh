@@ -1467,7 +1467,7 @@ _host_finalize_linked_section() {
   order=""
   while IFS= read -r a; do
     [ -n "$a" ] || continue
-    landed="$(jq -r --arg a "$a" '.repos[$a] | (.pr_url // "") + (.pushed_at // "") + (.push_error // "")' "$run_json" 2>/dev/null)" || return 1
+    landed="$(jq -r --arg a "$a" '(.repos[$a].pr_url // "") + (.repos[$a].pushed_at // "") + (.repos[$a].push_error // "")' "$run_json" 2>/dev/null)" || return 1
     [ -z "$landed" ] || order="$order$a
 "
   done <<<"$all"
@@ -1654,7 +1654,11 @@ _host_finalize_workspace() {
   done 3<<<"$entries"
   local deliver_rc=0 _np
   local _ord _on _oi=0 _a _pfx _ordered=""
-  _ord="$(_host_finalize_merge_order "$run_dir/state.json")"
+  if ! _ord="$(_host_finalize_merge_order "$run_dir/state.json")"; then
+    # Delivering in an unknown order would mislabel every PR's place in it.
+    echo "leerie: error: cannot read repo_merge_order of $run_dir/state.json; nothing delivered" >&2
+    return 1
+  fi
   # n and i count the changed repositories only, in merge order.
   local _cord=""
   while IFS= read -r _a; do
@@ -1704,7 +1708,7 @@ $_a
         deliver_rc=1
         continue
       fi
-      if ! _pr="$(jq -r --arg a "$_a" '.repos[$a] | if (.pushed_at // "") != "" and (.pr_url // "") != "" then "y" else "" end' "$run_json")"; then
+      if ! _pr="$(jq -r --arg a "$_a" 'if (.repos[$a].pushed_at // "") != "" and (.repos[$a].pr_url // "") != "" then "y" else "" end' "$run_json")"; then
         echo "leerie: error: cannot read $run_json to refresh the PR of $(_terminal_safe "$_a")" >&2
         deliver_rc=1
         continue
@@ -1716,6 +1720,8 @@ $_a
   [ "$deliver_rc" -eq 0 ] || rc=1
   if [ "$no_push" = "true" ]; then
     echo "[leerie] finalize: run.json has no_push=true; skipping push + PR" >&2
+  elif [ -z "$changed" ] && [ -n "$landed_aliases" ] && [ "$rc" -eq 0 ]; then
+    echo "[leerie] finalize: every changed repository already landed; nothing to retry" >&2
   elif [ -z "$changed" ]; then
     echo "[leerie] finalize: run $(_terminal_safe "$run_id") spans more than one repository; no repository has changes to deliver" >&2
   fi
