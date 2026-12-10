@@ -53447,8 +53447,9 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
     unmeasured (`_acceptance_unmeasured_lines`); the existing tests' base
     forms the base-form check did not measure there, or whose cases its
     budget left unsettled; the required items final delivery detection
-    left unread there (`_items_unread_on_shipping_tree`). A test command
-    the task forbids is the task's own constraint, not a gap here."""
+    left unread there (`_items_unread_on_shipping_tree`). A measurement
+    the task forbids (the test command, an existing test's base form) is
+    the task's own constraint, not a gap here."""
     out: list[str] = []
     # The tests and the merge checks, then the base forms, are each
     # repository's, read bound on that repository's tree that ships; the
@@ -53589,7 +53590,14 @@ def _repo_behaviour_unmeasured(st: State, data: dict) -> list[str]:
         # Recorded only by phase 5's check: present, it must be of the tree
         # that ships and have measured every file it named.
         shipping = _shipping_tree(st)
-        missed = [str(x) for x in behaviour.get("unmeasured") or []]
+        # A file whose base-form run the task forbids is the task's own
+        # constraint, not a gap (DESIGN §6 *`done` rests on measurements
+        # that ran*).
+        forbidden = behaviour.get("forbidden_by_task")
+        exempt = {str(x) for x in (forbidden.get("files") or [])
+                  } if isinstance(forbidden, dict) else set()
+        missed = [str(x) for x in behaviour.get("unmeasured") or []
+                  if str(x) not in exempt]
         if behaviour.get("error") or (
                 behaviour.get("unmeasured_reason") and not behaviour.get(
                     "files") and not missed):
@@ -64362,7 +64370,9 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     repository's browser suite is a channel the run provisions*). With
     `why` (a dict), a None result says why in it, typed (DESIGN §9 *A
     timeout is no verdict*): `{reason: "timed_out", budget_sec}` when the
-    run hit its budget, else `{reason: "no_runner_verdict"}`. With
+    run hit its budget, `{reason: "forbidden_by_task", forbidden: <hit>}`
+    when the task forbids the run (`ForbiddenByTask`), else `{reason:
+    "no_runner_verdict"}`. With
     `written_into` (a set; a sandboxed run only), every run adds the paths,
     relative to the tree, of the tree's files it wrote, the placed files
     never among them (DESIGN §8 *Delivery detection*: a probe's read of
@@ -64455,8 +64465,11 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
             argv = _blt_shell_argv(run_cmd, forbidden, source=cmd)
         except ForbiddenByTask as e:
             # No verdict, never the run (DESIGN §9 *A command the task
-            # forbids*).
+            # forbids*), and typed as the task's own constraint, never "no
+            # report" (DESIGN §6 *`done` rests on measurements that ran*).
             log(f"  {label}: test IDs not captured — {e}")
+            if why is not None:
+                why.update(reason="forbidden_by_task", forbidden=e.hit)
             return None
         if path_env:
             env = {**(env if env is not None else os.environ), **path_env}
@@ -98931,13 +98944,22 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
                              DEFAULT_CAPS["worker_timeout_sec"]))
     # It only finds the candidates B* reruns serially: the command as
     # written (DESIGN §9 *Which failures are new*, step 2).
+    why: dict = {}
     first = await _capture_failing_test_ids(
         str(staging), cmd, st, caps, label=f"{label}-base-form",
         log_path=log_path, timeout=timeout, files=run,
-        replace=over, remove=removed[after])
+        replace=over, remove=removed[after], why=why)
     if first is None:
         out["unmeasured"] = sorted(set(out["unmeasured"]) | set(files))
-        out["unmeasured_reason"] = "the base-form run gave no report"
+        if why.get("reason") == "forbidden_by_task":
+            # The task's own constraint, not a run with no report: listed
+            # by its own gap, never counted toward `done` (DESIGN §6
+            # *`done` rests on measurements that ran*).
+            hit = str(why.get("forbidden") or "")
+            out["forbidden_by_task"] = {"command": hit, "files": sorted(run)}
+            out["unmeasured_reason"] = f"not run: the task forbids `{hit}`"
+        else:
+            out["unmeasured_reason"] = "the base-form run gave no report"
         return out
     # The cases its report records passing: the only evidence a case holds
     # in its base form (DESIGN §8 *Delivery re-drive*, rule 4) — a case
@@ -102947,16 +102969,24 @@ async def _heldout_control_task_required(st: "State", caps: dict,
 
 def _set_base_form_gap(st: "State", rec: dict) -> None:
     """The "Not verified" entry for existing test files the base-form check
-    could not run (a language it does not place, a run that gave no
-    verdict) and candidates its confirm budget left unsettled; cleared when
-    there are none."""
+    could not run (a run the task forbids, said as the task's own
+    constraint; a language it does not place; a run that gave no verdict)
+    and candidates its confirm budget left unsettled; cleared when there
+    are none."""
     parts: list[str] = []
-    for key, what in (("unmeasured", "gave no verdict"),
-                      ("unsupported", "has no runner leerie reads a report "
-                                      "from"),
-                      ("unsettled", "could not be confirmed within the "
-                                    "budget")):
-        xs = [str(x) for x in rec.get(key) or []]
+    forbidden = rec.get("forbidden_by_task")
+    forbidden = forbidden if isinstance(forbidden, dict) else {}
+    barred = [str(x) for x in forbidden.get("files") or []]
+    unrun = [x for x in map(str, rec.get("unmeasured") or [])
+             if x not in barred]
+    for xs, what in (
+            (barred, "not run: the task forbids "
+                     f"`{forbidden.get('command')}`"),
+            (unrun, "gave no verdict"),
+            ([str(x) for x in rec.get("unsupported") or []],
+             "has no runner leerie reads a report from"),
+            ([str(x) for x in rec.get("unsettled") or []],
+             "could not be confirmed within the budget")):
         if xs:
             parts.append(f"{what}: " + ", ".join(xs[:5])
                          + (f" (+{len(xs) - 5} more)" if len(xs) > 5 else ""))

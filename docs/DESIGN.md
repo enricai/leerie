@@ -10653,9 +10653,8 @@ the PR's "Needs human verification" listing it as before:
   answer unknown for them, so they count too, and so do failing tests the
   B\* budget left unsettled (`budget_short_unsettled`: sized out, or no
   base/final pair finished), with the base IDs known or not (§9 *Which
-  failures are new*, step 4; #532). A test command the task
-  forbids is the task's own constraint, listed by its own gap, and does
-  not count.
+  failures are new*, step 4; #532). A test command the task forbids is
+  not one of these (below).
 - *The merge checks:* a red check CI parity's final confirm left
   `budget_short_unsettled` on the tree that ships, for the same reason;
   and a diagnostic ratchet whose strict run on the tree that ships gave no
@@ -10685,6 +10684,21 @@ the PR's "Needs human verification" listing it as before:
   resting only on a worker's run, a part the run cannot observe, a clause
   the tree cannot show (`not_inspected`) — and an item whose test outcome
   is the failing-test-ID diff's are not this: they are reported, as before.
+
+A measurement the task's own forbidden-command list refuses
+(`ForbiddenByTask`, §9 *A command the task forbids*) is none of these,
+whichever measurement it is: the failing-test-ID diff, the existing tests'
+base forms, or any other run of the repository's commands. It is the
+task's own constraint, not a run that gave no report. It is typed as
+forbidden where the refusal happens, in the one path every test-ID run
+takes (`_capture_failing_test_ids`), so no caller reads it as "no
+report". It is listed once, by its own gap, and does not count: no run
+could clear it and no worker could act on it. Measured (#1114): a task
+that forbade the test runner changed 32 existing test files, and their
+base-form check was refused 15 times. It recorded every file as "the
+base-form run gave no report", so the run could never end `done`, while
+the failing-test-ID diff, refused the same way, was exempt. The rule keys
+on the typed refusal, never on a runner's name or the task's wording.
 
 The rule is in the decider, read from what the measurements recorded, so
 any future cause of an unmeasured tree ends the same way, whatever it is.
