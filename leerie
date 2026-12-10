@@ -4885,11 +4885,11 @@ for line in out:
         remote_log "error: finalize: run $_fin_run_id spans more than one repository; a multi-repository run is local-runtime only"
         exit 1
       fi
-      # Per-repo outcome: a repository whose repos.<alias> holds a pr_url and
-      # no push_error / pr_error has landed; host_finalize is skipped when
-      # every repository has. Leerie never merges.
+      # Per-repo outcome, names sorted: a repository whose repos.<alias>
+      # holds a pr_url and no push_error / pr_error has landed. Leerie never
+      # merges.
       _fin_outcome() {
-        jq -r '(.repos // {}) | to_entries
+        jq -r '(.repos // {}) | to_entries | sort_by(.key)
           | map(.value as $v | .key as $k
               | if ($v.push_error // "") != "" or ($v.pr_error // "") != "" or ((($v.pushed_at // "") != "") and (($v.pr_url // "") == "")) then {k: $k, s: "n"}
                 elif ($v.pr_url // "") != "" then {k: $k, s: "l"}
@@ -4902,8 +4902,12 @@ for line in out:
       }
       # host_finalize decides per repository, by branch position: it skips
       # a repository that landed with origin at its run branch's tip and
-      # delivers one whose branch moved on or that failed.
+      # delivers one whose branch moved on or that failed. `set +e`: a
+      # failed repository would otherwise end the launcher before the
+      # outcome line.
+      set +e
       host_finalize "$_fin_run_dir"; _fin_rc=$?
+      set -e
       remote_log "finalize outcome: $(_terminal_safe "$(_fin_outcome)")"
       exit $_fin_rc
     fi
