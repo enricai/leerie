@@ -62239,14 +62239,60 @@ async def _measured_tree(st: "State", tree: str | Path, caps: dict, *,
     return str(view)
 
 
+# The case record (DESIGN §8 *A test file's run on a tree is one measurement
+# of its cases, whoever ran it*): `_case_record_key` -> {case id: status} of
+# one test file. Held for the orchestrator process, as the views and their
+# reads are, never in the state file: a whole suite's cases per tree would be
+# rewritten on every save, and a resumed run measures a file once more.
+_CASE_RECORD: dict[str, dict[str, str]] = {}
+
+
+def _case_record_key(st: "State", tree_sha: str, runner: str,
+                     env: Mapping[str, str], file: str) -> str:
+    """What one test file's cases on a tree are a measurement of: the run,
+    the committed tree it ran in, the runner (`_RUNNER_REPORTS`' key), the
+    environment the test command ran in, and the file. Pure."""
+    return hashlib.sha256(json.dumps(
+        {"run": str(getattr(st, "run_dir", "")), "tree": tree_sha,
+         "runner": runner, "env": sorted(dict(env).items()),
+         "file": os.path.normpath(file)},
+        sort_keys=True).encode()).hexdigest()
+
+
+def _case_record_put(st: "State", tree_sha: str, runner: str,
+                     env: Mapping[str, str], cases: list[dict]) -> None:
+    """Enter a report's cases (`_runner_report_cases` rows) per file. A file
+    already recorded keeps what the first run gave. A case that names no
+    file could belong to any file the run ran, so such a report records
+    nothing."""
+    if any(not c.get("file") for c in cases):
+        return
+    by_file: dict[str, dict[str, str]] = {}
+    for c in cases:
+        by_file.setdefault(os.path.normpath(c["file"]), {})[c["id"]] = \
+            c["status"]
+    for f, got in by_file.items():
+        _CASE_RECORD.setdefault(
+            _case_record_key(st, tree_sha, runner, env, f), got)
+
+
+def _case_record_get(st: "State", tree_sha: str, runner: str,
+                     env: Mapping[str, str], file: str
+                     ) -> dict[str, str] | None:
+    """One test file's recorded cases on a tree, or None."""
+    return _CASE_RECORD.get(_case_record_key(st, tree_sha, runner, env,
+                                             file))
+
+
 def _axis_report_request(st: "State", tree: str, cmd: str,
                          label: str,
                          ci_env: dict[str, str] | None = None) -> dict | None:
     """How the run of `cmd` that gives an axis its verdict also gives its
     per-test report (DESIGN §9 *Which failures are new*): `{run_cmd, env,
-    source, kind, report, own}`, or None when it cannot, and the verdict's
-    run then stays as written. A package-manager script call runs its body
-    (`_runner_command`, as the report runs always have), but not when the
+    source, kind, report, own, runner}`, or None when it cannot, and the
+    verdict's run then stays as written. A package-manager script call runs
+    its body (`_runner_command`, as the report runs always have), but not
+    when the
     script has a `pre`/`post` hook, which the body would skip. `ci_env`:
     the axis's CI environment (`_ci_axis_env`), which the request's own
     variables are composed onto."""
@@ -62275,7 +62321,7 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
     except OSError:
         return None
     return {"run_cmd": run_cmd, "env": env, "source": resolved, "kind": kind,
-            "report": report, "own": own}
+            "report": report, "own": own, "runner": runner}
 
 
 def _read_axis_report(st: "State", tree: str, res: dict,
@@ -62959,9 +63005,14 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 "summary": f"not run: {not_first}"}
             log(f"  {log_prefix}: tests not run — {not_first}")
             continue
+        # Every test run asks for its report beside its output, so each
+        # case's status is kept for the tree (DESIGN §8 *A test file's run
+        # on a tree is one measurement of its cases, whoever ran it*); a
+        # merge check's own job runs its argv exactly.
         request = (_axis_report_request(st, tree, run_cmd,
                                         f"{label_prefix}-{axis}", ci_env)
-                   if axis in failing_ids_axes else None)
+                   if axis in failing_ids_axes
+                   or (axis == "tests" and check is None) else None)
         # What a ledger run opens: a non-graph path it did not open is one no
         # result it gives depended on (DESIGN §8 *A change's reach is never
         # guessed*).
@@ -62991,7 +63042,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         run_id=getattr(st, "run_id", None),
                         forbidden=forbidden, report=request, ci_env=ci_env,
                         reads_into=run_reads)
-        cases = _read_axis_report(st, tree, res, request)
+        # An axis that asked for no failing IDs keeps its result as it was:
+        # its report serves the case record only.
+        cases = _read_axis_report(
+            st, tree, res if axis in failing_ids_axes else dict(res),
+            request)
+        if cases is not None and deps_ok and tree_sha and request:
+            _case_record_put(st, tree_sha, request["runner"], ci_env, cases)
         if not deps_ok:
             # Measured without its dependencies: the result says nothing
             # about the tree, on any axis (DESIGN §9 *A failed install is no
@@ -64243,7 +64300,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     remove: tuple[str, ...] = (),
                                     suite: dict | None = None,
                                     why: dict | None = None,
-                                    written_into: set[str] | None = None
+                                    written_into: set[str] | None = None,
+                                    recorded: bool = False
                                     ) -> dict | None:
     """Run `cmd` (its scoped form over `files` when given and renderable)
     once in `tree` with a structured report requested, and return
@@ -64282,7 +64340,16 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     one observes behaviour). Every run is a run of the test axis's runner,
     in the environment the repository's CI gives the test command
     (`_ci_axis_env`; DESIGN §9 *An axis command runs in the environment its
-    merge check declares*)."""
+    merge check declares*).
+
+    Every run over a clean committed tree with no `place`, `replace` or
+    `remove` enters the cases its report records in the case record
+    (`_case_record_put`; DESIGN §8 *A test file's run on a tree is one
+    measurement of its cases, whoever ran it*). With `recorded` (a reader
+    of each case's status, never a rerun asking for another sample) and
+    `files`, a file the record holds for the tree is read from it, and only
+    the others are run; nothing runs when it holds them all."""
+    given_tree, given_cmd = tree, cmd
     ci_env = _ci_axis_env(st, "tests")
     if why is not None:
         why.clear()
@@ -64307,6 +64374,21 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     runner = _acceptance_runner(cmd, _RUNNER_REPORTS, run_files)
     if runner is None:
         return None
+    # What its cases are a measurement of: a run of other content than the
+    # committed tree's (a held-out sandbox) is none of the tree's.
+    tree_sha = None if sandboxed else await _worktree_tree_sha(tree)
+    record_env = ({**ci_env, **_browser_suite_env(suite)} if suite is not None
+                  else dict(ci_env))
+    if recorded and run_files and tree_sha and suite is None:
+        known = {f: got for f in run_files if (got := _case_record_get(
+            st, tree_sha, runner, record_env, f)) is not None}
+        if known:
+            return await _case_record_merge(
+                st, caps, known, [f for f in run_files if f not in known],
+                given_tree, given_cmd, _RUNNER_REPORTS[runner][0],
+                label=label,
+                log_path=log_path, timeout=timeout, serial=serial, db=db,
+                why=why)
     attempts = []
     if serial and runner in _SERIAL_RUNNER_FLAGS:
         flagged = _append_runner_flags(
@@ -64445,6 +64527,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
         cases = _runner_report_cases(kind, data or None, str(tree)) or []
         messages = {c["id"]: c.get("message", "") for c in cases
                     if ids and c["id"] in ids}
+        if ids is not None and tree_sha:
+            _case_record_put(st, tree_sha, runner, record_env, cases)
         if ids is not None:
             return {"ids": sorted(ids), "files": ids, "kind": kind,
                     "messages": messages, "durations": durations,
@@ -64459,6 +64543,45 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                     # a check that a case still exists reads.
                     "cases": {c["id"]: c["status"] for c in cases}}
     return None
+
+
+async def _case_record_merge(st: "State", caps: dict,
+                             known: dict[str, dict[str, str]],
+                             missing: list[str], tree: str, cmd: str,
+                             kind: str, *, label: str, log_path: Path,
+                             timeout: float, serial: bool, db: bool,
+                             why: dict | None) -> dict | None:
+    """A per-case reader's result (`_capture_failing_test_ids(recorded=
+    True)`) from the files the case record holds for the tree (`known`,
+    file -> {case id: status}) and one run of the rest (`missing`), in
+    `_capture_failing_test_ids`' shape. None when that run gives no report:
+    the files it ran have no status. The recorded files bring no messages,
+    durations or run time: nothing ran for them."""
+    log(f"  {label}: {len(known)} test file(s) read from their run on this "
+        f"tree, {len(missing)} to run")
+    cases = {c: v for got in known.values() for c, v in got.items()}
+    case_files = {c: f for f, got in known.items() for c in got}
+    out: dict = {"kind": kind, "messages": {}, "durations": {},
+                 "wall_sec": 0.0}
+    if missing:
+        ran = await _capture_failing_test_ids(
+            tree, cmd, st, caps, label=label, log_path=log_path,
+            timeout=timeout, serial=serial, files=missing, db=db, why=why)
+        if ran is None:
+            return None
+        cases.update(ran.get("cases") or {})
+        case_files.update(ran.get("case_files") or {})
+        out.update(messages=ran.get("messages") or {},
+                   durations=ran.get("durations") or {},
+                   wall_sec=ran.get("wall_sec") or 0.0)
+    failing = {c: case_files.get(c) for c, v in cases.items()
+               if v in ("failed", "load_error")}
+    return {**out, "ids": sorted(failing), "files": failing,
+            "passed": sorted(c for c, v in cases.items() if v == "passed"),
+            "case_files": case_files,
+            "load_error": sorted(c for c, v in cases.items()
+                                 if v == "load_error"),
+            "cases": cases}
 
 
 def _base_verdict_memo_key(base_sha: str, cmd: str,
@@ -99048,9 +99171,13 @@ async def _redrive_dropped_cases(st: "State", caps: dict, staging: Path,
         log_path=log_path, timeout=timeout, serial=True, files=files,
         replace=tuple(pairs), remove=removed[after])
     kept_files = [f for f in files if _redrive_exists_at(repo, after, f)]
+    # Which cases the commit's own form reports: read from the commit's own
+    # run of those files when there was one (DESIGN §8 *A test file's run on
+    # a tree is one measurement of its cases, whoever ran it*).
     own = (await _capture_failing_test_ids(
         str(staging), cmd, st, caps, label=f"{label}-own-form",
-        log_path=log_path, timeout=timeout, serial=True, files=kept_files)
+        log_path=log_path, timeout=timeout, serial=True, files=kept_files,
+        recorded=True)
         if kept_files else {"cases": {}})
     if start is None or own is None:
         return None
@@ -112163,10 +112290,14 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             spent = True
             # It only names the cases, which the base's serial reruns then
             # read: the command as written, never the serial form (DESIGN §9
-            # *Which failures are new*, step 2).
+            # *Which failures are new*, step 2). A file the tree's own run
+            # already measured is read from that run, not run again (DESIGN
+            # §8 *A test file's run on a tree is one measurement of its
+            # cases, whoever ran it*).
             got = await _capture_failing_test_ids(
                 tree, cmd, st, caps, label=f"{label}-cases",
-                log_path=log_path, timeout=timeout, files=files)
+                log_path=log_path, timeout=timeout, files=files,
+                recorded=True)
             if got is None:
                 out["why"] = "the tree's own run of its test files gave no report"
                 return out

@@ -26991,6 +26991,47 @@ passed on its first run, on a committed tree it left unchanged. A pass
 that only a rerun gave is B\*'s verdict on a flaky command, and it is not
 recorded as the command's result.
 
+**A test file's run on a tree is one measurement of its cases, whoever ran
+it.** *Built 2026-12-10 (#1106; found by a finished-run telemetry audit).*
+The record above is keyed by the command that ran. A test runner's run over
+a set of files is a different command from the same files run with a report
+asked for, so it never matched the readers that need each case's status.
+And the run that measured the files first kept no case status at all: a
+subtask's pre/post `tests` axis asked for no report, and an axis that did
+kept only its failures. Measured over 32 finished runs (0.113.246–255, a
+TypeScript repository): 147 runs, 69.2 minutes, ran a test file again on the
+committed tree a measurement had run it on seconds earlier. The run-written
+cases' head side (*A run-written case counts as evidence only if it fails on
+the base*) reran a subtask's pre/post tests at its coverage gate (114), the
+delivery gate's reran a final pass, a round's tests or a subtask's (26),
+and a re-drive's dropped-case check reran its round's tests (7). **Invariant: a
+test file's run on a committed tree gives the status of every case in it,
+and that is one measurement, keyed by the tree, the runner (the kind of
+report it writes), the environment the test command runs in, and the file.**
+- Every run of the test runner over a committed tree asks for the runner's
+  report, as an axis that needs its failures already does. Every `tests` axis
+  asks for it beside its own output, so its verdict and its output stay what
+  they were. The one exception is an axis that runs as a merge gate's CI job,
+  which must run that job's exact argv. A runner whose report is its own
+  output (`go test -json`, libtest's JSON) cannot write one beside it, so
+  its axis records nothing and a reader runs those files itself. The first run with a readable report
+  records each file's cases. A report with a case that names no file records
+  nothing, because a case it cannot place may belong to any file. A file the
+  report lists no case of, such as one a collection error stopped, is not
+  recorded.
+- Every reader that needs each case's status on a tree reads the record
+  before it runs anything, and runs only the files with no record. Those
+  readers are the head side of the run-written cases, the delivery gate's
+  cases and a re-drive's dropped cases. A rerun is not such a reader. B\*'s
+  reruns, a calibration and an intermittent discovery's repeats each ask
+  for another sample on purpose.
+- A run in a held-out sandbox runs content that is not the committed tree's,
+  so it is not recorded as the tree's.
+- The record lives as long as the orchestrator process, beside the run's
+  other per-process measurement facts. It is not kept in the state file:
+  whole-suite case lists, one per tree, would be rewritten on every save. A
+  resumed run measures a file once more.
+
 **A set that keeps failing is audited, and rewritten once.** A held-out
 set can be wrong in ways validity at the own start cannot see: it fails
 there for the reported reason, and then fails every correct fix too,
