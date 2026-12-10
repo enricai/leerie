@@ -219,8 +219,8 @@ def test_every_held_out_runner_passes_a_sandbox_inside_a_section():
     names = {ast.unparse(c.func) for c in ast.walk(placed)
              if isinstance(c, ast.Call)}
     assert not names & {"shutil.copy2", "_place_set", "_held_out_section"}
-    # The case-failure capture and the discovery reruns hand on the set.
-    for name in ("_acceptance_case_failures", "_acceptance_discover"):
+    # The discovery reruns hand on the set.
+    for name in ("_acceptance_discover",):
         runs = [c for c in ast.walk(funcs[name]) if isinstance(c, ast.Call)
                 and ast.unparse(c.func) == "_run_acceptance_file"]
         assert runs and all(any(k.arg == "place" for k in c.keywords)

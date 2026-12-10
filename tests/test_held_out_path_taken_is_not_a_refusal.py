@@ -203,6 +203,8 @@ def test_the_set_audit_and_the_parse_check_find_the_path_taken(
         (view / "tests").write_text("not a directory\n")
     out = asyncio.run(leerie._acceptance_audit_in(
         st, dict(leerie.DEFAULT_CAPS), {}, {}, view, _set(run, REL),
+        measured={"index": 1, "passed": False, "failing_files": [REL]},
+        source={"reused": True, "sha": "x"},
         label="t", harness_rev="", tree_note=""))
     assert out.get("skipped"), out
     test_rel = "tests/acceptance/app.test.py"

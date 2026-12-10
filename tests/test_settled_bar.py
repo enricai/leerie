@@ -731,7 +731,7 @@ def test_no_worker_audits_or_rewrites_a_regressed_bar_set(leerie, tmp_path,
                                                           monkeypatch):
     audited: list[int] = []
 
-    async def audit(st, caps, models, efforts, rev, s_, label):
+    async def audit(st, caps, models, efforts, tree_of, rev, s_, label):
         audited.append(s_["index"])
         return {"failing_cases": [], "findings": [], "kinds": [],
                 "sample_kinds": [], "samples": 0}

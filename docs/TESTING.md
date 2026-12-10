@@ -9658,6 +9658,26 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `implementation_gap` in another set withdraws nothing and records no
   conflict. Falsified by restoring main's `leerie.py`: the 4 positive
   cases fail, the 3 negative cases pass.
+- `tests/test_set_audit_reads_recorded_measurement.py`, the audit reads the
+  set's measurement (DESIGN §8 *The audit reads the set's measurement; it
+  never takes it again*, issue #1053; 5 test functions): on a real git
+  repository with the real pytest runner and sandbox, only `claude_p`
+  stubbed, a set the gate measured on the audited commit is audited and,
+  rewritten and still failing, re-audited with no held-out file run under
+  an `acceptance-audit-*` or `acceptance-reaudit-*` label, each auditor
+  prompt carrying the recorded case and runner message, `failing_source`
+  `{reused: true, sha}`; two sets audited on one commit share one
+  `acceptance-audit-*` checkout, never installed (`_ensure_worktree_deps`
+  never called on it) and gone afterwards; the surrogate witness's audit
+  reads the witness's own run (no `acceptance-surrogate-audit-*` run) and
+  its case reaches the rewrite note; a set with no recorded result is
+  measured once through the evaluation tree, recorded, and a second audit
+  of it on that commit runs nothing; `_acceptance_measured_failures`
+  keeps each case's last non-empty message, capped, kinds by the set's
+  file lists, a caseless failing file as one case. Falsified by restoring
+  main's `leerie.py`: all 5 fail (3 on the run counts). Mutations: reading
+  no record (4 of 5 fail), installing the audit checkout (3 of 5), a
+  checkout per set (3 of 5).
 - `tests/test_delivery_detection.py`, a falsifier's probe as held-out
   content (DESIGN §6 *A held-out evaluation runs alone*; 3 tests): the
   confirm runs, through the real gates and `_capture_failing_test_ids`,

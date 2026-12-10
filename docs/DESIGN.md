@@ -26704,7 +26704,7 @@ trigger ever drops a case, a set or a residual on its own:
   the own start and still failed the run's tree (Q6/R6, first sample) —
   the real gap stayed caught.
 - **The c+ set audit**: a judgment worker, `set_auditor`, reads the set
-  staged in a fresh worktree of the integrated tree, the report, the
+  staged in a checkout of the integrated tree, the report, the
   audited contract and every failing case with its runner failure message,
   and types each failing case `implementation_gap` (the default) or
   `set_defect` with a `defect_kind` (`harness_unreachable`, `coupling`,
@@ -26729,6 +26729,24 @@ trigger ever drops a case, a set or a residual on its own:
   almost never use the repository's own test helpers (S1: 4 of 44 writes
   imported one); the harness section is how the audit sees what they
   should have used.
+
+  *The audit reads the set's measurement; it never takes it again.* A
+  set's outcome on a commit is a measurement, and the audit needs nothing
+  else of it: its failing cases and each one's runner message are the
+  set's result recorded on that commit for that exact set content (*A
+  finished verdict is reused only on the commit it was measured on*) — the
+  gate's, the rewrite's re-judgement's, or the witness's own run. Only a
+  set with no result recorded there is measured, the way every set is,
+  and the result recorded. The checkout the set is staged in is for the
+  auditor to read, and no command runs in it, so it is made once per
+  commit for every set audited there and nothing is installed in it. Each
+  audit records where its failing cases came from (`failing_source`).
+  Measured (leerie 0.113.208, a TypeScript repository, 5 failing sets):
+  the audit, the re-audits and the witness audits re-ran 28 held-out runs
+  of a set on a commit already measured for that exact set content
+  (647 s), and the 10 audit
+  checkouts made 20 dependency installs from nothing (157 s) — about 14
+  minutes of a run's critical path re-learning results it held.
 
   *A failure in the set's own harness is the set's.* A case's failure
   counts against the change only when it arises in the case's own call of
@@ -26794,8 +26812,8 @@ trigger ever drops a case, a set or a residual on its own:
   still fails on an independent fix is a trigger and nothing more: the
   surrogate is one fix, not the contract, so a failure there never drops a
   case, never types a set broken and never stops the residual. The set is
-  then audited in that tree, and its typed cases (if any) go
-  into the note. Q6/R7 ran the witness on 11 failing sets: all 6
+  then audited in that tree, from the witness's own run of it, and its
+  typed cases (if any) go into the note. Q6/R7 ran the witness on 11 failing sets: all 6
   broken ones failed on the independent fix (both held-out sets the other
   triggers missed among them), and so did 4 of the 5 sets that were
   failing fairly — which is why a surrogate failure buys a rewrite, whose
@@ -26817,7 +26835,7 @@ them), **and the original set is kept whenever the rewrite is not valid**
 (no defect file after the retry, none failing at the own start, a failing
 control, an edited tracked file). A replaced set is judged again on the
 same integrated tree, under B*. A set still failing after its rewrite is
-audited once more; **a set the audit still types broken after its rewrite
+audited once more, from that judgement; **a set the audit still types broken after its rewrite
 is marked `broken: true`** — so is a set the audit typed broken whose
 rewrite was not kept. A broken set is not chased again: no further
 rewrite, it does not count as unfinished work in the run outcome (§6 *The
