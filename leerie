@@ -1945,6 +1945,24 @@ for _ro_probe in "$@"; do
 done
 unset _ro_probe
 
+# _fin_outcome <run-dir> — one line naming, per repository of a
+# multi-repository run (names sorted), which landed (a pr_url and no
+# push_error / pr_error), which did not, and which have nothing recorded.
+# Printed by both the `finalize` verb and a run's own finalize. Leerie never
+# merges.
+_fin_outcome() {
+  jq -r '(.repos // {}) | to_entries | sort_by(.key)
+    | map(.value as $v | .key as $k
+        | if ($v.push_error // "") != "" or ($v.pr_error // "") != "" or ((($v.pushed_at // "") != "") and (($v.pr_url // "") == "")) then {k: $k, s: "n"}
+          elif ($v.pr_url // "") != "" then {k: $k, s: "l"}
+          else {k: $k, s: "u"} end) as $m
+    | def names($t): ($m | map(select(.s == $t) | .k) | join(","));
+      def or_none($x): if $x == "" then "none" else $x end;
+      "landed: \(or_none(names("l"))); not landed: \(or_none(names("n")))"
+      + (if names("u") == "" then "" else "; unchanged: \(names("u"))" end)' \
+    "$1/run.json" 2>/dev/null || echo "landed: unknown; not landed: unknown"
+}
+
 # COUPLING: every verb arm below that `exit`s must also have a guard in
 # the two REWRITTEN_ARGS filter loops — the IS_RESUME positional-run-id
 # loop (~line 3756) and the _value_flags skip-loop (~line 3790) — so a
@@ -4885,30 +4903,14 @@ for line in out:
         remote_log "error: finalize: run $_fin_run_id spans more than one repository; a multi-repository run is local-runtime only"
         exit 1
       fi
-      # Per-repo outcome, names sorted: a repository whose repos.<alias>
-      # holds a pr_url and no push_error / pr_error has landed. Leerie never
-      # merges.
-      _fin_outcome() {
-        jq -r '(.repos // {}) | to_entries | sort_by(.key)
-          | map(.value as $v | .key as $k
-              | if ($v.push_error // "") != "" or ($v.pr_error // "") != "" or ((($v.pushed_at // "") != "") and (($v.pr_url // "") == "")) then {k: $k, s: "n"}
-                elif ($v.pr_url // "") != "" then {k: $k, s: "l"}
-                else {k: $k, s: "u"} end) as $m
-          | def names($t): ($m | map(select(.s == $t) | .k) | join(","));
-            def or_none($x): if $x == "" then "none" else $x end;
-            "landed: \(or_none(names("l"))); not landed: \(or_none(names("n")))"
-            + (if names("u") == "" then "" else "; unchanged: \(names("u"))" end)' \
-          "$_fin_run_dir/run.json" 2>/dev/null || echo "landed: unknown; not landed: unknown"
-      }
       # host_finalize decides per repository, by branch position: it skips
       # a repository that landed with origin at its run branch's tip and
-      # delivers one whose branch moved on or that failed. `set +e`: a
-      # failed repository would otherwise end the launcher before the
-      # outcome line.
-      set +e
-      host_finalize "$_fin_run_dir"; _fin_rc=$?
-      set -e
-      remote_log "finalize outcome: $(_terminal_safe "$(_fin_outcome)")"
+      # delivers one whose branch moved on or that failed. `||`: under
+      # `set -e` a failed repository would end the launcher before the
+      # outcome line, the one case it is for.
+      _fin_rc=0
+      host_finalize "$_fin_run_dir" || _fin_rc=$?
+      remote_log "finalize outcome: $(_terminal_safe "$(_fin_outcome "$_fin_run_dir")")"
       exit $_fin_rc
     fi
     # Short-circuit if already finalized (only possible once run.json
@@ -12377,14 +12379,16 @@ fi
 _ran_run_id=""
 [ "$RUNTIME" != "local" ] || _read_ran_run_id
 # A run over more than one repository, whatever this command line says about
-# pushing: host_finalize brings its run branches back and delivers it
-# delivers each changed repository separately.
+# pushing: host_finalize brings its run branches back and delivers each
+# changed repository separately.
 if [ "$container_rc" -eq 0 ] && [ -n "$_ran_run_id" ] \
    && _host_run_is_workspace "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id/state.json"; then
   # shellcheck disable=SC1091
   . "$_code_dir/scripts/host-finalize.sh"
-  host_finalize "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id" || exit $?
-  exit 0
+  _ran_rc=0
+  host_finalize "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id" || _ran_rc=$?
+  remote_log "finalize outcome: $(_terminal_safe "$(_fin_outcome "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id")")"
+  exit "$_ran_rc"
 fi
 if [ "$container_rc" -ne 0 ] || [ "$NO_PUSH" = "true" ]; then
   if [ "$container_rc" -ne 0 ]; then

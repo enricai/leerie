@@ -10414,8 +10414,11 @@ repos and leerie never merges any PR.
   checked for a moved base, then preflighted (`gh` auth is checked once per
   remote host, so two repos on one host share a check and a repo on another
   host gets its own), rebased, pushed and opened as a PR, each against that
-  repo's own remote and `pr_base_branch`. A preflight failure stops delivery
-  before any repo is pushed.
+  repo's own remote and `pr_base_branch`. The `gh` auth check runs first in
+  the launcher, where a failure stops the run before it spends; at delivery,
+  a repo that fails it is not pushed and the others still are. A retry never
+  rewrites what origin already holds, except leerie's own pushed rebase that
+  the run has moved past.
 - *Titles.* PR titles carry `[i/n]`, the repo's position in
   `repo_merge_order` over the changed repos, provider first.
 - *Pass-2 body rewrite.* PR URLs are known only after every PR exists, so a
