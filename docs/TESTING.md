@@ -3101,6 +3101,52 @@ written by round 1's kept commit, now carries that author with an empty
 `keep_fixed`); with `open_defects()`'s attachment disabled, 1 of the 3
 fails.
 
+### A defect a kept fix wrote carries the items that fix made hold (#1034)
+
+`tests/test_defect_keeps_items_its_lines_made_hold.py` (6 tests) pins DESIGN
+§8 *Delivery re-drive* rule 1's `keep_items` and the defect-against-probe
+trade of rule 5. Paths covered:
+- **Recording `keep_items`.** On the #980 harness (real git and State, run
+  repository, `_run_final_conformance` and `_run_delivery_redrive`, only
+  `claude_p` stubbed), round 1's kept commit writes NEW's line and its
+  `probes_after` reads item 0 `pass`. That harness has no runner for a
+  probe, so its worker stub stands in for the probe measurement by writing
+  `probes_after` on round 1's entry. The judgment records `keep_items` [0] in
+  `defects_introduced` and in the re-decision's `introduced_by`. Round 2's
+  NEW entry carries item 0's words, with a `KEEP ITEMS:` paragraph after
+  `INTRODUCED BY:`.
+- **Blame and `probes_after`.** `_redrive_defect_introduced_by` on the real
+  run repository gives `keep_items` [0] for `{"0": "pass", "1": "fail"}`,
+  and none when the probe still fails.
+- **The note.** `_redrive_defect_keep_items` and `_redrive_note` give the
+  exact `keep_items` entry, with its passing probe as `keep_passing`.
+- **The self-check.** The real self-check command, given
+  `_redrive_keep_probe_sets`' control set, fails on the probe on a tree with
+  the item's behaviour undone and passes with it kept. The set reads no
+  `probes`, and a file the group's own probe places is not placed twice.
+- **The conflict.** `_redrive_defect_probe_pairs` pairs a defect only with
+  a flipped probe of its keep item. `_redrive_defect_conflicts` records the
+  first meeting as a trade pair. The second is a rule 5 `conflicts` entry
+  naming the defect and the probe's case, and `_redrive_conflicted` holds
+  the defect. A third meeting adds nothing.
+- **Wiring.** The call sites in `_run_delivery_redrive` and
+  `_redrive_group_verdict` are pinned by source text only: driving a group's
+  own rollback for a flipped watched probe needs a probe runner this harness
+  lacks.
+
+On origin/main all 6 fail. Each of 7 mutants fails exactly one test:
+- `keep_items` always empty;
+- the note's `keep_items` not rendered;
+- a keep set indexed as a probe (`probe-i<k>`);
+- a conflict on the first meeting;
+- the reprieve given to a conflicted defect;
+- no probe key paired;
+- `open_defects()` not attaching `keep_items`.
+
+The shape change adds `"keep_items": []` to 3 exact-equality assertions in
+`tests/test_introduced_defect_carries_its_fix.py` and 1 in
+`tests/test_moved_by_across_a_resume.py`.
+
 ### A re-decision's own change is handed on (#964)
 
 `tests/test_redecision_change_is_handed.py` (4 tests) pins DESIGN §8

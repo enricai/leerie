@@ -93,4 +93,5 @@ def test_a_kept_rounds_commit_is_the_redrives_after_a_resume(
     assert row["moved_by"] == "the delivery re-drive"
     assert row["new_defects"] == [new_key]
     # The same row names the round that wrote it: the two now agree.
-    assert row["introduced_by"] == {new_key: [{"round": 1, "group": 0}]}
+    assert row["introduced_by"] == {
+        new_key: [{"round": 1, "group": 0, "keep_items": []}]}
