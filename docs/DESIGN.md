@@ -20131,6 +20131,27 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    leaves is what finds such a defect). A defect once handed grants no
    further swing. A rephrased defect reads as a new key, so it can take
    one more swing, bounded by the same wall clock.
+   What a group was handed is one charge, whatever kind of evidence it
+   holds. A defect's key is charged in the same save that records the
+   group in flight, with its items' keys and as part of the same charge,
+   so a group a crash or a kill cut off before its verdict hands back its
+   defects' keys as it hands back its items' keys: once per draw, a key
+   cut off again staying spent, and uncounted, however often, when
+   leerie's own account pause cut it off. An interrupted round is no swing
+   at a defect, any more than at an item. Charged apart from the group's
+   in-flight record, a defect handed to a group that never reached a
+   verdict stayed handed: the swing it was owed was refused, and the run
+   ended `unconverged` on it with re-drive time left. Measured (#1002,
+   leerie 0.113.177–0.113.226): a rule-8 swing at three defects was cut
+   off by an operator restart; on resume the round was rolled back and its
+   round charge handed back, but the three keys stayed in
+   `defects_handed`, so the next round's group was skipped for `budget`
+   with 5,443 of 14,400 re-drive seconds spent. The re-decision on the
+   shipping tree found the same three defects, and the change its fixer
+   wrote for one of them never reached the tree.
+   A group the re-drive does not drive — nothing left in it, its owners'
+   budget spent, the tree's head unreadable — says so in the run log, with
+   the open work it leaves, so a pass that ends with work open says why.
    A rollback is no verdict on a defect (#882). Only a judgment of the
    solution defects decides whether a group fixed one (rule 1); no rule of
    a group's own verdict reads it. So a group that verdict rolls back — a

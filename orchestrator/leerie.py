@@ -88372,59 +88372,98 @@ def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str],
 
 
 def _redrive_charge_handed(rec: dict, live: Iterable[dict]) -> list[dict]:
-    """Charge a group's evidence keys handed as it is driven (DESIGN §8 rule
-    8): every `"<item_index>:<key>"` of its `unmet_item` notes not already in
-    `evidence_handed` joins it, and its draw ordinal in `handed_draws` rises
-    by one. What a worker was handed, by evidence key: an item whose later
-    evidence no group was handed reached no worker with it, whatever earlier
-    rounds drove. Returns the charge, `[{key, n}]`, which the caller saves in
-    `in_flight` with the keys, so no state on disk holds one without the
-    other."""
+    """Charge every key a group is handed as it is driven, whatever kind of
+    evidence it is (DESIGN §8 rule 8): every `"<item_index>:<key>"` of its
+    `unmet_item` notes not already in `evidence_handed` joins it, and every
+    `solution_defect` note's key not already in `defects_handed` joins that;
+    each one's draw ordinal in `handed_draws` rises by one. What a worker was
+    handed, by evidence key: an item whose later evidence no group was handed
+    reached no worker with it, whatever earlier rounds drove. Returns the
+    charge, `[{key, n}]`, a defect's entry with `kind: "solution_defect"`,
+    which the caller saves in `in_flight` with the keys, so no state on disk
+    holds one without the other, and a group cut off before its verdict hands
+    back every key it was charged (#1002)."""
     handed = set(rec.get("evidence_handed") or ())
     keys = sorted({f"{n['item_index']}:{k}" for n in live
                    if n.get("kind") == "unmet_item"
                    for k in n.get("evidence_keys") or ()} - handed)
-    if not keys:
+    dh = list(rec.get("defects_handed") or [])
+    dkeys = sorted({n["key"] for n in live
+                    if n.get("kind") == "solution_defect"} - set(dh))
+    if not keys and not dkeys:
         return []
     draws = rec.setdefault("handed_draws", {})
     charge = []
     for hk in keys:
         draws[hk] = int(draws.get(hk) or 0) + 1
         charge.append({"key": hk, "n": draws[hk]})
+    for dk in dkeys:
+        draws[dk] = int(draws.get(dk) or 0) + 1
+        charge.append({"key": dk, "n": draws[dk], "kind": "solution_defect"})
     rec["evidence_handed"] = sorted(handed | set(keys))
+    if dkeys:
+        rec["defects_handed"] = dh + dkeys
     return charge
 
 
 def _redrive_refund_handed(rec: dict, charge: Iterable[dict] | None,
                            paused: str | None = None) -> None:
     """Hand back the key charge of a group cut off before its verdict, once
-    per draw: a `"<key>@<n>"` already in `handed_refunds` (its draw was
-    interrupted before) stays spent. Without this bound a run killed on every
-    attempt is granted the same swing on every resume (#544). A group
-    leerie's own account pause cut off (`paused`) hands every key back,
-    however often, and counts none (DESIGN §13 *An account pause is not
-    charged*)."""
+    per draw, each key to the list it was charged to (`defects_handed` for a
+    `solution_defect` entry, else `evidence_handed`; #1002): a `"<key>@<n>"`
+    already in `handed_refunds` (its draw was interrupted before) stays
+    spent. Without this bound a run killed on every attempt is granted the
+    same swing on every resume (#544). A group leerie's own account pause cut
+    off (`paused`) hands every key back, however often, and counts none
+    (DESIGN §13 *An account pause is not charged*)."""
+    charge = list(charge or ())
     if not charge:
         return
     refunds = rec.setdefault("handed_refunds", [])
     handed = set(rec.get("evidence_handed") or ())
+    dh = list(rec.get("defects_handed") or [])
     draws = rec.setdefault("handed_draws", {})
     for c in charge:
+        what = ("solution defect" if c.get("kind") == "solution_defect"
+                else "evidence")
         did = f"{c['key']}@{int(c['n'])}"
         if did in refunds and not paused:
-            log(f"  delivery re-drive: evidence {c['key']} was cut off before "
+            log(f"  delivery re-drive: {what} {c['key']} was cut off before "
                 "a verdict again — it stays handed")
             continue
-        handed.discard(c["key"])
+        if what == "evidence":
+            handed.discard(c["key"])
+        else:
+            dh = [k for k in dh if k != c["key"]]
         draws[c["key"]] = int(c["n"]) - 1
         if paused:
-            log(f"  delivery re-drive: evidence {c['key']} was cut off by "
+            log(f"  delivery re-drive: {what} {c['key']} was cut off by "
                 f"leerie's own {paused} pause — handed back, uncounted")
             continue
         refunds.append(did)
-        log(f"  delivery re-drive: evidence {c['key']} was cut off before a "
+        log(f"  delivery re-drive: {what} {c['key']} was cut off before a "
             "verdict — handed back once")
     rec["evidence_handed"] = sorted(handed)
+    if any(c.get("kind") == "solution_defect" for c in charge):
+        rec["defects_handed"] = dh
+
+
+def _redrive_log_skip(rnd: int, gi: int, reason: str,
+                      live: Iterable[dict]) -> None:
+    """Log a delivery re-drive group the pass does not drive, with its
+    reason and the open work it leaves (DESIGN §8 rule 8): a pass that ends
+    with work open says why, never only `delivery re-drive: done` (#1002)."""
+    live = list(live)
+    items = sorted({n["item_index"] for n in live
+                    if n.get("kind") == "unmet_item"})
+    defects = sum(1 for n in live if n.get("kind") == "solution_defect")
+    other = sum(1 for n in live
+                if n.get("kind") not in ("unmet_item", "solution_defect"))
+    open_ = [f"{len(items)} unmet item(s)"
+             + (f" {', '.join(map(str, items))}" if items else ""),
+             f"{defects} solution defect(s)", f"{other} other note(s)"]
+    log(f"  delivery re-drive r{rnd}g{gi}: skipped ({reason}) — it leaves "
+        + ", ".join(open_) + " open")
 
 
 def _redrive_escalation_open(notes: Iterable[dict]) -> bool:
@@ -101871,6 +101910,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     ge["handed_probes"] = handed_probes
                 if not live:
                     ge["skipped"] = "nothing_left"
+                    _redrive_log_skip(rnd, gi, "nothing_left", live)
                     _save()
                     continue
                 # A scheduled escalation (`live` is narrowed to it above) is
@@ -101906,6 +101946,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     ge["extra_swing"] = True
                 if not members:
                     ge["skipped"] = "budget"
+                    _redrive_log_skip(rnd, gi, "budget", live)
                     rec["items_budget_skipped"] = sorted(
                         set(rec["items_budget_skipped"])
                         | {n["item_index"] for n in live
@@ -101928,6 +101969,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 pre_sha = await _branch_head_sha(str(staging))
                 if not pre_sha:
                     ge["skipped"] = "head_unreadable"
+                    _redrive_log_skip(rnd, gi, "head_unreadable", live)
                     break
                 ge["pre_sha"] = pre_sha
                 # Which re-decision changes it was handed, so a lost fix is
@@ -101941,13 +101983,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # save that records it in flight, never at its verdict: a
                 # group cut off before its verdict hands them back once per
                 # draw on resume (DESIGN §8 rule 8; #544).
+                # A solution defect's key is charged with them, kept or
+                # rolled back, in the same charge (#1002).
                 rec["in_flight"] = {"pre_sha": pre_sha, "round": rnd, "group": gi,
                                     "handed": _redrive_charge_handed(rec, live)}
-                # A solution defect's key is charged handed with it, kept or
-                # rolled back (DESIGN §8 rule 8).
-                rec["defects_handed"] += [
-                    n["key"] for n in live if n["kind"] == "solution_defect"
-                    and n["key"] not in rec["defects_handed"]]
                 # Saved with `in_flight`: the group's commits are not brought
                 # back before its verdict (DESIGN §6 *Only a settled tip is
                 # brought back*).
