@@ -30223,6 +30223,41 @@ unfixed itself, and keeping a row loses nothing (above). Code compares
 only ids. Whether two findings are one defect is the judge's question, and
 their words and lines are never compared.
 
+*Every row the pass adds is asked too* (#1007). The two rules above were
+first written for the re-decision alone. The pass added each refused
+set-aside as a row of its own, beside the round's reported rows and beside
+the other set-asides refused in that round, and a set-aside the operator
+answered `yes` after the pass was added the same way. Once those rows are
+in the pass's record they are standing defects, and nothing merges them:
+the re-decision's judge links each new row to one standing defect, never
+one standing defect to another. In one unattended run one mechanism, left
+unchanged in one function, was four rows from the pass on: the conformer's
+reported row and three refused set-asides (the item, the defect contract,
+and the tests meant to prove the item). All four were handed to every one
+of five re-drive rounds, 20 hand-offs for one gap, and the fixer's every
+summary called them one thing. So every row a final-conformance step
+adds is asked first, whichever step adds it. In each pass round the
+candidates are the round's unfixed reported rows and the shown findings
+on a required item it sets aside, asked of one another. A reported row
+the round fixed is no candidate: the pass's commits ship, so it is no
+residual, and a set-aside grouped under it would leave with it. A finding
+the round left unanswered is none either, for the same reason (it is a
+row only in the re-decision, whose commits do not ship). After the stop,
+the set-asides the operator answered `yes` are asked of the pass's
+recorded rows and of one another. Each group is one row, with one
+question and one re-drive key, its first member as above. A pass round
+asks no question for a group led by a reported row: whatever the answer,
+that row is the group's, since a `yes` adds nothing beside it and a `no`
+keeps it, so asking could only stop the run for an operator's answer that
+changes nothing. The group's row keeps the typed anchors its first member
+lacks, from the members after it (a file with its lines, a required item,
+the defect contract; the first of each kind), so the anchors a member was
+recorded with are not lost with its row; the row then leaves as any row
+with those anchors does (*A defect's location is typed*). Without a
+complete answer the pass keeps every row: unlike the re-decision, it has
+no earlier verdict to fall back on, and a judge's failure never hides a
+defect.
+
 A settled intent verdict is reused only for the same finding and the same
 question: matched by the finding's content (its kind, location, quote and
 text, never its id `pr-<k>`, which each review numbers afresh) and by the

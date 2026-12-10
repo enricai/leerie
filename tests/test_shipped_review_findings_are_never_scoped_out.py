@@ -244,7 +244,7 @@ def test_an_operators_yes_refuses_it_on_the_record(leerie, tmp_path,
     # question is that record's, so the pass's record is not handed it.
     fin_before = list(w.st.data["conformance"]["_final"].get(
         "residual_defects") or [])
-    leerie._apply_set_aside_answers(w.st)
+    asyncio.run(leerie._apply_set_aside_answers(w.st, w.caps, m, e))
     assert (w.st.data["conformance"]["_final"].get("residual_defects")
             or []) == fin_before
     assert not w.st.data["intent_questions"][qid].get("driven")

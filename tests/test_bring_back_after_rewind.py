@@ -43,7 +43,8 @@ _STUBBED_STEPS = (
     "_acceptance_item_flips", "_run_ci_parity_final",
     "_check_existing_behaviour", "_settle_delivery_verdict",
     "_redecide_final_defects", "_run_shipping_pr_review",
-    "_run_delivery_prejudge", "phase_finalize", "_select_active_oauth_token")
+    "_run_delivery_prejudge", "phase_finalize", "_select_active_oauth_token",
+    "_apply_set_aside_answers")
 
 
 def _run_stage(leerie, monkeypatch, st, staging: Path, kill_when=None, *,
@@ -61,8 +62,7 @@ def _run_stage(leerie, monkeypatch, st, staging: Path, kill_when=None, *,
     for name in _STUBBED_STEPS:
         monkeypatch.setattr(leerie, name, step(name))
     for name in ("_enforce_and_record_cgroup_containment",
-                 "_stop_for_intent_questions", "_apply_set_aside_answers",
-                 "_warn_site_token_leaks"):
+                 "_stop_for_intent_questions", "_warn_site_token_leaks"):
         monkeypatch.setattr(leerie, name, lambda *a, **k: None)
     monkeypatch.setattr(leerie, "_delivery_recheck_due", lambda *a: False)
     real_save = type(st).save

@@ -348,8 +348,9 @@ def test_run_phases_resume_resolves_the_in_flight_round_before_any_judge(
                         lambda *a, **k: None)
     monkeypatch.setattr(leerie, "_stop_for_intent_questions",
                         lambda *a, **k: None)
-    monkeypatch.setattr(leerie, "_apply_set_aside_answers",
-                        lambda *a, **k: None)
+    async def _no_answers(*a, **k):
+        return None
+    monkeypatch.setattr(leerie, "_apply_set_aside_answers", _no_answers)
     monkeypatch.setattr(leerie, "_delivery_recheck_due", lambda *a: False)
     try:
         asyncio.run(leerie._run_phases(

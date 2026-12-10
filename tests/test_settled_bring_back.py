@@ -591,8 +591,9 @@ def _run_phases_stubbed(leerie, monkeypatch, st, staging, *, commit_in,
                         lambda *a, **k: None)
     monkeypatch.setattr(leerie, "_stop_for_intent_questions",
                         lambda *a, **k: None)
-    monkeypatch.setattr(leerie, "_apply_set_aside_answers",
-                        lambda *a, **k: None)
+    async def _no_answers(*a, **k):
+        return None
+    monkeypatch.setattr(leerie, "_apply_set_aside_answers", _no_answers)
     monkeypatch.setattr(leerie, "_delivery_recheck_due", lambda *a: False)
     monkeypatch.setattr(leerie, "_warn_site_token_leaks", lambda *a: None)
     asyncio.run(leerie._run_phases(_Args(), dict(leerie.DEFAULT_CAPS),
