@@ -55889,6 +55889,45 @@ def _axis_verdicts(measured: dict | None) -> dict[str, str]:
             for a, r in (measured or {}).items() if isinstance(r, dict)}
 
 
+def _final_round_targets(axes: dict | None, items: list[dict] | None,
+                         defects: list[dict], checks: list[dict],
+                         base_forms: list[dict], *,
+                         after: dict[str, list[dict] | None] | None = None
+                         ) -> dict[str, str]:
+    """A final conformer round's targets for the round ledger: its measured
+    axes (`_axis_verdicts`) and every other target its prompt was handed
+    (DESIGN §14 *A round names every target it was handed*; #1077) — each
+    unmet required item (`item:<i>`), each solution defect the previous
+    round left (`defect:<key>`), each red merge check (`check:<id>`), each
+    existing test's base-form note (`base-form:<file>`), `fail` at the
+    start. At its end (`after`, what its own commit still shows by kind:
+    `defects` the round's result still names actionable, `checks` still
+    red, `base_forms` still failing): `fail` while still shown, else
+    `pass`, `unknown` when that kind was not read on its commit; an item
+    `unknown` — nothing reads it there before the next round starts."""
+    def state(kind: str, key: str, keyed: Callable[[dict], str]) -> str:
+        if after is None:
+            return "fail"
+        got = after.get(kind)
+        if got is None:
+            return "unknown"
+        return "fail" if key in {keyed(x) for x in got} else "pass"
+
+    out = _axis_verdicts(axes)
+    for u in items or []:
+        out[f"item:{u.get('item_index')}"] = (
+            "fail" if after is None else "unknown")
+    for d in defects:
+        k = _solution_defect_key(d)
+        out[f"defect:{k}"] = state("defects", k, _solution_defect_key)
+    for c in checks:
+        out[f"check:{c.get('id')}"] = state(
+            "checks", str(c.get("id")), lambda x: str(x.get("id")))
+    for n in base_forms:
+        out[n["key"]] = state("base_forms", n["key"], lambda x: x["key"])
+    return out
+
+
 def _deferred_axes(subtask_axes: dict[str, str], blt: dict[str, str],
                    mode: str) -> list[str]:
     """Axes that have a canonical command but were left out of
@@ -79275,6 +79314,44 @@ def _acceptance_set_verdicts(results: list[dict]) -> dict[str, str]:
             for r in results or [] if isinstance(r, dict)}
 
 
+def _acceptance_case_verdicts(results: list[dict],
+                              keys: Iterable[str] | None = None
+                              ) -> dict[str, str]:
+    """The held-out cases an acceptance repair round targets, for the round
+    ledger (DESIGN §14 *A round names every target it was handed*; #1077):
+    `case:<index>:<file>` for each failing file of a measured set and
+    `case:<index>:<file>::<case>` for each of its failing cases, `fail`.
+    With `keys` (the round's targets at its start), those keys instead, read
+    on `results`: `fail` still failing, `pass` its set measured and it no
+    longer failing, `unknown` its set unmeasured or absent — the per-case
+    progress that decides whether a round with no set verdict changed did
+    anything. The cases are the ones that progress counts
+    (`_acceptance_failing_keys`, which `_acceptance_fixed_cases` reads)."""
+    rows = [r for r in results or [] if isinstance(r, dict)]
+    measured_rows = _acceptance_measured(rows)
+    measured = {str(r.get("index")) for r in measured_rows}
+    failing: dict[str, str] = {}
+    for fk, v in _acceptance_failing_keys(
+            measured_rows, {r.get("index") for r in measured_rows}).items():
+        failing[f"case:{fk}"] = "fail"
+        for cid in v["failing_cases"]:
+            failing[f"case:{fk}::{cid}"] = "fail"
+    if keys is None:
+        return failing
+    # A key's set index is its first field after `case:` — leerie's own key.
+    return {k: ("fail" if k in failing
+                else "pass" if k.split(":", 2)[1] in measured
+                else "unknown")
+            for k in keys if k.startswith("case:")}
+
+
+def _open_round_items(st: "State", worker: str, label: str) -> dict[str, str]:
+    """The targets the round open as `<worker> <label>` began with, by key
+    and start verdict; {} when it is not open."""
+    rec = (st.data.get("open_rounds") or {}).get(_round_id(worker, label))
+    return dict(rec.get("items") or {}) if isinstance(rec, dict) else {}
+
+
 def _acceptance_any_fails(results: list[dict]) -> bool:
     """True when any MEASURED set failed — every failing validated set is
     repaired, not only a majority (DESIGN §8 *Held-out acceptance tests*).
@@ -81956,12 +82033,17 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 await _undo_round(entry)
                 final, final_sha = prev, prev_sha
             # The round's verdict is on disk: its ledger `end`, its sets'
-            # verdicts those measured on its own commit (DESIGN §14 *The
-            # round ledger*).
-            _close_round(st, "acceptance repair", f"round {entry['round']}",
+            # verdicts those measured on its own commit, and the cases it
+            # began on read there (DESIGN §14 *The round ledger*, *A round
+            # names every target it was handed*).
+            label = f"round {entry['round']}"
+            ended = entry.get("results") or prev
+            _close_round(st, "acceptance repair", label,
                          end_sha=await _branch_head_sha(str(staging)),
-                         items=_acceptance_set_verdicts(
-                             entry.get("results") or prev))
+                         items={**_acceptance_set_verdicts(ended),
+                                **_acceptance_case_verdicts(
+                                    ended, _open_round_items(
+                                        st, "acceptance repair", label))})
             _save_gate()
 
         async def _undo_round(entry: dict) -> None:
@@ -82144,7 +82226,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     st, f"acceptance repair round {rnd}")):
                 _open_round(st, "acceptance repair", f"round {rnd}",
                             start_sha=round_pre or "",
-                            items=_acceptance_set_verdicts(final))
+                            items={**_acceptance_set_verdicts(final),
+                                   **_acceptance_case_verdicts(final)})
             if done is not None:
                 error = done.get("error")
             else:
@@ -100700,11 +100783,16 @@ def _redrive_keep_both_settled(rec: dict, notes: list[dict],
             "keep_pinned": list(n.get("keep_pinned") or []),
             "attempts": [{}]})
         a = d["attempts"][-1]
-        a["outcome"] = "kept" if not (
-            ge.get("rolled_back") or ge.get("probe_conflict")
-            or ge.get("new_failures") or ge.get("base_form_changed")) else (
-            "not_kept")
+        a["outcome"] = "kept" if _redrive_keep_both_kept(ge) else "not_kept"
         d["outcome"] = a["outcome"]
+
+
+def _redrive_keep_both_kept(ge: dict) -> bool:
+    """Whether a group's keep-both swing held: its probe passed and no
+    pinned case broke — the group was neither rolled back nor voided on a
+    conflict, a new failure or a changed base form."""
+    return not (ge.get("rolled_back") or ge.get("probe_conflict")
+                or ge.get("new_failures") or ge.get("base_form_changed"))
 
 
 def _redrive_defects_unkept(rec: dict) -> None:
@@ -105748,27 +105836,50 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     _charge_redrive_time(st, _worker_seconds() - w0)
     await _settle_redrive_group(
         st, rec, staging, rnd, gi, _redrive_group_items(
-            live, after_fail, ge.get("probes_after")))
+            live, after_fail, ge.get("probes_after"), ge))
     _settle(st, "redrive")
     _save()
     return result()
 
 
 def _redrive_group_items(live: list[dict], failing: dict | None,
-                         probes: dict | None) -> dict[str, str]:
-    """A delivery re-drive group's targeted items for the round ledger, keyed
-    as the verdict ledger keys them: each handed item (`item:<i>`, `fail`
-    until its probe on the group's commit says otherwise) and each held-out
-    case it was handed (`case:<key>`, `fail` while in the failing map
-    `failing`; with no map, not measured, so not listed)."""
+                         probes: dict | None,
+                         ge: dict | None = None) -> dict[str, str]:
+    """A delivery re-drive group's targets for the round ledger: every note
+    it was handed, whatever its kind, under its note's key (DESIGN §14 *A
+    round names every target it was handed*; #1077). Each handed item
+    (`item:<i>`, `fail` until its probe on the group's commit says
+    otherwise), each held-out case (`case:<key>`, `fail` while in the
+    failing map `failing`, `unknown` with no map), each solution defect
+    (`defect:<key>`), red merge check (`check:<id>`), base-form note
+    (`base-form:<file>`) and keep-both swing (`keep_both:<i>`), `fail` at
+    the start. At the group's end (`ge`, its entry): rolled back, its commit
+    is its start, so each stays `fail`; kept, a base form `pass` when every
+    case of it was restored (`base_form_fixed`), a keep-both swing `pass`
+    when it held (`_redrive_keep_both_kept`), a defect or check `unknown` —
+    nothing reads them on the group's commit before the round ends."""
+    kept = ge is not None and not ge.get("rolled_back")
+    fixed = set((ge or {}).get("base_form_fixed") or ())
     out: dict[str, str] = {}
     for n in live:
-        if n["kind"] == "unmet_item":
+        kind = n["kind"]
+        if kind == "unmet_item":
             out[f"item:{n['item_index']}"] = str(
                 (probes or {}).get(str(n["item_index"]), "fail"))
-        elif failing is not None and n.get("set_index") is not None:
-            out[f"case:{n['key']}"] = ("fail" if n["key"] in failing
-                                       else "pass")
+        elif n.get("set_index") is not None:
+            out[f"case:{n['key']}"] = (
+                "unknown" if failing is None
+                else "fail" if n["key"] in failing else "pass")
+        elif kind == "solution_defect":
+            out[f"defect:{n['key']}"] = "unknown" if kept else "fail"
+        elif kind == "ci_check":
+            out[f"check:{n['id']}"] = "unknown" if kept else "fail"
+        elif kind == "base_form_case":
+            out[n["key"]] = ("pass" if kept and set(n["cases"]) <= fixed
+                             else "fail")
+        elif kind == "keep_both_case":
+            out[n["key"]] = ("pass" if kept and _redrive_keep_both_kept(ge)
+                             else "fail")
     return out
 
 
@@ -106002,7 +106113,7 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
         _charge_redrive_time(st, _worker_seconds() - w0)
         await _settle_redrive_group(
             st, rec, staging, rnd, gi, _redrive_group_items(
-                live, None, ge.get("probes_after")))
+                live, None, ge.get("probes_after"), ge))
         _settle(st, "redrive")
         _repo_record(st.data)["delivery_redrive"] = rec
         st.save()
@@ -107957,6 +108068,9 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # The previous round's unfixed solution defects, handed to the next
     # round (DESIGN §9, final-tree pass).
     defect_feedback: str | None = None
+    # The defects that note names, so the round handed it names them in the
+    # round ledger (DESIGN §14 *A round names every target it was handed*).
+    handed_defects: list[dict] = []
     skip_completeness = bool(st.data.get("skip_completeness_check"))
     # Same delta-scoping as the per-subtask loop (DESIGN §9). The final pass
     # reviews the integrated tree, but a base-tree failure is no more this
@@ -108073,13 +108187,19 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # reads (DESIGN §9 *An existing test's base-form verdict reaches the
     # final conformer*): measured with the merge checks, handed as they are.
     base_form: list[dict] = []
+    # What the open round was handed, and what of it its own commit still
+    # shows (None until read): its targets at its end (DESIGN §14 *A round
+    # names every target it was handed*).
+    round_handed: tuple[list[dict], ...] = ([], [], [], [])
+    round_after: dict[str, list[dict] | None] = {}
 
     async def _settle_round() -> None:
         nonlocal open_label
         if open_label is not None:
             _close_round(st, "final conformer", open_label,
                          end_sha=await _branch_head_sha(str(staging)),
-                         items=_axis_verdicts(round_axes))
+                         items=_final_round_targets(
+                             round_axes, *round_handed, after=round_after))
             open_label = None
 
     for c_round in range(caps["conformance_rounds"]):
@@ -108135,8 +108255,12 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             break
         open_label = f"round {c_round}"
         round_axes = pre
+        round_handed = (list(unmet_required_items or []),
+                        list(handed_defects), list(ci_unmet),
+                        list(base_form))
+        round_after.clear()
         _open_round(st, "final conformer", open_label, start_sha=before_sha,
-                    items=_axis_verdicts(pre))
+                    items=_final_round_targets(pre, *round_handed))
 
         # Delivery-gate routing (DESIGN §8 *The delivery gate*): the
         # confirmed-unmet required items ride the existing fix loop
@@ -108358,6 +108482,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         ci_unmet = await _run_ci_parity_final(leerie_dir, st, caps)
         base_form = await _final_base_form_notes(
             leerie_dir, st, caps, models, efforts, staging)
+        round_after.update(checks=ci_unmet, base_forms=base_form)
         res = _apply_measured_axes(res, post)
         last_res = res
         regressions = _round_axis_regressions(pre, post)
@@ -108422,11 +108547,13 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # 45fa4253 pass 1).
         open_defects = ([] if skip_completeness
                         else _actionable_solution_defects(res))
+        round_after["defects"] = open_defects
         if (_conformance_clean(res, clean_baseline) and not regressions
                 and not open_defects and not ci_unmet and not base_form):
             break
         defect_feedback = (_format_final_defects_note(open_defects)
                            if open_defects else None)
+        handed_defects = open_defects
     await _settle_round()
 
     if (pre is not None and not post_taken and pre_tree
