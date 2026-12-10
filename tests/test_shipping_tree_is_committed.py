@@ -100,6 +100,10 @@ def _phase5(leerie, run) -> None:
     for label in ("test-id-diff-acceptance", "test-id-diff-final"):
         asyncio.run(leerie._refresh_shipping_test_id_diff(
             run["run_dir"], run["st"], run["caps"], label=label))
+    # `_run_phases` then checks the existing tests' base forms on the tree
+    # that ships, after the final pass took its own record (#1078).
+    asyncio.run(leerie._check_existing_behaviour(
+        run["run_dir"], run["st"], run["caps"], {}, {}))
 
 
 def _untracked(staging) -> str:

@@ -14713,6 +14713,41 @@ again; with no red check the prompt has no section. All three fail on
 `origin/main`; dropping the loop's `not ci_unmet` exit term fails one, and
 dropping the round-start measurement fails two.
 
+## An existing test's base-form verdict reaches the final conformer (#1078)
+
+The base-form check of the existing tests first ran after the final
+conformance, the acceptance gate and delivery detection, so a pinned case a
+wave broke by editing the existing test was restored only by a delivery
+re-drive round. `tests/test_final_conformance_base_form.py` (4 tests) uses
+`tests/test_existing_behaviour_base_form.py`'s `World` (real git, a real
+confined pytest, real B*): a wave changes `lib.spend` and edits
+`tests/test_cases.py` to match, and the real `_run_final_conformance` runs the
+real `_check_existing_behaviour` → `_base_form_regressions`; only
+`_measure_axes` (every axis green) and `claude_p` (the conformer; the
+task-contradiction judge answers both can hold) are stubbed. Pinned: round
+0's prompt carries the section header, ``- tests/test_cases.py — original:
+`git show <base>:tests/test_cases.py` `` and the case with `assert 2 == 5`; a
+round that restores the code ends the loop, `existing_behaviour` is of the
+tree the pass left with `changed == []`, and the post-detection
+`_check_existing_behaviour` on that unmoved tree measures nothing
+(`_base_form_regressions` raises if called); a round that leaves the case
+broken is followed by a round told again; an existing test only added to
+gives no section; and a record taken without an unchanged file a later
+call's test-ID diff names (`also`) is measured again with it, then reused.
+All four fail on `origin/main`. Mutations: dropping the loop's `not
+base_form` exit term fails 1, dropping the round-start check 2, dropping the
+`also` reuse key 1, dropping the prompt section 2. Two harnesses that model
+`_run_phases`' order after the final pass now include its shipping-tree
+`_check_existing_behaviour`, which they had left out:
+`tests/test_defect_standing_from_shipped_tree.py`'s `_finalize_tail` (also
+used by `test_defect_rollback_is_no_verdict.py`,
+`test_redecided_defects_are_redriven.py`,
+`test_shipped_review_findings_are_never_scoped_out.py` and the four
+`test_standing_defect_*.py` files) and
+`tests/test_shipping_tree_is_committed.py`'s `_phase5`. Without it the final
+pass's record of an earlier tree read as "run in their base form on another
+tree than the one that ships".
+
 ## A prompt's stated empty forms match its schema (#974)
 
 The set auditor's prompt said to leave unused quotes "as empty strings" while
