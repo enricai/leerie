@@ -11864,9 +11864,39 @@ constraint sentence fails (`no term ('')`). `_redrive_rollback_unmet` keeps
 only judge-confirmed regressed items whose `unmet` parts carry a citation.
 Three of the four tests fail on origin/main (the no-evidence one is a guard
 that holds there too).
+
 Mutations: the evidence left out of the verdict's key fails two; the
 `item_index` tie disabled in `_task_contradiction_check` fails the
 end-to-end test.
+
+## A defect's fix that breaks a pinned case is one question
+
+`tests/test_defect_case_one_adjudication.py` (DESIGN §8 *Delivery re-drive*
+rule 8 *A defect's fix that breaks a pinned case is one question*, issue
+#1001), 6 tests, all failing on origin/main. Only `claude_p` is stubbed.
+The real `_task_required_broken_cases` / `_task_contradiction_verdict` (real
+git, the broken-case row given rather than measured: B* is not this rule):
+a case judged `both_can_hold` without a defect side is judged again when the
+group was handed a solution defect, its prompt carrying the defect's where,
+item and the resolver's answer and its system prompt
+`_task_contradiction_defects.md`, under a new key, and an `exclusive` tied
+through the defect's item moves it to `task_required` with `item_index` and
+`evidence_defects`; without a defect the cached verdict is reused.
+`_redrive_defect_case_record`: the pair recorded by the case with its
+verdict, once per `(round, group)`, and the second rollback under a new
+defect key declares one conflict naming both. Two real
+`_run_final_conformance` → `_run_delivery_redrive` runs over a seeded pair:
+one rollback hands the defect on with `pinned_cases` on opus/high; a declared
+conflict hands it to no group and names the conflict. The set-aside's
+task-form question carries the case and verdict and gets a new id, its code
+form none. One real re-drive whose defect fix breaks a pinned case twice
+(`_base_form_regressions` stubbed, `_task_required_broken_cases` wrapped):
+rolled back twice, the defect handed to the ratchet's judge each time, the
+second drive escalated with the case, then one conflict and no third
+drive. Mutations — the defects dropped from the key, the conflict drop, the
+bound, the question id, the escalation, the group-start pairing, the
+rollback record, the base-form check's `defects` — each fail at least one
+test.
 
 ## Every broken pinned case is judged against the task before anything restores it
 
