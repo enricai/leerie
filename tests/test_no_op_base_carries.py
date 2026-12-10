@@ -202,6 +202,14 @@ def test_passing_verify_and_satisfied_probe_settle_complete_and_dependents_run(
     assert "satisfied_by" not in drop
     assert drop["executed"] == [f"python3 -m pytest {TEST_FILE}"]
     assert drop["claimed_locations"] == 1
+    # The PR names the work the base already carried by its title (#1084,
+    # DESIGN §6 *What the base already had is stated from the run's
+    # records*).
+    assert drop["title"] == "Audit and relink read_advance call sites"
+    assert env["leerie"]._pr_already_on_base(st) == [
+        {"id": SID, "title": "Audit and relink read_advance call sites",
+         "reason": "satisfied_on_base",
+         "evidence": "both sites pass mid_flow"}]
     c = env["leerie"]
     assert c._unconverged_predecessors(env["run_dir"], env["st"], DEP) == []
     assert c._unconverged_predecessors(env["run_dir"], env["st"], DEP2) == []

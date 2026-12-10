@@ -9661,6 +9661,16 @@ _FIXES_HEADING = "## Issues this PR fixes"
 # DESIGN §8 *A new probe that pulls against a kept probe is a trade-off, not
 # unmet evidence*: the PR section listing each such probe.
 _PROBE_TRADEOFF_HEADING = "## Trade-offs between required items"
+# DESIGN §6 *What the base already had is stated from the run's records*:
+# the subtasks the run did not do because a check of the base found them
+# already there, by the drop record's typed reason, with how the PR says it.
+# A drop read on the run branch is no statement about the base.
+_PR_ALREADY_ON_BASE_HEADING = "## Already on the base"
+_PR_BASE_HAD_IT_REASONS: dict[str, str] = {
+    "already_satisfied": "found met on the base",
+    "equivalent_coverage": "covered on the base under another name",
+    "satisfied_on_base": "nothing to change: the base carries it",
+}
 _PR_END_STATE_HEADINGS: tuple[str, ...] = (
     _RISK_SECTION_HEADING,
     "## Unconverged",
@@ -9668,6 +9678,7 @@ _PR_END_STATE_HEADINGS: tuple[str, ...] = (
     _OPERATOR_ACCEPTED_HEADING,
     _HELDOUT_TASK_REQUIRED_HEADING,
     "## Scope reading",
+    _PR_ALREADY_ON_BASE_HEADING,
     _PROBE_TRADEOFF_HEADING,
     "## Needs human verification",
     "## Not verified by this run",
@@ -10552,6 +10563,43 @@ def _pr_scope_reading_lines(state: dict) -> list[str]:
             f"- Broad: {_pr_entry(rec.get('broad'))}"]
 
 
+def _pr_already_on_base(state: dict) -> list[dict]:
+    """Each subtask the run did not do because a check of the base found it
+    already there (DESIGN §6 *What the base already had is stated from the
+    run's records*): `{id, title, reason, evidence}` per `dropped_subtasks`
+    entry whose typed reason is in `_PR_BASE_HAD_IT_REASONS`, sorted by id.
+    Never raises."""
+    raw = state.get("dropped_subtasks") if isinstance(state, dict) else None
+    out: list[dict] = []
+    for sid, rec in sorted((raw if isinstance(raw, dict) else {}).items(),
+                           key=lambda kv: str(kv[0])):
+        if not (isinstance(rec, dict)
+                and rec.get("reason") in _PR_BASE_HAD_IT_REASONS):
+            continue
+        out.append({"id": str(sid), "title": _pr_entry(rec.get("title")),
+                    "reason": rec["reason"],
+                    "evidence": _pr_entry(rec.get("evidence"))})
+    return out
+
+
+def _pr_already_on_base_lines(state: dict) -> list[str]:
+    """The PR's `## Already on the base` lines, from `_pr_already_on_base`;
+    [] when none."""
+    entries = _pr_already_on_base(state)
+    if not entries:
+        return []
+    lines = ["Work the plan called for that the base this PR is cut from "
+             "already had, so no change in this PR makes it. Each was "
+             "settled by a check of the base:", ""]
+    for e in entries:
+        how = _PR_BASE_HAD_IT_REASONS[e["reason"]]
+        name = (f"**{e['title']}** ({_pr_code(e['id'])}, {how})"
+                if e["title"] else f"{_pr_code(e['id'])} ({how})")
+        lines.append(f"- {name}"
+                     + (f": {e['evidence']}" if e["evidence"] else ""))
+    return lines
+
+
 def _pr_probe_tradeoff_lines(state: dict) -> list[str]:
     """The PR's `## Trade-offs between required items` lines (DESIGN §8 *A
     new probe that pulls against a kept probe is a trade-off, not unmet
@@ -10636,14 +10684,18 @@ def _pr_probe_tradeoff_lines(state: dict) -> list[str]:
 def _format_pr_end_state_section(state: dict) -> str:
     """The PR body's end-state section, rendered from typed run state, or ""
     when there is nothing to say (DESIGN §6 *The PR's end-state section is
-    rendered by code, from typed state*). Up to fourteen headed lists, each
+    rendered by code, from typed state*). Up to sixteen headed lists, each
     only when non-empty, in this order: `## Unconverged` (why the PR is a
     draft, and every unconverged subtask whatever the outcome), `## Still
     failing when the run ended` (what is unmet, as the tests that show it:
     `_pr_unmet_evidence_lines`), `## Held-out cases
-    accepted by the operator` (`_pr_operator_accepted_lines`), `## Scope reading`
+    accepted by the operator` (`_pr_operator_accepted_lines`), `## Held-out
+    controls the task changes` (`_pr_heldout_task_required_lines`),
+    `## Scope reading`
     (the run took the broad reading of a task that reads two ways:
-    `_pr_scope_reading_lines`), `## Trade-offs between required items` (a
+    `_pr_scope_reading_lines`), `## Already on the base` (planned work a
+    check of the base found already there: `_pr_already_on_base_lines`),
+    `## Trade-offs between required items` (a
     falsifier probe pulling against a kept probe, or set aside by a line
     the task's words decide:
     `_pr_probe_tradeoff_lines`),
@@ -10721,6 +10773,9 @@ def _format_pr_end_state_section(state: dict) -> str:
     lines = _pr_scope_reading_lines(state)
     if lines:
         sections.append(("## Scope reading", lines))
+    lines = _pr_already_on_base_lines(state)
+    if lines:
+        sections.append((_PR_ALREADY_ON_BASE_HEADING, lines))
     lines = _pr_probe_tradeoff_lines(state)
     if lines:
         sections.append((_PROBE_TRADEOFF_HEADING, lines))
@@ -24306,6 +24361,10 @@ async def _filter_satisfied_subtasks(
                     "evidence": cached.get("evidence", ""),
                     "checked": list(cached.get("checked", []) or []),
                     "provides": list(s.get("provides") or []),
+                    # The plan the run keeps holds survivors only: the PR
+                    # names this work by it (DESIGN §6 *What the base
+                    # already had is stated from the run's records*).
+                    "title": s.get("title", ""),
                 }
             return
         payload = {
@@ -24399,6 +24458,10 @@ async def _filter_satisfied_subtasks(
                 # Capture provides now, before the survivor-filter below drops
                 # the subtask object — needed to prune the tag channel.
                 "provides": list(s.get("provides") or []),
+                # The plan the run keeps holds survivors only: the PR names
+                # this work by it (DESIGN §6 *What the base already had is
+                # stated from the run's records*).
+                "title": s.get("title", ""),
             }
 
     await _gather_or_cancel(*(probe_one(s) for s in probeable))
@@ -113071,7 +113134,8 @@ async def _settle_nothing_to_change(
     record: dict = {"reason": ("satisfied_by_sibling" if landed
                                else "satisfied_on_base"),
                     "evidence": drop.get("evidence", ""),
-                    "checked": list(drop.get("checked") or [])}
+                    "checked": list(drop.get("checked") or []),
+                    "title": subtask.get("title", "")}
     if landed:
         record["satisfied_by"] = landed
     if claimed:
@@ -117657,6 +117721,28 @@ def _record_run_health(st: "State") -> None:
     _write_run_json(st.run_dir, health=health)
 
 
+def _pr_required_items_payload(st: "State") -> list[dict]:
+    """Each required item as the pr_writer is told it (DESIGN §6 *What the
+    base already had is stated from the run's records*): `{item_index, item,
+    verdict, read_on_shipping_tree}`, `verdict` the item's final verdict
+    (`_verdict_projection`, None when it has none) and `read_on_shipping_tree`
+    whether that verdict was read on the tree the run ships."""
+    items = st.data.get("required_items") or []
+    if not items:
+        return []
+    verdicts = _verdict_projection(st.data)
+    shipping = _shipping_trees(st)
+    out: list[dict] = []
+    for i, it in enumerate(items):
+        v = verdicts.get(f"item:{i}") or {}
+        out.append({"item_index": i,
+                    "item": _delivery_norm_item(it)["item"],
+                    "verdict": v.get("verdict"),
+                    "read_on_shipping_tree": bool(v) and _of_shipping(
+                        v.get("tree"), shipping) is True})
+    return out
+
+
 def _final_conformance_payload(st: "State",
                                shipping_tree: str) -> dict | None:
     """Compact view of the final conformance's latest judgment for the
@@ -117866,6 +117952,16 @@ async def _compose_pr_via_llm(st: "State",
         bh = _base_health_payload(st)
         if bh is not None:
             payload["base_health"] = bh
+        # What the run delivered is told from its typed verdicts, never left
+        # to an inference from the diff, which is silent about work the base
+        # already had (DESIGN §6 *What the base already had is stated from
+        # the run's records*).
+        required = _pr_required_items_payload(st)
+        if required:
+            payload["required_items"] = required
+        on_base = _pr_already_on_base(st.data)
+        if on_base:
+            payload["already_on_base"] = on_base
         preconditions = st.data.get("external_preconditions") or []
         if preconditions:
             payload["external_preconditions"] = preconditions

@@ -9943,7 +9943,7 @@ retries, 65 s). A failure gh does not frame as a GraphQL rejection
 
 **The PR's end-state section is rendered by code, from typed state, on
 every composition path.** `_format_pr_end_state_section` turns what the run
-recorded into at most thirteen short lists, each under its own heading,
+recorded into at most sixteen short lists, each under its own heading,
 each present only when it has an entry:
 
 - `## Unconverged` — every `unconverged` subtask with its own reason, after
@@ -9958,16 +9958,23 @@ each present only when it has an entry:
   operator accepted as not required by the task (§8 *An operator accepts a
   held-out case the task does not require*), by set, file and name, said to
   be the operator's call and not leerie's.
+- `## Held-out controls the task changes` — each held-out case the task
+  itself changes, with the task's line and sentence (§8).
 - `## Scope reading` — when the audit found that the task admits a narrow
   and a broad reading (§8 *A sweep's instances are items*): what each
   covers, and that the run took the broad one, which contains the narrow
   one — it did both, and nobody was asked.
+- `## Already on the base` — each planned subtask the run did not do
+  because the base already had it, with the evidence that settled it
+  (below, *What the base already had is stated from the run's records*).
 - `## Trade-offs between required items` — each falsifier probe the run
   did not count as unmet because it pulls against a probe the run kept
   (§8 *A new probe that pulls against a kept probe is a trade-off, not
   unmet evidence*): both items, both probes' cases and assertions, and the
   input property between them that the task's words do not fix — a line
   for a person to place, never re-driven.
+- `## Intent decisions` — where the run's sources pulled two ways on what
+  the task wants, and how each was decided (§11).
 - `## Needs human verification` — one checkbox list, grouped by the
   resource a human must supply, and only entries that carry a typed
   external resource: the task's required items the classifier typed
@@ -10037,6 +10044,37 @@ the issue when the PR merges into the repository's default branch. It is a
 section of the end-state text, so every composition path carries it with
 no second renderer, a `pr_writer` copy of the heading is stripped, and a
 task that names no issue to fix renders nothing.
+
+*What the base already had is stated from the run's records.* The
+invariant: what the PR says about whether the task's work was delivered
+comes from the run's typed verdicts, never from what a writer infers from
+the diff. A diff is silent, by construction, about work the base already
+did. enricai/leerie#1084 (leerie 0.113.255, outcome `done`): the task asked
+for a feature and a one-line label fix; the satisfied probe dropped the
+feature's subtask as `already_satisfied`, the falsifier could not show it
+unmet on the base, and final detection read every required item `met` on
+the tree that ships. The `pr_writer`, handed only the git context and the
+surviving subtasks' titles, wrote under `## Not addressed` that "the
+report's main request is not implemented here" — false about the code that
+ships, and nothing code-owned in the body said otherwise.
+
+Two parts. `## Already on the base` lists each subtask dropped or settled
+because a check of the base found it already there — the record's typed
+reason is `already_satisfied` (the satisfied probe, standing against the
+falsifier), `equivalent_coverage` (its substance is on the base under
+another name) or `satisfied_on_base` (a no-op no other subtask's work
+touched) — by its title and id, with that check's evidence. A drop
+recorded on the run branch (`satisfied_by_sibling`, a settle by execution,
+a pre-spawn or mid-run probe) is not a statement about the base and is not
+listed; nor is the run-level no-work confirmation, which never reaches a
+PR undisputed (a confirmed no-work run pushes nothing). Each drop record
+keeps its subtask's title, since the plan the run keeps holds survivors
+only. And the `pr_writer` payload carries `required_items` — each required
+item, its final verdict and whether that verdict was read on the tree that
+ships — and `already_on_base`, the section's entries, so the writer's
+summary can say which part of the task the base already had. The prompt
+asks it never to call a required item read `met` on the tree that ships
+not addressed; the section is the guarantee (§12).
 
 *What is still unmet when the run ends is shown as tests the reader can
 run.* The invariant: a run that ends with something unmet shows the person
