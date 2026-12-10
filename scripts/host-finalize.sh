@@ -88,6 +88,9 @@ _host_finalize_alias() {
 _host_finalize_upgrade_run_json() {
   local rd="$1" rj="$1/run.json" alias
   [ -f "$rj" ] || return 0
+  # A run of several repositories wrote at most one run-level flat `branch`,
+  # which is no repository's entry: there is no alias to move it under.
+  _host_run_is_workspace "$rd/state.json" && return 0
   # `|` binds loosest in jq, so the whole test is parenthesised: `has` must
   # run on the run.json object, not on the boolean of the `repos` test. jq's
   # exit 1 (false/null) is "no upgrade needed"; any other status (an
@@ -1599,8 +1602,19 @@ _host_finalize_workspace() {
     tip="$(git --git-dir="$run_dir/$name" rev-parse --verify -q \
       "refs/heads/leerie/runs/$run_id^{commit}" 2>/dev/null || true)"
     if [ -z "$tip" ] || [ "$tip" = "$base" ]; then
-      [ -z "$tip" ] || echo "[leerie] finalize: repository $(_terminal_safe "$alias"): unchanged" >&2
+      if [ -n "$tip" ]; then
+        echo "[leerie] finalize: repository $(_terminal_safe "$alias"): unchanged" >&2
+        # Recorded for the outcome line: an entry with no delivery fields
+        # alone does not say the repository had nothing to deliver.
+        _host_record_repo_fields "$run_json" "$alias" "unchanged=true" || rc=1
+      fi
       continue
+    fi
+    # A resumed run may have changed a repository an earlier finalize
+    # recorded as unchanged.
+    if [ -f "$run_json" ] && [ -n "$(jq -r --arg a "$alias" \
+        '.repos[$a].unchanged // ""' "$run_json")" ]; then
+      _host_record_repo_fields "$run_json" "$alias" "unchanged=" || rc=1
     fi
     all_changed="$all_changed $alias"
     # A changed repository: its host checkout is where it is delivered from.

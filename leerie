@@ -1955,15 +1955,16 @@ unset _ro_probe
 
 # _fin_outcome <run-dir> — one line naming, per repository of a
 # multi-repository run (names sorted), which landed (a pr_url and no
-# push_error / pr_error), which did not, and which have nothing recorded.
+# push_error / pr_error), which did not (every other one), and which
+# host_finalize recorded as `unchanged` (no commit past base).
 # Printed by both the `finalize` verb and a run's own finalize. Leerie never
 # merges.
 _fin_outcome() {
   jq -r '(.repos // {}) | to_entries | sort_by(.key)
     | map(.value as $v | .key as $k
-        | if ($v.push_error // "") != "" or ($v.pr_error // "") != "" or ((($v.pushed_at // "") != "") and (($v.pr_url // "") == "")) then {k: $k, s: "n"}
-          elif ($v.pr_url // "") != "" then {k: $k, s: "l"}
-          else {k: $k, s: "u"} end) as $m
+        | if ($v.unchanged // "") != "" then {k: $k, s: "u"}
+          elif ($v.push_error // "") == "" and ($v.pr_error // "") == "" and ($v.pr_url // "") != "" then {k: $k, s: "l"}
+          else {k: $k, s: "n"} end) as $m
     | def names($t): ($m | map(select(.s == $t) | .k) | join(","));
       def or_none($x): if $x == "" then "none" else $x end;
       "landed: \(or_none(names("l"))); not landed: \(or_none(names("n")))"

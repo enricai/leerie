@@ -9523,11 +9523,12 @@ def _run_json_repos(data: dict) -> dict:
     delivery state lives (a run of one repository has one alias). Entries
     that are not objects are dropped. A sidecar written before the map, with
     those fields flat, reads as its one repository's entry (the host's
-    `_host_finalize_upgrade_run_json` rewrites it on disk)."""
+    `_host_finalize_upgrade_run_json` rewrites it on disk); in a run of
+    several repositories a flat field is no repository's entry."""
     repos = (data or {}).get("repos")
     if not isinstance(repos, dict) or not repos:
         flat = {k: data[k] for k in _RUN_JSON_REPO_KEYS if k in (data or {})}
-        if not flat:
+        if not flat or _multi_repo():
             return {}
         return {os.environ.get(REPO_ALIAS_ENV) or "repo": flat}
     return {a: r for a, r in repos.items() if isinstance(r, dict)}
