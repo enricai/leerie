@@ -4813,7 +4813,8 @@ carrying `_leerie_synthetic`. On a genuine `is_error` envelope it is
 `True` first when `_startup_refusal(envelope)` names a sign-in cause
 (`STARTUP_LOGIN_REFUSALS`: `org_config_refused`, `org_signin_ended`,
 `gateway_signin_required` — the CLI's typed `startup_failure_reason` values
-whose documented fix is a new sign-in). Otherwise, as a secondary mechanical
+whose documented fix is a new sign-in), or when
+`_gateway_account_refusal(envelope)` holds. Otherwise, as a secondary mechanical
 signal, it lowercases `_cli_error_text(envelope)` — `result`, or the CLI's
 `errors` entries joined when there is no `result` — and matches any of five
 substrings: `"failed to authenticate"`, `"oauth session expired"`,
@@ -4822,6 +4823,16 @@ substrings: `"failed to authenticate"`, `"oauth session expired"`,
 deliberately the full phrase rather than the shorter `"oauth"`, which
 appears often in worker `tool_result` blocks discussing OAuth and would
 misclassify ordinary worker output.
+
+`_gateway_account_refusal(envelope) -> bool` (DESIGN §6 *A gateway refusal
+of the account is a refused login*, issue #1110): `True` when the envelope is
+`is_error`, not `_leerie_synthetic`, and its typed `api_error_type` (the
+response body's `error.type`, as the CLI reports it) is in
+`GATEWAY_ACCOUNT_REFUSALS` = `{"authentication_error", "permission_error"}`.
+It reads no status and no message: an envelope with no `api_error_type`, or
+another class (`rate_limit_error`, `overloaded_error`), is `False` and keeps
+the numeric/marker routing below. `_classify_failure_kind` tags such an
+attempt `api_error:auth`.
 
 `_startup_refusal(envelope) -> str | None` (DESIGN §6 *A start the CLI
 refused is no worker output*, issue #1095): `None` unless the envelope is
