@@ -72770,9 +72770,10 @@ def _judge_read(votes: list[dict], verdict: str, sha: str,
                 phase_label: str) -> dict:
     """One delivery-judge read of an item, as `item_reads` keeps it.
     Unmet: its unmet votes' unmet parts (`_delivery_unmet_parts`, deduped)
-    and their whole lines; `lines` is None unless every part rests on at
-    least one file line. Met: the whole lines its met votes' parts quote,
-    and the last met vote's evidence."""
+    less those resting only on the executed record (`_record_only_part`),
+    and their whole lines; `lines` is None unless there is such a part and
+    every one rests on at least one file line. Met: the whole lines its met
+    votes' parts quote, and the last met vote's evidence."""
     rec: dict = {"sha": sha, "verdict": verdict, "phase": phase_label,
                  "parts": [], "evidence": "", "at": now()}
     lines: list[dict] = []
@@ -72784,7 +72785,11 @@ def _judge_read(votes: list[dict], verdict: str, sha: str,
                 continue
             for part in _delivery_unmet_parts(v, tree, record, cache):
                 key = json.dumps(part, sort_keys=True)
-                if key in seen:
+                if key in seen or _record_only_part(part):
+                    # A part resting only on the executed record carries
+                    # another check's verdict, which the outcome counts:
+                    # no reading of lines, and no bar to comparing the rest
+                    # (#1094).
                     continue
                 seen.add(key)
                 rec["parts"].append(part)
@@ -72807,15 +72812,46 @@ def _judge_read(votes: list[dict], verdict: str, sha: str,
     return rec
 
 
+def _record_only_part(part: dict) -> bool:
+    """Whether an unmet part rests only on the executed record: it has
+    citations, every one of `RECORD`. It carries another check's verdict
+    (a held-out set, a test run), not a reading of file lines (DESIGN §8
+    *Reads that split on unchanged lines*, rule 1; #1094)."""
+    cites = part.get("cites") or []
+    return bool(cites) and all(
+        str(c.get("path") or "").strip().upper() == "RECORD" for c in cites)
+
+
+def _same_tree(tree: str | Path, a: str, b: str, memo: dict) -> bool:
+    """Commits `a` and `b` have the same tree. A commit git cannot read is
+    a different one."""
+    if a == b:
+        return True
+    got = []
+    for sha in (a, b):
+        key = ("SPLIT_TREE", sha)
+        if key not in memo:
+            r = subprocess.run(
+                ["git", *_tree_git_args(tree), "rev-parse", "--verify",
+                 "-q", f"{sha}^{{tree}}"],
+                capture_output=True, text=True, check=False)
+            memo[key] = r.stdout.strip() if r.returncode == 0 else ""
+        got.append(memo[key])
+    return bool(got[0]) and got[0] == got[1]
+
+
 def _reads_split(unmet: dict, met: dict, tree: str | Path,
                  memo: dict) -> bool:
     """Whether an unmet and a met read of one item split on the same lines:
     the unmet read's lines are comparable and present, byte-identical, at
-    both reads' commits, and the met read quotes at least one of them."""
+    both reads' commits, and — unless both commits have the same tree,
+    when the two read identical code — the met read quotes at least one of
+    them (#1094)."""
     u, m = unmet.get("lines"), met.get("lines")
-    if not u or not m or not unmet.get("sha") or not met.get("sha"):
+    if not u or m is None or not unmet.get("sha") or not met.get("sha"):
         return False
-    return (bool(_read_lines_key(u) & _read_lines_key(m))
+    return ((_same_tree(tree, unmet["sha"], met["sha"], memo)
+             or bool(_read_lines_key(u) & _read_lines_key(m)))
             and _lines_present_at(tree, unmet["sha"], u, memo)
             and _lines_present_at(tree, met["sha"], u, memo))
 
@@ -72827,11 +72863,13 @@ def _split_qid(i: int, lines: list[dict]) -> str:
     return f"intent-split-{i}-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
 
 
-def _split_question(i: int, item_text: str, unmet: dict, met: dict) -> str:
+def _split_question(i: int, item_text: str, unmet: dict, met: dict,
+                    same_tree: bool = False) -> str:
     """The intent question a split asks (DESIGN §11 source (f)), built from
     the two reads' typed records."""
     out = [f"Required item {i} (\"{item_text}\") was read twice by a "
-           "judge on the same lines, with opposite verdicts.",
+           f"judge on the same {'code' if same_tree else 'lines'}, with "
+           "opposite verdicts.",
            f"The read of commit {str(unmet['sha'])[:12]} found it unmet:"]
     for p in unmet.get("parts") or []:
         out.append(f"- {p.get('requirement') or ''}")
@@ -72840,7 +72878,8 @@ def _split_question(i: int, item_text: str, unmet: dict, met: dict) -> str:
                        f"\"{c.get('quote') or ''}\"")
     out.append(f"The read of commit {str(met['sha'])[:12]} found it met: "
                f"{met.get('evidence') or ''}")
-    out.append("Every unmet line quoted above is unchanged between the two "
+    out.append("Both reads are of the same code." if same_tree else
+               "Every unmet line quoted above is unchanged between the two "
                "commits, and the met read quotes them too.")
     out.append("Does the task require the run not to do what these lines "
                "do, so the code must change?")
@@ -72915,7 +72954,8 @@ async def _settle_reading_splits(
                 _register_intent_question(
                     st, qid, "split",
                     _split_question(i, str(normalized[i].get("item") or ""),
-                                    u, m),
+                                    u, m, _same_tree(staging, u["sha"],
+                                                     m["sha"], memo)),
                     {"item_index": i, "lines": u["lines"],
                      "unmet_parts": u["parts"], "reads": pair})
                 decision = await _decide_split(st, qid, caps, models,
