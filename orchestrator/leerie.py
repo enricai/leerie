@@ -3754,6 +3754,20 @@ PROBE_OBJECTION_MAX_TURNS = 6
 _PROBE_OBJECTION_SRC_MAX = 40_000
 _PROBE_OBJECTION_MESSAGES_MAX = 16_000
 
+# What a held-out set case can be typed when it is the set's defect, not the
+# change's: the set audit's own kinds (`SCHEMAS["set_auditor"]`, beside
+# `none`), and the kinds a re-drive fixer may claim of a set case it is
+# handed (`set_case_objections`), ruled on by that audit (DESIGN §8 *A
+# held-out case a fixer says is the set's own is audited again*; #1096).
+SET_DEFECT_KINDS = ("harness_unreachable", "coupling", "contradicts_task",
+                    "overspecified_mechanism", "environment", "test_bug",
+                    "harness_failure")
+# The rulings on such a claim (`_set_objection_status`) that decide nothing:
+# the audit took no sample, or the case does not fail where it was ruled.
+# Its case stays contested (`_redrive_contested_cases`); `sustained`,
+# `overruled` and `barred` decide it.
+SET_OBJECTION_UNDECIDED = ("abstained", "moot")
+
 # A re-drive implementer's typed answer to each solution defect it is handed,
 # by its key (DESIGN §8 *Delivery re-drive* rule 1, *A fixer answers every
 # defect it is handed, typed*; #979). Only `fixed` is an attempt; the first
@@ -4313,6 +4327,28 @@ SCHEMAS: dict[str, dict] = {
                     },
                 },
             },
+            # DESIGN §8 *A held-out case a fixer says is the set's own is
+            # audited again* (#1096): a re-drive implementer handed a shown
+            # set case may claim it fails from the set's own defect, typed.
+            # Optional; `_redrive_set_objections` keeps one naming a set
+            # file and failing case the group was handed, and the set audit
+            # rules on it (`_redrive_rule_set_objections`) — never trusted.
+            "set_case_objections": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["test_file", "case", "defect_kind"],
+                    "properties": {
+                        "test_file": {"type": "string"},
+                        "case": {"type": "string"},
+                        "defect_kind": {"type": "string",
+                                        "enum": list(SET_DEFECT_KINDS)},
+                        "test_quote": {"type": "string"},
+                        "failure_quote": {"type": "string"},
+                        "reason": {"type": "string"},
+                    },
+                },
+            },
             # DESIGN §8 *Delivery re-drive* rule 1: a re-drive implementer
             # answers every solution defect it is handed, by its key, typed
             # (#979). Optional; `_redrive_defect_answers` keeps one naming a
@@ -4466,12 +4502,8 @@ SCHEMAS: dict[str, dict] = {
                         "failure_origin": {"type": "string",
                                            "enum": ["case", "set_harness"]},
                         "defect_kind": {"type": "string",
-                                        "enum": ["none", "harness_unreachable",
-                                                 "coupling",
-                                                 "contradicts_task",
-                                                 "overspecified_mechanism",
-                                                 "environment", "test_bug",
-                                                 "harness_failure"]},
+                                        "enum": ["none",
+                                                 *SET_DEFECT_KINDS]},
                         "test_quote": {"type": "object", "additionalProperties": False,
                                        "required": ["file", "quote"],
                                        "properties": {
@@ -6547,7 +6579,8 @@ REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
     "implementer": (
         (("$defs", "location"), "object"),
         (("$defs", "risk", "properties", "where_paths"), "list"),
-        (("properties", "probe_objections", "items"), "object")),
+        (("properties", "probe_objections", "items"), "object"),
+        (("properties", "set_case_objections", "items"), "object")),
     "integrator": (
         ((), "object"),
         (("properties", "superseded", "items"), "object")),
@@ -6686,6 +6719,7 @@ def _repo_fields(schema_key: str, result: object
 # are kept: dropping either would pass what it reports.
 _REPO_REJECT_BY_REMOVAL = frozenset({
     "$defs.location", "properties.probe_objections.items",
+    "properties.set_case_objections.items",
     "properties.superseded.items", "properties.file_updates.items",
     "properties.defects.items.properties.coverage_elsewhere",
 })
@@ -80195,6 +80229,12 @@ def _unplace(copied: Iterable[Path], wt: Path) -> None:
             _unlink_beneath(wt, dst)
 
 
+def _audit_file_case_id(rel: str) -> str:
+    """The case id the set audit gives a failing file whose runs named no
+    case: the file is one case of its own."""
+    return f"{rel} :: (file failed, no case named)"
+
+
 def _acceptance_measured_failures(set_: dict, result: dict) -> list[dict]:
     """Every failing case of one measurement of a set (a result of
     `_acceptance_run_placed`): `{case, file, kind, failure_message}`, the
@@ -80207,8 +80247,7 @@ def _acceptance_measured_failures(set_: dict, result: dict) -> list[dict]:
     msgs = result.get("failing_run_messages") or {}
     out: list[dict] = []
     for rel in result.get("failing_files") or []:
-        for cid in (cases.get(rel)
-                    or [f"{rel} :: (file failed, no case named)"]):
+        for cid in (cases.get(rel) or [_audit_file_case_id(rel)]):
             said = [str(m) for m in (msgs.get(rel) or {}).get(cid) or []
                     if str(m or "").strip()]
             out.append({"case": cid, "file": rel,
@@ -80222,7 +80261,8 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                                efforts: dict, wt: Path, set_: dict, *,
                                measured: dict, source: dict,
                                label: str, harness_rev: str,
-                               tree_note: str) -> dict:
+                               tree_note: str,
+                               claims: list[dict] | None = None) -> dict:
     """The c+ set audit of one set in a prepared tree `wt` (DESIGN §8):
     its failing cases and their runner messages from `measured`, the set's
     result on the audited commit (`_acceptance_measured_failures`; `source`,
@@ -80235,10 +80275,16 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
     `harness_failure` whatever its verdict when its harness and failure
     quotes check (DESIGN §8 *A failure in the set's own harness is the
     set's*); the verdict is the UNION of the samples' counted cases. Returns
-    `{failing_cases, findings, kinds, samples}`. Budget exhaustion
-    propagates; a sample that fails otherwise is no finding."""
+    `{failing_cases, findings, kinds, samples}`. `claims` are a delivery
+    re-drive fixer's claims that cases are the set's own (DESIGN §8 *A
+    held-out case a fixer says is the set's own is audited again*; #1096):
+    shown to every sample as a claim to check, recorded as `claims`, and
+    never counted — only a sample's own quotes, checked, count. Budget
+    exhaustion propagates; a sample that fails otherwise is no finding."""
     out: dict = {"failing_cases": [], "findings": [], "kinds": [],
                  "sample_kinds": [], "samples": 0}
+    if claims:
+        out["claims"] = _set_claims_record(claims)
     if any(_lexists_beneath(wt, wt / rel) for rel in _set_files(set_)):
         out["skipped"] = "a set path already exists in the audited tree"
         return out
@@ -80273,6 +80319,12 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
             "the case is a defect or a control case; a failing control means "
             "existing behaviour the set expects to keep):\n"
             + json.dumps(failing, indent=1),
+            *([("FIXER CLAIMS: a fixer handed these cases, which may not "
+                "edit the set, claims each fails from the set's own defect, "
+                "not the change's. A claim is not evidence: check it against "
+                "the set, the code and the failure message, and type each "
+                "case by your rules, quoting what you found yourself:\n"
+                + json.dumps(claims, indent=1))] if claims else []),
             "Classify every failing case per your rules and return the JSON "
             "object per your schema."])
         set_texts = {}
@@ -80537,7 +80589,8 @@ async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
                                    efforts: dict,
                                    tree_of: Callable[[str], Awaitable[Path]],
                                    rev: str, set_: dict, label: str, *,
-                                   tree_note: str) -> dict:
+                                   tree_note: str,
+                                   claims: list[dict] | None = None) -> dict:
     """`_acceptance_audit_in` on commit `rev` (the integrated tree), staged
     in `tree_of(rev)`: none of the set lands in staging. `tree_note` tells
     the auditor whether the repair rounds have run on it yet. Its measurement is
@@ -80561,7 +80614,8 @@ async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
                   "sha": str(measured.get("sha") or rev)}
     return await _acceptance_audit_in(
         st, caps, models, efforts, wt, set_, measured=measured,
-        source=source, label=label, harness_rev=rev, tree_note=tree_note)
+        source=source, label=label, harness_rev=rev, tree_note=tree_note,
+        claims=claims)
 
 
 async def _acceptance_surrogate(st: "State", caps: dict, models: dict,
@@ -80698,7 +80752,19 @@ ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR = (
 
 _AUDIT_RECORD_KEYS = ("findings", "kinds", "sample_kinds", "samples",
                       "skipped", "verdicts", "case_keys", "reconciled",
-                      "failing_source")
+                      "failing_source", "claims")
+
+
+def _set_claims_record(claims: list[dict] | None) -> list[dict] | None:
+    """What an audit records of the claims it was given, and what a later
+    audit's claims must equal for the record to be reused on its commit:
+    `[{case, defect_kind}]`, sorted; None for none."""
+    if not claims:
+        return None
+    return sorted(({"case": str(c.get("case") or ""),
+                    "defect_kind": str(c.get("defect_kind") or "")}
+                   for c in claims),
+                  key=lambda c: (c["case"], c["defect_kind"]))
 
 _SET_FIELDS = ("dir", "defect_files", "control_files", "support_files",
                "cases", "modes", "base_failing_cases", "base_case_status",
@@ -80709,7 +80775,11 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                                         models: dict, efforts: dict,
                                         staging: str, final: list[dict],
                                         final_sha: str, *,
-                                        witness: bool) -> list[dict]:
+                                        witness: bool,
+                                        claims: dict[int, list[dict]]
+                                        | None = None,
+                                        rulings: dict[int, dict]
+                                        | None = None) -> list[dict]:
     """The gate's set audit (DESIGN §8 *A set that keeps failing is
     audited, and rewritten once*): every measured failing set of `final`,
     the verdict of commit `final_sha`, is checked by M1/M2, then the c+
@@ -80723,7 +80793,17 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
     tree; a set still typed broken (by the audit) after its rewrite is
     marked `broken`. Returns `final` with each rewritten set's new verdict.
     State is saved after every step, so a resume never repeats a rewrite,
-    and a set's audit recorded on this commit is read, never taken again."""
+    and a set's audit recorded on this commit is read, never taken again.
+
+    `claims` (set index → a delivery re-drive fixer's claims about its
+    cases; DESIGN §8 *A held-out case a fixer says is the set's own is
+    audited again*, #1096) go to that set's audit as an input, and a set
+    with claims is audited even with its rewrite spent: a trigger then
+    marks it `broken`, the end a set still typed broken after its rewrite
+    has. A recorded audit is reused only when taken with the same claims.
+    `rulings`, when given, receives each audited set's audit as taken,
+    before any rewrite."""
+    claims = claims or {}
     acc = _repo_record(st.data).get("acceptance") or {}
     sets = acc.get("sets") or []
     by_index = {s_["index"]: s_ for s_ in sets}
@@ -80769,7 +80849,8 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
             # cases they named (DESIGN §8 *An operator accepts a held-out
             # case the task does not require*).
             and _acceptance_failure_unaccepted(by_index[i], results[i])
-            and int(by_index[i].get("rewrite_rounds") or 0) < cap]
+            and (int(by_index[i].get("rewrite_rounds") or 0) < cap
+                 or i in claims)]
 
     def _save() -> None:
         _repo_record(st.data)["acceptance"] = acc
@@ -80792,12 +80873,14 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
         for idx in todo:
             s_ = by_index[idx]
             prior = s_.get("audit") or {}
-            if (prior.get("failing_source") or {}).get("sha") == rev:
+            if ((prior.get("failing_source") or {}).get("sha") == rev
+                    and prior.get("claims")
+                    == _set_claims_record(claims.get(idx))):
                 audits[idx] = copy.deepcopy(prior)
                 continue
             audits[idx] = await _acceptance_audit_on_rev(
                 st, caps, models, efforts, tree_of, rev, s_, f"audit-{idx}",
-                tree_note=tree_note)
+                tree_note=tree_note, claims=claims.get(idx))
             s_["audit"] = _record(audits[idx])
             fresh = True
             _save()
@@ -80807,9 +80890,21 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
             for idx in audits:
                 by_index[idx]["audit"] = _record(audits[idx])
             _save()
+        if rulings is not None:
+            rulings.update({i: copy.deepcopy(a) for i, a in audits.items()})
         for idx in todo:
             s_ = by_index[idx]
             audit = audits[idx]
+            if int(s_.get("rewrite_rounds") or 0) >= cap:
+                # Reached only with a fixer's claims: the one rewrite is
+                # spent, so a set the audit types broken again is broken.
+                if audit["findings"]:
+                    s_["broken"] = True
+                    log(f"  acceptance set {idx}: typed broken again on a "
+                        "fixer's claim after its one rewrite — not chased "
+                        "again")
+                    _save()
+                continue
             triggers: list[dict] = []
             mech = (_acceptance_mechanical_findings(_run_repo(st), own, s_)
                     if own else [])
@@ -95271,6 +95366,211 @@ def _redrive_defect_answers(raw: object, live: list[dict]
     return out
 
 
+def _redrive_set_objections(raw: object, live: list[dict]) -> list[dict]:
+    """The `set_case_objections` a group's implementer returned, kept only
+    when one names the file of a shown set note the group was handed
+    (`defect` / `control_regression` with a `set_index`: its path, or a
+    path ending in `/<path>`), a kind in `SET_DEFECT_KINDS`, and one of that
+    note's `failing_cases` — any case when the runner named none, recorded
+    as the audit's id for the whole file (`_audit_file_case_id`): `{key,
+    set_index, file, case, defect_kind, test_quote, failure_quote,
+    reason}`, one per `(key, case)`, first 10 (DESIGN §8 *A held-out case a
+    fixer says is the set's own is audited again*; #1096). Nothing in it is
+    taken as true: the set audit rules on it
+    (`_redrive_rule_set_objections`)."""
+    notes = {n["file"]: n for n in live
+             if n.get("kind") in ("defect", "control_regression")
+             and "set_index" in n and n.get("file")}
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for c in (raw if isinstance(raw, list) else [])[:10]:
+        if not isinstance(c, dict):
+            continue
+        f = str(c.get("test_file") or "").strip()
+        rel = next((r for r in notes if f == r or f.endswith("/" + r)),
+                   None)
+        case = str(c.get("case") or "").strip()
+        if (rel is None or not case
+                or c.get("defect_kind") not in SET_DEFECT_KINDS):
+            continue
+        n = notes[rel]
+        failing = [str(x) for x in n.get("failing_cases") or []]
+        if failing and case not in failing:
+            continue
+        case = case if failing else _audit_file_case_id(rel)
+        if (n["key"], case) in seen:
+            continue
+        seen.add((n["key"], case))
+        out.append({"key": n["key"], "set_index": n["set_index"],
+                    "file": rel, "case": case,
+                    "defect_kind": c["defect_kind"],
+                    **{k: str(c.get(k) or "")[:1200]
+                       for k in ("test_quote", "failure_quote", "reason")}})
+    return out
+
+
+def _redrive_contested_cases(rec: dict) -> dict[str, set[str]]:
+    """By set-note key, the cases a re-drive fixer claimed are the set's own
+    whose latest claim has no ruling that decides it — none yet, `abstained`
+    or `moot` (DESIGN §8 *A held-out case a fixer says is the set's own is
+    audited again*): not evidence that the reported defect reproduces, and
+    no progress when fixed."""
+    latest: dict[tuple[str, str], str | None] = {}
+    for o in rec.get("set_objections") or []:
+        if isinstance(o, dict) and o.get("key") and o.get("case"):
+            latest[(o["key"], o["case"])] = (o.get("ruling") or {}).get(
+                "status")
+    out: dict[str, set[str]] = {}
+    for (key, case), status in latest.items():
+        if status is None or status in SET_OBJECTION_UNDECIDED:
+            out.setdefault(key, set()).add(case)
+    return out
+
+
+def _redrive_uncontested(cases: list[str],
+                         contested: dict[str, set[str]]) -> list[str]:
+    """`cases` (`"<key>::<case>"`, or a file-level `<key>`) without the
+    contested ones: a file-level entry is contested when its key has any
+    contested case, since which case it fixed is unknown."""
+    out: list[str] = []
+    for c in cases:
+        key, sep, case = c.partition("::")
+        if (case in contested.get(key, ()) if sep
+                else bool(contested.get(key))):
+            continue
+        out.append(c)
+    return out
+
+
+def _set_objection_status(barred: bool, audit: dict | None,
+                          result: dict | None, case: str) -> str:
+    """A claim's ruling from the set audit taken with it: `barred` for a
+    case no worker may type away (`barred`); `sustained` when the audit
+    counted the case (a checked `set_defect` or `set_harness`); `moot` when
+    the case does not fail on the ruled tree — read from the audit's
+    failing cases when it took a sample, else from the set's measured
+    `result`, since a skipped audit records none; `abstained` when it
+    fails there and no audit sample was taken; else `overruled`."""
+    if barred:
+        return "barred"
+    audit = audit or {}
+    if case in {f.get("case") for f in audit.get("findings") or []}:
+        return "sustained"
+    sampled = bool(audit.get("samples")) and not audit.get("skipped")
+    failing = ({c.get("case") for c in audit.get("failing_cases") or []}
+               if sampled else
+               {c["case"] for c in _acceptance_measured_failures(
+                   {}, result or {})})
+    if case not in failing:
+        return "moot"
+    return "overruled" if sampled else "abstained"
+
+
+async def _redrive_rule_set_objections(st: "State", caps: dict,
+                                       models: dict, efforts: dict,
+                                       staging: Path, rec: dict, vrec: dict,
+                                       ge: dict, basis: dict, *, rnd: int,
+                                       gi: int) -> None:
+    """Rule on the group's claims that set cases it was handed are the
+    set's own (`ge["set_objections"]`), on the tree it leaves — staging's
+    HEAD once kept or rolled back (DESIGN §8 *A held-out case a fixer says
+    is the set's own is audited again*; #1096). Each claimed set is
+    measured there and put through the gate's own set audit with the
+    claims as an input (`_acceptance_audit_and_rewrite`, witness off), as
+    the `_redrive_step` `set_objections@<HEAD>`: a trigger rewrites the
+    set once, or, with its rewrite spent, marks it broken. Each claim's
+    ruling (`_set_objection_status`) is put on its
+    `delivery_redrive.set_objections` entry; the sets the ruling rewrote or
+    broke, with their failing files now, are `ge["set_ruled"]`
+    (`_redrive_apply_set_ruling`), their entries in `acceptance.gate.final`
+    replaced when it is HEAD's, and their pending controls dropped."""
+    objs = [o for o in ge.get("set_objections") or [] if isinstance(o, dict)]
+    head = await _branch_head_sha(str(staging)) if objs else None
+    if not head:
+        return
+    by_index = basis["by_index"]
+    claims: dict[int, list[dict]] = {}
+    for o in objs:
+        if o.get("set_index") in by_index:
+            claims.setdefault(o["set_index"], []).append(
+                {k: o.get(k) for k in ("case", "defect_kind", "file",
+                                       "test_quote", "failure_quote",
+                                       "reason")})
+
+    async def rule() -> dict:
+        sets = [by_index[i] for i in sorted(claims)]
+        if not sets:
+            return {"statuses": {}, "touched": [], "failing": {},
+                    "results": []}
+        results = await _evaluate_acceptance_sets(
+            st, caps, str(staging), sets, f"redrive-r{rnd}g{gi}-claims",
+            rev=head)
+        res_by = {r.get("index"): r for r in results}
+        barred = {i for i in claims
+                  if _acceptance_set_broken(by_index[i])
+                  or by_index[i].get("settled_bar")
+                  or not _acceptance_failure_unaccepted(
+                      by_index[i], res_by.get(i) or {})}
+        before = {i: (int(by_index[i].get("rewrite_rounds") or 0),
+                      _acceptance_set_broken(by_index[i])) for i in claims}
+        audits: dict[int, dict] = {}
+        final = await _acceptance_audit_and_rewrite(
+            st, caps, models, efforts, str(staging), results, head,
+            witness=False, claims=claims, rulings=audits)
+        statuses = {
+            f"{o['key']}::{o['case']}": _set_objection_status(
+                o["set_index"] in barred, audits.get(o["set_index"]),
+                res_by.get(o["set_index"]), o["case"])
+            for o in objs if o.get("set_index") in claims}
+        touched = sorted(
+            i for i in claims
+            if (int(by_index[i].get("rewrite_rounds") or 0),
+                _acceptance_set_broken(by_index[i])) != before[i])
+        failing, _u = _redrive_failing(final, basis["all_sets"],
+                                       set(touched))
+        return {"statuses": statuses, "touched": touched,
+                "failing": failing,
+                "results": [r for r in final if r.get("index") in touched]}
+    got = await _redrive_step(st, rec, vrec, "set_objections", head, rule)
+    for o in rec.get("set_objections") or []:
+        status = got["statuses"].get(f"{o.get('key')}::{o.get('case')}")
+        if (isinstance(o, dict) and o.get("round") == rnd
+                and o.get("group") == gi and status):
+            o["ruling"] = {"status": status, "sha": head}
+            log(f"  delivery re-drive r{rnd} g{gi}: the fixer's claim that "
+                f"{o['file']} case {o['case']!r} is the set's own "
+                f"{o['defect_kind']} — {status} by the set audit")
+    touched = set(got["touched"])
+    if touched:
+        ge["set_ruled"] = {"set_indices": sorted(touched),
+                           "failing": got["failing"]}
+        gate = (_repo_record(st.data).get("acceptance") or {}).get(
+            "gate") or {}
+        if gate.get("final_sha") == head and isinstance(gate.get("final"),
+                                                        list):
+            new = {r["index"]: r for r in got["results"]}
+            gate["final"] = [new.get(r.get("index"), r)
+                             for r in gate["final"]]
+        rec["pending_controls"] = [
+            n for n in rec.get("pending_controls") or []
+            if n.get("set_index") not in touched]
+    _repo_record(st.data)["delivery_redrive"] = rec
+    st.save()
+
+
+def _redrive_apply_set_ruling(F: dict[str, dict], ge: dict
+                              ) -> dict[str, dict]:
+    """The pass's failing set files `F` after the group's set-case ruling
+    (`ge["set_ruled"]`): every file of a set it rewrote or broke leaves,
+    and that set's failing files on the ruled tree take their place."""
+    ruled = ge.get("set_ruled") or {}
+    gone = set(ruled.get("set_indices") or [])
+    if not gone:
+        return F
+    return {**{k: v for k, v in F.items() if v.get("set_index") not in gone},
+            **(ruled.get("failing") or {})}
+
+
 def _redrive_failing(results: list[dict], sets: list[dict],
                      indices: set) -> tuple[dict[str, dict], list]:
     """`"<index>:<file>"` -> `{set_index, file, kind, failing_cases}` for
@@ -102955,9 +103255,12 @@ def _redrive_note(notes: list[dict], *, rnd: int,
     for n in notes:
         k = n["kind"]
         if k in ("defect", "control_regression") and n.get("file"):
-            shown.append({"kind": k, "test_file": n["file"],
-                          "cases": list(n.get("cases") or [])
-                          [:_REDRIVE_CASES_MAX]})
+            e_ = {"kind": k, "test_file": n["file"],
+                  "cases": list(n.get("cases") or [])[:_REDRIVE_CASES_MAX]}
+            for f_ in ("failing_cases", "contested_cases"):
+                if n.get(f_):
+                    e_[f_] = list(n[f_])[:_REDRIVE_CASES_MAX]
+            shown.append(e_)
         elif k == "control_regression":
             e_ = {"kind": k, "test": n.get("test"), "detail": n.get("detail")}
             if n.get("redecision_changes"):
@@ -103226,6 +103529,35 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "never run against those probes, so check it against them too. "
             "If you find none, leave those lines as they are and say why in "
             "your summary.")
+    if any(n["kind"] in ("defect", "control_regression") and n.get("file")
+           and "set_index" in n for n in notes):
+        # Every shown check has a typed answer (DESIGN §8 *A held-out case
+        # a fixer says is the set's own is audited again*; #1096).
+        parts.append(
+            "SET CASE OBJECTIONS: a defect or control_regression entry "
+            "with a `test_file` is a held-out set file; `failing_cases` are "
+            "its runner's ids of the cases failing here. You may not edit "
+            "the set. If you find that a case fails because of the set's "
+            "own defect — its harness, setup or fixture, a fake that does "
+            "not answer what production asks, an assertion the task "
+            "contradicts — and not because of the code, do not change "
+            "production code to make it pass: say so in "
+            "`set_case_objections`, one entry `{test_file` (its test_file), "
+            "`case` (one of its `failing_cases`), `defect_kind` "
+            f"({', '.join(SET_DEFECT_KINDS)}), `test_quote` (the set line "
+            "at fault, verbatim), `failure_quote` (from its failure, or "
+            "from what you ran), `reason}` each. It is not taken on your "
+            "word: the set audit rules on it on the tree your round leaves, "
+            "and only a case it types the set's own is rewritten; one it "
+            "types the change's stays a case to fix.")
+    if any(n.get("contested_cases") for n in notes):
+        parts.append(
+            "CONTESTED CASES: a set entry's `contested_cases` were claimed "
+            "by an earlier fixer to fail from the set's own defect, and the "
+            "set audit has not ruled on the claim. They are not evidence "
+            "that the reported defect still reproduces, and making one pass "
+            "is not progress: never change production code only to make a "
+            "contested case pass.")
     if any(n["kind"] == "solution_defect" for n in notes):
         # Rule 1 *A fixer answers every defect it is handed, typed* (#979):
         # what it found goes in typed fields, never only in `summary`.
@@ -103488,6 +103820,9 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
         if isinstance(res.get("defect_answers"), list):
             # Kept by `_redrive_defect_answers`, never trusted as true.
             out["defect_answers"] = res["defect_answers"][:40]
+        if isinstance(res.get("set_case_objections"), list):
+            # Kept by `_redrive_set_objections`, ruled on by the set audit.
+            out["set_case_objections"] = res["set_case_objections"][:10]
         return out
     except (WorkerError, subprocess.TimeoutExpired) as e:
         return {"error": _brief_worker_exc(e)}
@@ -105272,11 +105607,14 @@ async def _redrive_measure_own(st: "State", caps: dict, staging: Path,
 
 
 def _redrive_set_note(basis: dict, k: str, v: dict, kind: str) -> dict:
-    """A re-drive note for a set file `v` failing under key `k`."""
+    """A re-drive note for a set file `v` failing under key `k`, with the
+    runner's ids of its failing cases (`failing_cases`) — what a fixer's
+    claim about a case names (`_redrive_set_objections`)."""
     s_ = basis["by_index"][v["set_index"]]
     return {"kind": kind, "key": k, "set_index": v["set_index"],
             "file": v["file"],
             "cases": list((s_.get("cases") or {}).get(v["file"], [])),
+            "failing_cases": [str(c) for c in v.get("failing_cases") or []],
             "exercised": _redrive_exercised(basis.get("graph") or {}, s_,
                                             v["file"])}
 
@@ -105505,7 +105843,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # judged against, as a passing probe is (DESIGN §8 *A
             # held-out set case the run's test contradicts is
             # judged the same way*).
-            set_sides = _redrive_set_sides(F, F1, by_index)
+            # A contested case is no side either: it is no evidence of
+            # the reported defect (#1096).
+            contested_now = _redrive_contested_cases(rec)
+            set_sides = [
+                s_ for s_ in _redrive_set_sides(F, F1, by_index)
+                if _redrive_uncontested([s_["set_case"]], contested_now)]
             # Its read of the met items is placed the same way (DESIGN §8
             # *The ratchet's read of the met items is one of these checks*),
             # and so is its base-form check where a base-form change decides
@@ -105861,10 +106204,25 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # verdict is no evidence either way (rule 4).
             measured_probes = [i for i, x in probes_after.items()
                                if x != "unmeasured"]
+            # A case a fixer claimed is the set's own, with no ruling yet,
+            # is no evidence of the reported defect: fixing it alone is no
+            # progress (DESIGN §8 *A held-out case a fixer says is the
+            # set's own is audited again*; #1096).
+            contested = _redrive_contested_cases(rec)
+            counted = _redrive_uncontested(v["fixed_cases"], contested)
+            held_counted = _redrive_uncontested(v["held_fixed_cases"],
+                                                contested)
+            not_counted = sorted(
+                set(v["fixed_cases"]) - set(counted)
+                | set(v["held_fixed_cases"]) - set(held_counted))
+            if not_counted:
+                ge["contested_fixed_cases"] = not_counted
+            else:
+                ge.pop("contested_fixed_cases", None)
             no_case_fixed = bool(
                 (measured_live or measured_probes or bf_live)
-                and not v["fixed_cases"]
-                and not v["held_fixed_cases"] and not probe_fixed
+                and not counted
+                and not held_counted and not probe_fixed
                 and not ge.get("base_form_fixed"))
             # A solution defect the group was handed is progress too, but no
             # test measures it: the next judgment is its verdict (rule 4;
@@ -106347,6 +106705,14 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     await _redrive_rule_objections(
         leerie_dir, st, caps, models, efforts, staging, rec, vrec, ge,
         probe_sets, normalized, rnd=rnd, gi=gi)
+    # A set case the fixer claimed is the set's own is audited there too,
+    # and a set the ruling rewrote or broke leaves the pass's work (DESIGN
+    # §8 *A held-out case a fixer says is the set's own is audited again*;
+    # #1096).
+    await _redrive_rule_set_objections(
+        st, caps, models, efforts, staging, rec, vrec, ge, basis,
+        rnd=rnd, gi=gi)
+    F = _redrive_apply_set_ruling(F, ge)
     if not ge.get("rolled_back"):
         handed = [n["key"] for n in live
                   if n["kind"] == "solution_defect"]
@@ -106493,6 +106859,16 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
                 f"objected to probe {o['probe_test_file']} "
                 f"({o['kind']}) — recorded unverified; it "
                 "exempts nothing")
+    set_objs = _redrive_set_objections(
+        ge["implementer"].pop("set_case_objections", None), drive["live"])
+    if set_objs:
+        # The fixer's claims that set cases are the set's own: ruled on by
+        # the set audit on the tree the group leaves, contested until then
+        # (DESIGN §8 *A held-out case a fixer says is the set's own is
+        # audited again*; #1096).
+        ge["set_objections"] = set_objs
+        rec.setdefault("set_objections", []).extend(
+            {**o, "round": rnd, "group": gi} for o in set_objs)
     # I1 (DESIGN §8 *A worker leaves its tree clean*): nothing of leerie's
     # is in staging (its self-check runs outside it), so this sees exactly
     # what the implementer left. Still dirty after the re-asks, the group
@@ -106640,6 +107016,10 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
         await _redrive_rule_objections(
             leerie_dir, st, caps, models, efforts, staging, rec, drive, ge,
             drive["probe_sets"], basis["normalized"], rnd=rnd, gi=gi)
+        # And a set case it claimed is the set's own (#1096).
+        await _redrive_rule_set_objections(
+            st, caps, models, efforts, staging, rec, drive, ge, basis,
+            rnd=rnd, gi=gi)
         _charge_redrive_time(st, _worker_seconds() - w0)
         await _settle_redrive_group(
             st, rec, staging, rnd, gi, _redrive_group_items(
@@ -107126,6 +107506,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("keep_both_open", [])
     rec.setdefault("keep_both_driven", {})
     rec.setdefault("probe_objections", [])
+    rec.setdefault("set_objections", [])
     rec.setdefault("ci_handed", {})
     rec.setdefault("ci_unclosable", {})
     # A contest an earlier pass or session recorded is decided again over
@@ -107735,6 +108116,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 notes = [set_note(k, v, "defect" if v["kind"] == "defect"
                                   else "control_regression")
                          for k, v in F_open.items()]
+                # A case a fixer claimed is the set's own, with no ruling
+                # that decides it, is shown as contested, never as the
+                # reported defect reproducing (#1096).
+                contested = _redrive_contested_cases(rec)
+                for n in notes:
+                    c = sorted(contested.get(n["key"]) or ())
+                    if c:
+                        n["contested_cases"] = c
                 fallback = site_claimers
             notes += (items_open + checks_open + defects_open
                       + base_forms_open + keep_both_open)
@@ -108154,6 +108543,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     drive, unclean, breaches, drive_mc, near_first, w0=w0,
                     basis=basis, prints=prints)
                 if got is None:
+                    # Rolled back before any measurement: a set its fixer's
+                    # claim had rewritten or broken still leaves the work.
+                    F = _redrive_apply_set_ruling(F, ge)
                     continue
                 F, H, H_known = got["F"], got["H"], got["H_known"]
                 ids_before = got["ids_before"]

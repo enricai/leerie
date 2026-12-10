@@ -15021,6 +15021,43 @@ code) and with the ruling's call removed from `_redrive_group_verdict`
 (mutation), and the one that pins that nothing is ruled passes either way; the
 early-rollback test fails with the call removed from `_redrive_after_drive`.
 
+## A held-out case a fixer says is the set's own is audited again (#1096)
+
+Three re-drive fixers of one run showed, one by running a corrected copy, that
+a held-out set's harness escaped its fixture's pattern twice; with no typed
+answer for a set case the claim stayed in prose, the case was handed again as
+the reported defect, and a later round bent production code to pass it — the
+regression that ended the run `unconverged`.
+`tests/test_redrive_set_case_objections.py` (9 tests) drives the real
+`_run_delivery_redrive` and `_acceptance_audit_and_rewrite` over
+`tests/test_delivery_redrive.py`'s `World` (real git, State and run
+repository); stubbed are `claude_p`, the set's evaluation (it names its
+failing case `case 1`), one audit sample's verdict
+(`_acceptance_audit_on_rev`), the rewrite writer, the scope judge and the
+M1/M2 check. Pinned by value: a `set_case_objections` claim reaches the audit
+as its input (case, kind, file, quotes, reason); one the audit sustains is
+ruled `sustained`, the set is rewritten once (`rewrite_rounds` 1, trigger
+`set_audit`), `set_ruled` names it and no second round is handed; on a set
+whose rewrite the gate already spent it is marked `broken` with no rewrite
+drawn; a rewrite replaces the set's entry in `acceptance.gate.final` with the
+rewritten set's passing result; an overruled claim leaves the case a `defect`
+handed to round 2 with its runner id (`failing_cases`) and nothing contested;
+an abstained claim is shown to round 2 as `contested_cases` with a CONTESTED
+CASES section, and the round whose commit makes only that case pass records
+it in `contested_fixed_cases`, is zero progress and is rolled back. Pure:
+`_redrive_set_objections` keeps only a handed file (or a path ending in it)
+with a failing case and a set kind, once per case, mapping a file with no
+case record to the audit's own id; `_redrive_contested_cases` follows each
+case's latest ruling; `_set_objection_status` reads a skipped audit as
+`abstained` when the result still fails the case, `moot` when not;
+`_redrive_apply_set_ruling` swaps a ruled set's files. All 9 fail on
+`origin/main` (the branch's test file run against main's code). Mutations:
+the ruling's call removed from `_redrive_group_verdict` fails 3 of the
+first 5 tests; counting contested cases as progress fails 1 of those 5; the
+spent-rewrite branch not marking the set broken fails 1 of 9.
+`tests/test_settled_bar.py`'s stub of `_acceptance_audit_on_rev` takes the
+new `claims=None` keyword; its assertion is unchanged.
+
 ## Stage 3 of a multi-repository run: link step, workspace epoch, per-repo measurement
 
 IMPLEMENTATION §0.5 stage 3 is covered by the test files below. Counts

@@ -19480,6 +19480,55 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    objection on a tree still iterating read `deviation` 3 of 3, every
    quote checked.
 
+   *A held-out case a fixer says is the set's own is audited again.* A
+   fixer handed a check it believes is wrong can say so, typed, for every
+   kind of check it is handed: a probe (`probe_objections`, above), a
+   solution defect (`defect_answers`, rule 1) and a case of a shown
+   held-out set (`set_case_objections[]`, `{test_file, case, defect_kind,
+   test_quote, failure_quote, reason}`, `defect_kind` one of the set
+   audit's own kinds, `SET_DEFECT_KINDS`). Without the last, a fixer that
+   shows by running it that a set case fails from the set's own harness
+   can say so only in its prose, which leerie never reads; the case is
+   handed to the next round as "the reported defect still reproduces",
+   and a fixer that complies fits production to the set — the
+   over-specification the set audit exists to stop, after the audit's
+   known recall gap (16 of 19) let the set through. Measured (#1096, a
+   TypeScript repository on 0.113.255): a set's shared harness escaped
+   the request pattern its fixture declares twice, so the pattern matched
+   no capture; the gate's audit typed every failing case
+   `implementation_gap`; three fixers found the double escape, one with a
+   corrected copy that passed, and none was recorded; round 3 was handed
+   the same five cases as the reported defect and kept a production
+   change that discards a declared pattern selecting nothing even when the
+   repository requires it — a regression the whole-PR review found, and
+   the run ended `unconverged` on it alone.
+   So an objection naming a set file and one of its failing cases (the
+   runner's case id, shown in the note's `failing_cases`) the group was
+   handed is kept and recorded per round (`delivery_redrive.set_objections`),
+   never taken on its word: it is ruled on by **the same set audit** the
+   gate runs (*A set that keeps failing is audited, and rewritten once*),
+   on the tree the group leaves — its commit when kept, its start when
+   rolled back — with the claims as one more input the auditor checks
+   against the set, the code and the failure message, and every quote
+   checked as before. The ruling is the audit's verdict for the claimed
+   case: `sustained` (typed `set_defect` or `set_harness`), `overruled`
+   (`implementation_gap`), `abstained` (the audit took no sample),
+   `moot` (the case does not fail there), or `barred` (a settled-bar case,
+   a case the operator accepted, or a set already `broken`, which no
+   worker may type away). An audit that types any case broken triggers the
+   set's one rewrite (`acceptance_rewrite_rounds`), as at the gate; with
+   that rewrite already spent, the set is marked `broken`, the end a set
+   still typed broken after its rewrite has. Either way the set's failing
+   files leave the re-drive's work at once, its rewritten content measured
+   on that tree in their place. An audit on a commit is reused only when
+   taken with the same claims (`audit.claims`).
+   Until a ruling — `abstained`, `moot`, or none yet — the claimed case is
+   *contested*: its note lists it in `contested_cases`, saying it is not
+   evidence that the reported defect reproduces, and a round whose only
+   fixed cases are contested ones made no progress (*zero progress*,
+   below), so it is not kept on that case's evidence alone. An
+   `overruled` or `barred` case is the defect it was.
+
    The conflict does not judge whether the probe is
    right. A probe can be right and the existing test wrong, a test that
    pins the very defect the task reports (navegando e0d101e3 item 0: the
@@ -26997,7 +27046,10 @@ classified before a fixing round is spent on it*, below):
   three flagged 18, 16 of them correctly (recall 16/19). The writers
   almost never use the repository's own test helpers (S1: 4 of 44 writes
   imported one); the harness section is how the audit sees what they
-  should have used.
+  should have used. The same audit is run again in the delivery re-drive
+  when a fixer claims a case it was handed is the set's own, with the
+  claims as an input to check, never a verdict (*A held-out case a fixer
+  says is the set's own is audited again*, §8 *Delivery re-drive* rule 4).
 
   *The audit reads the set's measurement; it never takes it again.* A
   set's outcome on a commit is a measurement, and the audit needs nothing
