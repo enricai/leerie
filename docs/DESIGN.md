@@ -18602,6 +18602,30 @@ consulted. So:
    last draw decides nothing the earlier ones settled. One item's samples
    take the trade-off question one at a time, so a sample drawn beside
    another sees its answer.
+7. *A trade-off rests on agreement, never on one draw.* Every status but
+   a plain `holds` takes confirmed evidence out of an item's count: `pulls`
+   and `yields` the new probe, `holds` with a withdrawn kept probe the kept
+   one. Measured on a finished run (leerie 0.113.223, #1025): the one
+   judge draw on a pair returned `opposite_outcomes` true while its own
+   explanation said the two probes are compatible — a tree that never
+   sends the command satisfies both — and three other draws on the same
+   kept probe and the same assertion within five minutes each said false.
+   Code took the one draw's fields: the pair pulled, a confirmed probe that
+   fails was dropped from its item's unmet evidence and from every
+   re-drive, and the PR handed a person a trade-off that does not exist.
+   So the judge is asked three times, independently, as the delivery
+   judge's reads are, and every fact code decides a pair on is the one a
+   strict majority of the draws taken gives (2 of 3): the same entry
+   point; opposite outcomes there; the line — stated, exact and its side,
+   taken together; and the earlier answer or reading it names as the same
+   line (point 6). A draw whose call fails or whose quotes do not check is
+   a vote for none of them. A pair fewer than a majority of draws answer
+   verifiably decides nothing; a pair a majority do not find opposed is
+   no trade-off, so the new probe stays confirmed unmet evidence and is
+   driven; an opposed pair whose line no majority states, exact, on one
+   side pulls, and settles no line. A verdict whose every draw fails is
+   asked again, as one call was. The PR lists only trade-offs the draws
+   agree on, and the record keeps each draw's facts.
 
 The same holds for any language and any kind of item: a probe that picks
 a stricter reading than the task cannot re-open an item on its own.

@@ -23,7 +23,8 @@ import subprocess
 from tests.test_delivery_detection import (EFFORTS, MODELS, PROBE_SRC, _claim,
                                            _demonstrate, _falsifier_stub)
 from tests.test_falsifier_reading_settled import _answer
-from tests.test_probe_tradeoff import (PROPERTY, _detect, _judge_calls, _pair,
+from tests.test_probe_tradeoff import (PROPERTY, _detect, _judge_calls,
+                                       _one_verdicts_draws, _pair,
                                        _watched_run)
 
 # The task's words state the line, exactly, on the kept probe's side.
@@ -99,7 +100,7 @@ class TestALineFoundStatedStaysStated:
         calls = _stub(leerie, monkeypatch, st, _pulls_naming(p1["id"]),
                       src=_src(2))
         row = _recheck(leerie, st, caps)
-        (call,) = _judge_calls(calls)
+        call = _one_verdicts_draws(leerie, calls)
         prompt = call["user_prompt"]
         # The judge was shown the earlier answer, with its quote.
         assert (f"[{p1['id']}] separating property: {PROPERTY}; "
@@ -182,7 +183,7 @@ class TestAReadingSettledYesIsNotATradeoff:
         calls = _stub(leerie, monkeypatch, st, _pulls_naming(qid),
                       src=_src(2))
         row = _recheck(leerie, st, caps)
-        (call,) = _judge_calls(calls)
+        call = _one_verdicts_draws(leerie, calls)
         assert (f"READINGS OF ITEM 0 ALREADY DECIDED yes" in
                 call["user_prompt"])
         assert f"[{qid}] case \"test_add_returns_the_sum\"" in \
