@@ -130,9 +130,10 @@ def finished_run(leerie, tmp_path):
     assert "## Unconverged" in end
     leerie._write_run_json(
         st.run_dir, finished_at=st.data["finished_at"], no_push=False,
-        branch=f"leerie/runs/{RUN}", working_branch="main",
-        pushed_at="2026-11-12T10:01:00Z",
-        pr_url="https://github.com/o/r/pull/7",
+        working_branch="main",
+        repos={"app": {"branch": f"leerie/runs/{RUN}",
+                       "pushed_at": "2026-11-12T10:01:00Z",
+                       "pr_url": "https://github.com/o/r/pull/7"}},
         pr_title="Fix the defect",
         pr_body="## Summary\nFixed it.\n\n" + end, pr_end_state=end)
     (st.run_dir / "orchestrator.exit_code").write_text("0\n")
@@ -194,8 +195,8 @@ def test_an_accepted_case_turns_a_finished_run_done_and_the_pr_says_so(
     assert "operator's call, not leerie's" in end
     assert "## Unconverged" not in end
     # The open PR is updated by the host from exactly the text it holds.
-    assert rj["pr_refresh"] == {"end_state_was": finished_run.end,
-                                "outcome": "done"}
+    assert rj["repos"]["app"]["pr_refresh"] == {
+        "end_state_was": finished_run.end, "outcome": "done"}
     assert finished_run.end not in rj["pr_body"] and end in rj["pr_body"]
     # The acceptance is read: a further resume decides nothing again.
     rec = st.data["acceptance"]["sets"][0]["operator_accepted"]
@@ -210,7 +211,7 @@ def test_a_finished_run_without_an_acceptance_is_not_redecided(
     to every resume of a finished run."""
     st, _ = _resume(leerie, finished_run, monkeypatch)
     assert st.data["outcome"] == "unconverged"
-    assert "pr_refresh" not in _run_json(finished_run)
+    assert "pr_refresh" not in _run_json(finished_run)["repos"]["app"]
 
 
 def test_a_variant_accepted_alone_leaves_the_run_unconverged(
@@ -497,12 +498,15 @@ def test_host_finalize_updates_the_open_pr(tmp_path, ready_fails):
     old, new = "## Unconverged\n\n- 1 held-out set fails\n", (
         "## Held-out cases accepted by the operator\n\n- set 1\n")
     (run_dir / "run.json").write_text(json.dumps({
-        "branch": f"leerie/runs/{RUN}", "working_branch": "main",
+        "working_branch": "main",
         "finished_at": "2026-11-12T10:00:00Z",
-        "pushed_at": "2026-11-12T10:01:00Z",
-        "pr_url": "https://github.com/o/r/pull/7", "outcome": "done",
-        "pr_end_state": new,
-        "pr_refresh": {"end_state_was": old, "outcome": "done"}}))
+        "repos": {"app": {
+            "branch": f"leerie/runs/{RUN}",
+            "pushed_at": "2026-11-12T10:01:00Z",
+            "pr_url": "https://github.com/o/r/pull/7",
+            "pr_refresh": {"end_state_was": old, "outcome": "done"}}},
+        "outcome": "done",
+        "pr_end_state": new}))
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "gh").write_text(_GH)
@@ -528,9 +532,9 @@ def test_host_finalize_updates_the_open_pr(tmp_path, ready_fails):
     after = json.loads((run_dir / "run.json").read_text())
     if ready_fails:
         assert "stays a draft" in r.stderr
-        assert after["pr_refresh"] == {"end_state_was": old,
-                                       "outcome": "done"}
+        assert after["repos"]["app"]["pr_refresh"] == {
+            "end_state_was": old, "outcome": "done"}
     else:
-        assert after["pr_refresh"] is None
+        assert after["repos"]["app"]["pr_refresh"] is None
     # Nothing was pushed.
     assert "push" not in " ".join(log)

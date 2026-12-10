@@ -109,8 +109,9 @@ def test_a_pushed_run_whose_pr_writer_failed_is_not_rewritten(
     body and `run.json` has no `pr_title`. A later resume must not run the
     worker again — nothing would read the title."""
     leerie._write_run_json(finished_run.run_dir, no_push=False,
-                           pushed_at="2026-10-30T00:05:00Z",
-                           pr_url="https://example.invalid/pr/1")
+                           repos={"app": {
+                               "pushed_at": "2026-10-30T00:05:00Z",
+                               "pr_url": "https://example.invalid/pr/1"}})
 
     _resume(leerie, finished_run, _args(no_push=False))
 

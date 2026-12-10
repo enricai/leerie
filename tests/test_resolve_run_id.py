@@ -61,8 +61,10 @@ def _make_finished_run(leerie_root: Path, run_id: str, started: str) -> None:
     """
     _make_run(leerie_root, run_id, {"task": "x", "started_at": started})
     (leerie_root / "runs" / run_id / "run.json").write_text(json.dumps({
-        "pushed_at": started,
-        "pr_url": f"https://example.com/pr/{run_id}",
+        "repos": {"app": {
+            "pushed_at": started,
+            "pr_url": f"https://example.com/pr/{run_id}",
+        }},
     }))
 
 
