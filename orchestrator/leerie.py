@@ -75108,7 +75108,9 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     own checkout (DESIGN §8 *Every measurement reads the committed view*):
     `{valid, reason?, dir, defect_files, control_files, support_files,
     cases, modes, base_failing_cases}`. Valid only with at least one
-    discriminating defect file and at least one passing control file. When
+    discriminating defect file and at least one passing control file; a
+    pass with no defect file left in `declared` returns `no defect file
+    declared` before any tree is made or file runs. When
     no defect file still declared fails, no declared defect file went
     unread and no support file was missing, `no_defect_fails` carries the per-case statuses of every
     defect file that ran and passed, in any pass (the writer's one retry
@@ -75226,6 +75228,14 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     # statuses are the note of the writer's one own-start retry.
     passed_defects: dict[str, dict] = {}
     while True:
+        if not any(f.get("kind") == "defect" for f, _rel in declared):
+            # A set needs a failing defect file to be valid: with none left
+            # to run, no run could change that, so none is made (DESIGN §8
+            # *A set that declares no defect file is discarded before
+            # anything runs*). Nothing ran, so no unread support file
+            # decides the reason.
+            out["reason"] = "no defect file declared"
+            return out
         must = {rel for _f, rel in declared}
         # Every undeclared new file travels as a support file — a conftest or
         # helper beside the tests is test-shaped by path and still needed —
@@ -75258,7 +75268,7 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
         place = tuple((str(copies[rel]), rel)
                       for rel in sorted(must | set(support))
                       if rel not in missing)
-        view = await view_of() if declared else None
+        view = await view_of()
         defect, control, cases, modes = [], [], {}, {}
         base_failing: dict[str, list[str]] = {}
         case_status: dict[str, dict] = {}

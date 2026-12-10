@@ -25139,6 +25139,22 @@ the file behind. Once a
 defect file went unread or a support file was missing, no defect file
 passing on base is taken for the defect being fixed.
 
+**A set that declares no defect file is discarded before anything runs.**
+A set is valid only with a defect file that fails on base, so a set whose
+declaration — after the drops validation makes (a tracked path, an import defect that
+cannot be honoured, a file that cannot be read out) — holds no defect file
+can never be valid, whatever its controls do. Validating it anyway ran each
+control on the validity base under the exclusive execution lock, for nothing
+(measured: three writers on a no-work run declared one control file each,
+50 s of exclusive-lock time inside a 193 s validation window, every other
+set's runs waiting behind it), and discarded it as "no defect file fails",
+when none had been written. A measurement runs only when its result can
+change the decision: such a set is discarded as `no defect file declared`
+before its tree is made or any file runs, at every pass of the validation
+(a pass that dropped files checks again before running the rest). Nothing
+ran, so no file the pass would have lacked decides its reason, and no
+defect file passing on base sends it to the writer's retry.
+
 **A validity tree that could not be built is a measurement failure, never a verdict.** `_validity_tree` makes the tree the set is measured in: a detached worktree at the own start, then the dependency install (`_ensure_worktree_deps`), kept and shared by every set validated there (*The validity tree is kept, one per commit*, below). The disposable trees `_acceptance_tree` makes fall under the same rule. It used to yield `None` for every way that could fail, and each caller read `None` as "no evidence about the set" — so a held-out set was discarded, or a defect read as already *fixed on head*, because of something that happened to the build, with the error recorded nowhere. The paths that yielded `None` were: `worktree add` exiting non-zero (a lock-wait that falls through included), and the install returning False (non-zero exit, timeout, or exception). Neither says anything about the set. The rule: a tree that cannot be BUILT raises a typed `AcceptanceTreeError(WorkerError)` (infrastructure, not a verdict; it is handled by the writer, collector and phase directly, not through `_INFRASTRUCTURE_FAILURE_KINDS`), carrying the failing step and its error text. The build is retried a bounded number of times, with the tree torn down between tries and the memoised install result cleared, and never back to back: each retry waits twice as long as the one before (`tree_build_backoff_sec`, then double), so the attempts span a window longer than the host-wide events the evidence shows (disk, pids, memory: every discard of one run landed in the same minute); only a failure that persists over that window is raised. The writer, the collector and the phase each handle it as infrastructure: the set is recorded as *unmeasured* (`{index, error}` in the unmeasured list of `phase_acceptance_write`), not as discarded, invalid or fixed on head; the error is surfaced in the gate result and in the human-verification lines of the PR; and a set that was never measured never counts toward, or against, the gate. The writer's own checkout and its dependency install are trees the set is built in too, retried over the same window: when either still fails, the writer records the failure as infrastructure and the set is unmeasured the same way, as it does when the writer worker itself times out. A runner that times out on the validity base is not covered by this rule: it is a verdict, a defect file failing there, since the task's own defect can be a hang. A runner that crashed or was starved of forks still returns None and is discarded as `could not run <file> on the validity base`.
 
 **The validity tree is kept, one per commit.** Every set is validated at

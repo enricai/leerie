@@ -17439,6 +17439,18 @@ again (`sets_verdict()`: `_redrive_verdict`, the counts on the group entry and
 gate's `gate-initial`, its whole-gate `gate-retry` and its final cover, the
 re-drive's start and final, a probe) discovers as it measures.
 
+`no defect file declared`: `_collect_acceptance_set` checks, at the top of
+every validation pass and before `view_of()`, that `declared` (after the
+tracked / undeclarable-import / unreadable drops) still holds a
+`kind: "defect"` file; when none does, it returns `{valid: False, reason:
+"no defect file declared"}` at once — no validity tree, no
+`_run_acceptance_file` or `_acceptance_parse_probe` run, no
+`no_defect_fails` (so no writer retry), and the reason set directly, never
+replaced by a missing support file's (DESIGN §8 *A set that declares no
+defect file is discarded before anything runs*). `"no defect file fails on
+the validity base"` stays the reason for a set whose declared defect files
+all ran and passed.
+
 `fixed_on_head_by_execution`: when the writer's one own-start retry still
 leaves no defect file failing, `_write_acceptance_set` records
 that reason on the (invalid) set — the only writer of the string.
