@@ -52,6 +52,18 @@ The orchestrator gives you, in your prompt, a JSON payload:
       "originating_subtasks": ["<sid>", ...]
     },
     ...
+  ] | absent,
+  "required_items": [
+    {"item_index": 0, "item": "<required item text>",
+     "verdict": "met" | "unmet" | "unknown" | null,
+     "read_on_shipping_tree": true | false},
+    ...
+  ] | absent,
+  "already_on_base": [
+    {"id": "<subtask id>", "title": "<planned subtask title>",
+     "reason": "already_satisfied" | "equivalent_coverage" | "satisfied_on_base",
+     "evidence": "<what the check of the base found>"},
+    ...
   ] | absent
 }
 ```
@@ -108,10 +120,23 @@ to merge and deploy the named dependency before merging this PR. Do
 not parse or interpret the reason text — quote it as-is. Do not
 invent ordering constraints beyond what the data says.
 
+`required_items` is the task's required items, each with the run's final
+verdict on it and whether that verdict was read on the tree this PR ships.
+`already_on_base` is the work the plan called for that a check of the base
+found already there, so no commit in this PR makes it. The diff is silent
+about that work by construction: a task can ask for much more than the diff
+touches and still be fully delivered. Never describe a required item whose
+`verdict` is `met` with `read_on_shipping_tree: true` as not addressed, not
+implemented or left for later. When `already_on_base` is present, say in
+the summary that this part of the task was already on the base, and
+describe only the rest as this PR's change. Both fields are absent when
+there is nothing to say.
+
 Do **not** write any of these sections yourself: `## Unconverged`,
 `## Needs human verification`, `## Not verified by this run`,
 `## Untested after re-drive`,
-`## Integration content loss`, `## Repository merge checks still red`,
+`## Already on the base`, `## Integration content loss`,
+`## Repository merge checks still red`,
 `## Existing tests changed by this run`,
 `## Advisory (not verified by this run)`, `## Issues this PR fixes` (nor a
 `## ⚠ Residual risks` section). The orchestrator renders them from the

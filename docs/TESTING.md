@@ -6589,6 +6589,27 @@ section's append removed 3 fail; with the quote check removed, the number
 matched as a substring, the repository not tied to the reference, or the
 repository matched as a substring, 1 fails each.
 
+**What the base already had is stated from the run's records** (DESIGN §6;
+enricai/leerie#1084: a `done` run whose feature subtask was dropped as
+already met on the base, every item read `met` on the tree that ships,
+opened a PR saying the task's main request "is not implemented here"), in
+`tests/test_pr_already_on_base.py` (7 tests): the end-state section lists,
+under `## Already on the base`, each `already_satisfied`,
+`equivalent_coverage` and `satisfied_on_base` drop by title, id and evidence
+(the id alone when a record kept no title), and no `satisfied_by_sibling` or
+off-tree drop; a run with none renders no section; `compose_pr_body` (the
+fallback) carries it; a worker-written copy of the heading is stripped. The
+real `_compose_pr_via_llm`, on a real run repository with only `claude_p`
+stubbed, hands the `pr_writer` every required item's final verdict and
+whether it was read on the tree that ships (an item re-checked on an earlier
+tree reads `false`) and the `already_on_base` entries, and the body it
+writes holds the code's section once whatever the worker wrote. The real
+`_filter_satisfied_subtasks` keeps the dropped subtask's title, and
+`tests/test_no_op_base_carries.py::test_passing_verify_and_satisfied_probe_settle_complete_and_dependents_run`
+pins the same for a `satisfied_on_base` settle. With the section's append,
+both payload fields and both titles removed, 5 of the 7 fail (the
+no-section control and the heading strip pass) and the no-op test fails.
+
 **The PR body always fits the forge, and nothing is lost to the fit** (DESIGN
 §6; enricai/leerie#796: a long unconverged run pushed its branch and ended
 with no PR, `Body is too long (maximum is 65536 characters)`, after four
