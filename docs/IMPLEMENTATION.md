@@ -17388,6 +17388,57 @@ unmeasured; otherwise `N of M held-out set(s) pass, K unmeasured (no
 evidence either way)`. `confirm=False` (the report-base measurement) runs
 neither the vote nor discovery.
 
+**A round's discovery waits for its other checks** (DESIGN §8 *A round's
+held-out discovery runs only on a round its other checks kept*, #1045). Each
+set's measurement in `_acceptance_run_placed` is one JSON dict
+(`_acceptance_set_state()`: `ran`, `place` `[[src, rel]]`, `failing`, `runs`,
+`seen`, `asserted`, `asserted_ids`, `case_msgs`, `all_msgs`, `caseless`,
+`passing_cases`, `resource_affected`, `budget_short`, `unsettled_files`,
+`no_verdict_files`, `unmeasured`, `why_files`, `why_set`), each failing run
+noted by `_acceptance_note(set, ob, rel, obs) -> bool`; its result is the pure
+`_acceptance_set_result(set, ob, discovery, *, confirm, label)`, logged by
+`_acceptance_set_logged`, and discovery is `_acceptance_set_discover(st, caps,
+wt, set, ob, label, log_path, suite)` over `_acceptance_discovery_pending(set,
+ob)`. Within the context manager `_discovery_deferred()` (the contextvar
+`_DISCOVERY_DEFERRED`), a set with pending files whose result without
+discovery is not `unmeasured` runs no discovery: its result carries
+`discovery_deferred: {files, state: <ob>}`, and
+`_evaluate_acceptance_sets_inner` records it in no `heldout_results`. An
+unmeasured set is discovered at once. `_acceptance_discover_deferred(st, caps,
+sets, results, label) -> list[dict]` completes them: `_prepare_eval_tree` at
+the results' `sha` (and `_ci_prepare` for a browser-suite set), each deferred
+set's discovery against its recorded state, the result taken again (with
+`sha`) and recorded (`_heldout_result_put`); a tree not `ok`, or a discovery
+that raises (`evaluation_failed`), gives `discovery: {files, repeats_required,
+repeats_run: 0, budget_exhausted: false, found: [], incomplete: true, reason,
+kept_runs: {}}`. Results with nothing deferred come back as they are.
+`_acceptance_discovery_not_run(results, why)` replaces a rejected round's
+`discovery_deferred` with `{files, not_run: why}`.
+
+Only a round's own measurement defers. The acceptance gate's `_measure(label,
+*, round_own=False)` defers for `gate-r<n>` and `gate-r<n>-retry`
+(`round_own=True`); `_settle_round` decides the round on the plain results
+(no case fixed, a case broken, then `_round_ratchet`), then, when its results
+owe discovery: a round with a `rollback_reason` takes
+`_acceptance_discovery_not_run`; any other runs
+`_acceptance_discover_deferred(..., "gate-r<n>")`, makes those results the
+gate's `final`, and, when it moved, judges its fixed and broken cases again
+(a new `rollback_reason` rolls it back). The ratchet's `_ratchet_kept` and
+`_ratchet_mark_unverified` run after that, only for a round not rolled back.
+A re-drive group's shown and held steps measure through
+`_redrive_measure_own(st, caps, staging, all_sets, subset, label) ->
+(failing, unmeasured, results)` (within `_discovery_deferred()`), the step
+recording all three (a two-part record is read as measured with discovery);
+after its ratchet, a group that is `worse` or `void` records
+`discovery_not_run: ["set <i>", …]`, and any other with owed results runs the
+step `discover@<the commit its sets were measured on>`
+(`_acceptance_discover_deferred` over the shown, then the held results,
+each `_redrive_failing`), then takes `F1`/`H1`, `unmeasured` and its verdict
+again (`sets_verdict()`: `_redrive_verdict`, the counts on the group entry and
+`zero_progress`), `zero_progress` joining `void`. Every other measurement (the
+gate's `gate-initial`, its whole-gate `gate-retry` and its final cover, the
+re-drive's start and final, a probe) discovers as it measures.
+
 `fixed_on_head_by_execution`: when the writer's one own-start retry still
 leaves no defect file failing, `_write_acceptance_set` records
 that reason on the (invalid) set — the only writer of the string.
@@ -21477,6 +21528,7 @@ find what is already covered:
 | Test file | What it covers |
 |---|---|
 | `test_test_files_proxy.py` | `_is_test_file` / `_render_scoped`'s `{test_files}` tier / `_select_subtask_axes`' deferral (DESIGN §9). The load-bearing case is the empty-AFTER-filter one: `files` is NON-empty so the pre-existing empty-list guard does not fire, yet every member is a non-test path — rendering there yields a bare `pytest`, which runs EVERYTHING, the same inversion the `{files}` rule forbids reached by a different route. Also pins that the shipped vitest/jest `{files}` templates take SOURCE files on purpose, the `lstrip("./")`-vs-`removeprefix` case, and declared `test_file_globs` REPLACING rather than extending the built-ins. |
+| `test_heldout_discovery_after_checks.py` | DESIGN §8 *A round's held-out discovery runs only on a round its other checks kept* (#1045), over a real pytest, the real evaluation tree and the real acceptance gate (only `claude_p` stubbed), and the re-drive with World's evaluator: a deferred measurement runs no discovery, owes it and records no verdict, and `_acceptance_discover_deferred` completes it to the verdict a discovering measurement gives; an unmeasured set is discovered at once; an unpreparable tree leaves discovery `incomplete`; a round or group rejected first runs no discovery rerun and says so; a kept one discovers after its ratchet and is rolled back when discovery finds its held case failing; a deferred result read back from JSON completes, and a group paused after its `discover@<commit>` step is finished from that record without discovering again. |
 | `test_ratchet_read_runs_first.py` | DESIGN §8 *The ratchet's read of the met items is one of these checks* (#840), over the real re-drive and acceptance gate and a real slow pytest closure, only `claude_p` stubbed: a read recorded cheaper than the tests that finds a met item regressed rolls the round back with its tests unrun and the judge read once; a dearer read keeps its place; an early read that finds nothing is the ratchet's, never read again on that commit; `_ratchet_read_recorded_sec` values. |
 | `test_base_form_check_runs_first.py` | DESIGN §8 *The base-form check is one of these checks* (#999), over the real re-drive and acceptance gate, a real slow pytest closure and the real base-form check of an existing test the run's base holds, only `claude_p` stubbed: a check recorded cheaper than the tests that finds a pinned case changed rolls the round back with its tests unrun and `tests_not_run` naming it; a dearer check, or none recorded, keeps its place; an early check that finds nothing is `_ratchet_exec`'s, never run again on that commit; a group its restored regressions may keep never takes it first; a check that measured no file records no cost; `_base_form_recorded_sec` values. |
 | `test_ratchet_reads_declared_parts.py` | DESIGN §8 *The ratchet reads an item on its declared parts* (#1014), over the real re-drive and a real slow pytest closure, only `claude_p` stubbed. A met mixed item's read gets its checklist less its test-outcome part, with that part named. A vote whose only unmet part restates "no existing test newly fails" does not reject the round, and its tests run, whether that part has no entry or a stale one and whether the owned part is met or not inspected. An unmet owned part still rolls the round back before the tests. An item whose only part is a test outcome is never read by the judge and is routed `execution`. `_ratchet_owned_verdict` and `_ratchet_judge_candidates` values. |

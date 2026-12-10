@@ -11166,6 +11166,41 @@ check dropped from `_round_checks_ahead` the two rejection cases fail; with
 fails; with the cost recorded whenever `files` is non-empty the no-cost case
 fails.
 
+`tests/test_heldout_discovery_after_checks.py` (10 tests; DESIGN §8 *A round's
+held-out discovery runs only on a round its other checks kept*, issue #1045).
+The measurement cases reuse `test_acceptance_held_case_intermittent.py`'s
+seeded flaky held case over a real pytest and the real evaluation tree; each
+evaluation's private temp directory starts empty, so a seeded sequence starts
+again in the deferred discovery's own evaluation. A deferred measurement runs
+the set once, reads it passing, owes `discovery_deferred` and records no
+verdict; `_acceptance_discover_deferred` then finds the held case on its second
+rerun and records the verdict; a set whose every run passes reads the same
+measured either way; an unmeasured set (a control that fails once) is
+discovered at once; a tree that cannot be prepared leaves discovery
+`incomplete`. The acceptance cases drive the real gate (`test_delivery_ratchet`'s
+`Workers`, the sets' defect cases held by a real failing run on the buggy tree,
+`acceptance_intermittent_repeats` = 2), every `_run_acceptance_file` and worker
+call logged in order: a round the ratchet's read rejects runs its two plain
+runs and no discovery rerun, its results saying the reruns did not run; the
+kept round runs both discovery rounds after its read; a fix that subtracts on
+an evaluation's second run passes the plain runs and the ratchet and is rolled
+back as fixing nothing once discovery finds it, its kept-ratchet evidence never
+recorded. The re-drive cases use World's evaluator, owing discovery exactly
+when `_DISCOVERY_DEFERRED` is set, and a stub of `_acceptance_discover_deferred`:
+a group worse on its plain verdict records `discovery_not_run` and never
+discovers, the start's measurement never defers, the next kept group discovers
+its shown and held sets once; a kept group whose discovery finds the defect
+case failing is rolled back for zero progress; a group a rate-limit pause cuts
+off as it settles, after its `discover@<commit>` step is on record, is finished
+from that record on resume, its discovery run once. The deferred measurement
+case finishes its discovery from the result as `state.json` keeps it (a JSON
+round trip). On `origin/main` all 10 fail (the gate case on the discovery
+reruns round 1 ran before its rejection); with `_discovery_deferred()` setting
+the contextvar False, 7 fail (the 3 that pass: the measured-either-way,
+unmeasured-at-once and not-run cases); with the `discover` step called directly
+rather than through `_redrive_step`, the resume case fails (discovery run
+twice).
+
 `tests/test_ratchet_reads_declared_parts.py` (8 tests; DESIGN §8 *The ratchet
 reads an item on its declared parts*, issue #1014) reuses the same re-drive
 world over a real slow closure, with only `claude_p` stubbed and the read
