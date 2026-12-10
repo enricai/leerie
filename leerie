@@ -4878,7 +4878,7 @@ for line in out:
           "$_fin_run_dir/run.json" 2>/dev/null || echo "landed: unknown; not landed: unknown"
       }
       case "$(_fin_outcome)" in
-        "landed: none;"*|*"not landed: unknown"*|*"not landed: "*[!n]*|"") _fin_skip=false ;;
+        "landed: none;"*) _fin_skip=false ;;
         *"not landed: none") _fin_skip=true ;;
         *) _fin_skip=false ;;
       esac
