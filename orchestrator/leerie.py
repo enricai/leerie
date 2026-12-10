@@ -35638,12 +35638,20 @@ def _canonical_test_command(repo_root: str | Path,
     is read once per worker spawn and once per acceptance file, where the
     provenance log would repeat on every call. `declared` is the already
     loaded `.leerie/config.toml` BLT table, when the caller has it."""
+    return _canonical_axis_command(repo_root, "test", declared)
+
+
+def _canonical_axis_command(repo_root: str | Path, axis: str,
+                            declared: dict[str, str] | None = None) -> str:
+    """The repo's canonical command for `axis` (`build`, `lint`, `test`),
+    with `resolve_blt`'s precedence (a declared axis, even empty, wins) and
+    without its log lines: read once per worker spawn."""
     root = Path(str(repo_root))
     if declared is None:
         declared = _load_blt_config(root) or {}
-    if "test" in declared:
-        return (declared.get("test") or "").strip()
-    return (_infer_build_lint_test(root).get("test") or "").strip()
+    if axis in declared:
+        return (declared.get(axis) or "").strip()
+    return (_infer_build_lint_test(root).get(axis) or "").strip()
 
 
 def _test_roots(repo_root: str | Path) -> list[str]:
@@ -38462,6 +38470,158 @@ def _tools_reach_bash(allowed_tools: str) -> bool:
     return "Bash" in [t.strip() for t in (allowed_tools or "").split(",")]
 
 
+# --- A conformer cannot re-run a whole axis (DESIGN §9 *A conformer cannot
+# re-run a whole axis, and code enforces it*) ---
+#
+# The orchestrator measures build and lint in the conformer's tree and hands
+# it the result; tests are the whole-suite deny's, for every worker. Same
+# three layers as that deny: exact-text rules, the PreToolUse hook for every
+# other spelling, and a paired notice.
+
+WHOLE_AXIS_WORKERS = frozenset({"conformer"})
+WHOLE_AXIS_AXES = ("build", "lint")
+WHOLE_AXIS_NOTICE = (
+    "this repo's whole build and lint ({cmds}) are the orchestrator's to "
+    "run: it measures them itself, and any result it hands you is in "
+    "`BLT_RESULTS:`. Running one of them whole — the bare command or with "
+    "flags only, in any spelling — is denied to you. Run it on the specific "
+    "files you changed (name them as operands), or the tool it calls on "
+    "those files.")
+# A package-manager call of one script (`pnpm run lint`, `yarn lint`): a
+# mechanical CLI string.
+_WHOLE_AXIS_SCRIPT_RE = re.compile(
+    r"^(npm|pnpm|yarn|bun)(?: run)? ([A-Za-z0-9:._-]+)$")
+
+
+def _pm_script_readings(argv: list[str]) -> list[list[str]]:
+    """`argv`, plus its `<pm> run <script>` reading when it is `<pm>
+    <script>` for a manager that runs a script by name (pnpm, yarn, bun;
+    npm only its built-in aliases, which the matcher already reads as
+    `run`)."""
+    out = [argv]
+    if (len(argv) >= 2 and argv[0] in _FORBID_PMS and argv[0] != "npm"
+            and argv[1] != "run" and not argv[1].startswith("-")):
+        out.append([argv[0], "run", *argv[1:]])
+    return out
+
+
+def _whole_axis_head(argv: list[str]) -> list[str]:
+    """The canonical command's leading words: up to its first flag, a
+    trailing repository root (`.`) dropped."""
+    i = 0
+    while i < len(argv) and not argv[i].startswith("-"):
+        i += 1
+    head = argv[:i]
+    while len(head) > 1 and _forbidden_operand(head[-1]) == ".":
+        head = head[:-1]
+    return head
+
+
+def _whole_axis_operands(words: list[str]) -> set[str]:
+    return {_forbidden_operand(w) for w in words
+            if w != "--" and not w.startswith("-")}
+
+
+def _whole_axis_hit(command: object, axes: list[dict]) -> dict | None:
+    """The `axes` entry `command` runs whole, or None: one of its normalised
+    argvs (`_forbidden_argvs`: wrappers, shells, proxies, package-manager
+    spellings) starts with the entry's leading words (`_whole_axis_head`)
+    and names no operand the entry's command does not (the repository root
+    aside). Flags never decide it. Mechanical strings only; never raises —
+    an error reads as no hit (the deny rules still stand)."""
+    try:
+        if not isinstance(command, str) or not command.strip():
+            return None
+        cands = [_forbidden_runner_canon(a)
+                 for a in _forbidden_argvs(command) if a]
+        for entry in axes or []:
+            canon = entry.get("command") if isinstance(entry, dict) else None
+            if not isinstance(canon, str) or not canon.strip():
+                continue
+            for f0 in _forbidden_argvs(canon):
+                if not f0:
+                    continue
+                f = _pm_script_readings(_forbidden_runner_canon(f0))[-1]
+                head = _whole_axis_head(f)
+                own = _whole_axis_operands(f[len(head):]) | {"."}
+                for c0 in cands:
+                    for c in _pm_script_readings(c0):
+                        if (_forbidden_prefix_match(c, head)
+                                and _whole_axis_operands(c[len(head):])
+                                <= own):
+                            return entry
+    except Exception:
+        return None
+    return None
+
+
+_whole_axis_skip_warned: bool = False
+
+
+def _whole_axis_entries(repo_root: str | Path,
+                        state_data: dict) -> list[dict]:
+    """`[{axis, command}]`: the repo's canonical build and lint commands a
+    conformer may not run whole. An axis with no command has none, nor one
+    of several commands (`a && b`): it has no single whole run, and its
+    parts can be what a worker runs for other reasons (an install); one whose
+    command the task forbids keeps the task's own deny instead (the
+    orchestrator does not measure it); one a prescribed command runs whole
+    is lifted, as the suite deny is. Total: read inside every conformer
+    spawn from the target repo's files, so a failure degrades to `[]`
+    (warned once) rather than failing the spawn."""
+    global _whole_axis_skip_warned
+    try:
+        declared = _load_blt_config(Path(str(repo_root))) or {}
+        forbidden = _forbidden_specs(state_data)
+        keep = _prescribed_commands(state_data.get("prescribed_procedure"))
+        out: list[dict] = []
+        for axis in WHOLE_AXIS_AXES:
+            c = " ".join(_canonical_axis_command(
+                repo_root, axis, declared).split())
+            if (not c or len(_shell_subcommands(c)) != 1
+                    or (forbidden and _forbidden_command_hit(c, forbidden))):
+                continue
+            entry = {"axis": axis, "command": c}
+            if any(_whole_axis_hit(p, [entry]) for p in keep):
+                continue
+            out.append(entry)
+        return out
+    except Exception as e:
+        if not _whole_axis_skip_warned:
+            _whole_axis_skip_warned = True
+            log(f"WARNING: could not derive the whole-axis deny "
+                f"({type(e).__name__}: {e}); conformers run without it this "
+                "process")
+        return []
+
+
+def _whole_axis_denials(axes: list[dict]) -> str:
+    """The exact-text `Bash(<form>)` rules for `axes`: each command and, for
+    a package script, its other spelling (`_WHOLE_AXIS_SCRIPT_RE`). A form a
+    rule cannot express (`_full_suite_runners` declines it) gets none — the
+    hook still covers it."""
+    forms: list[str] = []
+    for e in axes:
+        c = e["command"]
+        m = _WHOLE_AXIS_SCRIPT_RE.match(c)
+        cands = [c]
+        if m:
+            pm, script = m.groups()
+            cands += [f"{pm} run {script}"] + (
+                [f"{pm} {script}"] if pm != "npm" else [])
+        for f in cands:
+            if _full_suite_runners(f)[:1] == [f] and f not in forms:
+                forms.append(f)
+    return ",".join(f"Bash({f})" for f in forms)
+
+
+def _whole_axis_notice(axes: list[dict]) -> str | None:
+    if not axes:
+        return None
+    return WHOLE_AXIS_NOTICE.format(
+        cmds=", ".join(f"`{e['command']}`" for e in axes))
+
+
 FORBIDDEN_COMMAND_HOOK = ROOT / "scripts" / "forbidden-command-hook.py"
 # The bytecode directories this process has made fresh (DESIGN §9 *A script
 # that imports the orchestrator never compiles it*): checked once a process.
@@ -38520,7 +38680,8 @@ def _forbidden_command_hook_settings(forbidden: list[str | dict],
                                      deny_kills: bool = False,
                                      reader: dict | None = None,
                                      probe_shell: dict | None = None,
-                                     test_runs: dict | None = None
+                                     test_runs: dict | None = None,
+                                     axes: list[dict] | None = None
                                      ) -> str | None:
     """The `--settings` JSON carrying the PreToolUse hook, or None when the
     task forbids nothing, kills are not denied, the worker is no reader
@@ -38529,13 +38690,15 @@ def _forbidden_command_hook_settings(forbidden: list[str | dict],
     `_falsifier_shell_payload`, DESIGN §8 *A falsifier's shell runs its
     probe and reads*) and no judgment worker granted the test runner
     (`test_runs`: `_test_runs_payload`, DESIGN §9 *An advisory whole-PR
-    review feeds the final conformer*). The payload travels
+    review feeds the final conformer*) and no conformer denied a whole
+    axis (`axes`: `_whole_axis_entries`, DESIGN §9 *A conformer cannot
+    re-run a whole axis, and code enforces it*). The payload travels
     base64-encoded in the hook's own argv — no file is shared with the
     worker, so no ownership question arises on any runtime. The
     orchestrator's own interpreter runs it, so the hook imports exactly the
     leerie the orchestrator is running."""
     if (not forbidden and not deny_kills and reader is None
-            and probe_shell is None and test_runs is None):
+            and probe_shell is None and test_runs is None and not axes):
         return None
     # The hook loads leerie from the bytecode this makes, never compiling it
     # before every Bash call; here, so every producer of the hook (each
@@ -38554,6 +38717,9 @@ def _forbidden_command_hook_settings(forbidden: list[str | dict],
         body["probe_shell"] = probe_shell
     if test_runs is not None:
         body["test_runs"] = test_runs
+    if axes:
+        body["axes"] = [{"axis": e["axis"], "command": e["command"]}
+                        for e in axes]
     payload = base64.b64encode(json.dumps(body).encode("utf-8")).decode(
         "ascii")
     command = " ".join(shlex.quote(w) for w in (
@@ -38903,29 +39069,33 @@ def _pin_cli_settings(cmd: list[str], pinned: Mapping[str, str]
 
 def _hook_payload(raw: object
                   ) -> tuple[list[str | dict], bool, dict | None,
-                             dict | None, dict | None]:
+                             dict | None, dict | None, list[dict]]:
     """(forbidden entries, deny kills, reader grant, falsifier shell, test
-    runs) from the hook's decoded payload. A bare list is the
-    forbidden-commands-only shape; an entry is a command string or a scoped
-    `_process_constraints` entry; the reader grant is
+    runs, whole-axis entries) from the hook's decoded payload. A bare list
+    is the forbidden-commands-only shape; an entry is a command string or a
+    scoped `_process_constraints` entry; the reader grant is
     `_reader_hook_payload`'s, the falsifier's shell
     `_falsifier_shell_payload`'s and the test runs `_test_runs_payload`'s,
-    each None when absent."""
+    each None when absent, and the conformer's whole-axis entries
+    (`_whole_axis_entries`), `[]` when absent."""
     if isinstance(raw, list):
         return ([c for c in raw if _forbidden_spec(c) is not None], False,
-                None, None, None)
+                None, None, None, [])
     if isinstance(raw, dict):
         f = raw.get("forbidden")
         reader = raw.get("reader")
         shell = raw.get("probe_shell")
         runs = raw.get("test_runs")
+        axes = raw.get("axes")
         return ([c for c in f if _forbidden_spec(c) is not None]
                 if isinstance(f, list) else [],
                 raw.get("kills") is True,
                 reader if isinstance(reader, dict) else None,
                 shell if isinstance(shell, dict) else None,
-                runs if isinstance(runs, dict) else None)
-    return [], False, None, None, None
+                runs if isinstance(runs, dict) else None,
+                [e for e in axes if isinstance(e, dict)]
+                if isinstance(axes, list) else [])
+    return [], False, None, None, None, []
 
 
 # --- A reader's grant in every shape (DESIGN §8 *A reader's grant holds in
@@ -39697,8 +39867,10 @@ def _base_tree_git_denial(command: object, reader: Mapping, *,
 
 def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
                                  stdout: TextIO) -> int:
-    """The hook process: deny a Bash call that runs a forbidden command or
-    kills processes by name; else, for a reader, allow one its grant holds
+    """The hook process: deny a Bash call that runs a forbidden command, runs
+    a conformer's whole build or lint (`_whole_axis_hit`; DESIGN §9 *A
+    conformer cannot re-run a whole axis, and code enforces it*) or kills
+    processes by name; else, for a reader, allow one its grant holds
     (`_reader_command_granted`); else, for a falsifier, deny one its shell
     grant does not hold (`_probe_run_granted`; DESIGN §8 *A falsifier's
     shell runs its probe and reads*); and deny a judgment worker's run of
@@ -39710,12 +39882,13 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
     rules still stand); a crash here must not block every Bash call of a
     run. A command the grant cannot read is not granted: that is denied."""
     try:
-        forbidden, deny_kills, reader, shell, runs = _hook_payload(
+        forbidden, deny_kills, reader, shell, runs, axes = _hook_payload(
             json.loads(base64.b64decode(argv[1]).decode("utf-8")))
         event = json.load(stdin)
         command = ((event.get("tool_input") or {}).get("command")
                    if isinstance(event, dict) else None)
         hit = _forbidden_command_hit(command, forbidden)
+        whole = _whole_axis_hit(command, axes) if axes and not hit else None
         kill = (_process_kill_hit(command)
                 if deny_kills and not hit else None)
         cwd = str(event.get("cwd") or os.getcwd())
@@ -39745,6 +39918,8 @@ def _forbidden_command_hook_main(argv: list[str], stdin: TextIO,
     except Exception:
         return 0
     reason = (f"forbidden command: {hit} — the task forbids it" if hit else
+              f"whole {whole.get('axis')} run of `{whole.get('command')}` — "
+              f"{_whole_axis_notice([whole])}" if whole else
               f"process kill by name or pattern ({kill}) — other workers "
               "share this process table; stop your own background task "
               "with TaskStop, or `kill` a PID you saved" if kill else
@@ -39976,8 +40151,15 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     # names (DESIGN §9 *An advisory whole-PR review feeds the final
     # conformer*): the hook denies the rest, its notice goes with it.
     test_runs = _test_runs_payload(allowed_tools, repo_root)
+    # A conformer cannot re-run a whole build or lint the orchestrator
+    # measured for it (DESIGN §9 *A conformer cannot re-run a whole axis,
+    # and code enforces it*): rules, hook and notice together.
+    axes = (_whole_axis_entries(repo_root, state_data)
+            if worker in WHOLE_AXIS_WORKERS
+            and _tools_reach_bash(allowed_tools) else [])
     notices = [] if worker in NOTICE_FREE_WORKERS else [
-        n for n in (suite_notice, forbidden_notice,
+        n for n in (suite_notice, _whole_axis_notice(axes),
+                    forbidden_notice,
                     PROCESS_KILL_NOTICE if deny_kills else None,
                     db_notice,
                     _falsifier_shell_notice(probe_shell)
@@ -39989,7 +40171,7 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     settings = _forbidden_command_hook_settings(
         forbidden, deny_kills,
         _reader_hook_payload(allowed_tools, read_revisions), probe_shell,
-        test_runs)
+        test_runs, axes)
     # The tree reader's hook goes with its tools (DESIGN §8 *A base-tree
     # reader has the verbs a reader reaches for*), merged over the
     # forbidden-command hook, never replacing it.
@@ -39998,8 +40180,9 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
             json.loads(settings) if settings else {},
             json.loads(_tree_reader_hook_settings())), separators=(",", ":"))
     return {
-        "deny": ",".join(d for d in (suite_deny, db_deny, forbidden_deny,
-                                     kill_deny) if d),
+        "deny": ",".join(d for d in (suite_deny, _whole_axis_denials(axes),
+                                     db_deny, forbidden_deny, kill_deny)
+                         if d),
         "notices": notices,
         "settings": settings,
         # The runtime layer: a forbidden package script refused by the
@@ -56889,10 +57072,11 @@ def _conformance_clean(conf_res: dict, baseline: dict | None = None) -> bool:
 
 # Per-axis regexes matching the shapes of build/lint/test commands the
 # typical Node/JS and Ruby/Rails conformer worker reaches for. Used by
-# `_count_bash_axis_invocations` and `_count_orphaned_bg_axis` to surface
-# advisory warnings when a worker overrun an axis in one round, or fired
-# a fresh BLT command in response to an auto-backgrounded prior one
-# (the retry-instead-of-recover antipattern; see conformer.md §4).
+# `_count_orphaned_bg_axis` to surface an advisory warning when a worker
+# fired a fresh BLT command in response to an auto-backgrounded prior one
+# (the retry-instead-of-recover antipattern; see conformer.md §4). A whole
+# build or lint run is not warned about: it is denied before it runs
+# (`_whole_axis_hit`).
 _BLT_AXIS_RES: dict[str, re.Pattern[str]] = {
     "test":  re.compile(r"\b(?:pnpm|npm|yarn|bun|npx)\s+(?:run\s+)?(?:test|vitest)\b"
                         r"|\bvitest\s+run\b"
@@ -56985,62 +57169,6 @@ def _iter_log_tool_use(
 _BLT_SEG_RE = re.compile(r"\|\||&&|\||;|\n")
 _BLT_SEG_LEAD_RE = re.compile(
     r"^\s*(?:timeout\s+\d+\s+|(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)|cd\s+\S+\s+)*")
-# A redirection or a flag is not a test selector; a bare path is.
-_BLT_REDIR_RE = re.compile(r"\d?>{1,2}&?\S*")
-
-
-def _is_full_axis_invocation(command: str, axis_re: re.Pattern[str]) -> bool:
-    """True when `command` runs an axis over the WHOLE repo rather than a
-    scoped selection.
-
-    The distinction is the contract now (`prompts/conformer.md` §4): the
-    orchestrator measures the axes, the conformer runs only targeted
-    falsifiers. A full run is a violation; a scoped one is the encouraged
-    primary mode. `axis_re` alone cannot tell them apart — it matches
-    `pnpm test` and `pnpm test src/a.test.ts` identically — so counting
-    matches would flag every legitimate falsifier.
-
-    A segment is a full run when the axis matches at its head and no
-    positional argument follows: flags and redirections are not selectors, a
-    bare path is. Segments are split first so a matching mention inside a
-    text tool (`ps -ef | grep vitest`, `pnpm test 2>&1 | tail -80` — where
-    the *head* is still the runner) is judged on the segment that actually
-    invokes it.
-    """
-    for raw in _BLT_SEG_RE.split(command or ""):
-        seg = _BLT_SEG_LEAD_RE.sub("", raw.strip())
-        if not seg or seg.startswith("#"):
-            continue
-        m = axis_re.search(seg)
-        if not m or m.start() != 0:
-            continue                      # not the head of this segment
-        rest = _BLT_REDIR_RE.sub("", seg[m.end():])
-        if not [t for t in rest.split()
-                if t and not t.startswith("-") and t not in ("run", "--")]:
-            return True
-    return False
-
-
-def _count_bash_axis_invocations(log_path: Path,
-                                 axis_re: re.Pattern[str],
-                                 *, full_only: bool = False) -> int:
-    """Count distinct Bash `tool_use` invocations in `log_path` whose
-    command matches `axis_re`. Returns 0 when the log is missing or
-    contains no matching invocations. Tolerates malformed log lines.
-
-    With `full_only`, counts only un-scoped (whole-repo) invocations — see
-    `_is_full_axis_invocation`."""
-    n = 0
-    for kind, inp, _result in _iter_log_tool_use(log_path):
-        if kind != "Bash":
-            continue
-        cmd = inp.get("command", "")
-        if not axis_re.search(cmd):
-            continue
-        if full_only and not _is_full_axis_invocation(cmd, axis_re):
-            continue
-        n += 1
-    return n
 
 
 def _count_orphaned_bg_axis(log_path: Path,
@@ -57143,14 +57271,14 @@ def _detect_malformed_tool_envelope(log_path: Path) -> bool:
     return False
 
 
-# Substrings identifying the two `_emit_bash_axis_warnings` classes that are
-# fed back to the next conformer round. ONE owner, consumed by the emitter and
+# Substrings identifying the `_emit_bash_axis_warnings` class that is fed
+# back to the next conformer round. ONE owner, consumed by the emitter and
 # by both phases' feedback filters: those filters used to hard-code the prose
 # ("times in one round"), and rewording the warning silently stopped the
 # feedback from being injected at all — the emitter kept warning, the filter
 # kept matching nothing, and no test noticed because each side was correct on
 # its own.
-_BLT_FEEDBACK_MARKERS = ("auto-backgrounded", "ran the full")
+_BLT_FEEDBACK_MARKERS = ("auto-backgrounded",)
 
 
 def _is_blt_feedback_warning(w: str) -> bool:
@@ -57161,30 +57289,19 @@ def _is_blt_feedback_warning(w: str) -> bool:
 
 def _emit_bash_axis_warnings(log_path: Path, round_label: str,
                              warnings: list[str]) -> None:
-    """Helper called once per conformer round: append advisory warnings for
-    a worker that ran a **whole-repo** build/lint/test axis itself, or whose
-    auto-backgrounded invocation was followed by a retry instead of a
-    temp-file read or `BashOutput` poll (see conformer.md §4).
+    """Helper called once per conformer round: append an advisory warning
+    for each auto-backgrounded build/lint/test invocation that was followed
+    by a retry instead of a temp-file read or `BashOutput` poll (see
+    conformer.md §4).
 
-    The threshold is one, not two. It used to be "more than once per round",
-    matching a prompt rule that asked for exactly one invocation per axis —
-    but the orchestrator now measures the axes itself and §4 tells the worker
-    not to run a full one at all, so a single un-scoped run is already the
-    violation. Counting *scoped* commands would be wrong in the other
-    direction: targeted falsifiers are the encouraged primary mode now, which
-    is why this counts only what `_is_full_axis_invocation` classifies as
-    whole-repo rather than everything `_BLT_AXIS_RES` matches."""
+    A whole build or lint run is not counted here: it is denied before it
+    runs (`_whole_axis_hit`, DESIGN §9 *A conformer cannot re-run a whole
+    axis, and code enforces it*), and a denied call stays in the transcript
+    as a Bash call whose result is the hook's refusal, so counting calls
+    would report every refused attempt as a run."""
     if not log_path.is_file():
         return
     for axis, axis_re in _BLT_AXIS_RES.items():
-        n = _count_bash_axis_invocations(log_path, axis_re, full_only=True)
-        if n:
-            warnings.append(
-                f"{round_label}: ran the full {axis.upper()} axis "
-                f"{n} time(s) (see {log_path}) — the orchestrator measures "
-                "build/lint/tests and supplies the result in `BLT_RESULTS:`; "
-                "conformer.md §4 asks for targeted falsifiers only. "
-                "Surfaced as advisory.")
         for bg_id in _count_orphaned_bg_axis(log_path, axis_re):
             warnings.append(
                 f"{round_label}: {axis.upper()}_CMD auto-backgrounded "

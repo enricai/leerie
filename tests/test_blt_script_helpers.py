@@ -46,9 +46,11 @@ class TestIsBltFeedbackWarning:
             "round-1: worker's invocation auto-backgrounded and was "
             "followed by a retry")
 
-    def test_matches_ran_the_full_marker(self, leerie):
-        assert leerie._is_blt_feedback_warning(
-            "round-1: ran the full BUILD axis 2 time(s) (see log)")
+    def test_a_whole_axis_warning_is_no_longer_feedback(self, leerie):
+        """The whole-axis class is denied before it runs, not warned after
+        (DESIGN §9 *A conformer cannot re-run a whole axis, and code
+        enforces it*)."""
+        assert leerie._BLT_FEEDBACK_MARKERS == ("auto-backgrounded",)
 
     def test_unrelated_warning_returns_false(self, leerie):
         assert not leerie._is_blt_feedback_warning(

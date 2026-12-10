@@ -470,12 +470,10 @@ def _passing_axis(axis="build", command="npm run build"):
                    "command": command, "summary": ""}}
 
 
-def test_within_round_repetition_injects_feedback_into_next_round(env):
-    """When _emit_bash_axis_warnings detects a within-round repetition
-    (e.g. TEST_CMD run twice in one round — Pattern A) at the final,
-    whole-tree conformer call site, that warning must be threaded into
-    the next round's prompt, exactly like the auto-backgrounded
-    (Pattern B) class already is."""
+def test_retry_after_background_injects_feedback_into_next_round(env):
+    """When _emit_bash_axis_warnings detects an auto-backgrounded command
+    followed by a retry (Pattern B) at the final, whole-tree conformer call
+    site, that warning must be threaded into the next round's prompt."""
     c = env["leerie"]
     dirty = _clean_result(
         build={"ran": True, "passed": False, "command": "npm run build",
@@ -493,7 +491,10 @@ def test_within_round_repetition_injects_feedback_into_next_round(env):
                 env["leerie"]._worker_log_path(
                     env["run_dir"], "final-conformer-r0", "conformer"),
                 [_bash_event("a1", "npm test"),
-                 _result_event("a1", "1 test passed"),
+                 _result_event("a1",
+                               "Command running in background with ID: "
+                               "bg42. Output is being written to: "
+                               "/tmp/bg42.output"),
                  _bash_event("a2", "npm test"),
                  _result_event("a2", "42 tests passed")])
             return dirty
@@ -511,10 +512,11 @@ def test_within_round_repetition_injects_feedback_into_next_round(env):
         env["efforts"]))
 
     assert len(prompts) >= 2, "expected at least 2 final-conformer rounds"
-    assert not any("ran the full" in p for p in prompts[:1]), \
+    assert not any("auto-backgrounded" in p for p in prompts[:1]), \
         "round 0's own prompt should carry no prior-round feedback"
-    assert any("ran the full" in p for p in prompts[1:]), \
-        f"round 1's prompt should carry the repetition feedback; " \
+    assert any("TEST_CMD auto-backgrounded (bash_id=bg42)" in p
+               for p in prompts[1:]), \
+        f"round 1's prompt should carry the retry feedback; " \
         f"prompts={prompts!r}"
 
 

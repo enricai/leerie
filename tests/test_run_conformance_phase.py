@@ -786,53 +786,6 @@ def test_pattern_b_bg_retry_injects_feedback_into_next_round(env):
     assert "auto-backgrounded" in state["feedbacks"][1]
 
 
-def test_pattern_a_multi_invocation_now_injects_feedback(env):
-    """A full-axis run the conformer made itself is threaded into the next
-    round's feedback, exactly like the auto-backgrounded (Pattern B) class.
-
-    This was originally about *repetition* — the old contract allowed one
-    invocation per axis per round and only warned above that. Since the
-    handover (DESIGN §9) the orchestrator measures the axes and the conformer
-    is asked not to run a full one at all, so the threshold is one and this
-    covers "ran it despite the results being supplied" rather than "ran it
-    twice". The log below has two, which trips either reading.
-    """
-    c = env["leerie"]
-    dirty = _clean_result(
-        build={"ran": True, "passed": False, "command": "npm run build",
-               "summary": "fail"})
-    state = _stub_run_conformer(c, [dirty, _clean_result()])
-    # Round 0 must stay non-clean so a round 1 happens at all; since
-    # the handover that has to be a measured failure, not a claimed one.
-    # measurement order is pre0, post0, pre1, post1 — fail the first two so
-    # round 0 is non-clean, then go green so round 1 exits.
-    _stub_measure_axes(c, [_failing_axis(command="npm run build"),
-                           _failing_axis(command="npm run build"),
-                           {}, {}])
-
-    # Write a log that triggers Pattern A only (multiple invocations,
-    # no auto-backgrounding).
-    _write_log(env["leerie"]._worker_log_path(
-        env["run_dir"], f"{env['sid']}-conformer", "conformer"), [
-        _bash_event("a1", "npm test -- --testPathPattern=foo"),
-        _result_event("a1", "1 test passed"),
-        _bash_event("a2", "npm test"),
-        _result_event("a2", "42 tests passed"),
-    ])
-
-    res, warnings, _blocked = asyncio.run(c._run_conformance_phase(
-        env["sid"], env["run_dir"], str(env["worktree"]), env["subtask"],
-        env["caps"], env["st"], env["models"], env["efforts"]))
-
-    assert state["i"] == 2, "expected 2 conformer rounds"
-    assert state["feedbacks"][0] is None
-    assert state["feedbacks"][1] is not None, \
-        "Pattern A (within-round repetition) should now inject feedback"
-    # Wording follows `_BLT_FEEDBACK_MARKERS`; the threshold is now one
-    # un-scoped run, not two of any kind (see _emit_bash_axis_warnings).
-    assert "ran the full" in state["feedbacks"][1]
-
-
 # --- strict-conformer mode -------------------------------------------------
 
 def test_strict_conformer_blocks_on_residuals(env):
