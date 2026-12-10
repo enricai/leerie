@@ -9513,6 +9513,24 @@ def _compute_subtask_branch(run_id: str, sid: str) -> str:
 
 # --- run.json sidecar invariants (IMPLEMENTATION.md §8) -----------------
 
+def _run_json_repos(data: dict) -> dict:
+    """The `repos` map of a `run.json`: `{alias: {branch, pushed_at, pr_url,
+    push_error, pr_error, pr_refresh}}`, the only place a repository's
+    delivery state lives (a run of one repository has one alias). Entries
+    that are not objects are dropped."""
+    repos = (data or {}).get("repos")
+    if not isinstance(repos, dict):
+        return {}
+    return {a: r for a, r in repos.items() if isinstance(r, dict)}
+
+
+def _run_json_any(data: dict, key: str):
+    """The first non-null `key` among the `repos` entries, else None."""
+    for r in _run_json_repos(data).values():
+        if r.get(key) is not None:
+            return r.get(key)
+    return None
+
 def _validate_run_json(data: dict) -> None:
     """Enforce the logical invariants on a `run.json` sidecar.
 
@@ -9548,31 +9566,30 @@ def _validate_run_json(data: dict) -> None:
     decides whether to die, warn, or render as `status=corrupt-sidecar`."""
     if not isinstance(data, dict):
         raise ValueError("run.json must be a JSON object")
-    pushed_at = data.get("pushed_at")
-    push_error = data.get("push_error")
-    pr_url = data.get("pr_url")
-    pr_error = data.get("pr_error")
+    for _alias, _r in _run_json_repos(data).items():
+        if _r.get("pushed_at") is not None and _r.get("push_error") is not None:
+            raise ValueError(
+                f"run.json invariant: repos.{_alias}: pushed_at and "
+                "push_error are both set; exactly one must be null"
+            )
+        if _r.get("pr_url") is not None and _r.get("pr_error") is not None:
+            raise ValueError(
+                f"run.json invariant: repos.{_alias}: pr_url and pr_error "
+                "are both set; exactly one must be null"
+            )
+        if _r.get("pr_url") is not None and _r.get("pushed_at") is None:
+            raise ValueError(
+                f"run.json invariant: repos.{_alias}: pr_url is set but "
+                "pushed_at is null; PR cannot succeed without a successful "
+                "push"
+            )
+    pushed_at = _run_json_any(data, "pushed_at")
     paused_at = data.get("paused_at")
     killed_at = data.get("killed_at")
     fly_machine_id = data.get("fly_machine_id")
     ec2_instance_id = data.get("ec2_instance_id")
     volume_id = data.get("volume_id")
     image_tag = data.get("image_tag")
-    if pushed_at is not None and push_error is not None:
-        raise ValueError(
-            "run.json invariant: pushed_at and push_error are both set; "
-            "exactly one must be null"
-        )
-    if pr_url is not None and pr_error is not None:
-        raise ValueError(
-            "run.json invariant: pr_url and pr_error are both set; "
-            "exactly one must be null"
-        )
-    if pr_url is not None and pushed_at is None:
-        raise ValueError(
-            "run.json invariant: pr_url is set but pushed_at is null; "
-            "PR cannot succeed without a successful push"
-        )
     # Mutual-exclusion across the three terminal/paused markers.
     _set_states = sum(1 for v in (paused_at, pushed_at, killed_at) if v is not None)
     if _set_states > 1:
@@ -11236,6 +11253,13 @@ def _write_run_json(run_dir: Path, **fields) -> None:
                 data = {}
         except (OSError, ValueError):
             data = {}
+    # `repos` merges per alias and per key, so a writer of one repository's
+    # delivery state never drops another's.
+    if isinstance(fields.get("repos"), dict):
+        merged = {a: dict(r) for a, r in _run_json_repos(data).items()}
+        for alias, entry in fields["repos"].items():
+            merged.setdefault(alias, {}).update(entry or {})
+        fields = {**fields, "repos": merged}
     data.update(fields)
     _validate_run_json(data)
     tmp = sidecar.with_suffix(".tmp")
@@ -11641,13 +11665,13 @@ def _derive_run_status(run_json: dict | None, state_json: dict | None) -> str:
             _validate_run_json(rj)
         except ValueError:
             return "corrupt-sidecar"
-    if rj.get("push_error"):
+    if _run_json_any(rj, "push_error"):
         return "push-failed"
-    if rj.get("pr_error"):
+    if _run_json_any(rj, "pr_error"):
         return "pr-failed"
-    if rj.get("pr_url"):
+    if _run_json_any(rj, "pr_url"):
         return "done-pushed-pr"
-    if rj.get("pushed_at"):
+    if _run_json_any(rj, "pushed_at"):
         return "done-pushed-no-pr"
     if rj.get("sync_failed_at"):
         return "sync-failed"
@@ -11710,7 +11734,8 @@ def _collect_run_rows(
         run_json = _read_run_json_sidecar(sidecar)
         status = _with_run_layout(_derive_run_status(run_json, state), state)
         started_at = state.get("started_at") or "—"
-        branch = (run_json or {}).get("branch") or _compute_run_branch(run_id)
+        branch = (_run_json_any(run_json or {}, "branch")
+                  or _compute_run_branch(run_id))
         is_fly = bool((run_json or {}).get("fly_machine_id")
                       or (run_dir / "fly-machine.json").is_file())
         is_ec2 = bool((run_json or {}).get("ec2_instance_id")
@@ -119068,17 +119093,24 @@ def _redecide_finished_run(st: "State", cause: str) -> None:
     body = run_json.get("pr_body")
     if isinstance(body, str) and was and was in body:
         fields["pr_body"] = body.replace(was, end)
-    if run_json.get("pushed_at") and run_json.get("pr_url"):
-        pending = run_json.get("pr_refresh")
-        if isinstance(pending, dict) and isinstance(
-                pending.get("end_state_was"), str):
-            was = pending["end_state_was"]
-        fields["pr_refresh"] = {"end_state_was": was, "outcome": outcome}
+    _repos_json = _run_json_repos(run_json)
+    _refresh: dict = {}
+    for _alias, _r in _repos_json.items():
+        if _r.get("pushed_at") and _r.get("pr_url"):
+            _was = was
+            pending = _r.get("pr_refresh")
+            if isinstance(pending, dict) and isinstance(
+                    pending.get("end_state_was"), str):
+                _was = pending["end_state_was"]
+            _refresh[_alias] = {"pr_refresh": {"end_state_was": _was,
+                                               "outcome": outcome}}
+    if _refresh:
+        fields["repos"] = _refresh
     _write_run_json(st.run_dir, **fields)
     log(f"resume: {cause} since the outcome was decided; outcome "
         f"{before} -> {outcome}"
         + ("; the host will update the open PR"
-           if "pr_refresh" in fields else ""))
+           if "repos" in fields else ""))
 
 
 async def _remeasure_finished_run(task: str, st: "State", caps: dict,
@@ -119144,7 +119176,7 @@ async def _compose_pr_for_a_push_chosen_after_finalize(
     if no_push or not _workspace_delivers(st):
         return
     run_json = _read_run_json_sidecar(st.run_dir / "run.json") or {}
-    if run_json.get("pushed_at") or run_json.get("pr_title"):
+    if _run_json_any(run_json, "pushed_at") or run_json.get("pr_title"):
         return
     log("resume: the run is to be pushed and has no PR written; "
         "running pr_writer")
@@ -120401,7 +120433,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 _write_run_json(
                     st.run_dir,
                     run_id=st.run_id,
-                    branch=_compute_run_branch(st.run_id),
+                    repos={a: {"branch": _compute_run_branch(st.run_id),
+                               "pushed_at": None, "pr_url": None,
+                               "push_error": None, "pr_error": None,
+                               "pr_refresh": None}
+                           for a in _repo_aliases()},
                     # One repository's branches; a run of several keeps
                     # them only in `repos`.
                     **({} if _multi_repo() else {
