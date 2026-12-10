@@ -12790,6 +12790,21 @@ fails 4; the base check removed fails the other-commit test. Reusing a recorded
 unmeasured set fails the unmeasured test, and 6 of
 `tests/test_acceptance_unmeasured_resume.py`'s 12.
 
+## A held-out set that declares no defect file runs nothing (#1055)
+
+`tests/test_acceptance_no_defect_declared.py` drives the real
+`_write_acceptance_set` and `phase_acceptance_write` (real checkout, install,
+`_validity_tree` and `_run_acceptance_file`, spied on to count what was made
+and run) over real git and real pytest; only the writer (`claude_p`) is
+stubbed. Five tests, six cases: a set declaring only a control file (passing
+or failing on base) and a set whose only defect file is dropped as unreadable
+are discarded `no defect file declared` with no validity tree, no file run and
+no writer retry; an unreadable support file does not replace that reason; the
+phase records it as the discard reason; and, anti-vacuity, a set declaring a
+defect file is still validated, both files run, and kept. On origin/main's
+code five cases fail (the control runs and the reason is the old one); with
+the check disabled, the same five fail.
+
 ## The validity tree is kept, one per commit (#889)
 
 `tests/test_validity_tree_shared.py` drives the real `_acceptance_write_indices`,
