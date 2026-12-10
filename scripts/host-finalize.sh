@@ -64,6 +64,11 @@ _HOST_FINALIZE_REPO_KEYS=" branch pushed_at pr_url push_error pr_error pr_refres
 # `repos` map is keyed by: its one entry in run.json, else in state.json, else
 # the launcher's LEERIE_REPO_ALIAS.
 _host_finalize_alias() {
+  # A run of more than one repository names the entry it works on.
+  if [ -n "${_HOST_FINALIZE_ALIAS:-}" ]; then
+    printf '%s' "$_HOST_FINALIZE_ALIAS"
+    return 0
+  fi
   local f a=""
   for f in "$1" "${1%/*}/state.json"; do
     [ -f "$f" ] || continue
@@ -82,9 +87,19 @@ _host_finalize_alias() {
 _host_finalize_upgrade_run_json() {
   local rd="$1" rj="$1/run.json" alias
   [ -f "$rj" ] || return 0
-  jq -e '(.repos | type == "object" and length > 0) | not
+  # `|` binds loosest in jq, so the whole test is parenthesised: `has` must
+  # run on the run.json object, not on the boolean of the `repos` test. jq's
+  # exit 1 (false/null) is "no upgrade needed"; any other status (an
+  # unparseable run.json) is a failure, said and returned.
+  local _need=0
+  jq -e '((.repos | type == "object" and length > 0) | not)
          and (has("branch") or has("pushed_at") or has("pr_url") or has("push_error") or has("pr_error") or has("pr_refresh"))' \
-    "$rj" >/dev/null 2>&1 || return 0
+    "$rj" >/dev/null || _need=$?
+  case "$_need" in
+    0) ;;
+    1) return 0 ;;
+    *) echo "⚠  could not read $rj to carry it forward to the per-repository fields" >&2; return 1 ;;
+  esac
   alias="$(_host_finalize_alias "$rj")"
   if jq --arg a "$alias" '
       ["branch","pushed_at","pr_url","push_error","pr_error","pr_refresh"] as $k
@@ -1044,10 +1059,18 @@ _host_finalize_pr_create_rejected() {
 # caller.
 _host_finalize_refresh_pr() {
   local run_json="$1"
-  [ "$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pr_refresh | type' "$run_json" 2>/dev/null || true)" = "object" ] || return 0
-  local url outcome
-  url="$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
-  outcome="$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pr_refresh.outcome // ""' "$run_json" 2>/dev/null || true)"
+  local _ra _rt url outcome
+  _ra="$(_host_finalize_alias "$run_json")"
+  if ! _rt="$(jq -r --arg a "$_ra" '.repos[$a].pr_refresh | type' "$run_json")"; then
+    echo "⚠  could not read $run_json to refresh the PR; it is left as it was" >&2
+    return 0
+  fi
+  [ "$_rt" = "object" ] || return 0
+  if ! url="$(jq -r --arg a "$_ra" '.repos[$a].pr_url // ""' "$run_json")" \
+     || ! outcome="$(jq -r --arg a "$_ra" '.repos[$a].pr_refresh.outcome // ""' "$run_json")"; then
+    echo "⚠  could not read the PR refresh of $run_json; it is left as it was" >&2
+    return 0
+  fi
   if [ -z "$url" ]; then
     echo "[leerie] finalize: the run's outcome changed, but run.json names no PR to update" >&2
     return 0
@@ -1112,6 +1135,7 @@ _host_record_repo_error() {
     mv "$run_json.tmp" "$run_json"
   else
     rm -f "$run_json.tmp"
+    echo "⚠  could not record $field of repository $alias in $run_json" >&2
     return 1
   fi
 }
@@ -1155,7 +1179,11 @@ _host_record_repo_fields() {
   done
   jq "${args[@]}" "$filter" "$run_json" > "$run_json.tmp" || rc=$?
   rm -rf "$vals"
-  if [ "$rc" -ne 0 ]; then rm -f "$run_json.tmp"; return "$rc"; fi
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$run_json.tmp"
+    echo "⚠  could not record the state of repository $alias in $run_json" >&2
+    return "$rc"
+  fi
   mv "$run_json.tmp" "$run_json"
 }
 
@@ -1468,7 +1496,7 @@ $section"
 _host_finalize_workspace() {
   local run_dir="$1" run_id rc=0 entries alias name base tip
   local run_json="$run_dir/run.json" checkout host msg
-  local changed="" all_changed="" hosts_ok=" " hosts_bad=" " no_push=false
+  local changed="" all_changed="" hosts_ok=" " hosts_bad=" " no_push=false landed_aliases="" _lt _ot
   run_id="$(basename "$run_dir")"
   # A run that stopped mid-wave is not published as PRs (the same refusal
   # as one repository's finalize).
@@ -1510,14 +1538,6 @@ _host_finalize_workspace() {
       continue
     fi
     all_changed="$all_changed $alias"
-    # A retry touches only repos that did not land: skip one already pushed
-    # with its PR recorded.
-    if [ -f "$run_json" ] && [ -n "$(jq -r --arg a "$alias" \
-        '(.repos[$a].pushed_at // "") as $p | (.repos[$a].pr_url // "") as $u | if $p != "" and $u != "" then "landed" else "" end' \
-        "$run_json" 2>/dev/null)" ]; then
-      echo "[leerie] finalize: repository $(_terminal_safe "$alias"): already landed; skipping" >&2
-      continue
-    fi
     # A changed repository: its host checkout is where it is delivered from.
     if ! checkout="$(_host_workspace_checkout "$alias")" \
         || ! git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1; then
@@ -1528,6 +1548,22 @@ _host_finalize_workspace() {
       continue
     fi
     [ "$no_push" = "true" ] && continue
+    # A retry touches only repos that did not land. One lands when it was
+    # pushed with its PR recorded, no error is recorded, and origin holds the
+    # run branch's current tip (`pushed_at` gates by branch position, not
+    # presence: a resumed run's later commits are pushed again).
+    if [ -f "$run_json" ] && [ -n "$(jq -r --arg a "$alias" \
+        '.repos[$a] | if (.pushed_at // "") != "" and (.pr_url // "") != "" and (.push_error // "") == "" and (.pr_error // "") == "" then "landed" else "" end' \
+        "$run_json" 2>/dev/null)" ]; then
+      _lt="$(git -C "$checkout" rev-parse --verify -q "refs/heads/leerie/runs/$run_id^{commit}" 2>/dev/null || true)"
+      _ot="$(_repo_git_from_root "$checkout" ls-remote origin "refs/heads/leerie/runs/$run_id" 2>/dev/null | cut -f1 || true)"
+      if [ -n "$_lt" ] && [ "$_lt" = "$_ot" ]; then
+        echo "[leerie] finalize: repository $(_terminal_safe "$alias"): already landed; skipping" >&2
+        landed_aliases="$landed_aliases $alias"
+        continue
+      fi
+      echo "[leerie] finalize: repository $(_terminal_safe "$alias"): run branch moved past its push; delivering again" >&2
+    fi
     # `gh` auth: once per remote host; a repository without a remote host
     # (a local origin) has nothing to authenticate against.
     if host="$(_host_remote_host "$checkout")"; then
@@ -1549,7 +1585,8 @@ _host_finalize_workspace() {
       esac
       if [ -n "$msg" ]; then
         echo "leerie: error: repository $(_terminal_safe "$alias"): $(_terminal_safe "$msg") — run \`gh auth login --hostname $(_terminal_safe "$host")\`" >&2
-        _host_record_repo_error "$run_json" "$alias" push_error "$msg" || true
+        # push_error and pushed_at are mutually exclusive.
+        _host_record_repo_fields "$run_json" "$alias" "pushed_at=" "push_error=$msg" || true
         rc=1
         continue
       fi
@@ -1589,6 +1626,15 @@ _host_finalize_workspace() {
     _host_finalize_deliver_repo "$run_dir" "$alias" "$checkout" "$_pfx" || deliver_rc=1
   done
   [ "$no_push" = "true" ] || _host_finalize_link_prs "$run_dir"
+  # An open PR follows its run's re-decided outcome (`pr_refresh`), per
+  # repository: applied to each pushed repository's own PR.
+  if [ "$no_push" != "true" ]; then
+    for _a in $all_changed; do
+      checkout="$(_host_workspace_checkout "$_a")" || continue
+      [ -n "$(jq -r --arg a "$_a" '.repos[$a] | if (.pushed_at // "") != "" and (.pr_url // "") != "" then "y" else "" end' "$run_json" 2>/dev/null)" ] || continue
+      ( USER_REPO="$checkout"; _HOST_FINALIZE_ALIAS="$_a"; _host_finalize_refresh_pr "$run_json" )
+    done
+  fi
   [ "$deliver_rc" -eq 0 ] || rc=1
   [ -n "$changed" ] || echo "[leerie] finalize: run $(_terminal_safe "$run_id") spans more than one repository; no repository has changes to deliver" >&2
   if [ "$rc" -ne 0 ]; then

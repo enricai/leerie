@@ -4860,7 +4860,10 @@ for line in out:
     fi
     # shellcheck disable=SC1091
     . "$LEERIE_REPO/scripts/host-finalize.sh"
-    _host_finalize_upgrade_run_json "$_fin_run_dir" || true
+    if ! _host_finalize_upgrade_run_json "$_fin_run_dir"; then
+      remote_log "error: finalize: could not carry $_fin_run_dir/run.json forward to the per-repository fields"
+      exit 1
+    fi
     # --no-verify / --no-push apply to a run of any number of repositories.
     NO_VERIFY_PUSH="${NO_VERIFY_PUSH:-false}"
     _FINALIZE_NO_PUSH=false
@@ -4897,18 +4900,10 @@ for line in out:
             + (if names("u") == "" then "" else "; unchanged: \(names("u"))" end)' \
           "$_fin_run_dir/run.json" 2>/dev/null || echo "landed: unknown; not landed: unknown"
       }
-      # Skip only when something landed and nothing failed; a never-run
-      # finalize (nothing landed) delivers.
-      case "$(_fin_outcome)" in
-        "landed: none;"*) _fin_skip=false ;;
-        *"not landed: none"*) _fin_skip=true ;;
-        *) _fin_skip=false ;;
-      esac
-      if [ "$_fin_skip" = false ]; then
-        host_finalize "$_fin_run_dir"; _fin_rc=$?
-      else
-        remote_log "finalize: every repository already landed; nothing to retry"; _fin_rc=0
-      fi
+      # host_finalize decides per repository, by branch position: it skips
+      # a repository that landed with origin at its run branch's tip and
+      # delivers one whose branch moved on or that failed.
+      host_finalize "$_fin_run_dir"; _fin_rc=$?
       remote_log "finalize outcome: $(_terminal_safe "$(_fin_outcome)")"
       exit $_fin_rc
     fi
@@ -7060,6 +7055,33 @@ if [ "$NO_PUSH" = "false" ] \
   unset _prepush_branch
 fi
 unset _skip_prepush_preflight
+
+# 4b. gh auth, per remote host, for a run over more than one repository
+#     (DESIGN §6 *N>1 delivery*): a host with no login stops the launcher
+#     here, before the run spends, naming the repository and host — delivery
+#     would otherwise fail that repository after the whole run. Local
+#     origins (no remote host) have nothing to authenticate against.
+if [ "$NO_PUSH" = "false" ] && [ "${#WORKSPACE_PATHS[@]}" -gt 1 ]; then
+  # shellcheck source=scripts/host-finalize.sh
+  . "$LEERIE_REPO/scripts/host-finalize.sh"
+  _gh_hosts_ok=" "
+  for _gh_repo in "${WORKSPACE_PATHS[@]}"; do
+    if _gh_host="$(_host_remote_host "$_gh_repo")"; then
+      case "$_gh_hosts_ok" in
+        *" $_gh_host "*) ;;
+        *)
+          if command -v gh >/dev/null 2>&1 \
+              && gh auth status --hostname "$_gh_host" >/dev/null 2>&1; then
+            _gh_hosts_ok="$_gh_hosts_ok$_gh_host "
+          else
+            echo "leerie: error: gh is not authenticated for $_gh_host (repository $_gh_repo, or gh is not installed) — run \`gh auth login --hostname $_gh_host\`, or pass --no-push" >&2
+            exit 1
+          fi ;;
+      esac
+    fi
+  done
+  unset _gh_hosts_ok _gh_repo _gh_host
+fi
 
 # 5. base freshness (DESIGN §6 *A fresh run refuses a stale base*). A fresh
 #    run whose HEAD is strictly behind its upstream re-solves work that
