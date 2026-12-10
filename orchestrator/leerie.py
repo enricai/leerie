@@ -1183,6 +1183,12 @@ STATE_FIELDS = (
     # (DESIGN §8 *Code settles what code can*): one run per commit and
     # command, whichever pass reads the item there.
     "passing_command_runs",
+    # The required items a delivery-judge read left unknown because no
+    # sample could inspect them, typed `execution` and settled by no code
+    # (DESIGN §8 *An item that needs execution the judge is not granted is
+    # asked of it once*): {item_index: {sha}}, every later read lists them
+    # for a human without asking the judge.
+    "judge_unreadable",
     # run_written_base_status: the run-written test cases' status on their
     # base (DESIGN §8 *A run-written case counts as evidence only if it
     # fails on the base*): `memo` {key: measurement}, `delivery` the
@@ -6336,6 +6342,12 @@ SCHEMAS: dict[str, dict] = {
                             "type": "string",
                             "enum": ["in_tree", "execution"]},
                         "reason": {"type": "string"},
+                        # On an `execution` item whose whole content is
+                        # that one of the listed CI checks passes: that
+                        # check's id (DESIGN §8 *An item that names one of
+                        # the repository's merge checks without quoting
+                        # its command is that check's to settle*).
+                        "check_id": {"type": "string"},
                     },
                 },
             },
@@ -71752,18 +71764,66 @@ JUDGE_UNINSPECTED_GAP_SOURCE = "delivery_judge_not_inspected"
 
 
 def _set_judge_uninspected_gap(st: "State", judged: Iterable[int],
-                               items: dict[int, str]) -> None:
+                               items: dict[int, str],
+                               since: dict[int, str] | None = None) -> None:
     """The `JUDGE_UNINSPECTED_GAP_SOURCE` entries: one per item the judge
     left uninspected, replaced for the items this pass judged and kept for
-    the rest."""
+    the rest. `since` names, per item an earlier read found no judge can
+    read (`judge_unreadable`), the commit it was first left uninspected
+    on."""
     judged = set(judged)
+    since = since or {}
+
+    def _detail(i: int, text: str) -> str:
+        if i in since:
+            return (f"{str(text)[:200]} — it needs a run the delivery "
+                    "judge is not granted: the judge could not inspect it "
+                    f"on {since[i] or 'an earlier commit'}, so it was "
+                    "not asked again. Check it on the PR branch by hand.")
+        return (f"{str(text)[:200]} — the delivery judge did not inspect "
+                "it on this commit, even when re-asked for it. Check it on "
+                "the PR branch by hand.")
+
     _replace_gaps(st, JUDGE_UNINSPECTED_GAP_SOURCE, (
         {"source": JUDGE_UNINSPECTED_GAP_SOURCE, "item_index": i,
-         "detail": (f"{str(text)[:200]} — the delivery judge did not "
-                    "inspect it on this commit, even when re-asked for "
-                    "it. Check it on the PR branch by hand.")}
+         "detail": _detail(i, text)}
         for i, text in sorted(items.items())),
         match=lambda e: e.get("item_index") in judged)
+
+
+def _commit_label(sha: object) -> str:
+    """A recorded commit as a reader is shown it: a SHA's first 12
+    characters, or at several repositories `<alias>:<sha[:12]>` each."""
+    if isinstance(sha, Mapping):
+        return ", ".join(f"{a}:{str(v)[:12]}" for a, v in sorted(sha.items()))
+    return str(sha or "")[:12]
+
+
+async def _record_judge_unreadable(st: "State", caps: dict, models: dict,
+                                   efforts: dict, normalized: list[dict],
+                                   unread: dict[int, str],
+                                   staging: Path) -> None:
+    """Record in `judge_unreadable` each of `unread` — the items a read
+    left `unknown` because its samples could not inspect them — that the
+    verifiability classifier types `execution`: no later judge can read
+    one, so no later read asks it (DESIGN §8 *An item that needs execution
+    the judge is not granted is asked of it once*). Each keeps the commit
+    first so read."""
+    kinds = await _ratchet_verifiability(st, caps, models, efforts)
+    new = [i for i in sorted(unread) if (kinds or {}).get(i) == "execution"]
+    if not new:
+        return
+    sha = (_epoch_store(await _workspace_epoch(st)) if _multi_repo()
+           else await _branch_head_sha(str(staging)) or "")
+    rec = dict(st.data.get("judge_unreadable") or {})
+    for i in new:
+        rec.setdefault(str(i), {"sha": sha})
+    st.data["judge_unreadable"] = rec
+    st.save()
+    log("  delivery_judge: required item(s) "
+        + ", ".join(str(i) for i in new)
+        + " need a run the judge is not granted — listed for a human, "
+        "never asked of the judge again")
 
 
 def _head_identity(tree: str | Path | None) -> tuple[str, str]:
@@ -72199,16 +72259,20 @@ def _item_passing_command(it: object) -> str | None:
     """The command a required item's whole content says succeeds (the
     classifier's `passing_command`), whitespace-normalised, when it appears
     verbatim in the item's own words (`_falsifier_item_text`) — a check on
-    a mechanical string; else None and the item is judged (DESIGN §8 *Code
-    settles what code can*)."""
-    if not isinstance(it, dict) or not isinstance(it.get("passing_command"),
-                                                  str):
+    a mechanical string; else the argv of the gating CI check code linked
+    it to (`passing_check`, `_link_item_checks`), shell-joined; else None
+    and the item is judged (DESIGN §8 *Code settles what code can*, *An
+    item that names one of the repository's merge checks without quoting
+    its command is that check's to settle*)."""
+    if not isinstance(it, dict):
         return None
-    cmd = " ".join(it["passing_command"].split())
-    if not cmd:
-        return None
-    words = " ".join(_falsifier_item_text(it).split())
-    return cmd if cmd in words else None
+    if isinstance(it.get("passing_command"), str):
+        cmd = " ".join(it["passing_command"].split())
+        words = " ".join(_falsifier_item_text(it).split())
+        if cmd and cmd in words:
+            return cmd
+    link = it.get("passing_check")
+    return shlex.join(link["argv"]) if link else None
 
 
 # Commits whose `passing_command_runs` are kept: the commit judged, the one
@@ -73411,6 +73475,21 @@ async def _delivery_judge_unmet(
     # nested non-string value there raised TypeError into the advisory
     # wrapper, losing the residual line (round 2).
     normalized = [_delivery_norm_item(item) for item in items]
+    gating = [] if _multi_repo() else [r["id"] for r in _ci_gating_recs(st)]
+    if (gating != list(_ratchet_record(st).get("checks_offered") or [])
+            and any(it.get("verifiability") != "external"
+                    for it in normalized)):
+        # An item that names a gating check without quoting its command is
+        # linked to it before routing, so code settles it from the first
+        # read; a link made against other checks is made again (DESIGN §8
+        # *An item that names one of the repository's merge checks without
+        # quoting its command is that check's to settle*).
+        await _ratchet_verifiability(st, caps, models, efforts)
+        normalized = [_delivery_norm_item(item) for item in items]
+    # Items no judge can read, as an earlier read found (DESIGN §8 *An item
+    # that needs execution the judge is not granted is asked of it once*).
+    unreadable = dict(st.data.get("judge_unreadable") or {})
+    carried: dict[int, str] = {}
     # What a carried-past failure must be asked for by (DESIGN §8 *A
     # decision the fix adds is decided by code from typed facts*).
     decision_texts = "\n".join([task or ""] + [
@@ -73491,6 +73570,9 @@ async def _delivery_judge_unmet(
                                                               v),
                         "settled_by": "passing_command"})
                 continue
+        if str(i) in unreadable:
+            carried[i] = _commit_label(unreadable[str(i)].get("sha"))
+            continue
         judge_idx.append(i)
     packs = _d1_judge_packs(
         normalized, judge_idx, spans,
@@ -74051,12 +74133,27 @@ async def _delivery_judge_unmet(
         confirmed, item_details, exec_digest, cite_cache, caps, models,
         efforts, phase_label)
     confirmed.sort(key=lambda u: u["item_index"])
-    _set_record_worker_gap(st, judge_idx, human)
-    _set_judge_uninspected_gap(st, judge_idx, unread)
     if unread:
-        log(f"  delivery_judge ({phase_label}): {len(unread)} required "
-            "item(s) uninspected even when re-asked — unknown, listed for "
-            "a human: " + "; ".join(t[:80] for _, t in sorted(unread.items())))
+        await _record_judge_unreadable(st, caps, models, efforts, normalized,
+                                       unread, staging)
+    for i, since in carried.items():
+        unread[i] = normalized[i].get("item", "")
+        if item_details is not None:
+            item_details[i] = {"item_index": i, "samples": 0,
+                               "unmet_votes": 0, "rejected": 0,
+                               "unmet_parts": [], "met_evidence": "",
+                               "call_ids": [], "not_inspected": True,
+                               "unreadable_since": since}
+    _set_record_worker_gap(st, judge_idx, human)
+    _set_judge_uninspected_gap(st, [*judge_idx, *carried], unread,
+                               since=carried)
+    if unread:
+        asked = {i: t for i, t in unread.items() if i not in carried}
+        if asked:
+            log(f"  delivery_judge ({phase_label}): {len(asked)} required "
+                "item(s) uninspected even when re-asked — unknown, listed "
+                "for a human: "
+                + "; ".join(t[:80] for _, t in sorted(asked.items())))
         if routing is not None:
             routing["not_inspected"] = sorted(unread)
     if untyped and per_pack:
@@ -88482,6 +88579,10 @@ def _judged_unknown_reason(detail: object) -> str | None:
     if detail.get("worker_only"):
         return ("its only evidence is a command a worker ran in its own "
                 "working tree, which leerie does not re-run")
+    if detail.get("unreadable_since") is not None:
+        return ("it needs a run the delivery judge is not granted, which "
+                "the judge could not inspect on "
+                f"{detail['unreadable_since'] or 'an earlier commit'}")
     if detail.get("not_inspected"):
         return "the delivery judge did not inspect it, even when re-asked for it"
     return None
@@ -96904,16 +97005,28 @@ async def _ratchet_verifiability(st: "State", caps: dict, models: dict,
     classifier (bench n3b v2): once per run, cached in
     `delivery_ratchet.verifiability`. An item it leaves out is `in_tree`
     (judged). None when the worker fails — not cached, so the next ratchet
-    asks again."""
+    asks again.
+
+    At one repository it is also handed the run's CI-parity gating checks,
+    and links each `execution` item to the one its `check_id` names
+    (`_link_item_checks`, DESIGN §8 *An item that names one of the
+    repository's merge checks without quoting its command is that check's
+    to settle*). The cache holds the check ids it was offered
+    (`checks_offered`); a different set is asked again."""
+    recs = [] if _multi_repo() else _ci_gating_recs(st)
+    offered = [r["id"] for r in recs]
     rec = _ratchet_record(st)
     cached = rec.get("verifiability")
-    if isinstance(cached, dict):
+    if (isinstance(cached, dict)
+            and list(rec.get("checks_offered") or []) == offered):
         return {int(k): v for k, v in cached.items()
                 if str(k).isdigit() and v in RATCHET_VERIFIABILITY}
     normalized = [_delivery_norm_item(it)
                   for it in st.data.get("required_items") or []]
     payload = [{"item_index": i, "item": it["item"]}
                for i, it in enumerate(normalized)]
+    checks = [{"id": r["id"], "kind": r.get("kind") or "",
+               "command": shlex.join(_ci_gate_argv(r))} for r in recs]
     # As benched: classified by the item's own text, from an empty directory.
     cwd = st.run_dir / "verifiability-classifier"
     cwd.mkdir(parents=True, exist_ok=True)
@@ -96921,6 +97034,8 @@ async def _ratchet_verifiability(st: "State", caps: dict, models: dict,
         st.bump_workers(caps)
         out = await claude_p(
             user_prompt=("REQUIRED ITEMS:\n" + json.dumps(payload, indent=2)
+                         + ("\n\nCI CHECKS:\n" + json.dumps(checks, indent=2)
+                            if checks else "")
                          + "\n\nReturn one verdict per item_index per your "
                          "schema."),
             system_prompt=_load_prompt("verifiability_classifier"),
@@ -96937,16 +97052,45 @@ async def _ratchet_verifiability(st: "State", caps: dict, models: dict,
             "time")
         return None
     got: dict[int, str] = {}
+    linked: dict[int, str] = {}
     for v in (out or {}).get("items") or []:
         i = v.get("item_index") if isinstance(v, dict) else None
         if (isinstance(i, int) and 0 <= i < len(normalized)
                 and v.get("verifiability") in RATCHET_VERIFIABILITY):
             got[i] = v["verifiability"]
+            if v["verifiability"] == "execution" and v.get("check_id"):
+                linked[i] = v["check_id"]
+    links = _link_item_checks(st, recs, linked)
     rec = _ratchet_record(st)
     rec["verifiability"] = {str(i): got[i] for i in sorted(got)}
+    rec["checks_offered"] = offered
+    rec["check_links"] = {str(i): links[i] for i in sorted(links)}
     st.data["delivery_ratchet"] = rec
     st.save()
     return got
+
+
+def _link_item_checks(st: "State", recs: list[dict],
+                      linked: dict[int, str]) -> dict[int, str]:
+    """Write each `linked` item's gating check onto its `required_items`
+    entry as `passing_check: {id, argv}` — kept only when the id is one of
+    `recs` (the run's gating checks), its argv that record's — and remove
+    the field from every other item; the kept links, item_index -> id.
+    A re-ask that fails leaves the links it would have replaced, and
+    `checks_offered` unchanged, so the next read asks again (DESIGN §8 *An item that names one of the repository's merge checks
+    without quoting its command is that check's to settle*)."""
+    by_id = {r["id"]: r for r in recs}
+    kept: dict[int, str] = {}
+    for i, it in enumerate(st.data.get("required_items") or []):
+        if not isinstance(it, dict):
+            continue
+        r = by_id.get(linked.get(i))
+        if r is None:
+            it.pop("passing_check", None)
+            continue
+        it["passing_check"] = {"id": r["id"], "argv": list(_ci_gate_argv(r))}
+        kept[i] = r["id"]
+    return kept
 
 
 def _ratchet_evidence_keys(verdict: dict, cwd: str | Path) -> set:

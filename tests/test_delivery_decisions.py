@@ -391,6 +391,10 @@ def _run(leerie, tmp_path, monkeypatch, judge, check=True,
             if isinstance(check, BaseException):
                 raise check
             return {"violates": check, "reason": "r"}
+        if kw["schema_key"] == "verifiability_classifier":
+            # The item is typed in the tree: an unread one is asked again.
+            return {"items": [{"item_index": 0, "verifiability": "in_tree",
+                               "reason": "r"}]}
         prompts.append(kw["user_prompt"])
         asked = [int(x) for x in re.findall(r'"checklist_index": (\d+)',
                                             kw["user_prompt"])]

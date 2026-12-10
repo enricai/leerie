@@ -8117,6 +8117,16 @@ empty-branch `_finish_no_work_run` exit, and an execution of
 `tests/test_delivery_judge_uninspected.py` and
 `tests/test_record_worker_only.py` pin the re-drive's re-check marking an
 item no sample read `not_inspected`, and a worker-only met not.
+`tests/test_item_check_link.py` covers DESIGN §8 *An item that names one of
+the repository's merge checks without quoting its command is that check's to
+settle* and *An item that needs execution the judge is not granted is asked
+of it once* (#1116) on the real `_delivery_judge_unmet`: an item the
+verifiability classifier links to a gating check is settled from that check's
+`ci_parity.measured` result (met and unmet) and never shown to the judge; an
+unknown check id or one on an `in_tree` item is not linked; a changed set of
+gating checks re-asks the link; an `execution` item the judge left
+uninspected is not asked again on the next read but stays unknown, listed for
+a human with the commit, while an `in_tree` one is asked again.
 `tests/test_unconverged_subtask_reports.py` covers DESIGN §6 *A subtask that
 did not converge is reported, not a veto*: the real `_decide_outcome` on a
 real State and run repository — `done` with commits and a delivery verdict,
