@@ -3147,6 +3147,30 @@ The shape change adds `"keep_items": []` to 3 exact-equality assertions in
 `tests/test_introduced_defect_carries_its_fix.py` and 1 in
 `tests/test_moved_by_across_a_resume.py`.
 
+### A defect in a kept round's own lines is that round's continuation (#1033)
+
+`tests/test_redrive_defect_continuation.py` (5 tests) pins DESIGN §8
+*Delivery re-drive* rule 8 *A defect in a kept round's own lines is that
+round's continuation, not a first attempt*. Real path, on the
+`tests/test_redecided_defects_are_redriven.py` harness (the real
+`_run_final_conformance` and `_run_delivery_redrive` with the real
+re-decision), only `claude_p` stubbed: round 1's kept commit fixes LATE and
+writes NEW, which the judgment after it reports with `introduced_by` naming
+round 1. With one round per owner NEW is not driven (one round, no
+`extra_swing`, `redrive_rounds` stays at the cap, NEW stays on the tree that
+ships); with two, the pass re-enters and drives it as an ordinary round; a
+defect no kept round wrote, its owner's counter spent, still gets its swing,
+and `swing_basis` names it on the group and on the round's `begin` event in
+`rounds.ndjson`. Unit tests pin `_redrive_swing_basis` and
+`_redrive_continuation_open` (the authoring group's members' counters). On
+origin/main 4 of the 5 fail (the cap-1 run drives NEW as round 2's
+`extra_swing`; no `swing_basis`; the two missing helpers); the cap-2 control
+passes there. With the `introduced_by` exclusion undone, 2 fail (the cap-1
+run and the basis unit test); with the continuation re-entry undone, the
+cap-2 test fails, and so do 2 of `tests/test_introduced_defect_carries_its_fix.py`'s
+tests and 1 of `tests/test_defect_keeps_items_its_lines_made_hold.py`'s (round 2
+never runs).
+
 ### A re-decision's own change is handed on (#964)
 
 `tests/test_redecision_change_is_handed.py` (4 tests) pins DESIGN §8
