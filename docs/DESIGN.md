@@ -21766,9 +21766,12 @@ intermittent regression (evidence the judge is given), or the items left to
 judge differ (an item settled by its passing command, when that command
 gave no verdict, is judged instead). The execution-typed items still wait
 for the ID diff they need. A run's first read has no recorded cost and
-keeps its place. The held-out sets and probes still run before any of
-these checks: a rolled-back group hands on what they measured, the items it
-fixed (*Delivery re-drive* rule 8) and the controls it broke. As with the
+keeps its place. The held-out sets' plain runs and the probes still run
+before any of these checks: a rolled-back group hands on what they measured,
+the items it fixed (*Delivery re-drive* rule 8) and the controls it broke.
+The sets' discovery reruns do not: they wait until the round survived these
+checks (*A round's held-out discovery runs only on a round its other checks
+kept*, below). As with the
 merge checks, the read goes first in a re-drive group only when the group's
 commit is the one that ships. It is kept with the group's other steps, so a
 resume reads it.
@@ -21808,6 +21811,44 @@ no recorded cost and keeps its place. As with the merge checks and the
 read, it goes first in a re-drive group only when the group's commit is the
 one that ships, and is kept with the group's other steps, so a resume reads
 it.
+
+*A round's held-out discovery runs only on a round its other checks kept.*
+*Issue #1045.* A round's held-out measurement was one call: each set's
+plain run, its B\* vote and its discovery reruns (*A held case that fails
+again is a failure, not a flake*, rule 2), up to ten reruns of every defect
+file whose held cases passed. Discovery is most of it, and no credit crosses
+to a new commit, so every round pays it whole. All of it ran before the
+round's other checks. Three rounds of one run (a TypeScript repository,
+leerie 0.113.197 to 0.113.223) were each rolled back by a check of minutes
+(near tests, the met items' read) after about 50 minutes of held-out
+measurement, 140 of whose runs in one group were discovery reruns, on a
+commit then discarded.
+
+Discovery can only add failures: it turns a held case that passed into a
+failing one, never the reverse, and a set its plain run measured stays
+measured. So on such a set it can only shrink what the round fixed and grow
+what it broke, and a round rejected without it is rejected with it. Its
+reruns therefore wait. A round's sets are measured without them first, and
+the round is decided on that plain verdict by every rule that rejects it:
+its own rollback rules on the sets (no case fixed, a case broken, worse),
+its near stage and ID diff, its base-form check, its merge checks, its
+ratchet. Only a round none of them rejected has its discovery run, on the
+commit its sets were measured on; the verdict is then taken again with what
+discovery found, and a round now worse, or now fixing nothing, is rolled
+back like any other. A round rejected first never pays its discovery, and
+its results say the reruns were not run, never that they ran clean. A set
+whose plain run gave no verdict is discovered at once, as before: rule 3
+can make it measured, which changes the sets a round's progress is counted
+over, so for it discovery is not only additive. The plain run keeps its
+place before the other checks, because a rolled-back round still hands on
+what it measured (rule 8, the trade pairs, the contested probes, the set
+sides a base-form check is placed by). The deferred reruns are owed to the
+round, not dropped: their state is kept with the round's results, so a
+resume runs them from the record, and the tree that ships is measured in
+full once. Only a round's own measurement defers (an acceptance repair
+round's, a re-drive group's shown and held sets); every other measurement
+(the gate's initial and final, the re-drive's start and final cover)
+discovers as it measures.
 
 *The ratchet reads an item on its declared parts, as the delivery judge
 does.* *Issue #1014.* The read is a read of each item like any other (#876),
@@ -25642,7 +25683,10 @@ non-resource reason is the reported defect showing, however rarely. So:
    the runs of the measurement it decides. No credit crosses trees — a
    changed tree is new inputs, and crediting by import closure was measured
    and rejected (§9 *A tree already discovered is not discovered again*) —
-   and nothing is deferred: a held case is the reported defect, and a
+   and nothing is skipped (a round's own discovery waits for its other
+   checks, §8 *A round's held-out discovery runs only on a round its other
+   checks kept*, but is run on every round they keep): a held case is the
+   reported defect, and a
    partial discovery still catches one failing half the runs. Measured
    (#738, 0.113.84): a delivery re-drive stopped short on set 2 in rounds
    r7, r8, r9 and r10 (6 to 9 of 10 rounds each, 1800 s each) and on set 3

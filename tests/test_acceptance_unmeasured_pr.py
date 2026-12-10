@@ -373,6 +373,10 @@ def test_a_result_recorded_before_the_codes_still_lists(leerie, tmp_path):
 def _producer_constants(leerie) -> set[str]:
     out: set[str] = set()
     for fn in (leerie._acceptance_run_placed,
+               # The result each set's measurement is taken from, where the
+               # unmeasured file codes are named (#1045 split it out so a
+               # deferred discovery can take it again).
+               leerie._acceptance_set_result,
                leerie._evaluate_acceptance_sets,
                leerie._evaluate_acceptance_sets_inner,
                # `_prepare_eval_tree` returns the worktree_failed/deps_failed
@@ -390,7 +394,16 @@ def test_every_code_is_produced_and_every_produced_code_is_named(leerie):
     produced = _producer_constants(leerie)
     why = leerie.ACCEPTANCE_UNMEASURED_WHY
     assert set(why) <= produced, set(why) - produced
-    # Every value written to a reason slot is a named code.
+    # Every value written to a reason slot is a named code: the slot a
+    # local (`why_files[rel]`, `why_set`) or the set's measurement state's
+    # (`ob["why_files"][rel]`, `ob["why_set"]`).
+    def slot(t) -> str:
+        if isinstance(t, ast.Name):
+            return t.id
+        if (isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant)
+                and isinstance(t.slice.value, str)):
+            return t.slice.value
+        return ""
     src = textwrap.dedent(inspect.getsource(leerie._acceptance_run_placed))
     tree = ast.parse(src)
     written = set()
@@ -399,8 +412,8 @@ def test_every_code_is_produced_and_every_produced_code_is_named(leerie):
                 and isinstance(n.value.value, str)):
             for t in n.targets:
                 if ((isinstance(t, ast.Subscript)
-                     and getattr(t.value, "id", "") == "why_files")
-                        or getattr(t, "id", "") == "why_set"):
+                     and slot(t.value) == "why_files")
+                        or slot(t) == "why_set"):
                     written.add(n.value.value)
     assert written and written <= set(why), written - set(why)
 

@@ -76093,7 +76093,9 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
     if confirm:
         by_index = {s_.get("index"): s_ for s_ in sets}
         for r in out:
-            if r.get("index") in by_index:
+            # A set whose discovery is still owed has no verdict yet: it is
+            # recorded once `_acceptance_discover_deferred` ran it.
+            if r.get("index") in by_index and not r.get("discovery_deferred"):
                 _heldout_result_put(st, by_index[r["index"]], r)
     return out
 
@@ -76109,6 +76111,232 @@ def _acceptance_set_suite(st: "State", s_: dict) -> dict | None | bool:
         return None
     suite = _browser_suite(st)
     return suite if suite is not None else False
+
+
+# Whether a round's own held-out measurement defers its sets' discovery
+# reruns (DESIGN §8 *A round's held-out discovery runs only on a round its
+# other checks kept*): set by `_discovery_deferred()` around that one call.
+_DISCOVERY_DEFERRED: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "leerie_discovery_deferred", default=False)
+
+
+@contextlib.contextmanager
+def _discovery_deferred() -> Iterator[None]:
+    """Within it, `_acceptance_run_placed` measures each set whose plain run
+    gives a verdict without its discovery reruns, keeping what they need on
+    the result (`discovery_deferred`) for `_acceptance_discover_deferred`
+    (DESIGN §8 *A round's held-out discovery runs only on a round its other
+    checks kept*)."""
+    token = _DISCOVERY_DEFERRED.set(True)
+    try:
+        yield
+    finally:
+        _DISCOVERY_DEFERRED.reset(token)
+
+
+def _acceptance_set_state() -> dict:
+    """One set's measurement so far, as `_acceptance_run_placed` builds it
+    and `_acceptance_set_result` reads it: JSON throughout, so a deferred
+    discovery can resume it from a recorded result."""
+    return {"ran": [], "place": [], "failing": [], "runs": {}, "seen": {},
+            "asserted": [], "asserted_ids": {}, "case_msgs": {},
+            "all_msgs": {}, "caseless": {}, "passing_cases": {},
+            "resource_affected": [], "budget_short": [],
+            "unsettled_files": [], "no_verdict_files": [],
+            "unmeasured": False, "why_files": {}, "why_set": None}
+
+
+def _acceptance_note(s_: dict, ob: dict, rel: str, obs: dict) -> bool:
+    """Record one failing run `obs` of set file `rel` in the set's state
+    `ob`: its messages, whether its report named no case, and its held
+    signals (`_acceptance_held_signals`). True when a held case failed with
+    no resource signature — the file is then failing without a vote."""
+    ob["caseless"].setdefault(rel, []).append(
+        obs.get("failing_cases") == [])
+    for cid, m in (obs.get("failing_messages") or {}).items():
+        ob["all_msgs"].setdefault(rel, {}).setdefault(str(cid), []).append(
+            str(m or ""))
+        if str(m or "").strip():
+            ob["case_msgs"].setdefault(rel, {})[str(cid)] = str(m)
+    hit, saw = _acceptance_held_signals(s_, rel, obs)
+    if saw:
+        ob["seen"][rel] = sorted(set(ob["seen"].get(rel) or []) | saw)
+    if hit:
+        if rel not in ob["asserted"]:
+            ob["asserted"].append(rel)
+        ob["asserted_ids"].setdefault(rel, list(obs.get("failing_cases")
+                                                or []))
+    return bool(hit)
+
+
+def _acceptance_discovery_pending(s_: dict, ob: dict) -> list[str]:
+    """The set's files discovery reruns (DESIGN §8 *A held case that fails
+    again*, rule 2): each run defect file with held cases not failing."""
+    return [r for r in ob["ran"] if r not in ob["failing"]
+            and _acceptance_held_cases(s_, r)]
+
+
+async def _acceptance_set_discover(st: "State", caps: dict, wt: Path,
+                                   s_: dict, ob: dict, label: str,
+                                   log_path: Path,
+                                   suite: dict | None) -> dict | None:
+    """Discovery for one set (`_acceptance_discover`) over its pending files
+    in the prepared tree `wt`, each failing run noted in `ob`; None when no
+    file is pending."""
+    pending = _acceptance_discovery_pending(s_, ob)
+    if not pending:
+        return None
+    place = tuple((src, rel) for src, rel in ob["place"])
+    return await _acceptance_discover(
+        st, caps, wt, pending, log_path, label, place,
+        lambda rel, obs: _acceptance_note(s_, ob, rel, obs),
+        index=s_["index"], suite=suite,
+        keys=await _acceptance_discovery_keys(st, wt, s_, pending, place,
+                                              suite))
+
+
+def _acceptance_set_result(s_: dict, ob: dict, discovery: dict | None, *,
+                           confirm: bool, label: str) -> dict:
+    """A set's result from its measurement `ob` and its discovery record
+    (None: none ran). Reads `ob`, never changes it."""
+    ran = list(ob["ran"])
+    asserted = set(ob["asserted"])
+    seen = {r: set(v) for r, v in ob["seen"].items()}
+    runs = ob["runs"]
+    failing = list(ob["failing"])
+    resource_affected = list(ob["resource_affected"])
+    budget_short = ob["budget_short"]
+    unsettled_files = ob["unsettled_files"]
+    no_verdict_files = ob["no_verdict_files"]
+    unmeasured = bool(ob["unmeasured"])
+    why_files = dict(ob["why_files"])
+    why_set = ob["why_set"]
+    case_msgs, all_msgs = ob["case_msgs"], ob["all_msgs"]
+    caseless, passing_cases = ob["caseless"], ob["passing_cases"]
+    intermittent: dict[str, list[str]] = {}
+    case_ids: dict[str, list[str]] = {}
+    no_case_evidence: list[str] = []
+    if confirm:
+        # A pending file discovery settled failing (an `asserted` held case).
+        failing += [r for r in ran if r not in failing and r in asserted]
+        for rel in ran:
+            if rel not in failing and seen.get(rel):
+                # Rule 3: a held case that failed is never unmeasured,
+                # whatever its signature said.
+                intermittent[rel] = sorted(seen[rel])
+                case_ids[rel] = sorted(seen[rel])
+                failing.append(rel)
+        failing = [r for r in ran if r in failing]
+        resource_affected = [r for r in resource_affected
+                             if r not in failing]
+        if resource_affected and not failing:
+            unmeasured = True
+    for rel in failing:
+        if rel in intermittent:
+            continue
+        if rel in ob["asserted_ids"]:
+            case_ids[rel] = ob["asserted_ids"][rel]
+            continue
+        got = _acceptance_vote_cases(runs.get(rel) or [])
+        if got is None:
+            no_case_evidence.append(rel)
+        elif got:
+            case_ids[rel] = got
+    res_ = {"index": s_["index"],
+            "passed": not failing and not unmeasured,
+            "unmeasured": unmeasured and not failing,
+            "failing_files": failing}
+    if passing_cases:
+        res_["passing_cases"] = {r: c for r, c in passing_cases.items()
+                                 if r not in failing}
+    if all_msgs:
+        res_["failing_run_messages"] = {
+            r: {c: list(v) for c, v in d.items()}
+            for r, d in all_msgs.items() if r in failing}
+    if caseless_files := [r for r in failing
+                          if caseless.get(r) and all(caseless[r])]:
+        res_["caseless_failing_files"] = caseless_files
+    if resource_affected:
+        res_["resource_affected_files"] = resource_affected
+    if res_["unmeasured"]:
+        for rel in resource_affected:
+            first = (runs.get(rel) or [{}])[0]
+            why_files.setdefault(rel, (
+                ("timed_out" if first.get("timed_out") else
+                 "killed" if first.get("killed") else
+                 "resource_first_run") if rel in unsettled_files
+                else "no_verdict" if rel in no_verdict_files
+                else "resource_affected"))
+        if why_set:
+            res_["unmeasured_reason"] = why_set
+        if why_files:
+            res_["unmeasured_files"] = {r: why_files[r] for r in sorted(
+                why_files)}
+    if any(r in failing for r in budget_short):
+        # Failing on the reruns the budget allowed: said so, never
+        # dropped (DESIGN §8 *Held-out acceptance tests*).
+        res_["budget_short_files"] = [r for r in failing
+                                      if r in budget_short]
+    if any(r not in failing for r in unsettled_files):
+        # Seen failing only as a timeout, every rerun cut: unsettled,
+        # neither failing nor passing.
+        res_["budget_short_unsettled_files"] = [
+            r for r in unsettled_files if r not in failing]
+    if no_case_evidence:
+        # Failing, but no run gave case evidence: never read as a
+        # whole-file collapse (DESIGN §8 *Delivery re-drive* rule 4).
+        res_["no_case_evidence_files"] = no_case_evidence
+    # Per-case verdict where the runner's report gave one, for every
+    # confirmed failing file; a file without one counts as a whole.
+    if any(rel in case_ids for rel in failing):
+        res_["failing_cases"] = {rel: case_ids[rel] for rel in failing
+                                 if rel in case_ids}
+    if failing:
+        # What a finished run shows of each failing file (DESIGN §6
+        # *What is still unmet when the run ends is shown as tests the
+        # reader can run*); read by `_record_unmet_evidence` alone.
+        ev: dict[str, dict[str, dict]] = {}
+        for rel in failing:
+            for cid in case_ids.get(rel) or []:
+                m = (case_msgs.get(rel) or {}).get(cid)
+                if not m:
+                    continue
+                one: dict = {"message": m[:_UNMET_MESSAGE_MAX]}
+                ln = _evidence_line(m, rel)
+                if ln is not None:
+                    one["line"] = ln
+                ev.setdefault(rel, {})[cid] = one
+        if ev:
+            res_["failing_case_evidence"] = ev
+        res_["failing_basis"] = {
+            rel: ("intermittent" if rel in intermittent
+                  else "held_case" if rel in asserted
+                  else "budget_short" if rel in budget_short
+                  else "bstar" if confirm else "unconfirmed")
+            for rel in failing}
+    if intermittent:
+        res_["intermittent_cases"] = intermittent
+    if discovery is not None:
+        # Found or not: a set whose held cases were never rerun must not
+        # read like one rerun clean (DESIGN §8 *A held case that fails
+        # again*, rule 2).
+        res_["discovery"] = discovery
+    return res_
+
+
+def _acceptance_set_logged(s_: dict, res_: dict, label: str) -> None:
+    """Log what a set's final result types: intermittent held cases, and a
+    discovery that stopped short."""
+    if res_.get("intermittent_cases"):
+        log(f"  acceptance {label} set {s_['index']}: held case(s) "
+            "failed only with resource signatures — typed intermittent, "
+            "a failing set (never unmeasured)")
+    discovery = res_.get("discovery") or {}
+    if discovery.get("incomplete"):
+        log(f"  acceptance {label} set {s_['index']}: "
+            f"discovery_incomplete — {discovery['repeats_run']} of "
+            f"{discovery['repeats_required']} rerun round(s) "
+            f"({discovery.get('reason') or 'unknown'})")
 
 
 async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
@@ -76131,12 +76359,21 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
     signatures, is failing and typed `intermittent_cases` — never
     unmeasured.
 
+    Within `_discovery_deferred()`, a set whose result so far is measured
+    (passed or failing) is not rerun by discovery: its result carries
+    `discovery_deferred: {files, state}` — the files owed and the set's
+    measurement (`_acceptance_set_state`) — for
+    `_acceptance_discover_deferred` (DESIGN §8 *A round's held-out
+    discovery runs only on a round its other checks kept*). An unmeasured
+    set is discovered at once.
+
     A set marked `via_browser_suite` (a falsifier probe confirmed through
     the run's browser suite) runs every file through that suite
     (`_acceptance_set_suite`); with no such channel in the run it is
     unmeasured (`no_browser_suite`), never run through the test command
     (DESIGN §8 *A probe is re-run through the channel that confirmed it*)."""
     log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
+    defer = _DISCOVERY_DEFERRED.get()
     results: list[dict] = []
     for s_ in sets:
         suite = _acceptance_set_suite(st, s_)
@@ -76145,63 +76382,9 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                             "unmeasured": True, "failing_files": [],
                             "unmeasured_reason": "no_browser_suite"})
             continue
-        failing, ran = [], []
-        placed: list[tuple[str, str]] = []
-        resource_affected: list[str] = []
-        budget_short: list[str] = []
-        unsettled_files: list[str] = []
-        no_verdict_files: list[str] = []
-        unmeasured = False
-        # Why each file gave no verdict, and a whole-set cause: what the PR
-        # names for an unmeasured set (DESIGN §8 *A held-out set the final
-        # tree leaves unmeasured is never silent*).
-        why_files: dict[str, str] = {}
-        why_set: str | None = None
-        case_ids: dict[str, list[str]] = {}
-        # Every failing run of each file, the first and each vote rerun:
-        # its cases come from all of them (`_acceptance_vote_cases`).
-        runs: dict[str, list[dict]] = {}
-        no_case_evidence: list[str] = []
-        # Held cases seen failing per file (any signature), the files a held
-        # case failing with no resource signature settled as failing, and
-        # the cases of the run that settled each.
-        seen: dict[str, set[str]] = {}
-        asserted: set[str] = set()
-        asserted_ids: dict[str, list[str]] = {}
-        intermittent: dict[str, list[str]] = {}
+        ob = _acceptance_set_state()
         discovery: dict | None = None
-        # The runner's last message per failing case of each file, for what
-        # the finished run shows (`_record_unmet_evidence`) and nothing else.
-        case_msgs: dict[str, dict[str, str]] = {}
-        # Every failing run's message per failing case of each file, so a
-        # re-check can apply `_probe_verdict` to all of them.
-        all_msgs: dict[str, dict[str, list[str]]] = {}
-        # Per file, whether each failing run's report was read and named no
-        # failing case: the file failed on an error no case owns, so no
-        # case failed at a probe's quoted assertion (DESIGN §8 *A probe has
-        # one verdict*).
-        caseless: dict[str, list[bool]] = {}
-        # The cases each file's first run passed, for a file that passed.
-        passing_cases: dict[str, list[str]] = {}
-
-        def _note(rel: str, obs: dict, _s=s_, _seen=seen,
-                  _asserted=asserted, _ids=asserted_ids,
-                  _msgs=case_msgs, _all=all_msgs,
-                  _caseless=caseless) -> bool:
-            _caseless.setdefault(rel, []).append(
-                obs.get("failing_cases") == [])
-            for cid, m in (obs.get("failing_messages") or {}).items():
-                _all.setdefault(rel, {}).setdefault(str(cid), []).append(
-                    str(m or ""))
-                if str(m or "").strip():
-                    _msgs.setdefault(rel, {})[str(cid)] = str(m)
-            hit, saw = _acceptance_held_signals(_s, rel, obs)
-            if saw:
-                _seen.setdefault(rel, set()).update(saw)
-            if hit:
-                _asserted.add(rel)
-                _ids.setdefault(rel, list(obs.get("failing_cases") or []))
-            return bool(hit)
+        deferred: list[str] = []
         try:
             for rel in ((s_.get("support_files") or [])
                         + s_["defect_files"] + s_["control_files"]):
@@ -76211,34 +76394,34 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                     # non-directory on its way (the shim's own rule) — and
                     # never count the set as passing on a file it could
                     # not run.
-                    unmeasured = True
-                    why_files[rel] = "path_in_use"
+                    ob["unmeasured"] = True
+                    ob["why_files"][rel] = "path_in_use"
                     continue
-                placed.append((str(Path(s_["dir"]) / rel), rel))
+                ob["place"].append([str(Path(s_["dir"]) / rel), rel])
                 if rel not in (s_.get("support_files") or []):
-                    ran.append(rel)
-            place = tuple(placed)
-            for rel in ran:
+                    ob["ran"].append(rel)
+            place = tuple((src, rel) for src, rel in ob["place"])
+            for rel in ob["ran"]:
                 obs: dict = {}
                 verdict = await _run_acceptance_file(
                     st, caps, str(wt), rel, log_path,
                     f"acceptance-{label}", cases_out=obs, place=place,
                     suite=suite)
                 if verdict is None:
-                    unmeasured = True
-                    why_files[rel] = "no_runner_verdict"
+                    ob["unmeasured"] = True
+                    ob["why_files"][rel] = "no_runner_verdict"
                 elif verdict is False:
-                    failing.append(rel)
-                    runs.setdefault(rel, []).append(obs)
-                    _note(rel, obs)
+                    ob["failing"].append(rel)
+                    ob["runs"].setdefault(rel, []).append(obs)
+                    _acceptance_note(s_, ob, rel, obs)
                 elif obs.get("passing_cases"):
-                    passing_cases[rel] = list(obs["passing_cases"])
-            vote = [r for r in failing if r not in asserted]
+                    ob["passing_cases"][rel] = list(obs["passing_cases"])
+            vote = [r for r in ob["failing"] if r not in ob["asserted"]]
             if vote and confirm:
                 n_rerun = {"i": 0}
 
                 async def _rerun(_left: float, _files=tuple(vote),
-                                 _n=n_rerun, _nt=_note, _runs=runs,
+                                 _n=n_rerun, _s=s_, _ob=ob, _place=place,
                                  _suite=suite) -> set[str] | None:
                     _n["i"] += 1
                     still: set[str] = set()
@@ -76255,7 +76438,7 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                             st, _budget_caps(caps, left), str(wt), rel,
                             log_path,
                             f"acceptance-{label}-confirm{_n['i']}",
-                            cases_out=o, place=place, suite=_suite)
+                            cases_out=o, place=_place, suite=_suite)
                         if v is None:
                             return None
                         if o.get("resource") and time.monotonic() >= end:
@@ -76267,8 +76450,8 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                         done.add(rel)
                         if v is False:
                             still.add(rel)
-                            _runs.setdefault(rel, []).append(o)
-                            _nt(rel, o)
+                            _ob["runs"].setdefault(rel, []).append(o)
+                            _acceptance_note(_s, _ob, rel, o)
                     return still
                 # Every file of the vote failed its first run — one whose
                 # first run timed out or died of a signal (a resource
@@ -76276,150 +76459,137 @@ async def _acceptance_run_placed(st: "State", caps: dict, wt: Path,
                 verdict_ = await _confirm_new_failures(
                     vote, None, _rerun, caps, observed="asserted",
                     needs_rerun=[r for r in vote
-                                 if (runs.get(r) or [{}])[0].get("resource")],
+                                 if (ob["runs"].get(r) or [{}])[0].get(
+                                     "resource")],
                     label=f"acceptance {label} set {s_['index']}")
-                budget_short = list(verdict_.get("budget_short") or [])
-                unsettled_files = list(
+                ob["budget_short"] = list(verdict_.get("budget_short") or [])
+                ob["unsettled_files"] = list(
                     verdict_.get("budget_short_unsettled") or [])
-                no_verdict_files = list(verdict_.get("no_verdict") or [])
+                ob["no_verdict_files"] = list(verdict_.get("no_verdict")
+                                              or [])
                 # No verdict is no evidence either way, like mixed
                 # evidence: the set is unmeasured unless it also fails.
-                resource_affected = list(
+                ob["resource_affected"] = list(
                     verdict_["resource_affected"]
                     + (verdict_.get("no_verdict") or [])
-                    + unsettled_files)
-                failing = [r for r in failing
-                           if r in asserted or r in verdict_["confirmed"]]
+                    + ob["unsettled_files"])
+                ob["failing"] = [r for r in ob["failing"]
+                                 if r in ob["asserted"]
+                                 or r in verdict_["confirmed"]]
             if confirm:
-                pending = [r for r in ran if r not in failing
-                           and _acceptance_held_cases(s_, r)]
-                if pending:
-                    discovery = await _acceptance_discover(
-                        st, caps, wt, pending, log_path, label,
-                        place, _note, index=s_["index"], suite=suite,
-                        keys=await _acceptance_discovery_keys(
-                            st, wt, s_, pending, place, suite))
-                    failing += [r for r in pending if r in asserted]
-                for rel in ran:
-                    if rel not in failing and seen.get(rel):
-                        # Rule 3: a held case that failed is never
-                        # unmeasured, whatever its signature said.
-                        intermittent[rel] = sorted(seen[rel])
-                        case_ids[rel] = sorted(seen[rel])
-                        failing.append(rel)
-                failing = [r for r in ran if r in failing]
-                resource_affected = [r for r in resource_affected
-                                     if r not in failing]
-                if resource_affected and not failing:
-                    unmeasured = True
-            for rel in failing:
-                if rel in intermittent:
-                    continue
-                if rel in asserted_ids:
-                    case_ids[rel] = asserted_ids[rel]
-                    continue
-                got = _acceptance_vote_cases(runs.get(rel) or [])
-                if got is None:
-                    no_case_evidence.append(rel)
-                elif got:
-                    case_ids[rel] = got
+                pending = _acceptance_discovery_pending(s_, ob)
+                if pending and defer and not _acceptance_set_result(
+                        s_, ob, None, confirm=True,
+                        label=label)["unmeasured"]:
+                    # Owed, not run: the round's other checks decide first
+                    # (DESIGN §8 *A round's held-out discovery runs only on
+                    # a round its other checks kept*).
+                    deferred = pending
+                else:
+                    discovery = await _acceptance_set_discover(
+                        st, caps, wt, s_, ob, label, log_path, suite)
         except Exception as e:
             # A run that fails to start (a full disk) is no verdict on
             # this set — and must not escape: a repair's rollback check
             # runs after.
             log(f"  acceptance: set {s_['index']} could not be placed "
                 f"({type(e).__name__}) — no evidence from it")
-            unmeasured = True
-            why_set = "placement_failed"
-        res_ = {"index": s_["index"],
-                "passed": not failing and not unmeasured,
-                "unmeasured": unmeasured and not failing,
-                "failing_files": failing}
-        if passing_cases:
-            res_["passing_cases"] = {r: c for r, c in passing_cases.items()
-                                     if r not in failing}
-        if all_msgs:
-            res_["failing_run_messages"] = {
-                r: {c: list(v) for c, v in d.items()}
-                for r, d in all_msgs.items() if r in failing}
-        if caseless_files := [r for r in failing
-                              if caseless.get(r) and all(caseless[r])]:
-            res_["caseless_failing_files"] = caseless_files
-        if resource_affected:
-            res_["resource_affected_files"] = resource_affected
-        if res_["unmeasured"]:
-            for rel in resource_affected:
-                first = (runs.get(rel) or [{}])[0]
-                why_files.setdefault(rel, (
-                    ("timed_out" if first.get("timed_out") else
-                     "killed" if first.get("killed") else
-                     "resource_first_run") if rel in unsettled_files
-                    else "no_verdict" if rel in no_verdict_files
-                    else "resource_affected"))
-            if why_set:
-                res_["unmeasured_reason"] = why_set
-            if why_files:
-                res_["unmeasured_files"] = {r: why_files[r] for r in sorted(
-                    why_files)}
-        if any(r in failing for r in budget_short):
-            # Failing on the reruns the budget allowed: said so, never
-            # dropped (DESIGN §8 *Held-out acceptance tests*).
-            res_["budget_short_files"] = [r for r in failing
-                                          if r in budget_short]
-        if any(r not in failing for r in unsettled_files):
-            # Seen failing only as a timeout, every rerun cut: unsettled,
-            # neither failing nor passing.
-            res_["budget_short_unsettled_files"] = [
-                r for r in unsettled_files if r not in failing]
-        if no_case_evidence:
-            # Failing, but no run gave case evidence: never read as a
-            # whole-file collapse (DESIGN §8 *Delivery re-drive* rule 4).
-            res_["no_case_evidence_files"] = no_case_evidence
-        # Per-case verdict where the runner's report gave one, for every
-        # confirmed failing file; a file without one counts as a whole.
-        if any(rel in case_ids for rel in failing):
-            res_["failing_cases"] = {rel: case_ids[rel] for rel in failing
-                                     if rel in case_ids}
-        if failing:
-            # What a finished run shows of each failing file (DESIGN §6
-            # *What is still unmet when the run ends is shown as tests the
-            # reader can run*); read by `_record_unmet_evidence` alone.
-            ev: dict[str, dict[str, dict]] = {}
-            for rel in failing:
-                for cid in case_ids.get(rel) or []:
-                    m = (case_msgs.get(rel) or {}).get(cid)
-                    if not m:
-                        continue
-                    one: dict = {"message": m[:_UNMET_MESSAGE_MAX]}
-                    ln = _evidence_line(m, rel)
-                    if ln is not None:
-                        one["line"] = ln
-                    ev.setdefault(rel, {})[cid] = one
-            if ev:
-                res_["failing_case_evidence"] = ev
-            res_["failing_basis"] = {
-                rel: ("intermittent" if rel in intermittent
-                      else "held_case" if rel in asserted
-                      else "budget_short" if rel in budget_short
-                      else "bstar" if confirm else "unconfirmed")
-                for rel in failing}
-        if intermittent:
-            res_["intermittent_cases"] = intermittent
-            log(f"  acceptance {label} set {s_['index']}: held case(s) "
-                "failed only with resource signatures — typed intermittent, "
-                "a failing set (never unmeasured)")
-        if discovery is not None:
-            # Found or not: a set whose held cases were never rerun must not
-            # read like one rerun clean (DESIGN §8 *A held case that fails
-            # again*, rule 2).
-            res_["discovery"] = discovery
-            if discovery.get("incomplete"):
-                log(f"  acceptance {label} set {s_['index']}: "
-                    f"discovery_incomplete — {discovery['repeats_run']} of "
-                    f"{discovery['repeats_required']} rerun round(s) "
-                    f"({discovery.get('reason') or 'unknown'})")
+            ob["unmeasured"] = True
+            ob["why_set"] = "placement_failed"
+            deferred = []
+        res_ = _acceptance_set_result(s_, ob, discovery, confirm=confirm,
+                                      label=label)
+        if not deferred:
+            # A set still owed its discovery is logged once it ran
+            # (`_acceptance_discover_deferred`).
+            _acceptance_set_logged(s_, res_, label)
+        if deferred:
+            res_["discovery_deferred"] = {
+                "files": deferred, "state": json.loads(json.dumps(ob))}
         results.append(res_)
     return results
+
+
+async def _acceptance_discover_deferred(st: "State", caps: dict,
+                                        sets: list[dict],
+                                        results: list[dict],
+                                        label: str) -> list[dict]:
+    """`results` (a round's sets, measured within `_discovery_deferred()`)
+    with every deferred discovery run (DESIGN §8 *A round's held-out
+    discovery runs only on a round its other checks kept*): in the run's
+    evaluation tree moved back to the commit the results were measured on
+    (`sha`), each set's owed files rerun against its recorded measurement
+    (`discovery_deferred.state`), its result taken again from what they
+    showed and recorded as the set's verdict on that commit
+    (`_heldout_result_put`). A result with nothing deferred is returned as
+    it is. A tree that cannot be prepared, or a discovery that raises,
+    leaves each such set with a discovery record that stopped short
+    (`incomplete`, its reason), never one that ran clean."""
+    todo = [r for r in results if r.get("discovery_deferred")]
+    if not todo:
+        return results
+    log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
+    by_index = {s_.get("index"): s_ for s_ in sets}
+    sha = str(todo[0].get("sha") or "")
+    wt = _helper_worktree_path(st, "acceptance-eval")
+    status = (await _prepare_eval_tree(st, caps, _run_repo(st), wt, sha,
+                                       log_path=log_path, label=label)
+              if sha else "no_commit")
+    if status == "ok":
+        suite = _browser_suite(st)
+        if suite is not None and any(
+                _acceptance_set_suite(st, by_index[r["index"]])
+                for r in todo if r.get("index") in by_index):
+            await _ci_prepare(wt, [_browser_suite_rec(suite)], st, caps,
+                              f"acceptance-{label}")
+    reps = max(0, min(int(caps.get(
+        "acceptance_intermittent_repeats",
+        DEFAULT_CAPS["acceptance_intermittent_repeats"])),
+        _ACCEPTANCE_INTERMITTENT_MAX))
+    out: list[dict] = []
+    for r in results:
+        d = r.get("discovery_deferred")
+        s_ = by_index.get(r.get("index"))
+        if not d or s_ is None:
+            out.append(r)
+            continue
+        ob = json.loads(json.dumps(d["state"]))
+        why = status if status != "ok" else ""
+        discovery: dict | None = None
+        if not why:
+            try:
+                discovery = await _acceptance_set_discover(
+                    st, caps, wt, s_, ob, label, log_path,
+                    _acceptance_set_suite(st, s_) or None)
+            except Exception as e:
+                log(f"  acceptance: set {s_['index']}'s deferred discovery "
+                    f"raised {type(e).__name__} — not run")
+                why = "evaluation_failed"
+        if why:
+            discovery = {"files": list(d["files"]), "repeats_required": reps,
+                         "repeats_run": 0, "budget_exhausted": False,
+                         "found": [], "incomplete": True, "reason": why,
+                         "kept_runs": {}}
+        res_ = {**_acceptance_set_result(s_, ob, discovery, confirm=True,
+                                         label=label),
+                "sha": r.get("sha")}
+        _acceptance_set_logged(s_, res_, label)
+        _heldout_result_put(st, s_, res_)
+        out.append(res_)
+    return out
+
+
+def _acceptance_discovery_not_run(results: list[dict],
+                                  why: str) -> list[dict]:
+    """A rejected round's `results` with each deferred discovery recorded
+    as not run (`discovery_deferred: {files, not_run}`) and its measurement
+    state dropped: never read as reruns that ran clean (DESIGN §8 *A
+    round's held-out discovery runs only on a round its other checks
+    kept*)."""
+    return [{**r, "discovery_deferred": {
+        "files": list(r["discovery_deferred"].get("files") or []),
+        "not_run": why}} if (r.get("discovery_deferred") or {}).get("state")
+        else r for r in results]
 
 
 # The exit signals `_RESOURCE_FAILURE_RE` names, as a process exit status.
@@ -79138,15 +79308,21 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
         return
     gate: dict = dict(acc.get("gate") or {})
     gate.setdefault("rounds", [])
-    async def _measure(label: str) -> tuple[list[dict], str]:
+    async def _measure(label: str, *, round_own: bool = False
+                       ) -> tuple[list[dict], str]:
         # Every verdict of staging's HEAD is pinned to the commit it
         # describes: after an interrupted round, HEAD can hold commits no
         # saved verdict saw, and only a recorded sha shows that. A "" sha
         # (HEAD unreadable) is handled at the comparison, which treats an
-        # unreadable HEAD as moved.
+        # unreadable HEAD as moved. A round's own measurement (`round_own`):
+        # its sets' discovery waits for its other checks, and
+        # `_settle_round` runs it on a round they kept (DESIGN §8 *A round's
+        # held-out discovery runs only on a round its other checks kept*).
         sha = await _branch_head_sha(str(staging))
-        return (await _evaluate_acceptance_sets(
-            st, caps, str(staging), sets, label, rev=sha or "HEAD"), sha)
+        with (_discovery_deferred() if round_own
+              else contextlib.nullcontext()):
+            return (await _evaluate_acceptance_sets(
+                st, caps, str(staging), sets, label, rev=sha or "HEAD"), sha)
 
     # The pre-repair verdict is reused on resume: re-measured, it would read
     # an already-repaired tree, and a rolled-back tree would be recorded with
@@ -79360,7 +79536,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 entry["merge_check_reasks"] = list(asked)
             pre = entry.get("pre_sha") or ""
             moved = bool(entry.get("results")) and entry.get("sha") != pre
-            if moved and pre:
+
+            def judge_sets() -> None:
                 fixed = _acceptance_fixed_cases(prev, entry["results"])
                 entry["fixed_cases"] = fixed
                 broken = _acceptance_broken_cases(prev, entry["results"])
@@ -79374,6 +79551,9 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     entry["rollback_reason"] = (
                         "broke previously passing held-out case(s)")
                     entry["rollback_causes"] = ["broke_heldout_case"]
+            if moved and pre:
+                judge_sets()
+            rat: dict | None = None
             if (moved and pre and entry.get("sha")
                     and not entry.get("rollback_reason")):
                 # The delivery ratchet (DESIGN §8 *A repair that regresses
@@ -79389,12 +79569,32 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 if why:
                     entry["rollback_causes"] = [why[0]]
                     entry["rollback_reason"] = why[1]
+            if any(r.get("discovery_deferred")
+                   for r in entry.get("results") or []):
+                if entry.get("rollback_reason"):
+                    # Rejected first: its discovery is never paid (DESIGN §8
+                    # *A round's held-out discovery runs only on a round its
+                    # other checks kept*).
+                    entry["results"] = _acceptance_discovery_not_run(
+                        entry["results"], entry["rollback_reason"])
                 else:
-                    if not rat.get("error"):
-                        _ratchet_kept(st, rat)
-                    _ratchet_mark_unverified(
-                        st, _ratchet_unverified(st, rat), entry["sha"],
-                        f"acceptance repair round {entry['round']}")
+                    # Kept by every other check: its sets' discovery runs
+                    # now, on the commit they were measured on, and the
+                    # round's verdict on its sets is taken again with what
+                    # it found — discovery only adds failures, so it can
+                    # only roll the round back.
+                    entry["results"] = await _acceptance_discover_deferred(
+                        st, caps, sets, entry["results"],
+                        f"gate-r{entry['round']}")
+                    final = entry["results"]
+                    if moved and pre:
+                        judge_sets()
+            if rat is not None and not entry.get("rollback_reason"):
+                if not rat.get("error"):
+                    _ratchet_kept(st, rat)
+                _ratchet_mark_unverified(
+                    st, _ratchet_unverified(st, rat), entry["sha"],
+                    f"acceptance repair round {entry['round']}")
             gate["rounds"].append(entry)
             gate.pop("round_pre", None)
             _save_gate()
@@ -79631,7 +79831,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 else:
                     now = await _branch_head_sha(str(staging))
                     if not now or now != final_sha:
-                        final, final_sha = await _measure(f"gate-r{rnd}")
+                        final, final_sha = await _measure(
+                            f"gate-r{rnd}", round_own=True)
                         entry.update(results=final, sha=final_sha)
                         flight.update(results=final, results_sha=final_sha)
                         _save_gate()
@@ -79647,7 +79848,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 # `_evaluate_acceptance_sets` turns a set it cannot place
                 # into no evidence rather than raising, so the rollback check
                 # below always runs on what this round committed.
-                final, final_sha = await _measure(f"gate-r{rnd}")
+                final, final_sha = await _measure(f"gate-r{rnd}",
+                                                  round_own=True)
                 entry = {"round": rnd, "results": final, "sha": final_sha,
                          "pre_sha": round_pre}
                 if (not _acceptance_measured(final)
@@ -79656,7 +79858,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     # (a network blip) reads as "nothing measured" — and the
                     # loop stops on a verdict that cannot fail, losing the
                     # rounds left. Measure once more before trusting it.
-                    retry, retry_sha = await _measure(f"gate-r{rnd}-retry")
+                    retry, retry_sha = await _measure(f"gate-r{rnd}-retry",
+                                                       round_own=True)
                     entry["retried"] = True
                     if _acceptance_measured(retry):
                         final, final_sha = retry, retry_sha
@@ -100967,6 +101170,27 @@ async def _redrive_measure(st: "State", caps: dict, staging: Path,
     return _redrive_failing(res, all_sets, {s_["index"] for s_ in subset})
 
 
+async def _redrive_measure_own(st: "State", caps: dict, staging: Path,
+                               all_sets: list[dict], subset: list[dict],
+                               label: str
+                               ) -> tuple[dict[str, dict], list, list[dict]]:
+    """A re-drive group's own measurement of `subset` on staging's HEAD:
+    `_redrive_measure`'s failing files and sets with no verdict, measured
+    within `_discovery_deferred()`, and the sets' results, which carry the
+    discovery still owed (`_acceptance_discover_deferred`; DESIGN §8 *A
+    round's held-out discovery runs only on a round its other checks
+    kept*)."""
+    if not subset:
+        return {}, [], []
+    sha = await _branch_head_sha(str(staging))
+    with _discovery_deferred():
+        res = await _evaluate_acceptance_sets(
+            st, caps, str(staging), subset, label, rev=sha or "HEAD")
+    failing, unm = _redrive_failing(res, all_sets,
+                                    {s_["index"] for s_ in subset})
+    return failing, unm, res
+
+
 def _redrive_set_note(basis: dict, k: str, v: dict, kind: str) -> dict:
     """A re-drive note for a set file `v` failing under key `k`."""
     s_ = basis["by_index"][v["set_index"]]
@@ -101037,10 +101261,10 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     shown, held = basis["shown"], basis["held"]
     by_index, normalized = basis["by_index"], basis["normalized"]
 
-    async def measure(subset: list[dict], label: str
-                      ) -> tuple[dict[str, dict], list]:
-        return await _redrive_measure(st, caps, staging, basis["all_sets"],
-                                      subset, label)
+    async def measure_own(subset: list[dict], label: str
+                          ) -> tuple[dict[str, dict], list, list[dict]]:
+        return await _redrive_measure_own(st, caps, staging,
+                                          basis["all_sets"], subset, label)
 
     def set_note(k: str, v: dict, kind: str) -> dict:
         return _redrive_set_note(basis, k, v, kind)
@@ -101100,8 +101324,18 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             committed = ge["committed_staged"] = await asyncio.to_thread(
                 _redrive_committed_staged, staging, pre_sha, post_sha,
                 staged, prints)
-            F1, unm = await _redrive_step(st, rec, vrec, "shown", post_sha,
-                lambda: measure(shown, f"redrive-r{rnd}g{gi}"), decode=tuple)
+            # Its shown and held sets are measured without their discovery
+            # reruns, which wait until the group survived every other check
+            # (DESIGN §8 *A round's held-out discovery runs only on a round
+            # its other checks kept*): their results are kept with the step,
+            # for that discovery. A step recorded with two parts was
+            # measured with its discovery.
+            got = await _redrive_step(st, rec, vrec, "shown", post_sha,
+                lambda: measure_own(shown, f"redrive-r{rnd}g{gi}"),
+                decode=tuple)
+            F1, unm = got[0], got[1]
+            shown_res = list(got[2]) if len(got) > 2 else []
+            sets_sha = post_sha
             F1 = _redrive_carry(F, F1, unm)
             # Each shown probe the group was handed, on its commit
             # (rule 4): a case of its progress, and what a conflict
@@ -101115,10 +101349,13 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 ge["probes_after"] = {str(i): v for i, v
                                       in sorted(probes_after.items())}
             H1 = None
+            held_res: list[dict] = []
             if held_mode:
-                H1, unm_h = await _redrive_step(st, rec, vrec, "held", post_sha,
-                    lambda: measure(held, f"redrive-r{rnd}g{gi}-held"),
+                got = await _redrive_step(st, rec, vrec, "held", post_sha,
+                    lambda: measure_own(held, f"redrive-r{rnd}g{gi}-held"),
                     decode=tuple)
+                H1, unm_h = got[0], got[1]
+                held_res = list(got[2]) if len(got) > 2 else []
                 H1 = (None if unm_h and len(unm_h) == len(held)
                       else _redrive_carry(H, H1, unm_h))
             after_fail = {**F1, **(H1 or {})}
@@ -101502,60 +101739,67 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             ge["dropped_cases"] = (
                 dropped if dropped is not None
                 else ["(not measured)"])
-        v = _redrive_verdict(F, F1, newv["new"],
-                             held=H if held_mode else None,
-                             held_after=H1,
-                             restored=(
-                                 ge.get("base_form_fixed") or ()),
-                             base_form_broke=(
-                                 ge.get("base_form_changed")
-                                 or ()),
-                             load_errors=[
-                                 *(newv.get("load_error") or ()),
-                                 *((newv.get("base_form") or {})
-                                   .get("load_error") or ())])
-        ge.update({k: v[k] for k in ("fixed", "broke", "ctl_new",
-                                     "fixed_cases", "broke_cases",
-                                     "held_fixed",
-                                     "held_fixed_cases", "held_broke",
-                                     "held_broke_cases",
-                                     "restored", "broken",
-                                     "whole_file_broke",
-                                     "worse", "trade")})
+        def sets_verdict() -> dict:
+            """The group's verdict on its sets and probes, as measured
+            now (`F1`, `H1`, `unm`), its counts and zero progress
+            recorded on `ge`: taken again when the deferred discovery
+            adds what it found."""
+            v = _redrive_verdict(F, F1, newv["new"],
+                                 held=H if held_mode else None,
+                                 held_after=H1,
+                                 restored=(
+                                     ge.get("base_form_fixed") or ()),
+                                 base_form_broke=(
+                                     ge.get("base_form_changed")
+                                     or ()),
+                                 load_errors=[
+                                     *(newv.get("load_error") or ()),
+                                     *((newv.get("base_form") or {})
+                                       .get("load_error") or ())])
+            ge.update({k: v[k] for k in ("fixed", "broke", "ctl_new",
+                                         "fixed_cases", "broke_cases",
+                                         "held_fixed",
+                                         "held_fixed_cases", "held_broke",
+                                         "held_broke_cases",
+                                         "restored", "broken",
+                                         "whole_file_broke",
+                                         "worse", "trade")})
+            # Zero progress: the group had failing set cases it could be
+            # measured on, and fixed none of them — counted in cases,
+            # not files. A change that measurably fixes nothing is
+            # speculative — in a replay two such rounds added defensive
+            # fallbacks the task forbade. A set with no verdict now is
+            # no evidence either way.
+            measured_live = [
+                n for n in live
+                if "set_index" in n and (
+                    (n["kind"].startswith("held_") and H1 is not None)
+                    or (not n["kind"].startswith("held_")
+                        and n["set_index"] not in unm))]
+            # A shown probe is a case too: one that passes now is
+            # progress, one that still fails is not, and one with no
+            # verdict is no evidence either way (rule 4).
+            measured_probes = [i for i, x in probes_after.items()
+                               if x != "unmeasured"]
+            no_case_fixed = bool(
+                (measured_live or measured_probes or bf_live)
+                and not v["fixed_cases"]
+                and not v["held_fixed_cases"] and not probe_fixed
+                and not ge.get("base_form_fixed"))
+            # A solution defect the group was handed is progress too, but no
+            # test measures it: the next judgment is its verdict (rule 4;
+            # #784), and the group waits for it, kept, rather than be rolled
+            # back before any verdict on the defect.
+            handed_defects = sorted({n["key"] for n in live
+                                     if n["kind"] == "solution_defect"})
+            if no_case_fixed and handed_defects:
+                ge["zero_progress_deferred"] = handed_defects
+            ge["zero_progress"] = no_case_fixed and not handed_defects
+            return v
+        v = sets_verdict()
         void = False
         if committed:
             void = True   # a set's source must never reach history
-        # Zero progress: the group had failing set cases it could be
-        # measured on, and fixed none of them — counted in cases,
-        # not files. A change that measurably fixes nothing is
-        # speculative — in a replay two such rounds added defensive
-        # fallbacks the task forbade. A set with no verdict now is
-        # no evidence either way.
-        measured_live = [
-            n for n in live
-            if "set_index" in n and (
-                (n["kind"].startswith("held_") and H1 is not None)
-                or (not n["kind"].startswith("held_")
-                    and n["set_index"] not in unm))]
-        # A shown probe is a case too: one that passes now is
-        # progress, one that still fails is not, and one with no
-        # verdict is no evidence either way (rule 4).
-        measured_probes = [i for i, x in probes_after.items()
-                           if x != "unmeasured"]
-        no_case_fixed = bool(
-            (measured_live or measured_probes or bf_live)
-            and not v["fixed_cases"]
-            and not v["held_fixed_cases"] and not probe_fixed
-            and not ge.get("base_form_fixed"))
-        # A solution defect the group was handed is progress too, but no
-        # test measures it: the next judgment is its verdict (rule 4;
-        # #784), and the group waits for it, kept, rather than be rolled
-        # back before any verdict on the defect.
-        handed_defects = sorted({n["key"] for n in live
-                                 if n["kind"] == "solution_defect"})
-        if no_case_fixed and handed_defects:
-            ge["zero_progress_deferred"] = handed_defects
-        ge["zero_progress"] = no_case_fixed and not handed_defects
         # A conflict needs no rule of its own to roll the group
         # back: each pinned case is a confirmed new failure or a
         # base-form change, both breaks of the verdict's count.
@@ -101637,6 +101881,45 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 ge["merge_checks_broke"] = [
                     b["id"] for b in rat["merge_checks_broke"]]
                 void = True
+        owed = [r for r in shown_res + held_res
+                if r.get("discovery_deferred")]
+        if owed and (v["worse"] or void):
+            # Rejected first: its sets' discovery is never paid (DESIGN §8
+            # *A round's held-out discovery runs only on a round its other
+            # checks kept*).
+            ge["discovery_not_run"] = sorted(
+                {f"set {r['index']}" for r in owed})
+        elif owed:
+            # Kept by every other check: its sets' discovery runs now, on
+            # the commit they were measured on, and its verdict on them is
+            # taken again with what discovery found — which only adds
+            # failures, so it can only roll the group back. On record with
+            # its other steps: a resume reads it.
+            async def discover() -> tuple:
+                s_done = await _acceptance_discover_deferred(
+                    st, caps, shown, shown_res,
+                    f"redrive-r{rnd}g{gi}")
+                h_done = await _acceptance_discover_deferred(
+                    st, caps, held, held_res,
+                    f"redrive-r{rnd}g{gi}-held")
+                return (_redrive_failing(s_done, basis["all_sets"],
+                                         {s_["index"] for s_ in shown}),
+                        _redrive_failing(h_done, basis["all_sets"],
+                                         {s_["index"] for s_ in held}))
+            (F1, unm), (H1d, unm_h) = await _redrive_step(
+                st, rec, vrec, "discover", sets_sha, discover,
+                decode=lambda x: tuple(tuple(p_) for p_ in x))
+            F1 = _redrive_carry(F, F1, unm)
+            if held_mode and held_res:
+                H1 = (None if unm_h and len(unm_h) == len(held)
+                      else _redrive_carry(H, H1d, unm_h))
+            after_fail = {**F1, **(H1 or {})}
+            ge["unmeasured"] = (
+                [f"set {i}" for i in unm]
+                + list(newv.get("no_verdict") or [])
+                + (["test ids"] if newv["unmeasured"] else []))
+            v = sets_verdict()
+            void = void or ge["zero_progress"]
         if v["worse"] or void:
             contested: list[dict] = []
             withdrawn: set[int] = set()
