@@ -1346,7 +1346,8 @@ See \`.leerie/runs/$run_id/state.json\` for full run state."
 # _host_finalize_merge_order <state.json> — the aliases of repo_merge_order,
 # one per line (empty when the run records none).
 _host_finalize_merge_order() {
-  jq -r '.repo_merge_order // [] | .[]' "$1" 2>/dev/null || true
+  [ -f "$1" ] || return 0
+  jq -r '.repo_merge_order // [] | .[]' "$1"
 }
 
 # _host_finalize_linked_section <run.json> <state.json> <alias> — the sibling
@@ -1452,6 +1453,14 @@ _host_finalize_workspace() {
       "refs/heads/leerie/runs/$run_id^{commit}" 2>/dev/null || true)"
     if [ -z "$tip" ] || [ "$tip" = "$base" ]; then
       [ -z "$tip" ] || echo "[leerie] finalize: repository $(_terminal_safe "$alias"): unchanged" >&2
+      continue
+    fi
+    # A retry touches only repos that did not land: skip one already pushed
+    # with its PR recorded.
+    if [ -f "$run_json" ] && [ -n "$(jq -r --arg a "$alias" \
+        '(.repos[$a].pushed_at // "") as $p | (.repos[$a].pr_url // "") as $u | if $p != "" and $u != "" then "landed" else "" end' \
+        "$run_json" 2>/dev/null)" ]; then
+      echo "[leerie] finalize: repository $(_terminal_safe "$alias"): already landed; skipping" >&2
       continue
     fi
     # A changed repository: its host checkout is where it is delivered from.
