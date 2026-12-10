@@ -14,8 +14,9 @@ payload, base64-encoded JSON: {"forbidden": [...], "kills": bool}, plus
 its grant does not hold is denied, and "test_runs" for a judgment worker
 granted the test runner, whose runner runs only the test files it names
 (DESIGN §9 *An advisory whole-PR review feeds the final conformer*), and
-"axes" for a conformer, whose whole build or lint run is denied (DESIGN §9
-*A conformer cannot re-run a whole axis, and code enforces it*).
+"axes" for a conformer, whose build, lint or test run reaching the axis's
+breadth is denied (DESIGN §9 *A conformer cannot re-run a whole axis, and
+code enforces it*).
 `revisions` is a list for a base-tree
 reader, whose git the hook holds to HEAD and those commits
 (`_base_tree_git_denial`). A bare list is the forbidden-commands-only

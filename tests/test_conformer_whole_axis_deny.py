@@ -112,10 +112,11 @@ def test_the_conformer_spawn_carries_rules_notice_and_hook(
     for rule in ("Bash(pnpm run build)", "Bash(pnpm build)",
                  "Bash(pnpm run lint)", "Bash(pnpm lint)"):
         assert rule in rules, rules
-    # One notice, naming both commands, paired with the deny (#292).
+    # One notice, naming every axis' command, paired with the deny (#292).
     assert _notices(prompt) == [
         "NOTE FROM ORCHESTRATOR: " + leerie.WHOLE_AXIS_NOTICE.format(
-            cmds="`pnpm run build`, `pnpm run lint`")]
+            cmds="`pnpm run build`, `pnpm run lint`, `pnpm test`",
+            max=leerie.WHOLE_AXIS_SELECTION_MAX)]
 
 
 @pytest.mark.parametrize("command", INCIDENT_SHAPES + [
@@ -213,7 +214,8 @@ def test_a_prescribed_whole_run_lifts_that_axis_only(leerie, monkeypatch,
     assert _hook_decision(argv, "pnpm run build", root) is not None
     assert _notices(prompt) == [
         "NOTE FROM ORCHESTRATOR: " + leerie.WHOLE_AXIS_NOTICE.format(
-            cmds="`pnpm run build`")]
+            cmds="`pnpm run build`, `pnpm test`",
+            max=leerie.WHOLE_AXIS_SELECTION_MAX)]
 
 
 def test_a_task_forbidden_axis_keeps_the_tasks_own_deny(leerie, monkeypatch,
@@ -228,7 +230,8 @@ def test_a_task_forbidden_axis_keeps_the_tasks_own_deny(leerie, monkeypatch,
                           data=data)
     assert _notices(prompt) == [
         "NOTE FROM ORCHESTRATOR: " + leerie.WHOLE_AXIS_NOTICE.format(
-            cmds="`pnpm run build`")]
+            cmds="`pnpm run build`, `pnpm test`",
+            max=leerie.WHOLE_AXIS_SELECTION_MAX)]
     reason = _hook_decision(argv, "pnpm run lint", root)
     assert reason == "forbidden command: pnpm run lint — the task forbids it"
 
@@ -240,15 +243,28 @@ def test_a_compound_canonical_command_denies_none_of_its_parts(
     root = _repo(tmp_path, {"build": "pnpm install && pnpm run build",
                             "lint": "pnpm run lint"})
     assert leerie._whole_axis_entries(root, {}) == [
-        {"axis": "lint", "command": "pnpm run lint"}]
+        {"axis": "lint", "command": "pnpm run lint",
+         "forms": ["pnpm run lint"], "globs": []}]
     argv, _ = _spawn(leerie, monkeypatch, root, schema_key="conformer")
     assert _hook_decision(argv, "pnpm install", root) is None
     assert _hook_decision(argv, "pnpm run lint", root) is not None
 
 
-def test_a_repo_with_no_build_or_lint_has_no_axis_deny(leerie, monkeypatch,
-                                                       tmp_path):
+def test_a_repo_with_no_build_or_lint_has_only_its_test_axis(
+        leerie, monkeypatch, tmp_path):
     root = _repo(tmp_path, {"build": "", "lint": "", "test": "pytest"})
+    argv, prompt = _spawn(leerie, monkeypatch, root, schema_key="conformer")
+    assert _notices(prompt) == [
+        "NOTE FROM ORCHESTRATOR: " + leerie.WHOLE_AXIS_NOTICE.format(
+            cmds="`pytest`", max=leerie.WHOLE_AXIS_SELECTION_MAX)]
+    assert leerie._whole_axis_entries(root, {}) == [
+        {"axis": "test", "command": "pytest", "forms": ["pytest"],
+         "globs": []}]
+
+
+def test_a_repo_with_no_axis_command_has_no_axis_deny(leerie, monkeypatch,
+                                                      tmp_path):
+    root = _repo(tmp_path, {"build": "", "lint": "", "test": ""})
     argv, prompt = _spawn(leerie, monkeypatch, root, schema_key="conformer")
     assert _notices(prompt) == []
     assert leerie._whole_axis_entries(root, {}) == []

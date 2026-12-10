@@ -28786,30 +28786,58 @@ existed. Only a deny before the command runs prevents that one.
 So every conformer call — the per-subtask rounds and the final pass, which
 the orchestrator measures around each round, and the final pass's re-decide
 and the acceptance repair's rounds, which run under the same §4 rule —
-carries the repository's canonical build and lint commands (the declared or inferred ones, `resolve_blt`'s precedence)
+carries the repository's canonical build, lint and test commands (the declared or inferred ones, `resolve_blt`'s precedence)
 as whole-axis denials, through the same three layers as the suite deny:
 
-- *What a whole-axis run is.* A command whose normalised argv (wrappers,
-  shells, runner proxies and package-manager spellings unwrapped by the
+- *What a whole-axis run is: its breadth, not its spelling.* What makes a
+  run the axis's is what it costs, and it costs what its selection reaches.
+  A run of the axis is a command whose normalised argv (wrappers, shells,
+  runner proxies, `xargs` and package-manager spellings unwrapped by the
   forbidden-command matcher) starts with the canonical command's leading
-  words — up to its first flag, a trailing repository root dropped — and
-  names no operand the canonical command does not. Flags never decide it:
-  `cargo clippy` is the whole of `cargo clippy --all-targets -- -D
-  warnings`, `ruff check --fix .` the whole of `ruff check .`. A run that
-  names a file or directory the canonical command does not is scoped, and
-  runs: those are the targeted falsifiers §4 asks for. A package script
-  has both its spellings (`<pm> run <script>` and, for the managers that
-  run a script by name, `<pm> <script>`). One rule, no table of tools. A
-  canonical command of several commands (`<install> && <build>`) has no
-  single whole run and is not denied: its parts can be what a worker runs
-  for another reason, an install among them.
-- *The layers.* `Bash(<form>)` deny rules for the canonical text (what a
-  rule can see); the PreToolUse hook for every other spelling, with its own
+  words — up to its first flag, a trailing repository root dropped — or
+  with those of the one command a package-script canonical command's body
+  runs (`pnpm test` whose script is `vitest run` is also `vitest run`, the
+  spelling a worker types). Its selection is the operands it names beyond
+  the canonical command's own, and the run is whole when that selection:
+  - is empty — the bare command, or with flags only. Flags never decide
+    it: `cargo clippy` is the whole of `cargo clippy --all-targets -- -D
+    warnings`, `ruff check --fix .` the whole of `ruff check .`;
+  - is built by the shell when the command runs — a variable, a command
+    substitution, backticks, or operands `xargs` feeds it. Nothing can
+    count what it reaches before it runs, and the measured incident was
+    one;
+  - or reaches more than `WHOLE_AXIS_SELECTION_MAX` (20) files of the
+    tree: a file counts itself, a directory every file beneath it, a glob
+    every file it matches; on the test axis only test files count (the
+    repository's test-file shapes or its `test_file_globs`).
+  A selection of a few files tied to the change — the targeted falsifiers
+  §4 asks for — runs, and so does a word that names no path (a test name,
+  a package selector): it narrows the run, it does not widen it. The
+  bound sits far above a targeted run (the median subtask touches one
+  source file) and far below an axis (hundreds of files). Measured
+  (#1069, 2026-12-10): an acceptance-repair round built its file list with
+  a pattern search over the test directory — 388 test files — ran `<test
+  runner> run $files` in the background, and spent more than 20 minutes of
+  its turn polling for it, a run the orchestrator measures itself around
+  the round; a rule that read spelling called it scoped. One rule, no
+  table of tools. A package script has both its spellings (`<pm> run
+  <script>` and, for the managers that run a script by name, `<pm>
+  <script>`). A canonical command of several commands (`<install> &&
+  <build>`), or a script whose body is several, has no single whole run
+  and is not denied: its parts can be what a worker runs for another
+  reason, an install among them. The rule is per command: it bounds what
+  one call costs, and the prompt and notice ask for the files the change
+  touches.
+- *The layers.* `Bash(<form>)` deny rules for the canonical text and its
+  script body's (the bare forms, what a rule can see); the PreToolUse hook
+  for every other spelling and every breadth, with its own
   reason naming the axis and `BLT_RESULTS:`; and a paired notice. Deny
   without notice is the measured `blocked` failure (#292).
-- *Only the conformer.* It is the worker handed the measurement. The
+- *Only the conformer — every worker handed `BLT_RESULTS:`.* It is the
+  worker handed the measurement, in every one of its calls. The
   implementer's prompt has it lint before committing and it receives no
-  measurement, and no other worker is handed one either.
+  measurement, and no other worker is handed one either; for them the test
+  axis stays the whole-suite deny's.
 - *A user instruction outranks it, as for the suite.* A command the task
   prescribes that is such a run lifts that axis' denial. An axis whose
   command the task forbids keeps the task's own deny and notice instead:
@@ -29100,7 +29128,9 @@ mechanism exists to remove. Four mechanisms read that list:
   `timeout`-style wrappers and redirections and checks every segment of a
   compound command, so anything aimed at a test root is refused, `-k`/`-m`
   selections included; file-targeted runs, loops over files and selections
-  that name no test root still run.
+  that name no test root still run (for the conformer, which is handed the
+  measurement, a run is also judged by its breadth: *A conformer cannot
+  re-run a whole axis, and code enforces it*).
 - **Plan-time strip.** A `runs_commands` entry the list would refuse is
   removed before scheduling. The matcher splits a command into subcommands
   with a quote-aware scan, not a regex: two review rounds of regex splits

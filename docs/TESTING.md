@@ -4278,7 +4278,23 @@ the scoped-run and other-worker controls); with `WHOLE_AXIS_WORKERS` emptied
 18 fail, and with the hook script's `_needs_matcher` not passing an `axes`
 payload 16 fail. The after-the-fact "ran the full <AXIS> axis" warning it
 replaces is gone from `tests/test_bash_axis_warnings.py`, which now pins
-that a refused whole-axis call is not reported as a run.
+that a refused whole-axis call is not reported as a run. Since #1069 the
+test axis is one of the conformer's axes, so that file's notice and entry
+expectations name the test command too (28 collected).
+
+`tests/test_conformer_whole_axis_breadth.py` (22) pins that a whole-axis
+run is judged by its breadth, not its spelling (#1069), on the same real
+path in a real git repository (25 test files under `test/`, 25 sources
+under `src/`, the lint and test commands package scripts): the incident's
+shape (a pattern-search file list run as `<runner> run $files` in the
+background), a substitution, backticks, both `xargs` shapes, a test
+directory, a glob, a 21-file list, a lint run over `src/` and the script
+body's bare form (`npx eslint .`) are denied; a one-, two- and 20-file run,
+`src/` on the test axis (no test file), a test-name filter and a scoped
+lint run go through; one more test file in a directory tips it over
+`WHOLE_AXIS_SELECTION_MAX`; and the implementer keeps only the suite deny.
+On origin/main 14 of the 22 fail (the 8 that pass are the targeted-run and
+other-worker controls).
 
 ## Pre-push preflight probe
 
