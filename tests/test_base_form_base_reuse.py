@@ -117,7 +117,7 @@ def observed(leerie, monkeypatch):
 
     async def _fake(tree, cmd, st, caps, *, label, log_path, timeout,
                     serial=False, files=None, db=False, place=(), replace=(),
-                    remove=(), suite=None):
+                    remove=(), suite=None, why=None):
         treep = Path(tree)
         if os.path.realpath(tree).rstrip("/").endswith("staging"):
             # The base form fails on the tree that ships: both IDs are

@@ -15416,3 +15416,25 @@ section lists each repository's case as `api/1` and `web/1`. On origin/main
 case). Mutations: the gate's judgement call removed — 2 fail; the note's
 control branch removed — 2 fail; the excusal's task-required ids dropped —
 1 fails; the PR section reading one repository's record only — 1 fails.
+
+## A measurement the task forbids is the task's own constraint, never "no report"
+
+`tests/test_base_form_forbidden_by_task.py` (#1114; DESIGN §6 *`done` rests
+on measurements that ran*) runs the real existing-behaviour check over the
+base-form `World` (`tests/test_existing_behaviour_base_form.py`: real git, a
+real pytest, confined), with the task forbidding `python3 -m pytest` and the
+run changing the existing `tests/test_loose.py`. The record carries
+`forbidden_by_task == {command, files: [tests/test_loose.py]}` and the reason
+"not run: the task forbids `python3 -m pytest`", the file still in
+`unmeasured`; the outcome is `done` with no reason, and the one "Not
+verified" entry names the file as the task's forbid, never "gave no verdict".
+A file with no report beside the forbidden one still makes the run
+`unconverged` with its own reason, and `_capture_failing_test_ids(why=)`
+fills `{reason: "forbidden_by_task", forbidden}` for a refused run and
+leaves it unset for one that runs. A control with no forbid measures the
+file. On origin/main 3b6c4fec2 three of the four fail (the run ends `unconverged`
+on "1 existing test file(s) the run changed gave no verdict in their base
+form"); the control passes. Mutations: the refusal not typed in `why` — 3
+fail; the decider not exempting the forbidden files — 2 fail.
+`tests/test_base_form_base_reuse.py`'s stub of `_capture_failing_test_ids`
+takes the real function's `why=None`, which the base-form check now passes.
