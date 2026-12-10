@@ -602,7 +602,8 @@ Return **only** this JSON object as your final message — no prose, no fences:
   it): every path you report names its repository, which is the `repo` of your
   subtask's spec. Each `criteria_results` `locations` entry carries `repo`
   beside `path`, each `probe_objections` entry carries `repo` beside
-  `probe_test_file`, and each `self_reported_risks` `where_paths` item is
+  `probe_test_file`, each `set_case_objections` entry carries `repo` beside
+  `test_file`, and each `self_reported_risks` `where_paths` item is
   `{"repo": "<alias>", "path": "<path>"}` instead of a bare string. Paths are
   relative to that repository. A `repo` other than the subtask's is rejected.
   `checkpoint_path` and `external_resource_claim` take no `repo`. In a
@@ -742,6 +743,28 @@ check out is driven again as `other`, with the reason.
   existing test pins is adjudicated — kept with the test changed where
   the task requires it, else rolled back and the conflict recorded for a
   person.
+- `set_case_objections` is optional, and only for a delivery re-drive note
+  that hands you a held-out set file (a `defect` or `control_regression`
+  entry with a `test_file`). Omit it otherwise. You may not edit the set.
+  When you find that a case fails because of the set's own defect — its
+  harness, setup or fixture, a fake that does not answer what production
+  asks, an assertion the task contradicts — and not because of the code,
+  do not change production code to make it pass: production fitted to a
+  wrong test is a regression. Name the set file in `test_file`, the case in
+  `case` (one of the entry's `failing_cases`, exactly), give the
+  `defect_kind` — `harness_failure` (its own setup, hook, fixture or shared
+  harness code fails), `harness_unreachable` (the case cannot reach the
+  code it tests), `coupling` (a fake or mock that does not answer what
+  production asks), `contradicts_task` (it asserts what the task forbids),
+  `overspecified_mechanism` (it pins how, not what the task asks),
+  `environment` (it needs what the environment does not give) or
+  `test_bug` (any other mistake in the case itself) —, quote the set line
+  at fault verbatim in `test_quote` and
+  the failure (from the note, or from what you ran) in `failure_quote`, and
+  say why in `reason`. Leerie does not take it on your word: the held-out
+  set audit rules on it on the tree your round leaves, and only a case it
+  types the set's own is rewritten; one it types the change's stays a case
+  to fix.
 - `defect_answers` is only for a delivery re-drive note that hands you a
   `solution_defect`; omit it otherwise. Answer every one by its
   `defect_key`, one entry each, with what you actually did: `fixed` (your

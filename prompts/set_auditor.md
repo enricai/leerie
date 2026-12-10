@@ -15,6 +15,12 @@ audited defect contract, every failing case with its runner failure message,
 and the set's file paths. Read the test files, the code they drive, and the
 task's report before deciding.
 
+The payload may also carry FIXER CLAIMS: a fixer handed some of these cases,
+which may not edit the set, claims each fails from the set's own defect. A
+claim is a lead to check, never evidence: read the set line and the failure
+it points at yourself, and type the case by the rules below with quotes you
+found. A claim you cannot confirm leaves the case `implementation_gap`.
+
 ## Verdicts
 
 For every failing case return `verdict`:
