@@ -13361,7 +13361,12 @@ read, as a share of the calls left when it starts (`_delivery_judge_read`):
 - a run with 33 of 50 calls made gives a read a bound of 6.8: 7 calls, then
   refused, whatever earlier judge calls (seeded 20) the run made;
 - two healthy 95-call reads in a 400-call run both finish (bounds 160 and
-  122), where a share of the whole run (160) refused the second;
+  122), where a share of the whole run (160) refused the second; the second
+  read is of a tree every hunk of which changed (`delivery_entry_answers`
+  dropped), so no answer is carried to it (#1115);
+- a second read of the same tree carries every hunk's answer: 2 calls (the
+  enumerator and one judge call for the declared part), `worker_count` 97
+  (#1115);
 - the issue's numbers (800 judge calls spent, 1,000 of 2,000 calls made):
   the read runs all 95 calls;
 - three runaway reads in a row stop at 20, 12 and 8 calls, and a fixing
@@ -13375,9 +13380,59 @@ retried), its record carries `refused_at`/`bound` and its items are unknown;
 a resume re-asks a recorded refusal only when the new read's bound is larger
 than `refused_at`.
 Mutation: the bound put back on the run's total (`delivery_judge_worker_count`
-against `share * cap`) fails 7 of the 13 budget tests; the no-retry arm
+against `share * cap`) fails 7 of the 14 budget tests; the no-retry arm
 removed fails `test_a_read_refused_at_its_bound_is_not_retried`; the resume
 always re-asking fails `test_a_resume_with_no_larger_bound_keeps_the_refusal`.
+
+## A read costs what changed, and a refused read keeps what it reached
+
+`tests/test_delivery_entry_answers_carried.py` (10 tests) pins DESIGN §8
+*An entry's answer is carried to a read whose lines it rests on did not
+change* and §13 *Judging cannot spend the budget the fixing rounds need*
+(#1115). It drives the real `_delivery_judge_unmet` and the real
+`_redrive_recheck_items` over real git trees whose diff adds 30 one-line
+hunks (entries 1–30; entry 0 is the declared part). Only `claude_p` is
+scripted.
+- `test_a_read_after_a_round_asks_only_the_hunk_it_changed`: after a round
+  rewrites hunk 5 in place, the next read asks entries [0, 5] only, in 2
+  calls. The verdict is unchanged, and the first read kept 30 answers.
+- `test_a_carried_answer_brings_its_break_checks`: with decisions, the first
+  read runs 30 break checks. After the round, one check runs, of the changed
+  hunk, and the read costs 3 calls.
+- `test_an_unmet_on_a_confirmed_break_is_carried_with_its_failing_fact`: a
+  re-read of the same tree runs 0 break checks (the first read ran 90). The
+  item is unmet 3 of 3 with identical `unmet_parts`, whose `fails` is the
+  confirmed defensive break and its reason.
+- `test_an_entry_whose_cited_line_changed_is_asked_again`: hunk 3's answer
+  also cites hunk 7's line, so a round that rewrites hunk 7 asks [0, 3, 7].
+- `test_a_hunk_whose_lines_moved_is_asked_again`: a line added above every
+  hunk moves them all, and all 32 entries are asked.
+- `test_a_refused_read_keeps_the_entries_it_answered`: a read refused at
+  bound 4 raises with `refused == [0]` after answering entries 0–15. The
+  next read asks only [0] and 16–30.
+- `test_a_refused_pack_keeps_the_verdicts_the_others_reached`: in a re-drive
+  re-check whose whole-change pack is refused, the other item's unmet
+  verdict is applied, stamped on the commit and not crashed. Only the
+  refused item is crashed and listed in `delivery_ratchet.unverified`.
+- `test_a_refused_follow_up_ends_its_pack_and_never_closes_the_vote` and
+  `test_a_refused_entry_follow_up_ends_its_pack`: a three-sample vote whose
+  last sample's re-ask, or per-entry follow-up, is refused at the bound (4
+  calls, then 22) raises with `refused == [0]`. The item never reads met on
+  the two samples that ran.
+- `test_a_refused_packs_items_keep_the_gaps_an_earlier_read_listed`: the
+  refused item 0 keeps both of its earlier `needs_human_verification`
+  entries (judge-uninspected and record-worker-only), and the finished
+  pack's item 1 loses its stale ones. It fails on main (the refusal crashes
+  both items) and with `judged_idx` not leaving out the refused items (both
+  of item 0's entries are dropped); the refusal-ends-the-read mutation
+  below fails it too.
+On main 8 of the first 9 fail; the moved-hunk pin passes there too, since main
+asks every entry. Mutations, each on the 9:
+- the carry disabled (nothing kept is read) fails 5;
+- every pack refusal ending the read fails 4;
+- an answer's basis ignoring its cited lines fails 1 (the cited-line test);
+- the re-ask's re-raise removed fails 1;
+- the per-entry follow-up's re-raise removed fails 1.
 
 ## A decision the fix adds is decided by code, and a break is checked twice
 
