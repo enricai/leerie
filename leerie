@@ -4877,7 +4877,12 @@ for line in out:
           | "landed: \(if $l == "" then "none" else $l end); not landed: \(if $n == "" then "none" else $n end)"' \
           "$_fin_run_dir/run.json" 2>/dev/null || echo "landed: unknown; not landed: unknown"
       }
-      if [ -f "$_fin_run_dir/run.json" ] && [ -z "$(_fin_outcome | grep -o 'not landed: none')" ] || [ ! -f "$_fin_run_dir/run.json" ]; then
+      case "$(_fin_outcome)" in
+        "landed: none;"*|*"not landed: unknown"*|*"not landed: "*[!n]*|"") _fin_skip=false ;;
+        *"not landed: none") _fin_skip=true ;;
+        *) _fin_skip=false ;;
+      esac
+      if [ "$_fin_skip" = false ]; then
         host_finalize "$_fin_run_dir"; _fin_rc=$?
       else
         remote_log "finalize: every repository already landed; nothing to retry"; _fin_rc=0
