@@ -10224,7 +10224,8 @@ def _pr_advisory(state: dict) -> list[str]:
     # ships*), under the commits they were reviewed and checked on.
     shown = state.get("pr_review_shown")
     if isinstance(shown, dict):
-        commit = _pr_code(str(shown.get("commit") or "")[:12])
+        commit = _pr_code(str(shown.get("commit") or "")
+                          [:(None if shown.get("commits") else 12)])
         title = (f"Whole-PR review findings (reviewed on {commit}, the run "
                  "branch's head; each quote checked in the file there)"
                  if shown.get("reviewed_tree") == shown.get("tree") else
@@ -86317,6 +86318,64 @@ def _reinstate_judgment(holder: dict, slot: str, kept: str, tree: str,
     return rec
 
 
+def _record_pr_review_shown_multi(st: "State") -> None:
+    """`_record_pr_review_shown` at several repositories, none bound: each
+    verified finding is checked against its own repository
+    (`finding["repo"]`) at that repository's run branch head, under its
+    binding. `commit`/`tree` are the aliases' joined, `commits` the map."""
+    commits: dict[str, str] = {}
+    trees: dict[str, str] = {}
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            c, t = _shipping_commit(st), _shipping_tree(st)
+        if c and t:
+            commits[alias], trees[alias] = c, t
+    src = next(((k, r) for k in ("pr_review_shipped", "pr_review")
+                if isinstance(r := st.data.get(k), dict) and "error" not in r),
+               None)
+    if src is not None and commits:
+        key, rec = src
+        found, gone = [], 0
+        for f in rec.get("findings") or []:
+            if not isinstance(f, dict) or f.get("verified") is not True:
+                continue
+            alias = f.get("repo")
+            if alias not in commits:
+                gone += 1
+                continue
+            with _bound_repo(alias):
+                blob = subprocess.run(
+                    ["git", *_git_at(_run_repo(st)), "show",
+                     f"{commits[alias]}:{_pr_finding_path(f)}"],
+                    capture_output=True, text=True, errors="replace",
+                    check=False)
+            quote_ok, line_ok = _pr_quote_check(
+                f, blob.stdout if blob.returncode == 0 else None)
+            if quote_ok:
+                found.append({**f, "line_ok": line_ok})
+            else:
+                gone += 1
+        head = rec.get("head")
+        reviewed = {a: _commit_tree_in(st, a, (head or {}).get(a)
+                                       if isinstance(head, dict) else None)
+                    for a in commits}
+        st.data["pr_review_shown"] = {
+            "source": key, "reviewed": head if isinstance(head, str) else "",
+            "reviewed_tree": "" if reviewed != trees else trees,
+            "commit": ", ".join(f"{a} {c[:12]}" for a, c in commits.items()),
+            "commits": commits, "tree": trees, "findings": found,
+            "n_quote_gone": gone}
+        if gone:
+            log(f"pr review: {gone} finding(s) of `{key}` not listed "
+                "(quote gone or repository unknown)")
+    st.save()
+
+
+def _commit_tree_in(st: "State", alias: str, commit: object) -> str:
+    with _bound_repo(alias):
+        return _commit_tree(st, commit)
+
+
 def _record_pr_review_shown(st: "State") -> None:
     """What the PR lists of the whole-PR review, checked on the tree that
     ships (DESIGN §9 *The review the PR shows is of the tree that ships*):
@@ -86330,10 +86389,7 @@ def _record_pr_review_shown(st: "State") -> None:
     `phase_finalize` after the outcome; the only reader is `_pr_advisory`."""
     st.data.pop("pr_review_shown", None)
     if _multi_repo() and _BOUND_REPO.get() is None:
-        # The review reads one tree; with several repositories and none
-        # bound there is no single run branch to check it against, so the
-        # PR lists none (the same as a run with no review).
-        st.save()
+        _record_pr_review_shown_multi(st)
         return
     commit, tree = _shipping_commit(st), _shipping_tree(st)
     src = next(((k, r) for k in ("pr_review_shipped", "pr_review")
