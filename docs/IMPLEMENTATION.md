@@ -17476,6 +17476,23 @@ all ran and passed.
 `fixed_on_head_by_execution`: when the writer's one own-start retry still
 leaves no defect file failing, `_write_acceptance_set` records
 that reason on the (invalid) set — the only writer of the string.
+Validation results are read, not re-run (DESIGN §8 *A validation run's
+result is read, not run again, when nothing it measured changed*):
+`_write_acceptance_set` makes one `measured` dict and passes it to both
+`_collect_acceptance_set(..., measured=)` calls (the first collection and
+the own-start retry's). `_read_out` records each placed file's
+`sha256(bytes):mode` from the bytes it reads; per pass, the placement is
+`{rel: digest}` over every file placed. Each run is keyed by
+`_acceptance_validation_key(base, rel, kind, placed)`, a hex SHA-256 of
+`{base, rel, kind, placed}`, where `kind` is `"parse"` for the import
+parse check or the effective failure mode (`"import"`/`"assertion"`) for
+the file's run. A hit reads `(verdict, observed)` (a copy) or the parse
+check's `(parses, why)` instead of calling `_acceptance_parse_probe` /
+`_run_acceptance_file`, and logs `acceptance set <k>: <rel> read, not
+run — same placement on the same commit`. Only measurements are
+recorded: a parse check returning True/False and a run returning
+True/False; None is never recorded. Without `measured` (default None)
+the collection records within its own passes only.
 `phase_acceptance_write` returns every invalid set as
 `discarded[{index, reason}]` (`reason` the set's own, `"invalid"` when it
 has none), persisted with the record; `_settle_pending_no_work` reads it

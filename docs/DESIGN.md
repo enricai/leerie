@@ -26854,6 +26854,27 @@ return the files unchanged (C1's writer, Fix A.3). Still nothing failing
 discards the set, as before; a done task still yields no sets. The note
 carries only what the runner reported of the writer's own tests.
 
+**A validation run's result is read, not run again, when nothing it
+measured changed.** *Designed 2026-12-10 (#1057).* A file's per-case
+result on the validity base is a measurement of the commit the validity
+tree is at, the file, the failure mode it ran under, and the exact
+placement: the content and mode of every file placed in that run's
+sandbox, not only its own, since a file's result can depend on any file
+placed beside it. Once measured, it is recorded under that key for the
+rest of the writer's call, and every later validation of the same key —
+each pass of the validate-again loop, and the collection after the
+writer's one own-start retry — reads the record instead of running. So a
+retry that left every byte as it was runs nothing, and its verdict follows
+from the first pass (still nothing failing, so `fixed_on_head_by_execution`);
+a retry that changed or added a file runs again every file whose placement
+changed. The import parse check is recorded the same way. The key is the
+bytes and the commit, never the writer's words. A run that measured nothing
+(not measurable, a parse check that never reached its check) is the
+environment's, never recorded, and run again. Measured (a no-work run, two
+sets): both retry writers only read and returned their files unchanged,
+and all four files ran again on the same tree under the exclusive lock,
+36.6 s, for the same per-case results.
+
 **Prisma repositories get a real database.** On a repository whose
 schema lives in Prisma (a tracked `schema.prisma` whose nearest
 `package.json` declares `prisma` or `@prisma/client`, with a PostgreSQL

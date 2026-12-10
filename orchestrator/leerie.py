@@ -75037,9 +75037,13 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
                     res = fix
         out["declared_defect"] = any(
             f.get("kind") == "defect" for f in (res.get("files") or []))
+        # One record of what validation measured, for both collections: a
+        # retry that left the files as they were is read, not run again.
+        measured: dict[str, tuple] = {}
         got = await _collect_acceptance_set(k, st, caps, wt, base, res, refs,
                                             pre_untracked, log_path, name,
-                                            dest_name, _view)
+                                            dest_name, _view,
+                                            measured=measured)
         rounds = int(caps.get("acceptance_rewrite_rounds",
                               DEFAULT_CAPS["acceptance_rewrite_rounds"]))
         if (rewrite_of is None and got.get("no_defect_fails")
@@ -75058,7 +75062,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
                 f.get("kind") == "defect" for f in (res.get("files") or []))
             got = await _collect_acceptance_set(
                 k, st, caps, wt, base, res, refs, pre_untracked, log_path,
-                name, dest_name, _view)
+                name, dest_name, _view, measured=measured)
             got["own_start_rewrite"] = True
             if got.get("no_defect_fails"):
                 # The report's defect no longer reproduces here even after
@@ -75085,6 +75089,19 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         _remove_acceptance_checkout(st, wt)
 
 
+def _acceptance_validation_key(base: str, rel: str, kind: str,
+                               placed: dict[str, str]) -> str:
+    """What one validation run of `rel` measures (DESIGN §8 *A validation
+    run's result is read, not run again, when nothing it measured
+    changed*): the commit the validity tree is at, the file, `kind` (the
+    parse check, or the failure mode it ran under) and `{placed path:
+    digest}` over every file placed beside it; as a hex SHA-256."""
+    payload = json.dumps({"base": base, "rel": rel, "kind": kind,
+                          "placed": placed},
+                         sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 def _acceptance_new_files(wt: Path, pre_untracked: set[str],
                           refs: list[str]) -> list[str]:
     """Untracked files the writer left (ignored ones included), minus the
@@ -75099,7 +75116,8 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
                                   base: str, res: dict, refs: list[str],
                                   pre_untracked: set[str], log_path: Path,
                                   label: str, dest_name: str,
-                                  view_of: Callable[[], Awaitable[Path | None]]
+                                  view_of: Callable[[], Awaitable[Path | None]],
+                                  *, measured: dict[str, tuple] | None = None
                                   ) -> dict:
     """Collect what a writer left in `wt` and validate it, per case, in
     the tree `view_of` yields — leerie's, at `base`, installed
@@ -75114,8 +75132,15 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     no defect file still declared fails, no declared defect file went
     unread and no support file was missing, `no_defect_fails` carries the per-case statuses of every
     defect file that ran and passed, in any pass (the writer's one retry
-    reads them)."""
+    reads them).
+
+    `measured` (`_acceptance_validation_key` -> result) is what validation
+    already measured, shared by the caller across collections: a run whose
+    key is there is read, not run again, and every run that measured
+    something is added to it."""
     out: dict = {"valid": False}
+    if measured is None:
+        measured = {}
     # What the writer actually left in its checkout (git porcelain —
     # mechanical CLI output). Validation places exactly that over the
     # base, so the set must carry it: an edited tracked file invalidates
@@ -75182,6 +75207,8 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     written = st.run_dir / "acceptance" / f"{dest_name}.written"
     _rmtree_owned(written)
     copies: dict[str, Path] = {}
+    # What each copy placed is: its bytes and mode, the placement's key.
+    digests: dict[str, str] = {}
 
     def _read_out(rel: str) -> str:
         """Empty once `rel` is copied, else why it could not be read. Only the
@@ -75198,6 +75225,8 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
         copies[rel] = written / rel
         _write_beneath(st.run_dir, copies[rel], data,
                        mode=stat.S_IMODE(mode))
+        digests[rel] = (f"{hashlib.sha256(data).hexdigest()}:"
+                        f"{stat.S_IMODE(mode):o}")
         return ""
     # Whether a file the writer left was never measured: an unreadable
     # defect file, or a support file a pass ran without. No defect file's
@@ -75268,6 +75297,7 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
         place = tuple((str(copies[rel]), rel)
                       for rel in sorted(must | set(support))
                       if rel not in missing)
+        placed = {rel: digests[rel] for _src, rel in place}
         view = await view_of()
         defect, control, cases, modes = [], [], {}, {}
         base_failing: dict[str, list[str]] = {}
@@ -75277,11 +75307,19 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
             mode = ("import" if f.get("kind") == "defect"
                     and f.get("failure_mode") == "import" else "assertion")
             if mode == "import":
-                parses, why = await _acceptance_parse_probe(
-                    st, caps, str(view), rel,
-                    [rel] + [r for _s, r in place
-                             if r.endswith(".py") and r != rel],
-                    log_path, f"{label}-base", place=place)
+                pkey = _acceptance_validation_key(base, rel, "parse", placed)
+                if pkey in measured:
+                    parses, why = measured[pkey]
+                else:
+                    parses, why = await _acceptance_parse_probe(
+                        st, caps, str(view), rel,
+                        [rel] + [r for _s, r in place
+                                 if r.endswith(".py") and r != rel],
+                        log_path, f"{label}-base", place=place)
+                    # Only a check that reached its compile step measured
+                    # anything; None is the environment's, run again.
+                    if parses is not None:
+                        measured[pkey] = (parses, why)
                 if parses is not True:
                     # A file — or another Python file the writer wrote — that
                     # does not parse under the project's interpreter fails to
@@ -75292,11 +75330,21 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
                     log(f"  acceptance set {k}: {rel} declared an import "
                         f"defect, but {why} — declaration not honoured")
                     mode = "assertion"
-            observed: dict = {}
-            verdict = await _run_acceptance_file(
-                st, caps, str(view), rel, log_path, f"{label}-base",
-                validating=True, failure_mode=mode, observed=observed,
-                place=place)
+            rkey = _acceptance_validation_key(base, rel, mode, placed)
+            if rkey in measured:
+                verdict, seen = measured[rkey]
+                observed = copy.deepcopy(seen)
+                log(f"  acceptance set {k}: {rel} read, not run — same "
+                    "placement on the same commit")
+            else:
+                observed = {}
+                verdict = await _run_acceptance_file(
+                    st, caps, str(view), rel, log_path, f"{label}-base",
+                    validating=True, failure_mode=mode, observed=observed,
+                    place=place)
+                # Not measurable is the environment's: never recorded.
+                if verdict is not None:
+                    measured[rkey] = (verdict, copy.deepcopy(observed))
             if verdict is None:
                 # Not measurable (no test command for this file, the runner
                 # is missing, or it ran no test) — never mistaken for pass

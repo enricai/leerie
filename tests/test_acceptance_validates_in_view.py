@@ -356,13 +356,18 @@ def test_a_placed_file_at_the_probe_s_name_takes_it(leerie, tmp_path):
 def test_the_own_start_retry_reuses_the_one_tree(leerie, tmp_path,
                                                  monkeypatch):
     """The writer's one own-start retry is validated in the same tree,
-    taken once, and kept."""
+    taken once, and kept. (The retry rewrites its defect file, so its
+    collection runs both files again: #1057 reads an unchanged one.)"""
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
+    calls = []
+
     async def writer(**kw):
+        calls.append(kw)
         wt = Path(kw["cwd"])
         (wt / "acc").mkdir(exist_ok=True)
-        (wt / "acc" / "test_defect_weak.py").write_text(NONDISCRIMINATING)
+        (wt / "acc" / "test_defect_weak.py").write_text(
+            NONDISCRIMINATING + "#" * len(calls) + "\n")
         (wt / "acc" / "test_control_zero.py").write_text(CONTROL_TEST)
         return {"files": [
             {"path": "acc/test_defect_weak.py", "kind": "defect",
@@ -391,6 +396,97 @@ def test_the_own_start_retry_reuses_the_one_tree(leerie, tmp_path,
     view = str(_validity(leerie, st, head))
     assert trees == [view] * 4          # two files, two collections
     assert Path(view).is_dir()
+
+
+def _retry_set(leerie, tmp_path, monkeypatch, retry_defect):
+    """A set whose defect file passes at the own start, its writer asked
+    once more; the retry leaves `retry_defect` as the defect file. Returns
+    the set, the writer's prompts and every validation run's (file, tree)."""
+    repo, head = _repo(tmp_path)
+    st = _st(leerie, tmp_path, repo, head)
+    calls = []
+
+    async def writer(user_prompt, *a, **kw):
+        calls.append(user_prompt)
+        wt = Path(kw["cwd"])
+        (wt / "acc").mkdir(exist_ok=True)
+        (wt / "acc" / "test_defect_weak.py").write_text(
+            NONDISCRIMINATING if len(calls) == 1 else retry_defect)
+        (wt / "acc" / "test_control_zero.py").write_text(CONTROL_TEST)
+        return {"files": [
+            {"path": "acc/test_defect_weak.py", "kind": "defect",
+             "cases": ["weak"], "failure_mode": "assertion"},
+            {"path": "acc/test_control_zero.py", "kind": "control",
+             "cases": ["zero"], "failure_mode": "assertion"}]}
+    monkeypatch.setattr(leerie, "claude_p", writer)
+    runs = []
+    real_run = leerie._run_acceptance_file
+
+    async def spy(st_, caps, tree, rel, *a, **kw):
+        runs.append((rel, tree))
+        return await real_run(st_, caps, tree, rel, *a, **kw)
+    monkeypatch.setattr(leerie, "_run_acceptance_file", spy)
+    s = asyncio.run(leerie._write_acceptance_set(
+        1, st.data["task"], st, _caps(leerie, 1), MODELS, EFFORTS, head))
+    return s, calls, runs, str(_validity(leerie, st, head))
+
+
+def test_a_retry_that_changed_nothing_runs_nothing_again(
+        leerie, tmp_path, monkeypatch):
+    """#1057: the retry writer returns its files byte-for-byte as they
+    were. Each file's result on the validity tree is a measurement of its
+    placed bytes and the commit, so the retry's collection reads the first
+    pass's results instead of running any file again: two runs in all, not
+    four, and the same verdict — still nothing fails, fixed on head."""
+    s, calls, runs, view = _retry_set(leerie, tmp_path, monkeypatch,
+                                      NONDISCRIMINATING)
+    assert len(calls) == 2
+    assert sorted(runs) == [("acc/test_control_zero.py", view),
+                            ("acc/test_defect_weak.py", view)]
+    assert s["valid"] is False and s["own_start_rewrite"] is True
+    assert s["reason"] == "fixed_on_head_by_execution"
+    # The retry's note carries the first pass's per-case result.
+    note = calls[1].split("NOTE FROM ORCHESTRATOR:", 1)[1]
+    assert "- acc/test_defect_weak.py: " in note
+    assert "test_callable passed" in note
+
+
+def test_a_retry_that_rewrote_its_defect_file_runs_the_placement_again(
+        leerie, tmp_path, monkeypatch):
+    """The retry rewrites its defect file to fail at the own start: the
+    placement changed for every file placed beside it, so both run again
+    on the one tree, and the rewritten set is valid."""
+    s, calls, runs, view = _retry_set(leerie, tmp_path, monkeypatch,
+                                      DEFECT_TEST)
+    assert len(calls) == 2
+    assert runs.count(("acc/test_defect_weak.py", view)) == 2
+    assert runs.count(("acc/test_control_zero.py", view)) == 2
+    assert len(runs) == 4
+    assert s["valid"] is True and s["own_start_rewrite"] is True
+    assert s["defect_files"] == ["acc/test_defect_weak.py"]
+
+
+def test_the_validation_key_reads_every_input(leerie):
+    """Each input of a validation run changes its key: the commit, the
+    file, the kind of run, and any placed file's digest — a sibling's
+    included, since a file's result can depend on what is placed beside
+    it."""
+    placed = {"a/test_x.py": "1:644", "a/test_y.py": "2:644"}
+    key = leerie._acceptance_validation_key
+    k0 = key("c0", "a/test_x.py", "assertion", placed)
+    assert k0 == key("c0", "a/test_x.py", "assertion", dict(placed))
+    others = [
+        key("c1", "a/test_x.py", "assertion", placed),
+        key("c0", "a/test_y.py", "assertion", placed),
+        key("c0", "a/test_x.py", "import", placed),
+        key("c0", "a/test_x.py", "parse", placed),
+        key("c0", "a/test_x.py", "assertion",
+            {**placed, "a/test_y.py": "3:644"}),
+        key("c0", "a/test_x.py", "assertion",
+            {**placed, "a/test_x.py": "1:755"}),
+        key("c0", "a/test_x.py", "assertion", {"a/test_x.py": "1:644"}),
+    ]
+    assert len({k0, *others}) == len(others) + 1
 
 
 def _real_build_set(leerie, tmp_path, monkeypatch):
