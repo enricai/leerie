@@ -14738,6 +14738,33 @@ condition removed, the tracked-files test fails.
 now settles on a commit past the base, because the baseline's green build on
 the base is read rather than run.
 
+## A test file's run on a tree is one measurement of its cases (#1106)
+
+A subtask's pre/post `tests` axis ran its test files on a committed tree
+keeping only the exit status, so the run-written cases' head side and a
+re-drive's dropped-case check ran the same files on the same tree again to
+read each case's status. `tests/test_case_record_one_measurement.py` drives
+the real `_measure_axes`, `_run_written_case_base_status`,
+`_capture_failing_test_ids` and `_redrive_dropped_cases` over real git and
+a real pytest, on `tests/test_run_written_case_base_status.py`'s `World`;
+only `_run_streaming` is wrapped, to list which commands ran, and it runs
+each. Pinned: after a `tests` axis asked for no failing IDs (its result
+still gains none), the head side runs no `<label>-cases-ids` command and
+the statuses are the expected `fails` / `passes` / `not_run`
+(`test_the_cases_side_reads_the_axis_run_of_the_same_tree`); only the files
+the tree has no run of are run
+(`test_only_the_files_the_tree_has_no_run_of_are_run`); what a reader reads
+equals a fresh run's cases, files and passes
+(`test_a_recorded_read_equals_a_run`); another tree is measured again
+(`test_another_tree_is_measured_again`); a caller that does not read the
+record runs (`test_a_rerun_is_never_served_from_the_record`); and a
+re-drive's own-form check reads its round's run while the start form still
+runs in its sandbox
+(`test_a_redrive_reads_the_commits_own_form_from_its_round_run`). On
+origin/main 4 of the 6 fail. With the record read disabled, the same 4 fail;
+with the `tests` axis's report request limited to failing-ids axes again,
+the same 4 fail.
+
 ## A saved probe's result on a commit is measured once (#850)
 
 `tests/test_probe_result_reuse.py` (DESIGN §8 *A saved probe's result on a
