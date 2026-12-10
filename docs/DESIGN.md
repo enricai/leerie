@@ -25301,7 +25301,14 @@ facts — `same_behaviour` and `mutually_exclusive` — with a `task_quote` and 
   format, no per-language parse). A `def` line, a setup line or "any line in
   the case" cannot stand in for the assertion: the assertion is where the
   case failed. A case whose failure names no line of its file is not
-  judged.
+  judged. A cut never decides that: a runner's message is kept cut to a
+  length, and an assertion's own message (a spawned command's whole output)
+  can run past it ahead of the runner's frame, so when the case's own first
+  `<file>:<N>` frame in the whole message lies past the cut, that frame, the
+  runner's own text, ends the kept message. A case whose report names no
+  file of its own takes the file its frame names from the runner's output.
+  Every reader of a case's failing line (the held-out evidence, the
+  falsifier's) reads the line the whole message names.
 - The task side is `task_quote`, verbatim in the task (whitespace aside) and
   at most 300 characters: one sentence, not the task.
 - `term` ties them: a word of at least 3 characters that occurs whole

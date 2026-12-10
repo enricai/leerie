@@ -15438,3 +15438,25 @@ form"); the control passes. Mutations: the refusal not typed in `why` — 3
 fail; the decider not exempting the forbidden files — 2 fail.
 `tests/test_base_form_base_reuse.py`'s stub of `_capture_failing_test_ids`
 takes the real function's `why=None`, which the base-form check now passes.
+
+## A cut never decides whether a case names its failing line (#1112)
+
+`tests/test_case_message_keeps_location.py` (DESIGN §8 *An excuse needs
+evidence code ties to that case*): a runner's failure message per case is
+stored cut to `_CASE_MESSAGE_MAX` (4000) characters by `_case_message`, and an
+assertion's own message (a command's whole JSON log, more than 4000
+characters) ahead of the runner's frame no longer cuts the frame away. The
+real `_base_form_regressions` over a real git repository and a real pytest
+(the `World` of `tests/test_existing_behaviour_base_form.py`): a base-pinned
+case whose custom message is that log records `line` 5 (on origin/main,
+`null`, so the task-contradiction judge is never asked). The real readers:
+a jest JSON case keeps line 203 and its assertion head, the held-out
+`_parse_runner_report` reads the same line, a JUnit case with a `file`
+keeps its `tests/test_cli.py:57:` prefix, a held-out JUnit case with no
+`file` (pytest's xunit2) keeps line 57 through `_junit_class_frame_file`
+with its ID unchanged, a playwright case merged across projects keeps line
+31, and a frame inside a one-line JSON blob is kept as its path token alone.
+A short message, one whose frame is within the cut, one naming no frame and
+one naming only another file's frame are the plain cut. Mutations:
+`_case_message` reverted to the plain cut — 7 of the 8 fail; the JUnit
+frame file not passed to it — 1 fails.

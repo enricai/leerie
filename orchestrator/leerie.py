@@ -10411,15 +10411,47 @@ def _pr_tracked_test_lines(state: dict) -> list[str]:
     return out
 
 
-def _evidence_line(message: object, rel: str) -> int | None:
-    """The line of `rel` a runner's failure message names — the first
-    `<rel>:<N>` in it, a stack frame or a `file:line:` prefix, fixed runner
-    output (DESIGN §12) — or None when it names none."""
-    text = str(message or "")
+def _evidence_frame(text: str, rel: str) -> "re.Match[str] | None":
+    """The first `<rel>:<N>` a runner's failure text names — a stack frame
+    or a `file:line:` prefix, fixed runner output (DESIGN §12) — with `N`
+    its group 1, or None when it names none."""
     if not rel or not text:
         return None
-    m = re.search(r"(?:^|[\s/(\"'])" + re.escape(rel) + r":(\d+)", text)
+    return re.search(r"(?:^|[\s/(\"'])" + re.escape(rel) + r":(\d+)", text)
+
+
+def _evidence_line(message: object, rel: str) -> int | None:
+    """The line of `rel` a runner's failure message names
+    (`_evidence_frame`), or None when it names none."""
+    m = _evidence_frame(str(message or ""), rel)
     return int(m.group(1)) if m else None
+
+
+# A runner's failure message per case, as stored (`_runner_report_cases`).
+_CASE_MESSAGE_MAX = 4000
+
+
+def _case_message(message: str, rel: str | None) -> str:
+    """A case's failure message cut to `_CASE_MESSAGE_MAX` for storage,
+    never at the cost of where the runner says the case failed (DESIGN §8
+    *An excuse needs evidence code ties to that case*): when the cut copy
+    names no `<rel>:<N>` and the whole message does, its first such frame —
+    the runner's own path token ending `<rel>:<N>` — ends the kept copy. An
+    assertion's own message (a spawned command's whole output) precedes the
+    runner's stack, and the plain cut left such a case with no line."""
+    rel = rel or ""
+    kept = message[:_CASE_MESSAGE_MAX]
+    if kept == message or _evidence_frame(kept, rel):
+        return kept
+    m = _evidence_frame(message, rel)
+    if m is None:
+        return kept
+    start = m.end() - len(m.group(1)) - 1 - len(rel)
+    while start > 0 and not (message[start - 1].isspace()
+                             or message[start - 1] in "(\"'"):
+        start -= 1
+    tail = "\n" + message[start:m.end()]
+    return message[:max(0, _CASE_MESSAGE_MAX - len(tail))] + tail
 
 
 _UNMET_BSTAR = {
@@ -64326,6 +64358,21 @@ def _junit_class_file(classname: str, tree: str) -> str | None:
     return None
 
 
+def _junit_class_frame_file(classname: str, message: str) -> str | None:
+    """The file a JUnit `classname` (`pkg.test_mod.TestCls`) names, as its
+    own failure message names it in a frame: the longest dotted prefix that
+    the message names as `<prefix as a path>.<ext>:<N>` — read from the
+    runner's output, never from a tree's disk, so the case's ID does not
+    change with it (`_runner_report_cases`' `class_files=False`)."""
+    parts = classname.split(".")
+    for n in range(len(parts), 0, -1):
+        m = re.search(r"(?:^|[\s/(\"'])(" + re.escape("/".join(parts[:n]))
+                      + r"\.\w+):\d+", message)
+        if m:
+            return m.group(1)
+    return None
+
+
 async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     caps: dict, *, label: str,
                                     log_path: Path, timeout: float,
@@ -76620,10 +76667,12 @@ def _runner_report_cases(kind: str, report: bytes | None,
     out: list[dict] = []
 
     def _add(cid: str, file: str | None, status: str,
-             message: str = "") -> None:
+             message: str = "", *, frame_file: str | None = None) -> None:
+        # `frame_file`: the file whose frame the stored message keeps, for
+        # a case whose report names no file of its own.
         row = {"id": cid, "file": file, "status": status}
         if message:
-            row["message"] = message[:4000]
+            row["message"] = _case_message(message, file or frame_file)
         out.append(row)
 
     def _json_lines() -> list[dict]:
@@ -76675,7 +76724,9 @@ def _runner_report_cases(kind: str, report: bytes | None,
                                          (child.text or "").strip()) if x)
                     for child in case if child.tag in ("failure", "error"))
                 _add(f"{rel or classname} :: {classname}.{name}", rel, status,
-                     msg)
+                     msg, frame_file=(None if rel or not classname or not msg
+                                      else _junit_class_frame_file(classname,
+                                                                   msg)))
         elif kind == "jest-json":
             data = json.loads(report.decode())
             for suite in data.get("testResults") or []:
@@ -76788,7 +76839,7 @@ def _runner_report_cases(kind: str, report: bytes | None,
                             if status == "failed" or row["status"] == "skipped":
                                 row["status"] = status
                             if msg and not row.get("message"):
-                                row["message"] = msg[:4000]
+                                row["message"] = _case_message(msg, rel)
                             continue
                         seen[cid] = len(out)
                         _add(cid, rel, status, msg)
