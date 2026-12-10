@@ -1638,7 +1638,12 @@ _host_finalize_workspace() {
   if [ "$no_push" != "true" ]; then
     for _a in $all_changed; do
       checkout="$(_host_workspace_checkout "$_a")" || continue
-      [ -n "$(jq -r --arg a "$_a" '.repos[$a] | if (.pushed_at // "") != "" and (.pr_url // "") != "" then "y" else "" end' "$run_json" 2>/dev/null)" ] || continue
+      if ! _pr="$(jq -r --arg a "$_a" '.repos[$a] | if (.pushed_at // "") != "" and (.pr_url // "") != "" then "y" else "" end' "$run_json")"; then
+        echo "leerie: error: cannot read $run_json to refresh the PR of $(_terminal_safe "$_a")" >&2
+        deliver_rc=1
+        continue
+      fi
+      [ -n "$_pr" ] || continue
       ( USER_REPO="$checkout"; _HOST_FINALIZE_ALIAS="$_a"; _host_finalize_refresh_pr "$run_json" )
     done
   fi
@@ -1667,7 +1672,8 @@ host_finalize() {
   fi
   # The run branch lives in the run's own repository until it is brought
   # back; every finalize path reads it from the user's repository below.
-  host_bring_back_run_branch "$run_dir" || true
+  host_bring_back_run_branch "$run_dir" \
+    || echo "[leerie] finalize: warning: could not bring back the run branch of $run_dir" >&2
 
   local run_json="$run_dir/run.json"
   local state_json="$run_dir/state.json"
