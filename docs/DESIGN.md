@@ -18711,9 +18711,12 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    re-check of the items, sets and checks on that tree (each time only
    when its own conditions hold, §9). A defect it reports again is open
    again; one it no longer reports is gone. A defect it reports that no
-   worker was ever handed is a first attempt, and rule 8 gives it its
-   swing: the re-drive does not end while one is open and wall time is
-   left. Before this, the re-decision ran once, after the re-drive was
+   worker was ever handed, in lines no kept re-drive group wrote, is a
+   first attempt, and rule 8 gives it its swing: the re-drive does not end
+   while one is open and wall time is left. One in a kept group's own
+   lines is that group's continuation, driven within its owners' counters
+   (rule 8 *A defect in a kept round's own lines is that round's
+   continuation*; #1033). Before this, the re-decision ran once, after the re-drive was
    over, and nothing that fixes read it. In all four `unconverged` runs of
    one audit (a TypeScript repository, leerie 0.113.x, #608) the outcome
    was "solution defect(s) on the tree that ships, found by the final
@@ -20120,6 +20123,34 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    un-hands its keys (*A fix that passed is not a fix that did not pass*
    below), so an item whose only drive was such a rollback still reads
    unhanded.
+   *A defect in a kept round's own lines is that round's continuation, not a
+   first attempt.* A judgment's key for a solution defect is a digest of
+   the defect it reports, so every defect a re-decision first reports has a
+   key no worker was handed — including one in lines a kept re-drive group
+   of this run wrote, which the re-decision has already established
+   mechanically (git blame of its typed lines lands in that group's
+   `pre_sha..post_sha`; `introduced_by`, rule 1 *A defect a kept fix wrote
+   is handed with that fix*). Read per key, the exception gave each such
+   defect a swing past the counter, and each kept swing whose own lines
+   carried the next defect bought another: measured on a target repository
+   (leerie 0.113.208–0.113.223, #1033), rounds 6 and 7 of a cap of 2 were
+   such swings, each on a defect whose lines the previous kept round had
+   written, the residual defects on the tree that ships went 0, 1, 3, and
+   only `redrive_budget_sec` was left to stop the chain (7 h 26 min of re-drive
+   wall time when round 7 began). The work no worker produced is the unit of
+   a first attempt: a defect whose lines no kept re-drive group wrote (in
+   the implementation's own code) keeps the one swing; one a kept group
+   wrote is driven within its owners' counters like any other work —
+   the re-drive re-enters for it while a member of a group that wrote it
+   has a round left — and once they are spent it is not driven: it stays on
+   the tree that ships with the re-decision's record of which groups wrote
+   it (`introduced_by`), so the run is `unconverged` on it and the next run
+   is handed it. A group rolled
+   back since did not write lines the tree holds, so it makes no defect a
+   continuation. Every swing past the counter records what granted it
+   (`swing_basis`: each unhanded item evidence key and each defect key no
+   kept group wrote), on the group's entry and on its round's `begin`
+   event, so a round past the cap reads as the rule's swing or as nothing.
    *An item unmet again on another input carries what made its earlier
    inputs pass.* When kept rounds made an item's earlier confirmed probes
    pass and the item is read unmet again on new evidence — a probe none of

@@ -80073,14 +80073,17 @@ def _tie_charge(st: "State", rid: str, charge: str | None) -> list[str]:
 def _open_round(st: "State", worker: str, label: str, *, start_sha: str,
                 items: dict[str, str] | None = None, group: object = None,
                 charges: Iterable[str | None] = (),
-                scope: bool = True) -> str:
+                scope: bool = True,
+                swing_basis: list[dict] | None = None) -> str:
     """A round opens: its `begin` event and its `open_rounds` record, saved
     (DESIGN §14 *The round ledger*). `items` are the round's targeted items
     with their verdict at its start; `charges` the `_charge_round` records it
     drew, each tied to the round, so a refund of one is the round's. With
     `scope`, the round is the running coroutine's (`_ROUND`) until it
     closes; a round whose work runs in a child coroutine is given to it by
-    `_in_round` instead. Returns the round id."""
+    `_in_round` instead. `swing_basis`, when given, is what granted a
+    delivery re-drive group's swing past its owners' counters (DESIGN §8
+    rule 8; #1033), on the `begin` event. Returns the round id."""
     rid = _round_id(worker, label)
     if not _ledgered(st):
         return rid
@@ -80091,9 +80094,10 @@ def _open_round(st: "State", worker: str, label: str, *, start_sha: str,
                     for d in _tie_charge(st, rid, ident)})
     items = {str(k): str(v) for k, v in (items or {}).items()}
     commands: list = []
+    extra = {"swing_basis": swing_basis} if swing_basis else {}
     begin = _round_event(st, "begin", rid, kind=worker, label=label,
                          group=group, start_sha=start_sha or "", items=items,
-                         charge=draws)
+                         charge=draws, **extra)
     st.data.setdefault("open_rounds", {})[rid] = {
         "begin": begin, "kind": worker, "label": label, "group": group,
         "start_sha": start_sha or "", "items": items, "charge": draws,
@@ -88666,28 +88670,72 @@ def _redrive_unrouted_items(open_items: list[dict], handed: Iterable[str],
     return out
 
 
-def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str],
-                          defects_handed: Iterable[str]) -> bool:
-    """Whether any `unmet_item` note carries a drivable evidence key of an
-    item none of whose evidence keys was handed to a worker (no
-    `"<item_index>:…"` in `handed`): a first attempt at an item no re-drive
-    worker has seen. This is the one basis, with `redrive_budget_sec`, for
-    the swing a drivable-but-never-handed item gets before a run is declared
-    `unconverged` — never a round count, which would only re-create the
-    stop-short waste (DESIGN §8 *Delivery re-drive* rule 8). The item is the
-    unit: the falsifier confirms a fresh probe, a fresh key, at every
-    re-check, so a key-level reading granted an item already driven a swing
-    per re-check without end (#848); its later key is a continuation, driven
-    within the counters. The handed set only grows, so each item swings at
-    most once. A `solution_defect` note whose key is not in `defects_handed`
-    is a defect no worker was handed (rule 8; #608)."""
+def _redrive_swing_basis(notes: Iterable[dict], handed: Iterable[str],
+                         defects_handed: Iterable[str]) -> list[dict]:
+    """What in `notes` grants rule 8's swing past its owners' counters
+    (DESIGN §8 *Delivery re-drive* rule 8), in `notes` order: every evidence
+    key of an `unmet_item` note none of whose item's keys was handed (no
+    `"<item_index>:…"` in `handed`), as `{kind: "unmet_item", key:
+    "<item_index>:<key>"}`, and every `solution_defect` note whose key is not
+    in `defects_handed` and that carries no `introduced_by`, as `{kind:
+    "solution_defect", key}`: a first attempt at work no worker produced.
+    The item is the unit: the falsifier confirms a fresh probe, a fresh key,
+    at every re-check, so a key-level reading granted an item already driven
+    a swing per re-check without end (#848); its later key is a
+    continuation, driven within the counters. A defect is likewise a
+    continuation when a still-kept re-drive group's commits wrote its typed
+    lines (`introduced_by`, `_redrive_defect_introducers`): a re-decision
+    mints a new key for every defect it first reports, so read per key each
+    kept swing whose own lines carried the next defect bought another,
+    bounded only by `redrive_budget_sec` (#1033). Both handed sets only
+    grow, so each item and each defect no kept group wrote swings at most
+    once (#608)."""
     dh = set(defects_handed)
     driven = {str(h).split(":", 1)[0] for h in handed}
-    return any(str(n.get("item_index")) not in driven
-               for n in notes if n.get("kind") == "unmet_item"
-               and n.get("evidence_keys")) or any(
-        n.get("key") not in dh
-        for n in notes if n.get("kind") == "solution_defect")
+    out: list[dict] = []
+    for n in notes:
+        if (n.get("kind") == "unmet_item" and n.get("evidence_keys")
+                and str(n.get("item_index")) not in driven):
+            out += [{"kind": "unmet_item", "key": f"{n['item_index']}:{k}"}
+                    for k in n["evidence_keys"]]
+        elif (n.get("kind") == "solution_defect" and n.get("key") not in dh
+                and not n.get("introduced_by")):
+            out.append({"kind": "solution_defect", "key": n.get("key")})
+    return out
+
+
+def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str],
+                          defects_handed: Iterable[str]) -> bool:
+    """Whether `notes` hold a first attempt at work no worker produced
+    (`_redrive_swing_basis`): the one basis, with `redrive_budget_sec`, for
+    the swing drivable-but-never-handed work gets before a run is declared
+    `unconverged` — never a round count, which would only re-create the
+    stop-short waste (DESIGN §8 *Delivery re-drive* rule 8)."""
+    return bool(_redrive_swing_basis(notes, handed, defects_handed))
+
+
+def _redrive_continuation_open(st: "State", caps: dict, rec: dict,
+                               notes: Iterable[dict]) -> bool:
+    """Whether `notes` hold a solution defect no worker was handed whose
+    lines a kept re-drive group wrote (`introduced_by`) and a member of one
+    of those groups may still be re-driven (`_redrive_allowed`): that
+    group's continuation, which its owners' counters still cover (DESIGN §8
+    rule 8 *A defect in a kept round's own lines is that round's
+    continuation*; #1033). It is driven like any other work, so the re-drive
+    re-enters for it; once those counters are spent it is not."""
+    dh = set(rec.get("defects_handed") or ())
+    members: dict[tuple, list] = {}
+    for rd in rec.get("rounds") or []:
+        for ge in (rd.get("groups") or []) if isinstance(rd, dict) else []:
+            if isinstance(ge, dict):
+                members[(rd.get("round"), ge.get("group"))] = list(
+                    ge.get("members") or [])
+    return any(
+        _redrive_allowed(st, caps, m)
+        for n in notes if n.get("kind") == "solution_defect"
+        and n.get("key") not in dh
+        for a in n.get("introduced_by") or []
+        for m in members.get((a.get("round"), a.get("group"))) or [])
 
 
 
@@ -102910,6 +102958,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     # kill hands the key back once per draw).
                     members = list(g["members"])
                     ge["extra_swing"] = True
+                    # What granted it, so a round past the cap reads as the
+                    # rule's swing (#1033).
+                    ge["swing_basis"] = _redrive_swing_basis(
+                        live, rec["evidence_handed"], rec["defects_handed"])
                 if not members:
                     ge["skipped"] = "budget"
                     _redrive_log_skip(rnd, gi, "budget", live)
@@ -102988,7 +103040,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             start_sha=pre_sha, group=list(members),
                             items=_redrive_group_items(
                                 live, {**F, **(H or {})}, None),
-                            charges=[rec["in_flight"].get("charge")])
+                            charges=[rec["in_flight"].get("charge")],
+                            swing_basis=ge.get("swing_basis"))
                 _save()
                 # The group's charge is its workers' time, never the
                 # measurements around them (DESIGN §13 *The re-drive budget
@@ -103329,8 +103382,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # budget, so re-entry is bounded by it; a pass that drove nothing cannot
         # spin here) and such an item remains. Else stop.
         # The solution defects are judged again on the tree this pass leaves
-        # (DESIGN §8 rule 1): one it finds that no worker was handed is
-        # drivable work, and gets its swing here like a never-handed item.
+        # (DESIGN §8 rule 1): one it finds that no worker was handed, in
+        # lines no kept group wrote, is drivable work, and gets its swing
+        # here like a never-handed item.
         await judge_defects()
         # A group handed defects is judged right after its verdict (rule 4;
         # #784); one whose judgment a crash cut off is judged by this one,
@@ -103341,8 +103395,13 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             H_known = None
             reread = True
             continue
+        # A defect in a kept group's own lines is no first attempt: it is
+        # driven within its owners' counters, so the pass re-enters for it
+        # only while one of them has a round left (rule 8; #1033).
         if (_redrive_time_left(st, caps) and drove_this_pass
-                and never_handed(open_items() + open_defects())):
+                and (never_handed(open_items() + open_defects())
+                     or _redrive_continuation_open(st, caps, rec,
+                                                   open_defects()))):
             reread = True
             continue
         break
