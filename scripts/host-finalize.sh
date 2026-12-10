@@ -1517,9 +1517,12 @@ _host_finalize_workspace() {
     echo "leerie: error: cannot read the repositories of $run_dir/state.json" >&2
     return 1
   fi
-  if [ -f "$run_json" ] \
-      && [ "$(jq -r '.no_push // false' "$run_json" 2>/dev/null)" = "true" ]; then
-    no_push=true
+  if [ -f "$run_json" ]; then
+    if ! _np="$(jq -r '.no_push // false' "$run_json")"; then
+      echo "leerie: error: cannot parse $run_json" >&2
+      return 1
+    fi
+    [ "$_np" != "true" ] || no_push=true
   fi
   while IFS=$'\t' read -r alias name <&3; do
     if [ -z "$name" ] || ! _host_workspace_names_ok "$alias" "$name"; then
@@ -1593,7 +1596,7 @@ _host_finalize_workspace() {
     fi
     changed="$changed $alias"
   done 3<<<"$entries"
-  local deliver_rc=0
+  local deliver_rc=0 _np
   local _ord _on _oi=0 _a _pfx _ordered=""
   _ord="$(_host_finalize_merge_order "$run_dir/state.json")"
   # n and i count the changed repositories only, in merge order.
@@ -1617,7 +1620,11 @@ _host_finalize_workspace() {
     case " $_ordered " in *" $_a "*) ;; *) _ordered="$_ordered $_a" ;; esac
   done
   for alias in $_ordered; do
-    checkout="$(_host_workspace_checkout "$alias")" || continue
+    if ! checkout="$(_host_workspace_checkout "$alias")"; then
+      echo "leerie: error: cannot find the checkout of repository $(_terminal_safe "$alias"); not delivered" >&2
+      deliver_rc=1
+      continue
+    fi
     _pfx=""
     if [ "$_on" -gt 1 ]; then
       _oi="$(printf '%s' "$_cord" | grep -nxF -- "$alias" | cut -d: -f1 | head -n1)"
@@ -1650,7 +1657,8 @@ host_finalize() {
     echo "host_finalize: missing or invalid <run-dir>: $run_dir" >&2
     return 1
   fi
-  _host_finalize_upgrade_run_json "$run_dir" || true
+  _host_finalize_upgrade_run_json "$run_dir" \
+    || echo "[leerie] finalize: warning: could not upgrade $run_dir/run.json to the repos map" >&2
   # Before anything reads run.json: every caller of this function (the
   # post-run path, `finalize`, remote teardown) stops here for such a run.
   if _host_run_is_workspace "$run_dir/state.json"; then
