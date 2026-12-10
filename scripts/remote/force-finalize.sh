@@ -5,7 +5,7 @@
 #
 # When does this run?  `leerie finalize <run-id> --force`.  Today's
 # fetch-branch.sh discovery loop scans .leerie/runs/*/run.json on the machine
-# for entries with `finished_at` set and `pushed_at` unset (DESIGN §6
+# for entries with `finished_at` set and every `repos.<alias>.pushed_at` unset (DESIGN §6
 # *Finalization*).  When the orchestrator dies before phase_finalize (ENOSPC
 # mid-merge, worker crash, kill -9, etc.), `finished_at` is never written and
 # the discovery loop returns zero — the user cannot recover the work via

@@ -66,7 +66,7 @@ To resume:
 
 1. `leerie resume <chain-id>` — resumes every paused single-run
    in the chain. After each paused run completes, the wave it
-   belongs to has all runs `pushed_at`.
+   belongs to has all runs `repos.<alias>.pushed_at`.
 2. Re-submit the chain with `--chain-id` pinned to the prior UUID.
    The wave loop's idempotency check detects waves whose runs are
    all already pushed and skips fan-out, advancing directly to the
@@ -94,7 +94,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/leerie" status <chain-id>
 Iterates `$LEERIE_STATE_HOST_DIR/runs/*/run.json`, filters by the
 `chain_id` field, and prints one row per matched run (wave, run_id,
 status, branch, notes). Status derived from run.json fields
-(`pushed_at` / `paused_at` / `killed_at` / `finished_at`).
+(`repos.<alias>.pushed_at` / `paused_at` / `killed_at` / `finished_at`).
 
 ### `list` — list chains
 
@@ -137,7 +137,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/leerie" resume <chain-id>
 Enumerates paused runs (`paused_at` set, not `killed_at`) and invokes
 `leerie resume <run-id>` per run. After paused runs complete, the
 user re-invokes `leerie chain --wave ...` and the wave loop's
-idempotency check skips waves whose runs are all already `pushed_at`,
+idempotency check skips waves whose runs are all already `repos.<alias>.pushed_at`,
 continuing from where the chain stopped.
 
 ### `finalize` — push + open PRs for unpushed chain runs
@@ -146,7 +146,7 @@ continuing from where the chain stopped.
 bash "${CLAUDE_PLUGIN_ROOT}/leerie" finalize <chain-id>
 ```
 
-Enumerates runs with `pushed_at` unset (and not `killed_at`), invokes
+Enumerates runs with `repos.<alias>.pushed_at` unset (and not `killed_at`), invokes
 `leerie finalize <run-id>` per run. Useful when the wave loop was
 interrupted between orchestrator finalize and laptop push.
 
@@ -157,7 +157,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/leerie" attach <chain-id>
 ```
 
 Polls `$LEERIE_STATE_HOST_DIR/runs/*/run.json` every 5s. Exits 0 when
-every chain run reaches a terminal state (`pushed_at` / `paused_at` /
+every chain run reaches a terminal state (`repos.<alias>.pushed_at` / `paused_at` /
 `killed_at` / `sync_failed_at`). Useful for waiting on a chain
 submitted in a different terminal.
 

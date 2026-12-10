@@ -144,13 +144,14 @@ for name in os.listdir(runs_dir):
         continue
     if not d.get("finished_at"):
         continue
-    _r = next(iter((d.get("repos") or {}).values()), None) or {}
-    if _r.get("pushed_at"):
+    repos = d.get("repos") or {}
+    entries = [r for r in repos.values() if isinstance(r, dict)]
+    if entries and all(r.get("pushed_at") for r in entries):
         continue
     mtime = os.stat(rj).st_mtime
     if mtime > best_mtime:
         best_mtime = mtime
-        best = (name, _r.get("branch", ""), d.get("working_branch", ""),
+        best = (name, (entries[0].get("branch") if entries else "") or "", d.get("working_branch", ""),
                 "true" if d.get("no_push") else "false")
 
 if best is None:
