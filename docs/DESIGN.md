@@ -10410,6 +10410,9 @@ repos and leerie never merges any PR.
   its run repository back to that user repo. A repo whose run branch holds no
   commit past its base is **unchanged**: it gets no push and no PR, and the
   outcome says so.
+- *PR text.* Each changed repo's PR title and body are written by their own
+  `pr_writer` call, from that repo's template, commits and measurements. A
+  repo whose call fails gets the code-composed fallback body.
 - *Freshness check, preflight, rebase, push, PR.* Each changed repo is
   checked for a moved base, then preflighted (`gh` auth is checked once per
   remote host, so two repos on one host share a check and a repo on another

@@ -118910,7 +118910,19 @@ async def _compose_pr_via_llm(st: "State",
     warning and swallowed. The launcher's bash fallback composition
     runs in that case, so a PR will still open — generating a richer
     body must never block finalize success.
+
+    A run of several repositories has one PR per changed repository, so the
+    worker runs once for each, bound to it (its template, commits and
+    measurements), and writes `repos.<alias>.pr_title` / `pr_body`.
     """
+    if _multi_repo() and _BOUND_REPO.get() is None:
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                base = _diff_base(st)
+                if base and _shipping_commit(st) not in ("", base):
+                    await _compose_pr_via_llm(st, caps, models, efforts,
+                                              pr_template_override)
+        return
     try:
         # 1. Locate the template (may be None): the one committed at the
         # commit the run branch was cut from, read from the run's own
@@ -118985,7 +118997,8 @@ async def _compose_pr_via_llm(st: "State",
                 (st.run_dir / "plan.json").read_text())
             for sid, spec in (plan.get("subtasks") or {}).items():
                 title = (spec or {}).get("title")
-                if title:
+                if title and (not _multi_repo()
+                              or spec.get("repo") == _repo_alias()):
                     subtask_titles.append(title)
         except (OSError, json.JSONDecodeError):
             pass
@@ -119098,12 +119111,11 @@ async def _compose_pr_via_llm(st: "State",
         if end_state:
             body = body + "\n" + end_state
         used = result.get("used_template")
-        _write_run_json(
-            st.run_dir,
-            pr_title=title,
-            pr_body=body,
-            pr_template_used=used,
-        )
+        written = {"pr_title": title, "pr_body": body,
+                   "pr_template_used": used}
+        if _multi_repo():
+            written = {"repos": {_repo_alias(): written}}
+        _write_run_json(st.run_dir, **written)
         log(f"pr_writer: composed PR via {model}"
             + (f" (filled template {used})" if used else ""))
     except Exception as e:
@@ -119141,21 +119153,24 @@ def _redecide_finished_run(st: "State", cause: str) -> None:
     _repos_json = _run_json_repos(run_json)
     _refresh: dict = {}
     for _alias, _r in _repos_json.items():
+        own = _r.get("pr_body")
+        if isinstance(own, str) and was and was in own:
+            _refresh[_alias] = {"pr_body": own.replace(was, end)}
         if _r.get("pushed_at") and _r.get("pr_url"):
             _was = was
             pending = _r.get("pr_refresh")
             if isinstance(pending, dict) and isinstance(
                     pending.get("end_state_was"), str):
                 _was = pending["end_state_was"]
-            _refresh[_alias] = {"pr_refresh": {"end_state_was": _was,
-                                               "outcome": outcome}}
+            _refresh.setdefault(_alias, {})["pr_refresh"] = {
+                "end_state_was": _was, "outcome": outcome}
     if _refresh:
         fields["repos"] = _refresh
     _write_run_json(st.run_dir, **fields)
     log(f"resume: {cause} since the outcome was decided; outcome "
         f"{before} -> {outcome}"
         + ("; the host will update the open PR"
-           if "repos" in fields else ""))
+           if any("pr_refresh" in r for r in _refresh.values()) else ""))
 
 
 async def _remeasure_finished_run(task: str, st: "State", caps: dict,
@@ -119220,7 +119235,8 @@ async def _compose_pr_for_a_push_chosen_after_finalize(
     if no_push:
         return
     run_json = _read_run_json_sidecar(st.run_dir / "run.json") or {}
-    if _run_json_any(run_json, "pushed_at") or run_json.get("pr_title"):
+    if (_run_json_any(run_json, "pushed_at") or run_json.get("pr_title")
+            or _run_json_any(run_json, "pr_title")):
         return
     log("resume: the run is to be pushed and has no PR written; "
         "running pr_writer")

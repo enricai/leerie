@@ -1398,9 +1398,9 @@ $push_persist"
   fi
   local title body task
   task="$(jq -r '.task // ""' "$state_json" 2>/dev/null || true)"
-  title="$(jq -r '.pr_title // ""' "$run_json" 2>/dev/null || true)"
+  title="$(jq -r --arg a "$alias" '.repos[$a].pr_title // ""' "$run_json" 2>/dev/null || true)"
   title="leerie: ${title_prefix}${title:-$run_id} ($alias)"
-  body="$(jq -r --arg a "$alias" '.pr_body // ""' "$run_json" 2>/dev/null || true)"
+  body="$(jq -r --arg a "$alias" '.repos[$a].pr_body // ""' "$run_json" 2>/dev/null || true)"
   if [ -z "$body" ]; then
     body="## Task
 
@@ -1412,6 +1412,12 @@ $task
 - Repository: \`$alias\` (run over more than one repository)
 
 See \`.leerie/runs/$run_id/state.json\` for full run state."
+    # The code-rendered end state; a pr_writer body already carries it.
+    local end_state
+    end_state="$(jq -r '.pr_end_state // ""' "$run_json" 2>/dev/null || true)"
+    [ -z "$end_state" ] || body="$body
+
+$end_state"
   fi
   body="$body$diag_note"
   if ! _repo_git_from_root "$USER_REPO" ls-remote --exit-code --heads origin "$pr_base_branch" >/dev/null 2>&1; then

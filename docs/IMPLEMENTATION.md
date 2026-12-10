@@ -1337,6 +1337,8 @@ Maps to DESIGN §6 *Finalization*, *N>1 delivery*.
 
 **The `repos` map.** `run.json` records per-alias delivery state in `repos.<alias>` (`branch`, `pushed_at`, `push_error`, `pr_url`, `pr_error`, `pr_refresh`); the flat `branch`/`pushed_at`/`push_error`/`pr_url`/`pr_error`/`pr_refresh` fields are retired (the schema itself is in the `run.json` section). An older sidecar is rewritten by `_host_finalize_upgrade_run_json` (`host_finalize`, the `finalize` verb, the launcher's post-run push); until then `_run_json_repos`, the launcher's readers and the remote fetch scripts take the flat fields as the one repository's entry. At N>1 the finalize rebaser seam runs with `LEERIE_REPO_ALIAS=<alias>` and no `LEERIE_REPO_ALIASES`.
 
+**PR text.** At N>1 `_compose_pr_via_llm` runs `pr_writer` once per changed repository, bound to it, and writes `repos.<alias>.pr_title` / `pr_body` / `pr_template_used`; `_host_finalize_deliver_repo` reads those, and without them composes a fallback body ending in `pr_end_state`.
+
 **Unchanged repositories.** `_host_finalize_workspace` records `repos.<alias>.unchanged` for a repository with no commit past its base. The outcome line (`_fin_outcome`) lists those apart; every other entry without a `pr_url`, or with an error, is "not landed". `_host_finalize_upgrade_run_json` leaves a multi-repository run's sidecar as it is.
 
 **Linked PRs.** One PR per changed repository, titled `[i/n]` in `repo_merge_order`, each body linking every sibling PR, provider first. Links are refreshed once all PRs exist. Leerie never merges them and does not claim atomicity.
