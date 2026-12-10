@@ -1075,18 +1075,59 @@ _host_finalize_refresh_pr() {
   return 0
 }
 
+# _host_record_repo_error <run.json> <alias> <field> <message> — set
+# `repos[<alias>].<field>` (push_error) in a run of more than one repository.
+# Quietly does nothing without a run.json.
+_host_record_repo_error() {
+  local run_json="$1" alias="$2" field="$3" msg="$4"
+  [ -f "$run_json" ] || return 0
+  if jq --arg a "$alias" --arg f "$field" --arg m "$msg" \
+      '.repos[$a][$f] = $m' "$run_json" > "$run_json.tmp"; then
+    mv "$run_json.tmp" "$run_json"
+  else
+    rm -f "$run_json.tmp"
+    return 1
+  fi
+}
+
+# _host_remote_host <repo> — the host name of <repo>'s `origin` URL (https,
+# ssh:// and scp-like forms). Fails, printing nothing, for no origin or a
+# URL with no host (a local path).
+_host_remote_host() {
+  local url h
+  url="$(git -C "$1" remote get-url origin 2>/dev/null)" || return 1
+  case "$url" in
+    *://*) h="${url#*://}"; h="${h%%/*}"; h="${h##*@}"; h="${h%%:*}" ;;
+    *@*:*) h="${url#*@}"; h="${h%%:*}" ;;
+    *) return 1 ;;
+  esac
+  case "$h" in
+    ''|-*|*[!A-Za-z0-9.-]*) return 1 ;;
+  esac
+  printf '%s' "$h"
+}
+
 # _host_finalize_workspace <run-dir> — host_finalize for a run over more than
-# one repository: bring every run branch back, name the unchanged
-# repositories, and stop. Delivering such a run (rebase, push, pull requests,
-# PR refresh) lands in stage 4, so nothing here reaches a remote. Returns 1
-# when the bring-back did not return 0, else 0.
+# one repository, up to the bring-back: every run branch is brought back from
+# its own run repository (`$run_dir/repo.<alias>`), a repository whose run
+# branch holds no commit past its base is named unchanged, and each changed
+# one is checked for a stale base and preflighted (`gh` auth once per remote
+# host). A failure is recorded in run.json `repos[<alias>].push_error` and
+# stops only that repository. Rebase, push and PR creation land in a later
+# step, so nothing here reaches a remote. Returns 1 when anything failed.
 _host_finalize_workspace() {
   local run_dir="$1" run_id rc=0 entries alias name base tip
+  local run_json="$run_dir/run.json" checkout host msg
+  local changed="" hosts_ok=" " hosts_bad=" " no_push=false
   run_id="$(basename "$run_dir")"
   host_bring_back_run_branch "$run_dir" || rc=$?
   if ! entries="$(_host_workspace_entries "$run_dir/state.json")"; then
     echo "leerie: error: cannot read the repositories of $run_dir/state.json" >&2
     return 1
+  fi
+  if [ -f "$run_json" ] \
+      && [ "$(jq -r '.no_push // false' "$run_json" 2>/dev/null)" = "true" ]; then
+    no_push=true
   fi
   while IFS=$'\t' read -r alias name <&3; do
     if [ -z "$name" ] || ! _host_workspace_names_ok "$alias" "$name"; then
@@ -1100,13 +1141,58 @@ _host_finalize_workspace() {
     fi
     tip="$(git --git-dir="$run_dir/$name" rev-parse --verify -q \
       "refs/heads/leerie/runs/$run_id^{commit}" 2>/dev/null || true)"
-    if [ -n "$tip" ] && [ "$tip" = "$base" ]; then
-      echo "[leerie] finalize: repository $(_terminal_safe "$alias"): unchanged" >&2
+    if [ -z "$tip" ] || [ "$tip" = "$base" ]; then
+      [ -z "$tip" ] || echo "[leerie] finalize: repository $(_terminal_safe "$alias"): unchanged" >&2
+      continue
     fi
+    # A changed repository: its host checkout is where it is delivered from.
+    if ! checkout="$(_host_workspace_checkout "$alias")" \
+        || ! git -C "$checkout" rev-parse --git-dir >/dev/null 2>&1; then
+      msg="no checkout of repository $alias is known on this host (WORKSPACE_REPOS)"
+      echo "leerie: error: $(_terminal_safe "$msg")" >&2
+      _host_record_repo_error "$run_json" "$alias" push_error "$msg" || true
+      rc=1
+      continue
+    fi
+    [ "$no_push" = "true" ] && continue
+    if [ "${LEERIE_SKIP_FRESHNESS_CHECK:-}" != "1" ] \
+        && ! host_base_freshness_check "$checkout"; then
+      _host_record_repo_error "$run_json" "$alias" push_error \
+        "base of repository $alias is behind its upstream" || true
+      rc=1
+      continue
+    fi
+    # `gh` auth: once per remote host; a repository without a remote host
+    # (a local origin) has nothing to authenticate against.
+    if host="$(_host_remote_host "$checkout")"; then
+      case "$hosts_bad" in
+        *" $host "*) msg="gh is not authenticated for $host" ;;
+        *)
+          msg=""
+          case "$hosts_ok" in
+            *" $host "*) ;;
+            *)
+              if command -v gh >/dev/null 2>&1 \
+                  && gh auth status --hostname "$host" >/dev/null 2>&1; then
+                hosts_ok="$hosts_ok$host "
+              else
+                hosts_bad="$hosts_bad$host "
+                msg="gh is not authenticated for $host (or gh is not installed)"
+              fi ;;
+          esac ;;
+      esac
+      if [ -n "$msg" ]; then
+        echo "leerie: error: repository $(_terminal_safe "$alias"): $(_terminal_safe "$msg") — run \`gh auth login --hostname $(_terminal_safe "$host")\`" >&2
+        _host_record_repo_error "$run_json" "$alias" push_error "$msg" || true
+        rc=1
+        continue
+      fi
+    fi
+    changed="$changed $alias"
   done 3<<<"$entries"
-  echo "[leerie] finalize: run $(_terminal_safe "$run_id") spans more than one repository; delivering it (rebase, push, pull requests) lands in stage 4 — nothing pushed, no PR opened or updated" >&2
+  echo "[leerie] finalize: run $(_terminal_safe "$run_id") spans more than one repository; delivering it (rebase, push, pull requests) lands in a later step — nothing pushed, no PR opened or updated${changed:+; ready to deliver:$(_terminal_safe "$changed")}" >&2
   if [ "$rc" -ne 0 ]; then
-    echo "leerie: error: not every repository's run branch was brought back (see above); keep $run_dir" >&2
+    echo "leerie: error: not every repository's run branch was brought back and preflighted (see above); keep $run_dir" >&2
     return 1
   fi
   return 0
