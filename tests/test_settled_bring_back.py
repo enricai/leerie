@@ -393,10 +393,6 @@ def _pending_markers(data: dict) -> dict[str, str]:
     gate = (data.get("acceptance") or {}).get("gate") or {}
     if gate.get("before_sha") and gate.get("final") is None:
         out["acceptance"] = gate["before_sha"]
-    flip = gate.get("conformer_flip")
-    if isinstance(flip, dict) and flip.get("rollback_to") \
-            and flip.get("rolled_back") is None:
-        out["conformer_flip"] = flip["rollback_to"]
     flips = gate.get("item_flips") or []
     if flips and isinstance(flips[-1], dict) \
             and flips[-1].get("landed") is None:
@@ -484,10 +480,11 @@ def test_a_kill_after_the_item_flip_decision_publishes_its_target(
     st2.release_lock()
 
 
-def test_the_conformer_flip_writes_ahead(leerie, tmp_path, monkeypatch):
-    """The final conformer's breaking round, rolled back by the gate's
-    conformer-flip check (tests/test_final_conformer_held_out_flip.py's
-    replay): the decision is saved with its target."""
+def test_the_final_conformer_held_out_rollback_writes_ahead(
+        leerie, tmp_path, monkeypatch):
+    """The final conformer's breaking round, rolled back by the pass's own
+    held-out check (tests/test_final_conformer_held_out_flip.py's replay):
+    its target is on disk, as `rewind`, before the reset runs."""
     from tests import test_final_conformer_held_out_flip as fc
     from tests.test_acceptance_gate import _caps, _repo, _st, _staging
     repo, head = _repo(tmp_path)
@@ -508,13 +505,22 @@ def test_the_conformer_flip_writes_ahead(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "_measure_axes", green)
     run = {"leerie": leerie, "st": st, "staging": staging,
            "caps": _caps(leerie, 5), "monkeypatch": monkeypatch}
+    # What is on disk when each reset of staging runs.
+    at_reset: list[dict] = []
+    real_restore = leerie._restore_tree_error
+
+    async def restore(tree, rev, **kw):
+        if kw.get("where") == "final conformer held-out rollback":
+            at_reset.append({"rev": rev,
+                             "unsettled": _disk(st).get("unsettled") or {}})
+        return await real_restore(tree, rev, **kw)
+    monkeypatch.setattr(leerie, "_restore_tree_error", restore)
     seen = _watch(leerie, monkeypatch)
+    start = _git(staging, "rev-parse", "HEAD")
     fc._final_conformer(run, [fc._break_add, fc._add_doc("NOTES.md")])
+    assert at_reset == [{"rev": start, "unsettled": {"rewind": start}}]
     fc._gate(run, repair=fc._add_sub)
-    assert st.data["acceptance"]["gate"]["conformer_flip"][
-        "rolled_back"] is True
-    _assert_every_marker_has_its_entry(seen, {"conformer_flip",
-                                              "acceptance"})
+    _assert_every_marker_has_its_entry(seen, {"acceptance"})
     assert "unsettled" not in _disk(st)
 
 

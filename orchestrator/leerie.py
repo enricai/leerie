@@ -78805,6 +78805,25 @@ async def _run_acceptance_gate(leerie_dir: Path, st: "State", caps: dict,
     await _run_acceptance_gate_inner(leerie_dir, st, caps, models, efforts)
 
 
+async def _acceptance_sets_on(st: "State", caps: dict, tree: str,
+                              sets: list[dict], sha: str,
+                              label: str) -> list[dict]:
+    """The sets' verdict on commit `sha`, sorted by index: a set measured on
+    `sha` already, by whoever measured it, takes the recorded result
+    (`_heldout_results_on`; DESIGN §8 *A finished verdict is reused only on
+    the commit it was measured on*); only the rest are evaluated there."""
+    kept = _heldout_results_on(st, sets, sha)
+    todo = [s_ for s_ in sets if s_.get("index") not in kept]
+    if kept:
+        log(f"  acceptance: set(s) {sorted(kept)} already measured on "
+            f"{sha[:12]}; taking those results, measuring "
+            f"{[s_.get('index') for s_ in todo]}")
+    return sorted(list(kept.values()) + (
+        await _evaluate_acceptance_sets(st, caps, tree, todo, label,
+                                        rev=sha) if todo else []),
+                  key=lambda r: int(r.get("index") or 0))
+
+
 async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
                                       sets: list[dict], sha: str,
                                       label: str, *,
@@ -78820,19 +78839,7 @@ async def _acceptance_remeasure_final(st: "State", caps: dict, staging: str,
     with a result already recorded on `sha` (`heldout_results`, whoever
     measured it) takes that result and is not measured again."""
     targets = sets if only is None else only
-    # A set measured on `sha` already, by whoever measured it, is taken from
-    # the record (DESIGN §8 *A finished verdict is reused only on the commit
-    # it was measured on*); only the rest are measured.
-    kept = _heldout_results_on(st, targets, sha)
-    todo = [s_ for s_ in targets if s_.get("index") not in kept]
-    if kept:
-        log(f"phase 5: acceptance gate — set(s) {sorted(kept)} "
-            f"already measured on {sha[:12]}; taking those results, "
-            f"measuring {[s_.get('index') for s_ in todo]}")
-    res = sorted(list(kept.values()) + (
-        await _evaluate_acceptance_sets(st, caps, staging, todo, label,
-                                        rev=sha) if todo else []),
-                 key=lambda r: int(r.get("index") or 0))
+    res = await _acceptance_sets_on(st, caps, staging, targets, sha, label)
     acc = st.data.get("acceptance") or {}
     g = dict(acc.get("gate") or {})
     if only is not None:
@@ -78933,103 +78940,6 @@ async def _acceptance_final_cover(st: "State", caps: dict, tree: str,
     return True
 
 
-async def _conformer_flip_check(st: "State", caps: dict, staging: str,
-                                sets: list[dict], end_res: list[dict],
-                                end_sha: str) -> dict | None:
-    """Whether the final conformer turned a passing held-out case failing
-    (DESIGN §8 *A final-conformer round that turns a passing held-out case
-    failing is rolled back*): `end_res`, the gate's `initial`, is the sets'
-    verdict on `end_sha`. None when the rule does not apply — the pass
-    recorded no rounds or ended elsewhere, no round committed, or no case
-    fails at the end. Otherwise `{start_sha, end_sha, broken_cases}` — the
-    cases failing at the end that passed on the pass's start
-    (`_acceptance_broken_cases`) — and, when there are any, the culprit
-    (`_conformer_flip_culprit`): `culprit_round`, `rollback_to` (its start)
-    and `start_results` (the sets' verdict there)."""
-    fin = (st.data.get("conformance") or {}).get("_final")
-    if not isinstance(fin, dict):
-        return None
-    starts = [str(x or "") for x in fin.get("round_starts") or []]
-    if (not starts or not end_sha or fin.get("end_sha") != end_sha
-            or not _acceptance_any_fails(end_res)):
-        return None
-    ends = starts[1:] + [end_sha]
-    moved = [(i, s_, e) for i, (s_, e) in enumerate(zip(starts, ends))
-             if s_ and s_ != e]
-    if not moved:
-        return None
-    start = moved[0][1]
-    before = await _evaluate_acceptance_sets(st, caps, staging, sets,
-                                             "conformer-start", rev=start)
-    rec: dict = {"start_sha": start, "end_sha": end_sha,
-                 "broken_cases": _acceptance_broken_cases(before, end_res)}
-    if not rec["broken_cases"]:
-        log("phase 5: acceptance gate — the final conformer broke no held-out "
-            f"case that passed on its start {start[:12]}")
-        return rec
-    rnd, rollback_to, at = await _conformer_flip_culprit(
-        st, caps, staging, sets, moved, before, end_res)
-    rec.update({"culprit_round": rnd, "rollback_to": rollback_to,
-                "start_results": at})
-    log(f"phase 5: acceptance gate — the final conformer turned "
-        f"{len(rec['broken_cases'])} held-out case(s) that passed on its "
-        f"start {start[:12]} failing on {end_sha[:12]}; round {rnd} did "
-        f"first — rolling it back to {rollback_to[:12]}")
-    return rec
-
-
-async def _conformer_flip_culprit(st: "State", caps: dict, staging: str,
-                                  sets: list[dict],
-                                  moved: list[tuple[int, str, str]],
-                                  before: list[dict], end_res: list[dict]
-                                  ) -> tuple[int, str, list[dict]]:
-    """The first committing round whose commit fails a held-out case that
-    passed on its start: `(round, its start, the sets' verdict there)`. Each
-    round's commit is evaluated in turn, the last one's being `end_res`;
-    with no step showing it (a set unmeasured on an intermediate commit),
-    the first committing round (DESIGN §8 *A final-conformer round that
-    turns a passing held-out case failing is rolled back*)."""
-    prev = before
-    for k, (rnd, start, end) in enumerate(moved):
-        after = (end_res if k == len(moved) - 1 else
-                 await _evaluate_acceptance_sets(
-                     st, caps, staging, sets, f"conformer-r{rnd}", rev=end))
-        if _acceptance_broken_cases(prev, after):
-            return rnd, start, prev
-        prev = after
-    return moved[0][0], moved[0][1], before
-
-
-async def _conformer_flip_undo(st: "State", staging: Path, gate: dict,
-                               flip: dict, at_start: list[dict] | None
-                               ) -> None:
-    """Reset staging to `flip["rollback_to"]` (`_roll_back_round`, which
-    says why; a reset that does not land stops the run) and record it on
-    `flip` — the decision was saved before, so a resume finishes it. In the
-    same save, the gate's `initial` becomes `at_start`, the sets' verdict on
-    the restored commit; with none (a resume finishing the reset), it is
-    dropped, and the gate measures the tree it finds."""
-    await _roll_back_round(
-        st, staging, flip["rollback_to"], worker="final conformer",
-        label=f"round {flip.get('culprit_round')}",
-        reason="broke previously passing held-out case(s)",
-        causes=("broke_heldout_case",),
-        where="final conformer held-out rollback",
-        branch=_compute_run_branch(st.run_id))
-    flip["rolled_back"] = True
-    if at_start is not None:
-        gate["initial"] = at_start
-        gate["initial_sha"] = flip["rollback_to"]
-    else:
-        gate.pop("initial", None)
-        gate.pop("initial_sha", None)
-    acc = st.data.get("acceptance") or {}
-    acc["gate"] = gate
-    st.data["acceptance"] = acc
-    _settle(st, "conformer_flip")
-    st.save()
-
-
 async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                                      caps: dict, models: dict,
                                      efforts: dict) -> None:
@@ -79065,14 +78975,6 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
         return (await _evaluate_acceptance_sets(
             st, caps, str(staging), sets, label, rev=sha or "HEAD"), sha)
 
-    # A final-conformer rollback decided before an interruption is finished
-    # first; the verdict of the tree it leaves is then measured afresh
-    # (DESIGN §8 *A final-conformer round that turns a passing held-out case
-    # failing is rolled back*).
-    flip = gate.get("conformer_flip")
-    if (isinstance(flip, dict) and flip.get("rollback_to")
-            and flip.get("rolled_back") is None):
-        await _conformer_flip_undo(st, staging, gate, flip, None)
     # The pre-repair verdict is reused on resume: re-measured, it would read
     # an already-repaired tree, and a rolled-back tree would be recorded with
     # the repaired tree's verdict. It reaches disk with before_sha, before
@@ -79080,24 +78982,18 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
     if "initial" in gate:
         initial = gate["initial"]
     else:
-        initial, gate["initial_sha"] = await _measure("gate-initial")
+        # Pinned to its commit, as `_measure` pins every verdict. The final
+        # conformer's last round measured that commit already (DESIGN §8 *A
+        # final-conformer round that turns a passing held-out case failing
+        # is rolled back before the next round builds on it*): its results
+        # are taken, not measured twice.
+        head = await _branch_head_sha(str(staging))
+        initial = (await _acceptance_sets_on(st, caps, str(staging), sets,
+                                             head, "gate-initial") if head
+                   else await _evaluate_acceptance_sets(
+                       st, caps, str(staging), sets, "gate-initial"))
+        gate["initial_sha"] = head
         gate["initial"] = initial
-        if "conformer_flip" not in gate:
-            flip = await _conformer_flip_check(st, caps, str(staging), sets,
-                                               initial, gate["initial_sha"])
-            if flip is not None:
-                start_results = flip.pop("start_results", None)
-                gate["conformer_flip"] = flip
-                acc["gate"] = gate
-                st.data["acceptance"] = acc
-                if flip.get("rollback_to"):
-                    # The decision and its target, in one save.
-                    _unsettle(st, "conformer_flip", flip["rollback_to"])
-                st.save()
-                if flip.get("rollback_to"):
-                    await _conformer_flip_undo(st, staging, gate, flip,
-                                               start_results)
-                    initial = gate["initial"]
     # The latest verdict with results: an errored round carries results
     # only when it committed (and was measured again); otherwise the round
     # before it still describes the tree. `final_sha` is the commit that
@@ -103153,11 +103049,19 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # it and is not to pay for its closure (DESIGN §8 *A round's near tests
     # are measured first*).
     near_rejected: dict[str, dict] | None = None
-
-    # Each round's start, for the held-out flip check after the pass (DESIGN
-    # §8 *A final-conformer round that turns a passing held-out case failing
-    # is rolled back*).
-    round_starts: list[str] = []
+    # The held-out sets, checked on each committing round's commit against
+    # its start before anything else builds on it (DESIGN §8 *A
+    # final-conformer round that turns a passing held-out case failing is
+    # rolled back before the next round builds on it*). `heldout_start` is
+    # the verdict of the commit the next committing round starts from, once
+    # known: `(sha, verdict)`.
+    heldout_sets = [s_ for s_ in (st.data.get("acceptance") or {}).get(
+        "sets") or [] if isinstance(s_, dict)]
+    heldout_start: tuple[str, list[dict]] | None = None
+    # The measurement of the tree a held-out rollback restored: the round
+    # that rolled back measured it as its `pre`, and the next round starts
+    # from it.
+    restored_pre: dict[str, dict] | None = None
     skipped_round = False
     # The last round's result that reached the end of its round: valid, its
     # set-asides adjudicated. A later round that breaks first (malformed, or
@@ -103192,11 +103096,12 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     for c_round in range(caps["conformance_rounds"]):
         await _settle_round()
         before_sha = await _branch_head_sha(str(staging))
-        round_starts.append(before_sha)
         post_taken = False
         pre = (near_rejected if near_rejected is not None
+               else restored_pre if restored_pre is not None
                else await _measure_final(c_round, "pre"))
         near_rejected = None
+        restored_pre = None
         pre_tree = await _view_tree_sha(st, staging)
         # A scoped replacement's failures get their base side before any
         # conformer sees them (DESIGN §9 *The base is measured with the
@@ -103392,6 +103297,39 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                     "rolled conformer commits back to restore clobbered work")
                 break
 
+        # The held-out sets on the round's commit, against its start, before
+        # its post-measurement and before the next round builds on it (DESIGN
+        # §8 *A final-conformer round that turns a passing held-out case
+        # failing is rolled back before the next round builds on it*). A
+        # break rolls this round back alone; the next round starts from the
+        # restored tree, which `pre` measured, with nothing of the evaluation
+        # (I3).
+        round_head = await _branch_head_sha(str(staging))
+        if (heldout_sets and before_sha and round_head
+                and round_head != before_sha):
+            if heldout_start is None or heldout_start[0] != before_sha:
+                heldout_start = (before_sha, await _acceptance_sets_on(
+                    st, caps, str(staging), heldout_sets, before_sha,
+                    "conformer-start"))
+            after = await _acceptance_sets_on(
+                st, caps, str(staging), heldout_sets, round_head,
+                f"conformer-r{c_round}")
+            broken = _acceptance_broken_cases(heldout_start[1], after)
+            if broken:
+                await _roll_back_round(
+                    st, staging, before_sha, worker="final conformer",
+                    label=f"round {c_round}",
+                    reason="broke previously passing held-out case(s)",
+                    causes=("broke_heldout_case",),
+                    where="final conformer held-out rollback",
+                    branch=_compute_run_branch(st.run_id))
+                warnings.append(
+                    f"final conformer round {c_round}: rolled back — broke "
+                    f"{len(broken)} previously passing held-out case(s)")
+                restored_pre = pre
+                continue
+            heldout_start = (round_head, after)
+
         unprefixed = await _unprefixed_conformer_commits(
             str(staging), before_sha)
         for subject in unprefixed:
@@ -103559,8 +103497,6 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         "warnings": warnings,
         "blocked": final_blocked,
         "tree_sha": post_stamp if post_taken else pre_tree,
-        "round_starts": round_starts,
-        "end_sha": await _branch_head_sha(str(staging)),
     }
     if timed_out_final:
         final_rec["unmeasured_axes"] = timed_out_final
@@ -114381,9 +114317,9 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         return
     # The delivery stage is one span (DESIGN §6 *Only a settled tip is
     # brought back*): its later steps take back commits its earlier steps
-    # kept (a conformer flip, an item flip, a re-drive flip), so nothing it
-    # commits is brought back before the stage is over. Opened at the
-    # integrated tip, kept across a resume; the waves' spans end here.
+    # kept (the acceptance gate's rollback, an item flip, a re-drive flip),
+    # so nothing it commits is brought back before the stage is over. Opened
+    # at the integrated tip, kept across a resume; the waves' spans end here.
     _settle_wave_entries(st)
     _unsettle(st, "delivery", _run_repo_rev(
         st, f"refs/heads/{_compute_run_branch(st.run_id)}^{{commit}}"),

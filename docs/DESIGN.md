@@ -2522,7 +2522,7 @@ above is unchanged.
     also dropped when the wave completes, since nothing then takes the
     wave's merges back. The delivery stage, everything after the waves up
     to the PR, is one span from the integrated tip. Its later steps (the
-    acceptance gate's conformer flip, the item flips, the re-drive's flips)
+    acceptance gate's rollback, the item flips, the re-drive's flips)
     take back commits earlier steps kept. A delivery-stage commit is
     therefore settled only when the stage is over. A new kind of rollback
     inside a span is covered whether or not it writes its own entry.
@@ -22628,9 +22628,10 @@ the gate's verdict: a held-out set's result on a commit is a fact about
 that set (its index), its files and their bytes, its held cases, the
 channel it runs through (the repository's scoped test command or the run's
 browser suite) and that commit, so whoever measures it — a delivery re-drive round's shown or held
-sets, a re-check, the gate itself, the final conformer's flip check —
-records it under exactly those inputs (`heldout_results`), and re-measuring
-the final verdict on a commit measures only the sets with no result
+sets, a re-check, the gate itself, the final conformer's round check —
+records it under exactly those inputs (`heldout_results`), and a later
+measurement of the sets on that commit — the gate's first verdict, a
+re-measure of its final one — measures only the sets with no result
 recorded there, taking the rest from the record. A set whose files, bytes
 or held cases change after (a rewrite, a scope judgment) is another key and
 is measured again; a set that gave no verdict, and an evaluation that does
@@ -25751,53 +25752,60 @@ the sound ones; the set audit and rewrite after the rounds then deal with
 the broken one, and its residual reaches the next run.
 
 **A final-conformer round that turns a passing held-out case failing is
-rolled back.** *Built 2026-11-11 (lane FC, barnacle 39c4c5ad).*
+rolled back before the next round builds on it.** *Built 2026-11-11 (lane
+FC, barnacle 39c4c5ad); moved into the round 2026-12-10 (#1023).*
 **Invariant:** no final-conformer round ships a held-out case that passes
-on the round's start and fails, confirmed, on its commit. The final
-conformer commits to staging before the gate's first measurement, so the
-rule above, which compares each repair round with the verdict before it,
-had no verdict before the conformer: its `initial` was measured on the
-conformer's commit, and a case the conformer broke was read as a case the
-run never fixed. In barnacle 39c4c5ad (leerie 0.60.0) the conformer's
-round 0 (`9712d56`, "keep replay success as transport verdict") turned
-held-out sets 2–5 from passing on its start (`7be9b18`) to failing; the
-gate recorded "5 of 5 measured held-out set(s) fail on the integrated
-tree" and spent its repair rounds getting back what the conformer had
-taken (repair round 1 restored sets 2–5).
+on the round's start and fails, confirmed, on its commit, and no round's
+work is taken away for another round's break. The final conformer commits
+to staging before the gate's first measurement, so the rule above, which
+compares each repair round with the verdict before it, had no verdict
+before the conformer: its `initial` was measured on the conformer's commit,
+and a case the conformer broke was read as a case the run never fixed. In
+barnacle 39c4c5ad (leerie 0.60.0) the conformer's round 0 (`9712d56`, "keep
+replay success as transport verdict") turned held-out sets 2–5 from passing
+on its start (`7be9b18`) to failing; the gate recorded "5 of 5 measured
+held-out set(s) fail on the integrated tree" and spent its repair rounds
+getting back what the conformer had taken (repair round 1 restored sets
+2–5).
 
 The rule is the repair round's, with the conformer's rounds as the rounds:
-the same worker writing to the same tree, read by the same measurement.
-`_run_final_conformance` records each round's start and the pass's end
-(`_final.round_starts`, `_final.end_sha`). When the gate's `initial` is of
-that end, still staging's HEAD, and fails a case, the sets are evaluated on
-the pass's start; a case failing on the end that passed there
-(`_acceptance_broken_cases`, the repair round's count) makes the pass a
-suspect. Its rounds that committed are then tried in order, each round's
-commit evaluated against its start, and the first one that broke a case is
-the culprit (`_conformer_flip_culprit`); with no step showing it (a set
-unmeasured on an intermediate commit), the pass's first committing round
-is. Staging goes back to the culprit's start through the one restore,
-which also takes every round after it, built on its commit — #365's
-"earliest culprit" shape. The decision (`acceptance.gate.conformer_flip`)
-is on disk before the reset, so a resume finishes it; the culprit's start
-verdict becomes the gate's `initial`, and the repair rounds then start from
-the tree the conformer started from. A failing case is already confirmed
-under B\* by the evaluation itself (every rerun failed); passing on the
-start is a pass, as in the repair round's rule.
+the same worker writing to the same tree, read by the same measurement, and
+decided where every other fixer loop decides its rounds: on the round's
+commit, before the next round starts, as the repair rounds above and the
+delivery re-drive's rounds (*Delivery re-drive*) are. When the run has held-out sets, a final-conformer
+round that committed, once its tree is clean and its protected-path and
+clobber checks pass, has the sets evaluated on its commit and compared with
+their verdict on its start. A case failing on the commit that passed on the
+start (`_acceptance_broken_cases`, the repair round's count) rolls the round
+back to its start through the one restore, with the reason "broke
+previously passing held-out case(s)"; the round's post-measurement and
+merge checks are not run, since they would describe a tree that no longer
+exists. The next round starts from the restored tree with the inputs the
+rolled-back round had — its measurement of that tree included, the tree
+being the same — and nothing of the evaluation, which never reaches a fixer
+(I3). A failing case is already confirmed under B\* by the evaluation itself
+(every rerun failed); passing on the start is a pass. The start's verdict
+is measured once: the pass's start is evaluated when its first round
+commits, a kept round's commit verdict is the next round's start verdict,
+and a rolled-back round's start verdict is still the next round's.
 
-It is a rollback, not a note handed back, because nothing after the
-conformer could take a note: its loop has ended, and the next fixer is the
-gate's own repair, which is shown only the shown sets' failing names, never
-what broke them (I3). Rolled back, the cases pass again on the tree the
-repair starts from, and only what still fails is repaired. What it costs:
-the culprit's other work in that round and the rounds after it — fixes to
-merge checks, or to the unmet items and solution defects it was handed.
-Those come back to the run through the routes that already own them: the
-delivery re-drive drives the conformer's `residual_defects` and every unmet
-item detection confirms on the tree that ships. A pass whose failing cases
-also fail on its start pays one more evaluation, on the start; a culprit
-search pays one per committing round after the first; a pass whose sets
-all pass at its end pays nothing.
+It used to be decided after the pass, from the gate: the pass recorded each
+round's start, the gate walked the rounds for the first that broke a case,
+and reset staging to that round's start — taking every round after it,
+built on its commit, with it. In run b15-1009 (leerie 0.113.206) round 0
+broke two cases; rounds 1 and 2, about 1h42m of conformer work and scoped
+test runs, ran on its commit, and the post-pass rollback threw them away
+with their fixes to the merge checks, unmet items and solution defects they
+were handed, which the delivery re-drive then had to start again. One
+held-out evaluation on round 0's commit, about 8 minutes, would have rolled
+round 0 back before round 1 started. Checked in the round, a break costs
+only the round that made it.
+
+What it costs: one evaluation per committing round, plus one on the pass's
+start; a pass whose rounds commit nothing pays nothing. The gate's first
+measurement of the pass's end is the last round's verdict, taken from the
+record (*A finished verdict is reused only on the commit it was measured
+on*), so the end is not measured twice.
 
 Held-out repair rounds that regress a met item are a different rule (the
 next one): the probe that shows it does not exist when the round runs —
@@ -30426,9 +30434,8 @@ as a new defect.
 Moving the one final conformance after the last committing step, so that
 it is decided once, cannot replace this. The pass feeds the steps that
 move the tree. The re-drive is the only fixer of a residual defect and
-drives `_final.residual_defects`, so it needs them before it runs. The
-held-out gate's conformer-flip check reads the pass's `round_starts` and
-`end_sha` before its repair rounds. And the pre-pass's unmet items and the
+drives `_final.residual_defects`, so it needs them before it runs. And the
+pre-pass's unmet items and the
 review's findings have the pass as their first fixer. A pass moved after
 the re-drive either still commits, and then every verdict after it (the
 items' judge and falsifier, the held-out sets, the merge checks, the diff,

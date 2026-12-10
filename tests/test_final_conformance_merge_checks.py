@@ -81,7 +81,8 @@ def test_new_diagnostic_is_handed_to_the_first_round_and_fixed_there(
     assert "src/a.txt: lint/style WARN fresh" in prompts[0]
     final = st.data["ci_parity"]["final"]
     assert final["unmet"] == []
-    assert final["sha"] == st.data["conformance"]["_final"]["end_sha"]
+    assert final["sha"] == _run(
+        leerie._branch_head_sha(str(env["staging"])))
 
     # The post-detection pass on the unmoved tree reads the record and runs
     # nothing.
@@ -102,7 +103,7 @@ def test_a_check_still_red_keeps_the_loop_going(leerie, warned, monkeypatch):
     assert all("src/a.txt: lint/style WARN fresh" in p for p in prompts)
     assert st.data["ci_parity"]["final"]["unmet"] == []
     assert (st.data["ci_parity"]["final"]["sha"]
-            == st.data["conformance"]["_final"]["end_sha"])
+            == _run(leerie._branch_head_sha(str(env["staging"]))))
 
 
 def test_no_merge_check_red_no_section(leerie, warned, monkeypatch):
