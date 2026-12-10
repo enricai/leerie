@@ -14517,3 +14517,22 @@ no sets, or no committing round, evaluates nothing.
 pins that the reset's target is on disk as `rewind` when the reset runs. Three
 of the five fail on the base commit; disabling the rollback (`if False and
 broken`) fails two.
+
+## A test-outcome part answers no checklist entry, in the asking as in the vote (#1046)
+
+The entry-by-entry asking (`_sample_entries`) counted an entry answered by a
+part typed `test_outcome`, which the screen (`_drop_test_outcome_parts`) then
+dropped: the item's text entry was never asked again and the item read
+`unknown` ("0 still unanswered" beside "uninspected even when re-asked").
+`tests/test_delivery_decisions.py` (3 tests) pins DESIGN §8 *Each item carries
+a numbered checklist* through `_is_test_outcome_part`, the one definition both
+read. Two drive the real `_delivery_judge_unmet` on a real git tree, only
+`claude_p` stubbed: a judge typing the item's entry `test_outcome` in a
+two-entry call and `static` when asked it alone is asked `[[0, 1], [0]]` and
+the item is judged (not in `not_inspected`, no unmet); a judge typing it
+`test_outcome` every time is asked it alone round after round, every sample
+logs `1 still unanswered`, and the item is `not_inspected: [0]`. The third
+asserts `_delivery_answered_entries` returns `{2, 3}` (with and without a tree)
+for a verdict whose entries 0 and 1 are answered only by `test_outcome` parts,
+the set `_drop_test_outcome_parts` keeps. All three fail on the
+base commit, and removing the skip from `_delivery_answered_entries` fails all 3.

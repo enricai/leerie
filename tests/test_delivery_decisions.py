@@ -597,3 +597,114 @@ def test_entries_a_round_leaves_are_asked_in_smaller_calls(
     assert unmet == []
     assert 0 not in (routing.get("not_inspected") or [])
     assert details.get(0, {}).get("unmet_votes", 0) == 0
+
+
+def _outcome_typed_run(leerie, tmp_path, monkeypatch, outcome_on,
+                       ) -> tuple[list[list[int]], list, dict]:
+    """#1046's shape on the real `_delivery_judge_unmet`, only `claude_p`
+    stubbed: an item with no declared parts (its text is checklist entry 0)
+    and one hunk (entry 1). The judge answers every entry it is shown
+    `met` with a citation that verifies; entry 0's part is typed
+    `test_outcome` whenever `outcome_on(asked)` says so."""
+    tree = tmp_path / "one"
+    tree.mkdir()
+    _git(tree, "init", "-q")
+    (tree / "n.py").write_text("alpha_one = 1\nbeta_two = 2\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-qm", "base")
+    base = _git(tree, "rev-parse", "HEAD")
+    (tree / "n.py").write_text("alpha_one = 1\nxray_nine = 9\nbeta_two = 2\n")
+    _git(tree, "commit", "-qam", "final")
+    st = leerie.State(tmp_path / ".leerie", "one")
+    st.data = {"task": "t", "worker_count": 0, "required_items": [ITEM],
+               **per_repo(base_sha=base)}
+    st.save()
+    shown: list[list[int]] = []
+
+    async def fake(**kw):
+        if kw["schema_key"] == "delivery_enumerator":
+            return {"sets": [{"item_index": 0, "checklist_index": 0,
+                              "over": "run_decisions", "set": "s",
+                              "members": [], "searches": []}]}
+        asked = [int(x) for x in re.findall(r'"checklist_index": (\d+)',
+                                            kw["user_prompt"])]
+        shown.append(asked)
+        parts = []
+        if 0 in asked:
+            parts.append({"requirement": "item",
+                          "kind": ("test_outcome" if outcome_on(asked)
+                                   else "static"),
+                          "status": "met", "checklist_index": 0,
+                          "cites": [{"path": "n.py", "line_start": 1,
+                                     "line_end": 1, "quote": "alpha_one = 1"}]})
+        if 1 in asked:
+            parts.append({"requirement": "h", "kind": "static",
+                          "status": "met", "checklist_index": 1,
+                          "cites": [{"path": "n.py", "line_start": 2,
+                                     "line_end": 2, "quote": "xray_nine = 9"}],
+                          "decisions": []})
+        return {"verdicts": [{"item_index": 0, "met": True, "evidence": "e",
+                              "parts": parts}]}
+    monkeypatch.setattr(leerie, "claude_p", fake)
+    routing: dict = {}
+    unmet, _, _ = asyncio.run(leerie._delivery_judge_unmet(
+        "t", [ITEM], tree, st, dict(leerie.DEFAULT_CAPS), MODELS, EFFORTS,
+        "pre", item_details={}, routing=routing))
+    return shown, unmet, routing
+
+
+def test_an_entry_answered_only_by_a_test_outcome_part_is_asked_again(
+        leerie, tmp_path, monkeypatch):
+    """#1046: the judge answers the item's own entry only with a part typed
+    `test_outcome`, which the screen drops. The asking must count that
+    entry unanswered too, so it asks it again — here alone, where the judge
+    answers it with a part it owns — and the item is judged, never left
+    uninspected for want of a re-ask."""
+    shown, unmet, routing = _outcome_typed_run(
+        leerie, tmp_path, monkeypatch, lambda asked: asked != [0])
+    assert shown[:2] == [[0, 1], [0]]
+    assert unmet == []
+    assert 0 not in (routing.get("not_inspected") or [])
+
+
+def test_an_entry_only_ever_answered_as_a_test_outcome_is_asked_to_the_bound(
+        leerie, tmp_path, monkeypatch, capsys):
+    """#1046: a judge that types the item's own entry `test_outcome` every
+    time is asked it again round after round, and the sample's log names it
+    still unanswered — the asking and the vote agree — before the item is
+    left `unknown` for a person."""
+    shown, unmet, routing = _outcome_typed_run(
+        leerie, tmp_path, monkeypatch, lambda asked: True)
+    out = capsys.readouterr()
+    out = out.out + out.err
+    said = re.findall(r"sample \d+: item 0's 2 entries asked over (\d+) "
+                      r"round\(s\), (\d+) still unanswered", out)
+    assert len(said) == 3 and all(u == "1" for _, u in said)
+    rounds = int(said[0][0])
+    assert 1 < rounds <= int(leerie.DEFAULT_CAPS["d1_pack_items"])
+    assert shown[:rounds] == [[0, 1]] + [[0]] * (rounds - 1)
+    assert unmet == []
+    assert routing.get("not_inspected") == [0]
+
+
+def test_a_test_outcome_part_answers_no_entry(leerie, tmp_path):
+    """The one definition of an answered entry (#1046): a verified `met` or
+    an `unmet` part answers its entry; a part typed `test_outcome` answers
+    none, whatever its status or citations."""
+    tree, _ = _tree(tmp_path)
+    cite = _cite(1, "def make():")
+    v = {"item_index": 0, "met": True, "parts": [
+        {"kind": "test_outcome", "status": "met", "checklist_index": 0,
+         "cites": [cite]},
+        {"kind": "test_outcome", "status": "unmet", "checklist_index": 1,
+         "cites": []},
+        {"kind": "static", "status": "met", "checklist_index": 2,
+         "cites": [cite]},
+        {"kind": "behavioral", "status": "unmet", "checklist_index": 3,
+         "cites": []}]}
+    entries = [{"checklist_index": j, "part": "p"} for j in range(4)]
+    assert leerie._delivery_answered_entries(v) == {2, 3}
+    assert leerie._delivery_answered_entries(
+        v, tree, "", {}, entries) == {2, 3}
+    assert [p["checklist_index"] for p in
+            leerie._drop_test_outcome_parts(v, owns=True)["parts"]] == [2, 3]
