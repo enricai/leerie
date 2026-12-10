@@ -24255,7 +24255,11 @@ round's own start as the base side. A case that fails only after the round
 rolls it back (`_roll_back_round`), the reason naming the case, unless the
 task's own words contradict it (*Every broken pinned case is judged against
 the task before anything restores it*, below). A case an
-earlier round already broke is not this round's. And once more on the tree
+earlier round already broke is not this round's. In the final conformance
+pass, every file, against the run's base, on each tree its rounds start from
+and leave, so a broken case is that pass's feedback (§9 *An existing test's
+base-form verdict reaches the final conformer*; #1078). Before the delivery
+re-drive, on the tree it starts from. And once more on the tree
 that ships, after the last refresh of the failing-test-ID diff and before the
 outcome, every file, against the run's base. There a failing case makes the run
 `unconverged` with a typed `existing_behaviour_changed` reason naming each case,
@@ -24290,7 +24294,11 @@ classification only if it is still pending, the rulings and the judges from
 state (each judge verdict is saved as it is given and reused for the same
 case, *Every broken pinned case is judged against the task before anything
 restores it*, below). A record is never replaced by another measurement of
-the commit it describes; only one that raised is measured again. Until #709
+the commit it describes; only one that raised is measured again, and one
+taken without an unchanged file a later call runs (*A file the run left as
+the base had it is its own base form*; the record keeps the files it ran) is
+measured again for that call (#1078: the final pass takes the commit's
+record before the test-ID diff naming such files is refreshed). Until #709
 the record was written once, after every consumer: a pause during the judges
 left nothing on disk, and the resume measured the same commit again — about
 40 minutes each time — and replaced the earlier record with one that
@@ -31109,6 +31117,46 @@ already paid once. It is not lint-specific: any gate only CI parity runs
 The per-subtask passes are unchanged: their reference is the subtask's
 own start, not the base the merge checks compare with, and the final pass
 still reads every subtask's commits.
+
+**An existing test's base-form verdict reaches the final conformer.**
+*Decided 2026-12-10, from issue #1078 (a finished run's telemetry audit).*
+The invariant above is not about merge checks: **every check whose verdict
+can make the run `unconverged` is feedback to the last fixer that can change
+the tree before that tree is read.** The base-form check of the existing
+tests (§8 *What an existing test pins on the base holds on the tree that
+ships*, `existing_behaviour_changed`) broke it the same way. On the audited
+run a wave-1 commit changed an enumeration's output order and edited an
+existing test's expected data to match; every later test measurement ran the
+edited file, which passes. The final pass, the acceptance gate with two
+repair rounds and delivery detection all read that tree with no base-form
+verdict, and the first one was taken after detection, about 1 h 45 min after
+the commit. Restoring the case then took a delivery re-drive round from the
+subtasks' shared budget (§8 *Delivery re-drive*), so the round a later defect
+needed was gone and the run ended `unconverged` on it. So the final pass runs
+the base-form check — the same check, with its cause classification, its
+questions and its task-contradiction judges — on the tree each round starts
+from and on the tree each round leaves. Every broken case the re-drive would
+be handed there (the record's `changed`, less a case whose cause's question
+is open or whose run form fails its check) is handed to the round with the
+command that reads the original test and each case's failure, as a red axis
+is, and keeps the loop going: the loop ends early only when no such case is
+left either. A case the task requires changing never reaches a round: the
+judges moved it out first. The measurement is the commit's one record (§8
+*The record is saved before anything consumes it*), so a round's end is the
+next round's start and is measured once, and the post-detection check on a
+tree nothing moved since reads it and runs nothing — unless that check also
+runs a file the record did not (a test file the run left as the base had it,
+which the failing-test-ID diff of that tree, refreshed after the pass,
+confirmed newly failing; §8 *A file the run left as the base had it is its
+own base form*), which a record of other inputs cannot answer. The delivery
+re-drive then gets only the base-form work the final pass could not close.
+The cost is one base-form measurement per distinct tree the loop sees (at
+most `conformance_rounds` + 1), and nothing when the run modified and
+deleted no existing test-case file, its record names no broken case and no
+test-ID diff of that tree names a newly failing file the run left
+unchanged. A question a cause raises during the pass is asked when the pass
+ends, with the other questions asked there (§11), before the steps that
+drive what the pass left.
 
 **A stop after execution begins is for a state no step can continue
 from.** Once the first wave starts, a `die()` throws away a run's whole

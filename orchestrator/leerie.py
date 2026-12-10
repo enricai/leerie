@@ -98016,10 +98016,11 @@ _BASE_FORM_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 async def _redrive_base_form_notes(st: "State", staging: Path
                                    ) -> list[dict]:
-    """The re-drive's `base_form_case` notes: one per test file whose cases
-    `existing_behaviour` (`_check_existing_behaviour`, run just before the
-    re-drive) records failing in their base form on staging's tree, with
-    the base commit the worker reads the original from. None when the
+    """The re-drive's `base_form_case` notes, and a final-conformer round's
+    (`_final_base_form_notes`): one per test file whose cases
+    `existing_behaviour` (`_check_existing_behaviour`, run just before)
+    records failing in their base form on staging's tree, with the base
+    commit the worker reads the original from. None when the
     record is of another tree, or raised."""
     rec = _repo_record(st.data).get("existing_behaviour")
     if not isinstance(rec, dict) or rec.get("error") or not rec.get("changed"):
@@ -101188,15 +101189,18 @@ def _redrive_item_history(note: dict, rec: dict, watched: Iterable[dict],
 async def _check_existing_behaviour(leerie_dir: Path, st: "State",
                                     caps: dict, models: dict,
                                     efforts: dict) -> None:
-    """Phase 5's last measurement before the outcome (DESIGN §8 *What an
-    existing test pins on the base holds on the tree that ships*): every
-    test-case file the base had and the tree that ships modified or deleted,
+    """Phase 5's last measurement before the outcome, and the final
+    conformance's on each tree a round starts from and leaves (DESIGN §8
+    *What an existing test pins on the base holds on the tree that ships*;
+    §9 *An existing test's base-form verdict reaches the final conformer*):
+    every test-case file the base had and the tree that ships modified or deleted,
     and the file of every case the run's record names broken
     (`_base_form_recorded_files`), run in its base form against that tree and confirmed under B* against
     the base (`_base_form_regressions`), recorded as `existing_behaviour`
-    with the tree it measured, and saved before any worker reads it (DESIGN
-    §8 *The record is saved before anything consumes it*): reused on the
-    tree it already describes, where a resume continues with the first
+    with the tree it measured and the unchanged files it ran (`also`), and
+    saved before any worker reads it (DESIGN §8 *The record is saved before
+    anything consumes it*): reused on the tree it already describes when its
+    `also` covers this call's, where a resume continues with the first
     consumer that has no saved answer (`classify_pending` until the
     classification and its questions finish). The decider reads it; a
     check that raised is recorded as unmeasured, never as a pass. A failing case whose cause is a change the run made is a
@@ -101212,20 +101216,26 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     if not base:
         return
     tree_sha = await _view_tree_sha(st, staging) or ""
+    also = _unchanged_new_failure_files(st, tree_sha)
     rec = _repo_record(st.data).get("existing_behaviour")
+    # The record answers a call of the same inputs: the tree, and the
+    # unchanged files it ran. The final pass takes the commit's record
+    # before the test-ID diff naming them is refreshed (#1078).
     if not (isinstance(rec, dict) and tree_sha
-            and rec.get("tree_sha") == tree_sha and not rec.get("error")):
+            and rec.get("tree_sha") == tree_sha and not rec.get("error")
+            and set(also) <= set(rec.get("also") or ())):
         try:
             rec = await _base_form_regressions(
                 st, caps, staging, base, label="existing-behaviour",
                 log_path=_logs_dir(st.run_dir) / "existing-behaviour.log",
-                also=_unchanged_new_failure_files(st, tree_sha))
+                also=also)
         except Exception as e:
             rec = {"error": f"{type(e).__name__}: {e}"[:300], "changed": [],
                    "unmeasured": [], "unsupported": []}
             log(f"phase 5: existing-behaviour check raised {rec['error']} — "
                 "recorded as unmeasured")
         rec["tree_sha"] = tree_sha
+        rec["also"] = sorted(also)
         if rec.get("changed") and not rec.get("error"):
             rec["classify_pending"] = True
         # Saved before any worker reads it: a stop during the classification
@@ -107506,7 +107516,9 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
                             extra_findings: list[tuple[str, dict]] | None
                             = None,
                             tree_sha: str | None = None,
-                            ci_unmet: list[dict] | None = None) -> list[str]:
+                            ci_unmet: list[dict] | None = None,
+                            base_form: list[dict] | None = None
+                            ) -> list[str]:
     """The user prompt of one final-conformer round (DESIGN §9, final-tree
     pass), as lines: `_run_final_conformance`'s rounds and its re-decision
     on the tree that ships (`_redecide_final_defects`) build it here, so the
@@ -107546,6 +107558,8 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
         up.append(defect_feedback)
     if ci_unmet:
         up.append(_format_ci_unmet_feedback(ci_unmet))
+    if base_form:
+        up.append(_format_base_form_feedback(base_form))
     return up
 
 
@@ -107574,6 +107588,45 @@ def _format_ci_unmet_feedback(unmet: list[dict]) -> str:
                     f"{t.get('final')}% (base {t.get('base')}%, "
                     f"minimum {t.get('min')}%)")
     return "\n".join(lines)
+
+
+def _format_base_form_feedback(notes: list[dict]) -> str:
+    """The existing tests failing in their base form on the tree a
+    final-conformer round starts from (`base_form_case` notes,
+    `_redrive_base_form_notes`), each with the command that reads the
+    original and each case's failure (DESIGN §9 *An existing test's
+    base-form verdict reaches the final conformer*)."""
+    lines = ["EXISTING TESTS FAILING IN THEIR BASE FORM ON THIS TREE: each "
+             "test file below is one the repository had before this run, "
+             "which this run changed or deleted. Run in its ORIGINAL form "
+             "against this tree, the cases listed fail: behaviour the "
+             "repository pinned is gone. Make them pass as the original "
+             "test wrote them while every required item of the task stays "
+             "met, by changing the production code. Each test file listed "
+             "here you may only put back exactly as the original has it; "
+             "editing it otherwise cannot make these cases pass, since the "
+             "check runs the original. To check, write the original over the file (its "
+             "command, redirected) and run it with the repository's test "
+             "command."]
+    for n in notes:
+        lines.append(f"- {n.get('file')} — original: "
+                     f"`git show {n.get('base')}:{n.get('file')}`")
+        for c, m in list(zip(n.get("cases") or [],
+                             n.get("messages") or []))[:_REDRIVE_CASES_MAX]:
+            lines.append(f"    {c}: {' '.join(str(m).split())}")
+    return "\n".join(lines)
+
+
+async def _final_base_form_notes(leerie_dir: Path, st: State, caps: dict,
+                                 models: dict, efforts: dict,
+                                 staging: Path) -> list[dict]:
+    """The base-form cases a final-conformer round is handed, of the tree
+    it reads: the commit's one base-form record (`_check_existing_behaviour`)
+    and the notes the re-drive would take from it
+    (`_redrive_base_form_notes`; DESIGN §9 *An existing test's base-form
+    verdict reaches the final conformer*)."""
+    await _check_existing_behaviour(leerie_dir, st, caps, models, efforts)
+    return await _redrive_base_form_notes(st, staging)
 
 
 def _unmet_items_of_repo(leerie_dir: Path, unmet: list[dict],
@@ -107784,6 +107837,10 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # §9 *A merge check's verdict reaches the final conformer*): measured on
     # each tree a round starts from and leaves, as a red axis is.
     ci_unmet: list[dict] = []
+    # The existing tests failing in their base form on the tree the round
+    # reads (DESIGN §9 *An existing test's base-form verdict reaches the
+    # final conformer*): measured with the merge checks, handed as they are.
+    base_form: list[dict] = []
 
     async def _settle_round() -> None:
         nonlocal open_label
@@ -107825,6 +107882,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # The commit's one record: the previous round's end is this round's
         # start, measured once.
         ci_unmet = await _run_ci_parity_final(leerie_dir, st, caps)
+        base_form = await _final_base_form_notes(
+            leerie_dir, st, caps, models, efforts, staging)
 
         # An unmeasured (timed-out) axis is no work for a conformer: with
         # nothing else asking for a round, none starts (the shared
@@ -107834,7 +107893,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 and not (_contract_gate.get("verdict") == "unmet")
                 and not shown_findings
                 and not defect_feedback and not blt_feedback
-                and not ci_unmet
+                and not ci_unmet and not base_form
                 and not _conformance_round_needed(pre, clean_baseline)):
             skipped_round = True
             warnings.append(
@@ -107858,7 +107917,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             unmet_required_items,
             _gate_contract if _gate_contract.get("verdict") == "unmet"
             else None, blt_feedback, defect_feedback, tree_sha=pre_tree,
-            ci_unmet=ci_unmet)
+            ci_unmet=ci_unmet, base_form=base_form)
 
         try:
             st.bump_workers(caps)
@@ -108065,6 +108124,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         round_axes = post
         post_stamp = await _view_tree_sha(st, staging)
         ci_unmet = await _run_ci_parity_final(leerie_dir, st, caps)
+        base_form = await _final_base_form_notes(
+            leerie_dir, st, caps, models, efforts, staging)
         res = _apply_measured_axes(res, post)
         last_res = res
         regressions = _round_axis_regressions(pre, post)
@@ -108130,7 +108191,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         open_defects = ([] if skip_completeness
                         else _actionable_solution_defects(res))
         if (_conformance_clean(res, clean_baseline) and not regressions
-                and not open_defects and not ci_unmet):
+                and not open_defects and not ci_unmet and not base_form):
             break
         defect_feedback = (_format_final_defects_note(open_defects)
                            if open_defects else None)

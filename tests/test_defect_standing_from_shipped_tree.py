@@ -210,10 +210,14 @@ def _redrive_judged_after(leerie, monkeypatch, w, models, efforts) -> None:
 
 
 def _finalize_tail(leerie, w, wk, models, efforts):
-    """`_run_phases`' order after the last step that commits: the stop, the
-    re-decision, the stop for what its resolver left open, the review the PR
-    shows, the outcome."""
+    """`_run_phases`' order after the last step that commits: the existing
+    tests' base forms on the tree that ships (the final pass took its own
+    record of an earlier tree, #1078), the stop, the re-decision, the stop
+    for what its resolver left open, the review the PR shows, the
+    outcome."""
     n0 = len(wk.calls)
+    asyncio.run(leerie._check_existing_behaviour(w.dir, w.st, w.caps, models,
+                                                 efforts))
     leerie._stop_for_intent_questions(w.st)
     leerie._apply_shipped_set_aside_answers(w.st)
     asyncio.run(leerie._redecide_final_defects(w.dir, w.st, w.caps, models,
