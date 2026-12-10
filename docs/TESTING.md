@@ -10863,11 +10863,27 @@ file a build entry opens, a mode change, a deletion and a tree whose opens were
 not recorded each run whole, and the recorded reads are asserted to hold the
 opened path (`test_ledger_reads`), not only the outcome. The pieces are pinned
 over real git: `_raw_diff_paths` (an edit, a mode change, a deletion, an
-addition), `_change_reach`'s `unread` (only that path leaves unknown, a runner
+addition; the deletion alone in its `deleted` set, #1024), `_change_reach`'s
+`unread` (only that path leaves unknown, a runner
 configuration stays, an unreadable graph ignores it) and `_ledger_record`'s
 join/replace/unknown rule. On origin/main 10 of its 14 fail (the four that pass
 are the whole-run cases); with the `unread` skip in `_change_reach` undone, 3;
 with an unreadable graph left to honour `unread`, 1.
+
+`tests/test_deleted_test_case_reach.py` (DESIGN §8 *A deleted path's reach is
+read on the tree that still holds it*, #1024) extends the same `Run` with a test
+case present on the tree measured whole, then deleted: nothing runs and all
+four other files are carried from that tree (`carried` names it); beside a
+`leaf.py` edit only `tests/test_leaf.py` runs and three are carried. A deleted
+case another test names by basename, one on a tree whose opens were not
+recorded, and one deleted with a source each run whole. `_lone_deleted_cases`
+is pinned over real git: of a lone case, a case another test names, a case
+another test imports, a deleted source, a deleted data file and a path the
+tree does not hold, only the lone case is kept; a case naming itself stays
+lone; a test listing `tests/*.py` makes it reached. On origin/main 3 of its 6
+fail (the two carry cases by assertion, the unit test because the function
+does not exist there); the three whole-run controls pass. With `gone = set()`
+in `_carried_selection`, 2 fail (the two carry cases).
 
 `tests/test_comment_only_source_reach.py` (DESIGN §8 *A change to a source
 file's comments alone, with nothing moved, reaches none of its importers when

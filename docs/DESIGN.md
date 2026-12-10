@@ -21278,7 +21278,9 @@ them; the runner opened them), a fixture a test read, every source of a language
 leerie has no graph for, which its toolchain opens, so a Go or Rust repository
 keeps running whole on every tree whose sources differ — or one added, deleted
 or changed in mode (a lookup by name opens nothing a watch can see: a runner
-finding a new configuration file, an install a new manifest), or when the
+finding a new configuration file, an install a new manifest; a deleted test
+case nothing reached on the measured tree excepted, *A deleted path's reach is
+read on the tree that still holds it* below), or when the
 tree's opens were not all seen (a watch the kernel could not give, a queue that
 overflowed, a tree that is no committed view, a result entered before opens
 were recorded), or an import graph cannot be read (what was opened is kept
@@ -21305,6 +21307,23 @@ read for that reason (#605). A test that names a directory whole, or a glob
 (§9 *A test that names a directory whole lists it*), is reached by every
 change under that directory or matching that glob, whatever it imports;
 reaching it makes no changed path's reach known (#670).
+
+**A deleted path's reach is read on the tree that still holds it.** The tree
+a result was measured on holds every path deleted since, and its import
+graph, its tests' text and its listers say what reached each one there. A
+deleted test case file that nothing reached on that tree — no file imports
+it, no test file or helper names its basename, no test lists it, and it is no
+runner's configuration — reaches no other test: deleting it takes away its
+own results and nothing else, as an edit to a test case reaches the case
+itself and what reaches it. Every other file keeps its answer from that tree.
+Any other deleted path is still of unknown reach from it: a source, helper,
+data or configuration file (whose absence a lookup by name can find, which no
+watch sees), a test case something there reached, a path the tree's graph
+does not hold, or any path on a tree whose opens were not all seen. *Learned
+2026-12-10 (#1024): a final conformer deleted a test case file the run had
+added, which nothing imported, named or listed. Every ledger tree answered
+for nothing, and the closure re-ran all 325 files of the scoped set (2733 s),
+about 136 of them only because of the deletion.*
 
 **A change to a source file's comments alone, with nothing moved, reaches
 none of its importers when the file's own tests agree.** *Learned 2026-12-09

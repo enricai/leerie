@@ -60550,13 +60550,15 @@ def _all_carried_result(cmd: str, selection: dict) -> dict:
                         "each carried from the tree it passed on")}
 
 
-def _raw_diff_paths(out: str) -> tuple[list[str], set[str]]:
+def _raw_diff_paths(out: str) -> tuple[list[str], set[str], set[str]]:
     """The paths of a `git diff --raw --no-renames -z` listing (mechanical
-    CLI output: `:<mode> <mode> <sha> <sha> <status>` then the path), and
-    those whose change is to content alone: status `M`, both modes equal."""
+    CLI output: `:<mode> <mode> <sha> <sha> <status>` then the path), those
+    whose change is to content alone (status `M`, both modes equal), and
+    those deleted (status `D`)."""
     parts = out.split("\0")
     paths: list[str] = []
     edited: set[str] = set()
+    deleted: set[str] = set()
     for meta, path in zip(parts[0::2], parts[1::2]):
         fields = meta.lstrip(":").split()
         if not path or len(fields) < 5:
@@ -60564,7 +60566,9 @@ def _raw_diff_paths(out: str) -> tuple[list[str], set[str]]:
         paths.append(path)
         if fields[4] == "M" and fields[0] == fields[1]:
             edited.add(path)
-    return paths, edited
+        elif fields[4] == "D":
+            deleted.add(path)
+    return paths, edited, deleted
 
 
 async def _carried_selection(st: "State", tree: str, tree_sha: str,
@@ -60608,7 +60612,7 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
             log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
                 "nothing — its diff to this tree cannot be read")
             return None
-        changed, edited = _raw_diff_paths(got.stdout)
+        changed, edited, deleted = _raw_diff_paths(got.stdout)
         if measured == newest_first[0]:
             new_cases.update(c for c in changed
                              if _is_test_case_file(c, globs)
@@ -60631,7 +60635,14 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
                              c, _git_blob_bytes(tree, measured, c),
                              _git_blob_bytes(tree, tree_sha, c))}
                         if agreed else set())
-        reached, unknown = _change_reach(tree, head, changed, globs,
+        # A deleted test case nothing reached on `measured`, the tree that
+        # still holds it, reaches only itself (DESIGN §8 *A deleted path's
+        # reach is read on the tree that still holds it*).
+        gone = (_lone_deleted_cases(tree, measured, deleted, globs)
+                if opened is not None else set())
+        reached, unknown = _change_reach(tree, head,
+                                         [c for c in changed
+                                          if c not in gone], globs,
                                          unread=unread,
                                          comment_only=comment_only,
                                          agreed=agreed)
@@ -60640,7 +60651,7 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
                 f"nothing — nothing says what {len(unknown)} changed "
                 f"path(s) can reach: {', '.join(unknown[:5])}")
             return None
-        return reached
+        return reached | gone
 
     # A command with no list of its own runs the files the ledger holds and
     # any test case new since the newest measured tree, which no run could
@@ -72347,6 +72358,52 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
     for g in graphs:
         reached |= set(_tree_listers(g, changed, globs))
     return reached, unknown
+
+
+def _lone_deleted_cases(repo: str | Path, base: str, deleted: Iterable[str],
+                        globs: list[str] | None = None) -> set[str]:
+    """The test case files of `deleted` that nothing reached at `base`, the
+    tree that still holds them (DESIGN §8 *A deleted path's reach is read on
+    the tree that still holds it*): held by an import graph there, no
+    runner's configuration, imported by no file, named by basename by no
+    other test file or helper, listed by no other test case. Each reaches
+    only itself. Empty when any graph at `base` cannot be read. Never
+    raises."""
+    cases = [c for c in deleted if isinstance(c, str) and c
+             and _is_test_case_file(c, globs)
+             and not any(_is_runner_config(c, r)
+                         for r in _RUNNER_CONFIG_GLOBS)]
+    if not cases:
+        return set()
+    graphs = []
+    for build in (_js_source_graph, _py_source_graph):
+        try:
+            graphs.append(build(repo, base))
+        except Exception as e:
+            log(f"  change reach: import graph unreadable at {base[:12]} "
+                f"({type(e).__name__}: {e})")
+            return set()
+    text: dict[str, str] = {}
+    support: set[str] = set()
+    importers: dict[str, set[str]] = {}
+    for g in graphs:
+        text.update(g.get("src") or {})
+        support |= set(g.get("support") or ())
+        for k, v in (g.get("importers") or {}).items():
+            importers.setdefault(k, set()).update(v)
+    test_side = [p for p in text if p in support or _is_test_file(p, globs)]
+    listed: set[str] = set()
+    for g in graphs:
+        for t, hit in _tree_listers(g, cases, globs).items():
+            listed |= hit - {t}
+    lone: set[str] = set()
+    for c in cases:
+        base_name = os.path.basename(c)
+        if (c in text and not importers.get(c) and c not in listed
+                and not any(p != c and base_name in text[p]
+                            for p in test_side)):
+            lone.add(c)
+    return lone
 
 
 def _near_test_files(repo: str | Path, rev: str, changed: Iterable[str],
