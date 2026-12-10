@@ -31898,8 +31898,22 @@ confirm serves a base rerun from this history instead of running it when
 every candidate it would rerun has a history that **agrees** (one status
 across every kept rerun) and still has a kept rerun this confirm has not
 used. Each kept rerun is used at most once per confirm. When any candidate is
-short, the base side really reruns, and that rerun is kept too. The final
-side is never served: every confirm reruns it `k` times, fresh.
+short, the base side really reruns, and that rerun is kept too.
+
+The final side is kept the same way. A final tree is as immutable as a base
+commit: what a final rerun measures is the committed tree the run's branch
+holds, so the argument above holds for it unchanged. Each final rerun that
+produced a report is kept per candidate under the final tree, the test
+command, the substitutions and the final side's removals, and a later confirm
+of that tree, against any base, serves a final rerun from that history under
+the same agreement rule: one status across every kept rerun, each used once
+per confirm, a mixed history re-drawn. So a candidate whose final reruns
+agree is not rerun on the same tree for a second base (the shipping diff's
+base after a repair round's start, #1066), and a flaky one, whose final
+history is mixed, is re-drawn exactly as before: reuse can no more pin a real
+regression as `resource_affected` from the final side than from the base.
+`new` still needs every final rerun the confirm counts to fail, served or
+fresh.
 
 A history that does not agree is unsettled, and is never reused. Its
 candidates are re-drawn on every confirm, exactly as before. This is what
@@ -31909,7 +31923,7 @@ as `resource_affected` for the rest of the run. And a history that agrees
 gives the confirm the same evidence a fresh draw would. A base is immutable,
 so a candidate that passed every kept rerun is one a fresh draw passes too,
 unless it is flaky, which a fresh draw of `k` would miss with the same
-probability. `new` still needs every one of this confirm's `k` fresh final
+probability. `new` still needs every one of this confirm's `k` final
 reruns to fail. Base reruns now add up across rounds, so a candidate a single
 budget could not settle settles over several, each round paying only the
 shortfall. The history rests on the same per-test assumption as the memo
@@ -31918,6 +31932,38 @@ its rerun process. Where that assumption fails, a mixed history is the
 visible sign, and it is re-drawn. A sized confirm still sizes each pass as a
 full base/final pair, so a served base leaves budget over. Later passes use
 it, because they are sized on the time actually left.
+
+**A B\* question already answered is not asked again.** A run asks some B\*
+questions twice: the acceptance repair round's ratchet confirms its tree's
+new failures against the round's start, and the gate-wide check of the
+repaired tree's test axis then confirms the same failures on the same tree
+against the same start, with the same command, minutes later (#1066). Kept
+reruns alone do not remove the second ask: a candidate whose evidence was
+mixed, the very one B\* calls `resource_affected`, has a mixed history, which
+is re-drawn. So a candidate's B\* verdict is kept too, under the whole
+question: the base commit, the final tree, the test command, the
+substitutions and both sides' removals. A later confirm asking that exact
+question of that candidate reads the kept verdict, and neither side reruns
+it, as long as the verdict was reached on at least the `k` pairs a confirm now
+needs; one reached on fewer answers a smaller question, and is asked again.
+Only a verdict a complete confirm reached is kept: `k` finished pairs, every
+rerun with a report, and one of `new`, `pre_existing` or
+`resource_affected`. A verdict the budget cut short, a candidate no rerun
+measured and one with no base checkout keep nothing, so the next ask measures
+them. The verdict is kept with the counts it was reached on, and a
+`resource_affected` one with its final reruns' failure messages too, so what
+reads them (the intermittent-regression typing, which reads only that class)
+reads the same evidence.
+
+This is not a second chance withheld. The question is identical, so asking it
+again is a second sample of one fixed question, not new evidence about it: B\*
+sizes `k` for one draw per question (Q9), and drawing again until an answer
+changes raises a flaky case's chance of a false `new` by as much as it lowers
+a loaded regression's chance of a false `resource_affected`. The final-test-ID
+diff already reads its previous verdict when the tree and its candidates are
+unchanged, for the same reason; this is that rule for every B\* caller. A
+different base, a different tree, a different command or a different
+base form is a different question, and is asked.
 
 Running one measurement as concurrent shards was measured as the
 alternative and rejected (#556, closed). A runner that carries state across

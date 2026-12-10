@@ -81,6 +81,10 @@ def test_a_regression_confirmed_again_reruns_no_base(leerie, memo_repo,
     assert _history(leerie, st, base, cid) == "p" * k
 
     calls.update(base=0, final=0)
+    # Drop the kept verdict and the final history, so only the base history
+    # can serve (the final side's own memo: tests/test_bstar_final_rerun_memo.py).
+    st.data.pop("bstar_verdict_memo", None)
+    st.data.pop("final_rerun_memo", None)
     v2 = _confirm(leerie, st, base, staging, [cid], id_files)
     # The base side is served from the kept history; the final side is not.
     assert calls == {"base": 0, "final": k}
@@ -110,7 +114,8 @@ def test_a_short_history_pays_only_the_shortfall(leerie, memo_repo,
 
     calls.update(base=0, final=0)
     v = _confirm(leerie, st, base, staging, [cid], id_files, confirm_pairs=3)
-    assert calls == {"base": 2, "final": 3}
+    # The final side's agreeing history pays only its shortfall too.
+    assert calls == {"base": 2, "final": 2}
     assert v["new"] == [cid]
     assert _history(leerie, st, base, cid) == "ppp"
 
