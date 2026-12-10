@@ -82,8 +82,16 @@ def _replay(leerie, tmp_path, monkeypatch, edits, *, ratchet_met=True):
             for v in out["verdicts"]:
                 if v["item_index"] == 0 and FIXED_ADD not in now:
                     v["met"] = False
+                    # Cited on the line that carries the defect, as a judge
+                    # reads it: a cite of `def add(a, b):`, unchanged by
+                    # every edit, would be a split on unchanged lines
+                    # (DESIGN §8 *Reads that split on unchanged lines are a
+                    # reading of the task, asked once*, #809).
                     for part in v["parts"]:
                         part["status"] = "unmet"
+                        part["cites"] = [{"path": "calc.py", "line_start": 2,
+                                          "line_end": 2,
+                                          "quote": "return a - b"}]
         if kw["schema_key"] == "delivery_ratchet" and not ratchet_met:
             for v in out["verdicts"]:
                 v["met"] = False

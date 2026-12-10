@@ -180,9 +180,19 @@ class TestAReadingSettledYesIsNotATradeoff:
         subprocess.run(["git", "-C", str(staging), "commit", "-q",
                         "--allow-empty", "-m", "a later round"], check=True)
 
+        # The later sample is asked against the item's decided reading too
+        # (DESIGN §8 *A sample's own word never skips the item's decided
+        # readings*, #1010): the resolver names it as the same reading.
         calls = _stub(leerie, monkeypatch, st, _pulls_naming(qid),
-                      src=_src(2))
+                      src=_src(2),
+                      resolver={**_answer("yes", task_asks="all"),
+                                "same_reading_as": qid})
         row = _recheck(leerie, st, caps)
+        (q2,) = [k for k, q in st.data["intent_questions"].items()
+                 if k != qid and q.get("source") == "reading"]
+        assert st.data["intent_questions"][q2]["verdict"][
+            "same_reading_as"] == qid
+        assert leerie._intent_decision(st, q2) == "yes"
         call = _one_verdicts_draws(leerie, calls)
         assert (f"READINGS OF ITEM 0 ALREADY DECIDED yes" in
                 call["user_prompt"])

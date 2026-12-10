@@ -8597,7 +8597,9 @@ a probe of different source so each is a fresh draw: a reading the
 resolver settled `yes` on an earlier commit, named by a later draw that
 says `pulls` — the later sample holds, item 0 stays unmet, the pair records
 `drawn_status` `pulls` and `line_settled_by` the reading, and the judge was
-shown the reading (the #925 shape); a draw that found the line stated and
+shown the reading (the #925 shape); that later sample is asked against the
+decided reading too (#1010), the resolver naming it in `same_reading_as`, so
+its question decides `yes`; a draw that found the line stated and
 exact (quote verified) on the kept probe's side (`yields`, so #910
 withdraws nothing and later samples meet the kept probe again) and a later
 draw naming it in `same_line_as` but saying `pulls` — the later sample
@@ -11351,7 +11353,11 @@ the same harness: the real re-drive and acceptance gate, the real falsifier
 gates confirming item 1's probe on the start, and the watch's real B\*
 reruns on pristine checkouts; only `claude_p` and the TS AST facts are
 stubbed, plus one replaced function where a test needs a check to raise or
-time out (named in its docstring).
+time out (named in its docstring). The judge's unmet read of item 0 cites
+`return a - b`, the line that carries the defect: a cite of `def add(a, b):`,
+which no edit changes, is a split on unchanged lines (DESIGN §8 *Reads that
+split on unchanged lines are a reading of the task, asked once*, #809), whose
+question the replay's stub never answers (#1036).
 
 - The incident shape: round 1's kept group makes item 1's probe pass; round
   2 fixes item 0 and breaks item 1 while the ratchet's judge reads it met.

@@ -78,6 +78,32 @@ def test_acceptance_new_files(leerie, repo):
     assert got == ["caf\udce9.txt"]
 
 
+def test_intent_quote_in_a_commit_tree_file_with_a_non_utf8_name(leerie,
+                                                                 repo):
+    """A `history` quote held only by a file under a non-UTF-8 directory
+    holds in the commit's tree (`_intent_quote_in_commit_tree`, #992): the
+    `git grep -z` name reaches `git show` as the bytes git printed. Decoded
+    with `errors="replace"`, the name became U+FFFD, `git show` found no
+    file, and a verbatim quote read as not holding (#1036)."""
+    head = _git(repo, "rev-parse", "HEAD")
+    assert leerie._intent_quote_in_commit_tree(
+        "export const x = 1;", repo, head) is True
+    assert leerie._intent_quote_in_commit_tree(
+        "export const x = 2;", repo, head) is False
+    # Through the resolver's evidence check, at a commit whose patch leaves
+    # the file untouched: only the tree read can find the quote.
+    (repo / "other.txt").write_text("unrelated\n")
+    _git(repo, "add", "other.txt")
+    _git(repo, "commit", "-qm", "an unrelated change")
+    later = _git(repo, "rev-parse", "HEAD")
+    assert "export const x = 1;" not in _git(repo, "show", later)
+    item = {"source": "history", "quote": "export const x = 1;",
+            "locator": later[:12]}
+    assert leerie._verify_intent_evidence(
+        item, task="", task_files=[], files_root=repo, tree=repo,
+        base=later) is True
+
+
 def test_no_z_git_call_decodes_as_text():
     """Every `subprocess.run` of a git argv carrying `-z` goes through
     `_git_z_output` (bytes) instead of `text=True`/`encoding=`."""
