@@ -18908,11 +18908,18 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    (`defect_answers`): `fixed` (its change fixes it, quoting the code that
    now does), `already_fixed` (the tree it started from no longer has it,
    quoting the code that shows so), `not_reproduced` (what it ran, and
-   the code it read), or `not_attempted`. Only an answer to a key the
-   group was handed, of one of those four, is kept; its words are never
-   read. A kept group counts as an attempt at a defect, carried to the
-   next fixer as one that did not fix it, only when it answered `fixed`
-   and the judgment after it reported the defect again: a group that
+   the code it read), `withheld` (it made a change that fixes it, found
+   that change breaks a case leerie enforces — a held-out case, a case of
+   a test this run wrote, a case an existing test pins — and left it
+   uncommitted), or `not_attempted`. Only an answer to a key the group was
+   handed, of one of those five, is kept; its words are never read.
+   `withheld` is not an answer that ends the defect's turn: whether a fix
+   may break such a case is the orchestrator's question, never the
+   fixer's, for a defect exactly as for a probe (rule 4, *A fixer that
+   withholds its change is asked again*). A kept group counts as an
+   attempt at a defect, carried to the next fixer as one that did not
+   fix it, only when it answered `fixed` and the judgment after it
+   reported the defect again: a group that
    answered otherwise, or not at all, never tried it, and telling the next
    fixer "that attempt did not fix it — do not make the same change
    again" of it is false. `fixed`, `already_fixed` and `not_reproduced`
@@ -19274,6 +19281,56 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    last round; the contradiction judge was never asked about that probe,
    and the item ended unmet on the fixer's word that the probe and the four
    cases could not both pass.
+
+   *A fixer that withholds its change is asked again* — for a solution
+   defect exactly as for a probe (#1067). A fixer handed a solution
+   defect may make the fix, run its self-check, see the change break a
+   case leerie enforces (a held-out case, shown or held back; a case of a
+   test this run wrote; a case an existing test pins), and revert. That
+   conflict is the orchestrator's to decide: a held-out break is a
+   measured break of the group's verdict, which rolls it back, records
+   the defect and the broken case as a trade pair and the second such
+   break as a conflict (rule 5), a broken run-written case goes to
+   the intent resolver against the defect (*A solution defect the latest
+   judgment found outranks a test the run wrote*), a broken pinned case
+   to the task-contradiction judge with the defect beside it (rule 8 *A
+   defect's fix that breaks a pinned case is one question*). Every one of
+   them reads only a break a commit made, so a revert keeps the question
+   from all of them, and the defect's one swing (rule 8) is spent with
+   nothing measured. So the fixer says it in a typed answer, `withheld`
+   (rule 1), never only in prose, and a group that leaves HEAD on its
+   start with a handed defect answered `withheld` has withheld the change
+   just as a probe's `breaks_existing_test` alone does: its own session
+   is re-asked, in the same round and on the same charge, within the same
+   `withheld_probe_reasks` bound — one re-ask covering every probe and
+   defect the group withheld — to commit the change without editing,
+   skipping or loosening any test. The re-ask answers the defects again,
+   and its typed answers replace the ones it gave first, so a committed
+   fix reads `fixed` from the fixer itself. The commit is measured like
+   any group's, so the swing is spent by a measured attempt, and a
+   rolled-back one is reprieved once as any rolled-back attempt is (rule
+   8 *A rollback is no verdict on a defect*); only a fixer that still
+   withholds after the bound spends its swing unmeasured, the same bound
+   the probe rule has. `not_attempted` is not re-asked: a fixer that never
+   worked on a defect withheld nothing. The note says the rule where it
+   hands the defect: a change that fixes it is committed even when it
+   breaks such a case, and a `redecision_changes` candidate that also
+   edits a test this run wrote is adopted for its production change only.
+   Measured (#1067, a target repository on 0.113.252): a fixer handed
+   one solution defect, its members' counters spent and the defect
+   driven only by rule 8's never-handed swing, implemented the merge the
+   re-decision's candidate showed, ran its self-check (11/12: a held-out
+   control case and the run-written test pinning the same behaviour
+   failed), ran `git reset --hard HEAD~1` and answered `not_attempted`,
+   its summary saying it reverted because they conflicted. The group
+   recorded `no_change`, no trade pair, no contradiction verdict; the key
+   was spent, the re-decision reported the defect again, and the run
+   ended `unconverged` on the fixer's word. Measured on the real group
+   loop with only the workers stubbed
+   (`tests/test_withheld_defect_reasked.py`): a fix that breaks only a
+   held-out control case, withheld and then re-asked, is rolled back with
+   its pair recorded, the next attempt breaks the same case, and the
+   re-drive ends on a declared conflict naming the defect and that case.
 
    The first form of this rule (lane XC's branch, never released) accepted a
    `contradicts_task` contest whose `task_quote` was verbatim in the task
@@ -20168,6 +20225,20 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    tracked in the repository, the pair is recorded as a contradiction with
    that test — typed PR evidence; the set is never dropped for it: it stays
    failing, measured at the end like every set.
+   A solution defect is a fixed side too, though no set measures it (#1067):
+   a rolled-back group handed solution defects records each against each
+   held-out set file its commit newly broke, shown or held back, as a pair
+   (`(defect key, "<set>:<file>")`, the group's `defect_vs_heldout`).
+   Without it a defect whose only fix breaks a held-out case was rolled
+   back, reprieved once (rule 8) and then simply spent, its trade never
+   named. The same pair met again is a conflict naming the defect and the
+   case: that defect gets no reprieve and is never handed again, as a
+   defect in conflict with an item's probe is not (rule 1, #1034). The
+   pairing is coarse, as the trade rule's own is: a group handed a defect
+   and other work pairs every defect with every held-out break, whichever
+   change made it, so a defect can be stopped by a break its own fix did
+   not cause; it stays a residual defect, and the run's outcome still
+   names it.
 6. *Held-back names.* With four or more valid sets two are held back
    (*Held-out acceptance tests*). Once the shown sets pass — or every shown
    file still failing is the fixed side of a conflict (rule 5), which no

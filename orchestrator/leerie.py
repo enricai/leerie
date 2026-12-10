@@ -365,10 +365,11 @@ DEFAULT_CAPS = {
     # decided, and given back, at once*). Each re-ask is a worker.
     "commit_breach_reasks": 1,
     # How many times a re-drive group's worker that committed nothing and
-    # objected to a probe it was handed only as `breaks_existing_test` is
-    # re-asked — its own session resumed — to commit the change it withheld
-    # (`_withheld_probe_gate`, DESIGN §8 *Delivery re-drive* rule 4). Each
-    # re-ask is a worker, drawn in the group's round.
+    # objected to a probe it was handed only as `breaks_existing_test`, or
+    # answered a solution defect it was handed `withheld`, is re-asked — its
+    # own session resumed — to commit the change it withheld
+    # (`_withheld_change_gate`, DESIGN §8 *Delivery re-drive* rule 4; #930,
+    # #1067). Each re-ask is a worker, drawn in the group's round.
     "withheld_probe_reasks": 1,
     # Extra attempts of the final delivery judge after it crashes (a
     # WorkerError or a timeout) before its items are `unknown` and go to a
@@ -3758,9 +3759,12 @@ _PROBE_OBJECTION_MESSAGES_MAX = 16_000
 # defect it is handed, typed*; #979). Only `fixed` is an attempt; the first
 # three are each the claim "the code does not have this defect", decided by
 # the re-decision's one adjudication (`_redrive_defect_claims`, DESIGN §9
-# *One claim, one decision*), never taken on the fixer's word.
+# *One claim, one decision*), never taken on the fixer's word. `withheld` is
+# a fix made and left uncommitted because it breaks a case leerie enforces:
+# the orchestrator's question, so its group is re-asked to commit it
+# (`_withheld_change_gate`, DESIGN §8 rule 4; #1067).
 REDRIVE_DEFECT_ANSWERS = ("fixed", "already_fixed", "not_reproduced",
-                          "not_attempted")
+                          "withheld", "not_attempted")
 REDRIVE_DEFECT_CLAIMS = ("fixed", "already_fixed", "not_reproduced")
 
 # The contradiction judge (DESIGN §8 *Delivery re-drive* rule 4, *A pinned
@@ -56606,14 +56610,15 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
                         schema_key: str, system_prompt: str, model: str,
                         effort: str | None, max_turns: int,
                         session_kw: dict | None = None
-                        ) -> Callable[[str], Awaitable[None]]:
+                        ) -> Callable[..., Awaitable[dict | None]]:
     """The re-ask of the SAME worker for `_clean_tree_gate`: its CLI session
     (the last `session_id` in its transcript, `_worker_log_path`, then in the
     previous re-ask's log) resumed in `cwd` with the note as the next turn,
-    under the worker's own system prompt, schema and model. Its structured
-    result is not read — only the tree is. Raises WorkerError when no
-    session is recorded (nothing to resume); every other failure is
-    `claude_p`'s own. `kind` names the re-ask in its sid
+    under the worker's own system prompt, schema and model. Returns its
+    structured result, which only `_withheld_change_gate` reads (the
+    re-ask's `defect_answers`); every other gate reads only the tree.
+    Raises WorkerError when no session is recorded (nothing to resume);
+    every other failure is `claude_p`'s own. `kind` names the re-ask in its sid
     (`<log_sid>-<kind><n>`): `clean` for I1, `checks` for
     `_merge_check_gate`; one reasker serves both, so each re-ask resumes the
     newest session whichever gate asked last. `session_kw` is the `claude_p`
@@ -56624,7 +56629,7 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
     last = [log_sid]
     kw = dict(session_kw or {})
 
-    async def reask(note: str, kind: str = "clean") -> None:
+    async def reask(note: str, kind: str = "clean") -> dict | None:
         session = _log_session_id(
             _worker_log_path(st.run_dir, last[-1], schema_key))
         if not session:
@@ -56632,12 +56637,14 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
                               "re-ask")
         sid = f"{log_sid}-{kind}{len(last)}"
         st.bump_workers(caps)
-        await claude_p(user_prompt=note, system_prompt=system_prompt,
-                       schema_key=schema_key, cwd=cwd,
-                       allowed_tools=ACT_TOOLS, max_turns=max_turns,
-                       autonomous=True, caps=caps, st=st, model=model,
-                       effort=effort, sid=sid, resume_session=session, **kw)
+        res = await claude_p(user_prompt=note, system_prompt=system_prompt,
+                             schema_key=schema_key, cwd=cwd,
+                             allowed_tools=ACT_TOOLS, max_turns=max_turns,
+                             autonomous=True, caps=caps, st=st, model=model,
+                             effort=effort, sid=sid, resume_session=session,
+                             **kw)
         last.append(sid)
+        return res
     return reask
 
 
@@ -99306,54 +99313,103 @@ def _redrive_withheld_probes(objections: list[dict], moved: bool
                   if f and ks == {"breaks_existing_test"})
 
 
-def _withheld_probe_reask_note(probes: list[str], pre_sha: str) -> str:
-    """The re-ask `_withheld_probe_gate` gives the worker that withheld."""
-    return (
-        f"You committed nothing: HEAD is still {pre_sha[:12]}. Your only "
-        "objection to the falsifier probe(s) " + ", ".join(
-            f"`{p_}`" for p_ in probes) + " is that making them pass breaks "
-        "an existing test. That is not a reason to withhold the change. "
-        "Make the production change that makes the probe(s) pass — never "
-        "editing, skipping or loosening an existing test — and commit it, "
-        "even though it breaks those tests. The orchestrator re-runs the "
-        "probe and the repository's tests on your commit and adjudicates "
-        "the break: a test that pins behaviour the task requires to change "
-        "is changed; a real regression rolls your commit back and is "
-        "recorded for a person. Leave the tree clean.")
+def _redrive_withheld_defects(answers: dict[str, dict], moved: bool
+                              ) -> list[str]:
+    """The solution defects a re-drive group's worker withheld (DESIGN §8
+    *Delivery re-drive* rule 4, *A fixer that withholds its change is asked
+    again*; #1067): with nothing committed (`moved` false), each key of
+    `answers` (`_redrive_defect_answers`) answered `withheld`, sorted — a
+    fix made and left uncommitted because it breaks a case leerie enforces.
+    `not_attempted` withheld nothing."""
+    if moved:
+        return []
+    return sorted(k for k, a in answers.items()
+                  if a.get("answer") == "withheld")
 
 
-async def _withheld_probe_gate(tree: Path, pre_sha: str,
-                               objections: list[dict], *, caps: dict,
-                               label: str,
-                               reask: Callable[..., Awaitable[None]]
-                               ) -> list[dict]:
-    """DESIGN §8 *Delivery re-drive* rule 4, called right after a re-drive
-    group's worker returned and its objections were kept: while `tree`'s
-    HEAD is still `pre_sha` and `_redrive_withheld_probes` names a probe,
-    and fewer than `caps["withheld_probe_reasks"]` re-asks were spent,
-    `reask(_withheld_probe_reask_note(probes, pre_sha), "probe")` (the same
-    worker, `_clean_tree_reasker`); a re-ask that raises spends its attempt.
-    Returns one `{probes, post_sha?, error?}` per re-ask. What the re-ask
-    commits is measured as any group's commit is: the break it names
-    reaches the contradiction judge."""
+def _withheld_change_reask_note(probes: list[str], defects: list[str],
+                                pre_sha: str) -> str:
+    """The re-ask `_withheld_change_gate` gives the worker that withheld."""
+    parts = [f"You committed nothing: HEAD is still {pre_sha[:12]}."]
+    if probes:
+        parts.append(
+            "Your only objection to the falsifier probe(s) " + ", ".join(
+                f"`{p_}`" for p_ in probes) + " is that making them pass "
+            "breaks an existing test. That is not a reason to withhold the "
+            "change. Make the production change that makes the probe(s) "
+            "pass and commit it, even though it breaks those tests.")
+    if defects:
+        parts.append(
+            "You answered the solution defect(s) " + ", ".join(
+                f"`{k}`" for k in defects) + " `withheld`: you made a change "
+            "that fixes them and left it uncommitted because it breaks a "
+            "held-out case, a test this run wrote or an existing test. That "
+            "is not a reason to withhold it. Make that change again and "
+            "commit it, even though it breaks those cases, and answer each "
+            "of those defects again in `defect_answers`.")
+    parts.append(
+        "Never edit, skip or loosen a test to do it. The orchestrator "
+        "measures your commit and adjudicates every case it breaks: a case "
+        "that pins behaviour the task requires to change is changed; a real "
+        "regression rolls your commit back and is recorded for a person. "
+        "Leave the tree clean.")
+    return " ".join(parts)
+
+
+async def _withheld_change_gate(tree: Path, pre_sha: str,
+                                objections: list[dict],
+                                answers: dict[str, dict], live: list[dict],
+                                *, caps: dict, label: str,
+                                reask: Callable[..., Awaitable[dict | None]]
+                                ) -> list[dict]:
+    """DESIGN §8 *Delivery re-drive* rule 4 (#930, *A fixer that withholds
+    its change is asked again*, #1067), called right after a re-drive
+    group's worker returned and its objections and defect answers were
+    kept: while `tree`'s HEAD is still `pre_sha` and
+    `_redrive_withheld_probes` names a probe or `_redrive_withheld_defects`
+    a defect, and fewer than `caps["withheld_probe_reasks"]` re-asks were
+    spent, `reask(_withheld_change_reask_note(probes, defects, pre_sha),
+    "probe" if probes else "defect")` (the same worker,
+    `_clean_tree_reasker`); a re-ask that raises spends its attempt.
+    Returns one `{probes, defects, post_sha?, answers?, error?}` per
+    re-ask, `answers` the re-ask's own typed answers
+    (`_redrive_defect_answers` over `live`), which replace the group's for
+    their keys. What the re-ask commits is measured as any group's commit
+    is: the break it names reaches the adjudication its kind has."""
     cap = int(caps.get("withheld_probe_reasks",
                        DEFAULT_CAPS["withheld_probe_reasks"]))
     asked: list[dict] = []
+    cur = dict(answers)
     while len(asked) < cap:
         head = await _branch_head_sha(str(tree))
-        probes = _redrive_withheld_probes(objections,
-                                          moved=bool(head) and head != pre_sha)
-        if not head or not probes:
+        moved = bool(head) and head != pre_sha
+        probes = _redrive_withheld_probes(objections, moved=moved)
+        defects = _redrive_withheld_defects(cur, moved=moved)
+        if not head or not (probes or defects):
             break
-        asked.append({"probes": probes})
-        log(f"  {label}: committed nothing and objected to probe(s) "
-            f"{', '.join(probes)} only as breaking an existing test — "
-            f"re-asking its worker to commit the change ({len(asked)}/{cap})")
+        asked.append({"probes": probes, "defects": defects})
+        log(f"  {label}: committed nothing and withheld "
+            + "; ".join(x for x in (
+                probes and "probe(s) " + ", ".join(probes)
+                + " objected to only as breaking an existing test",
+                defects and "its fix for solution defect(s) "
+                + ", ".join(defects)) if x)
+            + f" — re-asking its worker to commit the change "
+            f"({len(asked)}/{cap})")
         try:
-            await reask(_withheld_probe_reask_note(probes, pre_sha), "probe")
+            # Its sid names what it was asked for (`-probe<n>`, as #930's
+            # re-ask always was, else `-defect<n>`).
+            res = await reask(_withheld_change_reask_note(
+                probes, defects, pre_sha), "probe" if probes else "defect")
         except Exception as e:
             asked[-1]["error"] = _brief_worker_exc(e)
             log(f"  {label}: the re-ask failed ({asked[-1]['error']})")
+        else:
+            got = _redrive_defect_answers(
+                (res or {}).get("defect_answers"), live)
+            if got:
+                asked[-1]["answers"] = got
+                cur.update(got)
         asked[-1]["post_sha"] = await _branch_head_sha(str(tree)) or ""
     return asked
 
@@ -100644,6 +100700,55 @@ def _redrive_defect_probe_pairs(keeps: dict[str, list[int]],
                         "defect_key": key, "item_index": i, "probe_key": k,
                         "case_id": str(smp.get("case_id") or "")}
     return [out[p] for p in sorted(out)]
+
+
+def _redrive_defect_heldout_pairs(live: Iterable[dict], v: dict
+                                  ) -> list[tuple[str, str]]:
+    """Each solution defect a rolled-back group was handed (`live`) against
+    each held-out set file its commit newly broke (`v`, `_redrive_verdict`:
+    `broke` and `held_broke`), as a trade pair `(defect_key, "<set
+    index>:<file>")`, sorted (DESIGN §8 *Delivery re-drive* rule 5, *A
+    fixer that withholds its change is asked again*; #1067). A defect fixes
+    no case a set measures, so the trade rule's own pairs, which need a
+    fixed side, never hold it."""
+    defects = sorted({n["key"] for n in live
+                      if n.get("kind") == "solution_defect"})
+    broken = sorted({*(v.get("broke") or ()), *(v.get("held_broke") or ())})
+    return [(d, b) for d in defects for b in broken]
+
+
+def _redrive_defect_heldout_conflicts(rec: dict,
+                                      pairs: list[tuple[str, str]],
+                                      trade_pairs: set, *, rnd: int
+                                      ) -> set[str]:
+    """Record a rolled-back group's defect-against-held-out trades (`pairs`,
+    `_redrive_defect_heldout_pairs`) in `trade_pairs` (updated in place, and
+    `rec["trade_pairs"]`); a pair met before and in no conflict yet is a
+    conflict (DESIGN §8 rule 5; #1067): one `conflicts` entry per defect,
+    `{pairs, round, reason}`, the reason naming the defect and the held-out
+    files its fix broke twice. Returns the defect keys of the new
+    conflicts, which get no rollback reprieve and are never handed again
+    (`_redrive_conflicted`)."""
+    known = {tuple(p) for c in _redrive_conflicts(rec)
+             for p in c.get("pairs") or []}
+    by_defect: dict[str, list[tuple[str, str]]] = {}
+    for pair in pairs:
+        if pair in trade_pairs and pair not in known:
+            by_defect.setdefault(pair[0], []).append(pair)
+        trade_pairs.add(pair)
+    rec["trade_pairs"] = [list(p) for p in sorted(trade_pairs)]
+    for key, ps in sorted(by_defect.items()):
+        reason = (
+            "the delivery re-drive declared a conflict: fixing solution "
+            f"defect {key} broke "
+            + ", ".join(_redrive_key_text(b) for _k, b in ps)
+            + " again after the earlier attempt that broke it was rolled "
+            "back — both cannot hold with the approaches tried; a person "
+            "decides, and the defect is not driven again")
+        rec["conflicts"].append({"pairs": [list(p) for p in ps],
+                                 "round": rnd, "reason": reason})
+        log(f"  WARNING: {reason}")
+    return set(by_defect)
 
 
 def _redrive_defect_conflicts(rec: dict, met: list[dict],
@@ -102059,7 +102164,11 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "reported this defect fixed by it. It is a candidate to start "
             "from, not a verdict: check it against the defect's concrete "
             "case and the task, keep what holds, and commit the fix on "
-            "your tree, where it is measured like any change.")
+            "your tree, where it is measured like any change. If that "
+            "change also edits a test this run wrote, take its production "
+            "change only and leave the test as it is: the case it then "
+            "breaks is adjudicated against the defect, never a reason to "
+            "leave the fix uncommitted.")
     if any(n.get("redecision_changes") for n in notes
            if n["kind"] == "control_regression"):
         parts.append(
@@ -102119,11 +102228,20 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "longer has it; `quote` the exact code there that shows so; "
             "`not_reproduced` — you could not make its concrete case fail; "
             "`ran` what you ran and `quote` the code you read; "
-            "`not_attempted` — you did not work on it. Answer what you did, "
+            "`withheld` — you made a change that fixes it and left it "
+            "uncommitted because it breaks a case; `not_attempted` — you "
+            "did not work on it. Answer what you did, "
             "not what you hoped: only `fixed` counts as an attempt, and "
             "every answer that the code does not have the defect is checked "
             "independently on the tree that ships, never taken on your "
-            "word.")
+            "word. A change that fixes a defect is committed even when it "
+            "breaks a held-out case, a case of a test this run wrote or a "
+            "case an existing test pins — never by editing that test: the "
+            "orchestrator measures the break and adjudicates it, keeping "
+            "your fix with the case changed where the task requires it, "
+            "else rolling it back and recording the conflict. Do not revert "
+            "to keep such a case passing; a fix you leave uncommitted "
+            "(`withheld`) is asked of you again.")
     if any(n.get("pinned_cases") for n in notes
            if n["kind"] == "solution_defect"):
         parts.append(
@@ -104979,6 +105097,14 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 ge["defect_vs_probe"] = dvp
             conflicted_defects = _redrive_defect_conflicts(
                 rec, dvp, trade_pairs, rnd=rnd)
+            # A handed defect's fix that broke a held-out case is a trade
+            # between the two, and the same pair twice is a conflict
+            # (DESIGN §8 rule 5; #1067).
+            dho = _redrive_defect_heldout_pairs(live, v)
+            if dho:
+                ge["defect_vs_heldout"] = [list(p_) for p_ in dho]
+            conflicted_defects |= _redrive_defect_heldout_conflicts(
+                rec, dho, trade_pairs, rnd=rnd)
             ge["rollback_reason"] = _redrive_rollback_reason(ge)
             await _roll_back_round(
                 st, staging, pre_sha, worker="delivery re-drive",
@@ -105282,7 +105408,7 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
                                               dict, dict | None]:
     """A delivery re-drive group's implementer session (`_redrive_drive`)
     and every gate before its verdict — its probe objections recorded, a
-    withheld probe fix re-asked (`_withheld_probe_gate`), I1
+    withheld probe or defect fix re-asked (`_withheld_change_gate`), I1
     (`_clean_tree_gate`), the breaches its own commit decided
     (`_commit_breach_gate`, `_commit_breaches_of_head`, against the
     held-out fingerprints `prints`), its near
@@ -105345,15 +105471,19 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
         session_kw=_redrive_session(members, label=label, bin_dir=bin_dir,
                                     db=db))
     # A fixer that committed nothing and objected to a probe only as breaking
-    # an existing test withheld the change the probe rule says to commit: the
-    # same session is asked again, so the break reaches the contradiction
-    # judge rather than ending on the fixer's word (DESIGN §8 *Delivery
-    # re-drive* rule 4; #930).
-    w_asked = await _withheld_probe_gate(
-        staging, pre_sha, objs, caps=caps,
+    # an existing test, or answered a defect it was handed `withheld`,
+    # withheld the change the rules say to commit: the same session is asked
+    # again, so the break reaches its adjudication rather than ending on the
+    # fixer's word (DESIGN §8 *Delivery re-drive* rule 4; #930, #1067).
+    w_asked = await _withheld_change_gate(
+        staging, pre_sha, objs, answers, drive["live"], caps=caps,
         label=f"delivery re-drive r{rnd} g{gi}", reask=reask)
     if w_asked:
         ge["withheld_probe_reasks"] = w_asked
+        # The re-ask's own answers replace the ones it gave first.
+        for a in w_asked:
+            if a.get("answers"):
+                ge.setdefault("defect_answers", {}).update(a["answers"])
     branch = _compute_run_branch(st.run_id)
     unclean = await _clean_tree_gate(
         staging, caps=caps, label=f"delivery re-drive r{rnd} g{gi}",
