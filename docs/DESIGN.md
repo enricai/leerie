@@ -16498,7 +16498,14 @@ tree)"). So the payload, not the judge, says what must be answered:
   declares none, then the members of every set one of them quantifies
   over. Every part of a verdict is asked to name the `checklist_index` it
   answers (`-1` for an extra part the judge adds); a part that names none
-  answers no entry. Alignment is by that
+  answers no entry. Nor does a part typed `test_outcome`: code drops it
+  before the verdict is read (*A test outcome is the failing-test-ID
+  diff's to settle*), and every entry is the judge's own, so an entry is
+  answered only by a part the screened verdict keeps — one definition
+  that the asking, the uninspected check and the vote all read (#1046:
+  an item's text entry answered only by a `test_outcome` part was counted
+  answered by the asking and unanswered by the vote, so it was never
+  re-asked and the item read `unknown`). Alignment is by that
   integer, never by matching the prose.
 - **A set is listed first, by a worker that searches.** Before a pack's
   first judge sample, one `delivery_enumerator` (read-only,
@@ -16601,7 +16608,8 @@ entry unmet tends to stop answering the rest of its call (measured on
 pre-registration 6's bench: calls with an unmet part answered only some
 of their entries 59% of the time, against 11% without), and the rate of
 full answers falls with the entries shown (100% at one entry, 66% at
-13–20). So the entries a round leaves unanswered are asked again in
+13–20). So the entries a round leaves unanswered — answered by no part
+the screened verdict keeps, as above — are asked again in
 chunks half the previous size, down to one entry a call; the asking
 stops when every entry is answered, when a round of single-entry calls
 answers none, or after `d1_pack_items` rounds. An entry still

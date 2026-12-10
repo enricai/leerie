@@ -13182,7 +13182,11 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `_delivery_answered_entries(v, tree, record, cache, entries=()) ->
   set[int]` counts an entry answered by an `unmet` part or a `met` part
   with a citation whose `_delivery_entry_cite_status` against the part's
-  entry (`_delivery_part_entry(p, entries)`) is in `_DELIVERY_CITE_OK`;
+  entry (`_delivery_part_entry(p, entries)`) is in `_DELIVERY_CITE_OK`,
+  never by a part `_is_test_outcome_part(p) -> bool` (typed `kind:
+  "test_outcome"`) — the screen's `_drop_test_outcome_parts` removes
+  exactly those, so the asking and `_delivery_uninspected` read one
+  definition of an answered entry (#1046);
   `_sample_entries` passes the item's checklist. The merged verdict is
   screened; still uninspected and with no `unmet` part, the sample is
   `{uninspected: [i], verdicts: []}`. The judge's part schema carries an optional `decisions` array of
@@ -13289,8 +13293,8 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   pack's entries carry `test_outcome_parts` (`_test_outcome_parts(item)`)
   when non-empty. `_delivery_screen_sample` first applies
   `_drop_test_outcome_parts(v, owns=False)`: parts typed `kind:
-  "test_outcome"` are removed; when any was, whatever the judge's `met`,
-  `met` becomes True if every remaining part is `met` (then
+  "test_outcome"` (`_is_test_outcome_part`) are removed; when any was,
+  whatever the judge's `met`, `met` becomes True if every remaining part is `met` (then
   citation-checked as usual) or none remains (`settled_by:
   "test_id_diff"`, no citation check, never `no_parts`); when none was,
   a non-empty parts list all typed `met` makes `met` True too, whatever

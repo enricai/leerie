@@ -68804,12 +68804,17 @@ def _delivery_answered_entries(v: dict | None,
     `met` — with `tree`, only by a part one of whose citations verifies
     against its HEAD as an answer to its entry of the checklist `entries`
     (`_delivery_entry_cite_status`): a met no citation shows is no answer
-    yet. Typed fields only."""
+    yet. Never by a part typed `test_outcome` (`_is_test_outcome_part`):
+    the screen drops it before `_delivery_uninspected` reads the verdict,
+    so an entry answered only by one is unanswered there and must be asked
+    again here (DESIGN §8 *Each item carries a numbered checklist*,
+    #1046). Typed fields only."""
     out: set[int] = set()
     listed = list(entries)
     for p in (v or {}).get("parts") or []:
         ci = p.get("checklist_index") if isinstance(p, dict) else None
-        if not isinstance(ci, int) or isinstance(ci, bool):
+        if (not isinstance(ci, int) or isinstance(ci, bool)
+                or _is_test_outcome_part(p)):
             continue
         if p.get("status") == "unmet" or (
                 p.get("status") == "met" and (tree is None or any(
@@ -69914,6 +69919,14 @@ def _settle_test_outcome_part(row: dict) -> dict:
                 [str(p) for p in part.get("parts") or []], part)}
 
 
+def _is_test_outcome_part(p: object) -> bool:
+    """A verdict part typed `kind: "test_outcome"`: the failing-test-ID diff
+    settles it, so no verdict keeps it (`_drop_test_outcome_parts`) and it
+    answers no checklist entry (`_delivery_answered_entries`) — one
+    definition both read (DESIGN §8, #1046)."""
+    return isinstance(p, dict) and p.get("kind") == "test_outcome"
+
+
 def _drop_test_outcome_parts(v: dict, owns: bool = False) -> dict:
     """A judge verdict without its parts typed `test_outcome` — the failing-
     test-ID diff settles those, not the judge (DESIGN §8) — and read from
@@ -69932,8 +69945,7 @@ def _drop_test_outcome_parts(v: dict, owns: bool = False) -> dict:
     parts = v.get("parts")
     if not isinstance(parts, list):
         return v
-    rest = [p for p in parts
-            if not (isinstance(p, dict) and p.get("kind") == "test_outcome")]
+    rest = [p for p in parts if not _is_test_outcome_part(p)]
     if len(rest) == len(parts):
         if rest and all(isinstance(p, dict) and p.get("status") == "met"
                         for p in rest):
@@ -92348,7 +92360,7 @@ def _ratchet_owned_verdict(v: dict, entries: list[dict]) -> dict:
         return v
     owned = {e.get("checklist_index") for e in entries if isinstance(e, dict)}
     rest = [p for p in parts if isinstance(p, dict)
-            and p.get("kind") != "test_outcome"
+            and not _is_test_outcome_part(p)
             and isinstance(p.get("checklist_index"), int)
             and not isinstance(p.get("checklist_index"), bool)
             and p["checklist_index"] in owned]

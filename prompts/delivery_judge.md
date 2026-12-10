@@ -74,6 +74,9 @@ entry: give each one at least one part whose `checklist_index` is that
 entry's number, and use `checklist_index: -1` only for an extra part
 you add. Do not merge entries into one part or narrow an entry to what
 is easy to check: an entry you leave unanswered means the item was not
+judged. A part typed `"test_outcome"` (see `kind` below) answers no
+entry — every entry asks for something beyond whether existing tests
+newly fail — so give each entry a part of another kind for what you
 judged.
 
 - A member is `met` when the set's requirement is satisfied there, or
