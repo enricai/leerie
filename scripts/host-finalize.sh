@@ -1637,7 +1637,11 @@ _host_finalize_workspace() {
   # repository: applied to each pushed repository's own PR.
   if [ "$no_push" != "true" ]; then
     for _a in $all_changed; do
-      checkout="$(_host_workspace_checkout "$_a")" || continue
+      if ! checkout="$(_host_workspace_checkout "$_a")"; then
+        echo "leerie: error: cannot find the checkout of repository $(_terminal_safe "$_a"); its PR was not refreshed" >&2
+        deliver_rc=1
+        continue
+      fi
       if ! _pr="$(jq -r --arg a "$_a" '.repos[$a] | if (.pushed_at // "") != "" and (.pr_url // "") != "" then "y" else "" end' "$run_json")"; then
         echo "leerie: error: cannot read $run_json to refresh the PR of $(_terminal_safe "$_a")" >&2
         deliver_rc=1
