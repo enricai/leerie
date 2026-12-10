@@ -447,7 +447,8 @@ def test_a_contract_still_unmet_is_shown_and_a_required_set_aside_is_not_done(
     [call] = [c for c in new if c["sid"] == "final-conformer-shipped"]
     assert "(finding_id unmet-contract)" in call["prompt"]
     assert CONTRACT_UNMET["evidence"] in call["prompt"]
-    assert [c["schema_key"] for c in new].count("intent_resolver") == 1
+    # Three draws of one claim about the code (#1032).
+    assert [c["schema_key"] for c in new].count("intent_resolver") == 3
     [row] = w.st.data["conformance"]["_shipped"]["residual_defects"]
     assert row["kind"] == "set_aside_refused"
     assert row["where"] == "the defect contract"

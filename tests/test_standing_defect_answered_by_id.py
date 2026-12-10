@@ -132,7 +132,8 @@ def test_holds_and_incorrect_together_are_adjudicated(leerie, tmp_path,
                            EMPTY["quote"]))
     wk.resolve = resolve
     out, _, new = _finalize_tail(leerie, w, wk, m, e)
-    assert [c["schema_key"] for c in new].count("intent_resolver") == 1
+    # Three draws of one claim about the code (#1032).
+    assert [c["schema_key"] for c in new].count("intent_resolver") == 3
     rows = w.st.data["conformance"]["_shipped"]["residual_defects"]
     if resolve == "yes":
         assert rows == [leerie._residual_defect_row(standing)]

@@ -74,6 +74,21 @@ def _truthful_resolver(leerie, monkeypatch) -> list[dict]:
     return seen
 
 
+def _one_question(seen: list[dict]) -> dict:
+    """The draws of one claim about the code (`INTENT_CODE_CLAIM_SAMPLES`,
+    #1032): every draw reads the same commit and is asked the same
+    question; returns the first, its `qid` set."""
+    assert len(seen) == 3
+    assert len({a["head"] for a in seen}) == 1
+    assert len({a["prompt"] for a in seen}) == 1
+    qids = {a["sid"].removeprefix("intent-resolver-").rsplit("-s", 1)[0]
+            for a in seen}
+    assert sorted(a["sid"].rsplit("-s", 1)[1] for a in seen) == [
+        "0", "1", "2"]
+    [qid] = qids
+    return {**seen[0], "qid": qid}
+
+
 def test_962_a_defect_a_kept_round_fixed_leaves(
         leerie, tmp_path, monkeypatch, capsys):
     """#962 itself: the re-drive's commit fixes EMPTY; the round answers it
@@ -93,13 +108,13 @@ def test_962_a_defect_a_kept_round_fixed_leaves(
     ship = leerie._shipping_commit(w.st)
     assert ship != w.st.repo_get("base_sha")
     # Read on the commit the claim is about, never the base.
-    [ask] = seen
+    ask = _one_question(seen)
     assert ask["head"] == ship
     # Asked whether the code still has it, of the defect's words and quote.
     assert standing["concrete_case"] in ask["prompt"] and FIX in ask["prompt"]
     assert "Does the code there still have the defect" in ask["prompt"]
     assert "Does the task require" not in ask["prompt"]
-    qid = ask["sid"].removeprefix("intent-resolver-")
+    qid = ask["qid"]
     q = w.st.data["intent_questions"][qid]
     assert q["context"]["at"] == ship
     # Its code quote was verified at that commit, so the verdict decides.
@@ -128,7 +143,7 @@ def test_a_defect_still_in_the_shipped_code_stays(
          "quote": BESIDE}])
     seen = _truthful_resolver(leerie, monkeypatch)
     rec = _redecide(leerie, w, m, e)
-    [ask] = seen
+    ask = _one_question(seen)
     assert ask["head"] == leerie._shipping_commit(w.st)
     assert EMPTY["quote"] in _git(w.staging, "show", f"{ask['head']}:src/b.ts")
     assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
@@ -157,14 +172,18 @@ def test_a_shown_findings_incorrect_reads_the_shipped_code(
     seen = _truthful_resolver(leerie, monkeypatch)
     _redecide(leerie, w, m, e)
     ship = leerie._shipping_commit(w.st)
-    [ask] = [a for a in seen if "intent-finding-shipped-" in a["sid"]]
+    ask = _one_question(
+        [a for a in seen if "intent-finding-shipped-" in a["sid"]])
     assert ask["head"] == ship != w.st.repo_get("base_sha")
     assert "Does the code there still have the defect" in ask["prompt"]
-    qid = ask["sid"].removeprefix("intent-resolver-")
+    qid = ask["qid"]
     ctx = w.st.data["intent_questions"][qid]["context"]
-    blob = _git(w.staging, "show", f"{ship}:src/b.ts") + "\n"
+    # Of the code the finding names, its line on that commit (#1032).
+    line = (_git(w.staging, "show", f"{ship}:src/b.ts") + "\n").split(
+        "\n")[SHIPPED["line_start"] - 1]
     assert ctx["at"] == ship and ctx["about"] == (
-        "blob:" + hashlib.sha256(blob.encode()).hexdigest())
+        "code:" + hashlib.sha256(json.dumps(
+            ["src/b.ts", line], ensure_ascii=False).encode()).hexdigest())
     # Decided on that code: the same finding on other code is not answered
     # by it.
     entry = {"reason_kind": "incorrect"}
@@ -213,7 +232,9 @@ def test_the_pass_reads_the_rounds_own_commit(env, monkeypatch):  # noqa: F811
                     "quote": "# 303 kept"}]),
         verdict=_verdict("no", code_quote="# 303 kept", code_path="src.py"))
     fin = _final(leerie, env)
-    [res] = [c for c in calls if c["schema_key"] == "intent_resolver"]
+    asks = [c for c in calls if c["schema_key"] == "intent_resolver"]
+    assert len(asks) == 3 and {c["head"] for c in asks} == {head}
+    res = asks[0]
     assert res["head"] == head
     assert "Does the code there still have the defect" in res["user_prompt"]
     [qid] = list(st.data["intent_questions"])
@@ -258,7 +279,7 @@ def test_a_resumed_run_never_reuses_a_decision_of_the_old_question(
     assert leerie._intent_decision(w.st, old) == "yes"
     seen = _truthful_resolver(leerie, monkeypatch)
     rec = _redecide(leerie, w, m, e)
-    [ask] = seen
-    assert ask["sid"] != f"intent-resolver-{old}"
+    ask = _one_question(seen)
+    assert ask["qid"] != old
     assert "Does the code there still have the defect" in ask["prompt"]
     assert rec["residual_defects"] == []

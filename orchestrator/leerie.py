@@ -82899,6 +82899,11 @@ def _format_pr_review_section(st: "State",
 # plus file reads and `git blame`.
 INTENT_RESOLVER_TOOLS = f"{INSPECT_TOOLS},Read,Grep,Glob,Bash(git blame:*)"
 INTENT_RESOLVER_MAX_TURNS = 60
+# DESIGN §9 (#1032): a set-aside's claim about the code (`incorrect`) is
+# decided by a strict majority of this many independent resolver draws, as
+# the delivery judge's reads (`_delivery_unmet_majority`) and the trade-off
+# judge's facts (`PROBE_TRADEOFF_SAMPLES`) are.
+INTENT_CODE_CLAIM_SAMPLES = 3
 # The plan check is one tool-less judgment over its payload (B1:
 # `--max-turns 6`).
 PLAN_ITEM_CHECK_MAX_TURNS = 6
@@ -83416,69 +83421,95 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
     at = str(ctx.get("at") or "") if "at" in ctx else None
     rec: dict = {"model": models.get("intent_resolver", MODEL_DEFAULT),
                  "effort": efforts.get("intent_resolver")}
-    log(f"  intent: asking the resolver {qid}")
+    # A claim about the code is decided by a strict majority of independent
+    # draws, never one: a draw that flips on unchanged code can neither drop
+    # a verified finding nor keep it alone (DESIGN §9; #1032).
+    samples = (INTENT_CODE_CLAIM_SAMPLES
+               if q.get("source") == "set_aside"
+               and _set_aside_claims_code(ctx) else 1)
+    log(f"  intent: asking the resolver {qid}"
+        + (f" ({samples} draws)" if samples > 1 else ""))
+    listed = [str(x) for x in ctx.get("settled_readings") or []]
     try:
         async with _intent_reading(st, at) as (cwd, base):
-            fb_slot: list[str] = []
 
-            async def _fb(fb: str) -> dict:
-                fb_slot[:] = [fb]
-                return {}
+            async def _draw(n: int) -> dict:
+                fb_slot: list[str] = []
 
-            async def _once() -> dict:
-                st.bump_workers(caps)
-                return await claude_p(
-                    user_prompt=_intent_resolver_prompt(
-                        st, q["question"], base, files)
-                    + "".join("\n\n" + f for f in fb_slot),
-                    system_prompt=_load_prompt("intent_resolver"),
-                    schema_key="intent_resolver", cwd=str(cwd),
-                    allowed_tools=INTENT_RESOLVER_TOOLS,
-                    max_turns=INTENT_RESOLVER_MAX_TURNS, autonomous=False,
-                    caps=caps, st=st, model=rec["model"],
-                    effort=rec["effort"], sid=f"intent-resolver-{qid}",
-                    add_dirs=[str(files_root)] if files else None)
+                async def _fb(fb: str) -> dict:
+                    fb_slot[:] = [fb]
+                    return {}
 
-            def _evidence(r: dict | None) -> list[dict]:
-                return _intent_checked_evidence(
-                    st, r, task_files=files, files_root=files_root,
-                    tree=Path(cwd), base=base, one_tree=at is not None)
+                async def _once() -> dict:
+                    st.bump_workers(caps)
+                    return await claude_p(
+                        user_prompt=_intent_resolver_prompt(
+                            st, q["question"], base, files)
+                        + "".join("\n\n" + f for f in fb_slot),
+                        system_prompt=_load_prompt("intent_resolver"),
+                        schema_key="intent_resolver", cwd=str(cwd),
+                        allowed_tools=INTENT_RESOLVER_TOOLS,
+                        max_turns=INTENT_RESOLVER_MAX_TURNS,
+                        autonomous=False, caps=caps, st=st,
+                        model=rec["model"], effort=rec["effort"],
+                        sid=f"intent-resolver-{qid}"
+                        + (f"-s{n}" if samples > 1 else ""),
+                        add_dirs=[str(files_root)] if files else None)
 
-            # Off-repo evidence paths, and a settled verdict's quotes that do
-            # not hold, are sent back for a re-ask (DESIGN §8 *A check that
-            # decides whether an output is used runs in its loop*); trust
-            # decides nothing for an unsettled verdict, so it is not.
-            listed = [str(x) for x in (q.get("context") or {}).get(
-                "settled_readings") or []]
-            out, _w = await _run_checked_loop(
-                invoke=_once,
-                check=lambda r: _planning_path_issues(
-                    "intent_resolver", r or {}, st) + (
-                    _intent_evidence_issues(_evidence(r))
-                    if (r or {}).get("status") == "settled" else [])
-                + _same_reading_issues(r, listed),
-                name="intent_resolver",
-                propagate_errors=True,
-                max_rounds=caps.get("judgment_check_rounds",
-                                    DEFAULT_CAPS["judgment_check_rounds"]),
-                make_feedback_prompt=_fb)
-            ev = _evidence(out)
-            rec.update(decision=str((out or {}).get("decision") or ""),
-                       answer=(out or {}).get("answer"),
-                       task_asks=(out or {}).get("task_asks"),
-                       base_has_it=(out or {}).get("base_has_it"),
-                       status=(out or {}).get("status"), evidence=ev,
-                       trusted=_intent_verdict_trusted(ev))
-            same = str((out or {}).get("same_reading_as") or "")
-            if same in listed:
-                rec["same_reading_as"] = same
-                earlier = _intent_decision(st, same)
-                if (rec["status"] == "settled" and rec["trusted"]
-                        and rec["answer"] in INTENT_ANSWERS
-                        and rec["answer"] != earlier):
-                    rec["reverses"] = {"qid": same, "decision": earlier}
+                def _evidence(r: dict | None) -> list[dict]:
+                    return _intent_checked_evidence(
+                        st, r, task_files=files, files_root=files_root,
+                        tree=Path(cwd), base=base, one_tree=at is not None)
+
+                # Off-repo evidence paths, and a settled verdict's quotes
+                # that do not hold, are sent back for a re-ask (DESIGN §8 *A
+                # check that decides whether an output is used runs in its
+                # loop*); trust decides nothing for an unsettled verdict, so
+                # it is not.
+                try:
+                    out, _w = await _run_checked_loop(
+                        invoke=_once,
+                        check=lambda r: _planning_path_issues(
+                            "intent_resolver", r or {}, st) + (
+                            _intent_evidence_issues(_evidence(r))
+                            if (r or {}).get("status") == "settled" else [])
+                        + _same_reading_issues(r, listed),
+                        name="intent_resolver",
+                        propagate_errors=True,
+                        max_rounds=caps.get(
+                            "judgment_check_rounds",
+                            DEFAULT_CAPS["judgment_check_rounds"]),
+                        make_feedback_prompt=_fb)
+                except (WorkerError, subprocess.TimeoutExpired) as e:
+                    return {"error": _brief_worker_exc(e)}
+                ev = _evidence(out)
+                d = {"decision": str((out or {}).get("decision") or ""),
+                     "answer": (out or {}).get("answer"),
+                     "task_asks": (out or {}).get("task_asks"),
+                     "base_has_it": (out or {}).get("base_has_it"),
+                     "status": (out or {}).get("status"), "evidence": ev,
+                     "trusted": _intent_verdict_trusted(ev)}
+                same = str((out or {}).get("same_reading_as") or "")
+                if same in listed:
+                    d["same_reading_as"] = same
+                return d
+
+            draws = await asyncio.gather(*[_draw(n) for n in range(samples)])
     except (WorkerError, subprocess.TimeoutExpired) as e:
-        rec["error"] = _brief_worker_exc(e)
+        draws = [{"error": _brief_worker_exc(e)}]
+    if all("error" in d for d in draws):
+        rec["error"] = draws[0]["error"]
+    elif samples == 1:
+        rec.update(draws[0])
+    else:
+        rec.update(_intent_majority_draw(draws))
+    if "error" not in rec and rec.get("same_reading_as"):
+        earlier = _intent_decision(st, rec["same_reading_as"])
+        if (rec["status"] == "settled" and rec["trusted"]
+                and rec["answer"] in INTENT_ANSWERS
+                and rec["answer"] != earlier):
+            rec["reverses"] = {"qid": rec["same_reading_as"],
+                               "decision": earlier}
     rec["at"] = now()
     q["verdict"] = rec
     st.save()
@@ -83492,9 +83523,35 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                if rec.get("same_reading_as") else "")
             + (f", which was decided {rec['reverses']['decision']}: two "
                "settled answers disagree" if rec.get("reverses") else "")
+            + (f"; draws {[d.get('answer', 'error') for d in rec['draws']]}"
+               if rec.get("draws") else "")
             + ("" if _intent_decision(st, qid) else "; the question stays "
                "open"))
     return q
+
+
+def _intent_majority_draw(draws: list[dict]) -> dict:
+    """The verdict of a claim about the code from its resolver `draws`
+    (DESIGN §9; #1032): the first draw giving the settled, trusted answer a
+    strict majority of ALL the draws give — a draw that crashed or settled
+    nothing counts against every answer — with every draw's answer kept as
+    `draws`; with no such majority, `status` `no_majority` and no answer, so
+    the question stays open (`_intent_decision`)."""
+    def agreed(d: dict) -> str | None:
+        return (d.get("answer") if "error" not in d
+                and d.get("status") == "settled" and d.get("trusted") is True
+                and d.get("answer") in INTENT_ANSWERS else None)
+
+    record = [{"error": d["error"]} if "error" in d else
+              {k: d.get(k) for k in ("status", "answer", "trusted",
+                                     "decision")}
+              for d in draws]
+    for ans in INTENT_ANSWERS:
+        if sum(agreed(d) == ans for d in draws) > len(draws) // 2:
+            first = next(d for d in draws if agreed(d) == ans)
+            return {**first, "draws": record}
+    return {"decision": "", "answer": None, "status": "no_majority",
+            "evidence": [], "trusted": False, "draws": record}
 
 
 def _same_reading_issues(out: dict | None, listed: list[str]) -> list[str]:
@@ -83821,16 +83878,51 @@ def _set_aside_about(st: "State", finding: dict, entry: dict,
                      commit: str) -> str:
     """The code a set-aside's claim is about, for one about the code
     (`_set_aside_claims_code`) at `commit` in the run's own repository:
-    `blob:<sha256>` of the file the finding's typed `file` names there,
-    else `tree:<that commit's tree>`. "" for a set-aside about scope, which
-    is of the task, not of any code (#962)."""
+    `code:<sha256>` of the path and the text of the code the finding names
+    in the file its typed `file` names there (`_finding_code_text`), so an
+    edit elsewhere in that file never changes it (#1032); `blob:<sha256>`
+    of that file when nothing in it is located; else `tree:<that commit's
+    tree>`. "" for a set-aside about scope, which is of the task, not of any
+    code (#962)."""
     if not _set_aside_claims_code(entry):
         return ""
     path = str(finding.get("file") or "").strip()
     shipped = _blob_at(st, commit, path) if path else None
-    if shipped is not None:
-        return "blob:" + hashlib.sha256(shipped.encode("utf-8")).hexdigest()
-    return f"tree:{_commit_tree(st, commit)}"
+    if shipped is None:
+        return f"tree:{_commit_tree(st, commit)}"
+    code = _finding_code_text(finding, path, shipped)
+    if code is not None:
+        return "code:" + hashlib.sha256(json.dumps(
+            [path, code], ensure_ascii=False).encode("utf-8")).hexdigest()
+    return "blob:" + hashlib.sha256(shipped.encode("utf-8")).hexdigest()
+
+
+def _finding_code_text(finding: dict, path: str, text: str) -> str | None:
+    """The text of the code a shown finding names in `path`'s `text`
+    (DESIGN §9, #1032): the lines its quote stands on (`_quote_span`,
+    searched near its typed lines first), else its typed lines when they lie
+    in the file, widened to the smallest definition enclosing them when a
+    parser reads the file (`_code_units`). None when neither locates
+    anything."""
+    lines = text.split("\n")
+    lo, hi = finding.get("line"), finding.get("line_end")
+    lo = lo if type(lo) is int and lo >= 1 else None
+    hi = hi if type(hi) is int and lo is not None and hi >= lo else lo
+    q = _delivery_cite_norm(str(finding.get("quote") or ""))
+    span = (_quote_span(lines, q, (lo or 1) - 1, hi or len(lines))
+            if q else None)
+    if span is not None:
+        a, b = span[0] + 1, span[1]
+    elif lo is not None and hi <= len(lines):
+        a, b = lo, hi
+    else:
+        return None
+    units = _code_units(path, text)
+    enclosing = [(y - x, x, y) for _n, x, y in (units[0] if units else ())
+                 if x <= a and b <= y]
+    if enclosing:
+        _size, a, b = min(enclosing)
+    return "\n".join(lines[a - 1:b])
 
 
 def _set_aside_question(finding: dict, entry: dict, st: "State") -> str:
@@ -84121,6 +84213,19 @@ def _finding_location(finding: dict) -> dict:
                else {})}
 
 
+def _finding_identity(finding: dict) -> dict:
+    """`{finding_key}` of a row carried from shown `finding`: the first 16
+    hex of the SHA-256 of its content (`_set_aside_finding_content`), the
+    row's identity whichever kind carries it and whatever id a review gave
+    the finding (`_defect_identity`; DESIGN §9; #1032). `{}` for no
+    finding."""
+    content = _set_aside_finding_content(finding)
+    if not content or not any(content):
+        return {}
+    return {"finding_key": hashlib.sha256(json.dumps(
+        list(content), ensure_ascii=False).encode("utf-8")).hexdigest()[:16]}
+
+
 def _group_member_locations(members: Iterable[str], res: dict,
                             findings: dict[str, dict]) -> list[dict]:
     """The typed locations of a restatement group's members
@@ -84175,7 +84280,8 @@ def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
                                   "required item, and no settled verdict "
                                   "says yet that the task does not require "
                                   "it",
-            **_finding_location(finding)}
+            **_finding_location(finding),
+            **_finding_identity(finding)}
 
 
 def _unanswered_findings(res: dict, findings: dict[str, dict],
@@ -84208,7 +84314,8 @@ def _unanswered_finding_defect(finding: dict) -> dict:
                                   "on a required item, which the final "
                                   "conformance neither reported nor set "
                                   "aside; nothing it commits ships",
-            **_finding_location(finding)}
+            **_finding_location(finding),
+            **_finding_identity(finding)}
 
 
 def _refused_set_aside_defect(st: "State", qid: str,
@@ -84228,7 +84335,8 @@ def _refused_set_aside_defect(st: "State", qid: str,
             "concrete_case": f"[{f.get('finding_id')}] {f.get('text', '')}",
             "why_ships_a_defect": f"set aside, but {refused} "
                                   f"({qid}): {why}",
-            **_finding_location(f)}
+            **_finding_location(f),
+            **_finding_identity(f)}
 
 
 async def _apply_set_aside_answers(st: "State", caps: dict,
@@ -103475,8 +103583,13 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
 
 
 def _defect_identity(d: dict) -> tuple[str, str, str]:
-    """A solution defect's identity across rounds: its kind, where and
+    """A solution defect's identity across rounds: for a row carried from
+    a shown finding, that finding's (`finding_key`, `_finding_identity`),
+    whichever kind carries it (DESIGN §9; #1032); else its kind, where and
     case, as reported."""
+    key = d.get("finding_key")
+    if isinstance(key, str) and key:
+        return ("finding", key, "")
     return tuple(str(d.get(k) or "").strip()
                  for k in ("kind", "where", "concrete_case"))
 
@@ -103609,7 +103722,10 @@ def _residual_defect_row(d: dict) -> dict:
                          "why_ships_a_defect", "file")},
             **{k: d[k] for k in ("line", "line_end", "item")
                if type(d.get(k)) is int},
-            **({"contract": True} if d.get("contract") is True else {})}
+            **({"contract": True} if d.get("contract") is True else {}),
+            **({"finding_key": d["finding_key"]}
+               if isinstance(d.get("finding_key"), str)
+               and d["finding_key"] else {})}
 
 
 def _defect_location(d: dict) -> tuple[str, int | None, int | None]:

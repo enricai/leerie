@@ -90,7 +90,10 @@ def test_885_a_quote_present_in_the_file_does_not_clear_it_on_its_own(
     wk.resolve = "yes"
     rec = _redecide(leerie, w, m, e)
     assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
-    [call] = _resolver_calls(wk)
+    calls = _resolver_calls(wk)
+    # Three draws of one claim about the code (#1032).
+    assert len(calls) == 3
+    call = calls[0]
     # The resolver is asked the set-aside question of the defect's words and
     # the fixer's quote.
     q = call["prompt"]
@@ -100,7 +103,8 @@ def test_885_a_quote_present_in_the_file_does_not_clear_it_on_its_own(
         standing, leerie._standing_defect_incorrect_claim(
             w.st, 1, standing, rec["result"], {},
             leerie._shipping_commit(w.st))[1])
-    assert call["sid"] == f"intent-resolver-{qid}"
+    assert sorted(c["sid"] for c in calls) == [
+        f"intent-resolver-{qid}-s{n}" for n in range(3)]
     assert leerie._intent_decision(w.st, qid) == "yes"
     assert rec["open_set_asides"] == []
     out, reasons = _outcome(leerie, w)
@@ -115,7 +119,8 @@ def test_the_resolvers_no_takes_it_out(leerie, tmp_path, monkeypatch):
     wk.resolve = "no"
     rec = _redecide(leerie, w, m, e)
     assert rec["residual_defects"] == []
-    assert len(_resolver_calls(wk)) == 1
+    # Three draws of one claim about the code (#1032).
+    assert len(_resolver_calls(wk)) == 3
     out, reasons = _outcome(leerie, w)
     assert reasons == [] and out == "done", w.st.data["outcome_reasons"]
 
@@ -176,7 +181,8 @@ def test_the_decision_is_reused_on_the_same_tree_and_asked_again_on_new(
     wk.rejudge = _incorrect()
     wk.resolve = "yes"
     rec = _redecide(leerie, w, m, e)
-    assert len(_resolver_calls(wk)) == 1
+    # Three draws of one claim about the code (#1032).
+    assert len(_resolver_calls(wk)) == 3
     claim = leerie._standing_defect_incorrect_claim(
         w.st, 1, standing, rec["result"], {}, leerie._shipping_commit(w.st))
     assert claim[1] == f"tree:{leerie._shipping_tree(w.st)}"
@@ -194,7 +200,8 @@ def test_the_decision_is_reused_on_the_same_tree_and_asked_again_on_new(
          "quote": "export const c = 1;"}])
     wk.resolve = "no"
     rec = _redecide(leerie, w, m, e)
-    assert len(_resolver_calls(wk)) == 2
+    # Two claims, three draws each (#1032).
+    assert len(_resolver_calls(wk)) == 6
     assert rec["residual_defects"] == []
 
 
