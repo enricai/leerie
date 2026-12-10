@@ -53,9 +53,10 @@ def _world(tmp_path: Path) -> tuple[dict, Path]:
     run_dir = w["state"] / "runs" / RID
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
-        "run_id": RID, "branch": f"leerie/runs/{RID}",
-        "working_branch": "main", "finished_at": "2026-11-07T22:55:43Z",
-        "pushed_at": "2026-11-07T22:56:30Z"}))
+        "run_id": RID,
+        "repos": {"repo": {"branch": f"leerie/runs/{RID}",
+                           "pushed_at": "2026-11-07T22:56:30Z"}},
+        "working_branch": "main", "finished_at": "2026-11-07T22:55:43Z"}))
     return w, run_dir
 
 

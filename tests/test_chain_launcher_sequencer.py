@@ -112,7 +112,7 @@ def _build_self_stub(
         EOF
         # Write the run.json the wave loop will tag with chain_id + wave_idx.
         cat > "$_state/runs/$_mid/run.json" <<EOF
-        {{"run_id":"$_mid","branch":"leerie/runs/$_mid","fly_machine_id":"$_mid","pushed_at":"2026-06-14T00:00:00Z","finished_at":"2026-06-14T00:00:00Z"}}
+        {{"run_id":"$_mid","repos":{{"repo":{{"branch":"leerie/runs/$_mid","pushed_at":"2026-06-14T00:00:00Z"}}}},"fly_machine_id":"$_mid","finished_at":"2026-06-14T00:00:00Z"}}
         EOF
         # Pick the rc by stub-index from LEERIE_STUB_INDEX. Atomically
         # increment using a file lock so concurrent invocations stay deterministic.
@@ -432,11 +432,13 @@ def test_wave_already_done_helper(tmp_path: Path) -> None:
     # 2 wave-0 runs both pushed; 1 wave-1 run not yet pushed.
     fixtures = [
         ("r0", {"chain_id": cid, "wave_idx": 0,
-                "branch": "leerie/runs/r0", "pushed_at": "2026-06-14T00:00:00Z"}),
+                "repos": {"repo": {"branch": "leerie/runs/r0",
+                                   "pushed_at": "2026-06-14T00:00:00Z"}}}),
         ("r1", {"chain_id": cid, "wave_idx": 0,
-                "branch": "leerie/runs/r1", "pushed_at": "2026-06-14T00:00:00Z"}),
+                "repos": {"repo": {"branch": "leerie/runs/r1",
+                                   "pushed_at": "2026-06-14T00:00:00Z"}}}),
         ("r2", {"chain_id": cid, "wave_idx": 1,
-                "branch": "leerie/runs/r2"}),  # not pushed
+                "repos": {"repo": {"branch": "leerie/runs/r2"}}}),  # not pushed
     ]
     for run_id, data in fixtures:
         d = runs_dir / run_id
@@ -472,10 +474,10 @@ def test_wave_branches_helper(tmp_path: Path) -> None:
 
     cid = "test-chain-uuid"
     fixtures = [
-        ("r0", {"chain_id": cid, "wave_idx": 0, "branch": "leerie/runs/r0"}),
-        ("r1", {"chain_id": cid, "wave_idx": 0, "branch": "leerie/runs/r1"}),
-        ("r2", {"chain_id": cid, "wave_idx": 1, "branch": "leerie/runs/r2"}),
-        ("r3", {"chain_id": "other", "wave_idx": 0, "branch": "leerie/runs/r3"}),
+        ("r0", {"chain_id": cid, "wave_idx": 0, "repos": {"repo": {"branch": "leerie/runs/r0"}}}),
+        ("r1", {"chain_id": cid, "wave_idx": 0, "repos": {"repo": {"branch": "leerie/runs/r1"}}}),
+        ("r2", {"chain_id": cid, "wave_idx": 1, "repos": {"repo": {"branch": "leerie/runs/r2"}}}),
+        ("r3", {"chain_id": "other", "wave_idx": 0, "repos": {"repo": {"branch": "leerie/runs/r3"}}}),
     ]
     for run_id, data in fixtures:
         d = runs_dir / run_id
@@ -1004,7 +1006,7 @@ def test_chain_runs_filter_running_verb(tmp_path: Path) -> None:
         ("r0", {"chain_id": cid, "fly_machine_id": "m0"}),
         # Pushed: terminal — should NOT match.
         ("r1", {"chain_id": cid, "fly_machine_id": "m1",
-                "pushed_at": "2026-06-16T00:00:00Z"}),
+                "repos": {"repo": {"pushed_at": "2026-06-16T00:00:00Z"}}}),
         # Paused: terminal — should NOT match.
         ("r2", {"chain_id": cid, "fly_machine_id": "m2",
                 "paused_at": "2026-06-16T00:00:00Z"}),

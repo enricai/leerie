@@ -64,7 +64,7 @@ def run(tmp_path, request):
     _git(wt, "-c", "user.email=t@x", "-c", "user.name=t", "commit", "-qm",
          "run work")
     (run_dir / "run.json").write_text(json.dumps(
-        {"run_id": RUN_ID, "branch": BRANCH}))
+        {"run_id": RUN_ID, "repos": {"repo": {"branch": BRANCH}}}))
     return user, run_dir, repo, wt
 
 
@@ -202,7 +202,7 @@ def test_prune_keeps_a_run_whose_branch_cannot_come_back(run, tmp_path):
     user, run_dir, repo, _wt = run
     _git(user, "branch", BRANCH, "main")          # blocks the swap
     (run_dir / "run.json").write_text(json.dumps(
-        {"run_id": RUN_ID, "branch": BRANCH,
+        {"run_id": RUN_ID, "repos": {"repo": {"branch": BRANCH}},
          "finished_at": "2020-01-01T00:00:00Z"}))
     import os
     old = 946684800                                # 2000-01-01
@@ -348,12 +348,14 @@ def _finalize_env(tmp_path: Path) -> tuple[Path, Path, Path]:
     return state, fake, log
 
 
-def _a_run(state: Path, run_id: str, **fields) -> Path:
+def _a_run(state: Path, run_id: str, repo: dict | None = None,
+           **fields) -> Path:
     d = state / "runs" / run_id
     d.mkdir()
     (d / "run.json").write_text(json.dumps(
-        {"run_id": run_id, "branch": f"leerie/runs/{run_id}",
-         "working_branch": "main", **fields}))
+        {"run_id": run_id, "working_branch": "main",
+         "repos": {"repo": {"branch": f"leerie/runs/{run_id}", **repo}},
+         **fields}))
     return d
 
 
@@ -429,7 +431,7 @@ def test_no_run_named_finalizes_nothing(tmp_path):
 def test_an_already_pushed_run_is_not_finalized_again(tmp_path):
     state, fake, log = _finalize_env(tmp_path)
     _a_run(state, "mine", finished_at="2026-10-30T02:00:00Z",
-           pushed_at="2026-10-30T03:00:00Z")
+           repo={"pushed_at": "2026-10-30T03:00:00Z"})
     r = _post_exit(tmp_path, state, fake, ran="mine")
     assert r.returncode == 0
     assert _finalized(log) == []

@@ -289,7 +289,8 @@ def _synced_run(tmp_path: Path, *, no_push: bool, sidecar: str | None):
     run_dir = state / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
-        "run_id": RUN_ID, "branch": branch, "working_branch": "main",
+        "run_id": RUN_ID, "repos": {"repo": {"branch": branch}},
+        "working_branch": "main",
         "finished_at": "2026-11-01T00:00:00+00:00", "no_push": no_push}))
     (run_dir / "state.json").write_text(json.dumps({
         "finished_at": "2026-11-01T00:00:00+00:00"}))
@@ -324,7 +325,8 @@ class TestTheFinalizeVerbReadsTheRecord:
         assert "no_push=true; skipping push" in r.stderr, r.stderr
         after = json.loads((run_dir / "run.json").read_text())
         assert after["no_push"] is True
-        assert after.get("pushed_at") is None and after.get(
+        _r = after["repos"]["repo"]
+        assert _r.get("pushed_at") is None and _r.get(
             "push_error") is None, after
 
     def test_no_push_on_the_verb_skips_a_run_recorded_to_push(
@@ -338,7 +340,8 @@ class TestTheFinalizeVerbReadsTheRecord:
         assert r.returncode == 0, r.stderr
         assert "--no-push given; skipping push" in r.stderr, r.stderr
         after = json.loads((run_dir / "run.json").read_text())
-        assert after.get("pushed_at") is None and after.get(
+        _r = after["repos"]["repo"]
+        assert _r.get("pushed_at") is None and _r.get(
             "push_error") is None, after
 
     def test_control_a_run_recorded_to_push_reaches_the_push(self, tmp_path):
@@ -351,5 +354,6 @@ class TestTheFinalizeVerbReadsTheRecord:
 
         after = json.loads((run_dir / "run.json").read_text())
         assert "skipping push" not in r.stderr, r.stderr
-        assert after.get("push_error") or after.get("pushed_at"), (
+        _r = after["repos"]["repo"]
+        assert _r.get("push_error") or _r.get("pushed_at"), (
             r.stderr, after)
