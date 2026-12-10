@@ -62,7 +62,8 @@ def test_803_incorrect_with_its_quote_in_the_shipped_tree_clears_it(
     assert len(lines) == 2
     assert all(" left — set aside as `incorrect`, and the code that ships "
                "no longer has it (intent-defect-" in ln for ln in lines), lines
-    assert sum(c["schema_key"] == "intent_resolver" for c in calls) == 2
+    # Two claims, three draws each (#1032).
+    assert sum(c["schema_key"] == "intent_resolver" for c in calls) == 6
     # The round was shown both as location-less rows.
     [call] = [c for c in calls if c["sid"] == "final-conformer-shipped"]
     rows = _section(call["prompt"], "UNFIXED SOLUTION DEFECTS")
@@ -106,13 +107,16 @@ def test_a_quote_absent_from_the_shipped_tree_is_still_adjudicated(
     assert (w.st.data["conformance"]["_shipped"]["residual_defects"]
             == [leerie._residual_defect_row(d) for d in standing])
     assert out == "unconverged"
-    [ask] = [c for c in calls if c["schema_key"] == "intent_resolver"]
+    asks = [c for c in calls if c["schema_key"] == "intent_resolver"]
+    # Three draws of one claim about the code (#1032).
+    assert len(asks) == 3
+    ask = asks[0]
     assert "export const nowhere" in ask["prompt"]
     assert [ln for ln in _defect_log_lines(capsys)
             if ln.startswith("defect-0")] == [
         "defect-0 [bug] src/b.ts:1 stays — answered `incorrect`, and the "
         "code that ships still has it (" + ask["sid"].removeprefix(
-            "intent-resolver-") + ")"]
+            "intent-resolver-").rsplit("-s", 1)[0] + ")"]
 
 
 def test_silence_keeps_it_and_a_disagreeing_holds_is_adjudicated(
@@ -164,7 +168,8 @@ def test_a_typed_defect_answered_incorrect_off_its_file_is_adjudicated(
     out, reasons, calls = _finalize_tail(leerie, w, wk, m, e)
     assert w.st.data["conformance"]["_shipped"]["residual_defects"] == []
     assert out == "done" and reasons == []
-    assert sum(c["schema_key"] == "intent_resolver" for c in calls) == 1
+    # Three draws of one claim about the code (#1032).
+    assert sum(c["schema_key"] == "intent_resolver" for c in calls) == 3
     [line] = [ln for ln in _defect_log_lines(capsys)
               if ln.startswith("defect-1")]
     assert line.startswith(

@@ -48,12 +48,16 @@ def test_972_a_fix_in_another_file_quoted_from_it_is_asked_and_leaves(
     wk.rejudge = _incorrect(FIXTURE)
     wk.resolve = "no"
     rec = _redecide(leerie, w, m, e)
-    [ask] = _resolver_calls(wk)
+    asks = _resolver_calls(wk)
+    # Three draws of one claim about the code (#1032).
+    assert len(asks) == 3
+    ask = asks[0]
     assert FIXTURE in ask["prompt"]
     assert standing["concrete_case"] in ask["prompt"]
     qid = leerie._standing_defect_qid(
         standing, f"tree:{leerie._shipping_tree(w.st)}")
-    assert ask["sid"] == f"intent-resolver-{qid}"
+    assert sorted(a["sid"] for a in asks) == [
+        f"intent-resolver-{qid}-s{n}" for n in range(3)]
     assert rec["residual_defects"] == []
     out = capsys.readouterr()
     log = out.out + out.err
@@ -73,7 +77,8 @@ def test_972_a_fix_cited_by_its_commit_subject_is_asked(
     wk.rejudge = _incorrect("Give the fixtures input")
     wk.resolve = "yes"
     rec = _redecide(leerie, w, m, e)
-    assert len(_resolver_calls(wk)) == 1
+    # Three draws of one claim about the code (#1032).
+    assert len(_resolver_calls(wk)) == 3
     assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
     outcome, reasons = _outcome(leerie, w)
     assert outcome != "done" and len(reasons) == 1

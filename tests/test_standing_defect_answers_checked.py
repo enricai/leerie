@@ -135,7 +135,9 @@ def test_a_redrive_already_fixed_answer_is_adjudicated_over_holds(
     wk.resolve = resolve
     out, reasons, new = _finalize_tail(leerie, w, wk, m, e)
     asks = [c for c in new if c["schema_key"] == "intent_resolver"]
-    assert len(asks) == 1
+    # Three draws of one claim about the code (#1032).
+    assert len(asks) == 3
+    assert len({a["prompt"] for a in asks}) == 1
     assert "answered it `already_fixed`" in asks[0]["prompt"]
     assert FIXED_BOTH[1] in asks[0]["prompt"]
     rows = w.st.data["conformance"]["_shipped"]["residual_defects"]

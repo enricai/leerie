@@ -30381,14 +30381,47 @@ text, never its id `pr-<k>`, which each review numbers afresh) and by the
 reason the conformer set it aside, which the question names. A settled
 "the task requires it" answers a set-aside as `larger_change`; it does not
 answer one as `incorrect`, a claim about the tree, not about the task. A
-verdict on a set-aside as `incorrect` is of the code it was asked on — the
-finding's file on that tree, or the tree when the finding names no file —
-and answers the same set-aside only on that same code: once that code
-changes, whether it still has the defect is asked again (#962). A
-set-aside no settled verdict answers is a new question for the resolver
-(above). That question is keyed by the same content and reason (and, for
-`incorrect`, that code), never by the round's finding id, so a later
-re-decision, or a resume, reads the same question rather than asking again.
+verdict on a set-aside as `incorrect` is of the code it was asked on, and
+answers the same set-aside only on that same code: once that code changes,
+whether it still has the defect is asked again (#962). The code a finding
+is about is the code the finding names, not the file it lives in: the lines
+its quote stands on in that tree (located by the quote, near the finding's
+lines first, so code moved by an edit elsewhere is still found), else its
+typed lines, widened to the smallest definition enclosing them when a
+parser reads the file (no table of languages); the whole file only when
+none of that locates anything in it, and the tree when the finding names no
+file. It is identified by its text, never by where in the file it sits. A
+verdict on code changes only when that code does: an edit anywhere else in
+the same file, or a shift of its lines, never re-asks a claim already
+settled. A set-aside no settled verdict answers is a new question for the
+resolver (above). That question is keyed by the same content and reason
+(and, for `incorrect`, that code), never by the round's finding id, so a
+later re-decision, or a resume, reads the same question rather than asking
+again.
+
+A claim about the code asked anew is decided by a strict majority of three
+independent resolver draws on one settled, trusted answer, never by one
+draw, as the delivery judge's reads and the trade-off judge's facts are
+(§8): a draw that crashed or settled nothing counts against every answer,
+and with no majority the question stays open, which the re-decision and the
+pass already treat as unresolved, never a `done`. One draw that flips on
+unchanged code can then neither take a verified finding out of the residual
+set nor keep it in alone. And a row carried from a shown finding — a
+refused set-aside, an unsettled one, a finding the re-decision's round left
+unanswered — has the identity of that finding (its content, as above),
+whichever of those carries it and whatever id a review gave it, so its
+re-drive key does not change when the path carrying it does, and its
+re-entry is never counted as a new defect. Measured (#1032, leerie
+0.113.223): a verified finding about a capture filter was set aside as
+`incorrect` on three shipping-tree re-decisions whose shipped commits held
+that function byte-identical; the file's blob differed on each, because
+re-drive rounds edited a function about 2,000 lines away in that
+33,938-line file, so each re-decision asked the resolver afresh. The first
+draw answered that the code still has the defect; the second, quoting the
+same text, that it no longer does, and the finding left the residual set;
+the third re-decision's round left it unanswered, and it came back under
+a new key (`finding_unanswered` in place of `set_aside_refused`), counted
+as a new defect.
 
 Moving the one final conformance after the last committing step, so that
 it is decided once, cannot replace this. The pass feeds the steps that
@@ -32776,7 +32809,10 @@ the evidence, and its answer is applied by code:
      as a question about the code, of the resolver reading the commit
      the claim is about rather than the base: does the code there still
      have the defect the finding reports? `no` allows the set-aside; `yes`
-     refuses it. Asked the scope question instead, a defect the task
+     refuses it. That claim is decided by a strict majority of three
+     independent resolver draws, never one, and is of the code the finding
+     names, not the file it lives in (§9; #1032).
+     Asked the scope question instead, a defect the task
      requires is answered `yes` whether the code still has it or not
      (#962, §9 *One claim, one decision*). Without a settled verdict
      allowing it the set-aside is refused: the finding

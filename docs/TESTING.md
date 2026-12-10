@@ -2758,6 +2758,41 @@ replay in `tests/test_standing_defect_no_location.py` and of
 origin/main's `_standing_defect_incorrect_claim` put back, all three new
 tests and those four fail.
 
+### A claim about the code is of the code the finding names, decided by a majority of draws (#1032)
+
+`tests/test_set_aside_code_claim_scope.py` (8 tests; DESIGN §9, §11 source
+(b), #1032) on the same harness, the shipped review's finding (`prs-0`, on
+EMPTY's line) set aside as `incorrect`, the resolver answering each draw in
+turn: a settled `yes` is reused by the next re-decision after a commit
+appending 40 lines to the same file (its `about` unchanged, no draw taken,
+the `set_aside_refused` row keeping its re-drive key); a commit changing the
+finding's own line changes `about` and no settled verdict answers it; draws
+`no`, `yes`, `yes` decide `yes` (three sids `intent-resolver-<qid>-s<n>`,
+each draw's answer kept) and the finding stays `set_aside_refused`; `no`,
+`yes` and an unsettled draw leave the question open (`no_majority`) and the
+finding `set_aside_unsettled`; a `larger_change` set-aside is still one
+draw; and the rows a finding is carried as (unanswered, unsettled) under two
+review ids are one `_solution_defect_key`, another finding another. Plus
+`_finding_code_text` on its own: with a parser, the smallest enclosing
+definition, unchanged when lines move or another definition changes,
+changed when its own body does (`needs_parser`); without one, the typed
+lines, and None past the file's end. On origin/main 7 of 8 fail (the scope
+test passes); with `_finding_code_text` dropped from `_set_aside_about`
+(the whole-file blob again) the two `about` tests fail; with one draw
+(`samples` 1) those two and the two majority tests fail; with
+`_defect_identity` ignoring `finding_key` the identity test fails. Seven
+existing files now pin a claim about the code as three draws of one
+question (`-s<n>` sids) instead of one call, and
+`tests/test_incorrect_set_aside_asks_the_code.py` its `about` as
+`code:<sha256 of [path, the finding's line]>`:
+`tests/test_incorrect_set_aside_asks_the_code.py`,
+`tests/test_defect_standing_from_shipped_tree.py`,
+`tests/test_standing_defect_answered_by_id.py`,
+`tests/test_standing_defect_answers_checked.py`,
+`tests/test_standing_defect_fixed_elsewhere.py`,
+`tests/test_standing_defect_incorrect_adjudicated.py` and
+`tests/test_standing_defect_no_location.py`.
+
 ### Both answers to a standing defect are checked, and a fixer answers each defect typed (#979)
 
 `tests/test_standing_defect_answers_checked.py` pins DESIGN §9 *One claim,
