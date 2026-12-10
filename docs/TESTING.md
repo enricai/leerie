@@ -3007,6 +3007,30 @@ path drives the defect once); with the reprieve's key removal disabled, 3 of
 the first 5 fail. Since #980 that `_redecisions` row also carries
 `introduced_by` (`{}` there: a step after the re-drive wrote the defect).
 
+### A held-back round rolled back after fixing its cases is not spent (#1017)
+
+`tests/test_held_round_rollback_not_spent.py` (5 tests) pins DESIGN §8
+*Delivery re-drive* rule 6 (and rule 8 *A fix that passed is not a fix that
+did not pass*). Real path: the real `_run_delivery_redrive` over
+`tests/test_delivery_redrive.py`'s World with four sets (sets 3 and 4 held
+back), with only that World's own stubs (`claude_p`, set evaluation read
+from `src/a.ts`, test IDs, CI parity), plus — for the flip — the item re-reads,
+the probe run (`_probe_flip_culprit`) and the ratchet. Paths covered: a held
+round whose commit fixed both held-back cases and broke a control is rolled
+back, recorded in `held_rollback_passes`, and a third round runs held again
+with `PREVIOUS HELD-BACK FIX:` naming `git diff <pre_sha> <commit>` and the
+reason, never the held-back file, and ships with every set passing; a
+second such rollback (a different harm, so no rule-5 conflict stops the set
+on its own) spends the round; a held round that fixed no held-back case
+stays spent; a kept held round the real `roll_back_flips` undoes (the
+b15-901 shape) runs again; `_redrive_held_rollback_reprieve` counts by
+round and records a replayed `(round, group)` once. On origin/main 4 of 5
+fail (no further held round; the helper does not exist), all but the
+stays-spent test. Mutations: the reprieve made
+a no-op fails 4 of 5 (the stays-spent test holds by design); reprieving on
+every rollback fails 2; removing the `roll_back_kept_from` call fails the
+flip test.
+
 ### A kept round's commit is the re-drive's after a resume (#994)
 
 `tests/test_moved_by_across_a_resume.py` (1 test) pins DESIGN §9 *Where it

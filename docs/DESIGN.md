@@ -19969,6 +19969,30 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    ones run; if any fail, one round names their failing cases — names
    only, never source or output, with "fitting these names will fail the
    recheck". It takes its round from the same counter.
+   The round is charged when it is scheduled, as an item's key is charged
+   when its group is driven (rule 8), and a held-back round that failed at
+   its cases stays spent. A fix that passed is not a fix that did not pass
+   here either (rule 8): a held-back round whose commit made a held-back
+   case pass on that commit (`held_fixed_cases`) and was then rolled back
+   for harm elsewhere — by its own verdict (a test it newly broke, a
+   control it broke, a red merge check, a breach found after it was
+   measured) or later, kept, by a
+   rollback of it or of a kept group before it (a flip, or a judgment that
+   an earlier group fixed no defect it was handed) — did not fail at the
+   held-back set, so the first time the round is not spent
+   (`delivery_redrive.held_rollback_passes`: per rolled-back group its
+   round, start, commit, reason and the cases it fixed). The next held-back
+   round names the same failing cases and adds that round's whole change,
+   to read with `git diff` from its start to its commit, and why it was
+   undone, so the fixer keeps what made the cases pass and avoids the harm
+   (a pending control already). It is still names only: the change is the
+   fixer's own code, never the set's source or output. A second held-back
+   round rolled back the same way spends it, so the held-back sets get at
+   most two such drives. Measured (the audit behind #1017, b15-901, leerie
+   0.113.125–0.113.138): the one held-back round made set 5's only failing
+   case pass, was kept, and was rolled back the next day by the flip check
+   for a met item made unmet; the set was never driven again, and the run
+   ended `unconverged` on it.
 7. *The last round may think harder — behind four gates.* A group whose
    members are on their last round and whose failing sets were all written
    by this run's own-start writer runs at effort `high` instead of the
@@ -20089,7 +20113,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    second probe-passing rollback of the same key spends it, so each key
    gets at most two drives on this path; a rollback whose probe still
    failed spends the key as before, and a probe that broke a pinned case
-   keeps its own path (the conflict and the keep-both swing). Measured
+   keeps its own path (the conflict and the keep-both swing). The
+   held-back round gets the same rule, by round rather than key (rule 6).
+   Measured
    (both barnacle batches, 0.93.0 and 0.95.0): 10 groups made the probes
    of 12 items pass and were rolled back — newly failing tests four times,
    one lint error three times, a pinned case, a met item made unmet, a test

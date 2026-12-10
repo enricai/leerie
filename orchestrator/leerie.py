@@ -96638,6 +96638,33 @@ def _redrive_defect_rollback_reprieve(rec: dict, live: Iterable[dict], *,
     return sorted(out)
 
 
+def _redrive_held_rollback_reprieve(rec: dict, ge: dict, *, rnd: int,
+                                    gi: int, pre_sha: str, commit: str,
+                                    reason: str) -> bool:
+    """A held-back round's group whose commit made held-back cases pass
+    (`held_fixed_cases`) and was rolled back for harm elsewhere — by its own
+    verdict or later by a flip — did not fail at the held-back set (DESIGN
+    §8 *Delivery re-drive* rule 6, rule 8 *A fix that passed is not a fix
+    that did not pass*; #1017). Its `{round, group, pre_sha, commit,
+    reason, cases}` joins `held_rollback_passes`; while every entry is of
+    this one round, the held-back round reads unspent again
+    (`held_round_done` False). A rollback of a second held-back round
+    spends it. A `(round, group)` already recorded (a resume replaying the
+    verdict) adds nothing. Returns whether the round was reprieved."""
+    cases = list(ge.get("held_fixed_cases") or ())
+    if not cases:
+        return False
+    log_ = rec.setdefault("held_rollback_passes", [])
+    if not any(e.get("round") == rnd and e.get("group") == gi
+               for e in log_):
+        log_.append({"round": rnd, "group": gi, "pre_sha": pre_sha,
+                     "commit": commit, "reason": reason, "cases": cases})
+    if {e.get("round") for e in log_} != {rnd}:
+        return False
+    rec["held_round_done"] = False
+    return True
+
+
 def _redrive_item_attempts(rec: dict, i: int) -> list[dict]:
     """The kept attempts that made item `i`'s probe of their time pass, in
     the order they landed: each kept group (`_redrive_kept_groups`) whose
@@ -97533,10 +97560,15 @@ def _redrive_escalate(st: "State", caps: dict, members: list[str],
 
 def _redrive_note(notes: list[dict], *, rnd: int,
                   merged: list[dict], held_names: list[dict],
-                  defect_shape: str, selfcheck: dict | None) -> str:
+                  defect_shape: str, selfcheck: dict | None,
+                  held_previous_fix: dict | None = None) -> str:
     """The typed DELIVERY RE-DRIVE note (bench P8d / Q3 L1 wording; its
     SELF-CHECK section the out-of-tree command, bench I3 OUT3 wording).
-    `selfcheck` is `_selfcheck_prepare`'s result, or None. The header names
+    `selfcheck` is `_selfcheck_prepare`'s result, or None.
+    `held_previous_fix` (`{pre_sha, commit, reason}`) is the latest
+    held-back round rolled back after making held-back cases pass (DESIGN
+    §8 rule 6; #1017): its whole change and why it was undone, never the
+    held-back sets' content. The header names
     the round's ordinal and no budget: the members' counters and the run's
     ceiling are other units, and swings run past both (DESIGN §8 rule 8,
     *The note names its round and states no budget*; #981)."""
@@ -97843,6 +97875,17 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                                       if h.get("kind") == "control" else "")
                 for h in held_names)
             + "\nDEFECT CONTRACT: " + (defect_shape or "(none recorded)"))
+    if held_names and held_previous_fix:
+        hp = held_previous_fix
+        parts.append(
+            "PREVIOUS HELD-BACK FIX: an earlier re-drive attempt made named "
+            "held-back cases pass, but it was rolled back for this harm: "
+            + str(hp.get("reason") or "")[:_REDRIVE_EVIDENCE_MAX]
+            + "\nRead that attempt's whole change, every commit it made, with:"
+            f"\n  git diff {hp['pre_sha']} {hp['commit']}\n"
+            "Keep what made those cases pass, and make the change without "
+            "that harm: the harm is listed among your entries too and must "
+            "stay fixed.")
     if selfcheck:
         cmd = selfcheck["command"]
         files = selfcheck["run_files"]
@@ -100456,6 +100499,13 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 commit=post_sha, reason=ge["rollback_reason"])
             if reprieved:
                 ge["defect_rollback"] = reprieved
+            # Nor did a held-back round whose commit made held-back cases
+            # pass fail at the held-back set: the first time, the round is
+            # not spent (rule 6; #1017).
+            if _redrive_held_rollback_reprieve(
+                    rec, ge, rnd=rnd, gi=gi, pre_sha=pre_sha,
+                    commit=post_sha, reason=ge["rollback_reason"]):
+                ge["held_rollback_pass"] = list(ge["held_fixed_cases"])
             passed = _redrive_passing_rollback(ge, live)
             if passed:
                 # It fixed these items and was undone for harm
@@ -101684,6 +101734,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 reason if (r_, g_) == (r0, g0)
                 else f"built on {label}, rolled back: {reason}")
             _redrive_base_form_unkept(rec, r_, g_, ge_["rollback_reason"])
+            # A kept held-back round undone for harm elsewhere did not fail
+            # at the held-back cases it made pass (rule 6; #1017).
+            if _redrive_held_rollback_reprieve(
+                    rec, ge_, rnd=r_, gi=g_, pre_sha=ge_["pre_sha"],
+                    commit=ge_["post_sha"], reason=ge_["rollback_reason"]):
+                ge_["held_rollback_pass"] = list(ge_["held_fixed_cases"])
         _redrive_defects_unkept(rec)
 
     async def flip_culprits(ver: dict[int, dict],
@@ -102196,7 +102252,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                          if not n["kind"].startswith("held_")],
                         rnd=rnd, merged=merged,
                         held_names=held_names, defect_shape=shape,
-                        selfcheck=sc if sc and sc.get("command") else None)
+                        selfcheck=sc if sc and sc.get("command") else None,
+                        held_previous_fix=(
+                            (rec.get("held_rollback_passes") or [None])[-1]
+                            if held_mode else None))
                     # The group's drive is on record from here: a resume
                     # after leerie's own account pause continues it rather
                     # than undoing it (DESIGN §6 *A delivery re-drive group
@@ -102299,7 +102358,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 await _run_ci_parity_final(leerie_dir, st, caps)
             if held_mode:
                 # Bench Q3 L1: the held-back round is followed by the verdict on
-                # the whole set, never by a second held-back round.
+                # the whole set, never by a second held-back round — but for a
+                # first held-back round rolled back after making held-back
+                # cases pass (rule 6; #1017).
                 continue
         final = await _branch_head_sha(str(staging))
         # After a flip's rollback the verdicts describe a tree that no
