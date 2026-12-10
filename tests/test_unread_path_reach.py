@@ -167,9 +167,10 @@ def test_raw_diff_paths_keeps_only_content_edits(leerie, tmp_path):
     out = subprocess.run(["git", "-C", str(repo), "diff", "--raw",
                           "--no-renames", "-z", "HEAD~1", "HEAD"],
                          capture_output=True, text=True, check=True).stdout
-    paths, edited = leerie._raw_diff_paths(out)
+    paths, edited, deleted = leerie._raw_diff_paths(out)
     assert sorted(paths) == ["edit.md", "gone.md", "mode.md", "new.md"]
     assert edited == {"edit.md"}
+    assert deleted == {"gone.md"}
 
 
 def test_change_reach_takes_an_unread_path_out_of_unknown(leerie, run):
