@@ -890,6 +890,12 @@ STATE_FIELDS = (
     # read the item on that commit reuses it (DESIGN §8 *A finished read of
     # an item is reused on the commit it was made on*).
     "delivery_item_reads",
+    # delivery_entry_answers: {item index: {basis, samples: {sample:
+    # {entry key: {basis, parts}}}}} — each hunk entry's answer, carried to
+    # a later read while what it rests on is unchanged (DESIGN §8 *An
+    # entry's answer is carried to a read whose lines it rests on did not
+    # change*).
+    "delivery_entry_answers",
     # declared_unrun_warnings: per-sid record of declared runs_commands an
     # empty_handoff-rescued subtask never executed. The rescue settles
     # complete (blocking would strand the kept commits — see the rescue
@@ -20444,8 +20450,9 @@ def _bump_delivery_judge_workers(st: "State", caps: dict,
     spend the budget the fixing rounds need*). Checked before any counter
     moves: a refused call charges nothing. A refusal raises
     `DeliveryJudgeBudgetExceeded`, which the gate handles as a failed judge
-    call. `delivery_judge_worker_count` is the run's total, kept for
-    telemetry; no check reads it."""
+    call (a refused pack ends, the others finish).
+    `delivery_judge_worker_count` is the run's total, kept for telemetry;
+    no check reads it."""
     if read["calls"] >= read["bound"]:
         raise DeliveryJudgeBudgetExceeded(
             f"delivery judge read budget exceeded ({read['calls']} calls, "
@@ -27536,16 +27543,27 @@ class DeliveryJudgeBudgetExceeded(WorkerError):
     read started; DESIGN §13 *Judging cannot spend the budget the fixing
     rounds need*). Raised by `_bump_delivery_judge_workers` before any
     counter moves; `calls` and `bound` are the read's spend and bound.
-    Within the gate it is a judge call that failed (a per-entry follow-up's
-    entries stay unanswered; any other refused call ends the gate, which
-    every reader reads as a crashed gate), so no reader ever takes a
-    refusal for a met. Final detection does not retry it: a retry is the
-    same read with a smaller bound."""
+    Within the gate a refused enumerator, or a refusal in the pack asked
+    the contract, ends the gate, which every reader reads as a crashed
+    gate; any other refusal, a follow-up's included, ends its own pack, and
+    the gate raises this with `partial` and `refused` set once the other
+    packs finish. No
+    reader ever takes a refusal for a met. Final detection does not retry
+    it: a retry is the same read with a smaller bound."""
 
-    def __init__(self, msg: str, *, calls: int, bound: float) -> None:
+    def __init__(self, msg: str, *, calls: int, bound: float,
+                 partial: tuple | None = None,
+                 refused: Iterable[int] = ()) -> None:
         super().__init__(msg)
         self.calls = calls
         self.bound = bound
+        # Set only by `_delivery_judge_unmet` when the read was refused in
+        # some judge packs after others finished: the read's
+        # `(unmet, samples, contract)` over the items it answered, and the
+        # items the refused packs held (DESIGN §13 *Judging cannot spend
+        # the budget the fixing rounds need*).
+        self.partial = partial
+        self.refused = sorted(refused)
 
 
 class WorktreeSetupError(WorkerError):
@@ -71672,6 +71690,71 @@ def _delivery_merge_entries(prev: dict | None, new: dict | None,
     return merged
 
 
+def _delivery_entry_key(entry: dict) -> str:
+    """A hunk entry's identity across reads (DESIGN §8 *An entry's answer
+    is carried to a read whose lines it rests on did not change*): its
+    repository, path and added lines, the declared entry its set belongs
+    to and whether code decides it. Typed fields only."""
+    return json.dumps([entry.get("repo"), entry.get("path"),
+                       entry.get("line"), entry.get("end"),
+                       entry.get("member_of"), bool(entry.get("decisions"))])
+
+
+def _delivery_part_spans(node: object) -> Iterator[dict]:
+    """Every citation-shaped dict (one with a `path`) anywhere in a part:
+    its `cites`, its decisions' `at`, `excluded_by`, `asked_by` and
+    `text_read` `source` and `witness`. Typed walk."""
+    if isinstance(node, dict):
+        if isinstance(node.get("path"), str):
+            yield node
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                yield from _delivery_part_spans(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _delivery_part_spans(v)
+
+
+def _delivery_entry_basis(parts: list[dict], entry: dict, tree: str | Path,
+                          record: str, cache: dict | None = None
+                          ) -> str | None:
+    """What a hunk entry's answer `parts` rests on, on `tree`'s HEAD, as
+    one digest (DESIGN §8 *An entry's answer is carried to a read whose
+    lines it rests on did not change*): the entry's identity and the text
+    of its added lines; for every citation any part holds
+    (`_delivery_part_spans`), its status as an answer to the entry
+    (`_delivery_entry_cite_status`: the record, a run-written case's base
+    status, a TASK quote) and, when it names file lines, their path, range
+    and text. None when the entry's lines or a cited range cannot be read
+    there: such an answer is never carried. Typed state only, never the
+    item's or the judge's wording."""
+    if not entry.get("addition"):
+        return None
+    scope, memo = _cite_scope({"repo": entry.get("repo")}, tree, cache)
+    text = _delivery_head_text(scope, str(entry.get("path") or ""), memo)
+    lo = entry.get("line") or 0
+    hi = entry.get("end") or lo
+    lines = text.split("\n") if text is not None else []
+    if not 1 <= lo <= hi <= len(lines):
+        return None
+    got: list = [_delivery_entry_key(entry), lines[lo - 1:hi]]
+    for c in _delivery_part_spans(parts):
+        row: list = [c.get("repo"), c.get("path"),
+                     _delivery_entry_cite_status(c, entry, tree, record,
+                                                 cache)]
+        span = _delivery_cite_span(c, tree)
+        if span is not None:
+            s_scope, s_memo = _cite_scope(c, tree, cache)
+            s_text = _delivery_head_text(s_scope, span[0], s_memo)
+            s_lines = s_text.split("\n") if s_text is not None else []
+            if not 1 <= span[1] <= span[2] <= len(s_lines):
+                return None
+            row += [span[0], span[1], span[2],
+                    s_lines[span[1] - 1:span[2]]]
+        got.append(row)
+    return hashlib.sha256(json.dumps(got).encode()).hexdigest()
+
+
 # The "Needs human verification" source for a required item whose only
 # evidence is a command a worker ran (DESIGN §8 *Execution-shaped items are
 # judged from the run's own records*).
@@ -73468,8 +73551,14 @@ async def _delivery_judge_unmet(
     (`not_inspected` detail, `routing["not_inspected"]`, a "Needs human
     verification" entry) — DESIGN §8 *Every item is judged before its
     vote counts*.
+    A hunk entry's answer an earlier read reached is carried, per sample,
+    while every line it rests on is unchanged (`_delivery_entry_basis`,
+    `delivery_entry_answers`; DESIGN §8 *An entry's answer is carried to a
+    read whose lines it rests on did not change*).
     Exceptions (WorkerError / timeout) propagate; the callers treat the
-    whole gate as advisory."""
+    whole gate as advisory. A read refused in some judge packs raises
+    `DeliveryJudgeBudgetExceeded` with `partial` — the result over the
+    items the other packs answered — and `refused`, their items."""
     # Normalize BEFORE numbering (review rounds 1–2): required_items
     # can reach state as plain strings (an existing test seeds that
     # shape, and pre-gate consumers all tolerate it), and a dict item
@@ -73714,6 +73803,20 @@ async def _delivery_judge_unmet(
     # here, never against the reads before it (DESIGN §13 *Judging cannot
     # spend the budget the fixing rounds need*).
     read = _delivery_judge_read(st, caps)
+    # The answers earlier reads reached on each item's hunk entries, per
+    # sample, and what they were reached under (DESIGN §8 *An entry's answer
+    # is carried to a read whose lines it rests on did not change*).
+    answers = st.data.setdefault("delivery_entry_answers", {})
+
+    def _item_basis(i: int) -> str:
+        # Everything an entry's answer is asked under besides its own lines:
+        # the item, the task and items its TASK cites are checked against,
+        # the base the hunks are of, and the workers that answer.
+        return hashlib.sha256(json.dumps(
+            [normalized[i], decision_texts, run_base,
+             [(models.get(w), efforts.get(w))
+              for w in ("delivery_judge", "delivery_break_check")]],
+            sort_keys=True, default=str).encode()).hexdigest()
 
     async def _enumerate(p: int, pack: list[int]) -> None:
         # The sets the pack's checklist entries quantify over, listed once
@@ -73795,9 +73898,94 @@ async def _delivery_judge_unmet(
             entries = checklists[i]
             bound = int(caps.get("d1_pack_items",
                                  DEFAULT_CAPS["d1_pack_items"]))
+            by_ci = {e["checklist_index"]: e for e in entries}
+            # A hunk entry this sample answered on an earlier read is not
+            # asked again while every line its answer rests on reads the
+            # same (`_delivery_entry_basis`); the sample's record is reset
+            # to the answers carried, then grows with each call's.
+            rec = answers.get(str(i))
+            if not (isinstance(rec, dict)
+                    and rec.get("basis") == _item_basis(i)
+                    and isinstance(rec.get("samples"), dict)):
+                rec = answers[str(i)] = {"basis": _item_basis(i),
+                                         "samples": {}}
+            before = rec["samples"].get(str(k))
+            before = before if isinstance(before, dict) else {}
+            mine: dict = {}
+            rec["samples"][str(k)] = mine
+            kept_ci: list[int] = []
+            kept_parts: list[dict] = []
+            for e in entries:
+                got = before.get(_delivery_entry_key(e))
+                if (e.get("unlisted") or not isinstance(got, dict)
+                        or not isinstance(got.get("parts"), list)):
+                    continue
+                ps = [{**p, "checklist_index": e["checklist_index"]}
+                      for p in got["parts"] if isinstance(p, dict)]
+                if (not ps or _delivery_entry_basis(
+                        ps, e, staging, exec_digest, cite_cache)
+                        != got.get("basis")):
+                    continue
+                mine[_delivery_entry_key(e)] = got
+                kept_ci.append(e["checklist_index"])
+                kept_parts.extend(ps)
             pending = [e["checklist_index"] for e in entries
-                       if not e.get("unlisted")]
-            verdict: dict | None = None
+                       if not e.get("unlisted")
+                       and e["checklist_index"] not in kept_ci]
+            verdict: dict | None = (_delivery_merge_entries(
+                None, {"item_index": i, "met": True, "evidence": "",
+                       "parts": kept_parts}, kept_ci, entries)
+                if kept_ci else None)
+            if kept_ci:
+                log(f"  delivery_judge ({phase_label}) sample {k}: item "
+                    f"{i}'s answers to {len(kept_ci)} of {len(entries)} "
+                    "entries carried from an earlier read (the lines they "
+                    f"rest on are unchanged); asking {len(pending)}")
+
+            def _keep(dv: dict | None, chunk: list[int]) -> None:
+                # What this call answered on the item's hunk entries, kept
+                # for the next read. A part no entry has (a finding code
+                # kept unmet) is kept with each entry whose hunk its
+                # confirmed breaks lie in; one whose entry was not asked in
+                # this call leaves that entry with no answer kept.
+                answered = _delivery_answered_entries(
+                    dv, staging, exec_digest, cite_cache, entries)
+                parts = [p for p in (dv or {}).get("parts") or []
+                         if isinstance(p, dict)]
+                own: dict[int, list[dict]] = {}
+                for p in parts:
+                    ci = p.get("checklist_index")
+                    if isinstance(ci, int) and not isinstance(ci, bool) \
+                            and ci in by_ci:
+                        own.setdefault(ci, []).append(p)
+                        continue
+                    for f in p.get("fails") or []:
+                        for e in entries:
+                            place = _delivery_entry_place(e)
+                            if (e.get("addition") and place is not None
+                                    and isinstance(f, dict)
+                                    and f.get("path") == place[0]
+                                    and (f.get("line_start") or 0)
+                                    <= place[2]
+                                    and (f.get("line_end") or 0)
+                                    >= place[1]):
+                                own.setdefault(e["checklist_index"],
+                                               []).append(p)
+                for ci, ps in own.items():
+                    e = by_ci[ci]
+                    if not e.get("addition"):
+                        continue
+                    key = _delivery_entry_key(e)
+                    if ci not in chunk:
+                        mine.pop(key, None)
+                        continue
+                    if ci not in answered:
+                        continue
+                    basis = _delivery_entry_basis(ps, e, staging,
+                                                  exec_digest, cite_cache)
+                    if basis is not None:
+                        mine[key] = {"basis": basis, "parts": ps}
+                st.save()
             r = 0
             size = max(1, bound)
             while pending and r < bound:
@@ -73814,7 +74002,10 @@ async def _delivery_judge_unmet(
                             _pack_prompt(pack, False, {i: chunk}), turns,
                             allowed, sid), i)
                     except (WorkerError, subprocess.TimeoutExpired) as e:
-                        if not r:
+                        # A refusal is no failed call: the read's bound is
+                        # spent, and the pack ends refused (DESIGN §13).
+                        if not r or isinstance(
+                                e, DeliveryJudgeBudgetExceeded):
                             raise
                         log(f"  delivery_judge ({phase_label}) follow-up "
                             f"for {len(chunk)} entries of item {i} failed "
@@ -73825,9 +74016,11 @@ async def _delivery_judge_unmet(
                         _delivery_verdict_breaks(
                             got, entries, chunk, staging, exec_digest,
                             cite_cache, decision_texts), sid)
-                    return _delivery_decide_verdict(
+                    dv = _delivery_decide_verdict(
                         got, entries, chunk, staging, exec_digest,
                         cite_cache, decision_texts, checks, reasons)
+                    _keep(dv, chunk)
+                    return dv
 
                 got = await _gather([_one(c, ch)
                                      for c, ch in enumerate(chunks)])
@@ -73884,6 +74077,8 @@ async def _delivery_judge_unmet(
                                 or e["checklist_index"] in asked[i])), 90),
                         set(chunk), f"{sid_base}-s{k}-r{c}")
                 except (WorkerError, subprocess.TimeoutExpired) as e:
+                    if isinstance(e, DeliveryJudgeBudgetExceeded):
+                        raise
                     log(f"  delivery_judge ({phase_label}) follow-up for "
                         f"{len(chunk)} uninspected item(s) failed "
                         f"({_brief_worker_exc(e)}) — they stay uninspected")
@@ -74029,9 +74224,24 @@ async def _delivery_judge_unmet(
     # them (DESIGN §14 *The verdict ledger*).
     item_calls: dict[int, list[str]] = {}
 
-    async def _judge_pack(p: int, pack: list[int]) -> list[dict]:
-        with _calls_collected() as ids:
-            samples = await _judge_pack_samples(p, pack)
+    # The packs a refused call ended, and the refusal (DESIGN §13 *Judging
+    # cannot spend the budget the fixing rounds need*): the other packs
+    # finish, and the read reports the verdicts they reached.
+    refused: dict[int, DeliveryJudgeBudgetExceeded] = {}
+
+    async def _judge_pack(p: int, pack: list[int]) -> list[dict] | None:
+        try:
+            with _calls_collected() as ids:
+                samples = await _judge_pack_samples(p, pack)
+        except DeliveryJudgeBudgetExceeded as e:
+            if contract_ctx is not None and p == 0:
+                # The contract is the read's: refused, the read is.
+                raise
+            refused[p] = e
+            log(f"  delivery_judge ({phase_label}) refused at its bound in "
+                f"the pack of item(s) {pack} ({_brief_worker_exc(e)}) — "
+                "they stay unread; the other packs finish")
+            return None
         for i in pack:
             item_calls.setdefault(i, []).extend(ids)
         return samples
@@ -74059,7 +74269,11 @@ async def _delivery_judge_unmet(
     unread: dict[int, str] = {}
     item_votes: dict[int, list[dict]] = {}
     n_samples = 0
+    refused_items = {i for p, pack in enumerate(packs) if p in refused
+                     for i in pack}
     for pack, samples in zip(packs, per_pack):
+        if samples is None:
+            continue
         n_samples += len(samples)
         # An item a strict majority of the pack's samples could not inspect,
         # even when re-asked, is unknown: never an unmet vote's to confirm,
@@ -74153,8 +74367,10 @@ async def _delivery_judge_unmet(
                                "unmet_parts": [], "met_evidence": "",
                                "call_ids": [], "not_inspected": True,
                                "unreadable_since": since}
-    _set_record_worker_gap(st, judge_idx, human)
-    _set_judge_uninspected_gap(st, [*judge_idx, *carried], unread,
+    # A refused pack's items were not read: their gaps stand as they were.
+    judged_idx = [i for i in judge_idx if i not in refused_items]
+    _set_record_worker_gap(st, judged_idx, human)
+    _set_judge_uninspected_gap(st, [*judged_idx, *carried], unread,
                                since=carried)
     if unread:
         asked = {i: t for i, t in unread.items() if i not in carried}
@@ -74179,38 +74395,47 @@ async def _delivery_judge_unmet(
                  ((samples[0].get("contract") or {}).get("evidence")
                   or "").strip()},
                 ground_truth)
-            return confirmed, n_samples, contract_result
-        # Majority over the three samples' typed verdicts; an absent or
-        # malformed object is a no-vote. No verdict reaching 2 (e.g. a
-        # 1-1-1 split) resolves to met — fail-open, mirroring the
-        # items' direction. Two distinct verdicts cannot both reach 2
-        # of 3, so the first match is the only match; the candidate
-        # order only expresses that the actionable verdicts come
-        # before the honesty one, it never breaks a tie.
-        tally: dict[str, int] = {}
-        for smp in samples:
-            c = smp.get("contract")
-            v = c.get("verdict") if isinstance(c, dict) else None
-            if v in ("met", "unmet", "conflict", "unverifiable"):
-                tally[v] = tally.get(v, 0) + 1
-        winner = next((v for v in ("unmet", "conflict", "unverifiable")
-                       if tally.get(v, 0) >= 2), "met")
-        contract_result = {"verdict": winner, "evidence": ""}
-        for smp in reversed(samples):
-            c = smp.get("contract")
-            if not (isinstance(c, dict) and c.get("verdict") == winner):
-                continue
-            ev = (c.get("evidence") or "").strip()
-            if winner == "conflict" and not contract_result.get(
-                    "conflicting_contracts"):
-                contract_result["conflicting_contracts"] = [
-                    str(x) for x in
-                    (c.get("conflicting_contracts") or [])][:2]
-            if ev:
-                contract_result["evidence"] = ev
-                break
-        contract_result = _downgrade_ungrounded_met(
-            contract_result, ground_truth)
+        else:
+            # Majority over the three samples' typed verdicts; an absent or
+            # malformed object is a no-vote. No verdict reaching 2 (e.g. a
+            # 1-1-1 split) resolves to met — fail-open, mirroring the
+            # items' direction. Two distinct verdicts cannot both reach 2
+            # of 3, so the first match is the only match; the candidate
+            # order only expresses that the actionable verdicts come
+            # before the honesty one, it never breaks a tie.
+            tally: dict[str, int] = {}
+            for smp in samples:
+                c = smp.get("contract")
+                v = c.get("verdict") if isinstance(c, dict) else None
+                if v in ("met", "unmet", "conflict", "unverifiable"):
+                    tally[v] = tally.get(v, 0) + 1
+            winner = next((v for v in ("unmet", "conflict", "unverifiable")
+                           if tally.get(v, 0) >= 2), "met")
+            contract_result = {"verdict": winner, "evidence": ""}
+            for smp in reversed(samples):
+                c = smp.get("contract")
+                if not (isinstance(c, dict) and c.get("verdict") == winner):
+                    continue
+                ev = (c.get("evidence") or "").strip()
+                if winner == "conflict" and not contract_result.get(
+                        "conflicting_contracts"):
+                    contract_result["conflicting_contracts"] = [
+                        str(x) for x in
+                        (c.get("conflicting_contracts") or [])][:2]
+                if ev:
+                    contract_result["evidence"] = ev
+                    break
+            contract_result = _downgrade_ungrounded_met(
+                contract_result, ground_truth)
+    if refused:
+        # The verdicts the finished packs reached stand; the refused packs'
+        # items were never answered (DESIGN §13 *Judging cannot spend the
+        # budget the fixing rounds need*).
+        first = next(iter(refused.values()))
+        raise DeliveryJudgeBudgetExceeded(
+            str(first), calls=read["calls"], bound=read["bound"],
+            partial=(confirmed, n_samples, contract_result),
+            refused=refused_items)
     return confirmed, n_samples, contract_result
 
 
@@ -104361,7 +104586,9 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
     untouched-paths- and passing-command-unmet items re-judged
     (`_delivery_judge_unmet`, which settles the last two in code),
     falsifier-unmet items by re-running their saved probe. A check that
-    crashes or measures nothing keeps the item unmet. An item whose
+    crashes or measures nothing keeps the item unmet; a re-judge refused at
+    its bound in some packs keeps the verdicts the others reached, and only
+    the items it never answered are crashed (DESIGN §13). An item whose
     falsifier probe was withdrawn (`_falsifier_withdrawn`) is read without
     it: its other sources, or the judge when the probe was its only one
     (DESIGN §8 *A probe the task does not ask for is withdrawn*)."""
@@ -104394,18 +104621,54 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
         # keeps `judge.unmet_parts` (DESIGN §8 *A re-check keeps what its
         # judge showed, as detection does*). Evidence only.
         details: dict = {}
+
+        def crashed(i: int) -> dict:
+            # A re-judge that read nothing of `i`: unmet with the evidence
+            # it had (DESIGN §8 *A re-judge that crashed read nothing*).
+            p_ = prior.get(i) or {}
+            eb = p_.get("evidence_by")
+            kept = ({k: v for k, v in eb.items()
+                     if k not in _REDRIVE_UNREPRODUCIBLE_BY}
+                    if isinstance(eb, dict) else None)
+            v = {"unmet": True, "by": ["judge"], "crashed": True,
+                 "evidence": (" | ".join(map(str, kept.values()))
+                              if kept is not None else
+                              str(p_.get("evidence") or ""))}
+            if kept is not None:
+                v["evidence_by"] = {"judge": v["evidence"]}
+            if p_.get("locations"):
+                v["locations"] = list(p_["locations"])
+            return v
         try:
             # The items are of the whole change: at several repositories
             # they are judged in the workspace checkout, whatever is bound.
+            refused: set[int] = set()
             async with (_whole_change_tree(st, leerie_dir, "delivery-recheck")
                         if _multi_repo()
                         else contextlib.nullcontext(staging)) as tree:
-                unmet, _n, _x = await _delivery_judge_unmet(
-                    st.data.get("task", ""), items, tree, st, caps, models,
-                    efforts, phase_label="redrive", exec_digest=record,
-                    typed_evidence=evidence, only=judge_idx, routing=routing,
-                    full_vote=_judge_majority_items(prior.values()),
-                    item_details=details)
+                try:
+                    unmet, _n, _x = await _delivery_judge_unmet(
+                        st.data.get("task", ""), items, tree, st, caps,
+                        models, efforts, phase_label="redrive",
+                        exec_digest=record, typed_evidence=evidence,
+                        only=judge_idx, routing=routing,
+                        full_vote=_judge_majority_items(prior.values()),
+                        item_details=details)
+                except DeliveryJudgeBudgetExceeded as e:
+                    if e.partial is None:
+                        raise
+                    # Refused part-way: what it reached stands, and only
+                    # the items it never answered read nothing (DESIGN §13
+                    # *Judging cannot spend the budget the fixing rounds
+                    # need*).
+                    unmet = e.partial[0]
+                    refused = set(e.refused)
+                    log(f"  delivery re-drive: item re-judge refused at its "
+                        f"bound after {e.calls} calls — {len(refused)} "
+                        f"item(s) it never answered kept unmet "
+                        f"{sorted(refused)}; the others' verdicts stand")
+            for i in sorted(refused & set(judge_idx)):
+                out[i] = crashed(i)
             hit = {u["item_index"]: u for u in unmet
                    if u.get("item_index") in judge_idx}
             human = (set(routing.get("human_verification") or [])
@@ -104413,6 +104676,8 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
             code_by_idx = {c["item_index"]: c
                            for c in routing.get("code_settlements") or []}
             for i in judge_idx:
+                if i in refused:
+                    continue
                 u = hit.get(i)
                 out[i] = {"unmet": u is not None,
                           "by": [u.get("settled_by") or "judge"] if u else [],
@@ -104451,19 +104716,7 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
             log(f"  delivery re-drive: item re-judge failed "
                 f"({type(e).__name__}) — items kept unmet")
             for i in judge_idx:
-                p_ = prior.get(i) or {}
-                eb = p_.get("evidence_by")
-                kept = ({k: v for k, v in eb.items()
-                         if k not in _REDRIVE_UNREPRODUCIBLE_BY}
-                        if isinstance(eb, dict) else None)
-                out[i] = {"unmet": True, "by": ["judge"], "crashed": True,
-                          "evidence": (" | ".join(map(str, kept.values()))
-                                       if kept is not None else
-                                       str(p_.get("evidence") or ""))}
-                if kept is not None:
-                    out[i]["evidence_by"] = {"judge": out[i]["evidence"]}
-                if p_.get("locations"):
-                    out[i]["locations"] = list(p_["locations"])
+                out[i] = crashed(i)
     for i in indices:
         if ("falsifier" not in set((prior.get(i) or {}).get("by") or [])
                 or i in withdrawn):

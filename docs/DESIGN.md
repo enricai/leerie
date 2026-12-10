@@ -20935,6 +20935,68 @@ So: a re-drive pass compares its end with the commit it started on; both
 kinds of read count; returning to a commit restores its reads; and
 detection on a resume reads only the items with no finished read on HEAD.
 
+**An entry's answer is carried to a read whose lines it rests on did not
+change.** An item over the run's own code (*A set over the code the run
+adds is its diff's hunks, and every hunk is answered*) is judged entry by
+entry, one entry per hunk. A read that asks every entry from nothing costs
+the item's size, whatever changed since the last read: samples × rounds ×
+hunks, plus one break check per break. The re-drive re-reads the met
+items after every kept group, so a run that keeps fixing pays that cost on
+every read, while each read's bound is a share of a shrinking pool (§13
+*Judging cannot spend the budget the fixing rounds need*). Measured (#1115,
+leerie 0.113.261 → 0.113.267): a constraint item expanded to 305 hunks on
+the first read and 333 on the last. Each of six reads asked all of them in
+3 samples and re-checked every break (740 break checks across the run, 580
+withdrawn). Between the last two reads, a one-function round changed the
+item from 328 entries to 329, and all 329 were asked again. The re-read of
+the met items cost 337 calls, then 190, and was refused at its bound both
+times. The run ended `unconverged` with 21 items "not re-verified on the
+tree that ships", although every one of them had read `met` and none was
+found unmet.
+
+So a hunk entry's answer is kept, per sample, with what it rests on, and a
+later read carries it instead of asking again while all of that is
+unchanged:
+
+1. *What an answer rests on* is typed state only: the entry's repository,
+   path and added lines, and the text of those lines. For every citation
+   the answer holds (its parts' cites, and each decision's `at`,
+   `excluded_by`, `asked_by` and `text_read` source and witness), it is the
+   citation's status as an answer to the entry, and, when the citation
+   names file lines, their path, range and text. The citation's status
+   covers the executed record, a run-written case's base status and a TASK
+   quote. The item, the task and items its TASK citations are checked
+   against, the run's base, and the judge and break-check workers are part
+   of it too. It never includes the wording of the item or of the judge's
+   answer.
+2. *An answer is the one code decided*: each part's status after its breaks
+   were checked, a confirmed break's failing fact included. A carried
+   answer therefore brings its break checks with it, and a break is checked
+   again only on an entry that is asked again. A finding code kept unmet
+   with no entry of its own travels with the entries whose hunk its
+   confirmed breaks lie in.
+3. *Only hunk entries carry.* An item's declared parts speak for the whole
+   change, so every sample asks them on every read, and every read still
+   makes a fresh call per sample. Each sample carries only its own earlier
+   answers, so the vote of three samples stays three independent votes. A
+   hunk whose lines moved (a line added above it) is a different entry and
+   is asked again: a carry is never stale, only sometimes missed.
+4. *An answer is kept as soon as its call returns*, so the next read
+   carries what a read reached even when that read was refused part-way
+   (§13).
+
+So a read costs what the rounds since the last read changed, and the share
+bounds only a read that runs away. This is the keying rule of *Reads that
+split on unchanged lines* (below), applied to an entry's own answer:
+verified lines that are byte-identical are the same evidence. Two
+narrowings are not taken. An item is not skipped because a kept group's
+diff does not touch its evidence: no diff says which items a change
+reaches (*Every item the tree that ships reports met passed detection's
+bar on it*), and the item's declared parts are what read the whole change.
+And an entry's answer is not carried across a hunk that moved: matching a
+hunk by content and shifting its citations would key on text a later edit
+can duplicate.
+
 **A re-judge that crashed read nothing.** When the item re-judge raises,
 the re-check keeps each of its items unmet with the evidence it had, and
 marks them `crashed`. No such verdict is a read of the commit. Wherever
@@ -35409,6 +35471,17 @@ of the cap each, three such reads spend the pool. A share of what is left
 is the one form that bounds a runaway read and leaves the reads that
 finish within it alone.
 
+A share of what is left still refuses reads that do not run away if a
+read's cost does not follow the change. The bound shrinks with every read,
+and a read that asks every hunk entry from nothing costs the same each
+time. That was #1115: six reads of 136 to 337 calls each, the last two
+re-reads of the met items refused at bounds of 337 and 190, all after
+rounds that changed a few lines. So a read carries every hunk entry's
+answer whose lines are unchanged (§8 *An entry's answer is carried to a
+read whose lines it rests on did not change*). Its cost is then the
+declared parts plus what the rounds since the last read changed, and the
+share bounds only a read that runs away.
+
 A read refused at its bound ran away. Final detection does not retry it:
 a retry is the same read again, with a smaller bound, since the pool only
 shrank. Its items are unknown and go to a human. A resume asks again
@@ -35416,15 +35489,32 @@ only when the new read's bound is larger than what the refused read
 spent, which the operator gets by raising the cap; otherwise the refusal
 cannot succeed, and the recorded unknown stands.
 
-Within a read, a refused call is a judge call that failed, and the gate
-already handles one that way: a refused follow-up leaves its entries
-unanswered; any other refused call (a sample's first call, the
-enumerator, a break check) ends the gate. Each reader then reads the ended
-gate as it reads a crashed one: before the fix rounds it is skipped as
-advisory; in final detection its items are unknown and go to a human; in a
-re-drive re-check they stay unmet. None is ever read as met. Whatever decomposition and
-judging leave is kept for the rest of the run, the fixing rounds
-among it.
+Within a read, a refused call is not a judge call that failed. A failed
+follow-up leaves its entries unanswered and the vote goes on without
+them, but a refused one would let the vote close on the samples that ran
+before the bound was spent: an item whose last sample's re-ask was refused
+would read met on its first two. So a refusal ends what it is part of. A
+refused enumerator, or a refused call in the pack that is asked the defect
+contract, ends the gate, because nothing is decided before the enumerator
+and the contract belongs to the whole read. Any other refused call (a
+sample's first call, a follow-up, a break check) ends only its own
+pack. The other packs finish, and the gate reports the refusal together
+with the verdicts the finished packs reached and the items the refused
+packs held. A refused read keeps the verdicts it reached: only the items
+it never answered read nothing. Measured in #1115, two refused re-reads of
+21 met items threw away about 50 minutes of judging, with every item
+dropped together.
+
+Each reader then reads the refused items as it reads a crashed gate. Before
+the fix rounds the gate is skipped as advisory. A re-drive re-check applies
+the finished items' verdicts, and its refused items stay unmet and are
+listed unverified, read again on the tree that ships (§8 *A re-judge that
+crashed read nothing*). Final detection still reads a refused read whole,
+as unknown items for a human, under the resume rule above. Each hunk entry
+its refused read answered is kept, though (§8), so the read it asks again
+re-asks only what was never answered. None is ever read as met. Whatever
+decomposition and judging leave is kept for the rest of the run, the fixing
+rounds among it.
 
 ---
 

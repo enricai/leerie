@@ -164,11 +164,30 @@ def test_earlier_reads_never_refuse_a_read_that_finishes_within_its_bound(
             "delivery_judge_budget_share": 0.40}
     st, calls, out, again = _gate(leerie, tmp_path, monkeypatch, caps)
     assert out == ([], 1, None) and len(calls) == 95
+    # The second read is of a tree every hunk of which a round changed: no
+    # answer is carried to it (#1115; DESIGN §8 *An entry's answer is
+    # carried to a read whose lines it rests on did not change*), so it
+    # costs the first read's 95 again. Of the same tree it would cost 2.
+    st.data.pop("delivery_entry_answers")
     assert again("final") == ([], 1, None)
     assert len(calls) == 95
     assert st.data["worker_count"] == 190
     # The run's total is telemetry: past 40% of the cap, it refused nothing.
     assert st.data["delivery_judge_worker_count"] == 190
+
+
+def test_a_second_read_of_the_same_tree_carries_every_hunks_answer(
+        leerie, tmp_path, monkeypatch):
+    """#1115: a re-read of a tree no round changed asks only the declared
+    part — the enumerator and one judge call, not the first read's 95 — so
+    a run that keeps re-reading is not charged the item's size each time."""
+    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 400,
+            "delivery_judge_budget_share": 0.40}
+    st, calls, out, again = _gate(leerie, tmp_path, monkeypatch, caps)
+    assert out == ([], 1, None) and len(calls) == 95
+    assert again("final") == ([], 1, None)
+    assert calls == ["delivery_enumerator", "delivery_judge"]
+    assert st.data["worker_count"] == 97
 
 
 def test_the_issue_832_numbers_the_read_of_the_tree_that_ships_runs(
