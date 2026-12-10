@@ -333,7 +333,10 @@ def test_run_phases_checkpoints_registry_before_plan(leerie):
     src = inspect.getsource(leerie._run_phases)
     i_reg = src.index('"artifact_registry" not in st.data')
     i_reg_save = src.index("st.data[\"artifact_registry\"] =")
-    i_plan = src.index('"plans_after_plan" not in st.data')
+    # The planning block itself: the settled bar's early exit, which runs
+    # before the registry (DESIGN §8 *Done is a fixed bar per task*), also
+    # reads `plans_after_plan`.
+    i_plan = src.index("plans = await phase_plan(")
     assert i_reg < i_plan
     assert i_reg_save < i_plan
     # gather_answers (end of classify block) precedes the registry checkpoint.

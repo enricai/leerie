@@ -10728,10 +10728,25 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
 repositories and the real runner in the held-out sandbox, with only `claude_p`
 stubbed (and, where real `_run_phases` is driven, the phases around the gate).
 Its `Workers` stub raises on any worker but the writer and the scope judge, which
-is what pins that nothing else is asked. It covers the 396c84e3 shape, the
+is what pins that nothing else is asked; when the bar holds it records that no
+worker at all was asked (`calls == []`). It covers the 396c84e3 shape, the
 673a0cc6 shape, a bar whose control alone regressed (what the REST-GET replay
 turns on), an unmerged fix, a reworded task, an edited or unreadable report, old
 state, and a one-off flake.
+
+The bar runs first (#1043). `test_a_held_bar_ends_the_run_before_the_registry_audit_or_any_set`
+drives real `_run_phases` from a state with no acceptance record, audit or
+registry: a holding bar ends the run `no_work` with no worker asked, no
+`defect_scope`, `artifact_registry` or `scope_reading` recorded and no
+`acceptance/` directory. `test_a_bar_that_does_not_hold_leaves_the_audit_and_sets_as_they_were`
+drives the same path with a regressed bar: the bar runs before the audit,
+the registry and the writers run, and the regressed set is indexed past the
+five fresh ones (`[1, 6]`). `tests/test_settled_change.py::test_a_merged_done_change_ends_the_next_run_no_work_before_planning`
+pins the landed-change shape of the issue's run the same way. Falsified: with
+`orchestrator/leerie.py` from origin/main these and
+`test_a_held_bar_writes_no_set_and_asks_no_worker` fail (4 of 4); with the
+early step in `_run_phases` turned off, 3 fail; with
+`phase_acceptance_write`'s holding-bar return turned off, 3 fail.
 
 ## A test of one gate pins every other gate its path takes (CI, 2026-11-04)
 

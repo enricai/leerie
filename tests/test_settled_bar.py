@@ -7,9 +7,9 @@ and 396c84e3 each overturned a confirmed no-work on counted failures with none
 genuine, and attempts to have a worker tell real gaps from over-reach failed
 their benches. So no worker decides: when a report-pointer run ends `done`,
 its passing counted cases are the task's settled bar, kept under the state
-root; a later run re-runs it at its own start, and while it holds every fresh
-failing case is advisory and the run ends `no_work` before planning. A bar is
-keyed by the task text and its report's content.
+root; a later run re-runs it at its own start, first, and while it holds the
+run ends `no_work` before any held-out set is written or any worker asked. A
+bar is keyed by the task text and its report's content.
 
 Real git repositories and a real pytest runner throughout (the held-out
 sandbox, as a run uses it); only `claude_p` is stubbed, dispatching on the
@@ -330,57 +330,40 @@ def test_a_done_run_that_found_the_bar_unlanded_replaces_it(
 
 # --- the bar holds -----------------------------------------------------------
 
-def test_a_held_bar_withholds_every_fresh_case_with_no_worker_asked(
+def test_a_held_bar_writes_no_set_and_asks_no_worker(
         leerie, tmp_path, monkeypatch, capsys):
-    """396c84e3's shape: the bar holds and the fresh counted failures are a
-    test error and an over-reach. Each is withheld, the run ends no_work, the
-    confirmed no-work stands, and each case is listed where the user looks."""
+    """396c84e3's shape: the bar holds where fresh sets would fail as a test
+    error and an over-reach. A holding bar ends the run no_work whatever they
+    say, so none is written: no writer, no scope judge, no install. The
+    confirmed no-work stands and the reason says why."""
     _repo_, _fixed, _head, st = _next_run_on(leerie, tmp_path, monkeypatch)
     w = _fresh()
     acc = _write(leerie, st, monkeypatch, w)
     _confirmed(st)
-    assert w.keys() == {"acceptance_writer", "scope_judge"}
+    assert w.calls == []
+    assert acc["skipped"] == "settled bar holds"
+    assert acc["settled_bar_key"] == _key(leerie, st)
+    assert "sets" not in acc and "written" not in acc
+    assert not (st.run_dir / "acceptance").exists()
     bar = acc["settled_bar"]
     assert bar["status"] == "holds" and bar["passed"] == 2
-    assert sorted((a["set"], a["file"], _name(a["case"]))
-                  for a in bar["advisory"]) == [
-        (1, "acc/test_fresh.py", "test_add_not_five"),
-        (1, "acc/test_fresh.py", "test_add_strings")]
-    (s1,) = acc["sets"]
-    assert s1["scope"]["counted_cases"] == {}
-    # The has-work reader, executed on the very failure the case produces.
-    assert leerie._acceptance_result_has_work(
-        s1, ["acc/test_fresh.py"],
-        {"acc/test_fresh.py": [a["case"] for a in bar["advisory"]]}) is False
+    assert "advisory" not in bar
 
     capsys.readouterr()
     assert leerie._settled_bar_settles_run(st) is True
     assert st.data["outcome"] == "no_work"
     assert st.data["no_work_required"] is True
-    assert st.data["no_work_acceptance"]["verdict"] == "settled_bar_holds"
+    assert st.data["no_work_acceptance"] == {"verdict": "settled_bar_holds"}
     assert "no_work_pending" not in st.data
     assert "acceptance_dispute" not in st.data
-    # The final log: each case with its set, file and name, and the statement,
-    # after the run's closing line.
-    out = capsys.readouterr().out
-    assert "set 1: acc/test_fresh.py :: " in out
-    assert "test_add_not_five" in out and "test_add_strings" in out
-    assert "stays done on its recorded tests" in out
-    assert "Editing the report or rewording the task starts a new bar" in out
-    assert out.index("working branch unchanged") < out.index(
-        "stays done on its recorded tests", out.index(
-            "working branch unchanged"))
-    # The no-work summary and the outcome report carry the same list.
     (reason,) = st.data["no_work_reasons"].values()
-    assert "test_add_strings" in reason and "rewording" in reason
-    report = _run_json(st)["settled_bar_advisory"]
-    assert report["note"] == leerie.SETTLED_BAR_ADVISORY_NOTE
-    assert sorted(_name(c["case"]) for c in report["cases"]) == [
-        "test_add_not_five", "test_add_strings"]
-    assert {c["file"] for c in report["cases"]} == {"acc/test_fresh.py"}
+    assert "2 recorded test case(s) still pass on this tree" in reason
+    assert "rewording the task starts a new bar" in reason
+    assert "withheld" not in capsys.readouterr().out.lower()
+    assert "settled_bar_advisory" not in _run_json(st)
 
 
-def test_a_withheld_case_never_reaches_the_next_runs_residual(
+def test_a_held_bar_run_hands_nothing_to_the_next_runs_residual(
         leerie, tmp_path, monkeypatch):
     _repo_, fixed, _head, st = _next_run_on(leerie, tmp_path, monkeypatch)
     _write(leerie, st, monkeypatch, _fresh())
@@ -393,38 +376,80 @@ def test_a_withheld_case_never_reaches_the_next_runs_residual(
     assert leerie._prior_acceptance_dispute(after) is False
 
 
-def test_a_pr_would_carry_the_whole_list(leerie):
-    many = leerie._PR_ADVISORY_SHOWN + 3
-    state = {"acceptance": {"settled_bar": {"status": "holds", "advisory": [
-        {"set": 2, "file": "t/a.py", "case": f"t/a.py :: case_{i}"}
-        for i in range(many)]}}}
-    text = leerie._format_pr_end_state_section(state)
-    assert "stays done on its recorded tests" in text
-    assert "rewording the task starts a new bar" in text
-    assert "set 2: t/a.py :: case_0" in text
-    assert f"case_{many - 1}" in text
-    assert leerie._format_pr_end_state_section(
-        {"acceptance": {"settled_bar": {"status": "holds",
-                                        "advisory": []}}}) == ""
+def test_a_held_bar_ends_the_run_before_the_registry_audit_or_any_set(
+        leerie, tmp_path, monkeypatch):
+    """#1043: real `_run_phases` from a run whose acceptance record, audit and
+    registry do not exist yet. The bar holds, so the run ends no_work before
+    the artifact registry, the defect-scope audit or any held-out set: no
+    worker is asked anything, and no record of theirs exists."""
+    _repo_, _fixed, _head, st = _next_run_on(leerie, tmp_path, monkeypatch)
+    st.data.pop("defect_scope")
+    st.data.update({"plans_after_classify": [],
+                    "provision": {"recipe": [], "gate": {}}})
+    st.save()
+    w = _fresh()
+    monkeypatch.setattr(leerie, "claude_p", w)
+    audits: list = []
+
+    async def _audit(*a, **k):
+        audits.append(a)
+        return {"applicable": True, "sites": [], "defect_shape": "x"}
+    monkeypatch.setattr(leerie, "phase_defect_scope_audit", _audit)
+    calls = _drive_to_plan_or_end(leerie, monkeypatch, st)
+    assert w.calls == []
+    assert audits == []
+    assert "phase_artifact_registry" not in calls
+    assert "phase_plan" not in calls
+    for key in ("defect_scope", "artifact_registry", "scope_reading",
+                "settled_bar_own_start"):
+        assert key not in st.data, key
+    acc = st.data["acceptance"]
+    assert acc["skipped"] == "settled bar holds"
+    assert acc["settled_bar"]["status"] == "holds"
+    assert acc["settled_bar"]["passed"] == 2
+    assert not (st.run_dir / "acceptance").exists()
+    assert st.data["outcome"] == "no_work"
+    assert st.data["no_work_acceptance"] == {"verdict": "settled_bar_holds"}
 
 
-def test_a_set_the_judge_could_not_bound_is_withheld_too(leerie):
-    """An unbounded set counts whole: unless the withdrawal bounds it, its
-    failing files would still be work."""
-    f, g = "t/a.py", "t/whole.py"
-    set_ = {"index": 3, "defect_files": [f, g],
-            "base_failing_cases": {f: [f"{f} :: x"]},
-            "scope": {"bounded": False, "error": "the judge typed no case"}}
-    assert leerie._acceptance_result_has_work(set_, [f, g]) is True
-    got = leerie._settled_bar_withdraw([set_])
-    assert got == [{"set": 3, "file": f, "case": f"{f} :: x"},
-                   {"set": 3, "file": g, "case": None}]
-    assert leerie._acceptance_result_has_work(set_, [f, g]) is False
-    assert set_["scope"]["unbounded_error"] == "the judge typed no case"
-    lines = leerie._settled_bar_advisory_lines(
-        {"acceptance": {"settled_bar": {"advisory": got}}})
-    assert lines[1:] == ["  set 3: t/a.py :: x",
-                         "  set 3: t/whole.py :: (whole file)"]
+def test_a_bar_that_does_not_hold_leaves_the_audit_and_sets_as_they_were(
+        leerie, tmp_path, monkeypatch):
+    """The same real `_run_phases` path with a regressed bar: the bar is
+    decided once, first, and then the registry, the audit and the fresh sets
+    run as for a task with no bar, the regressed set indexed past them."""
+    _repo_, _fixed, _head, st = _next_run_on(leerie, tmp_path, monkeypatch,
+                                             NEGATIVES_BROKEN)
+    st.data.pop("defect_scope")
+    st.data.update({"plans_after_classify": [],
+                    "provision": {"recipe": [], "gate": {}}})
+    st.save()
+    w = _fresh("from calc import add\n\n"
+               "def test_add_floats():\n    assert add(-0.5, 1) == 0.5\n")
+    monkeypatch.setattr(leerie, "claude_p", w)
+    order: list[str] = []
+    real_bar = leerie._settled_bar_at_own_start
+
+    async def _bar(*a, **k):
+        order.append("bar")
+        return await real_bar(*a, **k)
+
+    async def _audit(*a, **k):
+        order.append("audit")
+        return {"applicable": True, "sites": [], "defect_shape": "x"}
+    monkeypatch.setattr(leerie, "_settled_bar_at_own_start", _bar)
+    monkeypatch.setattr(leerie, "phase_defect_scope_audit", _audit)
+    calls = _drive_to_plan_or_end(leerie, monkeypatch, st)
+    assert order == ["bar", "audit"]
+    assert calls.get("phase_artifact_registry") == 1
+    assert calls.get("phase_plan") == 1
+    assert w.keys() == {"acceptance_writer", "scope_judge"}
+    acc = st.data["acceptance"]
+    assert acc["settled_bar"]["status"] == "regressed"
+    assert acc["settled_bar"]["injected"] == [6]   # past the 5 fresh indices
+    assert [s_["index"] for s_ in acc["sets"]] == [1, 6]
+    assert acc["sets"][1]["settled_bar"] == {"run": "run-done", "set": 1}
+    assert "settled_bar_own_start" not in st.data
+    assert st.data["no_work_acceptance"]["verdict"] == "settled_bar_regressed"
 
 
 def _drive_to_plan_or_end(leerie, monkeypatch, st):
@@ -464,8 +489,7 @@ def test_nothing_starts_work_while_a_bar_holds(leerie, tmp_path, monkeypatch,
         st.data["required_items"] = [{"item": "negative sums", "met": False}]
     elif opinion == "interrupted":
         # Killed after the verdict reached disk, before `finished_at` did.
-        st.data["no_work_acceptance"] = {"verdict": "settled_bar_holds",
-                                         "advisory": 2}
+        st.data["no_work_acceptance"] = {"verdict": "settled_bar_holds"}
     st.save()
     calls = _drive_to_plan_or_end(leerie, monkeypatch, st)
     assert "phase_plan" not in calls
@@ -483,7 +507,7 @@ def test_a_classifier_that_drops_bug_fixing_does_not_reopen_a_done_task(
     acc = _write(leerie, st, monkeypatch, w)
     assert w.calls == []
     assert acc["settled_bar"]["status"] == "holds"
-    assert acc["settled_bar"]["advisory"] == []
+    assert "sets" not in acc
     assert acc["skipped"].startswith("not a defect-fix run")
     assert leerie._settled_bar_settles_run(st) is True
     assert st.data["outcome"] == "no_work"
@@ -516,8 +540,8 @@ def test_a_reworded_task_has_no_bar_and_is_not_swallowed(
 @pytest.mark.parametrize("edited", [False, True])
 def test_the_same_task_with_an_edited_report_starts_a_new_bar(
         leerie, tmp_path, monkeypatch, edited):
-    """Same task text both ways. An unchanged report: the bar applies, the
-    fresh failures are withheld, planning is never reached. A new finding in
+    """Same task text both ways. An unchanged report: the bar applies, no
+    fresh set is written, planning is never reached. A new finding in
     the report: no bar applies, the fresh failures are work, and planning is
     reached, with the old bar left in place under its own key. Real
     `_run_phases`."""
@@ -527,8 +551,8 @@ def test_the_same_task_with_an_edited_report_starts_a_new_bar(
         (repo / "bug-report.md").write_text(
             REPORT + "New finding: add('2', '3') must return 5 as well.\n")
     acc = _write(leerie, st, monkeypatch, _fresh())
-    (s1,) = acc["sets"]
     if edited:
+        (s1,) = acc["sets"]
         assert acc["settled_bar_key"] != old_key
         assert "settled_bar" not in acc
         counted = s1["scope"]["counted_cases"]["acc/test_fresh.py"]
@@ -538,7 +562,7 @@ def test_the_same_task_with_an_edited_report_starts_a_new_bar(
     else:
         assert acc["settled_bar_key"] == old_key
         assert acc["settled_bar"]["status"] == "holds"
-        assert s1["scope"]["counted_cases"] == {}
+        assert "sets" not in acc
     st.data.update({"plans_after_classify": [], "artifact_registry": [],
                     "provision": {"recipe": [], "gate": {}}})
     st.save()
@@ -634,7 +658,6 @@ def test_a_bar_case_that_now_fails_reopens_the_task(leerie, tmp_path,
                  "def test_add_floats():\n    assert add(-0.5, 1) == 0.5\n"))
     bar = acc["settled_bar"]
     assert bar["status"] == "regressed" and bar["passed"] == 1
-    assert bar["advisory"] == []
     assert bar["injected"] == [2]       # past every index written
     fresh, s = acc["sets"]
     assert s["settled_bar"] == {"run": "run-done", "set": 1}
@@ -867,8 +890,6 @@ def test_a_state_from_before_this_change_is_read_as_no_bar(leerie, tmp_path):
         st.data = {"task": "t", **({"acceptance": acc} if acc is not None
                                    else {})}
         assert leerie._settled_bar_settles_run(st) is False
-        assert leerie._settled_bar_advisory(st.data) == []
-        assert leerie._settled_bar_advisory_lines(st.data) == []
 
 
 # --- the dispute evidence names only counted failing cases --------------------
