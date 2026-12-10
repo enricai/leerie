@@ -40,7 +40,9 @@ def test_status_done_pushed_no_pr(leerie):
     a future --no-pr flag)."""
     rj = {
         "finished_at": "2026-05-26T15:00:00+00:00",
-        "pushed_at": "2026-05-26T15:00:05+00:00",
+        "repos": {"app": {
+            "pushed_at": "2026-05-26T15:00:05+00:00",
+        }},
     }
     assert leerie._derive_run_status(rj, {}) == "done-pushed-no-pr"
 
@@ -49,8 +51,10 @@ def test_status_done_pushed_pr(leerie):
     """The happy path: pushed and PR opened."""
     rj = {
         "finished_at": "2026-05-26T15:00:00+00:00",
-        "pushed_at": "2026-05-26T15:00:05+00:00",
-        "pr_url": "https://github.com/owner/repo/pull/42",
+        "repos": {"app": {
+            "pushed_at": "2026-05-26T15:00:05+00:00",
+            "pr_url": "https://github.com/owner/repo/pull/42",
+        }},
     }
     assert leerie._derive_run_status(rj, {}) == "done-pushed-pr"
 
@@ -59,7 +63,9 @@ def test_status_push_failed(leerie):
     """push_error set: priority over everything except corrupt-sidecar."""
     rj = {
         "finished_at": "2026-05-26T15:00:00+00:00",
-        "push_error": "fatal: unable to access ...",
+        "repos": {"app": {
+            "push_error": "fatal: unable to access ...",
+        }},
     }
     assert leerie._derive_run_status(rj, {}) == "push-failed"
 
@@ -68,8 +74,10 @@ def test_status_pr_failed(leerie):
     """Push succeeded, PR failed. pushed_at set, pr_error set."""
     rj = {
         "finished_at": "2026-05-26T15:00:00+00:00",
-        "pushed_at": "2026-05-26T15:00:05+00:00",
-        "pr_error": "gh: authentication required",
+        "repos": {"app": {
+            "pushed_at": "2026-05-26T15:00:05+00:00",
+            "pr_error": "gh: authentication required",
+        }},
     }
     assert leerie._derive_run_status(rj, {}) == "pr-failed"
 
@@ -78,15 +86,18 @@ def test_status_corrupt_sidecar(leerie):
     """An invariant-violating run.json renders as corrupt-sidecar so the
     user can spot it in `list` and intervene."""
     rj = {
-        "pushed_at": "2026-05-26T15:00:05+00:00",
-        "push_error": "both set is a violation",
+        "repos": {"app": {
+            "pushed_at": "2026-05-26T15:00:05+00:00",
+            "push_error": "both set is a violation",
+        }},
     }
     assert leerie._derive_run_status(rj, {}) == "corrupt-sidecar"
 
 
 def test_status_pr_url_without_pushed_at_is_corrupt(leerie):
     """Logical-invariant violation: PR without push."""
-    rj = {"pr_url": "https://github.com/owner/repo/pull/42"}
+    rj = {"repos": {"app": {
+        "pr_url": "https://github.com/owner/repo/pull/42"}}}
     assert leerie._derive_run_status(rj, {}) == "corrupt-sidecar"
 
 
@@ -111,7 +122,9 @@ def test_status_paused_and_pushed_is_corrupt(leerie):
     rj = {
         "paused_at": "2026-05-29T16:00:00+00:00",
         "fly_machine_id": "abc",
-        "pushed_at": "2026-05-29T16:01:00+00:00",
+        "repos": {"app": {
+            "pushed_at": "2026-05-29T16:01:00+00:00",
+        }},
     }
     assert leerie._derive_run_status(rj, {}) == "corrupt-sidecar"
 
@@ -123,7 +136,9 @@ def test_status_paused_with_push_error_renders_as_push_failed(leerie):
     rj = {
         "paused_at": "2026-05-29T16:00:00+00:00",
         "fly_machine_id": "abc",
-        "push_error": "fatal: ...",
+        "repos": {"app": {
+            "push_error": "fatal: ...",
+        }},
     }
     assert leerie._derive_run_status(rj, {}) == "push-failed"
 
@@ -181,7 +196,9 @@ def test_status_killed_and_pushed_is_corrupt(leerie):
     """Invariant: killed_at and pushed_at cannot both be set."""
     rj = {
         "killed_at": "2026-05-29T16:00:00+00:00",
-        "pushed_at": "2026-05-29T15:00:00+00:00",
+        "repos": {"app": {
+            "pushed_at": "2026-05-29T15:00:00+00:00",
+        }},
         "fly_machine_id": "abc",
     }
     assert leerie._derive_run_status(rj, {}) == "corrupt-sidecar"
@@ -275,7 +292,9 @@ def test_status_incomplete_yields_to_pushed(leerie):
     the incomplete check is only for the unpushed finished_at case."""
     rj = {
         "finished_at": "2026-07-05T23:25:46+00:00",
-        "pushed_at": "2026-07-05T23:28:20+00:00",
+        "repos": {"app": {
+            "pushed_at": "2026-07-05T23:28:20+00:00",
+        }},
     }
     sj = {"completed_waves": 1, "waves": [["a"], ["b"]]}
     # pushed_at fires before the incomplete check (matches current
@@ -324,8 +343,10 @@ def test_push_error_priority_over_pr_url(leerie):
     practice), push_error wins — the cleanest signal that something is
     broken comes first."""
     rj = {
-        "push_error": "fatal: ...",
-        "pr_url": "https://gh.com/pr/1",
+        "repos": {"app": {
+            "push_error": "fatal: ...",
+            "pr_url": "https://gh.com/pr/1",
+        }},
     }
     # _validate_run_json rejects this combo → corrupt-sidecar.
     assert leerie._derive_run_status(rj, {}) == "corrupt-sidecar"
@@ -372,7 +393,9 @@ def test_sync_failed_and_pushed_are_mutex(leerie):
     """sync_failed_at and pushed_at cannot both be set — invariant
     violation → corrupt-sidecar."""
     rj = {
-        "pushed_at": "2026-06-01T18:43:33Z",
+        "repos": {"app": {
+            "pushed_at": "2026-06-01T18:43:33Z",
+        }},
         "sync_failed_at": "2026-06-01T18:43:34Z",
         "fly_machine_id": "abc123",
     }
@@ -409,7 +432,7 @@ def test_status_a_death_mid_wave_stays_incomplete(leerie):
 
 def test_status_failed_yields_to_push_kill_and_pause(leerie):
     assert leerie._derive_run_status(
-        {"failed_at": T0, "pushed_at": T0}, {}) == "done-pushed-no-pr"
+        {"failed_at": T0, "repos": {"app": {"pushed_at": T0}}}, {}) == "done-pushed-no-pr"
     assert leerie._derive_run_status(
         {"failed_at": T0, "killed_at": T0}, {}) == "killed"
     assert leerie._derive_run_status(

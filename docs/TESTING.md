@@ -10302,6 +10302,48 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   and the resume merges only what is missing; one repository keeps its
   paths and branch names; and two repositories under one alias die in the
   launcher before any container (skipped off Linux or without `jq`).
+- `tests/test_multi_repo_finalize.py` (18 tests; IMPLEMENTATION §0.5
+  *Stage 4: delivery*), the real `host_finalize` over real host checkouts,
+  bare origins and run repositories, with only `gh` and the rebaser's
+  `python3` seam stubbed: every changed repository is brought back, rebased,
+  pushed and given one PR; `run.json` keeps delivery state only in `repos`;
+  an unchanged repository gets no push and no PR and is recorded `unchanged`;
+  `gh` auth is checked once per remote host and an unauthenticated host
+  fails only its repositories; a failed push or PR is recorded on that
+  repository alone; a retry delivers only what did not land, and a finalize
+  after everything landed delivers nothing; draft is run-wide and nothing is
+  merged; a re-decided outcome refreshes each repository's open PR through
+  its own checkout and marks it ready; a repository with no PR text gets the
+  fallback body ending in the end state; the outcome line (the launcher's
+  own `_fin_outcome` filter, run by real `jq`) lists landed, not landed and
+  unchanged repositories apart (needs `jq`).
+- `tests/test_multi_repo_linked_prs.py` (15 tests; IMPLEMENTATION §0.5
+  *Stage 4: delivery*, **Linked PRs**), over the same fixture: titles carry
+  each repository's own `pr_title` and `[i/n]` in `repo_merge_order`, none
+  at one changed repository, with no recorded order, or when the order omits
+  a changed repository; pass 2 writes the sibling table, one `Depends-On:`
+  per provider PR, the merge and revert order and the compatibility note
+  below the original body, replaces rather than stacks on a rerun, and is
+  skipped for a no-push run or a single changed repository (needs `jq`).
+- `tests/test_multi_repo_pr_text.py` (5 tests; IMPLEMENTATION §0.5 *Stage 4:
+  delivery*, **PR text**, **The `repos` map**), three real repositories with
+  run repositories and staging, only `claude_p` stubbed: the real
+  `_compose_pr_via_llm` runs `pr_writer` once per changed repository, bound
+  to it, writing `repos.<alias>.pr_title` / `pr_body` and nothing flat, the
+  unchanged repository gets no call, and each call sees only its own
+  repository's subtask titles; a flat delivery field is no repository's
+  entry at N>1, in `_run_json_repos` and in the host's
+  `_host_finalize_upgrade_run_json`, while a run of one repository still
+  has its flat fields moved under its alias.
+- `tests/test_multi_repo_remote_refusal.py` (IMPLEMENTATION §0.5 *Stage 2:
+  the boundary at N>1*), the launcher at N>1: `--runtime` fly or ec2, from
+  the flag or the environment, `chain` and `re-seed` all die naming the
+  local-runtime-only limitation, and DESIGN and IMPLEMENTATION end the
+  roadmap at stage 4 with no pending stage 5.
+- `tests/test_stage4_static_guards.py` (IMPLEMENTATION §0.5 *Stage 4:
+  delivery*, **The `repos` map**): the orchestrator parses, the launcher and
+  `scripts/*.sh` pass `bash -n`, and no `jq` program or orchestrator
+  subscript reads a retired flat `pr_url`, `pushed_at` or `branch`.
 - `tests/test_bound_repo.py` (9 tests: 8 functions; IMPLEMENTATION §0.5 *Stage 2: the
   bound repository*): with several repositories an unbound `_repo_alias`,
   `State.repo_root` or `repo_get` raises `RepoUnbound`; concurrent tasks
@@ -15395,9 +15437,11 @@ Run from the repository root; all exit 0 on this tree:
   `parent.parent` uses are of a tree or staging path under
   `<run>/worktrees.<alias>/…`, which is the run directory at any N, not of
   the repository root.
-- Retired strings: the flat `run.json` fields (`pr_url`, `pushed_at`, `branch`) are
-  retired by stage 4, not stage 3, so `grep` still finds them in
-  `orchestrator/leerie.py` and `leerie`; that is expected until stage 4 lands.
+- Retired strings: stage 4 retired the flat `run.json` fields (`pr_url`,
+  `pushed_at`, `branch`); they are read only as an older sidecar's one
+  repository's entry (`_run_json_repos`, the remote fetch scripts,
+  `_host_finalize_upgrade_run_json`), held by
+  `tests/test_stage4_static_guards.py`.
   `RUN_REPO_NAME` is only used with an alias suffix.
 
 The manual end-to-end scenarios were not run by the implementer of this note.

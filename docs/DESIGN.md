@@ -2301,9 +2301,8 @@ leerie's own enumerated git:
 workspace repo has exactly one run repository (`<run>/repo.<alias>`), and no
 worker's tree belongs to any of the user's repositories. The user-facing
 writes are the same enumerated ones, once per repo: that repo's
-`leerie/runs/<run-id>` ref and its push and PR (the per-repo push and PR are
-stage 4; until then an N>1 run gets the ref only, *The workspace*, *N>1
-before stages 4–5*). With N=1 there is one run repository and the statement
+`leerie/runs/<run-id>` ref and its push and PR (the per-repo push and PR: *Finalization*,
+*N>1 delivery*). With N=1 there is one run repository and the statement
 above is unchanged.
 
 **The mechanism.**
@@ -6665,7 +6664,7 @@ no other run's, reads what it wrote at the path it wrote it.**
    itself — overlayfs's own lookup, for the overlays the shim makes (no
    `redirect_dir`, no `metacopy`).
 7. *One run, one layer, one writer (N>1).* Each repository of a workspace
-   runs its own hook (*N>1 before stages 4–5*), but the run has one layer,
+   runs its own hook (*N>1 limits*), but the run has one layer,
    and every confined process of the run reads it — a worker of the whole
    change too, which spans repositories. Two hooks' uppers cannot both be
    that layer: stacked, one shadows whatever the other wrote at the same
@@ -7839,14 +7838,14 @@ falsifier's kept across a run's calls) are already their own repositories.
 
 ### The workspace
 
-*Designed 2026-12. **Stages 1, 2 and 3 of the roadmap in
+*Designed 2026-12. **Stages 1 to 4 of the roadmap in
 `docs/IMPLEMENTATION.md` are delivered**: stage 1, the workspace model, the
 `/work/<alias>` mount and the sibling run-dir layout below, with N=1 behaving
-as a run did before it; stage 2, planning and execution for N>1. Stage 3 (per-repo
-measurement, the link step and the workspace epoch) is delivered too. **Not
-delivered**: per-repo delivery (stage 4); the remote runtimes and chain for N>1
-(stage 5). What an N>1 run does where those stages belong is under *N>1
-before stages 4–5* below.*
+as a run did before it; stage 2, planning and execution for N>1; stage 3,
+per-repo measurement, the link step and the workspace epoch; stage 4,
+per-repo delivery (*Finalization*, *N>1 delivery*). The roadmap ends at
+stage 4. What stays unsupported at N>1 — the remote runtimes and chain — is a
+permanent limitation, under *N>1 limits* below.*
 
 **Root cause.** Leerie assumed one repository at every layer: one `/work`
 mount, one repo root in state, one run repository, one run branch, one PR and
@@ -7897,7 +7896,7 @@ two. The container starts in `/work`. With N=1 the orchestrator then works
 from its one repo's mount (`LEERIE_REPO_DIR`); with N>1 no repo is the
 working directory, it stays in `/work`, and a read that means a repository
 takes that repo's root from the per-repo state below. The remote runtimes
-seed the one repo at `/work` until stage 5, and N>1 on Fly or EC2 is a die;
+seed the one repo at `/work`, and N>1 on Fly or EC2 is a permanent die (multi-repo runs are local-runtime only);
 the alias reaches them the same way, by `LEERIE_REPO_ALIAS`, so a remote run
 directory has the same layout as a local one.
 
@@ -7986,28 +7985,30 @@ are relative to its one repo. `depends_on` may cross repos: it is already a
 pure scheduling edge. The planner also emits a `repo_merge_order`, which code
 checks against the cross-repo graph (a consumer may not precede a provider
 it depends on; a cycle is a die, so the planner splits the work
-expand/contract). Delivery (stage 4, not yet delivered) opens one PR per
+expand/contract). Delivery (stage 4, delivered) opens one PR per
 repo, titled `[i/n]` in that order, linked both ways, provider first; leerie
 never merges them and does not claim atomicity (see *Finalization*).
 
-**N>1 before stages 4–5.** Stages 2 and 3 plan, implement, integrate and
-measure across repos. Delivery and the remote runtimes are not yet delivered for more than one repo.
+**N>1 limits.** Stages 2 to 4 plan, implement, integrate, measure and
+deliver across repos (*N>1 delivery* under *Finalization*). Two things are
+unsupported at N>1 and will stay so: the remote runtimes (Fly, EC2) and chain.
+Both die before any container, image or machine step.
 
-**Invariant: at N>1, a step that is not yet delivered dies or is reported as
+**Invariant: at N>1, a step that is unsupported dies or is reported as
 a limitation; it is never run against one of the repos on behalf of the
 workspace, and never recorded as passed.** No repo is main, so a measurement
 or a delivery of one repo would be read as a statement about all of them.
 
-| Step | Stage | An N>1 run until then |
+| Step | Stage | An N>1 run |
 |---|---|---|
 | Provisioning, setup hook, toolchain install, base and CI baselines, per-subtask and integration measurements, the coverage re-drive | 3 | Delivered: each repo is provisioned and measured in its own view. |
 | Per-repo image inputs (`setup_packages`, `.leerie/Dockerfile`) | 3 | Delivered: the run builds one union image (*The union image*). |
 | The link step | 3 | Delivered: see *Link step*. |
 | Held-out acceptance | 3 | Delivered: each set belongs to one repo (*Held-out sets at N>1*). |
 | The steps after the waves that judge or commit across the whole change and need a workspace epoch: delivery gate, final conformance, held-out gate, delivery re-drive, the outcome decision's verdict on the delivered work, PR review | 3 | Delivered: these steps run against the workspace epoch (*Workspace epoch*). |
-| Delivery: push, PRs, the finalize rebase, PR refresh | 4 | The run is launched non-pushing and says so. The finished run lists each repo's run branch and run repository and flags unchanged repos; the host brings each repo's `leerie/runs/<run-id>` ref back to that repository. `leerie finalize` pushes nothing and opens no PR. |
-| Fly and EC2 runtimes | 5 | A die before any container, image or machine step. |
-| Chain (§19) | 5 | A die before any container, image or machine step. |
+| Delivery: push, PRs, the finalize rebase, PR refresh | 4 | Delivered: per repo (*N>1 delivery*). |
+| Fly and EC2 runtimes | none | A permanent die before any container, image or machine step; multi-repo runs are local-runtime only. |
+| Chain (§19) | none | A permanent die before any container, image or machine step. |
 
 N=1 runs every step as before.
 
@@ -8090,7 +8091,7 @@ pr_base = "develop"
 
 ### Workspace epoch
 
-*With N=1 the epoch is the one SHA; at N>1 it records one SHA per repo (*The workspace*, *N>1 before stages 4–5*).*
+*With N=1 the epoch is the one SHA; at N>1 it records one SHA per repo (*The workspace*, *N>1 limits*).*
 
 **Root cause.** The steps after the waves that judge or commit across the
 whole change (delivery gate, final conformance, held-out gate, delivery
@@ -8113,7 +8114,7 @@ counts only while the current epoch equals the epoch it recorded.**
 
 ### Link step
 
-*Applies at N>1 (*The workspace*, *N>1 before stages 4–5*).*
+*Applies at N>1 (*The workspace*, *N>1 limits*).*
 
 **Root cause.** Each repo's measurements run in its own committed view. A
 consumer repo that depends on a provider repo's package installs the
@@ -10398,6 +10399,47 @@ This prevents a partial push from permanently wedging a run while
 preserving idempotency, the chain wave-skip signal (which reads
 `pushed_at`, still set, not the tip), and the invariant `pr_url ⇒
 pushed_at`.
+
+**`run.json` at N>1.** The flat delivery fields (`pushed_at`, `push_error`, `pr_url`, `pr_error`) are replaced by a `repos` map keyed by workspace alias: `{alias: {branch, pushed_at, pr_url, push_error, pr_error, pr_refresh}}`. `pr_refresh` records the pass-2 body rewrite. Every rule above — `pushed_at` gating re-finalize by branch position, `pr_url ⇒ pushed_at` — holds per entry. An unchanged repo has no entry with a push or PR. The flat fields are retired at every N: a run of one repository has the same map with one entry, and a `run.json` written before the retirement is carried forward by `host_finalize`, the `finalize` verb and the launcher's post-run push, which move the old flat fields under `repos.<alias>`; until then every reader takes them as that one repository's entry.
+
+**N>1 delivery.** A workspace run (§6 *The workspace*) delivers per repo, on
+the host, after the container exits; there is no atomic delivery across
+repos and leerie never merges any PR.
+
+- *Bring-back.* The host brings each repo's `leerie/runs/<run-id>` ref from
+  its run repository back to that user repo. A repo whose run branch holds no
+  commit past its base is **unchanged**: it gets no push and no PR, and the
+  outcome says so.
+- *PR text.* Each changed repo's PR title and body are written by their own
+  `pr_writer` call, from that repo's template, commits and measurements. A
+  repo whose call fails gets the code-composed fallback body.
+- *Freshness check, preflight, rebase, push, PR.* Each changed repo is
+  checked for a moved base, then preflighted (`gh` auth is checked once per
+  remote host, so two repos on one host share a check and a repo on another
+  host gets its own), rebased, pushed and opened as a PR, each against that
+  repo's own remote and `pr_base_branch`. The `gh` auth check runs first in
+  the launcher, where a failure stops the run before it spends; at delivery,
+  a repo that fails it is not pushed and the others still are. A retry never
+  rewrites what origin already holds, except leerie's own pushed rebase that
+  the run has moved past.
+- *Titles.* PR titles carry `[i/n]`, the repo's position in
+  `repo_merge_order` over the changed repos, provider first.
+- *Pass-2 body rewrite.* PR URLs are known only after every PR exists, so a
+  second pass rewrites each body with the sibling table (alias, branch, PR
+  URL), a `Depends-On` line for each provider repo, the merge order
+  (`repo_merge_order`) and its reverse as the revert order, and the
+  expand-before-contract note: a provider's expand change merges and deploys
+  before a consumer depends on it, and the contract step follows only once
+  every consumer has landed.
+- *Draft.* A draft setting applies run-wide: every PR of the run is a draft
+  or none is.
+- *Partial failure and retry.* Each repo succeeds or fails on its own. The
+  run's `run.json` keeps each repo's state under a `repos` map (below).
+  `leerie finalize` retries only the repos with a recorded `push_error` or
+  `pr_error` (and a pass-2 `pr_refresh` that did not complete); a repo that
+  landed is left as it is. The outcome line names the repos that landed and
+  the ones that did not, with each one's retry cause.
+
 
 **Why push by default.** A successful unattended run that leaves work only
 on a local branch is a silent failure mode — the work exists but nothing
@@ -35973,8 +36015,8 @@ what the architecture can guarantee.
   leerie offers the **workspace** (§6 *The workspace*): one run over N
   writable peer repos, with cross-repo `depends_on` edges. Planning,
   execution and measurement across them are delivered; delivering them (one
-  PR per repo) and running them remotely or in a chain are not yet (§6 *The
-  workspace*, *N>1 before stages 4–5*). Two PRs never merge atomically.
+  PR per repo) is delivered too; running them remotely or in a chain is a
+  permanent die (§6 *The workspace*, *N>1 limits*). Two PRs never merge atomically.
 - **Push assumes a remote named `origin`.** Finalize pushes to `origin`
   and opens the PR against its GitHub repo. A fork pattern where the
   user's write-access remote has a different name (e.g. `mine` pushing to
@@ -36273,10 +36315,10 @@ complementary problems:
 | **Integration** | Synth-merge between waves; one staging branch per wave transition | Per-repo staging and run branch; no merge across repos |
 | **State dirs** | One `$LEERIE_STATE_HOST_DIR` for all wave jobs | One `$HOME/.leerie/<name>/` for the whole workspace |
 | **Verb scope** | Scan one state dir for `chain_id` | Ordinary run verbs; the workspace resolves the same way for each |
-| **Deploy notes** | Not applicable within one repo | PR bodies carry the sibling table, `Depends-On` and merge/revert order (stage 4, not yet delivered) |
+| **Deploy notes** | Not applicable within one repo | PR bodies carry the sibling table, `Depends-On` and merge/revert order (*Finalization*, *N>1 delivery*) |
 
-A "multi-repo chain" — waves that span different repos — is out of scope
-until stage 5, and chain with N>1 is a die. A chain operates on one repository across time; mixing it
+A "multi-repo chain" — waves that span different repos — is out of scope,
+and chain with N>1 is a permanent die. A chain operates on one repository across time; mixing it
 with a workspace would require cross-repo synth-merge, which git does not
 support.
 
@@ -36335,7 +36377,7 @@ separate runs.
 
 - The laptop remains the sequencer and no coordinator machine exists.
 - The PRs are independent and leerie never merges them.
-- Multi-repo chains stay out of scope until stage 5 (§19).
+- Multi-repo chains are out of scope; chain with N>1 is a permanent die (§19).
 
 ### What run groups deliberately did not provide (history)
 

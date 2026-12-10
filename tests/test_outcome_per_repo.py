@@ -28,7 +28,6 @@ def test_each_repositorys_failures_are_its_own_reasons(leerie, ws):
 
     reasons = ws.data["outcome_reasons"]
     assert outcome == "unconverged"
-    assert reasons[0] == leerie.MULTI_REPO_UNDELIVERED_REASON
     assert ("alpha: 1 test(s) newly failing on the final tree, confirmed "
             "against the base") in reasons
     assert ("beta: 2 test(s) newly failing on the final tree, confirmed "

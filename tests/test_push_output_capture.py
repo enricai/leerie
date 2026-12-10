@@ -61,7 +61,7 @@ def _run_with_hook(tmp_path, run_id, *, push_stdout: str, push_stderr: str,
     the probe at it, mirroring `test_host_finalize_sh.py`'s own hook test.
     """
     run_dir = _make_run(tmp_path, run_id, run_json={
-        "branch": f"leerie/runs/{run_id}",
+        "repos": {"repo": {"branch": f"leerie/runs/{run_id}"}},
         "working_branch": "main",
         "finished_at": "2026-05-29T16:00:00+00:00",
     }, state_json=state_json)
@@ -120,7 +120,7 @@ def test_hook_stdout_is_persisted_to_run_json(tmp_path):
         push_stderr="error: failed to push some refs to 'origin'",
     )
     assert r.returncode == 1
-    recorded = json.loads((run_dir / "run.json").read_text())["push_error"]
+    recorded = json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["push_error"]
     assert TSC_LINE in recorded
     # stderr is not dropped in the process of adding stdout.
     assert "failed to push some refs" in recorded
@@ -221,7 +221,7 @@ def test_printed_copy_is_tail_truncated_far_tighter_than_run_json(tmp_path):
     assert "FINAL-TAIL-MARKER" in r.stderr
     assert "truncated" in r.stderr
     assert "noise line 0" not in r.stderr, "head was printed; truncation is not tail-anchored"
-    recorded = json.loads((run_dir / "run.json").read_text())["push_error"]
+    recorded = json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["push_error"]
     # Under the 32 KB persist bound, so this payload survives whole.
     assert "noise line 0" in recorded and "FINAL-TAIL-MARKER" in recorded
 
@@ -254,12 +254,12 @@ def test_oversized_push_output_still_writes_the_sidecar(tmp_path):
     assert "--no-verify" in r.stderr
     # …and the sidecar is still valid JSON carrying the informative tail.
     recorded = json.loads((run_dir / "run.json").read_text())
-    assert "FINAL-TAIL-MARKER" in recorded["push_error"]
-    assert len(recorded["push_error"]) < 131_072, (
+    assert "FINAL-TAIL-MARKER" in recorded["repos"]["repo"]["push_error"]
+    assert len(recorded["repos"]["repo"]["push_error"]) < 131_072, (
         "persisted push_error can reach MAX_ARG_STRLEN; the next jq --arg "
         "write on this path will fail to exec"
     )
-    assert recorded.get("pushed_at") is None
+    assert recorded["repos"]["repo"].get("pushed_at") is None
 
 
 # --- the hint's new facts -------------------------------------------------
@@ -348,7 +348,7 @@ def test_persist_bound_is_measured_in_bytes_not_characters(tmp_path):
         extra_env={"LC_ALL": loc},
     )
     assert r.returncode == 1
-    recorded = json.loads((run_dir / "run.json").read_text())["push_error"]
+    recorded = json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["push_error"]
     assert len(recorded.encode()) <= 32768 + 200, (
         "persisted push_error was bounded by character count, not bytes"
     )
@@ -364,7 +364,7 @@ def test_short_payload_is_persisted_without_a_truncation_marker(tmp_path):
         push_stderr="error: failed to push some refs to 'origin'",
     )
     run_dir = tmp_path / "user-repo" / ".leerie" / "runs" / "feat-o-aaaaaa"
-    recorded = json.loads((run_dir / "run.json").read_text())["push_error"]
+    recorded = json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["push_error"]
     assert "truncated to the last" not in recorded
     assert TSC_LINE in recorded
     assert r.returncode == 1
@@ -435,9 +435,9 @@ def test_degrades_to_stderr_only_when_no_temp_dir(tmp_path):
     )
     assert r.returncode == 1
     assert "git push failed" in r.stderr
-    recorded = json.loads((run_dir / "run.json").read_text())["push_error"]
+    recorded = json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["push_error"]
     assert "failed to push some refs" in recorded
-    assert json.loads((run_dir / "run.json").read_text()).get("pushed_at") is None
+    assert json.loads((run_dir / "run.json").read_text())["repos"]["repo"].get("pushed_at") is None
 
 
 # --- guard the guard ------------------------------------------------------

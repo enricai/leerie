@@ -58,7 +58,8 @@ _GH_SAVES_BODY = ('[ "$1 $2" = "pr create" ] && cat > "{d}/gh-body.txt"\n'
 
 def _writer_run(tmp_path: Path, body: str, closing: str = CLOSING) -> Path:
     return _make_run(tmp_path, RUN, run_json={
-        "branch": f"leerie/runs/{RUN}", "working_branch": "main",
+        "repos": {"app": {"branch": f"leerie/runs/{RUN}"}},
+        "working_branch": "main",
         "finished_at": "2026-12-07T10:00:00Z",
         "pr_title": "fix the thing", "pr_body": body,
         "pr_closing": closing})
@@ -94,7 +95,8 @@ def test_a_body_past_the_limit_is_cut_kept_whole_and_still_closes(tmp_path):
         "host that ran it finds it).")
     next_line = composed[len(kept) + 1:].split("\n", 1)[0]
     assert len(sent) + len(next_line) + 1 > LIMIT
-    assert json.loads((run_dir / "run.json").read_text())["pr_url"] == \
+    assert json.loads((run_dir / "run.json").read_text())[
+        "repos"]["app"]["pr_url"] == \
         "https://github.com/o/r/pull/1"
 
 
@@ -146,8 +148,8 @@ def test_only_a_failure_waiting_can_change_is_retried(tmp_path, err,
     assert sum(ln.startswith("pr create") for ln in log) == attempts
     assert r.stderr.count("retrying in") == attempts - 1
     rj = json.loads((run_dir / "run.json").read_text())
-    assert rj["pr_url"] is None
-    assert rj["pr_error"] == err
+    assert rj["repos"]["app"]["pr_url"] is None
+    assert rj["repos"]["app"]["pr_error"] == err
 
 
 # --- the refresh of a PR whose body was cut ---------------------------------
@@ -179,12 +181,15 @@ def _cut_pr(tmp_path: Path, new_is_long: bool) -> tuple[Path, str, dict]:
            ) + "\n\n" + CLOSING
     (run_dir / "pr-body.md").write_text("## Summary\n\nok\n" + old)
     (run_dir / "run.json").write_text(json.dumps({
-        "branch": f"leerie/runs/{RUN}", "working_branch": "main",
+        "working_branch": "main",
         "finished_at": "2026-12-07T10:00:00Z",
-        "pushed_at": "2026-12-07T10:01:00Z",
-        "pr_url": "https://github.com/o/r/pull/7", "outcome": "unconverged",
-        "pr_end_state": new, "pr_closing": CLOSING,
-        "pr_refresh": {"end_state_was": old, "outcome": "unconverged"}}))
+        "repos": {"app": {
+            "branch": f"leerie/runs/{RUN}",
+            "pushed_at": "2026-12-07T10:01:00Z",
+            "pr_url": "https://github.com/o/r/pull/7",
+            "pr_refresh": {"end_state_was": old, "outcome": "unconverged"}}},
+        "outcome": "unconverged",
+        "pr_end_state": new, "pr_closing": CLOSING}))
     # The PR as it was opened: cut, so it does not hold `old` whole.
     view = tmp_path / "view.json"
     view.write_text(json.dumps({"body": "## Summary\n\nok\n\n## Still "
@@ -226,7 +231,7 @@ def test_refresh_of_a_cut_body_swaps_in_the_whole_text(tmp_path, new_is_long):
         assert sent == swapped
         assert not (run_dir / "pr-body.md").exists()
     assert not (run_dir / "pr-body.md.next").exists()
-    assert json.loads((run_dir / "run.json").read_text())["pr_refresh"] \
+    assert json.loads((run_dir / "run.json").read_text())["repos"]["app"]["pr_refresh"] \
         is None
 
 
@@ -243,7 +248,7 @@ def test_a_failed_edit_leaves_the_record_as_the_pr_holds_it(tmp_path,
     # The PR still holds what it was opened with, and so does the record.
     assert (run_dir / "pr-body.md").read_text() == was
     assert not (run_dir / "pr-body.md.next").exists()
-    assert json.loads((run_dir / "run.json").read_text())["pr_refresh"] \
+    assert json.loads((run_dir / "run.json").read_text())["repos"]["app"]["pr_refresh"] \
         is not None
     # The next finalize swaps the end state once, in the text the PR holds.
     (tmp_path / "edit-fails").unlink()

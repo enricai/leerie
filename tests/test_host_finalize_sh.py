@@ -129,7 +129,7 @@ def test_skips_when_no_push_true(tmp_path):
     """run.json has no_push=true → skip with the "no_push=true" message,
     return 0 without touching git or gh."""
     run_dir = _make_run(tmp_path, "feat-x-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-x-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-x-aaaaaa"}},
         "working_branch": "main",
         "no_push": True,
         "finished_at": "2026-05-29T16:00:00+00:00",
@@ -147,9 +147,8 @@ def test_skips_when_already_pushed_and_origin_up_to_date(tmp_path):
     push. The idempotency gate is tip-aware (DESIGN §6 *Finalization*):
     pushed_at alone is not enough — origin must match."""
     run_dir = _make_run(tmp_path, "feat-y-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-y-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-y-aaaaaa", "pushed_at": "2026-05-29T16:00:00+00:00"}},
         "working_branch": "main",
-        "pushed_at": "2026-05-29T16:00:00+00:00",
         "finished_at": "2026-05-29T15:00:00+00:00",
     })
     # git stub: rev-parse (local tip) and ls-remote (origin tip) both
@@ -188,9 +187,8 @@ def test_repushes_when_local_ahead_of_origin(tmp_path):
     run_dir = _make_run(
         tmp_path, "feat-ahead-aaaa",
         run_json={
-            "branch": "leerie/runs/feat-ahead-aaaa",
+            "repos": {"repo": {"branch": "leerie/runs/feat-ahead-aaaa", "pushed_at": "2026-05-29T16:00:00+00:00"}},
             "working_branch": "main",
-            "pushed_at": "2026-05-29T16:00:00+00:00",
             "finished_at": "2026-05-29T17:00:00+00:00",
         },
         state_json={"task": "x", "started_at": "2026-05-29T15:00:00+00:00",
@@ -226,8 +224,8 @@ exit 0
     )
     assert push_invoked, git_log
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("pr_url") is not None
-    assert after.get("pr_error") is None
+    assert after["repos"]["repo"].get("pr_url") is not None
+    assert after["repos"]["repo"].get("pr_error") is None
 
 
 def test_diverged_origin_does_not_repush(tmp_path):
@@ -239,9 +237,8 @@ def test_diverged_origin_does_not_repush(tmp_path):
     run_dir = _make_run(
         tmp_path, "feat-diverged-aa",
         run_json={
-            "branch": "leerie/runs/feat-diverged-aa",
+            "repos": {"repo": {"branch": "leerie/runs/feat-diverged-aa", "pushed_at": "2026-05-29T16:00:00+00:00"}},
             "working_branch": "main",
-            "pushed_at": "2026-05-29T16:00:00+00:00",
             "finished_at": "2026-05-29T17:00:00+00:00",
         },
         state_json={"task": "x", "started_at": "2026-05-29T15:00:00+00:00",
@@ -287,9 +284,8 @@ def test_already_pushed_up_to_date_noops_even_with_incomplete_waves(tmp_path):
     run_dir = _make_run(
         tmp_path, "feat-done-aaaa",
         run_json={
-            "branch": "leerie/runs/feat-done-aaaa",
+            "repos": {"repo": {"branch": "leerie/runs/feat-done-aaaa", "pushed_at": "2026-05-29T16:00:00+00:00"}},
             "working_branch": "main",
-            "pushed_at": "2026-05-29T16:00:00+00:00",
             "finished_at": "2026-05-29T15:00:00+00:00",
         },
         # Incomplete waves — would trip the completion gate if it ran first.
@@ -337,7 +333,7 @@ def test_records_push_error_on_git_push_failure(tmp_path):
     """git push fails → push_error set on sidecar, pushed_at stays null,
     function returns 1."""
     run_dir = _make_run(tmp_path, "feat-q-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-q-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-q-aaaaaa"}},
         "working_branch": "main",
         "finished_at": "2026-05-29T16:00:00+00:00",
     })
@@ -353,9 +349,9 @@ exit 0
     assert r.returncode == 1, r.stderr
     assert "git push failed" in r.stderr
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("push_error") is not None
-    assert "simulated push failure" in after["push_error"]
-    assert after.get("pushed_at") is None
+    assert after["repos"]["repo"].get("push_error") is not None
+    assert "simulated push failure" in after["repos"]["repo"]["push_error"]
+    assert after["repos"]["repo"].get("pushed_at") is None
 
 
 def test_diagnoses_husky_pre_push_hook_failure(tmp_path):
@@ -368,7 +364,7 @@ def test_diagnoses_husky_pre_push_hook_failure(tmp_path):
     comes from the stubbed rev-parse --git-path pointing at a real,
     executable hooks/pre-push file."""
     run_dir = _make_run(tmp_path, "feat-h-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-h-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-h-aaaaaa"}},
         "working_branch": "main",
         "finished_at": "2026-05-29T16:00:00+00:00",
     })
@@ -404,7 +400,7 @@ exit 0
 def test_does_not_diagnose_ordinary_push_failure(tmp_path):
     """An ordinary network/auth push failure gets no hook-failure hint."""
     run_dir = _make_run(tmp_path, "feat-n-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-n-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-n-aaaaaa"}},
         "working_branch": "main",
         "finished_at": "2026-05-29T16:00:00+00:00",
     })
@@ -437,7 +433,7 @@ def test_diagnoses_non_branded_hook_failure_via_mechanical_probe(tmp_path):
     push stderr text. Falsifies the pre-fix grep-only detector: this exact
     stderr does not match 'husky|pre-push script failed|exit code 254'."""
     run_dir = _make_run(tmp_path, "feat-m-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-m-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-m-aaaaaa"}},
         "working_branch": "main",
         "finished_at": "2026-05-29T16:00:00+00:00",
     })
@@ -479,7 +475,7 @@ def test_unreachable_remote_not_diagnosed_as_hook_failure(tmp_path):
     hooks/pre-push, so the auth/network exclusion list never even needs to
     fire here (it's the hook-presence check itself that stays negative)."""
     run_dir = _make_run(tmp_path, "feat-u-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-u-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-u-aaaaaa"}},
         "working_branch": "main",
         "finished_at": "2026-05-29T16:00:00+00:00",
     })
@@ -513,7 +509,7 @@ def test_records_pushed_at_on_success(tmp_path):
     run_dir = _make_run(
         tmp_path, "feat-s-aaaaaa",
         run_json={
-            "branch": "leerie/runs/feat-s-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/feat-s-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-05-29T16:00:00+00:00",
             "pr_title": "feat: do thing",
@@ -528,10 +524,10 @@ def test_records_pushed_at_on_success(tmp_path):
     r = _run_host_finalize(tmp_path, run_dir)
     assert r.returncode == 0, r.stderr
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("pushed_at") is not None
-    assert after.get("push_error") is None
-    assert after.get("pr_url") is not None
-    assert after.get("pr_error") is None
+    assert after["repos"]["repo"].get("pushed_at") is not None
+    assert after["repos"]["repo"].get("push_error") is None
+    assert after["repos"]["repo"].get("pr_url") is not None
+    assert after["repos"]["repo"].get("pr_error") is None
 
 
 def test_skips_when_run_branch_absent_locally(tmp_path):
@@ -545,7 +541,7 @@ def test_skips_when_run_branch_absent_locally(tmp_path):
     record arrives unchanged (no stripper since 7de505e2); this guard
     is what keeps a branchless run from being pushed."""
     run_dir = _make_run(tmp_path, "noop-run-aaaaaa", run_json={
-        "branch": "leerie/runs/noop-run-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/noop-run-aaaaaa"}},
         "working_branch": "main",
         "finished_at": "2026-05-29T16:00:00+00:00",
     })
@@ -565,10 +561,10 @@ exit 0
     assert "treating as no-op" in r.stderr
     # Sidecar untouched: no push_error, no pushed_at, no pr_*.
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("pushed_at") is None
-    assert after.get("push_error") is None
-    assert after.get("pr_url") is None
-    assert after.get("pr_error") is None
+    assert after["repos"]["repo"].get("pushed_at") is None
+    assert after["repos"]["repo"].get("push_error") is None
+    assert after["repos"]["repo"].get("pr_url") is None
+    assert after["repos"]["repo"].get("pr_error") is None
 
 
 def test_pr_failure_is_non_fatal(tmp_path):
@@ -576,7 +572,7 @@ def test_pr_failure_is_non_fatal(tmp_path):
     run_dir = _make_run(
         tmp_path, "feat-p-aaaaaa",
         run_json={
-            "branch": "leerie/runs/feat-p-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/feat-p-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-05-29T16:00:00+00:00",
         },
@@ -592,10 +588,10 @@ def test_pr_failure_is_non_fatal(tmp_path):
     # PR failure is non-fatal — push succeeded.
     assert r.returncode == 0, r.stderr
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("pushed_at") is not None
-    assert after.get("pr_url") is None
-    assert after.get("pr_error") is not None
-    assert "simulated gh failure" in after["pr_error"]
+    assert after["repos"]["repo"].get("pushed_at") is not None
+    assert after["repos"]["repo"].get("pr_url") is None
+    assert after["repos"]["repo"].get("pr_error") is not None
+    assert "simulated gh failure" in after["repos"]["repo"]["pr_error"]
 
 
 # --- pr_base_branch as the PR base (PR base branch override) --------------
@@ -604,7 +600,7 @@ def test_gh_pr_create_uses_pr_base_branch_when_set(tmp_path):
     """run.json carries pr_base_branch → `gh pr create` is invoked with
     `--base <pr_base_branch>`, not `--base <working_branch>`."""
     run_dir = _make_run(tmp_path, "feat-ovr-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-ovr-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-ovr-aaaaaa"}},
         "working_branch": "main",
         "pr_base_branch": "release/1.0",
         "finished_at": "2026-05-29T16:00:00+00:00",
@@ -622,7 +618,7 @@ def test_gh_pr_create_falls_back_to_working_branch_when_pr_base_branch_absent(tm
     `gh pr create` falls back to `--base <working_branch>` — no behavior
     change for existing runs."""
     run_dir = _make_run(tmp_path, "feat-old-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-old-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-old-aaaaaa"}},
         "working_branch": "main",
         "finished_at": "2026-05-29T16:00:00+00:00",
     })
@@ -638,7 +634,7 @@ def test_gh_pr_create_falls_back_to_working_branch_when_pr_base_branch_empty(tmp
     same treat-as-absent handling as working_branch/branch elsewhere in
     this script) → falls back to working_branch."""
     run_dir = _make_run(tmp_path, "feat-emp-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-emp-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-emp-aaaaaa"}},
         "working_branch": "main",
         "pr_base_branch": "",
         "finished_at": "2026-05-29T16:00:00+00:00",
@@ -654,7 +650,7 @@ def test_origin_nonexistence_fallback_applies_to_pr_base_branch(tmp_path):
     exists on origin) still fires, and it operates on the resolved
     pr_base_branch override, not the raw working_branch."""
     run_dir = _make_run(tmp_path, "feat-gone-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-gone-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-gone-aaaaaa"}},
         "working_branch": "main",
         "pr_base_branch": "release/1.0",
         "finished_at": "2026-05-29T16:00:00+00:00",
@@ -728,7 +724,7 @@ def _finalizable_run(tmp_path: Path, run_id: str, extra_state: dict) -> Path:
     return _make_run(
         tmp_path, run_id,
         run_json={
-            "branch": f"leerie/runs/{run_id}",
+            "repos": {"repo": {"branch": f"leerie/runs/{run_id}"}},
             "working_branch": "main",
             "finished_at": "2026-07-06T16:00:00+00:00",
         },
@@ -842,7 +838,7 @@ def test_gate_blocks_mid_wave_crashed_run(tmp_path):
     run_dir = _make_run(
         tmp_path, "crash-run-aaaaaa",
         run_json={
-            "branch": "leerie/runs/crash-run-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/crash-run-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-07-05T23:25:46+00:00",
         },
@@ -856,7 +852,7 @@ def test_gate_blocks_mid_wave_crashed_run(tmp_path):
     assert not (tmp_path / "git.log").exists() or \
         "push" not in (tmp_path / "git.log").read_text()
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("pushed_at") is None
+    assert after["repos"]["repo"].get("pushed_at") is None
 
 
 def test_gate_allows_fully_integrated_run(tmp_path):
@@ -865,7 +861,7 @@ def test_gate_allows_fully_integrated_run(tmp_path):
     run_dir = _make_run(
         tmp_path, "done-run-aaaaaa",
         run_json={
-            "branch": "leerie/runs/done-run-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/done-run-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-07-05T23:25:46+00:00",
         },
@@ -877,7 +873,7 @@ def test_gate_allows_fully_integrated_run(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "refusing to finalize" not in r.stderr
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("pushed_at") is not None
+    assert after["repos"]["repo"].get("pushed_at") is not None
 
 
 def test_gate_allows_no_work_run(tmp_path):
@@ -887,7 +883,7 @@ def test_gate_allows_no_work_run(tmp_path):
     run_dir = _make_run(
         tmp_path, "nowork-run-aaaaaa",
         run_json={
-            "branch": "leerie/runs/nowork-run-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/nowork-run-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-07-05T23:25:46+00:00",
         },
@@ -904,7 +900,7 @@ def test_gate_fails_open_without_state_json(tmp_path):
     run_dir = _make_run(
         tmp_path, "nostate-run-aaaaaa",
         run_json={
-            "branch": "leerie/runs/nostate-run-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/nostate-run-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-07-05T23:25:46+00:00",
         },
@@ -914,7 +910,7 @@ def test_gate_fails_open_without_state_json(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "refusing to finalize" not in r.stderr
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("pushed_at") is not None
+    assert after["repos"]["repo"].get("pushed_at") is not None
 
 
 # --- empty-run-branch guard (defense-in-depth for the un-integrated-branch
@@ -953,7 +949,7 @@ def test_refuses_empty_run_branch(tmp_path):
     run_dir = _make_run(
         tmp_path, "empty-run-aaaaaa",
         run_json={
-            "branch": "leerie/runs/empty-run-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/empty-run-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-07-22T15:06:17+00:00",
         },
@@ -968,8 +964,8 @@ def test_refuses_empty_run_branch(tmp_path):
     assert not push_invoked, git_log
     # A push_error was recorded for the operator.
     after = json.loads((run_dir / "run.json").read_text())
-    assert after.get("push_error"), after
-    assert "no commits beyond" in after["push_error"]
+    assert after["repos"]["repo"].get("push_error"), after
+    assert "no commits beyond" in after["repos"]["repo"]["push_error"]
 
 
 def test_non_empty_run_branch_still_pushes(tmp_path):
@@ -979,7 +975,7 @@ def test_non_empty_run_branch_still_pushes(tmp_path):
     run_dir = _make_run(
         tmp_path, "full-run-aaaaaa",
         run_json={
-            "branch": "leerie/runs/full-run-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/full-run-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-07-22T15:06:17+00:00",
         },
@@ -1001,7 +997,7 @@ def test_empty_branch_guard_skipped_when_base_ref_missing_locally(tmp_path):
     run_dir = _make_run(
         tmp_path, "nobase-run-aaaaaa",
         run_json={
-            "branch": "leerie/runs/nobase-run-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/nobase-run-aaaaaa"}},
             "working_branch": "main",
             "finished_at": "2026-07-22T15:06:17+00:00",
         },
@@ -1055,7 +1051,7 @@ def test_rebase_fallback_arm_logs_and_persists_disposition(tmp_path):
     run_dir = _make_run(
         tmp_path, "rebase-fallback-aaaaaa",
         run_json={
-            "branch": "leerie/runs/rebase-fallback-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/rebase-fallback-aaaaaa"}},
             "working_branch": "main",
             "pr_base_branch": "main",
             "finished_at": "2026-08-07T00:00:00+00:00",
@@ -1099,7 +1095,7 @@ def test_rebase_fallback_arm_logs_and_persists_disposition(tmp_path):
         after.get("rebase_disposition_raw_json") or ""
     )
     # The rebase failure is best-effort and must never block finalize.
-    assert after.get("pushed_at") is not None
+    assert after["repos"]["repo"].get("pushed_at") is not None
 
 
 def test_rebase_fallback_arm_persists_null_raw_json_when_payload_empty(tmp_path):
@@ -1110,7 +1106,7 @@ def test_rebase_fallback_arm_persists_null_raw_json_when_payload_empty(tmp_path)
     run_dir = _make_run(
         tmp_path, "rebase-fallback-empty-aaaaaa",
         run_json={
-            "branch": "leerie/runs/rebase-fallback-empty-aaaaaa",
+            "repos": {"repo": {"branch": "leerie/runs/rebase-fallback-empty-aaaaaa"}},
             "working_branch": "main",
             "pr_base_branch": "main",
             "finished_at": "2026-08-07T00:00:00+00:00",
@@ -1207,7 +1203,8 @@ def test_fallback_no_end_state_when_absent_or_empty(tmp_path):
                                            ("done", False), (None, False)])
 def test_gh_pr_create_is_draft_only_when_unconverged(tmp_path, outcome,
                                                      draft):
-    run_json = {"branch": "leerie/runs/feat-out-aaaaaa",
+    run_json = {"repos": {"repo": {
+                    "branch": "leerie/runs/feat-out-aaaaaa"}},
                 "working_branch": "main",
                 "finished_at": "2026-05-29T16:00:00+00:00"}
     if outcome is not None:
@@ -1229,7 +1226,7 @@ _OSC52 = "\x1b]52;c;cHduZWQ=\x07"
 
 def test_a_failed_pushs_hook_output_reaches_the_terminal_as_text(tmp_path):
     run_dir = _make_run(tmp_path, "feat-esc-aaaaaa", run_json={
-        "branch": "leerie/runs/feat-esc-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/feat-esc-aaaaaa"}},
         "working_branch": "main",
         "pr_base_branch": "ma‮in",
         "finished_at": "2026-05-29T16:00:00+00:00",
@@ -1251,7 +1248,7 @@ exit 0
 
 def test_an_unusable_rebaser_payload_reaches_the_terminal_as_text(tmp_path):
     run_dir = _make_run(tmp_path, "rebase-esc-aaaaaa", run_json={
-        "branch": "leerie/runs/rebase-esc-aaaaaa",
+        "repos": {"repo": {"branch": "leerie/runs/rebase-esc-aaaaaa"}},
         "working_branch": "main",
         "pr_base_branch": "main",
         "finished_at": "2026-08-07T00:00:00+00:00",

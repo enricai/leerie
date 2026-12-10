@@ -64,8 +64,10 @@ def test_list_runs_done_pushed_pr_status(leerie, tmp_path, capsys):
               {"started_at": "2026-05-26T10:00:00+00:00", "task": "x"},
               run_json={
                   "finished_at": "2026-05-26T11:00:00+00:00",
-                  "pushed_at": "2026-05-26T11:00:05+00:00",
-                  "pr_url": "https://github.com/owner/repo/pull/1",
+                  "repos": {"repo": {
+                      "pushed_at": "2026-05-26T11:00:05+00:00",
+                      "pr_url": "https://github.com/owner/repo/pull/1",
+                  }},
               })
     leerie._list_runs(tmp_path)
     out = capsys.readouterr().out
@@ -77,7 +79,7 @@ def test_list_runs_push_failed_status(leerie, tmp_path, capsys):
               {"started_at": "2026-05-26T10:00:00+00:00", "task": "y"},
               run_json={
                   "finished_at": "2026-05-26T11:00:00+00:00",
-                  "push_error": "fatal: ...",
+                  "repos": {"repo": {"push_error": "fatal: ..."}},
               })
     leerie._list_runs(tmp_path)
     out = capsys.readouterr().out
@@ -103,8 +105,10 @@ def test_list_runs_corrupt_sidecar(leerie, tmp_path, capsys):
     _make_run(tmp_path, "feat-a-aaaaaa",
               {"started_at": "2026-05-26T10:00:00+00:00", "task": "x"},
               run_json={
-                  "pushed_at": "2026-05-26T11:00:05+00:00",
-                  "push_error": "violation: both set",
+                  "repos": {"repo": {
+                      "pushed_at": "2026-05-26T11:00:05+00:00",
+                      "push_error": "violation: both set",
+                  }},
               })
     leerie._list_runs(tmp_path)
     out = capsys.readouterr().out
@@ -129,7 +133,8 @@ def test_list_runs_malformed_run_json_treated_as_missing(leerie, tmp_path, capsy
 def test_list_runs_renders_branch_from_run_json(leerie, tmp_path, capsys):
     _make_run(tmp_path, "feat-a-aaaaaa",
               {"started_at": "2026-05-26T10:00:00+00:00", "task": "x"},
-              run_json={"branch": "leerie/runs/feat-a-aaaaaa"})
+              run_json={"repos": {"repo": {
+                  "branch": "leerie/runs/feat-a-aaaaaa"}}})
     leerie._list_runs(tmp_path)
     out = capsys.readouterr().out
     assert "leerie/runs/feat-a-aaaaaa" in out

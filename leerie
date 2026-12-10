@@ -586,14 +586,14 @@ esac
 if [ "${1:-}" = config ] && [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
   _workspace_die "leerie config edits one repository's configuration, and this workspace names ${#WORKSPACE_PATHS[@]} ($WORKSPACE_FROM); name one: leerie --repo <path> config"
 fi
-# Chains and the remote runtimes serve one repository until stage 5 (DESIGN
-# §6 *N>1 before stages 3–5*). Refused here, before any container, image,
+# Chains and the remote runtimes serve one repository only: a multi-repository run is local-runtime only (DESIGN
+# §6). Refused here, before any container, image,
 # machine or cloud step. `re-seed` is Fly's, with or without the flag.
 if [ ${#WORKSPACE_PATHS[@]} -gt 1 ] && [ "${1:-}" != version ]; then
   _ws_what="this workspace names ${#WORKSPACE_PATHS[@]} repositories ($WORKSPACE_FROM)"
   case "${1:-}" in
-    chain) _workspace_die "leerie chain over more than one repository is not delivered until stage 5, and $_ws_what; name one: leerie --repo <path> chain ..." ;;
-    re-seed) _workspace_die "leerie re-seed (the Fly runtime) over more than one repository is not delivered until stage 5, and $_ws_what" ;;
+    chain) _workspace_die "leerie chain over more than one repository is not supported: a multi-repository run is local-runtime only, and $_ws_what; name one: leerie --repo <path> chain ..." ;;
+    re-seed) _workspace_die "leerie re-seed (the Fly runtime) over more than one repository is not supported: a multi-repository run is local-runtime only, and $_ws_what" ;;
   esac
   # The flag, else the environment. A remote runtime named by ANY --runtime
   # occurrence is refused, so conflicting flags cannot slip past by order.
@@ -613,7 +613,7 @@ if [ ${#WORKSPACE_PATHS[@]} -gt 1 ] && [ "${1:-}" != version ]; then
   done
   [ -z "$_ws_flag" ] || case "$_ws_runtime" in fly|ec2) ;; *) _ws_runtime="$_ws_flag" ;; esac
   case "$_ws_runtime" in
-    fly|ec2) _workspace_die "the $_ws_runtime runtime over more than one repository is not delivered until stage 5, and $_ws_what; run it locally (--runtime local)" ;;
+    fly|ec2) _workspace_die "the $_ws_runtime runtime over more than one repository is not supported: a multi-repository run is local-runtime only, and $_ws_what; run it locally (--runtime local)" ;;
   esac
   unset _ws_what _ws_runtime _ws_prev _ws_arg _ws_flag _ws_val
 fi
@@ -1011,6 +1011,23 @@ except Exception:
 ' "$file" "$key"
 }
 
+# _json_repo_get <run.json> <key> — a field of the run's one repository,
+# `repos.<alias>.<key>` (the flat run.json fields are retired).
+_json_repo_get() {
+  local file="$1" key="$2"
+  python3 -I -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    # A run.json written before the `repos` map holds the field flat.
+    r = d.get("repos") or {"": d}
+    v = next(iter(r.values())).get(sys.argv[2])
+    print(v if v is not None else "")
+except Exception:
+    pass
+' "$file" "$key"
+}
+
 # Idempotency probe for the chain wave loop. Returns 0 (success) when
 # every run with chain_id=<id> AND wave_idx=<idx> has pushed_at set,
 # AND the count of such runs equals the expected wave size <n_expected>
@@ -1023,6 +1040,16 @@ _wave_already_done() {
   python3 -I - "$LEERIE_STATE_HOST_DIR" "$chain_id" "$wave_idx" "$n_expected" <<'PY'
 import json, sys
 from pathlib import Path
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
+
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
 wave_idx_target = sys.argv[3]
@@ -1043,7 +1070,7 @@ for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
     if str(data.get("wave_idx", "")) != wave_idx_target:
         continue
     matched += 1
-    if data.get("pushed_at"):
+    if _rf(data, "pushed_at"):
         pushed += 1
 sys.exit(0 if (matched == n_expected and pushed == n_expected) else 1)
 PY
@@ -1081,6 +1108,16 @@ _chain_runs_filter() {
   python3 -I - "$LEERIE_STATE_HOST_DIR" "$chain_id" "$verb" <<'PY'
 import json, sys
 from pathlib import Path
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
+
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
 verb = sys.argv[3]
@@ -1090,7 +1127,7 @@ def matches(data: dict, verb: str) -> bool:
     if verb == "stop":
         # Running (has machine, no terminal state).
         return (
-            not data.get("pushed_at")
+            not _rf(data, "pushed_at")
             and not data.get("killed_at")
             and not data.get("paused_at")
             and bool(data.get("fly_machine_id"))
@@ -1100,7 +1137,7 @@ def matches(data: dict, verb: str) -> bool:
         return data.get("killed_at") is None and bool(data.get("fly_machine_id"))
     if verb == "finalize":
         # Not pushed yet, not killed.
-        return not data.get("pushed_at") and not data.get("killed_at")
+        return not _rf(data, "pushed_at") and not data.get("killed_at")
     if verb == "resume":
         # Paused, not killed.
         return bool(data.get("paused_at")) and not data.get("killed_at")
@@ -1109,7 +1146,7 @@ def matches(data: dict, verb: str) -> bool:
         return (
             bool(data.get("fly_machine_id"))
             and bool(data.get("chain_id"))
-            and not data.get("pushed_at")
+            and not _rf(data, "pushed_at")
             and not data.get("paused_at")
             and not data.get("killed_at")
         )
@@ -1142,6 +1179,16 @@ _wave_branches() {
   python3 -I - "$LEERIE_STATE_HOST_DIR" "$chain_id" "$wave_idx" <<'PY'
 import json, sys
 from pathlib import Path
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
+
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
 wave_idx_target = sys.argv[3]
@@ -1158,7 +1205,7 @@ for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
         continue
     if str(data.get("wave_idx", "")) != wave_idx_target:
         continue
-    branch = data.get("branch") or ""
+    branch = _rf(data, "branch") or ""
     if branch:
         print(branch)
 PY
@@ -1905,6 +1952,25 @@ for _ro_probe in "$@"; do
   esac
 done
 unset _ro_probe
+
+# _fin_outcome <run-dir> — one line naming, per repository of a
+# multi-repository run (names sorted), which landed (a pr_url and no
+# push_error / pr_error), which did not (every other one), and which
+# host_finalize recorded as `unchanged` (no commit past base).
+# Printed by both the `finalize` verb and a run's own finalize. Leerie never
+# merges.
+_fin_outcome() {
+  jq -r '(.repos // {}) | to_entries | sort_by(.key)
+    | map(.value as $v | .key as $k
+        | if ($v.unchanged // "") != "" then {k: $k, s: "u"}
+          elif ($v.push_error // "") == "" and ($v.pr_error // "") == "" and ($v.pr_url // "") != "" then {k: $k, s: "l"}
+          else {k: $k, s: "n"} end) as $m
+    | def names($t): ($m | map(select(.s == $t) | .k) | join(","));
+      def or_none($x): if $x == "" then "none" else $x end;
+      "landed: \(or_none(names("l"))); not landed: \(or_none(names("n")))"
+      + (if names("u") == "" then "" else "; unchanged: \(names("u"))" end)' \
+    "$1/run.json" 2>/dev/null || echo "landed: unknown; not landed: unknown"
+}
 
 # COUPLING: every verb arm below that `exit`s must also have a guard in
 # the two REWRITTEN_ARGS filter loops — the IS_RESUME positional-run-id
@@ -2939,6 +3005,16 @@ PY
     if [ "$_list_chains_only" = "1" ]; then
       LEERIE_TERMINAL_TEXT="$LEERIE_REPO/scripts/terminal-text.py" python3 -I - "$LEERIE_STATE_HOST_DIR" <<'PY'
 import json, os, sys
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
+
 from pathlib import Path
 import importlib.util
 # Every cell through leerie's terminal rule (DESIGN §6 *No text leerie
@@ -2985,7 +3061,7 @@ for cid, info in chains.items():
     n_runs = len(info["runs"])
     n_waves = len(info["waves"])
     started = min((r.get("started_at", "") for r in info["runs"] if r.get("started_at")), default="")
-    n_pushed = sum(1 for r in info["runs"] if r.get("pushed_at"))
+    n_pushed = sum(1 for r in info["runs"] if _rf(r, "pushed_at"))
     n_paused = sum(1 for r in info["runs"] if r.get("paused_at"))
     n_killed = sum(1 for r in info["runs"] if r.get("killed_at"))
     if n_killed:
@@ -4811,17 +4887,42 @@ for line in out:
       remote_log "  Run \`leerie list\` to see known runs on this host."
       exit 1
     fi
+    # shellcheck disable=SC1091
+    . "$LEERIE_REPO/scripts/host-finalize.sh"
+    if ! _host_finalize_upgrade_run_json "$_fin_run_dir"; then
+      remote_log "error: finalize: could not carry $_fin_run_dir/run.json forward to the per-repository fields"
+      exit 1
+    fi
+    # --no-verify / --no-push apply to a run of any number of repositories.
+    NO_VERIFY_PUSH="${NO_VERIFY_PUSH:-false}"
+    _FINALIZE_NO_PUSH=false
+    for _a in "$@"; do
+      [ "$_a" = "--no-verify" ] && NO_VERIFY_PUSH=true
+      [ "$_a" = "--no-push" ] && _FINALIZE_NO_PUSH=true
+    done
+    export NO_VERIFY_PUSH
     # A run over more than one repository: host_finalize brings every run
-    # branch back, says delivering it lands in stage 4 and reaches no remote.
+    # branch back, rebases, pushes and opens a pull request per repository.
     # Nothing below applies to it: it has no one checkout, push record or
     # run branch to test, and no remote machine ran it.
     if _host_run_is_workspace "$_fin_run_dir/state.json"; then
+      if [ "$_FINALIZE_NO_PUSH" = "true" ]; then
+        remote_log "finalize: --no-push given; skipping push + PR"
+        exit 0
+      fi
       if [ "$_fin_runtime" != "local" ]; then
-        remote_log "error: finalize: run $_fin_run_id spans more than one repository; remote runtimes for such a run land in stage 5"
+        remote_log "error: finalize: run $_fin_run_id spans more than one repository; a multi-repository run is local-runtime only"
         exit 1
       fi
-      host_finalize "$_fin_run_dir"
-      exit $?
+      # host_finalize decides per repository, by branch position: it skips
+      # a repository that landed with origin at its run branch's tip and
+      # delivers one whose branch moved on or that failed. `||`: under
+      # `set -e` a failed repository would end the launcher before the
+      # outcome line, the one case it is for.
+      _fin_rc=0
+      host_finalize "$_fin_run_dir" || _fin_rc=$?
+      remote_log "finalize outcome: $(_terminal_safe "$(_fin_outcome "$_fin_run_dir")")"
+      exit $_fin_rc
     fi
     # Short-circuit if already finalized (only possible once run.json
     # exists, i.e. after fetch_branch has run at least once). This is
@@ -4835,7 +4936,7 @@ for line in out:
     # through so host_finalize can re-push the complete branch.
     _fin_sidecar="$_fin_run_dir/run.json"
     if [ -f "$_fin_sidecar" ]; then
-      _already="$(_json_get "$_fin_sidecar" "pushed_at")"
+      _already="$(_json_repo_get "$_fin_sidecar" "pushed_at")"
       if [ -n "$_already" ]; then
         # Tip-aware short-circuit (DESIGN §6 *Finalization*). pushed_at
         # records *that* a push happened, not *what* it pushed. Only the
@@ -4846,7 +4947,7 @@ for line in out:
         # (a Fly run not yet fetched, or a no-work run — nothing local to
         # compare or re-push), or branch present and origin already
         # matching.
-        _fin_branch="$(_json_get "$_fin_sidecar" "branch")"
+        _fin_branch="$(_json_repo_get "$_fin_sidecar" "branch")"
         _fin_repush="false"
         if [ -n "$_fin_branch" ] && \
            git -C "$USER_REPO" rev-parse --verify "refs/heads/$_fin_branch" >/dev/null 2>&1; then
@@ -4905,7 +5006,7 @@ for line in out:
     if [ -f "$_fin_run_dir/run.json" ] && [ -f "$_fin_run_dir/state.json" ]; then
       _has_finished="$(_json_get "$_fin_run_dir/run.json" "finished_at")"
       if [ -n "$_has_finished" ]; then
-        _run_branch="$(_json_get "$_fin_run_dir/run.json" "branch")"
+        _run_branch="$(_json_repo_get "$_fin_run_dir/run.json" "branch")"
         _run_no_push="$(python3 -I -c '
 import json, sys
 try:
@@ -4953,7 +5054,7 @@ except Exception:
       # catches the other shape — a run whose branch was never created, or
       # was deleted — where host_finalize would otherwise fail further in
       # with a message about run.json rather than about the missing branch.
-      _fin_local_branch="$(_json_get "$_fin_run_dir/run.json" "branch")"
+      _fin_local_branch="$(_json_repo_get "$_fin_run_dir/run.json" "branch")"
       # The run branch lives in the run's own repository until it is brought
       # back into yours (DESIGN §6 *The run's own repository*).
       # shellcheck source=scripts/host-finalize.sh
@@ -5194,6 +5295,16 @@ except Exception:
     if grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$_st_id"); then
       LEERIE_TERMINAL_TEXT="$LEERIE_REPO/scripts/terminal-text.py" python3 -I - "$LEERIE_STATE_HOST_DIR" "$_st_id" <<'PY'
 import json, os, sys
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
+
 from pathlib import Path
 import importlib.util
 # Every cell through leerie's terminal rule (DESIGN §6 *No text leerie
@@ -5228,8 +5339,8 @@ def status_of(d):
     if d.get("killed_at"): return "killed"
     if d.get("paused_at"): return "paused"
     if d.get("sync_failed_at"): return "sync-failed"
-    if d.get("pr_url"): return "done-pr"
-    if d.get("pushed_at"): return "done-pushed"
+    if _rf(d, "pr_url"): return "done-pr"
+    if _rf(d, "pushed_at"): return "done-pushed"
     if d.get("finished_at"): return "done-local"
     return "in-progress"
 
@@ -5239,8 +5350,8 @@ for rid, d in matched:
         d.get("wave_idx", "?"),
         rid,
         status_of(d),
-        d.get("branch", ""),
-        d.get("pr_url", "") or d.get("push_error", "") or d.get("pause_reason", ""),
+        _rf(d, "branch") or "",
+        _rf(d, "pr_url") or _rf(d, "push_error") or d.get("pause_reason", ""),
     ))
 rows.sort(key=lambda r: (str(r[0]), r[1]))
 
@@ -5277,6 +5388,16 @@ PY
       while :; do
         _at_done="$(python3 -I - "$LEERIE_STATE_HOST_DIR" "$_at_id" <<'PY'
 import json, sys
+def _rf(d, k):
+    r = d.get("repos")
+    if isinstance(r, dict) and r:
+        e = next(iter(r.values()))
+        if isinstance(e, dict):
+            return e.get(k)
+        return None
+    # A run.json written before the `repos` map holds the field flat.
+    return d.get(k)
+
 from pathlib import Path
 state_dir = Path(sys.argv[1])
 chain_id = sys.argv[2]
@@ -5294,7 +5415,7 @@ for run_dir in runs_dir.iterdir() if runs_dir.is_dir() else []:
     if data.get("chain_id") != chain_id:
         continue
     matched += 1
-    if (data.get("pushed_at") or data.get("paused_at") or
+    if (_rf(data, "pushed_at") or data.get("paused_at") or
         data.get("killed_at") or data.get("sync_failed_at")):
         terminal += 1
 print(f"{matched} {terminal}")
@@ -6756,14 +6877,6 @@ except Exception:
   unset _recorded_no_push
 fi
 unset _NO_PUSH_CLI _resume_run_id
-# A run over more than one repository is never pushed, whatever the command
-# line, the environment or its record says (DESIGN §6 *N>1 before stages
-# 3–5*).
-if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
-  NO_PUSH=true
-  remote_log "delivery of a run over more than one repository is not delivered until stage 4: running with --no-push (no push, no PR); each repository's run branch is brought back into it"
-fi
-
 # Parse --no-verify and export NO_VERIFY_PUSH here, BEFORE
 # provision_machine registers the EXIT trap. The trap's clean-exit
 # branch calls host_finalize, which reads NO_VERIFY_PUSH; exporting it
@@ -6944,16 +7057,52 @@ if [ "$NO_PUSH" = "false" ] \
    && [ "$_skip_prepush_preflight" = "false" ]; then
   # shellcheck source=scripts/host-finalize.sh
   . "$LEERIE_REPO/scripts/host-finalize.sh"
-  _prepush_branch="$(git -C "$USER_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-  # A detached HEAD has no branch to push from; skip rather than guess.
-  if [ -n "$_prepush_branch" ] && [ "$_prepush_branch" != "HEAD" ]; then
-    # `|| true`: the probe's verdict is advisory, and `set -e` would turn
-    # its rc 1 into a refusal to start.
-    host_prepush_preflight "$USER_REPO" "$_prepush_branch" || true
+  # One probe per repository of the workspace (the one repository's
+  # `$USER_REPO` when there is exactly one).
+  _prepush_repos=("$USER_REPO")
+  if [ "${#WORKSPACE_PATHS[@]}" -gt 1 ]; then
+    _prepush_repos=("${WORKSPACE_PATHS[@]}")
   fi
+  for _prepush_repo in "${_prepush_repos[@]}"; do
+    _prepush_branch="$(git -C "$_prepush_repo" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    # A detached HEAD has no branch to push from; skip rather than guess.
+    if [ -n "$_prepush_branch" ] && [ "$_prepush_branch" != "HEAD" ]; then
+      # `|| true`: the probe's verdict is advisory, and `set -e` would turn
+      # its rc 1 into a refusal to start.
+      host_prepush_preflight "$_prepush_repo" "$_prepush_branch" || true
+    fi
+  done
+  unset _prepush_repos _prepush_repo
   unset _prepush_branch
 fi
 unset _skip_prepush_preflight
+
+# 4b. gh auth, per remote host, for a run over more than one repository
+#     (DESIGN §6 *N>1 delivery*): a host with no login stops the launcher
+#     here, before the run spends, naming the repository and host — delivery
+#     would otherwise fail that repository after the whole run. Local
+#     origins (no remote host) have nothing to authenticate against.
+if [ "$NO_PUSH" = "false" ] && [ "${#WORKSPACE_PATHS[@]}" -gt 1 ]; then
+  # shellcheck source=scripts/host-finalize.sh
+  . "$LEERIE_REPO/scripts/host-finalize.sh"
+  _gh_hosts_ok=" "
+  for _gh_repo in "${WORKSPACE_PATHS[@]}"; do
+    if _gh_host="$(_host_remote_host "$_gh_repo")"; then
+      case "$_gh_hosts_ok" in
+        *" $_gh_host "*) ;;
+        *)
+          if command -v gh >/dev/null 2>&1 \
+              && gh auth status --hostname "$_gh_host" >/dev/null 2>&1; then
+            _gh_hosts_ok="$_gh_hosts_ok$_gh_host "
+          else
+            echo "leerie: error: gh is not authenticated for $_gh_host (repository $_gh_repo, or gh is not installed) — run \`gh auth login --hostname $_gh_host\`, or pass --no-push" >&2
+            exit 1
+          fi ;;
+      esac
+    fi
+  done
+  unset _gh_hosts_ok _gh_repo _gh_host
+fi
 
 # 5. base freshness (DESIGN §6 *A fresh run refuses a stale base*). A fresh
 #    run whose HEAD is strictly behind its upstream re-solves work that
@@ -10889,7 +11038,7 @@ _identity = dict(child_env)
 # resulting literal is baked into the script piped to the Fly machine.
 child_env["USER_REPO"] = "$(basename "$USER_REPO")"
 # The repository alias the launcher resolved (DESIGN §6 *The workspace*):
-# the machine seeds /work until stage 5, so its run directory takes the
+# the machine seeds /work for one repository only, so its run directory takes the
 # alias from here, never from its working directory.
 child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
 child_env["LEERIE_REPO_ALIASES"] = "$REPO_ALIAS"
@@ -12245,14 +12394,16 @@ fi
 _ran_run_id=""
 [ "$RUNTIME" != "local" ] || _read_ran_run_id
 # A run over more than one repository, whatever this command line says about
-# pushing: host_finalize brings its run branches back, says delivering it
-# lands in stage 4 and reaches no remote.
+# pushing: host_finalize brings its run branches back and delivers each
+# changed repository separately.
 if [ "$container_rc" -eq 0 ] && [ -n "$_ran_run_id" ] \
    && _host_run_is_workspace "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id/state.json"; then
   # shellcheck disable=SC1091
   . "$_code_dir/scripts/host-finalize.sh"
-  host_finalize "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id" || exit $?
-  exit 0
+  _ran_rc=0
+  host_finalize "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id" || _ran_rc=$?
+  remote_log "finalize outcome: $(_terminal_safe "$(_fin_outcome "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id")")"
+  exit "$_ran_rc"
 fi
 if [ "$container_rc" -ne 0 ] || [ "$NO_PUSH" = "true" ]; then
   if [ "$container_rc" -ne 0 ]; then
@@ -12279,15 +12430,20 @@ if [ "$RUNTIME" = "local" ]; then
   fi
   _ran_run_dir="$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id"
   _ran_run_json="$_ran_run_dir/run.json"
+  # A run started before the per-repository fields has them flat; carried
+  # forward before the gate below reads them, or a resumed one is never pushed.
+  # shellcheck disable=SC1091
+  . "$_code_dir/scripts/host-finalize.sh"
+  _host_finalize_upgrade_run_json "$_ran_run_dir" || exit $?
   if [ ! -f "$_ran_run_json" ] \
      || [ "$(jq -r '.finished_at // ""' "$_ran_run_json")" = "" ] \
-     || [ "$(jq -r '.branch // ""' "$_ran_run_json")" = "" ] \
+     || [ "$(jq -r '((.repos // {}) | to_entries | .[0].value.branch) // ""' "$_ran_run_json")" = "" ] \
      || [ "$(jq -r '.working_branch // ""' "$_ran_run_json")" = "" ]; then
     echo "[leerie] finalize: run $_ran_run_id is not finished; nothing to push" >&2
     exit 0
   fi
-  if [ "$(jq -r '.pushed_at // ""' "$_ran_run_json")" != "" ]; then
-    if [ "$(jq -r '.pr_refresh | type' "$_ran_run_json" 2>/dev/null || true)" = "object" ]; then
+  if [ "$(jq -r '((.repos // {}) | to_entries | .[0].value.pushed_at) // ""' "$_ran_run_json")" != "" ]; then
+    if [ "$(jq -r '((.repos // {}) | to_entries | .[0].value.pr_refresh) | type' "$_ran_run_json" 2>/dev/null || true)" = "object" ]; then
       # The resume re-decided the outcome of a pushed run (the operator
       # accepted held-out cases): host_finalize brings its open PR up to it
       # and pushes nothing new (DESIGN §6 *An open PR follows its run's

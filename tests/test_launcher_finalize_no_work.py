@@ -79,7 +79,7 @@ def _make_no_work_run_dir(state_dir: Path, run_id: str) -> Path:
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
         "run_id": run_id,
-        "branch": f"leerie/runs/{run_id}",
+        "repos": {"repo": {"branch": f"leerie/runs/{run_id}"}},
         "working_branch": "main",
         "started_at": "2026-06-02T19:42:21+00:00",
         "finished_at": "2026-06-02T19:44:46+00:00",
@@ -150,8 +150,9 @@ def test_finalize_no_work_run_exits_cleanly(tmp_path):
         "no_push=true must arrive unchanged. Found: " + json.dumps(after, indent=2)
     )
     # And nothing was pushed.
-    assert after.get("pushed_at") is None
-    assert after.get("push_error") is None
+    _repo = after.get("repos", {}).get("repo", {})
+    assert _repo.get("pushed_at") is None
+    assert _repo.get("push_error") is None
 
 
 def test_finalize_already_pushed_short_circuits(tmp_path):
@@ -168,10 +169,10 @@ def test_finalize_already_pushed_short_circuits(tmp_path):
     run_dir = state_dir / "runs" / run_id
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
-        "branch": f"leerie/runs/{run_id}",
+        "repos": {"repo": {"branch": f"leerie/runs/{run_id}",
+                           "pushed_at": "2026-06-02T19:05:00+00:00"}},
         "working_branch": "main",
         "finished_at": "2026-06-02T19:00:00+00:00",
-        "pushed_at": "2026-06-02T19:05:00+00:00",
     }))
     (run_dir / "state.json").write_text("{}")
 
@@ -205,10 +206,10 @@ def test_finalize_repushes_when_local_branch_ahead_of_origin(tmp_path):
     run_dir = state_dir / "runs" / run_id
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
-        "branch": branch,
+        "repos": {"repo": {"branch": branch,
+                           "pushed_at": "2026-06-02T19:05:00+00:00"}},
         "working_branch": "main",
         "finished_at": "2026-06-02T19:00:00+00:00",
-        "pushed_at": "2026-06-02T19:05:00+00:00",
     }))
     (run_dir / "state.json").write_text("{}")
 

@@ -58,11 +58,6 @@ def test_provision_record_is_bound_to_the_repository(
     assert st.data["repos"]["beta"]["provision"]["tools_file"] == "B"
 
 
-def test_stage_four_delivery_is_still_not_delivered(
-        leerie, two_repos, tmp_path):
-    assert leerie._workspace_delivers(_state(tmp_path)) is False
-
-
 def test_install_key_moves_with_the_provider_sha(leerie, tmp_path):
     init_git_repo(tmp_path)
     tip = run_git_cwd_first_stdout(tmp_path, "rev-parse", "HEAD")

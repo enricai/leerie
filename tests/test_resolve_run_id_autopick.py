@@ -63,8 +63,8 @@ def test_finished_runs_are_never_auto_picked(leerie, tmp_path):
     """A `done-pushed-pr` run is newer but has nothing left to resume."""
     _mk_run(tmp_path, "a" * 64, started="2026-01-01T00:00:00+00:00")
     _mk_run(tmp_path, "b" * 64, started="2026-06-01T00:00:00+00:00",
-            run_json={"pushed_at": "2026-06-01T02:00:00+00:00",
-                      "pr_url": "https://example.com/pr/1"})
+            run_json={"repos": {"app": {"pushed_at": "2026-06-01T02:00:00+00:00",
+                      "pr_url": "https://example.com/pr/1"}}})
     # `finished_at` is read from the run.json sidecar, not state.json —
     # same shape the real crashed run on disk has.
     _mk_run(tmp_path, "c" * 64, started="2026-05-01T00:00:00+00:00",
@@ -104,8 +104,8 @@ def test_missing_started_at_never_outranks_a_real_timestamp(leerie, tmp_path):
 
 def test_no_resumable_runs_dies_with_the_list(leerie, tmp_path):
     _mk_run(tmp_path, "a" * 64, started="2026-01-01T00:00:00+00:00",
-            run_json={"pushed_at": "2026-06-01T02:00:00+00:00",
-                      "pr_url": "https://example.com/pr/1"})
+            run_json={"repos": {"app": {"pushed_at": "2026-06-01T02:00:00+00:00",
+                      "pr_url": "https://example.com/pr/1"}}})
     with pytest.raises(SystemExit):
         leerie.resolve_run_id(tmp_path, None, resumable_only=True)
 
@@ -120,8 +120,8 @@ def test_explicit_run_id_still_wins(leerie, tmp_path):
     """An explicit id is honoured even when it is not the newest, and even
     when it is not otherwise auto-pickable (finished)."""
     _mk_run(tmp_path, "a" * 64, started="2026-01-01T00:00:00+00:00",
-            run_json={"pushed_at": "2026-06-01T02:00:00+00:00",
-                      "pr_url": "https://example.com/pr/1"})
+            run_json={"repos": {"app": {"pushed_at": "2026-06-01T02:00:00+00:00",
+                      "pr_url": "https://example.com/pr/1"}}})
     _mk_run(tmp_path, "b" * 64, started="2026-06-01T00:00:00+00:00")
     assert leerie.resolve_run_id(tmp_path, "a" * 64) == "a" * 64
 
@@ -152,8 +152,8 @@ def test_report_resolves_a_finished_only_repo(leerie, tmp_path):
     case. Applying the resumable-only filter to them broke a repo whose
     only run had finished (it used to auto-pick via len(runs)==1)."""
     _mk_run(tmp_path, "a" * 64, started="2026-01-01T00:00:00+00:00",
-            run_json={"pushed_at": "2026-01-01T02:00:00+00:00",
-                      "pr_url": "https://example.com/pr/1"})
+            run_json={"repos": {"app": {"pushed_at": "2026-01-01T02:00:00+00:00",
+                      "pr_url": "https://example.com/pr/1"}}})
     assert leerie.resolve_run_id(tmp_path, None) == "a" * 64
 
 
@@ -162,8 +162,8 @@ def test_report_picks_newest_regardless_of_status(leerie, tmp_path):
     newer than an in-progress one still wins for --report."""
     _mk_run(tmp_path, "a" * 64, started="2026-01-01T00:00:00+00:00")
     _mk_run(tmp_path, "b" * 64, started="2026-06-01T00:00:00+00:00",
-            run_json={"pushed_at": "2026-06-01T02:00:00+00:00",
-                      "pr_url": "https://example.com/pr/1"})
+            run_json={"repos": {"app": {"pushed_at": "2026-06-01T02:00:00+00:00",
+                      "pr_url": "https://example.com/pr/1"}}})
     assert leerie.resolve_run_id(tmp_path, None) == "b" * 64
     # …while resume skips it for the older run that still has work.
     assert leerie.resolve_run_id(
@@ -184,7 +184,7 @@ def test_fixtures_are_valid_run_json(leerie, tmp_path):
     `corrupt-sidecar`, which is excluded for a *different* reason — so
     the finished-run tests above would pass without proving anything."""
     _mk_run(tmp_path, "a" * 64, started="2026-01-01T00:00:00+00:00",
-            run_json={"pushed_at": "2026-01-01T02:00:00+00:00",
-                      "pr_url": "https://example.com/pr/1"})
+            run_json={"repos": {"app": {"pushed_at": "2026-01-01T02:00:00+00:00",
+                      "pr_url": "https://example.com/pr/1"}}})
     rows = leerie._discover_runs(tmp_path)
     assert leerie._run_status_for(rows[0], tmp_path) == "done-pushed-pr"

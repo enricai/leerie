@@ -487,7 +487,7 @@ def _make_local_run(state_dir: Path, tmp_path: Path, run_id: str, *,
     run_dir.mkdir(parents=True, exist_ok=True)
     run_json = {
         "run_id": run_id,
-        "branch": branch,
+        "repos": {"repo": {"branch": branch}},
         "working_branch": working_branch,
         "pr_base_branch": working_branch,
     }

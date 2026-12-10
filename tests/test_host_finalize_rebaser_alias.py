@@ -48,7 +48,8 @@ def _finalize(tmp_path: Path, extra_env: dict[str, str] | None = None
     run_dir = state / "runs" / RUN_ID
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
-        "branch": f"leerie/runs/{RUN_ID}", "working_branch": "main",
+        "repos": {"repo": {"branch": f"leerie/runs/{RUN_ID}"}},
+        "working_branch": "main",
         "pr_base_branch": "main",
         "finished_at": "2026-07-31T00:00:00+00:00"}))
     bin_dir = tmp_path / "bin"
@@ -94,7 +95,7 @@ def test_the_rebaser_runs_and_its_status_is_parsed(tmp_path: Path) -> None:
     rec = json.loads(run_json.read_text())
     # Only an unusable verdict is recorded here (main recorded "unusable").
     assert rec.get("rebase_disposition_status") is None, rec
-    assert rec.get("pushed_at"), rec
+    assert (rec.get("repos") or {}).get("repo", {}).get("pushed_at"), rec
     # The alias the rebaser worker ran under: the launcher's, derived from
     # the repository's directory name.
     assert set(_aliases_seen(tmp_path)) == {"repo"}, out[-4000:]

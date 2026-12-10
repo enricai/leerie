@@ -20,12 +20,12 @@ import pytest
 def test_writes_to_run_dir_run_json(leerie, tmp_path):
     """Basic write to a fresh run dir."""
     leerie._write_run_json(tmp_path, run_id="feat-foo-abc123",
-                             branch="leerie/runs/feat-foo-abc123")
+                             repos={"app": {"branch": "leerie/runs/feat-foo-abc123"}})
     sidecar = tmp_path / "run.json"
     assert sidecar.exists()
     data = json.loads(sidecar.read_text())
     assert data["run_id"] == "feat-foo-abc123"
-    assert data["branch"] == "leerie/runs/feat-foo-abc123"
+    assert data["repos"]["app"]["branch"] == "leerie/runs/feat-foo-abc123"
 
 
 def test_merges_with_existing(leerie, tmp_path):
@@ -33,31 +33,33 @@ def test_merges_with_existing(leerie, tmp_path):
     into the first call's contents — used to update push/PR status
     incrementally without re-writing every field."""
     leerie._write_run_json(tmp_path, run_id="feat-foo-abc123",
-                             branch="leerie/runs/feat-foo-abc123",
+                             repos={"app": {"branch": "leerie/runs/feat-foo-abc123"}},
                              task="add stuff")
-    leerie._write_run_json(tmp_path, pushed_at="2026-05-26T15:00:00+00:00")
+    leerie._write_run_json(
+        tmp_path, repos={"app": {"pushed_at": "2026-05-26T15:00:00+00:00"}})
     data = json.loads((tmp_path / "run.json").read_text())
     # Original fields preserved.
     assert data["run_id"] == "feat-foo-abc123"
     assert data["task"] == "add stuff"
-    # New field added.
-    assert data["pushed_at"] == "2026-05-26T15:00:00+00:00"
+    # New field added, merged into the same alias entry.
+    assert data["repos"]["app"]["pushed_at"] == "2026-05-26T15:00:00+00:00"
+    assert data["repos"]["app"]["branch"] == "leerie/runs/feat-foo-abc123"
 
 
 def test_overwrites_existing_field(leerie, tmp_path):
     """A field provided in a later call overrides the earlier value."""
-    leerie._write_run_json(tmp_path, push_error="first failure")
-    leerie._write_run_json(tmp_path, push_error=None,
-                             pushed_at="2026-05-26T15:00:00+00:00")
+    leerie._write_run_json(tmp_path, repos={"app": {"push_error": "first failure"}})
+    leerie._write_run_json(tmp_path, repos={"app": {
+        "push_error": None, "pushed_at": "2026-05-26T15:00:00+00:00"}})
     data = json.loads((tmp_path / "run.json").read_text())
-    assert data["push_error"] is None
-    assert data["pushed_at"] == "2026-05-26T15:00:00+00:00"
+    assert data["repos"]["app"]["push_error"] is None
+    assert data["repos"]["app"]["pushed_at"] == "2026-05-26T15:00:00+00:00"
 
 
 def test_writes_null_for_none_values(leerie, tmp_path):
     """None-valued fields are written as JSON null, not omitted.
     Used to clear a prior error explicitly."""
-    leerie._write_run_json(tmp_path, push_error=None, pr_url=None)
+    leerie._write_run_json(tmp_path, repos={"app": {"push_error": None, "pr_url": None}})
     raw = (tmp_path / "run.json").read_text()
     # Substring match because JSON dumps may vary on whitespace.
     assert '"push_error": null' in raw
@@ -78,7 +80,8 @@ def test_rejects_invariant_violation(leerie, tmp_path):
     rather than persisting bad state. Specifically: pr_url set without
     pushed_at."""
     with pytest.raises(ValueError, match="PR cannot succeed"):
-        leerie._write_run_json(tmp_path, pr_url="https://gh.com/pr/1")
+        leerie._write_run_json(
+            tmp_path, repos={"app": {"pr_url": "https://gh.com/pr/1"}})
     # And nothing got written.
     assert not (tmp_path / "run.json").exists()
 
@@ -87,13 +90,15 @@ def test_rejects_violation_on_update(leerie, tmp_path):
     """If a merge would produce an invariant-violating sidecar, raise
     and leave the existing sidecar unchanged."""
     # Set a valid initial state.
-    leerie._write_run_json(tmp_path, pushed_at="2026-05-26T15:00:00+00:00")
+    leerie._write_run_json(
+        tmp_path, repos={"app": {"pushed_at": "2026-05-26T15:00:00+00:00"}})
     # An update that would set both pushed_at and push_error → violation.
     with pytest.raises(ValueError, match="pushed_at and push_error"):
-        leerie._write_run_json(tmp_path, push_error="conflict somehow")
+        leerie._write_run_json(
+            tmp_path, repos={"app": {"push_error": "conflict somehow"}})
     # Existing sidecar is intact.
     data = json.loads((tmp_path / "run.json").read_text())
-    assert data["pushed_at"] == "2026-05-26T15:00:00+00:00"
+    assert data["repos"]["app"]["pushed_at"] == "2026-05-26T15:00:00+00:00"
 
 
 def test_malformed_existing_is_recovered(leerie, tmp_path):
@@ -123,7 +128,7 @@ def test_full_lifecycle(leerie, tmp_path):
     leerie._write_run_json(
         tmp_path,
         run_id="feat-foo-abc123",
-        branch="leerie/runs/feat-foo-abc123",
+        repos={"app": {"branch": "leerie/runs/feat-foo-abc123"}},
         working_branch="main",
         started_at="2026-05-26T14:00:00+00:00",
         task="x",
@@ -133,16 +138,19 @@ def test_full_lifecycle(leerie, tmp_path):
         tmp_path, finished_at="2026-05-26T15:00:00+00:00")
     # 3. Push succeeds.
     leerie._write_run_json(
-        tmp_path, pushed_at="2026-05-26T15:00:05+00:00", push_error=None)
+        tmp_path, repos={"app": {
+            "pushed_at": "2026-05-26T15:00:05+00:00", "push_error": None}})
     # 4. PR opens.
     leerie._write_run_json(
         tmp_path,
-        pr_url="https://github.com/owner/repo/pull/123",
-        pr_error=None,
+        repos={"app": {"pr_url": "https://github.com/owner/repo/pull/123",
+                       "pr_error": None}},
     )
     data = json.loads((tmp_path / "run.json").read_text())
     assert data["run_id"] == "feat-foo-abc123"
-    assert data["pushed_at"] == "2026-05-26T15:00:05+00:00"
-    assert data["pr_url"] == "https://github.com/owner/repo/pull/123"
-    assert data["push_error"] is None
-    assert data["pr_error"] is None
+    app = data["repos"]["app"]
+    assert app["branch"] == "leerie/runs/feat-foo-abc123"
+    assert app["pushed_at"] == "2026-05-26T15:00:05+00:00"
+    assert app["pr_url"] == "https://github.com/owner/repo/pull/123"
+    assert app["push_error"] is None
+    assert app["pr_error"] is None

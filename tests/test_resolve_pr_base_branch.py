@@ -135,10 +135,11 @@ def test_write_run_json_pr_base_branch_survives_merge(leerie, tmp_path):
         started_at="2026-05-26T14:00:00+00:00",
         task="add stuff",
     )
-    leerie._write_run_json(tmp_path, pushed_at="2026-05-26T15:00:00+00:00")
+    leerie._write_run_json(
+        tmp_path, repos={"repo": {"pushed_at": "2026-05-26T15:00:00+00:00"}})
     data = json.loads((tmp_path / "run.json").read_text())
     assert data["pr_base_branch"] == "main"
-    assert data["pushed_at"] == "2026-05-26T15:00:00+00:00"
+    assert data["repos"]["repo"]["pushed_at"] == "2026-05-26T15:00:00+00:00"
 
 
 # --- argparse wiring: the CLI tier must actually be reachable ------------

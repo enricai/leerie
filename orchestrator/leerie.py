@@ -722,7 +722,7 @@ STATE_FIELDS = (
     "task", "started_at", "finished_at",
     "waves", "completed_waves", "subtask_status",
     # unavailable_steps: step -> the roadmap stage that delivers it, for each
-    # step a run of several repositories does not run (`_record_unavailable`).
+    # step not run (none is recorded since delivery at N>1).
     # unverified_couplings: [[provider, consumer], …], the cross-repo
     # dependencies of the schedule nothing links in such a run.
     # unverified_links: {consumer: {tree key: {tree id: [provider, …]}}},
@@ -9525,6 +9525,34 @@ def _compute_subtask_branch(run_id: str, sid: str) -> str:
 
 # --- run.json sidecar invariants (IMPLEMENTATION.md §8) -----------------
 
+_RUN_JSON_REPO_KEYS = ("branch", "pushed_at", "pr_url", "push_error",
+                       "pr_error", "pr_refresh")
+
+
+def _run_json_repos(data: dict) -> dict:
+    """The `repos` map of a `run.json`: `{alias: {branch, pushed_at, pr_url,
+    push_error, pr_error, pr_refresh}}`, the only place a repository's
+    delivery state lives (a run of one repository has one alias). Entries
+    that are not objects are dropped. A sidecar written before the map, with
+    those fields flat, reads as its one repository's entry (the host's
+    `_host_finalize_upgrade_run_json` rewrites it on disk); in a run of
+    several repositories a flat field is no repository's entry."""
+    repos = (data or {}).get("repos")
+    if not isinstance(repos, dict) or not repos:
+        flat = {k: data[k] for k in _RUN_JSON_REPO_KEYS if k in (data or {})}
+        if not flat or _multi_repo():
+            return {}
+        return {os.environ.get(REPO_ALIAS_ENV) or "repo": flat}
+    return {a: r for a, r in repos.items() if isinstance(r, dict)}
+
+
+def _run_json_any(data: dict, key: str):
+    """The first non-null `key` among the `repos` entries, else None."""
+    for r in _run_json_repos(data).values():
+        if r.get(key) is not None:
+            return r.get(key)
+    return None
+
 def _validate_run_json(data: dict) -> None:
     """Enforce the logical invariants on a `run.json` sidecar.
 
@@ -9560,31 +9588,30 @@ def _validate_run_json(data: dict) -> None:
     decides whether to die, warn, or render as `status=corrupt-sidecar`."""
     if not isinstance(data, dict):
         raise ValueError("run.json must be a JSON object")
-    pushed_at = data.get("pushed_at")
-    push_error = data.get("push_error")
-    pr_url = data.get("pr_url")
-    pr_error = data.get("pr_error")
+    for _alias, _r in _run_json_repos(data).items():
+        if _r.get("pushed_at") is not None and _r.get("push_error") is not None:
+            raise ValueError(
+                f"run.json invariant: repos.{_alias}: pushed_at and "
+                "push_error are both set; exactly one must be null"
+            )
+        if _r.get("pr_url") is not None and _r.get("pr_error") is not None:
+            raise ValueError(
+                f"run.json invariant: repos.{_alias}: pr_url and pr_error "
+                "are both set; exactly one must be null"
+            )
+        if _r.get("pr_url") is not None and _r.get("pushed_at") is None:
+            raise ValueError(
+                f"run.json invariant: repos.{_alias}: pr_url is set but "
+                "pushed_at is null; PR cannot succeed without a successful "
+                "push"
+            )
+    pushed_at = _run_json_any(data, "pushed_at")
     paused_at = data.get("paused_at")
     killed_at = data.get("killed_at")
     fly_machine_id = data.get("fly_machine_id")
     ec2_instance_id = data.get("ec2_instance_id")
     volume_id = data.get("volume_id")
     image_tag = data.get("image_tag")
-    if pushed_at is not None and push_error is not None:
-        raise ValueError(
-            "run.json invariant: pushed_at and push_error are both set; "
-            "exactly one must be null"
-        )
-    if pr_url is not None and pr_error is not None:
-        raise ValueError(
-            "run.json invariant: pr_url and pr_error are both set; "
-            "exactly one must be null"
-        )
-    if pr_url is not None and pushed_at is None:
-        raise ValueError(
-            "run.json invariant: pr_url is set but pushed_at is null; "
-            "PR cannot succeed without a successful push"
-        )
     # Mutual-exclusion across the three terminal/paused markers.
     _set_states = sum(1 for v in (paused_at, pushed_at, killed_at) if v is not None)
     if _set_states > 1:
@@ -10219,7 +10246,8 @@ def _pr_advisory(state: dict) -> list[str]:
     # ships*), under the commits they were reviewed and checked on.
     shown = state.get("pr_review_shown")
     if isinstance(shown, dict):
-        commit = _pr_code(str(shown.get("commit") or "")[:12])
+        commit = _pr_code(str(shown.get("commit") or "")
+                          [:(None if shown.get("commits") else 12)])
         title = (f"Whole-PR review findings (reviewed on {commit}, the run "
                  "branch's head; each quote checked in the file there)"
                  if shown.get("reviewed_tree") == shown.get("tree") else
@@ -11280,6 +11308,20 @@ def _write_run_json(run_dir: Path, **fields) -> None:
                 data = {}
         except (OSError, ValueError):
             data = {}
+    # `repos` merges per alias and per key, so a writer of one repository's
+    # delivery state never drops another's.
+    if isinstance(fields.get("repos"), dict):
+        merged = {a: dict(r) for a, r in _run_json_repos(data).items()}
+        # Flat fields name no alias: they are the one repository being
+        # written, whatever the reader above keyed them by.
+        if not data.get("repos") and merged and len(fields["repos"]) == 1:
+            merged = {next(iter(fields["repos"])): next(iter(merged.values()))}
+        for alias, entry in fields["repos"].items():
+            merged.setdefault(alias, {}).update(entry or {})
+        fields = {**fields, "repos": merged}
+        # Carried into the map above; the flat copies go.
+        for key in _RUN_JSON_REPO_KEYS:
+            data.pop(key, None)
     data.update(fields)
     _validate_run_json(data)
     tmp = sidecar.with_suffix(".tmp")
@@ -11685,13 +11727,13 @@ def _derive_run_status(run_json: dict | None, state_json: dict | None) -> str:
             _validate_run_json(rj)
         except ValueError:
             return "corrupt-sidecar"
-    if rj.get("push_error"):
+    if _run_json_any(rj, "push_error"):
         return "push-failed"
-    if rj.get("pr_error"):
+    if _run_json_any(rj, "pr_error"):
         return "pr-failed"
-    if rj.get("pr_url"):
+    if _run_json_any(rj, "pr_url"):
         return "done-pushed-pr"
-    if rj.get("pushed_at"):
+    if _run_json_any(rj, "pushed_at"):
         return "done-pushed-no-pr"
     if rj.get("sync_failed_at"):
         return "sync-failed"
@@ -11754,7 +11796,8 @@ def _collect_run_rows(
         run_json = _read_run_json_sidecar(sidecar)
         status = _with_run_layout(_derive_run_status(run_json, state), state)
         started_at = state.get("started_at") or "—"
-        branch = (run_json or {}).get("branch") or _compute_run_branch(run_id)
+        branch = (_run_json_any(run_json or {}, "branch")
+                  or _compute_run_branch(run_id))
         is_fly = bool((run_json or {}).get("fly_machine_id")
                       or (run_dir / "fly-machine.json").is_file())
         is_ec2 = bool((run_json or {}).get("ec2_instance_id")
@@ -15875,28 +15918,6 @@ def _multi_repo() -> bool:
     """True when the launcher listed more than one repository. Needs no
     alias, so a host seam of one repository may ask."""
     return "," in os.environ.get(REPO_ALIASES_ENV, "")
-
-
-def _workspace_delivers(st: "State") -> bool:
-    """True when the run has the one repository every step is delivered for.
-    Each stage boundary of a run of several decides on it once, at the step's
-    call site (IMPLEMENTATION §0.5 *Stage 2: the boundary at N>1*)."""
-    return len(_repo_aliases()) == 1
-
-
-def _record_unavailable(st: "State", *steps: str, stage: int) -> None:
-    """Record in `unavailable_steps` the steps a run of several repositories
-    does not run, each with the roadmap stage that delivers it (DESIGN §6
-    *The workspace*, *N>1 before stages 4–5*): never run against one
-    repository for the workspace, and never recorded as passed."""
-    record = st.data.setdefault("unavailable_steps", {})
-    new = [s_ for s_ in steps if s_ not in record]
-    if not new:
-        return
-    record.update({s_: stage for s_ in new})
-    st.save()
-    log(f"  not run for a run of several repositories (stage {stage}, not "
-        f"delivered), recorded unavailable: {', '.join(new)}")
 
 
 def _require_workspace_contract() -> None:
@@ -53715,13 +53736,6 @@ def _stale_verdict_reason(verdict: str, tree: object, shipping: str) -> str:
             f"({shipping[:12]}): not measured there")
 
 
-# The reason a run of several repositories with commits is never `done`
-# until delivery for several repositories is (stage 4).
-MULTI_REPO_UNDELIVERED_REASON = (
-    "delivery for more than one repository is not delivered (stage 4): "
-    "nothing was pushed and no PR was opened")
-
-
 def _acceptance_outcome_reasons(st: State, acc: object,
                                 keyed: Callable[[object, str, str], str],
                                 where: str) -> list[str]:
@@ -54004,11 +54018,6 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
         pairs = list(st.data.get("unverified_couplings") or [])
         pairs += [p for p in _unlinked_shipping_pairs(st) if p not in pairs]
         reasons += [_coupling_line(pair) for pair in pairs]
-    if any_commits and not _workspace_delivers(st):
-        # Nothing of a run of several repositories is delivered (stage 4):
-        # the change is measured, never `done` (IMPLEMENTATION §0.5 *Stage
-        # 3*, **The outcome at N>1**).
-        reasons.insert(0, MULTI_REPO_UNDELIVERED_REASON)
     if reasons:
         outcome = "unconverged"
     elif not any_commits:
@@ -54071,8 +54080,8 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
     would fail its non-empty-branch check, and the PLANNING-time callers
     have no run worktree to remove.
 
-    The post-execution callers, whose waves did run, do: `phase_finalize`,
-    `_finalize_workspace_run` and `_finish_if_every_fix_absent_on_base` each
+    The post-execution callers, whose waves did run, do: `phase_finalize`
+    and `_finish_if_every_fix_absent_on_base` each
     run `_cleanup_run_worktrees` (worktrees only; no branch is deleted —
     DESIGN §6 *Branch cleanup at finalize*) ITSELF right AFTER calling this,
     so the removal never holds the terminal state back (DESIGN §6 *Removing
@@ -86474,6 +86483,64 @@ def _reinstate_judgment(holder: dict, slot: str, kept: str, tree: str,
     return rec
 
 
+def _record_pr_review_shown_multi(st: "State") -> None:
+    """`_record_pr_review_shown` at several repositories, none bound: each
+    verified finding is checked against its own repository
+    (`finding["repo"]`) at that repository's run branch head, under its
+    binding. `commit`/`tree` are the aliases' joined, `commits` the map."""
+    commits: dict[str, str] = {}
+    trees: dict[str, str] = {}
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            c, t = _shipping_commit(st), _shipping_tree(st)
+        if c and t:
+            commits[alias], trees[alias] = c, t
+    src = next(((k, r) for k in ("pr_review_shipped", "pr_review")
+                if isinstance(r := st.data.get(k), dict) and "error" not in r),
+               None)
+    if src is not None and commits:
+        key, rec = src
+        found, gone = [], 0
+        for f in rec.get("findings") or []:
+            if not isinstance(f, dict) or f.get("verified") is not True:
+                continue
+            alias = f.get("repo")
+            if alias not in commits:
+                gone += 1
+                continue
+            with _bound_repo(alias):
+                blob = subprocess.run(
+                    ["git", *_git_at(_run_repo(st)), "show",
+                     f"{commits[alias]}:{_pr_finding_path(f)}"],
+                    capture_output=True, text=True, errors="replace",
+                    check=False)
+            quote_ok, line_ok = _pr_quote_check(
+                f, blob.stdout if blob.returncode == 0 else None)
+            if quote_ok:
+                found.append({**f, "line_ok": line_ok})
+            else:
+                gone += 1
+        head = rec.get("head")
+        reviewed = {a: _commit_tree_in(st, a, (head or {}).get(a)
+                                       if isinstance(head, dict) else None)
+                    for a in commits}
+        st.data["pr_review_shown"] = {
+            "source": key, "reviewed": head if isinstance(head, str) else "",
+            "reviewed_tree": "" if reviewed != trees else trees,
+            "commit": ", ".join(f"{a} {c[:12]}" for a, c in commits.items()),
+            "commits": commits, "tree": trees, "findings": found,
+            "n_quote_gone": gone}
+        if gone:
+            log(f"pr review: {gone} finding(s) of `{key}` not listed "
+                "(quote gone or repository unknown)")
+    st.save()
+
+
+def _commit_tree_in(st: "State", alias: str, commit: object) -> str:
+    with _bound_repo(alias):
+        return _commit_tree(st, commit)
+
+
 def _record_pr_review_shown(st: "State") -> None:
     """What the PR lists of the whole-PR review, checked on the tree that
     ships (DESIGN §9 *The review the PR shows is of the tree that ships*):
@@ -86486,6 +86553,9 @@ def _record_pr_review_shown(st: "State") -> None:
     there is no such review or the run branch cannot be read. Runs in
     `phase_finalize` after the outcome; the only reader is `_pr_advisory`."""
     st.data.pop("pr_review_shown", None)
+    if _multi_repo() and _BOUND_REPO.get() is None:
+        _record_pr_review_shown_multi(st)
+        return
     commit, tree = _shipping_commit(st), _shipping_tree(st)
     src = next(((k, r) for k in ("pr_review_shipped", "pr_review")
                 if isinstance(r := st.data.get(k), dict) and "error" not in r),
@@ -119035,7 +119105,19 @@ async def _compose_pr_via_llm(st: "State",
     warning and swallowed. The launcher's bash fallback composition
     runs in that case, so a PR will still open — generating a richer
     body must never block finalize success.
+
+    A run of several repositories has one PR per changed repository, so the
+    worker runs once for each, bound to it (its template, commits and
+    measurements), and writes `repos.<alias>.pr_title` / `pr_body`.
     """
+    if _multi_repo() and _BOUND_REPO.get() is None:
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                base = _diff_base(st)
+                if base and _shipping_commit(st) not in ("", base):
+                    await _compose_pr_via_llm(st, caps, models, efforts,
+                                              pr_template_override)
+        return
     try:
         # 1. Locate the template (may be None): the one committed at the
         # commit the run branch was cut from, read from the run's own
@@ -119110,7 +119192,8 @@ async def _compose_pr_via_llm(st: "State",
                 (st.run_dir / "plan.json").read_text())
             for sid, spec in (plan.get("subtasks") or {}).items():
                 title = (spec or {}).get("title")
-                if title:
+                if title and (not _multi_repo()
+                              or spec.get("repo") == _repo_alias()):
                     subtask_titles.append(title)
         except (OSError, json.JSONDecodeError):
             pass
@@ -119223,12 +119306,11 @@ async def _compose_pr_via_llm(st: "State",
         if end_state:
             body = body + "\n" + end_state
         used = result.get("used_template")
-        _write_run_json(
-            st.run_dir,
-            pr_title=title,
-            pr_body=body,
-            pr_template_used=used,
-        )
+        written = {"pr_title": title, "pr_body": body,
+                   "pr_template_used": used}
+        if _multi_repo():
+            written = {"repos": {_repo_alias(): written}}
+        _write_run_json(st.run_dir, **written)
         log(f"pr_writer: composed PR via {model}"
             + (f" (filled template {used})" if used else ""))
     except Exception as e:
@@ -119263,17 +119345,27 @@ def _redecide_finished_run(st: "State", cause: str) -> None:
     body = run_json.get("pr_body")
     if isinstance(body, str) and was and was in body:
         fields["pr_body"] = body.replace(was, end)
-    if run_json.get("pushed_at") and run_json.get("pr_url"):
-        pending = run_json.get("pr_refresh")
-        if isinstance(pending, dict) and isinstance(
-                pending.get("end_state_was"), str):
-            was = pending["end_state_was"]
-        fields["pr_refresh"] = {"end_state_was": was, "outcome": outcome}
+    _repos_json = _run_json_repos(run_json)
+    _refresh: dict = {}
+    for _alias, _r in _repos_json.items():
+        own = _r.get("pr_body")
+        if isinstance(own, str) and was and was in own:
+            _refresh[_alias] = {"pr_body": own.replace(was, end)}
+        if _r.get("pushed_at") and _r.get("pr_url"):
+            _was = was
+            pending = _r.get("pr_refresh")
+            if isinstance(pending, dict) and isinstance(
+                    pending.get("end_state_was"), str):
+                _was = pending["end_state_was"]
+            _refresh.setdefault(_alias, {})["pr_refresh"] = {
+                "end_state_was": _was, "outcome": outcome}
+    if _refresh:
+        fields["repos"] = _refresh
     _write_run_json(st.run_dir, **fields)
     log(f"resume: {cause} since the outcome was decided; outcome "
         f"{before} -> {outcome}"
         + ("; the host will update the open PR"
-           if "pr_refresh" in fields else ""))
+           if any("pr_refresh" in r for r in _refresh.values()) else ""))
 
 
 async def _remeasure_finished_run(task: str, st: "State", caps: dict,
@@ -119335,11 +119427,11 @@ async def _compose_pr_for_a_push_chosen_after_finalize(
     fallback body and nothing would read a title written now (review round
     26, I1).
     """
-    # A run of several repositories opens no PR (stage 4).
-    if no_push or not _workspace_delivers(st):
+    if no_push:
         return
     run_json = _read_run_json_sidecar(st.run_dir / "run.json") or {}
-    if run_json.get("pushed_at") or run_json.get("pr_title"):
+    if (_run_json_any(run_json, "pushed_at") or run_json.get("pr_title")
+            or _run_json_any(run_json, "pr_title")):
         return
     log("resume: the run is to be pushed and has no PR written; "
         "running pr_writer")
@@ -119662,47 +119754,54 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # the moment that string is reworded. A state-only predicate was tried and
     # rejected — it identifies neither run, because `05f65221` recorded no
     # `dropped_subtasks` at all (its subtasks completed on a prior attempt).
-    if not _workspace_delivers(st):
-        await _finalize_workspace_run(st, no_verify, caps, models, efforts)
+    branch = _compute_run_branch(st.run_id)
+    bases: dict[str, str | None] = {}
+    changed: dict[str, bool] = {}
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            base = _diff_base(st)
+            bases[alias] = base
+            changed[alias] = True
+            if base:
+                # In the run's own repository, from the commit the run
+                # branch was cut from (DESIGN §6 *The run's own
+                # repository*) — not `leerie_dir`, the STATE root, which
+                # is no git repository: the count would fail there and
+                # the check would silently never fire.
+                ahead = await _run_proc(
+                    ["git", "--git-dir", str(_run_repo(st)), "rev-list",
+                     "--count", f"{base}..{branch}"])
+                if ahead.returncode != 0 and _multi_repo():
+                    # Never read as "unchanged".
+                    die(f"finalize failed: cannot count the commits of "
+                        f"{branch} in repository {alias}: "
+                        f"{ahead.stderr.strip()}")
+                changed[alias] = not (ahead.returncode == 0
+                                      and ahead.stdout.strip() == "0")
+    if not any(changed.values()):
+        _finish_no_work_run(
+            st,
+            {"<finalize>": (
+                "every subtask completed, but the run branch carries no "
+                "commits beyond its base — the deliverables were already "
+                "present on the base tree or landed by an earlier attempt")},
+            headline=("phase 6: run branch is empty — nothing to push; "
+                      "recording the no-work terminal state"),
+            reset_plan_state=False)
+        # The run's worktrees, after the terminal state (DESIGN §6
+        # *Removing a finished run's trees never holds back its outcome*).
+        await _cleanup_run_worktrees(st)
         return
-    working_branch = st.repo_get("working_branch")
-    base = _diff_base(st)
-    if base:
-        # In the run's own repository, from the commit the run branch was
-        # cut from (DESIGN §6 *The run's own repository*) — not
-        # `leerie_dir`, the STATE root, which is no git repository: the
-        # count would fail there, the `returncode == 0` guard below would
-        # fail open, and the check would silently never fire.
-        ahead = await _run_proc(
-            ["git", "--git-dir", str(_run_repo(st)), "rev-list", "--count",
-             f"{base}..{_compute_run_branch(st.run_id)}"])
-        if ahead.returncode == 0 and ahead.stdout.strip() == "0":
-            _finish_no_work_run(
-                st,
-                {"<finalize>": (
-                    f"every subtask completed, but the run branch carries no "
-                    f"commits beyond {working_branch or base} — the deliverables were "
-                    "already present on the base tree or landed by an earlier "
-                    "attempt")},
-                headline=("phase 6: run branch is empty — nothing to push; "
-                          "recording the no-work terminal state"),
-                reset_plan_state=False)
-            # Then the run's worktrees, as on the successful path below.
-            # `_finish_no_work_run`'s own docstring says it skips
-            # `cleanup.sh` because a no-work run has no subtask branches to
-            # drop — true of its PLANNING-time callers, false here: this run
-            # executed its waves, so every subtask's worktree exists. Without
-            # this the run would leak one full checkout per subtask (18 in
-            # the largest corpus run), invisibly, since `.leerie/` is
-            # gitignored. After the terminal state, never before it (DESIGN
-            # §6 *Removing a finished run's trees never holds back its
-            # outcome*).
-            await _cleanup_run_worktrees(st)
-            return
-    proc = await _run_script("finalize.sh", st.run_id,
-                             *([base] if base else []), st=st)
-    if proc.returncode != 0:
-        die(f"finalize failed (run branch is intact): {proc.stderr.strip()}")
+    for alias in _repo_aliases():
+        if not changed[alias]:
+            continue
+        with _bound_repo(alias):
+            base = bases[alias]
+            proc = await _run_script("finalize.sh", st.run_id,
+                                     *([base] if base else []), st=st)
+            if proc.returncode != 0:
+                die(f"finalize failed in repository {alias} (run branch "
+                    f"is intact): {proc.stderr.strip()}")
     # Stamp the finalize phase ONLY after finalize.sh confirms the run
     # branch is non-empty. The `die()` above sets `finished_at` via the
     # SystemExit handler for fetch_branch discovery; if `current_phase`
@@ -119727,8 +119826,10 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # Report-only (DESIGN §8 *Existing tests the run changed are listed in
     # the PR*): measured once, base to final tree, after the outcome is
     # decided and read by nothing that decides. Fail-open.
-    if base:
-        await _store_tracked_test_report(st, base)
+    for alias in _repo_aliases():
+        if bases[alias] and changed[alias]:
+            with _bound_repo(alias):
+                await _store_tracked_test_report(st, bases[alias])
     # Only now, the outcome decided: what is still unmet, as the held-out
     # tests that show it (DESIGN §6 *What is still unmet when the run ends
     # is shown as tests the reader can run*).
@@ -119767,11 +119868,14 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
         # Capture hook (DESIGN §6½). Non-fatal: any error is
         # swallowed so capture failure never blocks a run from completing.
         try:
-            await capture_repo_deps(
-                Path(st.repo_root), st,
-                caps=caps, models=models, efforts=efforts,
-                record_in=st.run_dir,
-            )
+            # Each repository's own capture, under its binding.
+            for _cap_alias in _repo_aliases():
+                with _bound_repo(_cap_alias):
+                    await capture_repo_deps(
+                        Path(st.repo_root), st,
+                        caps=caps, models=models, efforts=efforts,
+                        record_in=st.run_dir,
+                    )
         # TerminalAuthFailure / RateLimitedExit / ContextOverflow are BaseException
         # subclasses that a
         # bare `except Exception` would let escape — derailing a clean finalize into
@@ -119852,91 +119956,6 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
             "runs_commands: " + ", ".join(
                 f"{sid} ({len(w)})" for sid, w in sorted(_unrun.items())))
     _log_run_weight(tel, st)
-
-
-async def _finalize_workspace_run(st: "State", no_verify: bool,
-                                  caps: dict | None = None,
-                                  models: dict[str, str] | None = None,
-                                  efforts: dict[str, str | None] | None = None
-                                  ) -> None:
-    """`phase_finalize` of a run of several repositories, past its
-    wave-completion gate: each repository's run branch is counted and
-    verified in its own run repository, nothing is pushed, and the outcome
-    claims no verified delivery (IMPLEMENTATION §0.5 *Stage 2: the boundary
-    at N>1*)."""
-    branch = _compute_run_branch(st.run_id)
-    bases: dict[str, str] = {}
-    changed: dict[str, bool] = {}
-    for alias in _repo_aliases():
-        with _bound_repo(alias):
-            base = _diff_base(st)
-            if not base:
-                die(f"finalize failed: no base commit is recorded for "
-                    f"repository {alias}")
-            ahead = await _run_proc(
-                ["git", "--git-dir", str(_run_repo(st)), "rev-list", "--count",
-                 f"{base}..{branch}"])
-            if ahead.returncode != 0:
-                # Never read as "unchanged".
-                die(f"finalize failed: cannot count the commits of {branch} "
-                    f"in repository {alias}: {ahead.stderr.strip()}")
-            bases[alias] = base
-            changed[alias] = ahead.stdout.strip() != "0"
-
-    def _list_repositories() -> None:
-        for alias in _repo_aliases():
-            log(f"  {alias}: run branch {branch} in run repository "
-                f"{_operator_path(_run_repo_path(st.run_dir, alias))}"
-                + ("" if changed[alias] else " — unchanged"))
-        log("  nothing was pushed and no PR is opened: delivery for more "
-            "than one repository is not delivered (stage 4)")
-
-    _record_unavailable(st, "delivery", stage=4)
-    # Each repository's dependency capture (DESIGN §6½), as a run of one
-    # repository's finalize records its own.
-    await _best_effort_capture_deps(st, caps, models, efforts, "finalize")
-    if not any(changed.values()):
-        _finish_no_work_run(
-            st, {"<finalize>": ("every subtask completed, but no repository's "
-                                "run branch carries a commit beyond its base")},
-            headline=("phase 6: every run branch is empty — recording the "
-                      "no-work terminal state"),
-            reset_plan_state=False)
-        await _cleanup_run_worktrees(st)
-        _list_repositories()
-        return
-    for alias in _repo_aliases():
-        if changed[alias]:
-            with _bound_repo(alias):
-                proc = await _run_script("finalize.sh", st.run_id,
-                                         bases[alias], st=st)
-                if proc.returncode != 0:
-                    die(f"finalize failed in repository {alias} (run branch "
-                        f"is intact): {proc.stderr.strip()}")
-    # Only after every finalize.sh passed, as in a run of one.
-    st.data["current_phase"] = "phase 6: finalize"
-    st.save()
-    outcome = _decide_outcome(st, any_commits=True)
-    st.data["finished_at"] = now()
-    st.save()
-    _record_run_push_choice(st, True, finished_at=st.data["finished_at"],
-                            no_verify=no_verify, branch=branch)
-    # The trees only after the terminal state (DESIGN §6 *Removing a
-    # finished run's trees never holds back its outcome*).
-    await _cleanup_run_worktrees(st)
-    try:
-        _record_run_health(st)
-    except Exception as e:
-        log(f"run-health: non-fatal error ({e}); continuing")
-    log(f"done ({outcome}) — {len(st.data.get('subtask_status', {}))} "
-        f"subtasks, {len(st.data.get('waves', []))} waves, "
-        f"{st.data.get('worker_count', 0)} worker invocations.")
-    _list_repositories()
-    unreviewed = st.data.get("unreviewed_subtasks") or []
-    if unreviewed:
-        log(f"note — {len(unreviewed)} subtask(s) completed WITHOUT a "
-            f"conformance review: {', '.join(sorted(unreviewed))}")
-    _log_run_weight(st.data.get("telemetry", {}), st)
 
 
 # =========================================================================
@@ -120175,9 +120194,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             if _acceptance_operator_pending(st.data):
                 _redecide_finished_run(
                     st, "the operator accepted held-out case(s)")
-            host = ("host launcher will push + open PR"
-                    if _workspace_delivers(st) else
-                    "nothing is pushed for a run of several repositories")
+            host = "host launcher will push + open PR"
             log(f"run already completed at {st.data['finished_at']} — "
                 f"nothing to resume ({host})")
             await _compose_pr_for_a_push_chosen_after_finalize(
@@ -120596,7 +120613,11 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 _write_run_json(
                     st.run_dir,
                     run_id=st.run_id,
-                    branch=_compute_run_branch(st.run_id),
+                    repos={a: {"branch": _compute_run_branch(st.run_id),
+                               "pushed_at": None, "pr_url": None,
+                               "push_error": None, "pr_error": None,
+                               "pr_refresh": None}
+                           for a in _repo_aliases()},
                     # One repository's branches; a run of several keeps
                     # them only in `repos`.
                     **({} if _multi_repo() else {
@@ -122388,10 +122409,6 @@ def main() -> int | None:
                     _write_run_json(st.run_dir,
                                     pr_base_branch=args.pr_base_branch)
             st.save()
-    if not _workspace_delivers(st) and not args.no_push:
-        args.no_push = True
-        log("no push: delivery for more than one repository is not "
-            "delivered (stage 4)")
     caps["strict_conformer"] = bool(args.strict_conformer)
     # Every read of a sticky choice is from here on, so it reads the value
     # the run uses (`tests/test_run_choices_on_resume.py` holds this by rule).

@@ -47,7 +47,8 @@ def _bash(script: str, tmp_path: Path) -> subprocess.CompletedProcess:
 
 def test_a_value_past_max_arg_strlen_is_recorded_whole(tmp_path):
     sidecar = tmp_path / "run.json"
-    sidecar.write_text(json.dumps({"branch": "b", "pushed_at": "t"}))
+    sidecar.write_text(json.dumps(
+        {"repos": {"repo": {"branch": "b", "pushed_at": "t"}}}))
     # Built inside bash (`printf -v`, a builtin): the value never passes
     # through any argv on its way to the helper.
     r = _bash(
@@ -56,6 +57,7 @@ def test_a_value_past_max_arg_strlen_is_recorded_whole(tmp_path):
         "\"push_error=$v\" \"pushed_at=\" \"pr_url=\"", tmp_path)
     assert r.returncode == 0, r.stderr
     got = json.loads(sidecar.read_text())
+    got = got["repos"]["repo"]
     assert got["push_error"] == "x" * 200000 + '\n"quoted" \\ end'
     assert len(got["push_error"].encode()) > MAX_ARG_STRLEN
     assert got["pushed_at"] is None and got["pr_url"] is None
@@ -90,7 +92,7 @@ def test_an_inexact_tail_changes_nothing(tmp_path):
     assert "Argument list too long" not in r.stderr
     assert r.returncode == 1, r.stderr[-2000:]
     assert "git push failed" in r.stderr
-    recorded = json.loads((run_dir / "run.json").read_text())["push_error"]
+    recorded = json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["push_error"]
     marker, _, kept = recorded.partition("\n")
     assert marker == "…(truncated to the last 32 KiB)…"
     assert len(kept.encode()) == 32768
@@ -118,12 +120,15 @@ def test_a_pr_body_past_max_arg_strlen_is_refreshed(tmp_path):
     old = "## Unconverged\n\n- 1 held-out set fails\n"
     new = "## Held-out cases accepted by the operator\n\n- set 1\n"
     (run_dir / "run.json").write_text(json.dumps({
-        "branch": f"leerie/runs/{RUN}", "working_branch": "main",
+        "repos": {"repo": {
+            "branch": f"leerie/runs/{RUN}",
+            "pushed_at": "2026-11-12T10:01:00Z",
+            "pr_url": "https://github.com/o/r/pull/7",
+            "pr_refresh": {"end_state_was": old, "outcome": "done"}}},
+        "working_branch": "main",
         "finished_at": "2026-11-12T10:00:00Z",
-        "pushed_at": "2026-11-12T10:01:00Z",
-        "pr_url": "https://github.com/o/r/pull/7", "outcome": "done",
-        "pr_end_state": new,
-        "pr_refresh": {"end_state_was": old, "outcome": "done"}}))
+        "outcome": "done",
+        "pr_end_state": new}))
     # A body GitHub allows (65,536 characters) that is past MAX_ARG_STRLEN
     # in bytes: three-byte characters.
     summary = "## Summary\n" + "語" * 60000 + "\n\n"
@@ -146,4 +151,4 @@ def test_a_pr_body_past_max_arg_strlen_is_refreshed(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
     body = (tmp_path / "body.md").read_text()
     assert body == summary + new
-    assert json.loads((run_dir / "run.json").read_text())["pr_refresh"] is None
+    assert json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["pr_refresh"] is None

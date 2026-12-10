@@ -80,7 +80,8 @@ def _fixture(tmp_path: Path, *, instance_state: str = "stopped",
         sidecar["ec2_instance_id"] = iid
     (run_dir / "ec2-instance.json").write_text(json.dumps(sidecar))
     (run_dir / "run.json").write_text(json.dumps(
-        {"run_id": RUN_ID, "branch": f"leerie/runs/{RUN_ID}",
+        {"run_id": RUN_ID,
+         "repos": {"repo": {"branch": f"leerie/runs/{RUN_ID}"}},
          **({"ec2_instance_id": iid} if with_iid else {})}))
 
     home = tmp_path / "home"
@@ -154,7 +155,8 @@ class TestFailClosed:
         r = _run(["finalize", RUN_ID], env)
         assert r.returncode != 0
         assert "nothing pushed" in (r.stderr or ""), r.stderr
-        assert "pushed_at" not in json.loads((run_dir / "run.json").read_text())
+        assert "pushed_at" not in json.loads(
+            (run_dir / "run.json").read_text())["repos"]["repo"]
 
 
 class TestWakeCycle:

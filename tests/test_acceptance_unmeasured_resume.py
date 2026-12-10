@@ -195,8 +195,10 @@ def _finished_run(leerie, tmp_path, monkeypatch, *, set2=None):
     assert "synthetic-host-event" in end
     leerie._write_run_json(
         st.run_dir, finished_at=st.data["finished_at"], no_push=False,
-        branch=f"leerie/runs/{RUN}", working_branch="main",
-        pushed_at="2026-11-12T10:01:00Z", pr_url="https://example.invalid/7",
+        working_branch="main",
+        repos={"app": {"branch": f"leerie/runs/{RUN}",
+                       "pushed_at": "2026-11-12T10:01:00Z",
+                       "pr_url": "https://example.invalid/7"}},
         pr_title="Fix add", pr_body="## Summary\nFixed.\n\n" + end,
         pr_end_state=end)
     st.release_lock()
@@ -268,7 +270,8 @@ def test_a_finished_run_measures_its_unmeasured_set_and_ends_done(
     rj = _run_json(again)
     assert rj["outcome"] == "done"
     assert "synthetic-host-event" not in rj["pr_end_state"]
-    assert rj["pr_refresh"] == {"end_state_was": end_was, "outcome": "done"}
+    assert rj["repos"]["app"]["pr_refresh"] == {
+        "end_state_was": end_was, "outcome": "done"}
     # Still a finished run: nothing re-executed, nothing re-stamped.
     assert again.data["current_phase"] == "phase 6: finalize"
     assert again.data["finished_at"] == "2026-11-12T10:00:00Z"

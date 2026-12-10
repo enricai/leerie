@@ -80,7 +80,7 @@ def test_finish_no_work_run_preserves_existing_run_json_fields(leerie, tmp_path)
     leerie._write_run_json(
         st.run_dir,
         run_id=st.run_id,
-        branch=leerie._compute_run_branch(st.run_id),
+        repos={"repo": {"branch": leerie._compute_run_branch(st.run_id)}},
         working_branch="main",
         started_at=st.data["started_at"],
         task=st.data["task"],
@@ -90,7 +90,7 @@ def test_finish_no_work_run_preserves_existing_run_json_fields(leerie, tmp_path)
     rj = json.loads((st.run_dir / "run.json").read_text())
     # The run-identity fields are still there.
     assert rj["run_id"] == st.run_id
-    assert rj["branch"] == leerie._compute_run_branch(st.run_id)
+    assert rj["repos"]["repo"]["branch"] == leerie._compute_run_branch(st.run_id)
     assert rj["working_branch"] == "main"
     assert rj["started_at"] == st.data["started_at"]
     assert rj["task"] == st.data["task"]
