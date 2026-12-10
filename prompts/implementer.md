@@ -747,9 +747,15 @@ check out is driven again as `other`, with the reason.
   has the defect), `already_fixed` (the code you started from no longer
   has it; `quote` the exact code there that shows so), `not_reproduced`
   (you could not make its concrete case fail; `ran` what you ran, `quote`
-  the code you read) or `not_attempted` (you did not work on it). Say it
-  here, not only in `summary`: only `fixed` counts as an attempt at the
-  defect, and every answer that the code does not have the defect is
-  checked independently on the tree that ships, never taken on your word.
+  the code you read), `withheld` (you made a change that fixes it and left
+  it uncommitted because it breaks a case) or `not_attempted` (you did not
+  work on it). Say it here, not only in `summary`: only `fixed` counts as
+  an attempt at the defect, and every answer that the code does not have
+  the defect is checked independently on the tree that ships, never taken
+  on your word. A change that fixes a defect is committed even when it
+  breaks a held-out case, a case of a test this run wrote or a case an
+  existing test pins, never by editing that test: the orchestrator
+  measures the break and adjudicates it. Do not revert to keep such a case
+  passing; a fix left uncommitted (`withheld`) is asked of you again.
 
 {{include: _confidence.md}}
