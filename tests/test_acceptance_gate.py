@@ -373,11 +373,16 @@ def test_evaluation_never_touches_the_tree_and_never_overwrites(
         (False, True), (False, False)]
     assert _tree_snapshot(staging) == before    # not a byte changed
     assert seen_trees and all(t != str(staging) for t in seen_trees)
-    # The evaluation tree is kept for the run (not torn down between
-    # evaluations), but set 2's own files — placed in the sandbox overlay,
+    # The evaluation ran in the run's measurement pool's first tree, kept
+    # for the run (not torn down between evaluations) and given back once
+    # the sets ran, but set 2's own files — placed in the sandbox overlay,
     # never on disk — are not on its disk (set 1's defect path is the run's
     # own committed file, which the checkout rightly has).
-    eval_tree = leerie._helper_worktree_path(st, "acceptance-eval")
+    eval_tree = leerie._helper_worktree_path(st, "measure-1")
+    assert set(seen_trees) == {str(eval_tree)}
+    [lease] = [e for pool in leerie._MEASURE_POOLS.values() for e in pool
+               if e["path"] == eval_tree]
+    assert lease["lessees"] == 0
     assert eval_tree.is_dir()
     assert not (eval_tree / "acc" / "test_defect_2.py").exists()
     assert not (eval_tree / "acc" / "test_control_2.py").exists()
@@ -413,7 +418,9 @@ def test_a_crashed_evaluations_worktree_is_replaced(leerie, tmp_path):
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     staging = _staging(st, repo)
-    stale = leerie._helper_worktree_path(st, "acceptance-eval")
+    # The pool's first tree, as a crashed process left it on disk: the
+    # next process's pool finds it and takes it first.
+    stale = leerie._helper_worktree_path(st, "measure-1")
     _git(st.run_repo, "worktree", "add", "-q", "--detach", str(stale), head)
     (stale / "acc").mkdir()
     (stale / "acc" / "test_defect_1.py").write_text("# left by a crash\n")
@@ -2493,8 +2500,9 @@ def test_evaluation_installs_deps_before_running(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "_run_acceptance_file", spy_run_file)
     _run_gate(leerie, monkeypatch, st, _commit_fix)
     # Deps are installed in the evaluation worktree before its first
-    # held-out file runs there — never in staging.
-    eval_wt = str(leerie._helper_worktree_path(st, "acceptance-eval"))
+    # held-out file runs there — never in staging. The evaluation worktree
+    # is the run's measurement pool's first tree.
+    eval_wt = str(leerie._helper_worktree_path(st, "measure-1"))
     assert events[0] == ("deps", eval_wt)
     assert events[1] == ("run", eval_wt)
 
@@ -3554,7 +3562,7 @@ def test_fixers_cannot_read_the_sets(leerie, tmp_path, fixer):
     granted = [os.path.realpath(p) for p in g.rw + g.ro]
     for hidden in ("acceptance/set-1/test_x.py",
                    # run-id-prefixed: the run directory's name is the run id
-                   "worktrees/r-acceptance-eval/test_x.py",
+                   "worktrees/r-measure-1/test_x.py",
                    # the writers' stream transcripts carry the test source
                    "logs/acceptance-1.log", "orchestrator.log",
                    "calls.ndjson", "state.json",

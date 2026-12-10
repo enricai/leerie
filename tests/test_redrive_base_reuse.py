@@ -1,18 +1,19 @@
-"""The delivery re-drive's base-paired confirm worktree (`redrive-base`) is
-kept across a run's re-drive confirms and reused with its install in place,
-the same kept-tree machinery B*'s `confirm-base` worktree and the held-out
-evaluation tree use (DESIGN §9 *The delivery re-drive's base confirm worktree
-is kept too*; §8 *A view moves to the next tip when the install's inputs are
-unchanged*).
+"""The delivery re-drive's base-paired confirm tree (a tree of the run's
+measurement pool, `measure-<n>`; formerly its own `redrive-base`) is kept
+across a run's re-drive confirms and reused with its install in place, the
+same kept-tree machinery B*'s confirm and the held-out evaluation tree use
+(DESIGN §9 *The delivery re-drive's base confirm worktree is kept too*; §8 *A
+view moves to the next tip when the install's inputs are unchanged*, *Leerie's
+measurement trees are keyed by what they hold, not by who asks*).
 
-Driven through the real `_redrive_new_failures` (which passes `reuse=True`)
-and the real `_confirm_against_base`, building and moving a worktree whose
+Driven through the real `_redrive_new_failures` and the real
+`_confirm_against_base`, taking a pool tree and moving it, a worktree whose
 install is incremental, as a package manager's is. Only
 `_capture_failing_test_ids` is stubbed — so no Landlock sandbox and no worker
 runs — and it is stubbed to a *function of the base tree's on-disk state*, so
 verdict-identity across confirms is a real test of outcome-identity.
 
-The redrive-base worktree differs from B*'s `confirm-base` in one way: its
+The re-drive's base differs from B*'s confirm base in one way: its
 base is each group's or round's start commit (`pre_sha`), which moves as groups
 commit, not the run's fixed base. So this file pins, on top of the shared
 kept-tree guarantees (install-key guard and `_install_intact` re-check in
@@ -87,7 +88,7 @@ def env(leerie, tmp_path, monkeypatch):
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
               leerie._DEPS_REUSED,
-              leerie._INSTALL_OUTPUTS):
+              leerie._INSTALL_OUTPUTS, leerie._MEASURE_POOLS):
         d.clear()
 
 
@@ -154,7 +155,7 @@ def test_reuse_keeps_the_base_install_across_redrive_confirms(
     runs again (mtime unchanged, count unchanged: not run again, #701), and the
     verdict is identical — outcome-identity on the reused tree."""
     st, staging, base, caps = env
-    wt = leerie._helper_worktree_path(st, "redrive-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
 
     v1 = _redrive(leerie, st, caps, base, staging)
     assert v1["new"] == ["t_new"]              # base passes it, final fails it
@@ -183,7 +184,7 @@ def test_a_moved_pre_sha_with_unchanged_inputs_reuses(
     install, and the verdict is identical (outcome-identity across a moved
     base)."""
     st, staging, base, caps = env
-    wt = leerie._helper_worktree_path(st, "redrive-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
 
     v1 = _redrive(leerie, st, caps, base, staging)
     assert v1["new"] == ["t_new"]
@@ -213,7 +214,7 @@ def test_a_moved_pre_sha_with_a_changed_manifest_reinstalls(
     tree is remade and the deps installed afresh — reuse never serves a stale
     install for a base whose inputs differ."""
     st, staging, base, caps = env
-    wt = leerie._helper_worktree_path(st, "redrive-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
     _redrive(leerie, st, caps, base, staging)
     same = pin(_dep(wt))
 
@@ -231,7 +232,7 @@ def test_no_cross_redrive_state_leaks_into_the_next(leerie, env, observed):
     next confirm: the move checks the tree out --detach --force and cleans it
     before reusing, so each base side runs on a pristine checkout."""
     st, staging, base, caps = env
-    wt = leerie._helper_worktree_path(st, "redrive-base")
+    wt = leerie._helper_worktree_path(st, "measure-1")
     _redrive(leerie, st, caps, base, staging)
 
     # Residue a prior base rerun left on the kept tree on disk.
@@ -258,10 +259,12 @@ class _Stop(Exception):
     pass
 
 
-def test_the_redrive_caller_opts_into_reuse(leerie, env, monkeypatch):
-    """The production wiring: `_redrive_new_failures` passes `reuse=True` (and
-    `worktree="redrive-base"`) to `_confirm_against_base`, so a run's re-drive
-    confirms keep the tree. Driven through the real caller, capturing the
+def test_the_redrive_caller_confirms_against_its_start_commit(leerie, env, monkeypatch):
+    """The production wiring: `_redrive_new_failures` confirms against the
+    group's start commit and names no tree of its own — the tree is the
+    pool's, chosen by commit (the old `worktree="redrive-base"` /
+    `reuse=True` kwargs no longer exist; keeping the tree is pinned above
+    through the real confirm). Driven through the real caller, capturing the
     kwargs the confirm is called with — not a source scan."""
     st, staging, base, caps = env
     captured: dict = {}
@@ -277,6 +280,5 @@ def test_the_redrive_caller_opts_into_reuse(leerie, env, monkeypatch):
     with pytest.raises(_Stop):
         asyncio.run(leerie._redrive_new_failures(
             st, caps, staging, base, before, after, "redrive-r1g0"))
-    assert captured.get("worktree") == "redrive-base"
-    assert captured.get("reuse") is True
+    assert "worktree" not in captured and "reuse" not in captured
     assert captured.get("base_sha") == base

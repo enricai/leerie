@@ -7,7 +7,8 @@ it. Before the rule, the kept tree's next move read the rewrite as damage and
 remade the tree, installing afresh, even at the same commit, and every use
 ran the prerequisite again.
 
-Driven through the real `_passing_command_run` (`item-commands`, a kept tree)
+Driven through the real `_passing_command_run` (`item-commands`, in a kept
+tree of the run's measurement pool, `measure-1`)
 over the real run repository and real confined child processes, with
 `tests/test_ci_parity.py`'s stubs only (the broker, the host-pressure gate).
 Spies count the install's and the prerequisite's runs and call through.
@@ -87,7 +88,10 @@ def tree(leerie, env, monkeypatch):
     monkeypatch.setattr(leerie, "_ci_run", ci_run)
     monkeypatch.setattr(leerie, "_run_streaming", streaming)
     env["runs"] = runs
-    env["wt"] = leerie._helper_worktree_path(st, "item-commands")
+    # The item command's tree: the run's measurement pool's first tree
+    # (DESIGN §8 *Leerie's measurement trees are keyed by what they hold,
+    # not by who asks*); `item-commands` names only the use, in its labels.
+    env["wt"] = leerie._helper_worktree_path(st, "measure-1")
     yield env
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT, leerie._DEPS_REUSED,

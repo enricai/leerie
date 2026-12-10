@@ -106,10 +106,15 @@ def test_probe_flips_read_the_shared_verdict(leerie, world, tmp_path,
     smp = {"probe_saved": {"dir": str(probe_dir), "file": REL},
            "case_id": CID, "assertion_quote": QUOTE}
 
-    async def checkout(st_, name, sha, *, writer):
+    leases: list[dict] = []
+
+    async def checkout(st_, name, sha):
+        # A held pool clone, as `_probe_checkout` hands each flip side.
         d = tmp_path / name
         d.mkdir(exist_ok=True)
-        return d
+        e = {**leerie._measure_entry(d, sha), "lessees": 1}
+        leases.append(e)
+        return e
 
     async def deps(*a, **k):
         return True
@@ -121,7 +126,7 @@ def test_probe_flips_read_the_shared_verdict(leerie, world, tmp_path,
 
     async def confirm(cands, *a, **k):
         return {"new": list(cands)}
-    monkeypatch.setattr(leerie, "_falsifier_kept_checkout", checkout)
+    monkeypatch.setattr(leerie, "_probe_checkout", checkout)
     monkeypatch.setattr(leerie, "_ensure_worktree_deps", deps)
     monkeypatch.setattr(leerie, "_acceptance_cmd", lambda *a, **k: ["x"])
     monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
@@ -129,6 +134,8 @@ def test_probe_flips_read_the_shared_verdict(leerie, world, tmp_path,
     out = asyncio.run(leerie._redrive_probe_flips(
         st, dict(leerie.DEFAULT_CAPS), smp, "pre", "post", label="l"))
     assert out["post"] == post and out["flip"] is flip
+    # Each side's pool clone is given back when the call ends.
+    assert leases and all(e["lessees"] == 0 for e in leases)
 
 
 # --- a fixer's probe objection is kept as its words; filtering it rules nothing ---

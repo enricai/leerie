@@ -72,9 +72,8 @@ def test_an_added_failing_file_leaves_the_base_side_measured(
     v = asyncio.run(leerie._confirm_against_base(
         st, _caps(leerie), base_sha=base, final_tree=str(staging), cmd=CMD,
         candidates=cands, id_files=id_files, label="t",
-        log_path=st.run_dir / "logs" / "t.log", worktree="confirm-base",
-        deps_label="t-base", deps_log="t", run_prefix="t", confirm_label="t",
-        reuse=True))
+        log_path=st.run_dir / "logs" / "t.log",
+        deps_label="t-base", deps_log="t", run_prefix="t", confirm_label="t"))
     k = leerie.DEFAULT_CAPS["confirm_pairs"]
     assert v["new"] == sorted(cands)
     assert v["resource_affected"] == []
@@ -126,9 +125,8 @@ def test_a_pass_of_only_added_files_runs_no_base_and_is_new(
     v = asyncio.run(leerie._confirm_against_base(
         st, _caps(leerie), base_sha=base, final_tree=str(staging), cmd=CMD,
         candidates=[added], id_files={added: got["files"][added]}, label="t",
-        log_path=st.run_dir / "logs" / "t.log", worktree="confirm-base",
-        deps_label="t-base", deps_log="t", run_prefix="t", confirm_label="t",
-        reuse=True))
+        log_path=st.run_dir / "logs" / "t.log",
+        deps_label="t-base", deps_log="t", run_prefix="t", confirm_label="t"))
     k = leerie.DEFAULT_CAPS["confirm_pairs"]
     assert v["new"] == [added]
     assert v["resource_affected"] == [] and v["no_verdict"] == []

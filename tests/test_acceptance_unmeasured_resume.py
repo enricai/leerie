@@ -20,7 +20,8 @@ build (`tests/conftest.py::_emulated_heldout_sandbox`). Stubbed: the
 `acceptance_writer` worker (`claude_p`), the cgroup containment probe, and a
 tree build's failure (`git worktree add` failing at the process boundary,
 as a host-wide event makes it; for one set of two, the shared validity tree
-is also removed when that set asks for it, so it is the one building it).
+— a tree of the run's measurement pool — is also removed when that set asks
+for it, so it is the one building it).
 Synthetic names only.
 """
 from __future__ import annotations
@@ -108,17 +109,36 @@ def _verdict(leerie, monkeypatch) -> list[tuple[str, str, str]]:
     return runs
 
 
+def _validity_takes(leerie, monkeypatch) -> set:
+    """The (tree, commit) pairs the measurement pool hands out for shared
+    reading — the validity tree (`_validity_tree`; DESIGN §8 *Leerie's
+    measurement trees are keyed by what they hold, not by who asks*), told
+    apart from the same pool tree taken by an evaluation, which is
+    exclusive. Filled as the run takes them."""
+    real = leerie._take_measurement_tree
+    taken: set = set()
+
+    def take(st_, sha, **k):
+        e = real(st_, sha, **k)
+        if k.get("shared"):
+            taken.add((str(e["path"]), sha))
+        return e
+    monkeypatch.setattr(leerie, "_take_measurement_tree", take)
+    return taken
+
+
 def _failing_add(leerie, monkeypatch, *, until: float = float("inf"),
-                 path_part: str = "acceptance-validity-",
                  stderr: str = "fatal: synthetic-host-event") -> list:
-    """`git worktree add` failing, for trees whose path holds `path_part`,
-    until `until` (a `time.monotonic()` instant): a host-wide event at the
-    process boundary. Returns the (time, path) of each failed add."""
+    """`git worktree add` failing, for the validity tree at the commit it
+    was taken for (`_validity_takes`), until `until` (a `time.monotonic()`
+    instant): a host-wide event at the process boundary. Returns the (time,
+    path) of each failed add."""
     real = leerie._worktree_add_detached_async
+    validity = _validity_takes(leerie, monkeypatch)
     failed: list = []
 
     async def add(st_, wt, rev, *a, **kw):
-        if path_part in str(wt) and time.monotonic() < until:
+        if (str(wt), rev) in validity and time.monotonic() < until:
             failed.append((time.monotonic(), str(wt)))
             return subprocess.CompletedProcess(["git"], 128, "", stderr)
         return await real(st_, wt, rev, *a, **kw)
@@ -127,11 +147,15 @@ def _failing_add(leerie, monkeypatch, *, until: float = float("inf"),
 
 
 def _validity_tree_lost_for_the_second_set(leerie, monkeypatch) -> None:
-    """Every set shares the one validity tree (DESIGN §8 *The validity tree
-    is kept, one per commit*), so a host event can leave only one set
-    unmeasured when that set is the one building it: set 1 builds the tree,
-    which is then gone (`_kept_teardown`) when set 2 asks for it, and every
-    `git worktree add` of it fails from then on (`_failing_add`)."""
+    """Every set shares the one validity tree, a tree of the run's
+    measurement pool (DESIGN §8 *The validity tree is kept, one per commit*;
+    *Leerie's measurement trees are keyed by what they hold, not by who
+    asks*), so a host event can leave only one set unmeasured when that set
+    is the one building it: set 1 builds the tree, which is then gone
+    (`_kept_teardown`) when set 2 asks for it — gone though the pool still
+    holds it as prepared, so it must be built again, not read where it no
+    longer is — and every `git worktree add` of it fails from then on
+    (`_failing_add`)."""
     real = leerie._validity_tree
     calls: list = []
 
@@ -140,7 +164,7 @@ def _validity_tree_lost_for_the_second_set(leerie, monkeypatch) -> None:
         if len(calls) == 2:
             leerie._kept_teardown(leerie._run_repo(st_),
                                   leerie._helper_worktree_path(
-                                      st_, f"acceptance-validity-{rev[:12]}"))
+                                      st_, "measure-1"))
             _failing_add(leerie, monkeypatch)
         return await real(st_, caps, rev)
     monkeypatch.setattr(leerie, "_validity_tree", tree)
@@ -239,6 +263,7 @@ def test_a_finished_run_measures_its_unmeasured_set_and_ends_done(
     kept_final = copy.deepcopy(st.data["acceptance"]["gate"]["final"][0])
     called = _writer(leerie, monkeypatch, {1: _SET, 2: _SET})
     runs = _verdict(leerie, monkeypatch)
+    validity = _validity_takes(leerie, monkeypatch)
 
     again = _resume(leerie, st, monkeypatch)
 
@@ -248,7 +273,10 @@ def test_a_finished_run_measures_its_unmeasured_set_and_ends_done(
     assert called == [2]
     assert not any("acceptance-1" in t or "/set-1/" in src
                    for t, _r, src in runs), runs
-    assert any("acceptance-validity-" in t for t, _r, _s in runs), runs
+    # Set 2 was validated in the validity tree (the pool tree taken for
+    # shared reading), from its own directory.
+    trees = {t for t, _c in validity}
+    assert any(t in trees and "/set-2/" in src for t, _r, src in runs), runs
     # It is measured — valid — and nothing is left unmeasured.
     assert [s_["index"] for s_ in acc["sets"]] == [1, 2]
     assert "unmeasured" not in acc
@@ -485,8 +513,7 @@ def _one_set(leerie, tmp_path, monkeypatch):
 
 
 @pytest.mark.real_tree_build_backoff
-@pytest.mark.parametrize("path_part", ["acceptance-validity-",
-                                       "acceptance-1"])
+@pytest.mark.parametrize("path_part", ["validity", "acceptance-1"])
 def test_a_build_failing_for_its_first_50_seconds_is_retried_to_a_valid_set(
         leerie, tmp_path, monkeypatch, path_part):
     """A host event of the same minute does not exhaust the retries, for the
@@ -512,7 +539,7 @@ def test_a_build_failing_for_its_first_50_seconds_is_retried_to_a_valid_set(
         monkeypatch.setattr(leerie, "_worktree_add_detached", add_sync)
     else:
         failed = []
-        times = _failing_add(leerie, monkeypatch, path_part=path_part,
+        times = _failing_add(leerie, monkeypatch,
                              until=time.monotonic() + 50)
     t0 = time.monotonic()
     acc = asyncio.run(leerie.phase_acceptance_write(
@@ -534,8 +561,7 @@ def test_back_to_back_retries_would_spend_every_attempt_inside_the_event(
     """Control for the test above: the same 50 s event with no backoff
     exhausts all three attempts and leaves the set unmeasured."""
     st, head = _one_set(leerie, tmp_path, monkeypatch)
-    failed = _failing_add(leerie, monkeypatch, path_part="acceptance-validity-",
-                          until=time.monotonic() + 50)
+    failed = _failing_add(leerie, monkeypatch, until=time.monotonic() + 50)
     acc = asyncio.run(leerie.phase_acceptance_write(
         TASK, st, _caps(leerie, acceptance_sets=1, tree_build_backoff_sec=0),
         MODELS, EFFORTS))

@@ -9,7 +9,9 @@ With round 8 L3's one-pair-first passes and their continuations, that is
 up to two setups per red check. Now the confirm creates one base worktree
 and prepares each check and each prerequisite once; the tree is kept for
 the run's next confirm (DESIGN §9 *The merge checks' trees are kept
-too*)."""
+too*). Since #1107 that tree is a tree of the run's measurement pool, held
+across every pass and given back once, after the last (DESIGN §8 *Leerie's
+measurement trees are keyed by what they hold, not by who asks*)."""
 from __future__ import annotations
 
 import os
@@ -23,14 +25,13 @@ PRE = {"cwd": ".", "argv": [PY, "-c", "print('generate')"]}
 
 def _drive(leerie, env, monkeypatch, tmp_path):
     made: list[str] = []
-    torn: list[str] = []
+    released: list[str] = []
     prepared: list[list[str]] = []
     pre_runs: list[str] = []
 
-    async def fake_wt(st, name, sha, *, reuse=False):
-        assert reuse is True       # kept for the run (DESIGN §9)
+    async def fake_wt(st, name, sha):
         made.append(name)
-        return tmp_path / name
+        return {"path": tmp_path / name, "name": name}
 
     async def no_deps(*a, **k):
         return True
@@ -57,8 +58,8 @@ def _drive(leerie, env, monkeypatch, tmp_path):
         prepared.append([r["id"] for r in recs])
         return await real_prepare(tree, recs, *a, **k)
     monkeypatch.setattr(leerie, "_ci_worktree", fake_wt)
-    monkeypatch.setattr(leerie, "_ci_teardown",
-                        lambda st, wt: torn.append(wt.name))
+    monkeypatch.setattr(leerie, "_release_measurement_tree",
+                        lambda e: released.append(e["name"]))
     monkeypatch.setattr(leerie, "_ensure_worktree_deps", no_deps)
     monkeypatch.setattr(leerie, "_ci_run", fake_run)
     monkeypatch.setattr(leerie, "_ci_prepare", spy_prepare)
@@ -72,21 +73,22 @@ def _drive(leerie, env, monkeypatch, tmp_path):
     v = _run(leerie._ci_confirm_red(env["st"], caps, "deadbeef",
                                     tmp_path / "final", [a, b],
                                     durations={"a": 1.0, "b": 1.4}))
-    return v, made, torn, prepared, pre_runs
+    return v, made, released, prepared, pre_runs
 
 
 def test_every_pass_shares_one_base_worktree(leerie, env, monkeypatch,
                                              tmp_path):
-    v, made, torn, prepared, pre_runs = _drive(leerie, env, monkeypatch,
+    v, made, released, prepared, pre_runs = _drive(leerie, env, monkeypatch,
                                                tmp_path)
     # Four confirms ran (a, b, then each continued to `k`), one checkout.
     assert len(v["passes"]) == 2 and v["new"] == ["a", "b"]
     assert [p["pairs_run"] for p in v["passes"]] == [2, 2]
     assert not v["budget_short"]
     assert made == ["ci-confirm-base"]
-    # Kept for the run, moved by the next confirm, never torn down here
-    # (DESIGN §9 *The merge checks' trees are kept too*).
-    assert torn == []
+    # Held across both passes and given back to the pool once, after the
+    # last: never torn down (DESIGN §9 *The merge checks' trees are kept
+    # too*), never given back between passes.
+    assert released == ["ci-confirm-base"]
     # Each check prepared once, by the pass that first chose it; the shared
     # prerequisite run once.
     assert prepared == [["a"], ["b"]]
@@ -97,12 +99,12 @@ def test_a_base_that_cannot_be_created_is_tried_once(leerie, env,
                                                      monkeypatch, tmp_path):
     made: list[str] = []
 
-    async def no_wt(st, name, sha, *, reuse=False):
+    async def no_wt(st, name, sha):
         made.append(name)
         return None
     monkeypatch.setattr(leerie, "_ci_worktree", no_wt)
-    monkeypatch.setattr(leerie, "_ci_teardown",
-                        lambda st, wt: made.append("teardown"))
+    monkeypatch.setattr(leerie, "_release_measurement_tree",
+                        lambda e: made.append("release"))
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda path=None: 0.0)
     caps = {**env["caps"], "confirm_budget_sec": 3.0}
     v = _run(leerie._ci_confirm_red(

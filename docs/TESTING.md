@@ -13205,8 +13205,10 @@ first pass's record, the unchanged-retry test fails.
 `_write_acceptance_set`, `_validity_tree` and kept-tree path over real git and
 real pytest, with only the writer stubbed. Three sets written side by side
 (`max_parallel` 3, each install held a moment so they overlap) make exactly one
-install of `acceptance-validity-<sha12>`, beside the three writers' own, and all
-six validation runs name that one tree, which is kept after the sets. A set
+install of the validity tree, beside the three writers' own, and all six
+validation runs name that one tree, which is kept after the sets. Since #1107
+that tree is a tree of the run's measurement pool (`measure-1` here), taken for
+shared reading, and every lease on it is given back after the sets. A set
 written later at the same commit installs nothing more. A first install that
 fails is torn down and added again, and the set is valid: a failed build is
 never memoised. On origin/main the three tests fail (one `acceptance-<k>-view`
@@ -15227,6 +15229,50 @@ first 5 tests; counting contested cases as progress fails 1 of those 5; the
 spent-rewrite branch not marking the set broken fails 1 of 9.
 `tests/test_settled_bar.py`'s stub of `_acceptance_audit_on_rev` takes the
 new `claims=None` keyword; its assertion is unchanged.
+
+## Leerie's measurement trees are keyed by what they hold, not by who asks (#1107)
+
+An audit of 32 finished runs counted 1,636 installs in leerie's own
+measurement trees, one tree per caller (`ci-base`, `ci-round`, `ci-round-pre`,
+`ci-final`, `ci-confirm-base`, `item-commands`, `acceptance-eval`,
+`confirm-base`, `redrive-base`, `falsifier-confirm`, …), so one commit was
+checked out and installed again for every caller that wanted it.
+`tests/test_measurement_trees_keyed_by_commit.py` (5 tests) drives the real CI
+parity baseline, `_passing_command_run`, `_ci_round_regressions`,
+`_confirm_against_base`, the pool itself and `_redecide_final_defects` over
+real git with a counting install recipe (`tests/test_ci_tree_reuse.py`'s), and
+pins by value:
+- another caller at a commit already installed takes that tree and installs
+  nothing (its cwd is the baseline's, and the pool holds only `measure-1`);
+- over item, round, item and base confirm, the base commit is installed from
+  nothing exactly once, and every install's tree is `measure-1`;
+- measurements held at once get different trees, a freed one is reused, shared
+  readers share one, and every lease is given back;
+- a resumed process (the registry cleared) finds `measure-1` on disk and
+  installs nothing there;
+- `final-shipped` is a kept checkout at the shipping commit.
+
+All 5 fail on `origin/main` (the branch's test file run against main's code).
+With the pool's reuse of free trees removed, 4 of the 5 fail.
+
+`tests/test_ci_tree_reuse.py::test_a_red_round_confirms_on_a_kept_base` pins
+the pool's eviction order. A round's new commit moves the free tree taken
+longest ago, not the base its confirm returns to, so the second confirm finds
+its tree still at the base and runs no install. Moving by release time instead
+fails it.
+`tests/test_acceptance_unmeasured_resume.py` and
+`tests/test_acceptance_validates_in_view.py` pin that a prepared validity tree
+lost since (`_kept_teardown`) is built again, not read where it no longer is.
+With `_validity_tree`'s `_KEPT_TREES` check removed, one test in each fails.
+The 39 existing test files this change edits mostly named a caller's tree, or
+the removed `_ci_teardown`, `_integration_tree_remove`, and
+`_confirm_against_base`'s `worktree=`/`reuse=`. They now read the pool's trees
+and assert what they asserted before: the same install counts, and a tree given
+back (`lessees == 0`) where they once asserted a teardown.
+`tests/test_leerie_reads_never_follow_links.py` lists `_measure_pool` among
+leerie's reads of its own directories: it lists only the run's worktrees
+directory, skips links, and reads no file's contents, like
+`_kept_tree_names`.
 
 ## Stage 3 of a multi-repository run: link step, workspace epoch, per-repo measurement
 

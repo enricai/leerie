@@ -182,7 +182,7 @@ def _confirm(leerie, st, base, staging, cands, id_files):
     return asyncio.run(leerie._confirm_against_base(
         st, _caps(leerie), base_sha=base, final_tree=str(staging), cmd=CMD,
         candidates=cands, id_files=id_files, label="t",
-        log_path=st.run_dir / "logs" / "t.log", worktree="confirm-base",
+        log_path=st.run_dir / "logs" / "t.log",
         deps_label="t-base", deps_log="t", run_prefix="t", confirm_label="t"))
 
 
@@ -270,10 +270,18 @@ def test_all_memoised_builds_no_base_worktree(leerie, memo_repo, monkeypatch):
         return await real_add(st_, wt, rev, **kw)
 
     monkeypatch.setattr(leerie, "_worktree_add_detached_async", counting_add)
+    taken: list[str] = []
+    real_take = leerie._take_measurement_tree
+
+    def counting_take(st_, sha, **kw):
+        taken.append(sha)
+        return real_take(st_, sha, **kw)
+
+    monkeypatch.setattr(leerie, "_take_measurement_tree", counting_take)
     v2 = _confirm(leerie, st, base, staging, [broken], id_files)
     assert builds["n"] == 0
     assert v2["pre_existing"] == [broken]
     assert v2["new"] == []
     assert set(v2["candidates"]) == {broken}
-    # No base worktree exists on disk.
-    assert not leerie._helper_worktree_path(st, "confirm-base").exists()
+    # No base tree is taken from the run's measurement pool at all.
+    assert taken == []

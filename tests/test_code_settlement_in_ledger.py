@@ -12,9 +12,10 @@ The real path is driven: `_run_delivery_detection` → `_delivery_judge_unmet`
 → `_d1_untouched_verdict` (real git) / `_passing_command_verdict` →
 `_ci_run` (here running the command for real, so its exit code is real),
 then `State.save()`'s verdict ledger, `_fold_verdict_ledger` and
-`_report_items`. Only the workers (`claude_p`) and the kept checkout
-(`_ci_worktree` → the repository at its HEAD, `_ci_prepare` → nothing to
-install) are stubbed.
+`_report_items`. Only the workers (`claude_p`) and the measurement-pool tree
+(`_ci_worktree` → the repository at its HEAD, held until
+`_release_measurement_tree`; `_ci_prepare` → nothing to install) are
+stubbed.
 """
 from __future__ import annotations
 
@@ -64,18 +65,27 @@ def _detect(leerie, tmp_path, monkeypatch, *, crash: bool):
         return {"rc": p.returncode, "passed": p.returncode == 0,
                 "timed_out": False, "dirty": False, "log": ""}
 
-    async def wt(st_, name, sha, *, reuse=False):
+    held: list[dict] = []
+
+    async def wt(st_, name, sha):
         assert name == "item-commands" and sha == head
-        return repo
+        held.append({"path": repo})
+        return held[-1]
+
+    def give_back(e):
+        held.remove(e)
 
     async def prepare(*a, **k):
         return None
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     monkeypatch.setattr(leerie, "_ci_run", ci_run)
     monkeypatch.setattr(leerie, "_ci_worktree", wt)
+    monkeypatch.setattr(leerie, "_release_measurement_tree", give_back)
     monkeypatch.setattr(leerie, "_ci_prepare", prepare)
     asyncio.run(leerie._run_delivery_detection(
         st.run_dir, st, caps, MODELS, EFFORTS))
+    # Every pool tree a command's run took is given back (#1107).
+    assert held == []
     return st, head, len(base), len(base) + 1
 
 

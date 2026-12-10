@@ -216,7 +216,8 @@ def test_an_ast_script_runs_on_its_trees_stores(leerie, run, stores_env,
 
 def test_every_checkout_names_who_writes_it(leerie):
     """`writer` has no default, and each call names the worker the checkout
-    is made for: leerie's own confirm and flip checkouts none."""
+    is made for: leerie's own confirm and flip checkouts none (the
+    measurement pool's clones, `measure-clone-<n>`)."""
     for fn in (leerie._acceptance_writer_checkout,
                leerie._falsifier_kept_checkout):
         p = inspect.signature(fn).parameters["writer"]
@@ -241,20 +242,39 @@ def test_every_checkout_names_who_writes_it(leerie):
     # The kept tree's rebuild passes `writer` on (it has a default there,
     # for the trees no worker writes): every writer's checkout it makes
     # names its writer at the call.
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Call)
-                and getattr(node.func, "id", "") ==
-                "_reuse_or_rebuild_kept_tree"):
-            kw = {k.arg for k in node.keywords}
-            if "writer_checkout" in kw:
+    rebuilds: dict[str, set] = {}
+    probes: set = set()
+    pool_clone: list = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", "")
+            kw = {k.arg: k.value for k in node.keywords}
+            if name == "_reuse_or_rebuild_kept_tree" and \
+                    "writer_checkout" in kw:
                 assert "writer" in kw, ast.unparse(node)
+                rebuilds.setdefault(fn.name, set()).add(
+                    ast.unparse(kw["writer"]))
+            if name == "_probe_checkout" and len(node.args) > 1:
+                probes.add(ast.unparse(node.args[1]))
+            if name == "_measurement_tree_at" and \
+                    fn.name == "_probe_checkout":
+                pool_clone.append(ast.unparse(kw.get("clone")))
     assert got == {
         "'acceptance_writer'": {"wt"},
         "'surrogate_fixer'": {"wt"},
         "'falsifier'": {"f'falsifier-lane{n}'"},
-        "None": {"'falsifier-confirm'", "f'flip-{side}'"},
         "writer": {"wt"},
     }, got
+    # Leerie's own confirm and flip checkouts are the measurement pool's
+    # ref-less clones (`_probe_checkout` -> `_measurement_tree_at(clone=
+    # True)`), whose one kept-tree move names no worker: `writer=None`.
+    assert probes == {"'falsifier-confirm'", "f'flip-{side}'"}, probes
+    assert pool_clone == ["True"], pool_clone
+    assert rebuilds.get("_measurement_tree_at") == {"None"}, rebuilds
 
 
 # --- one choice, for leerie's commands and for the worker ---------------------

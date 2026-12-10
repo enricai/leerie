@@ -1,6 +1,8 @@
 """Every held-out set validated at one commit runs in ONE validity tree,
 installed once and kept for the run (DESIGN §8 *The validity tree is kept,
-one per commit*; issue #889): five sets used to build five trees of the same
+one per commit*; issue #889), a tree of the run's measurement pool taken for
+shared reading (*Leerie's measurement trees are keyed by what they hold, not
+by who asks*): five sets used to build five trees of the same
 commit, each installing from a cold store, for no concurrency — validation
 is serialized on the execution lock and only reads the tree through its
 sandbox.
@@ -54,6 +56,20 @@ def _spies(leerie, monkeypatch):
     return installs, runs
 
 
+def _validity(leerie, st):
+    """The validity tree: the run's measurement pool's first tree, which
+    every set validated at one commit shares (DESIGN §8 *Leerie's
+    measurement trees are keyed by what they hold, not by who asks*)."""
+    return leerie._helper_worktree_path(st, "measure-1")
+
+
+def _lessees(leerie, view):
+    """How many takers still hold the pool tree at `view`."""
+    (e,) = [e for pool in leerie._MEASURE_POOLS.values() for e in pool
+            if str(e["path"]) == view]
+    return e["lessees"]
+
+
 def _writers(leerie, st):
     """The writers' own checkouts: one per set, as the design intends."""
     return {str(leerie._helper_worktree_path(st, f"acceptance-{k}"))
@@ -71,17 +87,18 @@ def test_concurrent_sets_validate_in_one_tree_installed_once(
         leerie._acceptance_write_indices(st.data["task"], st, caps, MODELS,
                                          EFFORTS, head, [1, 2, 3]))
     assert [s["index"] for s in sets] == [1, 2, 3], (unmeasured, discarded)
-    view = str(leerie._helper_worktree_path(
-        st, f"acceptance-validity-{head[:12]}"))
+    view = str(_validity(leerie, st))
     # One install of the validity tree, beside the three writers' own.
     assert sorted(p for p in installs if p not in _writers(leerie, st)) == [
         view]
     assert sum(p in _writers(leerie, st) for p in installs) == 3
     # Every validation run, of every set, ran in that one tree.
     assert len(runs) == 6 and set(runs) == {view}
-    # Kept for the run, not torn down with a set.
+    # Kept for the run, not torn down with a set, and given back to the
+    # pool once every set is done with it.
     assert Path(view).is_dir()
     assert os.path.realpath(view) in leerie._DEPS_INSTALLED
+    assert _lessees(leerie, view) == 0
 
 
 def test_a_later_set_at_the_same_commit_installs_nothing_more(
@@ -96,8 +113,7 @@ def test_a_later_set_at_the_same_commit_installs_nothing_more(
     first = asyncio.run(leerie._write_acceptance_set(
         1, st.data["task"], st, caps, MODELS, EFFORTS, head))
     assert first["valid"] is True, first
-    view = str(leerie._helper_worktree_path(
-        st, f"acceptance-validity-{head[:12]}"))
+    view = str(_validity(leerie, st))
     assert installs.count(view) == 1
     installs.clear()
     runs.clear()
@@ -116,8 +132,7 @@ def test_a_failed_build_is_retried_and_never_memoised(
     repo, head = _repo(tmp_path)
     st = _st(leerie, tmp_path, repo, head)
     _writer_stub(leerie, monkeypatch, {1: SET})
-    view = str(leerie._helper_worktree_path(
-        st, f"acceptance-validity-{head[:12]}"))
+    view = str(_validity(leerie, st))
     adds, tries = [], []
     real_add = leerie._worktree_add_detached_async
     real_deps = leerie._ensure_worktree_deps

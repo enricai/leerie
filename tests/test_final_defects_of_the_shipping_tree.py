@@ -107,11 +107,16 @@ def test_a_defect_the_redrive_fixed_does_not_veto_the_tree_that_ships(
     assert len(calls) == 1
     call = calls[0]
     # One final-conformer round, on the commit that ships, in its own
-    # checkout (never staging), removed afterwards.
+    # checkout (never staging). That checkout is no longer removed
+    # afterwards: it is the kept `final-shipped` clone, left for the next
+    # re-decision to move (DESIGN §8 *Leerie's measurement trees are keyed
+    # by what they hold, not by who asks*).
     assert call["head"] == shipping
     assert call["src"] == "def f():\n    return 1\n"
     assert Path(call["cwd"]).resolve() != env["staging"].resolve()
-    assert not Path(call["cwd"]).exists()
+    assert Path(call["cwd"]) == leerie._helper_worktree_path(
+        st, "final-shipped")
+    assert Path(call["cwd"]).is_dir()
     assert call["user_prompt"].startswith(
         "Run the post-integration whole-tree conformance phase")
     assert f"DIFF_BASE: {st.repo_get('base_sha')}" in call["user_prompt"]

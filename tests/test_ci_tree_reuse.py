@@ -1,8 +1,12 @@
-"""CI parity's helper worktrees that a run uses more than once — `ci-round`,
-`ci-round-pre`, `ci-final` and `ci-confirm-base` — are kept for the run and
-moved to the next commit with their install reused when the install key there
-is unchanged; `ci-base` and `ci-browser` (one use per process) stay disposable
-(DESIGN §9 *The merge checks' trees are kept too*).
+"""CI parity's trees — the baseline's, a round's commit and start, the final
+pass's and a B* confirm's base — are trees of the run's measurement pool
+(DESIGN §8 *Leerie's measurement trees are keyed by what they hold, not by
+who asks*; #1107): each use takes a free pool tree (`measure-<n>`), moved to
+its commit with its install reused when the install key there is unchanged,
+and gives it back, kept, when done (DESIGN §9 *The merge checks' trees are
+kept too*). The uses still go by their callers' names (`ci-base`,
+`ci-round`, `ci-round-pre`, `ci-final`, `ci-confirm-base`) here, recorded by
+a spy on `_ci_worktree`, but those name no tree.
 
 Driven through the real `_capture_ci_parity_baseline`, `_ci_round_regressions`
 and `_run_ci_parity_final` over the real run repository and real child
@@ -104,17 +108,45 @@ def _head(env) -> str:
     return _git(env["staging"], "rev-parse", "HEAD")
 
 
-def _wt(leerie, env, name: str) -> Path:
-    return leerie._helper_worktree_path(env["st"], name)
+def _wt(env, use: str, i: int = -1) -> Path:
+    """The pool tree CI parity's `i`th `use` (its caller's name) took."""
+    return env["taken"][use][i]
+
+
+def _entry(leerie, wt: Path) -> dict:
+    """`wt`'s entry in the run's measurement pool."""
+    [e] = [e for pool in leerie._MEASURE_POOLS.values() for e in pool
+           if e["path"] == wt]
+    return e
+
+
+def _given_back(leerie, env) -> None:
+    """Every pool tree CI parity took is given back, kept on disk — never
+    torn down per use, never left held (#1107)."""
+    for trees in env["taken"].values():
+        for wt in trees:
+            assert wt.is_dir(), wt
+            assert _entry(leerie, wt)["lessees"] == 0, wt
 
 
 @pytest.fixture
-def ci(leerie, env):
+def ci(leerie, env, monkeypatch):
     """A repository whose one merge check gates (green at the baseline) and,
     with `lint`, a diagnostic ratchet (the scripts sit at the workflow's own
     names, so their provenance holds); the provision recipe's install is the
-    counting one. Returns the env after the baseline."""
+    counting one. Returns the env after the baseline, with `taken`: every
+    pool tree `_ci_worktree` handed out, by its caller's name, in order."""
     st = env["st"]
+    taken: dict[str, list[Path]] = {}
+    real_wt = leerie._ci_worktree
+
+    async def spy_wt(st_, name, sha):
+        lease = await real_wt(st_, name, sha)
+        if lease is not None:
+            taken.setdefault(name, []).append(lease["path"])
+        return lease
+    monkeypatch.setattr(leerie, "_ci_worktree", spy_wt)
+    env["taken"] = taken
     _commit(env, {"build.py": CHECK, "lint.py": LINT,
                   "package.json": '{"name": "x"}\n',
                   ".gitignore": ".leerie/\n.flaky_ran\nnode_modules/\n"
@@ -139,7 +171,8 @@ def ci(leerie, env):
     for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
               leerie._DEPS_REUSED,
-              leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED):
+              leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED,
+              leerie._MEASURE_POOLS):
         d.clear()
     leerie._DEPS_INSTALLED.clear()
 
@@ -149,97 +182,139 @@ def _round(leerie, env, pre: str, post: str, label: str) -> dict:
         env["st"], env["caps"], env["staging"], pre, post, label=label))
 
 
-def test_ci_base_stays_disposable(leerie, ci):
-    """One use per process: the baseline's tree is gone once it ran, never
-    kept to hold its disk."""
-    assert not _wt(leerie, ci, "ci-base").exists()
-    assert os.path.realpath(_wt(leerie, ci, "ci-base")) not in \
-        leerie._KEPT_TREES
+def test_ci_base_is_a_pool_tree_given_back(leerie, ci):
+    """The baseline's tree is the pool's first tree, `measure-1`, given back
+    once it ran and kept on disk with its install recorded for the next
+    measurement — no longer a disposable `ci-base` torn down per use
+    (#1107: one use per caller became one tree per commit for the run)."""
+    [wt] = ci["taken"]["ci-base"]
+    assert wt == leerie._helper_worktree_path(ci["st"], "measure-1")
+    assert _git(wt, "rev-parse", "HEAD") == _head(ci)
+    _given_back(leerie, ci)
+    assert os.path.realpath(wt) in leerie._KEPT_TREES
+
+
+def _installs(pin, leerie, env) -> dict[Path, dict]:
+    """Every installed pool tree's install as it stands now: a pin on the
+    file it made, its install count and the commit the tree is at. Taken
+    before a use, so the use's tree — whichever the pool hands it — can be
+    checked against what it held."""
+    out: dict[Path, dict] = {}
+    for pool in leerie._MEASURE_POOLS.values():
+        for e in pool:
+            if _dep(e["path"]).exists():
+                out[e["path"]] = {"same": pin(_dep(e["path"])),
+                                  "count": _count(e["path"]),
+                                  "tip": e["tip"]}
+    return out
+
+
+def _kept_install(was: dict, wt: Path, sha: str) -> None:
+    """`wt` was an installed pool tree before this use and was moved to
+    `sha` with that install kept: the same install, run incrementally once
+    by the move (not at all at the commit it was already at), never cold."""
+    assert wt in was, (wt, sorted(was))     # a kept tree, not a new one
+    assert was[wt]["same"]()               # the same install
+    assert _count(wt) == was[wt]["count"] + (was[wt]["tip"] != sha)
+    assert _git(wt, "rev-parse", "HEAD") == sha
 
 
 def test_rounds_keep_the_ci_round_install(pin, leerie, ci):
     """Two kept rounds whose commits change code, not the install's inputs:
-    one `ci-round` tree, one install — the second round reuses it in place
-    (same dep, the count incremental, never reset) — and each round's check
-    saw a pristine tree with its install: no report or cache the first left,
-    and the same verdict (nothing broke)."""
+    the second round's tree is a pool tree already installed, reused in
+    place (same dep, the count incremental, never reset) — no new tree, no
+    install from nothing — and each round's check saw a pristine tree with
+    its install: no report or cache an earlier use left, and the same
+    verdict (nothing broke). (Which pool tree it is follows the pool's
+    order, DESIGN §8: a free tree at the commit, else the one taken
+    longest ago — not, as before #1107, one named `ci-round`.)"""
     base = _head(ci)
     _commit(ci, {"src/b.txt": "fine\n"})
     c1 = _head(ci)
     out1 = _round(leerie, ci, base, c1, "r1")
-    wt = _wt(leerie, ci, "ci-round")
     assert out1["broke"] == [], out1
-    assert wt.is_dir()                              # kept, not torn down
-    same, count = pin(_dep(wt)), _count(wt)
+    _given_back(leerie, ci)                         # kept, not torn down
+    was = _installs(pin, leerie, ci)
 
     _commit(ci, {"src/c.txt": "fine\n"})
     c2 = _head(ci)
     out2 = _round(leerie, ci, c1, c2, "r2")
     assert out2["broke"] == out1["broke"] == []     # outcome-identity
-    assert same()          # the same install
-    assert _count(wt) == count + 1                  # incremental, not cold
-    assert _git(wt, "rev-parse", "HEAD") == c2
+    _kept_install(was, _wt(ci, "ci-round"), c2)
+    assert len(_installs(pin, leerie, ci)) == len(was)   # no new tree
+    _given_back(leerie, ci)
     assert _obs(ci, "r2-post-check") == ["OBS ok=1 leak=0 broken=0"]
 
 
 def test_a_round_whose_manifest_changed_reinstalls(pin, leerie, ci):
     """The install-key guard: a round commit that changed what the install
-    read is a different key, so the kept tree is remade and the deps
-    installed afresh — never a stale install for changed inputs."""
+    read is a different key, so the kept pool tree the round takes is
+    remade and the deps installed afresh — never a stale install for changed
+    inputs."""
     base = _head(ci)
     _commit(ci, {"src/b.txt": "fine\n"})
     c1 = _head(ci)
     _round(leerie, ci, base, c1, "r1")
-    wt = _wt(leerie, ci, "ci-round")
-    same = pin(_dep(wt))
+    was = _installs(pin, leerie, ci)
 
     _commit(ci, {"package.json": '{"name": "y"}\n'})
     c2 = _head(ci)
     out = _round(leerie, ci, c1, c2, "r2")
     assert out["broke"] == [], out
-    assert not same()          # a fresh install
+    wt = _wt(ci, "ci-round")
+    assert wt in was                                # a kept pool tree
+    assert not was[wt]["same"]()                    # a fresh install
     assert _count(wt) == 1                          # cold: the count reset
     assert _dep(wt).read_text() == '{"name": "y"}\n'
 
 
 def test_a_red_round_confirms_on_a_kept_base(pin, leerie, ci):
     """A gate red on a round's commit is confirmed under B* against its start
-    in `ci-confirm-base`; a second round's confirm reuses that tree's install
-    and reaches the same verdict — its base reruns see a pristine checkout,
-    so the reports and caches the first confirm's runs left are gone."""
+    in a base tree of the pool; a second round's confirm finds that same
+    tree still at the base — the round's new commit took the tree whose
+    commit was asked for longest ago (the first round's), not the base the
+    confirm returns to — and runs no install there, reaching the same
+    verdict; its base reruns see a pristine checkout, so the reports and
+    caches the first confirm's runs left are gone."""
     base = _head(ci)
     _commit(ci, {"src/BROKEN": "1\n"})
     bad1 = _head(ci)
     out1 = _round(leerie, ci, base, bad1, "r1")
     assert [b["id"] for b in out1["broke"]] == ["check"], out1
-    cb = _wt(leerie, ci, "ci-confirm-base")
-    assert cb.is_dir()                              # kept
-    same, count = pin(_dep(cb)), _count(cb)
+    cb1 = _wt(ci, "ci-confirm-base")
+    assert _git(cb1, "rev-parse", "HEAD") == base
+    _given_back(leerie, ci)                         # kept
+    was = _installs(pin, leerie, ci)
 
     _commit(ci, {"src/BROKEN": "2\n"})
     bad2 = _head(ci)
     out2 = _round(leerie, ci, base, bad2, "r2")
     assert [b["id"] for b in out2["broke"]] == ["check"], out2
     assert out2["pre_existing"] == out1["pre_existing"] == []
-    assert same()          # the same install
-    assert _count(cb) == count                      # same base: not run again
+    cb2 = _wt(ci, "ci-confirm-base")
+    assert cb2 == cb1                               # the base kept its tree
+    _kept_install(was, cb2, base)                   # same base: not run again
+    assert _count(cb2) == was[cb2]["count"]
+    assert len(_installs(pin, leerie, ci)) == len(was)   # no new tree
     # The base tree's first check run in this confirm (its set-up) found
     # nothing the first confirm's runs left; its reruns passed (no BROKEN).
     assert _obs(ci, "r2-confirm-base-setup-check") == [
         "OBS ok=1 leak=0 broken=0"]
-    assert _git(cb, "rev-parse", "HEAD") == base
+    _given_back(leerie, ci)
 
 
 def test_round_starts_never_measured_keep_ci_round_pre(pin, leerie, ci):
-    """A round whose start no kept round measured measures its ratchets in
-    `ci-round-pre`; a second such round reuses that tree's install."""
+    """A round whose start no kept round measured measures its ratchets in a
+    pool tree of the start; a second such round's start takes a kept pool
+    tree and reuses its install."""
     base = _head(ci)
     _commit(ci, {"src/b.txt": "fine\n"})
     c1 = _head(ci)
     _round(leerie, ci, base, c1, "r1")
-    pre = _wt(leerie, ci, "ci-round-pre")
-    assert pre.is_dir()                             # measured there, kept
-    same, count = pin(_dep(pre)), _count(pre)
+    pre1 = _wt(ci, "ci-round-pre")                  # measured there
+    assert _git(pre1, "rev-parse", "HEAD") == base
+    _given_back(leerie, ci)                         # kept
+    was = _installs(pin, leerie, ci)
 
     _commit(ci, {"src/c.txt": "fine\n"})
     c2 = _head(ci)
@@ -247,51 +322,58 @@ def test_round_starts_never_measured_keep_ci_round_pre(pin, leerie, ci):
     c3 = _head(ci)
     out = _round(leerie, ci, c2, c3, "r2")          # c2: never measured
     assert out["broke"] == [] and "ratchets_unmeasured" not in out, out
-    assert same()
-    assert _count(pre) == count + 1
-    assert _git(pre, "rev-parse", "HEAD") == c2
+    _kept_install(was, _wt(ci, "ci-round-pre"), c2)
+    assert len(_installs(pin, leerie, ci)) == len(was)   # no new tree
     assert _obs(ci, "r2-pre-lint") == ["OBS ok=1 leak=0 broken=0"]
+    _given_back(leerie, ci)
 
 
 def test_final_passes_keep_ci_final(pin, leerie, ci):
     """Two final passes at different commits (the pass reruns after a later
-    commit) share one `ci-final` install, with the same verdict."""
+    commit) share one install: the second takes a kept pool tree, its
+    install kept, with the same verdict."""
     _commit(ci, {"src/b.txt": "fine\n"})
     assert _run(leerie._run_ci_parity_final(
         ci["run_dir"], ci["st"], ci["caps"])) == []
-    wt = _wt(leerie, ci, "ci-final")
-    assert wt.is_dir()                              # kept
-    same, count = pin(_dep(wt)), _count(wt)
+    _given_back(leerie, ci)                         # kept
+    was = _installs(pin, leerie, ci)
 
     _commit(ci, {"src/c.txt": "fine\n"})
     assert _run(leerie._run_ci_parity_final(
         ci["run_dir"], ci["st"], ci["caps"])) == []
-    assert same()
-    assert _count(wt) == count + 1
-    assert _git(wt, "rev-parse", "HEAD") == _head(ci)
+    _kept_install(was, _wt(ci, "ci-final"), _head(ci))
+    assert len(_installs(pin, leerie, ci)) == len(was)   # no new tree
     assert _obs(ci, "final-check") == ["OBS ok=1 leak=0 broken=0"]
+    _given_back(leerie, ci)
 
 
 def test_a_check_that_changed_the_install_makes_the_next_use_reinstall(
         pin, leerie, ci):
     """A check that rewrote a file the install made leaves a tree no use may
-    trust: the next round's move refuses it (`_install_intact`) and installs
-    afresh, with the same verdict."""
+    trust: the next use of that pool tree refuses it on the move
+    (`_install_intact`) and installs afresh, with the same verdict. (The
+    round after the mutating one takes the tree taken longest ago — the
+    other kept tree — so a third round is the mutated tree's next use.)"""
     base = _head(ci)
     _commit(ci, {"src/MUTATE": "1\n"})
     c1 = _head(ci)
     out1 = _round(leerie, ci, base, c1, "r1")
-    wt = _wt(leerie, ci, "ci-round")
+    wt = _wt(ci, "ci-round")
     same = pin(_dep(wt))
 
     _git(ci["staging"], "rm", "-q", "src/MUTATE")
     _git(ci["staging"], "commit", "-qm", "no mutate")
     c2 = _head(ci)
     out2 = _round(leerie, ci, c1, c2, "r2")
-    assert out2["broke"] == out1["broke"] == []     # outcome-identity
+    _commit(ci, {"src/c.txt": "fine\n"})
+    c3 = _head(ci)
+    out3 = _round(leerie, ci, c2, c3, "r3")
+    assert out3["broke"] == out2["broke"] == out1["broke"] == []
+    assert wt in ci["taken"]["ci-round"][1:]        # the mutated tree's next use
     assert not same()          # not the changed install
     assert _count(wt) == 1                          # cold: installed afresh
-    assert _obs(ci, "r2-post-check") == ["OBS ok=1 leak=0 broken=0"]
+    label = f"r{ci['taken']['ci-round'].index(wt, 1) + 1}-post-check"
+    assert _obs(ci, label) == ["OBS ok=1 leak=0 broken=0"]
 
 
 # Each bounded git step a kept tree's reuse runs: the move's checkout and
@@ -320,8 +402,7 @@ def test_a_move_that_times_out_remakes_the_tree(pin, leerie, ci, monkeypatch,
     _round(leerie, ci, base, c1, "r1")
     _commit(ci, {"src/x.txt": "fine\n"})       # a final no round measured
     _run(leerie._run_ci_parity_final(ci["run_dir"], ci["st"], ci["caps"]))
-    wt = _wt(leerie, ci, "ci-final")
-    same = pin(_dep(wt))
+    was = _installs(pin, leerie, ci)
 
     real = subprocess.run
 
@@ -335,12 +416,14 @@ def test_a_move_that_times_out_remakes_the_tree(pin, leerie, ci, monkeypatch,
         ci["run_dir"], ci["st"], ci["caps"]))] == ["check"]
     final = ci["st"].data["ci_parity"]["final"]
     assert final["sha"] == _head(ci) and "skipped" not in final
+    wt = _wt(ci, "ci-final")
+    assert wt in was                                # a kept pool tree
     if step in ("watch", "outputs"):
         # The move needs no listing of its own: the tree is reused, and
         # with its reads or outputs unknown nothing is recorded, so the next
         # use remakes it rather than trust an install it could not see.
-        assert same()
+        assert was[wt]["same"]()
         assert os.path.realpath(wt) not in leerie._KEPT_INSTALLS
     else:
-        assert not same()      # remade, installed afresh
+        assert not was[wt]["same"]()      # remade, installed afresh
         assert _count(wt) == 1

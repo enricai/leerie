@@ -111,9 +111,20 @@ def test_a_persistent_install_failure_is_unmeasured_with_the_reason(
         leerie, tmp_path, monkeypatch):
     st, head = _setup(leerie, tmp_path, monkeypatch)
     real_deps = leerie._ensure_worktree_deps
+    real_take = leerie._take_measurement_tree
+    # The validity tree is the pool tree taken for shared reading
+    # (`_validity_tree`): its install is the one that fails.
+    validity = set()
+
+    def take(st_, sha, **k):
+        e = real_take(st_, sha, **k)
+        if k.get("shared"):
+            validity.add(str(e["path"]))
+        return e
+    monkeypatch.setattr(leerie, "_take_measurement_tree", take)
 
     async def deps(path, *a, **k):
-        if "acceptance-validity-" not in str(path):
+        if str(path) not in validity:
             return await real_deps(path, *a, **k)
         import os
         leerie._DEPS_FAIL_REASON[os.path.realpath(path)] = \
@@ -122,6 +133,7 @@ def test_a_persistent_install_failure_is_unmeasured_with_the_reason(
     monkeypatch.setattr(leerie, "_ensure_worktree_deps", deps)
     acc = _phase(leerie, st, retries=1)
     _assert_unmeasured(acc, "synthetic-install-failure")
+    assert validity
 
 
 def test_a_transient_add_failure_is_retried_to_a_valid_set(

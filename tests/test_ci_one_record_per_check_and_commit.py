@@ -28,7 +28,8 @@ def _world(leerie, tmp_path, monkeypatch, *, red=(), checks=None):
         "checks": checks or [{"id": i, "selected": True, "gate": "plain",
                               "argv": ["ci", i]} for i in IDS]}
     st.save()
-    w = {"st": st, "head": head, "runs": [], "trees": [], "red": set(red)}
+    w = {"st": st, "head": head, "runs": [], "trees": [], "released": [],
+         "red": set(red)}
 
     async def contained(argv, **kw):
         w["runs"].append(list(argv))
@@ -37,10 +38,12 @@ def _world(leerie, tmp_path, monkeypatch, *, red=(), checks=None):
         return {"rc": 1 if argv[-1] in w["red"] else 0, "timed_out": False,
                 "tail": ""}
 
-    async def worktree(st_, name, sha, *, reuse=False):
+    async def worktree(st_, name, sha):
+        # A held tree of the run's measurement pool (#1107); `name` is the
+        # caller's use, recorded as the tree's name was.
         assert sha == head
         w["trees"].append(name)
-        return repo
+        return {"path": repo, "use": name}
 
     async def prepare(*a, **k):
         return 0.5
@@ -56,6 +59,8 @@ def _world(leerie, tmp_path, monkeypatch, *, red=(), checks=None):
         return {"new": [r["id"] for r in recs]}
     monkeypatch.setattr(leerie, "_run_contained", contained)
     monkeypatch.setattr(leerie, "_ci_worktree", worktree)
+    monkeypatch.setattr(leerie, "_release_measurement_tree",
+                        lambda e: w["released"].append(e["use"]))
     monkeypatch.setattr(leerie, "_ci_prepare", prepare)
     monkeypatch.setattr(leerie, "_branch_head_sha", head_sha)
     monkeypatch.setattr(leerie, "_ci_touched", touched)
@@ -66,15 +71,23 @@ def _world(leerie, tmp_path, monkeypatch, *, red=(), checks=None):
 
 
 def _item(leerie, w, command):
-    return asyncio.run(leerie._passing_command_verdict(
+    took = len(w["trees"])
+    w["released"].clear()
+    v = asyncio.run(leerie._passing_command_verdict(
         w["st"], w["caps"], w["head"], command))
+    # Every pool tree the item's run took is given back (#1107).
+    assert w["released"] == w["trees"][took:]
+    return v
 
 
 def _final(leerie, w, tmp_path):
     w["runs"].clear()
     w["trees"].clear()
+    w["released"].clear()
     unmet = asyncio.run(leerie._run_ci_parity_final(tmp_path, w["st"],
                                                     w["caps"]))
+    # Every pool tree the final pass took is given back (#1107).
+    assert w["released"] == w["trees"]
     return unmet, w["st"].data["ci_parity"]["final"]
 
 
