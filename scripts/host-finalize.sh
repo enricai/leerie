@@ -1140,7 +1140,7 @@ _host_record_repo_fields() {
 # push returns 1 and touches no other repository. A failed PR is not fatal
 # (the branch is pushed), as for a single repository.
 _host_finalize_deliver_repo() {
-  local run_dir="$1" alias="$2" USER_REPO="$3"
+  local run_dir="$1" alias="$2" USER_REPO="$3" title_prefix="${4:-}"
   local run_json="$run_dir/run.json" state_json="$run_dir/state.json"
   local run_id branch working_branch pr_base_branch tag
   run_id="$(basename "$run_dir")"
@@ -1287,7 +1287,7 @@ $push_persist"
   local title body task
   task="$(jq -r '.task // ""' "$state_json" 2>/dev/null || true)"
   title="$(jq -r '.pr_title // ""' "$run_json" 2>/dev/null || true)"
-  title="leerie: ${title:-$run_id} ($alias)"
+  title="leerie: ${title_prefix}${title:-$run_id} ($alias)"
   body="$(jq -r --arg a "$alias" '.pr_body // ""' "$run_json" 2>/dev/null || true)"
   if [ -z "$body" ]; then
     body="## Task
@@ -1340,6 +1340,79 @@ See \`.leerie/runs/$run_id/state.json\` for full run state."
   url="$(printf '%s' "$pr_output" | tail -n 1)"
   _host_record_repo_fields "$run_json" "$alias" "pr_url=$url" "pr_error=" || true
   echo "[leerie] finalize: $tag: opened PR $url" >&2
+  return 0
+}
+
+# _host_finalize_merge_order <state.json> — the aliases of repo_merge_order,
+# one per line (empty when the run records none).
+_host_finalize_merge_order() {
+  jq -r '.repo_merge_order // [] | .[]' "$1" 2>/dev/null || true
+}
+
+# _host_finalize_linked_section <run.json> <state.json> <alias> — the sibling
+# section of <alias>'s PR body (pass 2 of a run over more than one
+# repository): a table of the sibling PRs, the `Depends-On:` line naming the
+# PR merged just before this one, the merge and revert order, and the
+# provider compatibility note. Delimited by markers so a re-run replaces it.
+_host_finalize_linked_section() {
+  local run_json="$1" state_json="$2" me="$3"
+  local order n=0 i=0 a url prev="" prev_url="" rows="" merge="" revert=""
+  order="$(_host_finalize_merge_order "$state_json")"
+  [ -n "$order" ] || return 1
+  n="$(printf '%s\n' "$order" | grep -c .)"
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    i=$((i + 1))
+    url="$(jq -r --arg a "$a" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
+    rows="$rows| $i/$n | \`$a\` | ${url:-_(no PR)_} |
+"
+    merge="$merge${merge:+ → }\`$a\`"
+    revert="\`$a\`${revert:+ → }$revert"
+    if [ "$a" = "$me" ]; then
+      prev_url=""
+      [ -n "$prev" ] && prev_url="$(jq -r --arg a "$prev" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
+    fi
+    prev="$a"
+  done <<<"$order"
+  printf '%s\n' "<!-- leerie-linked-prs:begin -->" "## Linked pull requests" "" \
+    "| Order | Repository | PR |" "|---|---|---|"
+  printf '%s' "$rows"
+  printf '\n'
+  [ -z "$prev_url" ] || printf 'Depends-On: %s\n\n' "$prev_url"
+  printf '%s\n' "**Merge order:** $merge" "" "**Revert order:** $revert" "" \
+    "**Compatibility note:** a provider repository must stay compatible with its consumers across the gap between merges, so a provider change is merged first as an expand step (additive, backward compatible) and its contract is tightened only after the consumers have merged. Revert in the opposite order." \
+    "<!-- leerie-linked-prs:end -->"
+}
+
+# _host_finalize_link_prs <run-dir> — pass 2 of a run over more than one
+# repository: once every PR exists, rewrite each body with its sibling
+# section. A failure is said and leaves that body as it was.
+_host_finalize_link_prs() {
+  local run_dir="$1" run_json="$1/run.json" state_json="$1/state.json"
+  local alias url checkout gd view section body
+  [ "$(_host_finalize_merge_order "$state_json" | grep -c .)" -gt 1 ] || return 0
+  while IFS= read -r alias; do
+    [ -n "$alias" ] || continue
+    url="$(jq -r --arg a "$alias" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
+    [ -n "$url" ] || continue
+    checkout="$(_host_workspace_checkout "$alias")" || continue
+    gd="$(git -C "$checkout" rev-parse --absolute-git-dir 2>/dev/null || true)"
+    if ! view="$( ( cd / && GIT_DIR="$gd" GIT_WORK_TREE="$checkout" gh pr view "$url" --json body --jq .body ) 2>&1 )"; then
+      echo "⚠  could not read PR $(_terminal_safe "$url") to link it; left as it was" >&2
+      continue
+    fi
+    section="$(_host_finalize_linked_section "$run_json" "$state_json" "$alias")" || continue
+    body="$(printf '%s' "$view" | awk '/<!-- leerie-linked-prs:begin -->/{s=1} !s{print} /<!-- leerie-linked-prs:end -->/{s=0}')"
+    body="$body
+
+$section"
+    if printf '%s\n' "$body" | _host_finalize_pr_body_to_send "$run_dir" \
+        | ( cd / && GIT_DIR="$gd" GIT_WORK_TREE="$checkout" gh pr edit "$url" --body-file - ) >/dev/null 2>&1; then
+      echo "[leerie] finalize: linked PR $(_terminal_safe "$url") to its sibling PRs" >&2
+    else
+      echo "⚠  could not link PR $(_terminal_safe "$url") to its siblings; left as it was" >&2
+    fi
+  done <<<"$(_host_finalize_merge_order "$state_json")"
   return 0
 }
 
@@ -1427,10 +1500,27 @@ _host_finalize_workspace() {
     changed="$changed $alias"
   done 3<<<"$entries"
   local deliver_rc=0
-  for alias in $changed; do
-    checkout="$(_host_workspace_checkout "$alias")" || continue
-    _host_finalize_deliver_repo "$run_dir" "$alias" "$checkout" || deliver_rc=1
+  local _ord _on _oi=0 _a _pfx _ordered=""
+  _ord="$(_host_finalize_merge_order "$run_dir/state.json")"
+  _on="$(printf '%s\n' "$_ord" | grep -c .)"
+  # Deliver in merge order, then any changed repository the order omits.
+  while IFS= read -r _a; do
+    [ -n "$_a" ] || continue
+    case " $changed " in *" $_a "*) _ordered="$_ordered $_a" ;; esac
+  done <<<"$_ord"
+  for _a in $changed; do
+    case " $_ordered " in *" $_a "*) ;; *) _ordered="$_ordered $_a" ;; esac
   done
+  for alias in $_ordered; do
+    checkout="$(_host_workspace_checkout "$alias")" || continue
+    _pfx=""
+    if [ "$_on" -gt 1 ]; then
+      _oi="$(printf '%s\n' "$_ord" | grep -nxF -- "$alias" | cut -d: -f1 | head -n1)"
+      [ -z "$_oi" ] || _pfx="[$_oi/$_on] "
+    fi
+    _host_finalize_deliver_repo "$run_dir" "$alias" "$checkout" "$_pfx" || deliver_rc=1
+  done
+  [ "$no_push" = "true" ] || _host_finalize_link_prs "$run_dir"
   [ "$deliver_rc" -eq 0 ] || rc=1
   [ -n "$changed" ] || echo "[leerie] finalize: run $(_terminal_safe "$run_id") spans more than one repository; no repository has changes to deliver" >&2
   if [ "$rc" -ne 0 ]; then
