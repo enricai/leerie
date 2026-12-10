@@ -28442,6 +28442,31 @@ Two further disciplines sit at the §12 axis:
     settles when a test file the re-drive changed, in or importing its
     `where_paths`, passes.
 
+  **A measurement leerie will not run is unmeasured, never open or
+  failed.** Every coverage run and every settle passes the one gate (§9
+  *A command the task forbids*), and its refusal is a typed result, never
+  read as a run whose report is missing. A gap is *checkable* only when
+  its settle's own command exists and the gate would run it — decided on
+  that exact command before any round is charged, over the gap's
+  candidate tests or, with none yet, its `where_paths` (a run naming
+  files, as every settle is). A test gap whose coverage command the task
+  forbids is settled by the repo's scoped runner instead (§8 *Scoped
+  runners*), over the same candidates — under a `touched_only` limit only
+  those the subtask added or changed — when that runner exists and the
+  gate runs it; with no candidate it may run yet, the gap stays open only
+  under that same condition, since a re-drive's own test is settled the
+  same way. Otherwise the gap is unmeasured with its typed reason
+  (`forbidden_by_task`, `no_runner`, `no_scoped_runner`,
+  `forbidden_scoped_runner`, a timeout, a run that did not launch): it
+  never fires a re-drive, and the PR
+  lists it under "Not verified by this run". The line measurement is the
+  same: a refused run makes the subtask's coverage unmeasured, not
+  "every test failed, no line executed". *Measured (#1076):* on three runs
+  of a task forbidding `vitest run`, 9 coverage rounds re-drove gaps whose
+  settle was refused each time — the worker's own runs denied too — and
+  one round's commit broke lint; the run that converged met every
+  obligation without them.
+
   One note per subtask names the unexecuted `file:line`s and the unsettled
   gaps, and the implementer continues on its own branch. Each round draws
   from the subtask's own coverage counter, `coverage_redrive_rounds` (2),

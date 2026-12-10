@@ -6628,7 +6628,22 @@ vitest runs — a gap whose candidates the own and settle runs already
 measured runs nothing more, a gap adding an unmeasured importer runs only
 it, and a file that failed twice stays failed without a third run. All
 three fail on the code before the fix, and all three fail with the gap's
-settle handed no record (`measured=None`).
+settle handed no record (`measured=None`). A settle leerie will not run is
+unmeasured, never open (#1076): six tests, under a task forbidding `vitest
+run`, show a gap with no runner left unmeasured (`no_scoped_runner`, no
+vitest launched), the line measurement unmeasured rather than every test
+failing (`skip_kind: forbidden_by_task`), the real
+`_redrive_uncovered_subtasks` firing no round (`final: unmeasured`, the gap
+in `unmeasured_gaps`) with the gap listed under "Reported test gaps the run
+could not measure", the gap settled by the repo's scoped runner instead,
+only the touched test files run under a `touched_only` limit, and a scoped
+run failing twice (B*) leaving the gap open. All six fail on the code before
+the fix (the re-drive fires both rounds there), and all six fail with the
+settle's refusal check and `_vitest_run`'s refusal undone. Two more show a
+`settle_by: typecheck` gap under a task forbidding `tsc`, and a `settle_by:
+install` gap under one forbidding the recipe's install, unmeasured
+(`forbidden_by_task`) with the command never launched; both come back
+checkable, so open, on the code before the fix.
 
 **The gating robustness kinds**, in `tests/test_solution_defects.py`:
 `external_contract_assumption` / `unrevalidated_precondition` pass the
