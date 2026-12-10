@@ -20832,16 +20832,29 @@ reached the other verdict, and keeps both:
 1. *A read's lines* are the whole lines each of its verified file
    citations quotes, with their path, taken from the commit it read. For
    an unmet read, its unmet votes' unmet parts; for a met read, its met
-   votes' parts. An unmet read is compared only when every unmet part
-   rests on at least one such line: a part resting only on the executed
-   record, an absence claim or nothing shows no lines to compare.
+   votes' parts. Comparability is per part. A part resting only on the
+   executed record — every citation it keeps is of `RECORD` — carries
+   another check's verdict (a held-out set, a test run, a merge check),
+   which the outcome already counts: it is left out of the read's parts
+   and lines, and does not stop the rest being compared. An unmet read is
+   compared only when every other unmet part rests on at least one file
+   line, and at least one does: a part resting on an absence claim, an
+   unchanged claim or nothing shows no lines to compare (#1094: an unmet
+   read's two parts quoted lines byte-identical on four commits, its third
+   restated a held-out set's failure from the record, and the read was
+   never compared).
 2. *Two reads split on the same lines* when one is unmet and the other met,
    every unmet line is present, byte-identical and whole, in its file at
-   both reads' commits, and the met read's votes quote at least one of
-   those lines. They read the same code and disagreed on it. A met that
-   rests only on other lines — new code elsewhere that answers the
-   objection — is not a split, and the newer read stands. A commit that
-   cannot be read is a changed one.
+   both reads' commits, and — when the two commits' trees differ — the
+   met read's votes quote at least one of those lines. They read the same
+   code and disagreed on it. A met that rests only on other lines of a
+   different tree — new code elsewhere that answers the objection — is not
+   a split, and the newer read stands. Two reads of one tree read
+   identical code: there is no other code for the met read to have seen,
+   so whatever lines each quoted, their disagreement is a reading of the
+   task (#1094: the ratchet's read and the re-check's read of one commit,
+   met then unmet, the met quoting two other lines of the same function).
+   A commit that cannot be read is a changed one.
 3. *A split is one intent question* (§11 source (f)): the item, the unmet
    parts with their quoted lines, and the met read's evidence; does the
    task require the run not to do what those lines do, so the code must
@@ -33756,8 +33769,10 @@ the evidence, and its answer is applied by code:
    - **(f) Delivery-judge reads that split on unchanged lines** (§8 *Reads
      that split on unchanged lines are a reading of the task, asked once*).
      One read of a required item is unmet and another met, the unmet votes'
-     quoted lines are byte-identical at both reads' commits, and the met
-     votes quote them too. The question: does the task require the run not
+     quoted lines (a part resting only on the executed record left out) are
+     byte-identical at both reads' commits, and — unless the two reads are
+     of one tree, and so of the same code — the met votes quote them too.
+     The question: does the task require the run not
      to do what those lines do, so the code must change? — with the item,
      the unmet parts and their lines, and the met read's evidence. `yes`
      makes the item unmet on every later read where those lines stand,

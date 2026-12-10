@@ -8860,6 +8860,22 @@ the first fails (`assert [0] == []`: unmet, nobody asked). With the
 `_ratchet_settle_splits` call removed all 4 fail; with its brought-in-lines
 check removed 1 fails (the `yes` on a line that stood at the start).
 
+`tests/test_reading_split_same_tree.py` (4 tests; DESIGN §8 *Reads that
+split on unchanged lines are a reading of the task, asked once*, rules 1-2,
+#1094), through the real `_delivery_judge_unmet` over a real git tree, only
+`claude_p` and the resolver's checkout (`_intent_reading`) stubbed: an unmet
+3-of-3 read, then a met read of the same commit quoting only another line,
+is one `split` question ("Both reads are of the same code."), and its `no`
+keeps the next 2-of-3 unmet draw on that commit met with no second resolver
+call; on different trees the same met read asks nothing; an unmet read with a
+file-line part and a part citing only `RECORD` keeps the record part in the
+detail's `unmet_parts` but not in `item_reads`, whose `lines` are the file
+line, and a later met read is one question whose context and text carry no
+record line; a read resting only on the record compares nothing. Before the
+fix 2 of 4 fail (the same-commit and record-part cases). With the
+`_same_tree` branch of `_reads_split` removed 1 fails (the same-commit case);
+with `_judge_read`'s record-only skip removed 1 fails (the record-part case).
+
 `tests/test_falsifier_reading_settled.py` (23 tests; DESIGN §8 *A
 confirmed probe's reading is the task's to settle*, #699, #760, #883), through the real
 `_run_delivery_detection` and `_falsify_items`: the falsifier's payload
