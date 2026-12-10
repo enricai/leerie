@@ -189,8 +189,9 @@ def test_one_rule_for_every_toolchain(leerie, monkeypatch, tmp_path, cfg,
 @pytest.mark.parametrize("worker", ["implementer", "falsifier"])
 def test_no_other_worker_is_denied_the_axes(leerie, monkeypatch, tmp_path,
                                             worker):
-    """The implementer's prompt has it lint before committing, and no worker
-    but the conformer is handed the measurement."""
+    """The implementer's prompt has it lint before committing, and a call
+    with no measurement handed is not bounded (a delivery re-drive's
+    implementer session is: `tests/test_redrive_whole_axis_bound.py`)."""
     root = _repo(tmp_path, JS)
     argv, prompt = _spawn(leerie, monkeypatch, root, schema_key=worker)
     rules = _deny_rules(argv)

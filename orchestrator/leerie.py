@@ -38712,6 +38712,8 @@ def _tools_reach_bash(allowed_tools: str) -> bool:
 # deny: exact-text rules for the bare forms, the PreToolUse hook for every
 # other spelling and every breadth, and a paired notice.
 
+# Handed the measurement in every call; a session handed it otherwise
+# passes `claude_p(measured=True)` (`_redrive_session`).
 WHOLE_AXIS_WORKERS = frozenset({"conformer"})
 WHOLE_AXIS_AXES = ("build", "lint", "test")
 # Far above a targeted run (the median subtask touches one source file), far
@@ -38720,7 +38722,8 @@ WHOLE_AXIS_SELECTION_MAX = 20
 WHOLE_AXIS_NOTICE = (
     "this repo's build, lint and test commands ({cmds}) are the "
     "orchestrator's to run over the repository: it measures them itself, "
-    "and any result it hands you is in `BLT_RESULTS:`. A run of one of them "
+    "and any result it hands you is in `BLT_RESULTS:` or in its note to "
+    "you. A run of one of them "
     "that reaches about the axis's breadth is denied to you, in any "
     "spelling: the bare command or with flags only; operands reaching more "
     "than {max} files (a directory counts every file beneath it, a glob "
@@ -40489,8 +40492,8 @@ def _strip_canonical_suite_commands(plans: list[dict],
 def _worker_guard(allowed_tools: str, repo_root: str | Path,
                   state_data: dict, *, worker: str | None = None,
                   read_revisions: list[str] | None = None,
-                  test_run_roots: Mapping[str, str | Path] | None = None
-                  ) -> dict:
+                  test_run_roots: Mapping[str, str | Path] | None = None,
+                  measured: bool = False) -> dict:
     """The per-worker guard layers for a worker with `allowed_tools` on
     `repo_root`: `{deny, notices, settings, env}` (IMPLEMENTATION, its row).
     One owner for `claude_p` and the Fly remote integrator
@@ -40501,7 +40504,10 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     HEAD a base-tree reader's input names (`_reader_hook_payload`).
     `test_run_roots`: a workspace checkout's repositories, `{alias: root}`,
     whose test-run grant is each one's (`_test_runs_payload`); else
-    `repo_root`'s."""
+    `repo_root`'s. `measured`: the call is handed the orchestrator's
+    measurement of the tree it writes, so it gets the whole-axis bound
+    whatever its `worker` (DESIGN §9 *A conformer cannot re-run a whole
+    axis, and code enforces it*)."""
     prescribed = state_data.get("prescribed_procedure")
     # The whole-suite deny and its notice (DESIGN §9 *The whole suite is
     # orchestrator-owned*); the notice only for a worker whose tools reach
@@ -40552,12 +40558,14 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     test_runs = _test_runs_payload(
         allowed_tools,
         repo_root if test_run_roots is None else test_run_roots)
-    # A conformer cannot re-run a whole build, lint or test axis the
-    # orchestrator measured for it, by its breadth (DESIGN §9 *A conformer
+    # A worker handed the orchestrator's measurement of the tree it writes —
+    # the conformer in every call, a `measured` session otherwise (every
+    # delivery re-drive implementer session, #1080) — cannot re-run a whole
+    # build, lint or test axis, by its breadth (DESIGN §9 *A conformer
     # cannot re-run a whole axis, and code enforces it*): rules, hook and
     # notice together.
     axes = (_whole_axis_entries(repo_root, state_data)
-            if worker in WHOLE_AXIS_WORKERS
+            if (worker in WHOLE_AXIS_WORKERS or measured)
             and _tools_reach_bash(allowed_tools) else [])
     notices = [] if worker in NOTICE_FREE_WORKERS else [
         n for n in (suite_notice, _whole_axis_notice(axes),
@@ -40595,13 +40603,14 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
 
 def _workspace_guard(allowed_tools: str, st: "State", *,
                      worker: str | None = None,
-                     read_revisions: list[str] | None = None) -> dict:
+                     read_revisions: list[str] | None = None,
+                     measured: bool = False) -> dict:
     """`_worker_guard` of a worker that reads every repository of the run:
     the union of each repository's deny rules and notices, each read under
     that repository's binding. The hook and env come from the run's state,
     the same for each, but for its test-run grant: every repository's, each
     for its own child of the checkout (`_test_runs_payload`);
-    `read_revisions` is `_worker_guard`'s."""
+    `read_revisions` and `measured` are `_worker_guard`'s."""
     roots = _workspace_roots(st.config_root)
     guards = []
     for alias, root in roots.items():
@@ -40609,7 +40618,8 @@ def _workspace_guard(allowed_tools: str, st: "State", *,
             guards.append(_worker_guard(allowed_tools, root, st.data,
                                         worker=worker,
                                         read_revisions=read_revisions,
-                                        test_run_roots=roots))
+                                        test_run_roots=roots,
+                                        measured=measured))
     return {**guards[0],
             "deny": ",".join(dict.fromkeys(
                 g["deny"] for g in guards if g["deny"])),
@@ -40712,6 +40722,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                    db_required: bool = False,
                    read_revisions: list[str] | None = None,
                    extra_reads: Sequence[str | Path] = (),
+                   measured: bool = False,
                    _suppress_capture: bool = False) -> dict:
     """Run one headless Claude Code worker and return its validated
     structured output.
@@ -40735,6 +40746,11 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     (`_test_db_argv(require=True)`). `db_key` names that database (default
     `sid`): a re-ask of a worker passes its first call's, so the database it
     gets is the one that worker's self-check names (#855).
+
+    `measured`: this call is handed the orchestrator's measurement of the
+    tree it writes, so `_worker_guard` bounds its build, lint and test runs
+    by breadth whatever its `schema_key` (DESIGN §9 *A conformer cannot
+    re-run a whole axis, and code enforces it*; `_redrive_session` sets it).
 
     `resume_session`, when set, continues that CLI session (`--resume`) with
     `user_prompt` as the next turn instead of starting a fresh one — the
@@ -40907,11 +40923,13 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # without its notice (#292: deny alone ended 2/2 replayed workers
     # `blocked`) and no call site can drift from another.
     guard = (_workspace_guard(allowed_tools, st, worker=schema_key,
-                              read_revisions=read_revisions) if repoless
+                              read_revisions=read_revisions,
+                              measured=measured) if repoless
              else _worker_guard(allowed_tools,
                                 getattr(st, "repo_root", os.getcwd()),
                                 st.data, worker=schema_key,
-                                read_revisions=read_revisions))
+                                read_revisions=read_revisions,
+                                measured=measured))
     hook_settings = guard["settings"]
     if guard["env"]:
         env_extra = {**guard["env"], **(env_extra or {})}
@@ -102546,7 +102564,13 @@ def _redrive_session(members: list[str], *, label: str,
     `label` (the one the self-check's config names, `_test_db_target(st,
     staging, label)`), and with `bin_dir` (the self-check's) that `bin/`
     first on its `PATH` and its directory's grant."""
-    kw: dict = {"notes_id": members[0], "db": db, "db_key": label}
+    # `measured`: every re-drive session is handed the ratchet's, merge
+    # checks' and CI's results in its note, and staging is measured again
+    # after the round — the whole-axis bound goes with the session, so no
+    # round or re-ask of it falls outside (DESIGN §9 *A conformer cannot
+    # re-run a whole axis, and code enforces it*, #1080).
+    kw: dict = {"notes_id": members[0], "db": db, "db_key": label,
+                "measured": True}
     if bin_dir:
         kw["env_extra"] = {"PATH": bin_dir + os.pathsep
                            + os.environ.get("PATH", "")}
