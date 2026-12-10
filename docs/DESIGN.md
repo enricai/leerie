@@ -30609,14 +30609,30 @@ Both answers to the claim are checked, and every claim is decided once
 and until this rule only one was checked: `incorrect` went to the
 adjudication, while `holds` kept the defect on the round's word alone, with
 or without a quote, and vetoed every other way out — the adjudication of an
-`incorrect` included. So a `holds` answer is evidence only when its quote,
-whitespace-normalised, is in the file the defect's `file` names on the tree
-that ships (in a file of that tree for a defect with no `file`): a `holds`
-whose quote is not there is no answer, the defect is unanswered, and the
-code exits apply to it as to any unanswered defect. That is no location
-check of the kind #972 removed from `incorrect`: what still has a defect is
-the defect's own code, so a quote of it is in its file, while a fix may be
-anywhere. The claim "the code does not have it" has more than one source:
+`incorrect` included. So a `holds` answer is evidence only when its quote is
+the code where the defect is, on the tree that ships (#1063): found there,
+whitespace-normalised, standing on a line of the defect's location in the
+file its `file` names. That location is its typed lines, carried from the
+tree of the judgment that holds it to the tree that ships through the diff
+between them (a line before a changed run keeps its number, one after it
+shifts, one inside it becomes that run's new lines), and the lines on which
+the verified review quotes it was found on stand there. A defect with a
+`file` and no lines is located by its file alone, one with no `file` by any
+file of that tree. A `holds` whose quote is elsewhere — absent from the
+file (#979), or present only away from the defect's lines, as a name or a
+signature is — is no answer, the defect is unanswered, and the code exits
+apply to it as to any unanswered defect. That is no location check of the
+kind #972 removed from `incorrect`: what still has a defect is the defect's
+own code, so a quote of it is at its location, while a fix may be anywhere.
+Every claim that a quote proves code has or lacks something is checked where
+it claims to be, never as "this string is somewhere". Measured (#1063,
+leerie 0.113.248): in one run's last re-decision three of four residual
+defects stayed on `holds` answers quoting a function's signature about 3000
+lines from the defect, and the bare left side of a call; a kept round had
+replaced one defect's cited line, and the final conformer had found the
+whole case passing. In another, every `holds` of the last re-decision quoted
+a bare function name, and two of those defects had been fixed by kept
+rounds. The claim "the code does not have it" has more than one source:
 the round's own `incorrect`, and a kept re-drive group's typed `fixed`,
 `already_fixed` or `not_reproduced` answer to that defect's key (a group
 rolled back since is not one: its change is gone). Each goes to the one
