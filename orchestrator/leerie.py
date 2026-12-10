@@ -722,7 +722,7 @@ STATE_FIELDS = (
     "task", "started_at", "finished_at",
     "waves", "completed_waves", "subtask_status",
     # unavailable_steps: step -> the roadmap stage that delivers it, for each
-    # step a run of several repositories does not run (`_record_unavailable`).
+    # step not run (none is recorded since delivery at N>1).
     # unverified_couplings: [[provider, consumer], …], the cross-repo
     # dependencies of the schedule nothing links in such a run.
     # unverified_links: {consumer: {tree key: {tree id: [provider, …]}}},
@@ -15856,28 +15856,6 @@ def _multi_repo() -> bool:
     """True when the launcher listed more than one repository. Needs no
     alias, so a host seam of one repository may ask."""
     return "," in os.environ.get(REPO_ALIASES_ENV, "")
-
-
-def _workspace_delivers(st: "State") -> bool:
-    """True when the run has the one repository every step is delivered for.
-    Each stage boundary of a run of several decides on it once, at the step's
-    call site (IMPLEMENTATION §0.5 *Stage 2: the boundary at N>1*)."""
-    return len(_repo_aliases()) == 1
-
-
-def _record_unavailable(st: "State", *steps: str, stage: int) -> None:
-    """Record in `unavailable_steps` the steps a run of several repositories
-    does not run, each with the roadmap stage that delivers it (DESIGN §6
-    *The workspace*, *N>1 before stages 4–5*): never run against one
-    repository for the workspace, and never recorded as passed."""
-    record = st.data.setdefault("unavailable_steps", {})
-    new = [s_ for s_ in steps if s_ not in record]
-    if not new:
-        return
-    record.update({s_: stage for s_ in new})
-    st.save()
-    log(f"  not run for a run of several repositories (stage {stage}, not "
-        f"delivered), recorded unavailable: {', '.join(new)}")
 
 
 def _require_workspace_contract() -> None:
@@ -53696,13 +53674,6 @@ def _stale_verdict_reason(verdict: str, tree: object, shipping: str) -> str:
             f"({shipping[:12]}): not measured there")
 
 
-# The reason a run of several repositories with commits is never `done`
-# until delivery for several repositories is (stage 4).
-MULTI_REPO_UNDELIVERED_REASON = (
-    "delivery for more than one repository is not delivered (stage 4): "
-    "nothing was pushed and no PR was opened")
-
-
 def _acceptance_outcome_reasons(st: State, acc: object,
                                 keyed: Callable[[object, str, str], str],
                                 where: str) -> list[str]:
@@ -53985,11 +53956,6 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
         pairs = list(st.data.get("unverified_couplings") or [])
         pairs += [p for p in _unlinked_shipping_pairs(st) if p not in pairs]
         reasons += [_coupling_line(pair) for pair in pairs]
-    if any_commits and not _workspace_delivers(st):
-        # Nothing of a run of several repositories is delivered (stage 4):
-        # the change is measured, never `done` (IMPLEMENTATION §0.5 *Stage
-        # 3*, **The outcome at N>1**).
-        reasons.insert(0, MULTI_REPO_UNDELIVERED_REASON)
     if reasons:
         outcome = "unconverged"
     elif not any_commits:
@@ -119172,8 +119138,7 @@ async def _compose_pr_for_a_push_chosen_after_finalize(
     fallback body and nothing would read a title written now (review round
     26, I1).
     """
-    # A run of several repositories opens no PR (stage 4).
-    if no_push or not _workspace_delivers(st):
+    if no_push:
         return
     run_json = _read_run_json_sidecar(st.run_dir / "run.json") or {}
     if _run_json_any(run_json, "pushed_at") or run_json.get("pr_title"):
@@ -119499,47 +119464,54 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # the moment that string is reworded. A state-only predicate was tried and
     # rejected — it identifies neither run, because `05f65221` recorded no
     # `dropped_subtasks` at all (its subtasks completed on a prior attempt).
-    if not _workspace_delivers(st):
-        await _finalize_workspace_run(st, no_verify, caps, models, efforts)
+    branch = _compute_run_branch(st.run_id)
+    bases: dict[str, str | None] = {}
+    changed: dict[str, bool] = {}
+    for alias in _repo_aliases():
+        with _bound_repo(alias):
+            base = _diff_base(st)
+            bases[alias] = base
+            changed[alias] = True
+            if base:
+                # In the run's own repository, from the commit the run
+                # branch was cut from (DESIGN §6 *The run's own
+                # repository*) — not `leerie_dir`, the STATE root, which
+                # is no git repository: the count would fail there and
+                # the check would silently never fire.
+                ahead = await _run_proc(
+                    ["git", "--git-dir", str(_run_repo(st)), "rev-list",
+                     "--count", f"{base}..{branch}"])
+                if ahead.returncode != 0 and _multi_repo():
+                    # Never read as "unchanged".
+                    die(f"finalize failed: cannot count the commits of "
+                        f"{branch} in repository {alias}: "
+                        f"{ahead.stderr.strip()}")
+                changed[alias] = not (ahead.returncode == 0
+                                      and ahead.stdout.strip() == "0")
+    if not any(changed.values()):
+        _finish_no_work_run(
+            st,
+            {"<finalize>": (
+                "every subtask completed, but the run branch carries no "
+                "commits beyond its base — the deliverables were already "
+                "present on the base tree or landed by an earlier attempt")},
+            headline=("phase 6: run branch is empty — nothing to push; "
+                      "recording the no-work terminal state"),
+            reset_plan_state=False)
+        # The run's worktrees, after the terminal state (DESIGN §6
+        # *Removing a finished run's trees never holds back its outcome*).
+        await _cleanup_run_worktrees(st)
         return
-    working_branch = st.repo_get("working_branch")
-    base = _diff_base(st)
-    if base:
-        # In the run's own repository, from the commit the run branch was
-        # cut from (DESIGN §6 *The run's own repository*) — not
-        # `leerie_dir`, the STATE root, which is no git repository: the
-        # count would fail there, the `returncode == 0` guard below would
-        # fail open, and the check would silently never fire.
-        ahead = await _run_proc(
-            ["git", "--git-dir", str(_run_repo(st)), "rev-list", "--count",
-             f"{base}..{_compute_run_branch(st.run_id)}"])
-        if ahead.returncode == 0 and ahead.stdout.strip() == "0":
-            _finish_no_work_run(
-                st,
-                {"<finalize>": (
-                    f"every subtask completed, but the run branch carries no "
-                    f"commits beyond {working_branch or base} — the deliverables were "
-                    "already present on the base tree or landed by an earlier "
-                    "attempt")},
-                headline=("phase 6: run branch is empty — nothing to push; "
-                          "recording the no-work terminal state"),
-                reset_plan_state=False)
-            # Then the run's worktrees, as on the successful path below.
-            # `_finish_no_work_run`'s own docstring says it skips
-            # `cleanup.sh` because a no-work run has no subtask branches to
-            # drop — true of its PLANNING-time callers, false here: this run
-            # executed its waves, so every subtask's worktree exists. Without
-            # this the run would leak one full checkout per subtask (18 in
-            # the largest corpus run), invisibly, since `.leerie/` is
-            # gitignored. After the terminal state, never before it (DESIGN
-            # §6 *Removing a finished run's trees never holds back its
-            # outcome*).
-            await _cleanup_run_worktrees(st)
-            return
-    proc = await _run_script("finalize.sh", st.run_id,
-                             *([base] if base else []), st=st)
-    if proc.returncode != 0:
-        die(f"finalize failed (run branch is intact): {proc.stderr.strip()}")
+    for alias in _repo_aliases():
+        if not changed[alias]:
+            continue
+        with _bound_repo(alias):
+            base = bases[alias]
+            proc = await _run_script("finalize.sh", st.run_id,
+                                     *([base] if base else []), st=st)
+            if proc.returncode != 0:
+                die(f"finalize failed in repository {alias} (run branch "
+                    f"is intact): {proc.stderr.strip()}")
     # Stamp the finalize phase ONLY after finalize.sh confirms the run
     # branch is non-empty. The `die()` above sets `finished_at` via the
     # SystemExit handler for fetch_branch discovery; if `current_phase`
@@ -119564,8 +119536,10 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # Report-only (DESIGN §8 *Existing tests the run changed are listed in
     # the PR*): measured once, base to final tree, after the outcome is
     # decided and read by nothing that decides. Fail-open.
-    if base:
-        await _store_tracked_test_report(st, base)
+    for alias in _repo_aliases():
+        if bases[alias] and changed[alias]:
+            with _bound_repo(alias):
+                await _store_tracked_test_report(st, bases[alias])
     # Only now, the outcome decided: what is still unmet, as the held-out
     # tests that show it (DESIGN §6 *What is still unmet when the run ends
     # is shown as tests the reader can run*).
@@ -119689,91 +119663,6 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
             "runs_commands: " + ", ".join(
                 f"{sid} ({len(w)})" for sid, w in sorted(_unrun.items())))
     _log_run_weight(tel, st)
-
-
-async def _finalize_workspace_run(st: "State", no_verify: bool,
-                                  caps: dict | None = None,
-                                  models: dict[str, str] | None = None,
-                                  efforts: dict[str, str | None] | None = None
-                                  ) -> None:
-    """`phase_finalize` of a run of several repositories, past its
-    wave-completion gate: each repository's run branch is counted and
-    verified in its own run repository, nothing is pushed, and the outcome
-    claims no verified delivery (IMPLEMENTATION §0.5 *Stage 2: the boundary
-    at N>1*)."""
-    branch = _compute_run_branch(st.run_id)
-    bases: dict[str, str] = {}
-    changed: dict[str, bool] = {}
-    for alias in _repo_aliases():
-        with _bound_repo(alias):
-            base = _diff_base(st)
-            if not base:
-                die(f"finalize failed: no base commit is recorded for "
-                    f"repository {alias}")
-            ahead = await _run_proc(
-                ["git", "--git-dir", str(_run_repo(st)), "rev-list", "--count",
-                 f"{base}..{branch}"])
-            if ahead.returncode != 0:
-                # Never read as "unchanged".
-                die(f"finalize failed: cannot count the commits of {branch} "
-                    f"in repository {alias}: {ahead.stderr.strip()}")
-            bases[alias] = base
-            changed[alias] = ahead.stdout.strip() != "0"
-
-    def _list_repositories() -> None:
-        for alias in _repo_aliases():
-            log(f"  {alias}: run branch {branch} in run repository "
-                f"{_operator_path(_run_repo_path(st.run_dir, alias))}"
-                + ("" if changed[alias] else " — unchanged"))
-        log("  nothing was pushed and no PR is opened: delivery for more "
-            "than one repository is not delivered (stage 4)")
-
-    _record_unavailable(st, "delivery", stage=4)
-    # Each repository's dependency capture (DESIGN §6½), as a run of one
-    # repository's finalize records its own.
-    await _best_effort_capture_deps(st, caps, models, efforts, "finalize")
-    if not any(changed.values()):
-        _finish_no_work_run(
-            st, {"<finalize>": ("every subtask completed, but no repository's "
-                                "run branch carries a commit beyond its base")},
-            headline=("phase 6: every run branch is empty — recording the "
-                      "no-work terminal state"),
-            reset_plan_state=False)
-        await _cleanup_run_worktrees(st)
-        _list_repositories()
-        return
-    for alias in _repo_aliases():
-        if changed[alias]:
-            with _bound_repo(alias):
-                proc = await _run_script("finalize.sh", st.run_id,
-                                         bases[alias], st=st)
-                if proc.returncode != 0:
-                    die(f"finalize failed in repository {alias} (run branch "
-                        f"is intact): {proc.stderr.strip()}")
-    # Only after every finalize.sh passed, as in a run of one.
-    st.data["current_phase"] = "phase 6: finalize"
-    st.save()
-    outcome = _decide_outcome(st, any_commits=True)
-    st.data["finished_at"] = now()
-    st.save()
-    _record_run_push_choice(st, True, finished_at=st.data["finished_at"],
-                            no_verify=no_verify, branch=branch)
-    # The trees only after the terminal state (DESIGN §6 *Removing a
-    # finished run's trees never holds back its outcome*).
-    await _cleanup_run_worktrees(st)
-    try:
-        _record_run_health(st)
-    except Exception as e:
-        log(f"run-health: non-fatal error ({e}); continuing")
-    log(f"done ({outcome}) — {len(st.data.get('subtask_status', {}))} "
-        f"subtasks, {len(st.data.get('waves', []))} waves, "
-        f"{st.data.get('worker_count', 0)} worker invocations.")
-    _list_repositories()
-    unreviewed = st.data.get("unreviewed_subtasks") or []
-    if unreviewed:
-        log(f"note — {len(unreviewed)} subtask(s) completed WITHOUT a "
-            f"conformance review: {', '.join(sorted(unreviewed))}")
-    _log_run_weight(st.data.get("telemetry", {}), st)
 
 
 # =========================================================================
@@ -120012,9 +119901,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             if _acceptance_operator_pending(st.data):
                 _redecide_finished_run(
                     st, "the operator accepted held-out case(s)")
-            host = ("host launcher will push + open PR"
-                    if _workspace_delivers(st) else
-                    "nothing is pushed for a run of several repositories")
+            host = "host launcher will push + open PR"
             log(f"run already completed at {st.data['finished_at']} — "
                 f"nothing to resume ({host})")
             await _compose_pr_for_a_push_chosen_after_finalize(
@@ -122229,10 +122116,6 @@ def main() -> int | None:
                     _write_run_json(st.run_dir,
                                     pr_base_branch=args.pr_base_branch)
             st.save()
-    if not _workspace_delivers(st) and not args.no_push:
-        args.no_push = True
-        log("no push: delivery for more than one repository is not "
-            "delivered (stage 4)")
     caps["strict_conformer"] = bool(args.strict_conformer)
     # Every read of a sticky choice is from here on, so it reads the value
     # the run uses (`tests/test_run_choices_on_resume.py` holds this by rule).
