@@ -78,6 +78,12 @@ def test_the_no_work_falsifier_leaves_a_regression_item_out(
 
     async def head(_p):
         return "h" * 40
+
+    async def untyped(**kw):
+        # The typing that runs first types nothing: every part observable.
+        assert kw["schema_key"] == "observability_judge"
+        return {"items": []}
+    monkeypatch.setattr(leerie, "claude_p", untyped)
     monkeypatch.setattr(leerie, "_falsify_items", fals)
     monkeypatch.setattr(leerie, "_ensure_planning_worktree", nothing)
     monkeypatch.setattr(leerie, "_judgment_cwd", lambda _st: tmp_path)
