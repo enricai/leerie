@@ -3788,9 +3788,13 @@ SET_OBJECTION_UNDECIDED = ("abstained", "moot")
 # *One claim, one decision*), never taken on the fixer's word. `withheld` is
 # a fix made and left uncommitted because it breaks a case leerie enforces:
 # the orchestrator's question, so its group is re-asked to commit it
-# (`_withheld_change_gate`, DESIGN §8 rule 4; #1067).
+# (`_withheld_change_gate`, DESIGN §8 rule 4; #1067). `in_run_test` names
+# lines of a test this run wrote as the fault: also the orchestrator's
+# question, asked of those lines before the defect is handed again
+# (`_redrive_run_test_defect_decisions`, DESIGN §8 *A defect located in a
+# test the run wrote is a question about that test*; #1108).
 REDRIVE_DEFECT_ANSWERS = ("fixed", "already_fixed", "not_reproduced",
-                          "withheld", "not_attempted")
+                          "withheld", "in_run_test", "not_attempted")
 REDRIVE_DEFECT_CLAIMS = ("fixed", "already_fixed", "not_reproduced")
 
 # The contradiction judge (DESIGN §8 *Delivery re-drive* rule 4, *A pinned
@@ -4376,6 +4380,11 @@ SCHEMAS: dict[str, dict] = {
                                    "enum": list(REDRIVE_DEFECT_ANSWERS)},
                         "quote": {"type": "string"},
                         "ran": {"type": "string"},
+                        # With `in_run_test`: the lines of the run's test
+                        # at fault (#1108).
+                        "test_file": {"type": "string"},
+                        "start_line": {"type": "integer"},
+                        "end_line": {"type": "integer"},
                     },
                 },
             },
@@ -95415,6 +95424,143 @@ async def _redrive_judged_run_licence(st: "State", caps: dict, models: dict,
     return out
 
 
+def _redrive_run_test_site(repo: str | Path, base: str, head: str,
+                           path: str, lo: object, hi: object,
+                           globs: list[str] | None = None) -> dict | None:
+    """`{file, start_line, end_line}` when `path` is a test the run added —
+    test-shaped (`_is_test_file`), absent at the run's `base`, present at
+    `head` — and `lo` a line of it (an int ≥ 1; `hi` below it, or no int,
+    reads as `lo`); else None (DESIGN §8 *A defect located in a test the run
+    wrote is a question about that test*; #1108). Paths and line numbers
+    only, every language."""
+    path = os.path.normpath(path) if path else ""
+    if not base or not path or type(lo) is not int or lo < 1:
+        return None
+    hi = hi if type(hi) is int and hi >= lo else lo
+    if (not _is_test_file(path, globs)
+            or _redrive_exists_at(repo, base, path)
+            or not _redrive_exists_at(repo, head, path)):
+        return None
+    return {"file": path, "start_line": lo, "end_line": hi}
+
+
+def _redrive_in_run_test_answer(rec: dict, key: str
+                                ) -> tuple[str, object, object] | None:
+    """The test file and lines of the latest group's `in_run_test` answer to
+    solution defect `key` (`defect_answers`, rounds then groups in order),
+    kept or rolled back alike: its fixer's typed claim that the fault is in
+    a test this run wrote (#1108). None when no group gave one."""
+    got = None
+    for rd in rec.get("rounds") or []:
+        for ge in (rd.get("groups") or []) if isinstance(rd, dict) else []:
+            a = ((ge.get("defect_answers") or {}).get(key)
+                 if isinstance(ge, dict) else None)
+            if (isinstance(a, dict) and a.get("answer") == "in_run_test"
+                    and a.get("test_file")):
+                got = (str(a["test_file"]), a.get("start_line"),
+                       a.get("end_line"))
+    return got
+
+
+def _redrive_run_test_defect_question(d: dict, site: dict, text: str,
+                                      items: Iterable[str] = ()) -> str:
+    """The intent question for a solution defect located in lines of a test
+    the run wrote (`site`, `_redrive_run_test_site`), read rather than
+    measured (DESIGN §8 *A defect located in a test the run wrote is a
+    question about that test*; #1108): the defect in words, the lines'
+    text and every required item's words. Does handling the defect require
+    those lines to change — no if they assert what any required item
+    requires."""
+    words = _redrive_defect_words({
+        "defect_kind": d.get("kind"), "where": d.get("where"),
+        "concrete_case": d.get("concrete_case"),
+        "why": d.get("why_ships_a_defect")})
+    listed = [str(t)[:300] for t in items][:20]
+    lines = (f"line {site['start_line']}" if site["start_line"]
+             == site["end_line"] else
+             f"lines {site['start_line']}-{site['end_line']}")
+    return ("The latest review of this run's whole change found a solution "
+            f"defect, {words}, located at {lines} of `{site['file']}` — a "
+            "test this run itself wrote earlier, not a test the repository "
+            "had at the run's base. Those lines read:\n"
+            + text[:2000] + "\n"
+            + ("The task's required items: "
+               + "; ".join(f"({k}) \"{t}\"" for k, t in enumerate(listed))
+               + ". " if listed else "")
+            + "Does handling this defect require these lines of the test the "
+            "run wrote to change, so that they agree with the code the task "
+            "requires? Answer no if these lines assert what the task "
+            "requires — for any required item. The statement this question "
+            "is about — the one whose task_asks you state — is the behaviour "
+            "these lines of the test the run wrote assert.")
+
+
+async def _redrive_run_test_defect_decisions(st: "State", caps: dict,
+                                             models: dict, efforts: dict,
+                                             rec: dict, head: str
+                                             ) -> dict[str, dict]:
+    """Each open solution defect located in a test the run added — by its
+    typed location (`_defect_location`), else by its fixer's `in_run_test`
+    answer (`_redrive_in_run_test_answer`) — decided by the intent resolver
+    before it is handed (DESIGN §8 *A defect located in a test the run
+    wrote is a question about that test*; #1108): `{key: {file,
+    start_line, end_line, intent_qid, intent_decision}}`, written to
+    `rec["run_test_defects"]`. `yes` licenses its lines
+    (`_redrive_located_test_licence`), `no` hands it with the test as the
+    contract; an open question stops as `_redrive_judged_run_licence`'s
+    does, and a defect whose question is still open is handed to no group.
+    The question's id is over the key, the path, the lines and their text
+    at `head`, so it is asked once while they stand."""
+    got = _final_defects_record(st)
+    rows = got[0].get("residual_defects") if got else None
+    if not rows:
+        rec["run_test_defects"] = {}
+        return {}
+    repo = _run_repo(st)
+    base = _diff_base(st) or ""
+    globs = resolve_test_file_globs(st.repo_root)
+    texts = [_item_text_parts(it)[0]
+             for it in st.data.get("required_items") or []]
+    # Only what `open_defects()` would hand is asked about.
+    closed = set(rec.get("defects_driven") or []) | _redrive_conflicted(rec)
+    out: dict[str, dict] = {}
+    for d in rows or []:
+        if not isinstance(d, dict):
+            continue
+        key = _solution_defect_key(d)
+        if key in closed or key in out:
+            continue
+        site = await asyncio.to_thread(_redrive_run_test_site, repo, base,
+                                       head, *_defect_location(d), globs)
+        if site is None:
+            said = _redrive_in_run_test_answer(rec, key)
+            if said:
+                site = await asyncio.to_thread(_redrive_run_test_site, repo,
+                                               base, head, *said, globs)
+        if site is None:
+            continue
+        whole = (await asyncio.to_thread(_git_blob_text, repo, head,
+                                         site["file"]) or "").splitlines()
+        text = "\n".join(whole[site["start_line"] - 1:site["end_line"]])
+        digest = hashlib.sha256("\0".join(
+            (key, site["file"], str(site["start_line"]),
+             str(site["end_line"]), text)).encode()).hexdigest()[:8]
+        qid = (f"intent-run-test-defect-"
+               f"{key.removeprefix('solution-defect-')}-{digest}")
+        dec = await resolve_intent_conflict(
+            st, qid, _redrive_run_test_defect_question(d, site, text, texts),
+            {"defect": key, **site, "form": "run"}, caps, models, efforts)
+        if dec is None:
+            _stop_for_intent_questions(st)
+            dec = _intent_decision(st, qid)
+        log(f"  run-test defect: {key} at {site['file']}:"
+            f"{site['start_line']}-{site['end_line']}, a test this run "
+            f"added: intent question {qid}: "
+            f"{dec or 'open — handed to no group'}")
+        out[key] = {**site, "intent_qid": qid, "intent_decision": dec}
+    rec["run_test_defects"] = out
+    return out
+
 def _redrive_judged_run_note(licensed: list[tuple[str, dict]],
                              files: dict[str, str],
                              defects: Iterable[dict] = ()) -> str:
@@ -95959,7 +96105,9 @@ def _redrive_defect_answers(raw: object, live: list[dict]
     group was handed (`live`) and whose `answer` is in
     `REDRIVE_DEFECT_ANSWERS`, as `{answer, quote?, ran?}` (DESIGN §8
     *Delivery re-drive* rule 1, *A fixer answers every defect it is handed,
-    typed*; #979). Nothing in it is trusted: `fixed` alone makes the group
+    typed*; #979) — an `in_run_test` one only with the test file and lines
+    it names, kept as `test_file`, `start_line`, `end_line` (#1108).
+    Nothing in it is trusted: `fixed` alone makes the group
     an attempt (`_redrive_defect_attempts`), and the claims are decided by
     the re-decision's adjudication (`_redrive_defect_claims`)."""
     handed = {n["key"] for n in live if n.get("kind") == "solution_defect"}
@@ -95972,9 +96120,20 @@ def _redrive_defect_answers(raw: object, live: list[dict]
         if (key not in handed or key in out
                 or answer not in REDRIVE_DEFECT_ANSWERS):
             continue
+        site: dict = {}
+        if answer == "in_run_test":
+            # Its lines are what the orchestrator's question reads (#1108):
+            # an answer naming none names nothing to decide.
+            f = str(a.get("test_file") or "").strip()
+            lo, hi = a.get("start_line"), a.get("end_line")
+            if not f or type(lo) is not int or lo < 1:
+                continue
+            site = {"test_file": os.path.normpath(f)[:500], "start_line": lo,
+                    "end_line": hi if type(hi) is int and hi >= lo else lo}
         out[key] = {"answer": answer,
                     **{k: str(a[k])[:1200] for k in ("quote", "ran")
-                       if str(a.get(k) or "").strip()}}
+                       if str(a.get(k) or "").strip()},
+                    **site}
     return out
 
 
@@ -100634,11 +100793,14 @@ def _redrive_licensed_test_files(repo: str | Path, pre_sha: str,
 def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
                                   post_sha: str, notes: Iterable[dict]
                                   ) -> list[str]:
-    """The files a group may change because a process item's located note
-    it was handed cites lines in them, sorted — read only by the run-added
-    test rule, so only a test file's entry matters (DESIGN §8 *No re-drive
-    round changes a test the run added*, *Delivery re-drive* rule 2): the
-    verdict named those lines as the code at fault. A cited path counts
+    """The files a group may change because a process item's located note,
+    or a solution defect whose run-test lines the intent resolver decided
+    must change (`run_test`, `change_to_agree`; #1108), it was handed cites
+    lines in them, sorted — read only by the run-added test rule, so only a
+    test file's entry matters (DESIGN §8 *No re-drive round changes a test
+    the run added*, *Delivery re-drive* rule 2, *A defect located in a test
+    the run wrote is a question about that test*): a judgment named those
+    lines as the code at fault. A cited path counts
     when it is still present at `post_sha` and every hunk of
     `pre_sha`..`post_sha` in it (`git diff -U0`, old-side line numbers, read
     at `pre_sha`) lies inside one cited range — a changed line within it, an
@@ -100647,10 +100809,20 @@ def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
     numbers only, every language."""
     ranges: dict[str, list[tuple[int, int]]] = {}
     for n in notes:
-        if (not isinstance(n, dict) or n.get("kind") != "unmet_item"
-                or not n.get("process")):
+        if not isinstance(n, dict):
             continue
-        for x in (n.get("locations") or [])[:_REDRIVE_LOCATIONS_MAX]:
+        if n.get("kind") == "unmet_item" and n.get("process"):
+            cited = (n.get("locations") or [])[:_REDRIVE_LOCATIONS_MAX]
+        elif (n.get("kind") == "solution_defect"
+              and isinstance(n.get("run_test"), dict)
+              and n["run_test"].get("decision") == "change_to_agree"):
+            rt = n["run_test"]
+            cited = [{"path": rt.get("file"),
+                      "start_line": rt.get("start_line"),
+                      "end_line": rt.get("end_line")}]
+        else:
+            continue
+        for x in cited:
             if not isinstance(x, dict) or not x.get("path"):
                 continue
             s_, e_ = x.get("start_line"), x.get("end_line")
@@ -104057,6 +104229,13 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                     {"read_it": f"git diff {c['pre_sha']} {c['commit']}",
                      "reported_fixed": c["reported_fixed"]}
                     for c in n["redecision_changes"]]
+            rt_ = n.get("run_test")
+            if isinstance(rt_, dict):
+                # Its location is a test the run wrote, decided (#1108).
+                e_["run_test"] = {"test_file": rt_.get("file"),
+                                  "start_line": rt_.get("start_line"),
+                                  "end_line": rt_.get("end_line"),
+                                  "decision": rt_.get("decision")}
             if n.get("introduced_by"):
                 e_["introduced_by"] = [
                     {"round": a["round"], "group": a["group"],
@@ -104198,9 +104377,25 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "case and the task, keep what holds, and commit the fix on "
             "your tree, where it is measured like any change. If that "
             "change also edits a test this run wrote, take its production "
-            "change only and leave the test as it is: the case it then "
+            "change only and leave the test as it is — but its edit of the "
+            "lines a `run_test` entry decided `change_to_agree` names, "
+            "which you may take too: the case it then "
             "breaks is adjudicated against the defect, never a reason to "
             "leave the fix uncommitted.")
+    if any(isinstance(n.get("run_test"), dict) for n in notes
+           if n["kind"] == "solution_defect"):
+        # DESIGN §8 *A defect located in a test the run wrote is a question
+        # about that test* (#1108).
+        parts.append(
+            "RUN-WRITTEN TEST LINES: a solution_defect with `run_test` is "
+            "located at `start_line`-`end_line` of `test_file`, a test this "
+            "run itself wrote, and what those lines must do was decided "
+            "from the task. `change_to_agree`: those lines are the code at "
+            "fault — change them, and nothing else in that file, to agree "
+            "with the code the task requires, and fix the production code "
+            "where the defect needs it too. `keep_what_it_asserts`: those "
+            "lines assert what the task requires — fix the production code "
+            "so they hold, and do not change that file.")
     if any(n.get("redecision_changes") for n in notes
            if n["kind"] == "control_regression"):
         parts.append(
@@ -104290,7 +104485,10 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "`not_reproduced` — you could not make its concrete case fail; "
             "`ran` what you ran and `quote` the code you read; "
             "`withheld` — you made a change that fixes it and left it "
-            "uncommitted because it breaks a case; `not_attempted` — you "
+            "uncommitted because it breaks a case; `in_run_test` — its "
+            "fault is in lines of a test this run wrote that you may not "
+            "change; name them in `test_file`, `start_line` and `end_line`, "
+            "and leerie decides whether they change; `not_attempted` — you "
             "did not work on it. Answer what you did, "
             "not what you hoped: only `fixed` counts as an attempt, and "
             "every answer that the code does not have the defect is checked "
@@ -104451,6 +104649,12 @@ def _redrive_note(notes: list[dict], *, rnd: int,
            "and nothing else in that file"
            if any(n["kind"] == "unmet_item" and n.get("process")
                   and n.get("locations") for n in notes) else "")
+        + ("; but where a kind=solution_defect entry's `run_test` is "
+           "`change_to_agree`, its lines of such a file are the code at "
+           "fault: change them, and nothing else in that file"
+           if any(n["kind"] == "solution_defect"
+                  and (n.get("run_test") or {}).get("decision")
+                  == "change_to_agree" for n in notes) else "")
         + ". Done "
         "means every listed case passes" + (" with the command above" if selfcheck else "")
         + ", every listed item is met, and no test that passes on this tree "
@@ -108457,6 +108661,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             n = _redrive_defect_note_paired(rec, n)
             if n is None:
                 continue
+            # A defect located in a test the run added is a question about
+            # that test, decided before it is handed: undecided, no group
+            # may close it, so none is handed it (#1108).
+            rt = (rec.get("run_test_defects") or {}).get(key)
+            if isinstance(rt, dict):
+                decision = _RUN_CASE_DECISIONS.get(rt.get("intent_decision"))
+                if decision is None:
+                    continue
+                n["run_test"] = {"file": rt["file"],
+                                 "start_line": rt["start_line"],
+                                 "end_line": rt["end_line"],
+                                 "intent_qid": rt["intent_qid"],
+                                 "decision": decision}
             # A kept attempt the judgment after it found did not fix this
             # defect is handed on with it (rule 1; #763).
             tried = _redrive_defect_attempts(rec, key)
@@ -108541,6 +108758,17 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         _save()
         await _redecide_every_repository(leerie_dir, st, caps, models,
                                          efforts)
+        await decide_run_tests()
+
+    async def decide_run_tests() -> None:
+        # A defect the judgment located in a test the run added is decided
+        # before it is handed, on the tree the next group starts from
+        # (DESIGN §8 *A defect located in a test the run wrote is a question
+        # about that test*; #1108).
+        await _redrive_run_test_defect_decisions(
+            st, caps, models, efforts, rec,
+            await _branch_head_sha(str(staging)))
+        _save()
 
     def never_handed(notes: list[dict]) -> bool:
         return _redrive_never_handed(notes, rec["evidence_handed"],
@@ -108847,6 +109075,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             seen_keys.update(f"{n['item_index']}:{k}" for n in items_open
                              for k in n.get("evidence_keys") or ())
             checks_open = open_checks()
+            # A fixer's `in_run_test` answer, and the earlier groups'
+            # commits, are this round's start (#1108).
+            await decide_run_tests()
             defects_open = open_defects()
             base_forms_open = open_base_forms()
             keep_both_open = open_keep_both()

@@ -773,8 +773,14 @@ check out is driven again as `other`, with the reason.
   has it; `quote` the exact code there that shows so), `not_reproduced`
   (you could not make its concrete case fail; `ran` what you ran, `quote`
   the code you read), `withheld` (you made a change that fixes it and left
-  it uncommitted because it breaks a case) or `not_attempted` (you did not
-  work on it). Say it here, not only in `summary`: only `fixed` counts as
+  it uncommitted because it breaks a case), `in_run_test` (its fault is in
+  lines of a test this run wrote, which you may not change: name them in
+  `test_file`, `start_line` and `end_line`, and leerie decides whether
+  they change) or `not_attempted` (you did not work on it). A defect with
+  `run_test` is located in a test this run wrote and already decided:
+  `change_to_agree` lets you change those lines and nothing else in that
+  file; `keep_what_it_asserts` means fix the code so they hold. Say it
+  here, not only in `summary`: only `fixed` counts as
   an attempt at the defect, and every answer that the code does not have
   the defect is checked independently on the tree that ships, never taken
   on your word. A change that fixes a defect is committed even when it

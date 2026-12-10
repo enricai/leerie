@@ -19082,8 +19082,12 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    the code it read), `withheld` (it made a change that fixes it, found
    that change breaks a case leerie enforces — a held-out case, a case of
    a test this run wrote, a case an existing test pins — and left it
-   uncommitted), or `not_attempted`. Only an answer to a key the group was
-   handed, of one of those five, is kept; its words are never read.
+   uncommitted), `in_run_test` (its fault is in lines of a test this run
+   wrote, named by `test_file`, `start_line` and `end_line`, which no round
+   may change unlicensed: the question of *A defect located in a test the
+   run wrote is a question about that test*, never an attempt; #1108), or
+   `not_attempted`. Only an answer to a key the group was
+   handed, of one of those six, is kept; its words are never read.
    `withheld` is not an answer that ends the defect's turn: whether a fix
    may break such a case is the orchestrator's question, never the
    fixer's, for a defect exactly as for a probe (rule 4, *A fixer that
@@ -20141,6 +20145,56 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    again without undoing what the round restored. Only a case past the cap
    or a question left open is handed on undecided, and its note promises
    no judgment.
+
+   *A defect located in a test the run wrote is a question about that
+   test.* The rules above reach a run-written case only through a measured
+   failure: a group's commit breaks it, a ratchet sees it. A solution
+   defect the latest judgment located in the run's own test reaches no
+   measurement at all when the test's runner is forbidden, or when nothing
+   runs the case; and a defect is handed to fix, never to change a test the
+   run added (*No re-drive round changes a test the run added*). Measured
+   on a run of leerie on its own repository (0.113.261 → 0.113.267, issue
+   #1108): the task forbade running the test runner; a kept round removed a
+   launcher literal a run-written test pinned, and the shipping-tree
+   re-decision then reported, at that test's line, that the test fails
+   against the run's own launcher. That defect was handed three times;
+   each fixer answered `not_attempted`, saying the fix belongs in the stale
+   test, which it may not change, and each re-decision's own change, which
+   rewrote the test, could be adopted for its production change only. The
+   one fix every fixer and every re-decision agreed on was the one no round
+   could keep, and the run was headed to end `unconverged` on it. The fact
+   that decides it
+   is typed: the defect's `file` is a test the run added (test-shaped by the
+   repository's test globs, `_is_test_file`; absent at the run's base;
+   present on the tree the re-drive works on) and its `line` (to `line_end`)
+   cites lines of it. Whether a measurement saw a case fail does not matter.
+   So before such a defect is handed, its lines go to the intent resolver
+   with the defect (its kind, where, concrete case and why it ships a
+   defect), the cited lines' text and every required item's words: does
+   handling the defect require these lines of the run's test to change —
+   no if they assert what any required item requires
+   (`_redrive_run_test_defect_decisions`, at the re-drive's start, after
+   each re-decision and at each round's start; the question's id is over
+   the defect's key, the path, the lines and their text, so it is asked once
+   while they stand). It is answered by reading, so a forbidden runner does
+   not stop it. `yes` licenses the cited lines exactly as a located
+   process note's `locations` do: the defect is handed with them
+   (`run_test`, `change_to_agree`), and a round whose every hunk in that
+   file lies inside them and leaves the file in place is no breach
+   (`_redrive_located_test_licence`), its re-decision's change to them a
+   candidate to adopt whole. `no` hands the defect as a fix to the code
+   with the test as its contract (`keep_what_it_asserts`): the run's test
+   asserts what the task requires. An open question is asked of the
+   operator like every intent question (§11), and until it is decided the
+   defect is handed to no group: a key no group may close is never handed
+   round after round. A fixer handed a defect located elsewhere that finds
+   its fault in a run-written test says so in a typed answer of its own,
+   `in_run_test`, naming the test file and the lines (rule 1, *A fixer
+   answers every defect it is handed, typed*): it is no attempt, and when
+   those lines are in a test the run added the same question is asked of
+   them before the defect is handed again. No cap is added; the rule reads
+   paths, line numbers, the repository's test globs and a judged verdict,
+   the same for every language.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
@@ -25061,7 +25115,12 @@ that the round leaves in place is not counted
 (`_redrive_located_test_licence`); a change outside the cited lines, or a
 deletion, still is. That keeps the reason above: a round can rewrite only
 what the verdict cited as wrong, never an assertion the verdict did not
-name, and the item is judged again on the tree it leaves (#685). A third
+name, and the item is judged again on the tree it leaves (#685). The same
+licence holds for the lines a handed solution defect is located at in a
+run-added test file once the intent resolver answered that handling the
+defect requires them to change (*A defect located in a test the run wrote
+is a question about that test*, #1108): there too a judgment found the
+test's own lines at fault. A third
 change is not counted: the layout of a run-added test file that a red
 merge check's diagnostics, handed to the group in its note, name. The
 check's own located output says the fault is in the run's test (import
@@ -25099,7 +25158,8 @@ files of its own and change the tests the repository already had (those
 are measured in their base form and listed in the PR); the run's own tests
 are what the run's change was checked against, and a re-drive round fixes
 the code, never them — but the lines a located note cites as the code at
-fault, above. A fix
+fault, or a solution defect decided `change_to_agree` is located at, above.
+A fix
 that needs a run test changed is rolled back with its reason named, which
 the next round reads; at worst the run ends `unconverged`, never `done` on a
 weakened test.

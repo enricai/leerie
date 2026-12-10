@@ -15569,3 +15569,40 @@ A short message, one whose frame is within the cut, one naming no frame and
 one naming only another file's frame are the plain cut. Mutations:
 `_case_message` reverted to the plain cut — 7 of the 8 fail; the JUnit
 frame file not passed to it — 1 fails.
+
+## A defect located in a test the run wrote is a question about that test (#1108)
+
+A run on leerie's own repository whose task forbade the test runner: a kept
+re-drive round removed a literal the run's own test pinned, and the
+shipping-tree re-decision reported, at that test's line, that it fails against
+the run's code. Every fixer answered `not_attempted` (the fix belongs in a test
+the round may not change), a round that did change it was rolled back as a
+change to a test the run added, and no measurement ever saw the case fail, so
+the run-case intent question was never asked.
+`tests/test_redrive_defect_in_run_test.py` (9 tests) drives the real
+`_run_delivery_redrive` on the #753 World
+(`tests/test_redrive_solution_defect_outranks_run_test.py::_defect_world`:
+real git, the real re-decision, group loop, added-test rule and rollback);
+stubbed are `claude_p` (implementer, intent resolver) and the ratchet's
+failing-test IDs, which never report the run's test failing. Pinned by value:
+a defect whose typed `file`/`line` is a run-added test is asked about once,
+by its lines' text and concrete case, before any group is handed it; `yes`
+hands it with `run_test` `change_to_agree`, the note's RUN-WRITTEN TEST LINES
+and carve-out, and the group that rewrites those lines is kept
+(`added_test_breach == []`, the test changed at its `post_sha`); `no` hands it
+`keep_what_it_asserts` and the same rewrite is rolled back as a breach; an
+unsettled question exits `EXIT_NEEDS_ANSWERS` with no implementer called, and
+one left open on a terminal hands the defect to no group; a fixer's
+`in_run_test` answer (kept with its lines, rolled back with its rewrite) gets
+the same question asked of those lines, whose `yes` lets round 2 rewrite
+them and be kept. Pure: `_redrive_run_test_site` takes only a test absent at
+the base and present at the head with an int line; the licence reads only a
+`change_to_agree` defect's cited lines; `_redrive_defect_answers` keeps an
+`in_run_test` answer only with its file and line; the note shows a
+decided `run_test` and lets a `redecision_changes` candidate's edit of
+`change_to_agree` lines be taken, and without one leaves it out. All 9 fail on
+`origin/main` (the branch's test file run against main's code; the `yes`
+test's group shows `added_test_breach == ["src/parse.test.ts (a test this run
+added)"]`). Mutations: the licence's solution-defect branch removed — 3 fail;
+an undecided defect handed anyway — 1 fails; the decision step reading no
+rows — 5 fail; the `in_run_test` answer ignored — 1 fails.
