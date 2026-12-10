@@ -68,7 +68,9 @@ def _redrive(leerie, tmp_path, monkeypatch, *, read_sec: float,
         return {"verdicts": [{
             "item_index": 1, "met": False, "evidence": "the guard is gone",
             "evidence_files": ["src/a.ts"],
+            # It answers the item's one checklist entry, its text.
             "parts": [{"requirement": REQUIREMENT, "kind": "static",
+                       "checklist_index": 0,
                        "status": "unmet", "cites": [
                            {"path": "src/a.ts", "line_start": line,
                             "line_end": line, "quote": "// no guard"},

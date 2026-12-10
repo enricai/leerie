@@ -69752,6 +69752,19 @@ def _test_outcome_parts(it: object) -> list[str]:
             and c.get("part") in parts]
 
 
+def _test_outcome_only_item(it: object) -> bool:
+    """An item that declares parts, every one a test outcome
+    (`_test_outcome_parts`): no judge owns any part of it
+    (`_delivery_checklist` gives it no entry), so, like a whole
+    `_test_id_diff_item`, the failing-test-ID diff alone settles it (DESIGN
+    §8 *The ratchet reads an item on its declared parts*, #1014)."""
+    if not isinstance(it, dict):
+        return False
+    declared = {p for p in it.get("parts") or []
+                if isinstance(p, str) and p.strip()}
+    return bool(declared) and declared <= set(_test_outcome_parts(it))
+
+
 def _test_outcome_unknown_reason(diff: dict, tree_sha: str | None) -> str:
     """Why the B* diff `diff` cannot settle "no existing test newly fails"
     on `tree_sha` as met, or "" when it can: met needs a diff of this very
@@ -92171,17 +92184,55 @@ def _ratchet_read_recorded_sec(st: "State") -> float | None:
             and not isinstance(sec, bool) else None)
 
 
+def _ratchet_owned_verdict(v: dict, entries: list[dict]) -> dict:
+    """A ratchet judge's verdict `v` read from the parts its item owns: those
+    answering an entry of the item's checklist `entries`
+    (`_delivery_checklist`) by `checklist_index`, never a part typed
+    `test_outcome` (DESIGN §8 *The ratchet reads an item on its declared
+    parts*, #1014). A part the judge adds, or one answering no entry,
+    is dropped (`parts_not_owned`): a predicted test failure, whatever kind
+    the judge gives it, is the failing-test-ID diff's. With parts dropped,
+    `met` is read from the owned parts left alone: False when one is unmet,
+    True when every one is met, else None — no vote, since its `met: false`
+    may rest only on a dropped part. With none dropped, every part met makes
+    it met (a verdict is the reading of its typed parts, #669). A verdict
+    that came with no parts is unchanged."""
+    parts = v.get("parts")
+    if not isinstance(parts, list):
+        return v
+    owned = {e.get("checklist_index") for e in entries if isinstance(e, dict)}
+    rest = [p for p in parts if isinstance(p, dict)
+            and p.get("kind") != "test_outcome"
+            and isinstance(p.get("checklist_index"), int)
+            and not isinstance(p.get("checklist_index"), bool)
+            and p["checklist_index"] in owned]
+    out = dict(v)
+    if len(rest) != len(parts):
+        out.update(parts=rest, parts_not_owned=len(parts) - len(rest),
+                   met=(False if any(p.get("status") == "unmet"
+                                     for p in rest)
+                        else True if rest and all(p.get("status") == "met"
+                                                  for p in rest)
+                        else None))
+    elif rest and all(p.get("status") == "met" for p in rest):
+        out["met"] = True
+    return out
+
+
 def _ratchet_judge_candidates(normalized: list[dict],
                               prior: dict[int, str]) -> list[int]:
     """The prior met items the ratchet's judge may read: those code does not
     settle — no `untouched_paths`, no `_item_passing_command` — and no ID
-    diff types `execution` (`_test_id_diff_item`); the verifiability
-    classifier then keeps its `in_tree` ones."""
+    diff types `execution` (`_test_id_diff_item`, `_test_outcome_only_item`:
+    no part of it is a judge's, DESIGN §8 *The ratchet reads an item on its
+    declared parts*); the verifiability classifier then keeps its `in_tree`
+    ones."""
     return [i for i in sorted(prior)
             if not (isinstance(normalized[i].get("untouched_paths"), list)
                     and normalized[i]["untouched_paths"])
             and _item_passing_command(normalized[i]) is None
-            and not _test_id_diff_item(normalized[i])]
+            and not _test_id_diff_item(normalized[i])
+            and not _test_outcome_only_item(normalized[i])]
 
 
 async def _ratchet_read(st: "State", caps: dict, models: dict,
@@ -92231,7 +92282,11 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
     commit after the group (`_judge_checkout`) — as the tree the items are
     re-verified on."""
     for p, pack in enumerate(packs):
-        entries = [{"item_index": i, "item": normalized[i]["item"],
+        # The delivery judge's entry for each item: its checklist less its
+        # test-outcome parts, those parts named (DESIGN §8 *The ratchet
+        # reads an item on its declared parts*, #1014).
+        checklists = {i: _delivery_checklist(normalized[i]) for i in pack}
+        entries = [{**_delivery_item_entry(normalized[i], i, checklists[i]),
                     "prior_verified_evidence": prior.get(i, "")}
                    for i in pack]
         user_prompt = "\n\n".join([
@@ -92266,7 +92321,8 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
                 model=models.get("delivery_ratchet", MODEL_DEFAULT),
                 effort=efforts.get("delivery_ratchet"),
                 sid=f"delivery_ratchet-{label}-p{p}-s{k}")
-            return {v["item_index"]: _drop_test_outcome_parts(v)
+            return {v["item_index"]: _ratchet_owned_verdict(
+                        v, checklists[v["item_index"]])
                     for v in (smp or {}).get("verdicts")
                     or [] if isinstance(v, dict)
                     and v.get("item_index") in allowed}
@@ -93192,7 +93248,8 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
         out["untouched"].append({"item_index": i, **v})
         if not v["met"]:
             regressed.add(i)
-    typed = {i for i in rest if _test_id_diff_item(normalized[i])}
+    typed = {i for i in rest if _test_id_diff_item(normalized[i])
+             or _test_outcome_only_item(normalized[i])}
     kinds = (await _ratchet_verifiability(st, caps, models, efforts)
              if set(rest) - typed else {})
     if kinds is not None:

@@ -191,10 +191,15 @@ def test_the_ratchet_judge_sees_prior_evidence_and_the_round_diff(
     assert up.index("TASK:") < i_items < i_diff
     listed = json.loads(up[up.index("[", i_items):up.rindex("]", 0, i_diff)
                            + 1])
+    # The delivery judge's entry for each item, its one checklist entry the
+    # item's text (it declares no parts), and its prior evidence (DESIGN §8
+    # *The ratchet reads an item on its declared parts*, #1014).
     assert listed == [
-        {"item_index": 0, "item": ITEMS[0]["item"],
+        {"item": ITEMS[0]["item"], "source_ref": "S1", "item_index": 0,
+         "checklist": [{"checklist_index": 0, "part": ITEMS[0]["item"]}],
          "prior_verified_evidence": "calc.py cites item 0"},
-        {"item_index": 1, "item": ITEMS[1]["item"],
+        {"item": ITEMS[1]["item"], "source_ref": "S2", "item_index": 1,
+         "checklist": [{"checklist_index": 0, "part": ITEMS[1]["item"]}],
          "prior_verified_evidence": "calc.py cites item 1"}]
     diff = up[i_diff:]
     assert f"git diff {start} HEAD" in diff
