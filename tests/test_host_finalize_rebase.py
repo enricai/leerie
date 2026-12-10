@@ -187,7 +187,7 @@ def test_rebased_status_advances_working_branch_and_still_pushes(tmp_path):
     bin_dir.mkdir()
     _make_stub_python3(bin_dir, _rebaser_result("rebased"))
     run_dir = _make_run(tmp_path, repo, "test-run", run_json={
-        "branch": "leerie/runs/test-run",
+        "repos": {"repo": {"branch": "leerie/runs/test-run"}},
         "working_branch": "main",
         "pr_base_branch": "main",
         "finished_at": "2026-07-31T00:00:00+00:00",
@@ -198,7 +198,7 @@ def test_rebased_status_advances_working_branch_and_still_pushes(tmp_path):
     after = json.loads((run_dir / "run.json").read_text())
     assert after["working_branch"] == "origin/main"
     # Push still happened.
-    assert after.get("pushed_at")
+    assert after["repos"]["repo"].get("pushed_at")
     assert "opened PR" in r.stderr
 
 
@@ -213,7 +213,7 @@ def test_irreconcilable_status_leaves_branches_untouched_and_folds_diagnosis(tmp
     _make_stub_python3(bin_dir, _rebaser_result(
         "irreconcilable", diagnosis=diagnosis))
     run_dir = _make_run(tmp_path, repo, "test-run", run_json={
-        "branch": "leerie/runs/test-run",
+        "repos": {"repo": {"branch": "leerie/runs/test-run"}},
         "working_branch": "main",
         "pr_base_branch": "main",
         "finished_at": "2026-07-31T00:00:00+00:00",
@@ -225,7 +225,7 @@ def test_irreconcilable_status_leaves_branches_untouched_and_folds_diagnosis(tmp
     assert "rebase not applied (irreconcilable)" in r.stderr
     after = json.loads((run_dir / "run.json").read_text())
     assert after["working_branch"] == "main"
-    assert after.get("pushed_at")
+    assert after["repos"]["repo"].get("pushed_at")
     body = pr_body_capture.read_text()
     assert "Rebase onto `main` was not applied" in body, body
     assert diagnosis in body, body
@@ -241,7 +241,7 @@ def test_failed_status_leaves_branches_untouched_and_still_pushes(tmp_path):
     _make_stub_python3(bin_dir, _rebaser_result(
         "failed", diagnosis="worker invocation error"))
     run_dir = _make_run(tmp_path, repo, "test-run", run_json={
-        "branch": "leerie/runs/test-run",
+        "repos": {"repo": {"branch": "leerie/runs/test-run"}},
         "working_branch": "main",
         "pr_base_branch": "main",
         "finished_at": "2026-07-31T00:00:00+00:00",
@@ -250,7 +250,7 @@ def test_failed_status_leaves_branches_untouched_and_still_pushes(tmp_path):
     assert r.returncode == 0, r.stderr
     after = json.loads((run_dir / "run.json").read_text())
     assert after["working_branch"] == "main"
-    assert after.get("pushed_at")
+    assert after["repos"]["repo"].get("pushed_at")
 
 
 def test_worktree_add_failure_skips_rebase_and_still_pushes(tmp_path):
@@ -283,7 +283,7 @@ exec {real_git} "$@"
 """)
     git_shim.chmod(0o755)
     run_dir = _make_run(tmp_path, repo, "test-run", run_json={
-        "branch": "leerie/runs/test-run",
+        "repos": {"repo": {"branch": "leerie/runs/test-run"}},
         "working_branch": "main",
         "pr_base_branch": "main",
         "finished_at": "2026-07-31T00:00:00+00:00",
@@ -293,7 +293,7 @@ exec {real_git} "$@"
     assert "could not create rebase worktree" in r.stderr
     after = json.loads((run_dir / "run.json").read_text())
     assert after["working_branch"] == "main"
-    assert after.get("pushed_at")
+    assert after["repos"]["repo"].get("pushed_at")
 
 
 def test_unresolvable_base_branch_skips_rebase_entirely(tmp_path):
@@ -316,7 +316,7 @@ def test_unresolvable_base_branch_skips_rebase_entirely(tmp_path):
                  "echo UNEXPECTED_PYTHON3_CALL >&2\nexit 1\n")
     p.chmod(0o755)
     run_dir = _make_run(tmp_path, repo, "test-run", run_json={
-        "branch": "leerie/runs/test-run",
+        "repos": {"repo": {"branch": "leerie/runs/test-run"}},
         "working_branch": "main",
         "pr_base_branch": "nonexistent-base",
         "finished_at": "2026-07-31T00:00:00+00:00",
@@ -339,7 +339,7 @@ def test_rebase_never_blocks_regardless_of_status(tmp_path):
         bin_dir.mkdir(parents=True)
         _make_stub_python3(bin_dir, _rebaser_result(status))
         run_dir = _make_run(tmp_path / status, repo, "test-run", run_json={
-            "branch": "leerie/runs/test-run",
+            "repos": {"repo": {"branch": "leerie/runs/test-run"}},
             "working_branch": "main",
             "pr_base_branch": "main",
             "finished_at": "2026-07-31T00:00:00+00:00",
@@ -363,7 +363,7 @@ def test_pr_diff_base_correct_after_successful_rebase(tmp_path):
     bin_dir.mkdir()
     _make_stub_python3(bin_dir, _rebaser_result("rebased"))
     run_dir = _make_run(tmp_path, repo, "test-run", run_json={
-        "branch": "leerie/runs/test-run",
+        "repos": {"repo": {"branch": "leerie/runs/test-run"}},
         "working_branch": "main",
         "pr_base_branch": "main",
         "finished_at": "2026-07-31T00:00:00+00:00",
@@ -413,7 +413,7 @@ exec /usr/bin/python3 "${{argv[@]}}"
 """)
     p.chmod(0o755)
     run_dir = _make_run(tmp_path, repo, "test-run", run_json={
-        "branch": "leerie/runs/test-run",
+        "repos": {"repo": {"branch": "leerie/runs/test-run"}},
         "working_branch": "main",
         "pr_base_branch": "main",
         "finished_at": "2026-07-31T00:00:00+00:00",

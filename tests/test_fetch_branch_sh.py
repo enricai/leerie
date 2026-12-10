@@ -40,12 +40,14 @@ for name in os.listdir(runs_dir):
         continue
     if not d.get("finished_at"):
         continue
-    if d.get("pushed_at"):
+    repos = d.get("repos") or {}
+    entries = [r for r in repos.values() if isinstance(r, dict)]
+    if entries and all(r.get("pushed_at") for r in entries):
         continue
     mtime = os.stat(rj).st_mtime
     if mtime > best_mtime:
         best_mtime = mtime
-        best = (name, d.get("branch", ""), d.get("working_branch", ""),
+        best = (name, (entries[0].get("branch") if entries else "") or "", d.get("working_branch", ""),
                 "true" if d.get("no_push") else "false")
 if best is None:
     print("ERROR: no completed unpushed run found on machine")
@@ -216,7 +218,7 @@ def test_fetch_branch_fails_when_no_completed_run(tmp_path):
     machine_runs.mkdir()
     stale_run = machine_runs / "some-run-id"
     stale_run.mkdir()
-    (stale_run / "run.json").write_text(json.dumps({"branch": "leerie/runs/some-run-id"}))
+    (stale_run / "run.json").write_text(json.dumps({"repos": {"repo": {"branch": "leerie/runs/some-run-id"}}}))
 
     fake_flyctl = _flyctl_stub(tmp_path, machine_runs, repo)
 
@@ -255,7 +257,7 @@ def test_fetch_branch_streams_bundle_and_state(tmp_path):
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-01-01T00:00:00Z",
-        "branch": run_branch,
+        "repos": {"repo": {"branch": run_branch}},
         "working_branch": "main",
     }))
     (run_dir / "state.json").write_text(json.dumps({"task": "test task"}))
@@ -327,7 +329,7 @@ def test_fetch_branch_skips_bundle_when_branch_missing(tmp_path):
     (run_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-05-31T20:00:00Z",
         "no_push": True,  # the run's push choice; NOT the bundle-skip trigger
-        "branch": run_branch,
+        "repos": {"repo": {"branch": run_branch}},
         "working_branch": "main",
     }))
     (run_dir / "state.json").write_text(json.dumps({
@@ -412,7 +414,7 @@ def test_fetch_branch_keeps_no_push_when_branch_present(tmp_path):
     (run_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-01-01T00:00:00Z",
         "no_push": True,
-        "branch": run_branch,
+        "repos": {"repo": {"branch": run_branch}},
         "working_branch": "main",
     }))
     (run_dir / "state.json").write_text("{}")
@@ -469,7 +471,7 @@ def test_fetch_branch_picks_normal_run_over_no_push(tmp_path):
     (no_push_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-05-31T19:00:00Z",
         "no_push": True,
-        "branch": f"leerie/runs/{no_push_run_id}",
+        "repos": {"repo": {"branch": f"leerie/runs/{no_push_run_id}"}},
         "working_branch": "main",
     }))
     (no_push_dir / "state.json").write_text("{}")
@@ -483,7 +485,7 @@ def test_fetch_branch_picks_normal_run_over_no_push(tmp_path):
     normal_dir.mkdir(parents=True)
     (normal_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-05-31T20:00:00Z",
-        "branch": normal_run_branch,
+        "repos": {"repo": {"branch": normal_run_branch}},
         "working_branch": "main",
     }))
     (normal_dir / "state.json").write_text("{}")
@@ -527,7 +529,7 @@ def test_fetch_branch_exports_run_id(tmp_path):
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-01-01T00:00:00Z",
-        "branch": run_branch,
+        "repos": {"repo": {"branch": run_branch}},
         "working_branch": "main",
     }))
     (run_dir / "state.json").write_text("{}")
@@ -569,7 +571,7 @@ def _make_run_fixture(
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({
         "finished_at": "2026-01-01T00:00:00Z",
-        "branch": run_branch,
+        "repos": {"repo": {"branch": run_branch}},
         "working_branch": "main",
     }))
     (run_dir / "state.json").write_text("{}")
