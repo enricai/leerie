@@ -1166,6 +1166,14 @@ STATE_FIELDS = (
     # "fpa..."}}, one status per base rerun that produced a report. Absent
     # until a base rerun is kept.
     "base_rerun_memo",
+    # The same history of B* final reruns, per final tree (DESIGN §9, the
+    # final-side paragraph of *A base rerun's outcome is kept*): {final_key:
+    # {test-id: "fpa..."}}. Absent until a final rerun is kept.
+    "final_rerun_memo",
+    # Complete B* verdicts by the whole question (DESIGN §9 *A B* question
+    # already answered is not asked again*): {verdict_key: {test-id:
+    # {verdict, per_id, messages}}}. Absent until a verdict is kept.
+    "bstar_verdict_memo",
     # Per commit, the exit code of each required item's `passing_command`
     # (DESIGN §8 *Code settles what code can*): one run per commit and
     # command, whichever pass reads the item there.
@@ -62776,18 +62784,108 @@ def _record_base_verdict(st: "State", memo_key: str,
         st.save()
 
 
+def _final_rerun_memo_key(final_tree_sha: str, cmd: str,
+                          replace: tuple[tuple[str, str], ...],
+                          remove_final: tuple[str, ...]) -> str:
+    """Key of a final tree's kept B* reruns (DESIGN §9, the final-side
+    paragraph of *A base rerun's outcome is kept*): everything that
+    determines a candidate's final rerun — the committed tree measured, the
+    test command, the substitutions in order and the final side's removals
+    as a set."""
+    payload = json.dumps(
+        {"final_tree": final_tree_sha, "cmd": cmd,
+         "replace": [list(p) for p in replace],
+         "remove_final": sorted(remove_final)},
+        sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _bstar_verdict_memo_key(base_sha: str, final_tree_sha: str, cmd: str,
+                            replace: tuple[tuple[str, str], ...],
+                            remove_base: tuple[str, ...],
+                            remove_final: tuple[str, ...]) -> str:
+    """Key of the whole B* question (DESIGN §9 *A B* question already
+    answered is not asked again*): the base commit, the final tree, the
+    command, the substitutions and both sides' removals. Any of them
+    different is a different question."""
+    payload = json.dumps(
+        {"base_sha": base_sha, "final_tree": final_tree_sha, "cmd": cmd,
+         "replace": [list(p) for p in replace],
+         "remove_base": sorted(remove_base),
+         "remove_final": sorted(remove_final)},
+        sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+# The classes a complete paired B* confirm settles a candidate in: what
+# `_record_kept_verdicts` keeps.
+_KEPT_VERDICT_CLASSES = ("new", "pre_existing", "resource_affected")
+
+
+def _kept_verdicts(st: "State", verdict_key: str, cands: Iterable[str],
+                   pairs: int) -> dict[str, dict]:
+    """The candidates of `cands` already answered for `verdict_key` on at
+    least `pairs` finished pairs, each with its kept `{verdict, per_id,
+    messages}` (DESIGN §9 *A B* question already answered is not asked
+    again*). A verdict reached on fewer pairs than a confirm now needs
+    answers a smaller question, and is asked again."""
+    memo = st.data.get("bstar_verdict_memo")
+    kept = memo.get(verdict_key) if isinstance(memo, dict) else None
+    if not isinstance(kept, dict):
+        return {}
+    return {c: kept[c] for c in cands
+            if c in kept and kept[c]["per_id"]["final_runs"] >= pairs}
+
+
+def _record_kept_verdicts(st: "State", verdict_key: str, verdict: dict,
+                          messages: dict[str, list[str]]) -> None:
+    """Keep each candidate of `verdict` a complete confirm settled (DESIGN
+    §9 *A B* question already answered is not asked again*): `k` finished
+    pairs, every rerun with a report (`final_runs == base_runs ==
+    pairs_required`), in one of `_KEPT_VERDICT_CLASSES` — with its counts
+    and, for a `resource_affected` one, the failure messages its final
+    reruns reported (the intermittent-regression typing reads them of that
+    class only). A candidate the budget cut short, or one a rerun left
+    without a report, keeps nothing."""
+    k = int(verdict.get("pairs_required") or 0)
+    rows = verdict.get("per_id") or {}
+    add: dict[str, dict] = {}
+    for cls in _KEPT_VERDICT_CLASSES:
+        for cid in verdict.get(cls) or []:
+            row = rows.get(cid) or {}
+            if (k > 0 and row.get("final_runs") == k
+                    and row.get("base_runs") == k):
+                add[cid] = {"verdict": cls,
+                            "per_id": {f: int(row.get(f) or 0) for f in (
+                                "final_failed", "base_failed",
+                                "final_runs", "base_runs")},
+                            "messages": (list(messages.get(cid) or [])
+                                         if cls == "resource_affected"
+                                         else [])}
+    if not add:
+        return
+    memo = st.data.get("bstar_verdict_memo")
+    if not isinstance(memo, dict):
+        memo = {}
+        st.data["bstar_verdict_memo"] = memo
+    memo.setdefault(verdict_key, {}).update(add)
+    st.save()
+
+
 def _record_base_rerun(st: "State", memo_key: str, cands: Iterable[str],
-                       result: "_SideResult") -> None:
+                       result: "_SideResult", *,
+                       field: str = "base_rerun_memo") -> None:
     """Keep one base rerun that produced a report, per candidate, under
     `memo_key` (DESIGN §9 *A base rerun's outcome is kept, and a history
     that agrees is reused*): "f" failed, "p" passed, "a" absent from the
     report. Callers pass only a real rerun's `_SideResult`, never a rerun
     with no verdict or one the budget cut, so the history is measurements
-    only."""
-    memo = st.data.get("base_rerun_memo")
+    only. With `field` "final_rerun_memo", a final rerun is kept the same
+    way, under a `_final_rerun_memo_key`."""
+    memo = st.data.get(field)
     if not isinstance(memo, dict):
         memo = {}
-        st.data["base_rerun_memo"] = memo
+        st.data[field] = memo
     hist = memo.setdefault(memo_key, {})
     for c in cands:
         mark = ("f" if c in result.failing else
@@ -62797,16 +62895,19 @@ def _record_base_rerun(st: "State", memo_key: str, cands: Iterable[str],
 
 
 def _base_rerun_served(st: "State", memo_key: str, cands: Iterable[str],
-                       consumed: dict[str, int]) -> "_SideResult | None":
+                       consumed: dict[str, int], *,
+                       field: str = "base_rerun_memo"
+                       ) -> "_SideResult | None":
     """A base rerun served from the kept history instead of run (DESIGN §9
     *A base rerun's outcome is kept, and a history that agrees is
     reused*), or None when one must run: every candidate needs a history
     whose statuses all agree and a kept rerun this confirm has not used
     (`consumed`, one count per candidate for the whole confirm). Serving
     uses one kept rerun of each candidate. A mixed history is unsettled and
-    is never served."""
+    is never served. With `field` "final_rerun_memo", a final rerun is
+    served the same way."""
     cs = list(cands)
-    memo = st.data.get("base_rerun_memo")
+    memo = st.data.get(field)
     hist = memo.get(memo_key) if isinstance(memo, dict) else None
     if not cs or not isinstance(hist, dict):
         return None
@@ -62911,7 +63012,16 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     base rerun is served from that history instead when every candidate's
     kept reruns agree and one is still unused in this confirm
     (`_base_rerun_served`; DESIGN §9 *A base rerun's outcome is kept, and a
-    history that agrees is reused*). The final side is never served.
+    history that agrees is reused*). The final side is kept and served the
+    same way, under the committed tree it measures (`_view_tree_sha`,
+    `_final_rerun_memo_key`, field "final_rerun_memo"). A candidate whose
+    whole question — base, final tree, command, substitutions, both sides'
+    removals (`_bstar_verdict_memo_key`) — a complete confirm already
+    answered is read from `_kept_verdicts` and rerun on neither side, its
+    counts, and for a `resource_affected` one its failure messages, merged
+    in; each complete answer is kept
+    (`_record_kept_verdicts`; DESIGN §9 *A B* question already answered is
+    not asked again*).
 
     A caller asking only how the base reads its candidates (the run-written
     cases' base status, `_run_written_case_base_status`; DESIGN §8 *A
@@ -62942,6 +63052,21 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     # the whole call, so a sized pass resumed through a new runner never
     # reuses a kept rerun twice (DESIGN §9 *A base rerun's outcome is kept*).
     consumed: dict[str, int] = {}
+    # The committed tree the final reruns measure: what its kept reruns and
+    # kept verdicts are of (DESIGN §9 *A B* question already answered is
+    # not asked again*). A caller that supplies the final side, or keeps
+    # nothing, has none.
+    final_sha = (await _view_tree_sha(st, final_tree)
+                 if memoize and final_observed is None else None)
+    final_key = (_final_rerun_memo_key(final_sha, cmd, replace, remove_final)
+                 if final_sha else None)
+    verdict_key = (_bstar_verdict_memo_key(base_sha, final_sha, cmd, replace,
+                                           remove_base, remove_final)
+                   if final_sha else None)
+    consumed_final: dict[str, int] = {}
+    # Each candidate's failure messages from this confirm's final reruns,
+    # kept with its verdict.
+    final_messages: dict[str, list[str]] = {}
 
     async def _dispatch(cands: list[str]) -> dict:
         if not reuse:
@@ -62990,6 +63115,12 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                 async def _run(timeout: float) -> _SideResult | None:
                     if side == "final" and final_observed is not None:
                         return final_observed
+                    if side == "final" and final_key is not None:
+                        kept = _base_rerun_served(st, final_key, cs,
+                                                  consumed_final,
+                                                  field="final_rerun_memo")
+                        if kept is not None:
+                            return kept
                     files = list(units or files_default or [])
                     if side == "base":
                         if memoize:
@@ -63021,9 +63152,11 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                         replace=replace, remove=gone)
                     if got is None:
                         return None
-                    if side == "final" and messages is not None:
+                    if side == "final":
                         for cid, msg in (got.get("messages") or {}).items():
-                            messages.setdefault(cid, []).append(msg)
+                            final_messages.setdefault(cid, []).append(msg)
+                            if messages is not None:
+                                messages.setdefault(cid, []).append(msg)
                     sink = (base_reports if side == "base" else
                             final_reports)
                     if sink is not None:
@@ -63037,6 +63170,11 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                         _record_base_rerun(st, memo_key, cs, result)
                         for c in cs:
                             consumed[c] = consumed.get(c, 0) + 1
+                    if side == "final" and final_key is not None:
+                        _record_base_rerun(st, final_key, cs, result,
+                                           field="final_rerun_memo")
+                        for c in cs:
+                            consumed_final[c] = consumed_final.get(c, 0) + 1
                     return result
                 return _run
 
@@ -63073,10 +63211,17 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     all_cands = sorted(set(candidates))
     memoed = ({c for c in all_cands if _base_verdict_cached(st, memo_key, c)}
               if memoize else set())
-    rest = [c for c in all_cands if c not in memoed]
+    answered = (_kept_verdicts(
+        st, verdict_key, all_cands,
+        int(caps.get("confirm_pairs", DEFAULT_CAPS["confirm_pairs"])))
+                if verdict_key is not None else {})
+    rest = [c for c in all_cands if c not in memoed and c not in answered]
     if memoed:
         log(f"  B* {confirm_label}: {len(memoed)} candidate(s) already "
             "settled pre_existing at this base — reused, not rerun")
+    if answered:
+        log(f"  B* {confirm_label}: {len(answered)} candidate(s) already "
+            "answered for this base and tree — read, not rerun")
     # Full skip only when there was a candidate and every one is memoised:
     # the base worktree is never built. An empty candidate list keeps the
     # old path (`_dispatch([])`).
@@ -63088,6 +63233,18 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     if memoed:
         verdict["pre_existing"] = sorted(
             set(verdict.get("pre_existing") or []) | memoed)
+    if verdict_key is not None:
+        _record_kept_verdicts(st, verdict_key, verdict, final_messages)
+    for cid, kept in answered.items():
+        cls = kept["verdict"]
+        verdict[cls] = sorted(set(verdict.get(cls) or []) | {cid})
+        row = dict(kept["per_id"])
+        # Its own complete pass: what reads a pass's pairs (the
+        # intermittent-regression typing) reads the pairs it was reached on.
+        verdict.setdefault("per_id", {})[cid] = {
+            **row, "pass_pairs_run": row["final_runs"], "pass_complete": True}
+        if messages is not None and kept["messages"]:
+            messages.setdefault(cid, []).extend(kept["messages"])
     if memoize:
         _record_base_verdict(st, memo_key, verdict.get("pre_existing") or [])
     return verdict

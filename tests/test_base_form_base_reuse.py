@@ -266,8 +266,11 @@ def test_no_cross_confirm_state_leaks_into_the_next(leerie, env, observed):
 
     # With the base's history kept, the same base would be served, not rerun
     # (DESIGN §9 *A base rerun's outcome is kept*); drop it so the base side
-    # really reruns on the tree the residue is on.
+    # really reruns on the tree the residue is on. The question's kept verdict
+    # would answer it without either side (DESIGN §9 *A B* question already
+    # answered is not asked again*): drop that too.
     st.data.pop("base_rerun_memo", None)
+    st.data.pop("bstar_verdict_memo", None)
     observed.clear()
     r = _baseform(leerie, st, caps, staging, base)
     assert _changed(r) == ["t_pin"]            # unchanged despite the residue
