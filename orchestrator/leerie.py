@@ -27584,6 +27584,28 @@ STARTUP_LOGIN_REFUSALS = frozenset({
 })
 
 
+# The API error classes (the response body's `error.type`, which the CLI
+# reports as `api_error_type`) that say the gateway refused the request for
+# the credential or the account it carries. A refused login, not a worker's
+# output and not a clock (DESIGN §6 *A gateway refusal of the account is a
+# refused login*).
+GATEWAY_ACCOUNT_REFUSALS = frozenset({
+    "authentication_error",
+    "permission_error",
+})
+
+
+def _gateway_account_refusal(envelope: dict) -> bool:
+    """True when the gateway refused the request for the account: the CLI's
+    typed `api_error_type` names a class in `GATEWAY_ACCOUNT_REFUSALS`.
+    Read from the error class only — never a status or a message — so an
+    envelope naming no class keeps the numeric/marker routing. A
+    `_leerie_synthetic` envelope is leerie's own, never the gateway's."""
+    if not envelope.get("is_error") or envelope.get("_leerie_synthetic"):
+        return False
+    return envelope.get("api_error_type") in GATEWAY_ACCOUNT_REFUSALS
+
+
 def _cli_error_text(envelope: dict) -> str:
     """The CLI's own message on an error envelope: `result`, else its
     `errors` entries joined. A start the CLI refused carries no `result` and
@@ -27652,8 +27674,9 @@ def _is_terminal_auth_failure(envelope: dict) -> bool:
     the session's login actually having expired.
 
     Primary signal: a start the CLI refused for a sign-in cause
-    (`_startup_refusal` in `STARTUP_LOGIN_REFUSALS`) — the CLI's typed field,
-    not its prose. The markers are the secondary, mechanical signal, read from
+    (`_startup_refusal` in `STARTUP_LOGIN_REFUSALS`), or a gateway refusal of
+    the account (`_gateway_account_refusal`, issue #1110) — the CLI's typed
+    fields, not its prose. The markers are the secondary, mechanical signal, read from
     wherever the CLI puts its message (`_cli_error_text`: `result` or
     `errors`); "session has expired" is the refused start's own sentence."""
     if not envelope.get("is_error"):
@@ -27661,6 +27684,8 @@ def _is_terminal_auth_failure(envelope: dict) -> bool:
     if envelope.get("_leerie_synthetic"):
         return False
     if _startup_refusal(envelope) in STARTUP_LOGIN_REFUSALS:
+        return True
+    if _gateway_account_refusal(envelope):
         return True
     msg = _cli_error_text(envelope).lower()
     return ("failed to authenticate" in msg
@@ -27790,7 +27815,9 @@ def _classify_failure_kind(envelope: dict, parsed_ok: bool) -> str | None:
       (`_is_transient_transport_failure` — `terminal_reason=api_error`, null
       status, "Connection closed mid-response") is tagged
       "api_error:transport" so the telemetry taxonomy matches the retry
-      taxonomy that now backs it off; a bare is_error with no matching
+      taxonomy that now backs it off; a gateway refusal of the account
+      (`_gateway_account_refusal`, typed `api_error_type`) is
+      "api_error:auth"; a bare is_error with no matching
       numeric status and no transport signal stays "api_error".
     - "incomplete"       — the worker stopped mid-work (e.g. --max-turns);
       `terminal_reason` set and not "completed". leerie already warns on
@@ -27845,6 +27872,8 @@ def _classify_failure_kind(envelope: dict, parsed_ok: bool) -> str | None:
         # retry path now backs off as its own class) gets an "api_error:transport"
         # sub-tag. Reuse `_is_transient_transport_failure` so the telemetry and
         # retry taxonomies can never drift.
+        if _gateway_account_refusal(envelope):
+            return "api_error:auth"
         cat = _api_error_category(envelope.get("api_error_status"))
         if cat:
             return f"api_error:{cat}"

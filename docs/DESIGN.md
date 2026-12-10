@@ -10894,6 +10894,29 @@ classifier missed; a subtask was settled unconverged without a session ever
 running, its dependant was not run, and both went to the delivery re-drive. Telemetry tags the
 attempt `startup:auth` or `startup:<cause>`.
 
+**A gateway refusal of the account is a refused login, read from the CLI's
+typed fields** (issue #1110). When the gateway refuses the request for the
+credential or the account it carries, the CLI's result names the API's error
+class in `api_error_type` — the response body's `error.type`:
+`authentication_error` (the credential was refused) or `permission_error`
+(the account may not make the request — measured: a subscription the gateway
+stopped accepting, `api_error_status` 403, "Claude Code can't use your Claude
+subscription…"). Neither clears on a clock and neither is a worker's output,
+so such an envelope is a refused login (`_gateway_account_refusal`): it takes
+the terminal-auth path above — run again on the host's later login when the
+relay has one, otherwise the resumable pause, nothing decided and nothing
+finalized — and never the backoff loop, the schema retry or any verdict. It
+is read from the error class, never from a status list, a message marker or a
+per-code exemption; a rate limit (`rate_limit_error`) and the gateway's
+overload (`overloaded_error`) are other classes and keep the transient path,
+as does an envelope from a producer that names no class. In #1110 the refusal
+matched no status and no marker: every worker spent its two attempts as
+"failed schema-valid output twice: 403", the advisory review and the final
+conformance recorded that as their failure, and two runs were concluded
+unconverged and finalized — one minutes after it had met every item — where
+the same day's usage cap stopped both resumably. Telemetry tags the attempt
+`api_error:auth`.
+
 **The same refresh-vs-static distinction applies to Bedrock auth.** The
 launcher's Bedrock support defaults to AWS SSO/profile auth:
 `detect_bedrock_mode()` reads `CLAUDE_CODE_USE_BEDROCK` out of the operator's
@@ -11041,8 +11064,10 @@ overload — is **transient**: the session is fine, so retrying after
 backoff has a real chance once the window clears, handled by the existing
 auth/quota retry loop (`_is_auth_or_quota_failure`, taxonomy below). An
 expired or revoked session — "OAuth session expired," "failed to
-authenticate," "not logged in" — is **terminal**: per Anthropic's docs,
-Claude Code clears the saved credential and sends no further request at
+authenticate," "not logged in" — and a gateway refusal of the account,
+whose typed `api_error_type` is `authentication_error` or
+`permission_error` (*A gateway refusal of the account is a refused
+login*) — is **terminal**: per Anthropic's docs, Claude Code clears the saved credential and sends no further request at
 all once it detects this state, so every retry fails identically to the
 first and backoff only burns the `auth_retry_max_sec` budget for no
 benefit (see *Credential strategy* above). Terminal auth failures are

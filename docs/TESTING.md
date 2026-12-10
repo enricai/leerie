@@ -5906,6 +5906,25 @@ org_config_refused`):
 - `_is_terminal_auth_failure` decides on the typed cause when no marker
   matches the message, and reads the message from `errors`.
 
+## A gateway refusal of the account is a refused login (#1110)
+
+`tests/test_gateway_account_refusal.py` pins DESIGN §6 *A gateway refusal of
+the account is a refused login, read from the CLI's typed fields*, on the real
+`claude_p` with only `_invoke` stubbed, fed the #1110 envelope
+(`api_error_status: 403`, `api_error_type: permission_error`, `terminal_reason:
+api_error`, "Claude Code can't use your Claude subscription…"):
+
+- with no relay: `TerminalAuthFailure` carrying the CLI's message after one
+  spawn, for `permission_error`/403 and `authentication_error`/401 (main spawned
+  twice and raised "worker failed schema-valid output twice: 403");
+- with the relay staging a later login (the #949 harness): run again on it, its
+  result returned, two spawns;
+- the class decides, not the status: the same 403 with no `api_error_type`
+  keeps the schema loop (`WorkerError`, two spawns), and `rate_limit_error`/429,
+  `overloaded_error`/529 are no account refusal and keep the backoff path;
+- `_leerie_synthetic` and successful envelopes never match;
+- `_classify_failure_kind`: `api_error:auth`, and `api_error` with no class.
+
 ## A refused login is terminal only once the relay has had its chance (#949)
 
 `tests/test_refused_login_waits_for_relay.py` pins DESIGN §6 *A refused login
