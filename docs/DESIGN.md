@@ -25055,7 +25055,11 @@ that ships) and in the ratchet's execution route
 (`_ratchet_exec(base_form=True)`: every acceptance repair round and re-drive
 group that commits), before the round is rolled back for it
 (`_task_required_broken_cases`). A case with a base-form cause (above) keeps
-that route's answer, its open question asked as before.
+that route's answer, its open question asked as before. A held-out control
+case the integrated tree breaks is the same kind of pinned case and is
+judged the same way, before the acceptance gate's first repair round (*A
+held-out control case a change breaks is judged against the task before any
+repair restores it*).
 
 *The question is a contradiction, and its other side is the task's text.* A
 `task_contradiction_judge` (opus, effort high) is asked whether any
@@ -27495,6 +27499,57 @@ else; `resume` acts on it.
   carries forward. A set the audit rewrites after an acceptance is a new set
   (its scope is typed afresh), and the acceptance stays with the tests it
   named.
+
+**A held-out control case a change breaks is judged against the task before
+any repair restores it.** *Designed 2026-12-10, issue #1068.* A control case
+is pinned behaviour: written from the report at the run's own start, it
+passed there, and it states what the report did not ask to change. That is
+the same evidence as an existing test's pinned case, and a change the task
+requires can break it the same way. Until this rule it went nowhere but the
+repair. The gate repaired every failing shown case, and its note listed the
+control case beside the defect cases under "they encode the report's
+contract". In one run (0.113.252) the defect contract said a fallback must
+also run when a lookup returns the wrong thing, the integrated tree merged
+the fallback's results in, and a control case pinned "a non-empty lookup
+result is kept alone". The repair took the case for the contract, removed the
+merge and was kept. The whole-PR review then found the removal on the
+shipping tree, and the run ended `unconverged` on the defect that repair
+made.
+
+So before the gate's first repair round, every failing case of a control file
+of a measured set on the integrated tree (a regressed settled bar's set
+aside: it is the run's own work, and no task excuses it) is put to the
+`task_contradiction_judge`, exactly as a broken pinned case is (*Every broken
+pinned case is judged against the task before anything restores it*). The
+pinned file is the control file as the set holds it, since no commit of the
+repository has it; the failing line is the line of that file the runner's
+failure names; and the same checks hold the answer: a verbatim one-sentence
+`task_quote`, and a `term` in that sentence and in the failing line or the
+case's name, never a word of the file's path. A short addendum tells the judge
+the pinned file is a held-out control, not one of the repository's own. The
+verdict is kept, keyed by the file's text as well, so two sets' files of one
+name never share one.
+
+- *`exclusive`:* the task asks for a change no implementation makes while
+  the case passes. The case is recorded on its set as `task_required`, with
+  its quote, term and line. It is not repaired, not named to a repair round,
+  a re-drive fixer or a planner, not audited, and not unfinished work for any
+  reader (the run outcome, the residual, the unmet evidence, the re-drive).
+  The PR lists it under `## Held-out controls the task changes`, with the
+  line and the sentence. Like the operator's acceptance, it stays with the
+  tests it named: a set the audit rewrites drops it.
+- *Anything else* (`both_can_hold`, an unverified answer, a failed call, a
+  failure that names no line of the file): the case is a regression, repaired
+  as before.
+
+**A repair note names a control case as what it is.** A defect case encodes
+the report's contract; a control case encodes behaviour the report did not
+ask to change. The repair note lists them under separate headings: the defect
+cases as the contract to make hold, the control cases as behaviour the tree
+broke that must hold again together with the defect contract and the
+required items, never by undoing what either asks. Telling a repair that a
+control case is the contract inverts the evidence, and that is what the run
+above repaired by.
 
 **A case has one name in every tree.** A set runs in several trees: its
 validation and its scope judge in its own (`acceptance-N`,

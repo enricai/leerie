@@ -15108,3 +15108,28 @@ Run from the repository root; all exit 0 on this tree:
   `RUN_REPO_NAME` is only used with an alias suffix.
 
 The manual end-to-end scenarios were not run by the implementer of this note.
+
+## A held-out control case a change breaks is judged against the task before any repair restores it (#1068)
+
+`tests/test_heldout_control_task_required.py` (DESIGN §8 *A held-out control
+case a change breaks is judged against the task before any repair restores
+it*, *A repair note names a control case as what it is*): the real
+`_run_acceptance_gate` on a real pytest repository and run repository, whose
+integrated tree makes `add` sum (the task) and so breaks a held-out control
+case pinning the base's subtraction (`assert add(1, 1) == 0`); only
+`claude_p` is stubbed, answering by schema. With an `exclusive` answer the
+judge is called once, its prompt holding the control file as the set holds
+it, failing line 4 and the held-out addendum; no repair worker runs; the case
+is on the set's `task_required` with its line, quote and term; the measured
+failure stays recorded but is no work (`_acceptance_work_fails`) and no
+re-drive note (`_redrive_failing`); the shipped `calc.py` still sums; and the
+PR end state carries `## Held-out controls the task changes` with the case.
+With `both_can_hold` the case is repaired, named in the note under its own
+CONTROL paragraph and never under "the REPORT'S contract". A unit test pins
+the note's split, and that a note with no control case reads as before; one
+more, at two repositories (`LEERIE_REPO_ALIASES=api,web`), that the PR
+section lists each repository's case as `api/1` and `web/1`. On origin/main
+78d8d7e3e all four fail (the gate runs two repair rounds on the control
+case). Mutations: the gate's judgement call removed — 2 fail; the note's
+control branch removed — 2 fail; the excusal's task-required ids dropped —
+1 fails; the PR section reading one repository's record only — 1 fails.

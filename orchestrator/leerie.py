@@ -9654,6 +9654,7 @@ _PR_UNCONVERGED_NOT_IN_PR = (
     "These subtasks did not converge, and their own branches were not "
     "merged into this PR:")
 _OPERATOR_ACCEPTED_HEADING = "## Held-out cases accepted by the operator"
+_HELDOUT_TASK_REQUIRED_HEADING = "## Held-out controls the task changes"
 # The closing lines for the issues the task says the run fixes (DESIGN §6
 # *The PR closes the issues its task says it fixes*).
 _FIXES_HEADING = "## Issues this PR fixes"
@@ -9665,6 +9666,7 @@ _PR_END_STATE_HEADINGS: tuple[str, ...] = (
     "## Unconverged",
     _UNMET_HEADING,
     _OPERATOR_ACCEPTED_HEADING,
+    _HELDOUT_TASK_REQUIRED_HEADING,
     "## Scope reading",
     _PROBE_TRADEOFF_HEADING,
     "## Needs human verification",
@@ -9835,6 +9837,42 @@ def _pr_operator_accepted_lines(state: dict) -> list[str]:
             "the task (`leerie accept-heldout`). It was the operator's "
             "call, not leerie's: leerie measured them failing and no longer "
             "counts them as unfinished work.", "", *rows]
+
+
+def _pr_heldout_task_required_lines(state: dict) -> list[str]:
+    """The `## Held-out controls the task changes` lines: every held-out
+    control case the task-contradiction judge ruled the task requires
+    breaking (a set's `task_required`), by set, file and name, with the
+    failing line and the task's sentence (DESIGN §8 *A held-out control
+    case a change breaks is judged against the task before any repair
+    restores it*). [] when there is none."""
+    rows: list[str] = []
+    # Every repository's sets; at several, a set is named with its
+    # repository, whose indices are its own.
+    sets = [(s_, alias) for alias, holder in _acceptance_holders(state)
+            if isinstance(acc := holder.get("acceptance"), dict)
+            and isinstance(acc.get("sets"), list)
+            for s_ in acc["sets"]]
+    for s_, alias in sets:
+        if not isinstance(s_, dict):
+            continue
+        k = (s_.get("index") if alias is None
+             else f"{alias}/{s_.get('index')}")
+        for e in s_.get("task_required") or []:
+            if not isinstance(e, dict) or not isinstance(e.get("case"), str):
+                continue
+            title = e["case"].partition(" :: ")[2] or e["case"]
+            rows.append(f"- Held-out set {_pr_entry(k)}, "
+                        f"{_pr_code(e.get('file'))}: {_pr_code(title)} — "
+                        f"line {_pr_entry(e.get('line'))} fails, and the "
+                        f"task says {_pr_code(str(e.get('task_quote') or ''))}")
+    if not rows:
+        return []
+    return ["These held-out control cases pinned behaviour this run changed "
+            "because the task asks for what they contradict, as the "
+            "task-contradiction judge ruled. Leerie measured them failing, "
+            "did not restore them, and does not count them as unfinished "
+            "work.", "", *rows]
 
 
 def _pr_paths(paths: object, repo: str | None = None) -> str:
@@ -10676,6 +10714,9 @@ def _format_pr_end_state_section(state: dict) -> str:
     lines = _pr_operator_accepted_lines(state)
     if lines:
         sections.append((_OPERATOR_ACCEPTED_HEADING, lines))
+    lines = _pr_heldout_task_required_lines(state)
+    if lines:
+        sections.append((_HELDOUT_TASK_REQUIRED_HEADING, lines))
 
     lines = _pr_scope_reading_lines(state)
     if lines:
@@ -69003,6 +69044,48 @@ def _acceptance_operator_accepted(set_: dict
     return isinstance(rec.get("whole_set"), dict), ids
 
 
+def _acceptance_task_required_ids(set_: dict) -> dict[str, set[str]]:
+    """`{file: case IDs}` of `set_`'s control cases the task-contradiction
+    judge ruled `exclusive` (`set_["task_required"]`, written by
+    `_heldout_control_task_required`; DESIGN §8 *A held-out control case a
+    change breaks is judged against the task before any repair restores
+    it*): the task asks for the change that breaks them."""
+    rows = set_.get("task_required") if isinstance(set_, dict) else None
+    ids: dict[str, set[str]] = {}
+    for e in rows if isinstance(rows, list) else []:
+        if (isinstance(e, dict) and isinstance(e.get("file"), str)
+                and isinstance(e.get("case"), str)):
+            ids.setdefault(e["file"], set()).add(e["case"])
+    return ids
+
+
+def _acceptance_excused(set_: dict) -> tuple[bool, dict[str, set[str]]]:
+    """What of `set_` is not repaired, named or audited: the operator's
+    acceptance (`_acceptance_operator_accepted`) and the control cases the
+    task requires breaking (`_acceptance_task_required_ids`), as
+    `(whole set, {file: case IDs})`."""
+    whole, ids = _acceptance_operator_accepted(set_)
+    for rel, cases in _acceptance_task_required_ids(set_).items():
+        ids.setdefault(rel, set()).update(cases)
+    return whole, ids
+
+
+def _acceptance_control_file_excused(set_: dict, rel: str,
+                                     failing_cases: dict | None) -> bool:
+    """Whether failing file `rel` of `set_` is a control file whose every
+    failing case (the result's `failing_cases[rel]`) is one the task
+    requires breaking: no work, no repair, no note. A file with no
+    per-case record is never excused."""
+    if rel not in (set_.get("control_files") or []):
+        return False
+    failing = (failing_cases or {}).get(rel) if isinstance(
+        failing_cases, dict) else None
+    if not isinstance(failing, list) or not failing:
+        return False
+    return {str(c) for c in failing} <= _acceptance_task_required_ids(
+        set_).get(rel, set())
+
+
 def _acceptance_name_accepted(set_: dict, rel: str | None,
                               name: str) -> bool:
     """Whether the writer's declared case `name` (of file `rel`; any file of
@@ -69011,8 +69094,10 @@ def _acceptance_name_accepted(set_: dict, rel: str | None,
     it — a describe path and a space (jest, vitest), a module and class and
     a dot (pytest) — so a declared name matches an accepted ID whose title
     is it, or ends with it right after a character that cannot be part of
-    an identifier: leerie's own mechanical strings (DESIGN §12)."""
-    whole, ids = _acceptance_operator_accepted(set_)
+    an identifier: leerie's own mechanical strings (DESIGN §12). A control
+    case the task requires breaking counts as accepted here
+    (`_acceptance_excused`): it is not named to a repair either."""
+    whole, ids = _acceptance_excused(set_)
     if whole:
         return True
     pool = (ids.get(rel, set()) if rel is not None
@@ -69033,8 +69118,11 @@ def _acceptance_failure_unaccepted(set_: dict, result: dict) -> bool:
     not accept: a failing file with no per-case record, or a failing case ID
     outside the accepted ones. What decides a repair round and the set
     audit (DESIGN §8 *An operator accepts a held-out case the task does not
-    require*: an accepted case is not repaired)."""
-    whole, ids = _acceptance_operator_accepted(set_)
+    require*: an accepted case is not repaired) — and so does a control
+    case the task requires breaking (`_acceptance_excused`; DESIGN §8 *A
+    held-out control case a change breaks is judged against the task
+    before any repair restores it*)."""
+    whole, ids = _acceptance_excused(set_)
     if whole:
         return False
     files = result.get("failing_files") or []
@@ -69124,10 +69212,18 @@ def _acceptance_result_has_work(set_: dict, failing_files: Iterable[str],
     creates a run."""
     if _acceptance_set_broken(set_):
         return False
+    files = list(failing_files)
+    # A control file failing only on cases the task requires breaking is no
+    # work (DESIGN §8 *A held-out control case a change breaks is judged
+    # against the task before any repair restores it*).
+    kept = [rel for rel in files if not _acceptance_control_file_excused(
+        set_, rel, failing_cases)]
+    if files and not kept:
+        return False
     if _acceptance_counted_files(set_) is None:
         return True
     return any(_acceptance_file_has_work(set_, rel, failing_cases)
-               for rel in failing_files)
+               for rel in kept)
 
 
 def _acceptance_work_fails(results: list[dict], sets: list[dict]) -> bool:
@@ -71512,6 +71608,11 @@ def _acceptance_digest_lines(acc: object, head_sha: str,
             # makes no item unmet through this record either.
             verdict = ("failed — typed broken by the set audit: "
                        "settled, not unfinished work")
+        elif failing and all(_acceptance_control_file_excused(
+                set_, rel, ids) for rel in failing):
+            verdict = ("failed only on control cases the task requires "
+                       "breaking (judged against the task): not unfinished "
+                       "work")
         elif not _acceptance_result_has_work(set_, failing, ids):
             verdict = ("failed only on cases outside the report's own "
                        "scenarios (a variant set): not unfinished work")
@@ -79431,6 +79532,7 @@ def _format_acceptance_failures_section(results: list[dict],
     runner output special-cased it)."""
     by_index = {s_["index"]: s_ for s_ in sets}
     case_lines: list[str] = []
+    control_lines: list[str] = []
     import_cases: list[str] = []
     shown_fails = unnamed = False
     for r in results:
@@ -79454,6 +79556,11 @@ def _format_acceptance_failures_section(results: list[dict],
             # not say.
             if (set_.get("modes") or {}).get(rel) == "import":
                 import_cases.extend(names)
+            elif rel in (set_.get("control_files") or []):
+                # Behaviour the report did not ask to change, never its
+                # contract (DESIGN §8 *A repair note names a control case
+                # as what it is*).
+                control_lines.extend(f"  - {c}" for c in names)
             else:
                 case_lines.extend(f"  - {c}" for c in names)
     head = (f"ACCEPTANCE FAILURES (held-out acceptance gate, round {rnd} of "
@@ -79461,11 +79568,15 @@ def _format_acceptance_failures_section(results: list[dict],
             "independent tests written from the defect report alone, by "
             "workers that never saw this run's code, FAIL on this integrated "
             "tree. ")
-    if case_lines or import_cases:
+    defect_named = bool(case_lines or import_cases)
+    if defect_named or control_lines:
         head += ("You cannot see the tests or their output; the failing "
-                 "cases are named below. They encode the REPORT'S contract — "
-                 "fix the defect at its root so the contract holds in "
-                 "general. "
+                 "cases are named below. "
+                 + (("They encode the REPORT'S contract — "
+                     if not control_lines else
+                     "The defect cases encode the REPORT'S contract — ")
+                    + "fix the defect at its root so the contract holds in "
+                    "general. " if defect_named else "")
                  + ("Fitting these names will fail the recheck, which also "
                     "runs further tests you are not shown. " if held_back
                     else "Fitting these names alone does not fix the defect. "))
@@ -79493,7 +79604,15 @@ def _format_acceptance_failures_section(results: list[dict],
                      "starts with it existing and importing cleanly, and then "
                      "behaving as the report says:")
         lines.extend(f"  - {c}" for c in import_cases)
-    if (case_lines or import_cases) and unnamed:
+    if control_lines:
+        lines.append("These are CONTROL cases, not the report's contract: "
+                     "they pin behaviour the report did NOT ask to change, "
+                     "passed before this run, and fail on this tree. Make "
+                     "them hold again together with the defect contract and "
+                     "every required item — never by undoing what the "
+                     "contract or an item asks:")
+        lines.extend(control_lines)
+    if (defect_named or control_lines) and unnamed:
         # Named and unnamed failures mixed: the names are not the whole list.
         lines.append("  (other failing tests declared no case names)")
     lines.append("DEFECT CONTRACT: " + (defect_shape or "(none recorded)"))
@@ -80437,6 +80556,12 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 if "operator_accepted" in s_:
                     rw["original"]["operator_accepted"] = s_.pop(
                         "operator_accepted")
+                # As do the control cases the task requires breaking
+                # (DESIGN §8 *A held-out control case a change breaks is
+                # judged against the task before any repair restores it*).
+                if "task_required" in s_:
+                    rw["original"]["task_required"] = s_.pop(
+                        "task_required")
                 await _acceptance_scope_judge_sets(
                     task, st, caps, models, efforts, [s_])
                 _save()
@@ -81563,6 +81688,14 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                        st, caps, str(staging), sets, "gate-initial"))
         gate["initial_sha"] = head
         gate["initial"] = initial
+    # A control case the integrated tree breaks is judged against the task
+    # before any repair round can restore it (DESIGN §8 *A held-out control
+    # case a change breaks is judged against the task before any repair
+    # restores it*). Every verdict is kept, so a resume asks nothing again.
+    if _acceptance_measured(initial):
+        await _heldout_control_task_required(
+            st, caps, models, efforts, initial, sets,
+            str(gate.get("initial_sha") or ""))
     # The latest verdict with results: an errored round carries results
     # only when it committed (and was measured again); otherwise the round
     # before it still describes the tree. `final_sha` is the commit that
@@ -81582,7 +81715,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
         if _acceptance_any_fails(initial):
             log("phase 5: acceptance gate — every failing held-out case on "
                 "the integrated tree is one the operator accepted as not "
-                "required by the task; no repair")
+                "required by the task, or a control case the task requires "
+                "breaking; no repair")
     else:
         measured = _acceptance_measured(initial)
         log(f"phase 5: acceptance gate — "
@@ -94761,15 +94895,24 @@ def _redrive_failing(results: list[dict], sets: list[dict],
                                                           cases):
             continue
         bounded = _acceptance_counted_files(s_) is not None
+        excused = _acceptance_task_required_ids(s_)
         for rel in failing:
             kind = ("control" if rel in (s_.get("control_files") or [])
                     else "defect")
             if (kind == "defect" and bounded
                     and not _acceptance_file_has_work(s_, rel, cases)):
                 continue
+            # A control case the task requires breaking is no regression
+            # to restore (DESIGN §8 *A held-out control case a change
+            # breaks is judged against the task before any repair restores
+            # it*).
+            if kind == "control" and _acceptance_control_file_excused(
+                    s_, rel, cases):
+                continue
             out[f"{i}:{rel}"] = {
                 "set_index": i, "file": rel, "kind": kind,
-                "failing_cases": list(cases.get(rel) or []),
+                "failing_cases": [c for c in cases.get(rel) or []
+                                  if str(c) not in excused.get(rel, ())],
                 **({"no_case_evidence": True}
                    if rel in (r.get("no_case_evidence_files") or []) else {})}
     return out, unmeasured
@@ -101575,7 +101718,9 @@ def _task_contradiction_defect_evidence(st: "State", cid: str,
 async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                                       efforts: dict, row: dict, *,
                                       base: str, head: str,
-                                      defects: Iterable[dict] = ()) -> dict:
+                                      defects: Iterable[dict] = (),
+                                      pinned_text: str | None = None
+                                      ) -> dict:
     """One `task_contradiction_judge` verdict on a broken pinned case
     (`row`, a base-form `changed` row `{id, file, message, line}`),
     appended to `task_contradiction_verdicts` — or the one already there
@@ -101584,7 +101729,12 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     the run wrote. A case whose failure names no line of its base form
     makes no call and is `unsettled`. `defects` (the solution defects the
     group whose commit broke it was handed) and those recorded for the case
-    are its defect side (`_task_contradiction_defect_evidence`; #1001)."""
+    are its defect side (`_task_contradiction_defect_evidence`; #1001).
+    `pinned_text`: the pinned file when no commit has it — a held-out
+    control file as its set holds it (DESIGN §8 *A held-out control case a
+    change breaks is judged against the task before any repair restores
+    it*; #1068); its bytes join the key and the system prompt gets
+    `_task_contradiction_heldout.md`."""
     rel = str(row.get("file") or "")
     cid = str(row.get("id") or "")
     case = cid.split(" :: ", 1)[-1]
@@ -101593,7 +101743,8 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     verdicts = st.data.setdefault("task_contradiction_verdicts", [])
     task = str(st.data.get("task") or "")
     repo = _run_repo(st)
-    pinned = (await asyncio.to_thread(_git_blob_text, repo, base, rel)
+    pinned = (pinned_text if pinned_text is not None
+              else await asyncio.to_thread(_git_blob_text, repo, base, rel)
               if rel and base else None)
     lines = (pinned or "").splitlines()
     if (not task.strip() or pinned is None or not isinstance(n, int)
@@ -101617,6 +101768,9 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
         (cid, rel, base, line, task)
         + ((json.dumps(evidence, sort_keys=True),) if evidence else ())
         + (("defects", json.dumps(d_ev, sort_keys=True)) if d_ev else ())
+        # Two sets can hold a file of one name: the file is the case's.
+        + (("heldout", hashlib.sha256(pinned_text.encode()).hexdigest())
+           if pinned_text is not None else ())
     ).encode()).hexdigest()[:16]
     out["key"] = key
     for v in verdicts:
@@ -101654,7 +101808,10 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                               if evidence else "")
                            + ("\n\n" + _load_prompt(
                                "_task_contradiction_defects")
-                              if d_ev else "")),
+                              if d_ev else "")
+                           + ("\n\n" + _load_prompt(
+                               "_task_contradiction_heldout")
+                              if pinned_text is not None else "")),
             schema_key="task_contradiction_judge",
             cwd=_payload_only_cwd(st), allowed_tools=PAYLOAD_ONLY_TOOLS,
             max_turns=TASK_CONTRADICTION_MAX_TURNS, autonomous=False,
@@ -101734,6 +101891,81 @@ async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
         return 0
     rec["changed"], rec["task_required"] = keep, moved
     return len(rows) - len(keep)
+
+async def _heldout_control_task_required(st: "State", caps: dict,
+                                         models: dict, efforts: dict,
+                                         results: list[dict],
+                                         sets: list[dict], head: str
+                                         ) -> int:
+    """Judge every failing case of a held-out control file in `results` (a
+    gate verdict of commit `head`) against the task, before any repair
+    restores it (DESIGN §8 *A held-out control case a change breaks is
+    judged against the task before any repair restores it*; #1068): each
+    is a broken pinned case (`_task_contradiction_verdict`) whose pinned
+    file is the control file as its set holds it and whose failing line is
+    the one the runner's failure names (`failing_case_evidence`). An
+    `exclusive` case is appended to its set's `task_required` with its
+    quote, term and line; any other verdict leaves it a regression,
+    repaired. A regressed settled bar's set and a set typed broken are not
+    judged; with no base or no `head` nothing is (the cases are repaired).
+    How many were added."""
+    base = str(_diff_base(st) or "")
+    if not base or not head:
+        return 0
+    by_index = {s_.get("index"): s_ for s_ in sets if isinstance(s_, dict)}
+    added = 0
+    for r in _acceptance_measured(results):
+        set_ = by_index.get(r.get("index"))
+        if (r["passed"] or not isinstance(set_, dict) or not set_.get("dir")
+                or set_.get("settled_bar") or _acceptance_set_broken(set_)):
+            continue
+        controls = set(set_.get("control_files") or [])
+        cases = (r.get("failing_cases")
+                 if isinstance(r.get("failing_cases"), dict) else {})
+        evidence = (r.get("failing_case_evidence")
+                    if isinstance(r.get("failing_case_evidence"), dict)
+                    else {})
+        for rel in r.get("failing_files") or []:
+            if rel not in controls:
+                continue
+            done = _acceptance_task_required_ids(set_).get(rel, set())
+            todo = [str(c) for c in cases.get(rel) or []
+                    if str(c) not in done]
+            if not todo:
+                continue
+            try:
+                text = _read_beneath(Path(set_["dir"]),
+                                     Path(set_["dir"]) / rel,
+                                     limit=READ_LIMIT_TEXT).decode(
+                                         "utf-8", "replace")
+            except OSError as e:
+                log(f"  acceptance set {set_.get('index')}: control file "
+                    f"{rel} unreadable ({e}) — its failing cases are "
+                    "repaired")
+                continue
+            for cid in todo:
+                ev = (evidence.get(rel) or {}).get(cid) or {}
+                v = await _task_contradiction_verdict(
+                    st, caps, models, efforts,
+                    {"id": cid, "file": rel, "message": ev.get("message"),
+                     "line": ev.get("line")},
+                    base=base, head=head, pinned_text=text)
+                log(f"  acceptance set {set_.get('index')}: "
+                    f"task-contradiction judge on control case {cid}: "
+                    f"{v.get('status')}"
+                    + (f" ({'; '.join(v['failures'][:2])})"
+                       if v.get("failures") else "")
+                    + (f" ({v['error']})" if v.get("error") else ""))
+                if v.get("status") != "exclusive":
+                    continue
+                set_.setdefault("task_required", []).append({
+                    "file": rel, "case": cid,
+                    "task_quote": v.get("task_quote"), "term": v.get("term"),
+                    "line": v.get("line"), "key": v.get("key")})
+                added += 1
+    st.save()
+    return added
+
 
 def _set_base_form_gap(st: "State", rec: dict) -> None:
     """The "Not verified" entry for existing test files the base-form check
@@ -117774,10 +118006,14 @@ def _collect_unmet_evidence(st: "State",
             counted = ((set_.get("scope") or {}).get("counted_cases") or {}
                        if bounded else {})
             basis = r.get("failing_basis") or {}
+            excused = _acceptance_task_required_ids(set_)
             for rel in r.get("failing_files") or []:
                 if bounded and not _acceptance_file_has_work(set_, rel, fc):
                     continue
-                ids = [str(c) for c in (fc or {}).get(rel) or []]
+                if _acceptance_control_file_excused(set_, rel, fc):
+                    continue
+                ids = [str(c) for c in (fc or {}).get(rel) or []
+                       if str(c) not in excused.get(rel, ())]
                 if bounded and ids:
                     ids = [c for c in ids if c in set(counted.get(rel) or [])]
                 ev = (r.get("failing_case_evidence") or {}).get(rel) or {}
