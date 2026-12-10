@@ -14243,6 +14243,30 @@ and the count; nothing recording writes nothing. All 4 fail on origin/main
 `e96f674b3`; without the `_note_command_ended` call in `_record_command` 2
 fail, without `log()`'s reset 2.
 
+## A round names every target it was handed (#1077)
+
+A delivery re-drive group handed only a red merge check, a solution defect or
+an existing test's base-form cases opened in `rounds.ndjson` with `items: {}`,
+the final conformer listed only its axes and an acceptance repair round only
+its sets, so what drove a round could be read only from the run log.
+`tests/test_round_ledger_names_every_target.py` (9 tests) drives the real
+target builders through the real `_open_round` / `_close_round` on a real
+`State` and reads the events the save appended: a group handed a defect, a
+check, a base form and a keep-both swing opens naming all four at `fail`; kept,
+it ends with the base form and swing `pass` and the defect and check
+`unknown`, a partly restored base form and a voided swing `fail`, a rolled-back
+group every target `fail`; a case no measurement read at the end is `unknown`,
+never dropped; an acceptance round that fixed one case in a still-failing set
+shows exactly that case `fail → pass`, and one ending unmeasured reads its
+cases `unknown`; `_final_round_targets` names items, defects, checks and
+base forms and reads each but an item on the round's own commit (`unknown`
+where it was not read); and
+the real `_run_final_conformance` over a real staging worktree, its conformer
+stubbed, names round 1's handed defect in its `begin` and reads it `pass` at
+its `end`. All 9 fail on origin/main `78d8d7e3e`; with the re-drive's new
+kinds removed 4 fail, with the final conformer's round opened on its axes
+alone 1, with the acceptance round's case keys emptied 2.
+
 ## Every round leaves one begin and one end event (#716)
 
 Re-drive, held-out repair and conformance rounds left their outcome in at

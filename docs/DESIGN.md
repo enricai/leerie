@@ -35466,6 +35466,23 @@ round it happened in are then one join, by key and round, with no inference.
 Rounds per item, the kept/rolled-back ratio and the work a pause lost are
 queries over the two files.
 
+**A round names every target it was handed (#1077).** Its `begin` lists each
+one, whatever kind of evidence handed it, under the key its note already
+carries: an unmet item `item:<n>`, a held-out file `case:<set>:<file>` and,
+where the gate decides by per-case progress, each failing case
+`case:<set>:<file>::<case>`, a solution defect `defect:<key>`, a red merge
+check `check:<id>`, an existing test's base-form cases `base-form:<file>`,
+a keep-both swing `keep_both:<n>`, an axis `axis:<name>`. Its `end` names the
+same targets, each with its state on the round's commit where the settle
+read one, and `unknown` where it read none — never dropped, never carried
+from the start. A round that opens with no targets is a ledger defect: until
+#1077 a delivery re-drive group handed only a red merge check, a solution
+defect or base-form cases opened with none (26 runs; run 56b79151, 9 of 10
+groups), the final conformer listed only its axes, and an acceptance repair
+round only its sets, so a kept round that fixed cases inside a still-failing
+set read as a no-op. What drove a round and what it came to is then read
+from the ledger, never the run log.
+
 ### §12 applied — prompts are advisory, code enforces
 
 §12 governs this subsystem the same way it governs everything else:
