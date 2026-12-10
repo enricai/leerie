@@ -273,7 +273,9 @@ bare `npm test` you fire will auto-background (full suites run several
 minutes; the Bash tool's default timeout is 2), and the result is rarely
 worth the tool-call budget. Don't fire the full command in the first
 place. Lint (`pnpm lint`, `biome check`, `eslint`) is cheap (under a few
-seconds) and is fine to run scoped or full.
+seconds) and is fine to run scoped or full — unless a NOTE FROM
+ORCHESTRATOR says the build, lint and test commands are measured for you:
+then run each only on the files your change touches.
 
 **This holds even if your criteria file names the build** (e.g. a
 criterion like "`pnpm run build` passes"). That criterion is a

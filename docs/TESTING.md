@@ -4329,6 +4329,20 @@ lint run go through; one more test file in a directory tips it over
 On origin/main 14 of the 22 fail (the 8 that pass are the targeted-run and
 other-worker controls).
 
+`tests/test_redrive_whole_axis_bound.py` (4) pins that the bound follows
+the measurement, not a worker's name (#1080): the real `_redrive_drive`, and
+a real `_clean_tree_reasker` re-ask with the session's `_redrive_session`
+keywords, over the real `claude_p` (only `_invoke` stubbed) and the real
+hook, deny the incident's shape (the test runner over a glob of 30 test
+files, redirected to a scratch file), the bare test command and the lint
+script, let a two-file run through, and carry the notice; the subtask
+implementer stays unbounded; and an AST scan of `orchestrator/leerie.py`
+requires every `claude_p` / `_clean_tree_reasker` call with
+`schema_key="implementer"` outside `_run_implementer` and `_settle_subtask`
+to take `_redrive_session`'s keywords, which carry `measured=True`. With
+`measured` dropped from `_redrive_session` 3 of the 4 fail; with
+`_worker_guard` ignoring `measured` 2 fail.
+
 ## Pre-push preflight probe
 
 `tests/test_prepush_preflight.py` (25) covers `host_prepush_preflight`, the

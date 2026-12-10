@@ -28810,9 +28810,10 @@ existed. Only a deny before the command runs prevents that one.
 
 So every conformer call — the per-subtask rounds and the final pass, which
 the orchestrator measures around each round, and the final pass's re-decide
-and the acceptance repair's rounds, which run under the same §4 rule —
-carries the repository's canonical build, lint and test commands (the declared or inferred ones, `resolve_blt`'s precedence)
-as whole-axis denials, through the same three layers as the suite deny:
+and the acceptance repair's rounds, which run under the same §4 rule — and
+every session of the delivery re-drive's implementer (below) carries the
+repository's canonical build, lint and test commands (the declared or
+inferred ones, `resolve_blt`'s precedence) as whole-axis denials, through the same three layers as the suite deny:
 
 - *What a whole-axis run is: its breadth, not its spelling.* What makes a
   run the axis's is what it costs, and it costs what its selection reaches.
@@ -28856,13 +28857,33 @@ as whole-axis denials, through the same three layers as the suite deny:
 - *The layers.* `Bash(<form>)` deny rules for the canonical text and its
   script body's (the bare forms, what a rule can see); the PreToolUse hook
   for every other spelling and every breadth, with its own
-  reason naming the axis and `BLT_RESULTS:`; and a paired notice. Deny
-  without notice is the measured `blocked` failure (#292).
-- *Only the conformer — every worker handed `BLT_RESULTS:`.* It is the
-  worker handed the measurement, in every one of its calls. The
-  implementer's prompt has it lint before committing and it receives no
-  measurement, and no other worker is handed one either; for them the test
-  axis stays the whole-suite deny's.
+  reason naming the axis and where its results are (`BLT_RESULTS:` or the
+  worker's note); and a paired notice. Deny without notice is the measured
+  `blocked` failure (#292).
+- *Every worker handed the measurement — a property of the session, not
+  of a worker's name.* The rule's premise is a worker that writes a fix in
+  a tree the orchestrator measures, handed that measurement: a
+  build, lint or test result of the tree it writes, which the orchestrator
+  measures again after the round. Two workers are handed one. The
+  conformer, in every one of its calls (`BLT_RESULTS:`). And the delivery
+  re-drive's implementer, in every session (*Delivery re-drive*): its
+  round, its run-test follow-up, its base-form escalation and keep-both
+  rounds, a paused group's continuation, and every re-ask of any of them —
+  its note carries the delivery ratchet's broken cases with their failure
+  messages, the merge checks a rolled-back attempt turned red with what
+  they printed, and the CI checks, and the ratchet and the run-written
+  cases are measured on staging after the round. The bound goes with the
+  session's own keywords (the ones each re-ask reuses), so no round or
+  re-ask of it can fall outside. Measured (#1080, 2026-12-10): a re-drive
+  implementer, outside the bound because it shares the subtask
+  implementer's name, ran its test runner over a glob of 373 test files
+  five times in one round, polling each for minutes, a run the ratchet
+  repeats after the round. The subtask implementer is handed no such
+  result — its prompt has it lint before committing — and neither is it in
+  a coverage re-drive (handed which changed lines execute, a coverage
+  measurement, not an axis result; that settle's conformer is bounded) or
+  a blocked re-drive (handed why it blocked). For every worker outside the
+  rule the test axis stays the whole-suite deny's.
 - *A user instruction outranks it, as for the suite.* A command the task
   prescribes that is such a run lifts that axis' denial. An axis whose
   command the task forbids keeps the task's own deny and notice instead:
@@ -29153,8 +29174,9 @@ mechanism exists to remove. Four mechanisms read that list:
   `timeout`-style wrappers and redirections and checks every segment of a
   compound command, so anything aimed at a test root is refused, `-k`/`-m`
   selections included; file-targeted runs, loops over files and selections
-  that name no test root still run (for the conformer, which is handed the
-  measurement, a run is also judged by its breadth: *A conformer cannot
+  that name no test root still run (for a worker handed the measurement —
+  the conformer, the delivery re-drive's implementer — a run is also judged
+  by its breadth: *A conformer cannot
   re-run a whole axis, and code enforces it*).
 - **Plan-time strip.** A `runs_commands` entry the list would refuse is
   removed before scheduling. The matcher splits a command into subcommands
