@@ -55,25 +55,48 @@
 # hit E2BIG at this jq. A file has no such ceiling, whatever produced the
 # value. The files live next to the sidecar, never in /tmp
 # (the full-/tmp case, N30), and are removed whether jq succeeds or not.
+# The run.json fields of one repository live under `repos.<alias>`; every other
+# key is run-level and stays flat. The flat `branch`, `pushed_at`, `pr_url`,
+# `push_error`, `pr_error` and `pr_refresh` are retired and never read.
+_HOST_FINALIZE_REPO_KEYS=" branch pushed_at pr_url push_error pr_error pr_refresh "
+
+# _host_finalize_alias <run.json> — the alias this single-repository run's
+# `repos` map is keyed by: its one entry in run.json, else in state.json, else
+# the launcher's LEERIE_REPO_ALIAS.
+_host_finalize_alias() {
+  local f a=""
+  for f in "$1" "${1%/*}/state.json"; do
+    [ -f "$f" ] || continue
+    a="$(jq -r '.repos | if type == "object" and length == 1 then keys[0] else "" end' "$f" 2>/dev/null || true)"
+    [ -n "$a" ] && break
+  done
+  printf '%s' "${a:-${LEERIE_REPO_ALIAS:-repo}}"
+}
+
 _host_finalize_update_run_json() {
   local sidecar="$1"
   shift
-  local tmp="$sidecar.tmp" vals
+  local tmp="$sidecar.tmp" vals alias
+  alias="$(_host_finalize_alias "$sidecar")"
   vals="$(mktemp -d "$sidecar.vals.XXXXXX")"
-  local jq_filter='.' args=() n=0 kv key val rc=0
+  local jq_filter='.' args=(--arg __alias "$alias") n=0 kv key val rc=0 path
   for kv in "$@"; do
     key="${kv%%=*}"
     val="${kv#*=}"
+    case "$_HOST_FINALIZE_REPO_KEYS" in
+      *" $key "*) path=".repos[\$__alias].${key}" ;;
+      *) path=".${key}" ;;
+    esac
     if [ -z "$val" ]; then
-      jq_filter="${jq_filter} | .${key} = null"
+      jq_filter="${jq_filter} | ${path} = null"
     else
-      jq_filter="${jq_filter} | .${key} = \$${key}"
+      jq_filter="${jq_filter} | ${path} = \$${key}"
       printf '%s' "$val" > "$vals/$n"
       args+=(--rawfile "$key" "$vals/$n")
       n=$((n + 1))
     fi
   done
-  jq "${args[@]+"${args[@]}"}" "$jq_filter" "$sidecar" > "$tmp" || rc=$?
+  jq "${args[@]}" "$jq_filter" "$sidecar" > "$tmp" || rc=$?
   rm -rf "$vals"
   [ "$rc" -eq 0 ] || return "$rc"
   mv "$tmp" "$sidecar"
@@ -995,10 +1018,10 @@ _host_finalize_pr_create_rejected() {
 # caller.
 _host_finalize_refresh_pr() {
   local run_json="$1"
-  [ "$(jq -r '.pr_refresh | type' "$run_json" 2>/dev/null || true)" = "object" ] || return 0
+  [ "$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pr_refresh | type' "$run_json" 2>/dev/null || true)" = "object" ] || return 0
   local url outcome
-  url="$(jq -r '.pr_url // ""' "$run_json" 2>/dev/null || true)"
-  outcome="$(jq -r '.pr_refresh.outcome // ""' "$run_json" 2>/dev/null || true)"
+  url="$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
+  outcome="$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pr_refresh.outcome // ""' "$run_json" 2>/dev/null || true)"
   if [ -z "$url" ]; then
     echo "[leerie] finalize: the run's outcome changed, but run.json names no PR to update" >&2
     return 0
@@ -1025,10 +1048,10 @@ _host_finalize_refresh_pr() {
   local whole="${run_json%/*}/$HOST_FINALIZE_PR_BODY_FILE"
   new_body="$( { if [ -f "$whole" ]; then jq -Rs '{body: .}' < "$whole";
                  else printf '%s' "$view"; fi; } \
-    | jq -r --slurpfile r "$run_json" '
+    | jq -r --arg a "$(_host_finalize_alias "$run_json")" --slurpfile r "$run_json" '
     def text: (. // "") | tostring | sub("\n+\\z"; "");
     (.body | text) as $b
-    | ($r[0].pr_refresh.end_state_was | text) as $w
+    | ($r[0].repos[$a].pr_refresh.end_state_was | text) as $w
     | ($r[0].pr_end_state | text) as $n
     | if ($w != "") and ($b | contains($w)) then ($b | split($w) | join($n))
       else $b + "\n\n" + $n end')"
@@ -1136,13 +1159,13 @@ host_finalize() {
   # `_lease` is set when origin is leerie's own pushed rebase that the run
   # has moved past: the push below then replaces exactly that commit.
   local _lease=""
-  if [ -n "$(jq -r '.pushed_at // ""' "$run_json")" ]; then
+  if [ -n "$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pushed_at // ""' "$run_json")" ]; then
     # An open PR follows its run's re-decided outcome, whatever the branch
     # push below decides (DESIGN §6 *An open PR follows its run's
     # re-decided outcome*).
     _host_finalize_refresh_pr "$run_json"
     local _rb _lt _ot _rs _rf
-    _rb="$(jq -r '.branch // ""' "$run_json")"
+    _rb="$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].branch // ""' "$run_json")"
     if [ -n "$_rb" ] && git -C "$USER_REPO" rev-parse --verify "refs/heads/$_rb" >/dev/null 2>&1; then
       # `|| true`: under the launcher's `set -euo pipefail`, a failing
       # `ls-remote` (no origin remote, or origin lacks the ref — the exact
@@ -1218,7 +1241,7 @@ host_finalize() {
 
   local run_id run_branch working_branch pr_base_branch
   run_id="$(basename "$run_dir")"
-  run_branch="$(jq -r '.branch // ""' "$run_json")"
+  run_branch="$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].branch // ""' "$run_json")"
   working_branch="$(jq -r '.working_branch // ""' "$run_json")"
   if [ -z "$run_branch" ] || [ -z "$working_branch" ]; then
     echo "leerie: error — run.json at $run_json is missing branch info." >&2
@@ -1515,7 +1538,7 @@ $_diagnosis"
   # wave-skip signal (which reads the field, not the tip) is unaffected.
   if [ -n "$_lease" ]; then
     echo "[leerie] finalize: origin holds the rebased copy finalize pushed ($(_terminal_safe "$_lease")), and the run has commits past it; publishing over it" >&2
-  elif [ -n "$(jq -r '.pushed_at // ""' "$run_json")" ]; then
+  elif [ -n "$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pushed_at // ""' "$run_json")" ]; then
     echo "[leerie] finalize: run marked pushed but origin is not up to date (partial prior push); re-pushing" >&2
   fi
 
@@ -1691,7 +1714,7 @@ $(_host_finalize_tail_bytes 4000 "$push_all")"
   # runs from `/` (DESIGN §6 *The host never runs a program the checkout
   # chose*), as `gh pr create` does below.
   local _open_pr _open_pr_state=""
-  _open_pr="$(jq -r '.pr_url // ""' "$run_json")"
+  _open_pr="$(jq -r --arg a "$(_host_finalize_alias "$run_json")" '.repos[$a].pr_url // ""' "$run_json")"
   if [ -n "$_open_pr" ]; then
     local _op_gd
     _op_gd="$(git -C "$USER_REPO" rev-parse --absolute-git-dir 2>/dev/null || true)"
