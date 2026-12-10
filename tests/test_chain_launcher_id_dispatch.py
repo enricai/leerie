@@ -42,7 +42,7 @@ def _fixture_two_run_chain(tmp_path: Path) -> Path:
     state_dir.mkdir(parents=True)
     _write_run(state_dir, RUN_ID_1, {
         "run_id": RUN_ID_1,
-        "branch": f"leerie/runs/{RUN_ID_1}",
+        "repos": {"repo": {"branch": f"leerie/runs/{RUN_ID_1}"}},
         "chain_id": CHAIN_ID,
         "wave_idx": 0,
         "paused_at": "2026-06-14T00:00:00Z",
@@ -51,17 +51,19 @@ def _fixture_two_run_chain(tmp_path: Path) -> Path:
     })
     _write_run(state_dir, RUN_ID_2, {
         "run_id": RUN_ID_2,
-        "branch": f"leerie/runs/{RUN_ID_2}",
+        "repos": {"repo": {
+            "branch": f"leerie/runs/{RUN_ID_2}",
+            "pushed_at": "2026-06-14T01:00:00Z",
+            "pr_url": "https://github.com/x/y/pull/1",
+        }},
         "chain_id": CHAIN_ID,
         "wave_idx": 0,
-        "pushed_at": "2026-06-14T01:00:00Z",
-        "pr_url": "https://github.com/x/y/pull/1",
         "fly_machine_id": RUN_ID_2,
     })
     # Unrelated run (no chain_id).
     _write_run(state_dir, NON_CHAIN_RUN, {
         "run_id": NON_CHAIN_RUN,
-        "branch": f"leerie/runs/{NON_CHAIN_RUN}",
+        "repos": {"repo": {"branch": f"leerie/runs/{NON_CHAIN_RUN}"}},
         "fly_machine_id": NON_CHAIN_RUN,
     })
     return state_dir
@@ -239,7 +241,7 @@ def test_resume_uuid_no_paused_runs_is_ok(tmp_path: Path) -> None:
     state_dir.mkdir(parents=True)
     _write_run(state_dir, RUN_ID_1, {
         "run_id": RUN_ID_1, "chain_id": CHAIN_ID, "wave_idx": 0,
-        "pushed_at": "2026-06-14T01:00:00Z",
+        "repos": {"repo": {"pushed_at": "2026-06-14T01:00:00Z"}},
         "fly_machine_id": RUN_ID_1,
     })
     result = _run(tmp_path, ["resume", CHAIN_ID])
@@ -265,7 +267,7 @@ def test_stop_uuid_dispatches_running_runs(tmp_path: Path) -> None:
     _write_run(state_dir, RUN_ID_2, {
         "run_id": RUN_ID_2, "chain_id": CHAIN_ID, "wave_idx": 0,
         "fly_machine_id": RUN_ID_2,
-        "pushed_at": "2026-06-14T01:00:00Z",
+        "repos": {"repo": {"pushed_at": "2026-06-14T01:00:00Z"}},
     })
     result = _run(tmp_path, ["stop", CHAIN_ID])
     assert result.returncode == 0

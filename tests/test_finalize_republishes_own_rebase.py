@@ -72,7 +72,8 @@ def run(tmp_path):
     (run_dir / "state.json").write_text(json.dumps(
         {"run_repo": "repo.app", "completed_waves": 1, "waves": [["s1"]]}))
     (run_dir / "run.json").write_text(json.dumps({
-        "run_id": RUN_ID, "branch": BRANCH, "working_branch": "main",
+        "run_id": RUN_ID, "repos": {"repo": {"branch": BRANCH}},
+        "working_branch": "main",
         "pr_base_branch": "main", "finished_at": "2026-12-06T00:00:00+00:00",
     }))
 
@@ -143,7 +144,7 @@ def _first_finalize_then_resume(run):
     first = _run_json(run_dir)
     pushed = _git(origin, "rev-parse", BRANCH)
     assert pushed == first["rebased_sha"]
-    assert first["pr_url"] == PR_URL
+    assert first["repos"]["repo"]["pr_url"] == PR_URL
     assert _pr_creates(gh_log) == 1
     _commit(wt, "d.txt", "resumed work")
     return pushed, _git(repo, "rev-parse", BRANCH)
@@ -171,7 +172,7 @@ def test_the_resumed_runs_work_reaches_origin_rebased(run):
     assert rj["rebased_sha"] == published
     # The PR the first finalize opened is still open and follows the push;
     # no second one.
-    assert rj["pr_url"] == PR_URL
+    assert rj["repos"]["repo"]["pr_url"] == PR_URL
     assert _pr_creates(gh_log) == 1
 
 
@@ -187,7 +188,7 @@ def test_a_merged_pr_gets_a_new_one_for_the_resumed_work(run):
     assert _git(origin, "rev-parse", BRANCH) == _git(user, "rev-parse", BRANCH)
     assert _git(origin, "rev-parse", BRANCH) != pushed
     assert _pr_creates(gh_log) == 2
-    assert _run_json(run_dir)["pr_url"] == "https://github.com/o/r/pull/2"
+    assert _run_json(run_dir)["repos"]["repo"]["pr_url"] == "https://github.com/o/r/pull/2"
 
 
 def test_an_origin_someone_else_moved_is_left_as_it_is(run):

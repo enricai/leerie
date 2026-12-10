@@ -45,16 +45,22 @@ import pytest
 def _minimal_run_json(**overrides) -> dict:
     base = {
         "run_id": "feat-foo-abc123",
-        "branch": "leerie/runs/feat-foo-abc123",
+        "repos": {"repo": {
+            "branch": "leerie/runs/feat-foo-abc123",
+            "pushed_at": None,
+            "push_error": None,
+            "pr_url": None,
+            "pr_error": None,
+        }},
         "working_branch": "main",
         "started_at": "2026-05-26T10:00:00+00:00",
         "finished_at": None,
         "task": "do thing",
-        "pushed_at": None,
-        "push_error": None,
-        "pr_url": None,
-        "pr_error": None,
     }
+    repo_keys = ("pushed_at", "push_error", "pr_url", "pr_error")
+    for k in repo_keys:
+        if k in overrides:
+            base["repos"]["repo"][k] = overrides.pop(k)
     base.update(overrides)
     return base
 
