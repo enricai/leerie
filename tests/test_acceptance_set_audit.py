@@ -148,6 +148,15 @@ def _run(leerie, st, staging, sha, workers, monkeypatch, final=None):
         final or _failing(), sha))
 
 
+async def _audit_on_rev(leerie, st, caps, models, efforts, rev, set_,
+                        label):
+    """One set's audit on `rev`, in that commit's reader checkout, as
+    `_acceptance_audit_and_rewrite` makes it."""
+    async with leerie._acceptance_reader_trees(st, caps) as tree_of:
+        return await leerie._acceptance_audit_on_rev(
+            st, caps, models, efforts, tree_of, rev, set_, label)
+
+
 # --- validity: a set needs a passing control ---------------------------------
 
 def test_a_set_without_a_control_is_not_valid(leerie, tmp_path, monkeypatch):
@@ -314,7 +323,7 @@ def test_the_audit_is_the_union_of_three_verified_samples(
         return _typed(kw)
     w = Workers(audit=audit)
     monkeypatch.setattr(leerie, "claude_p", w)
-    res = asyncio.run(leerie._acceptance_audit_on_rev(
+    res = asyncio.run(_audit_on_rev(leerie, 
         st, _caps(leerie, 1), MODELS, EFFORTS, sha,
         st.data["acceptance"]["sets"][0], "a1"))
     assert len(w.of("set_auditor")) == 3
@@ -347,7 +356,7 @@ def test_each_sample_keeps_its_own_kinds_beyond_the_union(
     repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)
     w = Workers(audit=lambda kw, n: {"cases": []} if n == 2 else _typed(kw))
     monkeypatch.setattr(leerie, "claude_p", w)
-    res = asyncio.run(leerie._acceptance_audit_on_rev(
+    res = asyncio.run(_audit_on_rev(leerie, 
         st, _caps(leerie, 1), MODELS, EFFORTS, sha,
         st.data["acceptance"]["sets"][0], "a1"))
     (f,) = res["findings"]
@@ -362,7 +371,7 @@ def test_the_sample_count_follows_the_cap(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "claude_p", w)
     caps = _caps(leerie, 1)
     caps["set_audit_samples"] = 2
-    asyncio.run(leerie._acceptance_audit_on_rev(
+    asyncio.run(_audit_on_rev(leerie, 
         st, caps, MODELS, EFFORTS, sha, st.data["acceptance"]["sets"][0],
         "a1"))
     assert len(w.of("set_auditor")) == 2
@@ -645,7 +654,7 @@ def test_a_failure_in_the_sets_own_harness_is_a_set_defect(
     repo, head, st, staging, sha = _setup(leerie, tmp_path, HARNESS)
     w = Workers(audit=lambda kw, n: _harness_typed(kw))
     monkeypatch.setattr(leerie, "claude_p", w)
-    res = asyncio.run(leerie._acceptance_audit_on_rev(
+    res = asyncio.run(_audit_on_rev(leerie, 
         st, _caps(leerie, 1), MODELS, EFFORTS, sha,
         st.data["acceptance"]["sets"][0], "a1"))
     (case,) = [c["case"] for c in res["failing_cases"]]
@@ -678,7 +687,7 @@ def test_a_harness_finding_outranks_an_earlier_samples_other_kind(
         return _typed(kw, quote="assert add(2, 3) == 5")
     w = Workers(audit=audit)
     monkeypatch.setattr(leerie, "claude_p", w)
-    res = asyncio.run(leerie._acceptance_audit_on_rev(
+    res = asyncio.run(_audit_on_rev(leerie, 
         st, _caps(leerie, 1), MODELS, EFFORTS, sha,
         st.data["acceptance"]["sets"][0], "a1"))
     (case,) = [c["case"] for c in res["failing_cases"]]
@@ -704,7 +713,7 @@ def test_a_harness_origin_counts_only_with_checked_quotes(
            "origin_case": {"origin": "case"}}[variant]
     w = Workers(audit=lambda kw, n: _harness_typed(kw, **kw_))
     monkeypatch.setattr(leerie, "claude_p", w)
-    res = asyncio.run(leerie._acceptance_audit_on_rev(
+    res = asyncio.run(_audit_on_rev(leerie, 
         st, _caps(leerie, 1), MODELS, EFFORTS, sha,
         st.data["acceptance"]["sets"][0], "a1"))
     (case,) = [c["case"] for c in res["failing_cases"]]

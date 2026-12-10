@@ -4099,8 +4099,11 @@ def test_the_audit_caller_skips_on_a_failed_build(
     async def bad(st_, wt, rev, **kw):
         return subprocess.CompletedProcess(["git"], 7, "", "denied")
     monkeypatch.setattr(leerie, "_worktree_add_detached_async", bad)
-    res = asyncio.run(leerie._acceptance_audit_on_rev(
-        st, caps, {}, {}, head, {}, "t"))
+    async def audit():
+        async with leerie._acceptance_reader_trees(st, caps) as tree_of:
+            return await leerie._acceptance_audit_on_rev(
+                st, caps, {}, {}, tree_of, head, {}, "t")
+    res = asyncio.run(audit())
     assert res["samples"] == 0 and res["failing_cases"] == []
     assert "audit tree not set up" in res["skipped"]
     assert "denied" in res["skipped"]

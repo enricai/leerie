@@ -77662,42 +77662,39 @@ def _unplace(copied: Iterable[Path], wt: Path) -> None:
             _unlink_beneath(wt, dst)
 
 
-async def _acceptance_case_failures(st: "State", caps: dict, wt: Path,
-                                    set_: dict, log_path: Path, label: str
-                                    ) -> list[dict]:
-    """Every failing case of a set on `wt`, from the runner's report:
-    `{case, file, kind, failure_message}` (the message capped). The set's
-    files are placed in each run's sandbox, never onto disk."""
-    place = tuple((str(Path(set_["dir"]) / rel), rel)
-                  for rel in _set_files(set_))
+def _acceptance_measured_failures(set_: dict, result: dict) -> list[dict]:
+    """Every failing case of one measurement of a set (a result of
+    `_acceptance_run_placed`): `{case, file, kind, failure_message}`, the
+    message the last one its runs gave (capped). A failing file whose runs
+    named no case is one case of its own. Nothing runs: a set's outcome on
+    a commit is a measurement, read where it was recorded (DESIGN §8 *The
+    audit reads the set's measurement; it never takes it again*)."""
+    defect = set(set_.get("defect_files") or [])
+    cases = result.get("failing_cases") or {}
+    msgs = result.get("failing_run_messages") or {}
     out: list[dict] = []
-    for kind, files in (("defect", set_.get("defect_files") or []),
-                        ("control", set_.get("control_files") or [])):
-        for rel in files:
-            observed: dict = {}
-            verdict = await _run_acceptance_file(
-                st, caps, str(wt), rel, log_path, label, validating=True,
-                failure_mode=(set_.get("modes") or {}).get(rel, "assertion"),
-                observed=observed, place=place)
-            if verdict is not False:
-                continue
-            msgs = observed.get("failure_messages") or {}
-            ids = observed.get("failing_cases") or []
-            if not ids and observed.get("load_failure"):
-                ids = [f"{rel} :: (file failed to load)"]
-            for cid in ids:
-                out.append({"case": cid, "file": rel, "kind": kind,
-                            "failure_message": str(msgs.get(cid) or "")[
-                                :_AUDIT_FAILURE_MSG_MAX]})
+    for rel in result.get("failing_files") or []:
+        for cid in (cases.get(rel)
+                    or [f"{rel} :: (file failed, no case named)"]):
+            said = [str(m) for m in (msgs.get(rel) or {}).get(cid) or []
+                    if str(m or "").strip()]
+            out.append({"case": cid, "file": rel,
+                        "kind": "defect" if rel in defect else "control",
+                        "failure_message": (said[-1] if said else "")[
+                            :_AUDIT_FAILURE_MSG_MAX]})
     return out
 
 
 async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                                efforts: dict, wt: Path, set_: dict, *,
+                               measured: dict, source: dict,
                                label: str, harness_rev: str,
                                tree_note: str) -> dict:
     """The c+ set audit of one set in a prepared tree `wt` (DESIGN §8):
-    place the set, read its failing cases from the runner's report, then
+    its failing cases and their runner messages from `measured`, the set's
+    result on the audited commit (`_acceptance_measured_failures`; `source`,
+    where that result came from, recorded as `failing_source`), then place
+    the set for the auditor to read, then
     `set_audit_samples` independent `set_auditor` samples, each told the
     repository's own test harness. A typed `set_defect` counts only when
     code finds every quote its kind requires (`_verify_set_audit_case`), and
@@ -77709,15 +77706,13 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
     propagates; a sample that fails otherwise is no finding."""
     out: dict = {"failing_cases": [], "findings": [], "kinds": [],
                  "sample_kinds": [], "samples": 0}
-    log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
     if any(_lexists_beneath(wt, wt / rel) for rel in _set_files(set_)):
         out["skipped"] = "a set path already exists in the audited tree"
         return out
-    # The set's runs place it in their sandboxes; only then is it staged on
-    # disk, for the auditor, which reads it — a held-out-side worker in a
-    # tree no worker commits from.
-    failing = await _acceptance_case_failures(
-        st, caps, wt, set_, log_path, f"acceptance-{label}")
+    # Staged on disk only for the auditor, which reads it — a held-out-side
+    # worker in a tree no worker commits from.
+    failing = _acceptance_measured_failures(set_, measured)
+    out["failing_source"] = source
     out["failing_cases"] = [{k: c[k] for k in ("case", "file", "kind")}
                             for c in failing]
     if not failing:
@@ -77839,11 +77834,13 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
 
 @contextlib.asynccontextmanager
 async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
-                           label: str
+                           label: str, *, install: bool = True
                            ) -> AsyncIterator[Path]:
     """A disposable worktree of `rev` under the run dir with dependencies
-    installed: yields `wt`; raises `AcceptanceTreeError` carrying the add's
-    or install's error when it cannot be built after bounded retries.
+    installed — none with `install=False`, a tree only a read-only worker
+    uses, where no command runs: yields `wt`; raises `AcceptanceTreeError`
+    carrying the add's or install's error when it cannot be built after
+    bounded retries.
     Each command run there that needs a database has its own
     (`_test_db_argv`)."""
     wt = _helper_worktree_path(st, name)
@@ -77864,7 +77861,7 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
         if add.returncode != 0:
             return (f"git worktree add exited {add.returncode}: "
                     f"{(add.stderr or '').strip()}")
-        if await _ensure_worktree_deps(
+        if not install or await _ensure_worktree_deps(
                 str(wt), st, caps, log_path=log_path,
                 verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
                 label_prefix=f"acceptance-{label}", log_prefix="acceptance"):
@@ -77969,22 +77966,59 @@ async def _tree_build_with_backoff(
     return error, attempts
 
 
-async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
-                                   efforts: dict, rev: str, set_: dict,
-                                   label: str) -> dict:
-    """`_acceptance_audit_in` on a fresh worktree of `rev` (the integrated
-    tree): none of the set lands in staging."""
+@contextlib.asynccontextmanager
+async def _acceptance_reader_trees(st: "State", caps: dict
+                                   ) -> AsyncIterator[
+                                       Callable[[str], Awaitable[Path]]]:
+    """Yields `tree_of(rev)`: the one checkout of commit `rev` every set
+    audited there is staged in, for the read-only auditor — made on the
+    first ask with nothing installed, since no command runs in it (DESIGN
+    §8 *The audit reads the set's measurement; it never takes it again*),
+    and torn down on exit. A build that raises `AcceptanceTreeError` is not
+    kept: the next ask tries again."""
+    stack = contextlib.AsyncExitStack()
+    made: dict[str, Path] = {}
+
+    async def tree_of(rev: str) -> Path:
+        if rev not in made:
+            made[rev] = await stack.enter_async_context(_acceptance_tree(
+                st, caps, rev, f"acceptance-audit-{rev[:12]}", "audit",
+                install=False))
+        return made[rev]
     try:
-        async with _acceptance_tree(st, caps, rev, "acceptance-audit",
-                                    label) as wt:
-            return await _acceptance_audit_in(
-                st, caps, models, efforts, wt, set_, label=label,
-                harness_rev=rev,
-                tree_note="after the run's implementation and repair rounds")
+        yield tree_of
+    finally:
+        await stack.aclose()
+
+
+async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
+                                   efforts: dict,
+                                   tree_of: Callable[[str], Awaitable[Path]],
+                                   rev: str, set_: dict, label: str) -> dict:
+    """`_acceptance_audit_in` on commit `rev` (the integrated tree), staged
+    in `tree_of(rev)`: none of the set lands in staging. Its measurement is
+    the set's result recorded on `rev` for its current content
+    (`_heldout_results_on`); only with none is the set measured there, as
+    every set is, and that result recorded (DESIGN §8 *The audit reads the
+    set's measurement; it never takes it again*)."""
+    try:
+        wt = await tree_of(rev)
     except AcceptanceTreeError as ex:
         return {"failing_cases": [], "findings": [], "kinds": [],
                 "sample_kinds": [], "samples": 0,
                 "skipped": f"audit tree not set up: {ex}"}
+    measured = _heldout_results_on(st, [set_], rev).get(set_.get("index"))
+    if measured is not None:
+        source = {"reused": True, "sha": rev}
+    else:
+        (measured,) = await _evaluate_acceptance_sets(
+            st, caps, str(wt), [set_], label, rev=rev)
+        source = {"reused": False, "label": label,
+                  "sha": str(measured.get("sha") or rev)}
+    return await _acceptance_audit_in(
+        st, caps, models, efforts, wt, set_, measured=measured,
+        source=source, label=label, harness_rev=rev,
+        tree_note="after the run's implementation and repair rounds")
 
 
 async def _acceptance_surrogate(st: "State", caps: dict, models: dict,
@@ -78104,7 +78138,8 @@ def _rewrite_note(triggers: list[dict]) -> str:
 # failing case's verdict and assertion key, and the cases reconciliation
 # withdrew.
 _AUDIT_RECORD_KEYS = ("findings", "kinds", "sample_kinds", "samples",
-                      "skipped", "verdicts", "case_keys", "reconciled")
+                      "skipped", "verdicts", "case_keys", "reconciled",
+                      "failing_source")
 
 _SET_FIELDS = ("dir", "defect_files", "control_files", "support_files",
                "cases", "modes", "base_failing_cases", "base_case_status",
@@ -78147,8 +78182,9 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
     sur: dict = {}
     # The witness's tree: a view of the surrogate's commit, installed from
     # its committed manifests (DESIGN §8 *Every measurement reads the
-    # committed view*), made once per gate and closed with it.
-    sur_view = contextlib.AsyncExitStack()
+    # committed view*), made once per gate and closed with it — and the
+    # audits' one uninstalled checkout per commit, closed with it too.
+    trees = contextlib.AsyncExitStack()
     todo = [i for i in sorted(results)
             if i in by_index and not results[i].get("passed")
             and not results[i].get("unmeasured")
@@ -78172,12 +78208,14 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 if audit.get(k) is not None}
     audits: dict[int, dict] = {}
     try:
+        tree_of = await trees.enter_async_context(
+            _acceptance_reader_trees(st, caps))
         # Every set is audited before any audit is acted on, so identical
         # assertions in different sets get one verdict (DESIGN §8).
         for idx in todo:
             s_ = by_index[idx]
             audits[idx] = await _acceptance_audit_on_rev(
-                st, caps, models, efforts, rev, s_, f"audit-{idx}")
+                st, caps, models, efforts, tree_of, rev, s_, f"audit-{idx}")
             s_["audit"] = _record(audits[idx])
             _save()
         conflicts = _reconcile_audit_verdicts(audits)
@@ -78204,7 +78242,7 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                                                             "not set up"})
                     if sur.get("rev"):
                         try:
-                            view = await sur_view.enter_async_context(
+                            view = await trees.enter_async_context(
                                 _acceptance_tree(st, caps, sur["rev"],
                                                  "acceptance-surrogate-view",
                                                  "surrogate-view"))
@@ -78225,6 +78263,10 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                     if witness and witness[0]["failing_files"]:
                         sur_audit = await _acceptance_audit_in(
                             st, caps, models, efforts, sur["view"], s_,
+                            measured=witness[0],
+                            source={"reused": True,
+                                    "label": f"surrogate-{idx}",
+                                    "sha": sur["rev"]},
                             label=f"surrogate-audit-{idx}", harness_rev=own,
                             tree_note="an independent fix of the report, "
                             "made without seeing this set")
@@ -78273,7 +78315,7 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 broken = False
                 if not res.get("passed") and not res.get("unmeasured"):
                     again = await _acceptance_audit_on_rev(
-                        st, caps, models, efforts, rev, s_,
+                        st, caps, models, efforts, tree_of, rev, s_,
                         f"reaudit-{idx}")
                     # Reconciled against the other sets' recorded verdicts
                     # (copies: their own records stand as acted on).
@@ -78298,7 +78340,7 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
             results[idx] = res
             _save()
     finally:
-        await sur_view.aclose()
+        await trees.aclose()
     return [results.get(r["index"], r) for r in final]
 
 
