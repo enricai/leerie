@@ -2528,7 +2528,8 @@ section's scope rule on the same real path and `World`: the met-item scope
 applies to the first review's findings (`pr-<k>`, bench F2) only, never to
 the shipped tree's review's own (`prs-<k>`). Paths covered: a verified
 shipped-only finding on an item final detection calls met is shown
-(`pr-1`, `prs-0`) while the first review's finding on that same met item
+(`prs-0`; the item-less `pr-1`, whose quote the later step removed, is not
+shown, #1064) while the first review's finding on that same met item
 stays scoped out in the same round, and the outcome is `unconverged` on it
 (judge 535 P1b); with `_PR_REVIEW_SHOWN` first-review findings on the met
 item, the scope drops them before the display bound, so the shipped review's
@@ -2562,6 +2563,35 @@ Mutations: with the resolver call removed, the resolver tests fail, and
 `test_final_defects_of_the_shipping_tree.py`'s never-settled set-aside fails
 too, since it is now asked and adds no veto on a still-unmet item. With
 `_apply_shipped_set_aside_answers` a no-op, both operator-answer tests fail.
+
+### A review finding is shown only on a tree that has its quote (#1064)
+
+`tests/test_review_finding_shown_only_on_its_tree.py` (2 tests) pins DESIGN
+§9 *A review finding is evidence about the tree it quotes*: the real
+`_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive` and
+`_redecide_final_defects` with its real adjudication, on the
+`tests/test_delivery_redrive.py` `World` (real git, State and run
+repository); only `claude_p` is stubbed. Paths covered: the d464e0d1 shape —
+the first review flags LATE (item 0) and EMPTY, a later step removes LATE's
+code, item 0 stays unmet on the tree that ships, the re-decision's fixer sets
+aside every shown finding as `larger_change` and the resolver says the task
+requires it: the round is shown only `pr-1` (EMPTY's quote), no residual row
+is about LATE, and no set-aside question asks about it; and a pass round
+after one that removed LATE's code is shown only `pr-1`, where the first
+round was shown both. Both fail on `origin/main` and with
+`_review_finding_on_tree` returning True (mutation), where the re-decision
+mints `[pr-0] late results are dropped` as a refused set-aside.
+
+`tests/test_defect_standing_from_shipped_tree.py`'s `Workers` gained
+`pass_reports`: its `_run` (and `_met_world` in
+`tests/test_shipped_review_findings_are_never_scoped_out.py`) commit the later
+step before the pass, so the pass is no longer shown the first review's
+findings whose quotes it removed; the stub pass reports LATE and EMPTY
+whatever it is shown, as those tests' premise says. Two expectations that a
+round is shown a first-review finding whose quote the shipped file no longer
+has now expect only `prs-0`, and `tests/test_final_defects_of_the_shipping_tree.py`'s
+set-aside fixture, a `verified` finding with an empty quote no review can
+make, quotes `return 1` on line 2 of the shipped `src.py`.
 
 ### A defect's location is typed, never read out of its words (#770)
 

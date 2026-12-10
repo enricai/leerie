@@ -52,6 +52,7 @@ def _met_world(leerie, tmp_path, monkeypatch, shipped: list[dict]):
     H._commit(w, "src/b.ts", "\n".join(H.FIXED_BOTH + [H.NEW["quote"]]) + "\n",
               "later step")
     H._restamp(w)
+    wk.pass_reports = [H.LATE, H.EMPTY]      # the pass reports both
     asyncio.run(leerie._run_final_conformance(w.dir, w.st, w.caps, m, e))
     H._redrive_judged_after(leerie, monkeypatch, w, m, e)
     H._commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
@@ -92,8 +93,10 @@ def test_a_shipped_only_finding_on_a_met_item_is_shown_and_counted(
     [(fid, f)] = leerie._shipped_review_new_findings(w.st)
     assert fid == "prs-0" and f["item_known"] and f["item_id_norm"] == "0"
     # pr-0 (LATE, item 0, an earlier tree's finding) is scoped out; pr-1
-    # (EMPTY, item-less) and prs-0 (the shipped tree's, item 0) are shown.
-    assert _shown(new[1]) == ["pr-1", "prs-0"]
+    # (EMPTY, item-less), whose quote the later step removed, is not a
+    # finding of the tree that ships (#1064); prs-0 (the shipped tree's,
+    # item 0) is shown.
+    assert _shown(new[1]) == ["prs-0"]
     assert out == "unconverged", w.st.data["outcome_reasons"]
     [why] = reasons
     assert "found on the shipped tree" in why

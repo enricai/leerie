@@ -85469,6 +85469,30 @@ def _pr_quote_check(f: dict, content: str | None) -> tuple[bool, bool | None]:
     return quote_ok, line_ok
 
 
+def _review_finding_on_tree(f: dict,
+                            content_of: Callable[[str], str | None]) -> bool:
+    """Whether review finding `f`'s quote is on a tree whose file at a path
+    `content_of` reads (None: no such file): the quote check the review made
+    (`_pr_quote_check`), on that tree. A finding is evidence about the tree
+    it quotes; on a later tree it is shown, set aside, or makes or keeps a
+    defect only while this holds (DESIGN §9 *A review finding is evidence
+    about the tree it quotes*; #1064)."""
+    return _pr_quote_check(f, content_of(_pr_finding_path(f)))[0]
+
+
+def _tree_blob(tree: str | Path, rev: str, path: str) -> str | None:
+    """`path`'s content at `rev` in tree `tree`'s own repository, or None
+    when it has no such file: a commit a tree made that the run repository
+    may not have yet (`_bring_commit`)."""
+    if not rev or not path:
+        return None
+    r = subprocess.run(["git", *_tree_git_args(tree), "show",
+                        f"{rev}:{path}"],
+                       capture_output=True, text=True, errors="replace",
+                       check=False)
+    return r.stdout if r.returncode == 0 else None
+
+
 def _verify_pr_finding(f: dict, staging: Path, items: list[dict]) -> dict:
     """The bench's mechanical check (n2f review.py `verify_finding`), on
     strings only: the quote must occur in the file at HEAD (whitespace-
@@ -85478,11 +85502,7 @@ def _verify_pr_finding(f: dict, staging: Path, items: list[dict]) -> dict:
     `verified` is the quote check — an unverified finding is never handed
     on."""
     out: dict = {}
-    blob = subprocess.run(["git", *_tree_git_args(staging), "show",
-                           f"HEAD:{_pr_finding_path(f)}"],
-                          capture_output=True, text=True, errors="replace",
-                          check=False)
-    content = blob.stdout if blob.returncode == 0 else None
+    content = _tree_blob(staging, "HEAD", _pr_finding_path(f))
     quote_ok, line_ok = _pr_quote_check(f, content)
     iid = f.get("item_id")
     norm_id = None
@@ -86047,11 +86067,12 @@ def _format_pr_review_section(st: "State",
                               extra: list[tuple[str, dict]] | None = None
                               ) -> str | None:
     """The final conformer's ADVISORY WHOLE-PR REVIEW section: the verified
-    findings only, or None. `keep_pr_ids` (the re-decision on the shipped
-    tree) restricts to those finding ids — `pr-<k>`/`prs-<k>` keyed as
-    `_set_aside_findings` keys them, so the two stay in step — dropping
-    findings on an item the re-drive has since met; None shows every verified
-    finding (the pass's own rounds). `extra` (the re-decision only,
+    findings only, or None. `keep_pr_ids` restricts to those finding ids —
+    `pr-<k>`/`prs-<k>` keyed as `_set_aside_findings` keys them, so the two
+    stay in step; both callers (each pass round and the re-decision) pass
+    their round's, dropping a finding whose quote is not on the round's tree
+    (#1064) and, in the re-decision, one on an item the re-drive has since
+    met; None shows every verified finding. `extra` (the re-decision only,
     `_shipped_review_new_findings`) is shown after `pr_review`'s findings,
     under its own ids."""
     rec = st.data.get("pr_review") or {}
@@ -86997,6 +87018,7 @@ FINDING_UNANSWERED_KIND = "finding_unanswered"
 
 def _set_aside_findings(st: "State", unmet: list[dict] | None,
                         contract_unmet: dict | None,
+                        content_of: Callable[[str], str | None],
                         extra: list[tuple[str, dict]] | None = None,
                         scope_items: set[int] | None = None
                         ) -> dict[str, dict]:
@@ -87005,10 +87027,14 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
     the shipped tree, each `extra` `(prs-<k>, finding)`), `unmet-<i>` per
     confirmed-unmet item, `unmet-contract` for the confirmed-unmet defect
     contract. Each `{finding_id, kind, item (index, "contract" or None),
-    where, text}`. `scope_items` (the re-decision, the items still unmet on
-    the shipped tree) drops a `pr-<k>` on an item index not in it BEFORE the
-    `_PR_REVIEW_SHOWN` cap, so a scoped-out finding takes no slot from an
-    `extra` one; an `extra` finding is never scoped (DESIGN §9)."""
+    where, text}`. A review finding is kept only while its quote is on the
+    tree the round reads, whose file at a path `content_of` reads
+    (`_review_finding_on_tree`; DESIGN §9 *A review finding is evidence
+    about the tree it quotes*; #1064). `scope_items` (the re-decision, the
+    items still unmet on the shipped tree) drops a `pr-<k>` on an item index
+    not in it. Both BEFORE the `_PR_REVIEW_SHOWN` cap, so a dropped finding
+    takes no slot from an `extra` one; an `extra` finding is never
+    item-scoped (DESIGN §9)."""
     out: dict[str, dict] = {}
     items = st.data.get("required_items") or []
     rec = st.data.get("pr_review") or {}
@@ -87028,10 +87054,11 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
     if scope_items is not None:
         shown = [(fid, f) for fid, f in shown
                  if not isinstance(i := item_of(f), int) or i in scope_items]
-    shown = (shown + [(fid, f) for fid, f in extra or []
+    shown = [(fid, f) for fid, f in
+             shown + [(fid, f) for fid, f in extra or []
                       if isinstance(f, dict) and f.get("verified")
                       and _own_repo_finding(f)]
-             )[:_PR_REVIEW_SHOWN]
+             if _review_finding_on_tree(f, content_of)][:_PR_REVIEW_SHOWN]
     for fid, f in shown:
         item = item_of(f)
         out[fid] = {
@@ -108053,13 +108080,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # rolled back) does not discard its open defects (DESIGN §9 *An unfixed
     # solution defect keeps the final loop going*).
     settled_res: dict | None = None
-    # The findings each round is shown, by the id its `set_aside` names
-    # (DESIGN §11 *Intent conflicts are settled with evidence, else asked*).
     _contract_gate = (st.data.get("delivery_gate") or {}).get(
         "contract_before") or {}
-    shown_findings = _set_aside_findings(
-        st, unmet_required_items,
-        _contract_gate if _contract_gate.get("verdict") == "unmet" else None)
     # The round open in the ledger and its latest measured axes: a round
     # settles where the next one starts, or where the loop ends, whichever
     # `break` ended it (DESIGN §14 *The round ledger*).
@@ -108085,6 +108107,17 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     for c_round in range(caps["conformance_rounds"]):
         await _settle_round()
         before_sha = await _branch_head_sha(str(staging))
+        # The findings this round is shown, by the id its `set_aside` names
+        # (DESIGN §11 *Intent conflicts are settled with evidence, else
+        # asked*): a review finding only while its quote is on the commit the
+        # round starts from, read in staging's own repository, which has a
+        # round's commit before the run repository does (DESIGN §9 *A review
+        # finding is evidence about the tree it quotes*; #1064).
+        shown_findings = _set_aside_findings(
+            st, unmet_required_items,
+            _contract_gate if _contract_gate.get("verdict") == "unmet"
+            else None,
+            lambda p, at=before_sha: _tree_blob(staging, at, p))
         post_taken = False
         pre = (near_rejected if near_rejected is not None
                else restored_pre if restored_pre is not None
@@ -108148,8 +108181,10 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             st, leerie_dir, working_branch, rules_paths_str, pre,
             unmet_required_items,
             _gate_contract if _gate_contract.get("verdict") == "unmet"
-            else None, blt_feedback, defect_feedback, tree_sha=pre_tree,
-            ci_unmet=ci_unmet, base_form=base_form)
+            else None, blt_feedback, defect_feedback,
+            keep_pr_ids={fid for fid in shown_findings
+                         if fid.startswith("pr-")},
+            tree_sha=pre_tree, ci_unmet=ci_unmet, base_form=base_form)
 
         try:
             st.bump_workers(caps)
@@ -109192,7 +109227,9 @@ def _standing_defect_cleared(st: "State", j: int, d: dict, res: dict,
     shipped = _blob_at(st, commit, path)
     quotes = _standing_defect_review_quotes(st, d)
     if quotes:
-        if all(not _pr_quote_check(f, shipped)[0] for f in quotes):
+        # Every quote here is at `path`, whose shipped file is `shipped`.
+        if all(not _review_finding_on_tree(f, lambda _p: shipped)
+               for f in quotes):
             return ("not reported again, and every review quote at "
                     f"{path} it was found on is gone from the shipped file")
         return None
@@ -109711,9 +109748,10 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # closed is not re-raised — else the conformer, unable to verify a
         # live-site finding is fixed, sets it aside and the settled intent
         # verdict refuses it, a stale veto of the very kind this fixes. An
-        # item-less finding (`item_known` false) stays shown (status quo;
-        # OPEN-ISSUES residual: an unlinked finding on a fixed tree). When no
-        # shipped-tree item verdict exists, no scope is applied. The shipped
+        # item-less finding (`item_known` false) is not item-scoped; it, like
+        # every finding, is shown only while its quote is on the tree that
+        # ships (`_set_aside_findings`, #1064). When no shipped-tree item
+        # verdict exists, no item scope is applied. The shipped
         # review's own findings (`prs-*`) are never scoped: made on the tree
         # that ships, a met item says nothing against them. The standing
         # defects are never scoped: a defect on a met item is still a defect.
@@ -109758,11 +109796,14 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 f"[{d.get('kind')}] {d.get('where')} left before the round "
                 f"— {why_left}")
         standing = kept
-        # The scope is applied before the display cap, so first-review
-        # findings it drops never take a slot from the shipped review's.
-        shown_findings = _set_aside_findings(st, unmet, contract_unmet,
-                                             new_findings,
-                                             scope_items=still_unmet)
+        # A finding is shown only while its quote is in the shipping
+        # commit's file (#1064), and the scope applies; both before the
+        # display cap, so first-review findings they drop never take a slot
+        # from the shipped review's.
+        shown_findings = _set_aside_findings(
+            st, unmet, contract_unmet,
+            lambda p: _blob_at(st, commit, p), new_findings,
+            scope_items=still_unmet)
         keep_pr_ids = {fid for fid in shown_findings
                        if fid.startswith(("pr-", "prs-"))}
         up = _final_conformer_prompt(
@@ -109771,7 +109812,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                 st.repo_root),
             pre, unmet, contract_unmet, None,
             _format_standing_defects_note(standing) if standing else None,
-            keep_pr_ids=None if still_unmet is None else keep_pr_ids,
+            keep_pr_ids=keep_pr_ids,
             extra_findings=new_findings, tree_sha=tree if pre else None)
         st.bump_workers(caps)
         res = await claude_p(

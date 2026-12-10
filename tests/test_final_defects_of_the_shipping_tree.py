@@ -233,11 +233,15 @@ def _set_aside_env(env, *, still_unmet: bool):
     st.data["pr_review"] = {"findings": [{
         "verified": True, "item_known": True, "item_id_norm": "0",
         "item_id": "0", "kind": "unmet_requirement", "path": "src.py",
-        "line_start": 1, "line_end": 1, "quote": "",
+        "line_start": 2, "line_end": 2, "quote": "return 1",
         "explanation": "children are not priced"}]}
+    # A verified quote is in its file: here on the tree that ships, where a
+    # finding is shown only while its quote is (#1064). Off the standing
+    # defect's line, so it says nothing about that defect.
     finding = {"finding_id": "pr-0", "kind": "unmet_requirement", "item": 0,
-               "where": "src.py:1-1", "file": "src.py", "line": 1,
-               "line_end": 1, "text": "children are not priced"}
+               "where": "src.py:2-2", "file": "src.py", "line": 2,
+               "line_end": 2, "quote": "return 1",
+               "text": "children are not priced"}
     st.data["intent_questions"] = {"intent-finding-pr-0": {
         "qid": "intent-finding-pr-0", "source": "set_aside",
         "question": "does the task require pr-0?",

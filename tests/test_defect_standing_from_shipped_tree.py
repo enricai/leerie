@@ -88,8 +88,9 @@ def resolver_reply(answer: str | None, task: str) -> dict:
 
 
 class Workers:
-    """The stubbed workers. `pass_conformer` / `rejudge` take (cwd, prompt);
-    the pass's rounds report every shown finding as a defect, as in #495.
+    """The stubbed workers. `rejudge` takes (cwd, prompt); the pass's rounds
+    report `pass_reports` as defects when it is set (the findings they report
+    whatever they are shown, as in #495), else every shown finding.
     The intent resolver answers `resolve` (`yes`/`no`), or leaves the
     question open while it is None. The restatement judge answers each
     candidate row `same[id]`, else none (`restatement_reply`)."""
@@ -98,6 +99,7 @@ class Workers:
         self.calls: list[dict] = []
         self.reviews: list[list[dict]] = []
         self.rejudge = None
+        self.pass_reports: list[dict] | None = None
         self.resolve: str | None = None
         self.same: dict[str, str] = {}
 
@@ -113,7 +115,8 @@ class Workers:
                     return self.rejudge(cwd, prompt)
                 return _clean_result(solution_defects=[
                     _reported(f) for f in
-                    _section(prompt, "ADVISORY WHOLE-PR REVIEW")])
+                    (self.pass_reports if self.pass_reports is not None
+                     else _section(prompt, "ADVISORY WHOLE-PR REVIEW"))])
             if sk == "intent_resolver":
                 task = kw["user_prompt"].split("THE TASK (verbatim):", 1)[1]
                 return resolver_reply(self.resolve, task.strip())
@@ -164,6 +167,10 @@ def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
         w.dir, w.st, w.caps, models, efforts))["n_verified"] == 2
     _commit(w, "src/b.ts", "\n".join(lines) + "\n", "later step")
     _restamp(w)
+    # The pass reports both, whatever it is shown: a review finding whose
+    # quote the later step removed is not shown to it (DESIGN §9 *A review
+    # finding is evidence about the tree it quotes*; #1064).
+    wk.pass_reports = [LATE, EMPTY]
     if contract:
         w.st.data["delivery_gate"]["contract_before"] = dict(contract[0])
         w.st.save()
@@ -338,7 +345,9 @@ def test_a_finding_only_the_shipped_review_makes_is_counted(
     assert [c["schema_key"] for c in new] == [
         "pr_reviewer", "conformer", "restatement_judge"]
     shown = _section(new[1]["prompt"], "ADVISORY WHOLE-PR REVIEW")
-    assert [s["finding_id"] for s in shown] == ["pr-0", "pr-1", "prs-0"]
+    # The first review's findings quote code the later step removed: not
+    # findings of the tree that ships, so not shown (#1064).
+    assert [s["finding_id"] for s in shown] == ["prs-0"]
     [why] = reasons
     assert out == "unconverged" and "found on the shipped tree" in why
     assert "late results" not in why and "empty list" not in why
@@ -471,7 +480,9 @@ def test_a_settled_verdict_on_a_still_unmet_contract_is_reused(
                        move=True, shipped_review=[],
                        contract=(CONTRACT_UNMET, CONTRACT_STILL))
     finding = leerie._set_aside_findings(
-        w.st, [], CONTRACT_UNMET)["unmet-contract"]
+        w.st, [], CONTRACT_UNMET,
+        lambda p: leerie._blob_at(w.st, leerie._shipping_commit(w.st),
+                                  p))["unmet-contract"]
     w.st.data.setdefault("intent_questions", {})[
         "intent-finding-unmet-contract"] = {
         "qid": "intent-finding-unmet-contract", "source": "set_aside",
