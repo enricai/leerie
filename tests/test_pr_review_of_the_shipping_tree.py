@@ -191,7 +191,11 @@ def test_the_shipping_review_never_reaches_a_fixer(env, monkeypatch):  # noqa: F
     section = leerie._format_pr_review_section(env["st"]) or ""
     assert "found only on the shipping tree" not in section
     assert all("shipping tree" not in f["text"] for f in
-               leerie._set_aside_findings(env["st"], [], None).values())
+               leerie._set_aside_findings(
+                   env["st"], [], None,
+                   lambda p: leerie._blob_at(
+                       env["st"], leerie._shipping_commit(env["st"]),
+                       p)).values())
     src = inspect.getsource(leerie._run_phases)
     at = src.index("await _run_shipping_pr_review(")
     assert src.rindex("await _redrive_every_repository(") < at

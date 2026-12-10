@@ -30509,11 +30509,31 @@ latest delivery verdict there, final detection's `unmet_final`. A finding
 the re-drive has since met is not re-raised: were it shown, the conformer,
 unable to confirm a live-site finding is now satisfied, would set it aside
 and the pass's settled "the task requires it" would refuse it — a stale veto
-of exactly the kind this removes. A finding tied to no item stays shown, as
-it is in the pass (a residual gap: an unlinked finding the re-drive met
-could still be re-raised; unmeasured, tracked). The scope is applied before
-the bound on how many findings one round is shown, so first-review findings
-it drops never take a place from the shipped review's own — which the bound
+of exactly the kind this removes.
+
+*A review finding is evidence about the tree it quotes.* On any tree after
+the one it was made on, a finding is shown, can be set aside, and can make or
+keep a defect only while its quote is still in that tree's file at its path
+— the same quote check the review made, and the same one by which a standing
+defect leaves when every review quote it was found on is gone from the
+shipped file (*What the re-decision judges, and how a defect leaves it*). One
+rule decides whether a finding's code is still there, and every consumer
+applies it: the re-decision on the tree that ships, and each round of the
+pass on the commit it starts from. A finding whose quote is gone is not a
+finding of that tree: it is not shown, nothing sets it aside, and no refusal
+of a set-aside makes it a row. Measured over 19 runs on a target repository
+(63 solution defects open on the tree that ships): five, in four runs, were
+kept or re-created by a first-review finding a kept round had removed the
+code of — in one run, the re-decision on one tree let the defect leave
+because its quotes were gone, and the next re-decision showed the same
+finding again, the fixer set it aside, the scope verdict reused by content
+refused it at no cost, and the run ended `unconverged` on it (#1064). That
+the quoted code changed is not evidence the defect went away (*The review
+the PR shows is of the tree that ships*); a defect still there in other code
+is the review of the tree that ships to find, under its own quote. Both
+the item scope and this rule are applied before the bound on how many
+findings one round is shown, so first-review findings they drop never take
+a place from the shipped review's own — which the bound
 would otherwise drop unseen. This scope is a set comparison on item indices
 against a verdict the final detection already recorded — no new measurement,
 no new judgment.

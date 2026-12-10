@@ -168,7 +168,10 @@ def test_a_defect_built_from_a_review_finding_carries_its_location(leerie,
         "kind": "bug", "path": f"./{RUNNER}", "line_start": 7,
         "line_end": 9, "quote": "return s[0];", "verified": True,
         "explanation": "an empty step reads past the end"}]}
-    shown = leerie._set_aside_findings(st, [], None)
+    # The finding's quote is in its file on the tree the round reads.
+    shown = leerie._set_aside_findings(
+        st, [], None,
+        lambda p: "  return s[0];\n" if p == RUNNER else None)
     f = shown["pr-0"]
     assert (f["file"], f["line"], f["line_end"]) == (RUNNER, 7, 9)
     row = leerie._unsettled_set_aside_defect(

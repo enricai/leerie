@@ -241,7 +241,8 @@ def test_each_repositorys_final_conformance_gets_only_its_findings(
     shown = {}
     for a in ALIASES:
         with leerie._bound_repo(a):
-            shown[a] = sorted(leerie._set_aside_findings(ws, None, None))
+            shown[a] = sorted(leerie._set_aside_findings(
+                ws, None, None, lambda _p: "q"))
     # Numbered across the review, each handed to its own repository.
     assert shown == {"alpha": ["pr-0"], "beta": ["pr-1"]}
 
