@@ -15132,8 +15132,11 @@ nor void.
   typed by `_ratchet_verifiability` (one `verifiability_classifier` call per
   run, cached; an untyped item is `in_tree`; a failed call skips the judge
   route for this ratchet, recorded as `judge.skipped`); a
-  `_test_id_diff_item` is `execution` without the classifier, which is
-  not called when every item left is one. An `execution`
+  `_test_id_diff_item`, and a `_test_outcome_only_item(it) -> bool` (it
+  declares `parts` and every one is in `_test_outcome_parts`, so
+  `_delivery_checklist` gives it no entry), is `execution` without the
+  classifier, which is not called when every item left is one (DESIGN §8
+  *The ratchet reads an item on its declared parts*, #1014). An `execution`
   item is flagged (`exec_flagged`) when `exec_result.new` or
   `base_form_changed` is non-empty, and is then `regressed` unless the
   caller passed `breaks_may_be_kept`: the delivery re-drive calls the
@@ -15142,15 +15145,27 @@ nor void.
   `_redrive_verdict` and handed on (DESIGN §8 *Delivery re-drive* rule 4);
   the item is recorded in `exec_flagged`, not regressed. The
   `in_tree` items go to `_ratchet_judge`.
-- **Judge** (`_ratchet_judge`): every sample's verdicts go through
-  `_drop_test_outcome_parts` first; `git diff pre post` (cut at
+- **Judge** (`_ratchet_judge`): every sample's verdict for item `i` goes
+  through `_ratchet_owned_verdict(v, _delivery_checklist(item_i)) -> dict`
+  first. It drops every part the item does not own: a part typed
+  `test_outcome`, or one whose `checklist_index` (a typed int) is not an
+  entry of the checklist, so a missing index, `-1` and a stale one all
+  count. The number dropped is recorded as `parts_not_owned`. When parts
+  were dropped, `met` is read from the remaining owned parts alone: False
+  when one is `unmet`, True when every one is `met`, otherwise None (no
+  vote, also when none remain). When none were dropped, every part `met`
+  makes it True. A verdict that came with no parts is unchanged (DESIGN §8 *The ratchet reads an item on its declared
+  parts*, #1014; *Delivery detection*, #669). `git diff pre post` (cut at
   `RATCHET_DIFF_MAX_BYTES` = 80,000 with a note) and its `--name-only` set;
   items cut by `_d1_judge_packs`. Per pack, sample 1
   (`claude_p(schema_key="delivery_ratchet", system_prompt=delivery_judge.md
   + delivery_ratchet.md, allowed_tools=TREE_READER_TOOLS,
   max_turns=min(30 + 6×pack, 90), sid="delivery_ratchet-<label>-p<k>-s<n>")`)
-  over TASK, PREVIOUSLY VERIFIED ITEMS (`{item_index, item,
-  prior_verified_evidence}`), CHANGES SINCE THAT VERIFICATION, the
+  over TASK, PREVIOUSLY VERIFIED ITEMS (each the delivery judge's
+  `_delivery_item_entry(item, i, _delivery_checklist(item))` — `item`,
+  `source_ref`, `item_index`, `test_outcome_parts` when any, `instances`
+  for a sweep, `checklist` — plus `prior_verified_evidence`), CHANGES
+  SINCE THAT VERIFICATION, the
   INTERMITTENT REGRESSIONS section when `exec_result` typed any, and the
   benched closing instruction. Candidates = items sample 1 marks `met:
   false` ∪ items whose `evidence_files` (`_ratchet_norm_path`: staging
@@ -15192,7 +15207,8 @@ nor void.
   efforts, staging, pre_sha, post_sha, *, label) -> dict`): over
   `_ratchet_judge_candidates(normalized, prior)` — the `_ratchet_prior_met`
   items, sorted, with no non-empty `untouched_paths`, no
-  `_item_passing_command` and not `_test_id_diff_item` — calls
+  `_item_passing_command`, not `_test_id_diff_item` and not
+  `_test_outcome_only_item` — calls
   `_ratchet_verifiability` (None → `skipped: "verifiability classifier
   failed"`), and `_ratchet_judge` on the non-`execution` ones with
   `typed_evidence=[]`. Returns `{post_sha, judged, regressed, judge?,
@@ -21240,6 +21256,7 @@ find what is already covered:
 | `test_test_files_proxy.py` | `_is_test_file` / `_render_scoped`'s `{test_files}` tier / `_select_subtask_axes`' deferral (DESIGN §9). The load-bearing case is the empty-AFTER-filter one: `files` is NON-empty so the pre-existing empty-list guard does not fire, yet every member is a non-test path — rendering there yields a bare `pytest`, which runs EVERYTHING, the same inversion the `{files}` rule forbids reached by a different route. Also pins that the shipped vitest/jest `{files}` templates take SOURCE files on purpose, the `lstrip("./")`-vs-`removeprefix` case, and declared `test_file_globs` REPLACING rather than extending the built-ins. |
 | `test_ratchet_read_runs_first.py` | DESIGN §8 *The ratchet's read of the met items is one of these checks* (#840), over the real re-drive and acceptance gate and a real slow pytest closure, only `claude_p` stubbed: a read recorded cheaper than the tests that finds a met item regressed rolls the round back with its tests unrun and the judge read once; a dearer read keeps its place; an early read that finds nothing is the ratchet's, never read again on that commit; `_ratchet_read_recorded_sec` values. |
 | `test_base_form_check_runs_first.py` | DESIGN §8 *The base-form check is one of these checks* (#999), over the real re-drive and acceptance gate, a real slow pytest closure and the real base-form check of an existing test the run's base holds, only `claude_p` stubbed: a check recorded cheaper than the tests that finds a pinned case changed rolls the round back with its tests unrun and `tests_not_run` naming it; a dearer check, or none recorded, keeps its place; an early check that finds nothing is `_ratchet_exec`'s, never run again on that commit; a group its restored regressions may keep never takes it first; a check that measured no file records no cost; `_base_form_recorded_sec` values. |
+| `test_ratchet_reads_declared_parts.py` | DESIGN §8 *The ratchet reads an item on its declared parts* (#1014), over the real re-drive and a real slow pytest closure, only `claude_p` stubbed. A met mixed item's read gets its checklist less its test-outcome part, with that part named. A vote whose only unmet part restates "no existing test newly fails" does not reject the round, and its tests run, whether that part has no entry or a stale one and whether the owned part is met or not inspected. An unmet owned part still rolls the round back before the tests. An item whose only part is a test outcome is never read by the judge and is routed `execution`. `_ratchet_owned_verdict` and `_ratchet_judge_candidates` values. |
 | `test_merge_checks_run_first.py` | DESIGN §8 *A round's checks run cheapest first*, over the real acceptance gate and re-drive, a real pytest closure and real merge-check scripts: a cheap red check rejects the round before its tests, measured once; a dearer check keeps its place; a re-drive group whose test comments go back takes no check first; a resume after a group a check rejected first reads that result from `vrec.steps` and runs neither the checks nor the tests again; `_ci_recorded_sec` and `_planned_test_sec` values. |
 | `test_near_tests_first.py` | DESIGN §8 *A round's near tests are measured first*, §9 *Discovery on a tree that may not ship*, over real repositories and a real pytest: the stage's files, memo and ledger; rejection and flake; no stage for an unknown reach or a forbidden scoped command; a keeper pays no file twice; the final conformer's loop, the acceptance gate and the re-drive driven whole; phase 5 running the closure and the deferred discovery; the log lines. |
 | `test_one_measurement_per_change.py` | DESIGN §8 *What ships is what was measured, once per change that can affect it*, over real git and a real confined pytest: a red run's verdict and IDs from one run, an identical tree and the ratchet's read of one not run, a leaf change running only its coupled tests with each carried file's own tree, a hub running what it reaches, a lockfile, config, fixture, document, deleted file, unknown language or test-less source running the whole command, a carried failure re-run, staleness by tree diff through a revert and a rollback, a forbidden command replaced then narrowed and never run, the round loop's regression compare across a narrowed result, and the real `_run_final_conformance` plus phase 5. |

@@ -21632,6 +21632,30 @@ read, it goes first in a re-drive group only when the group's commit is the
 one that ships, and is kept with the group's other steps, so a resume reads
 it.
 
+*The ratchet reads an item on its declared parts, as the delivery judge
+does.* *Issue #1014.* The read is a read of each item like any other (#876),
+so it reads the same parts: its judge gets the delivery judge's entry for the
+item, the numbered checklist of its declared parts less its test-outcome
+parts, with those parts named (*An item is judged on its declared parts*). A
+vote is read only from the parts that answer one of those entries, matched by
+`checklist_index`. A part the judge adds, or one that answers no entry of the
+item, says nothing about whether the item regressed. An item whose every
+declared part is a test outcome is not read at all: like an item typed
+`test_id_diff` as a whole, it is the round's failing-test-ID diff's, and only
+that diff decides whether an existing test newly fails on the round's commit,
+with the run-written-test rules applied there. A judge's prediction never
+decides it, whatever kind the judge gives the part, and never ahead of the
+measurement (*A test outcome is the failing-test-ID diff's to settle, never
+prose*). Measured before it (a TypeScript repository): the read was given
+neither the checklist nor the test-outcome parts. Its judge typed "no
+regressions in existing tests" `behavioral` and predicted that a test the run
+had written "should now fail". That vote confirmed a met mixed item
+regressed, ahead of the round's tests, and rolled back a round that had made
+another item's confirmed probe pass (leerie 0.113.223, 52 minutes). In an
+earlier run (leerie 0.113.168), an item whose only part was that test outcome
+was read and confirmed regressed while the same round's ID diff found no new
+failure, which rolled back 145 minutes of work.
+
 *A round's near tests go before its worker's merge-check gate when they
 cost less.* *Issue #900.* The rules above order checks ahead of a test
 stage, never a test stage ahead of a check. But the merge checks have a

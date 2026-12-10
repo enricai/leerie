@@ -11021,6 +11021,28 @@ check dropped from `_round_checks_ahead` the two rejection cases fail; with
 fails; with the cost recorded whenever `files` is non-empty the no-cost case
 fails.
 
+`tests/test_ratchet_reads_declared_parts.py` (8 tests; DESIGN §8 *The ratchet
+reads an item on its declared parts*, issue #1014) reuses the same re-drive
+world over a real slow closure, with only `claude_p` stubbed and the read
+recorded cheaper than the tests. A met mixed item (`parts` an own part and
+"Existing tests do not newly fail", that part typed `test_id_diff`) is read
+with the delivery judge's entry, its checklist the own part alone and
+`test_outcome_parts` naming the other. A vote whose only unmet part is a
+`behavioral` "no regressions" prediction rejects nothing, and the round's tests
+run. That holds whether the prediction answers `-1`, no index or the stale
+index `1`, and whether the own part is `met` or `not_inspected`. The own part
+read unmet still rolls the round back before the tests, handing on that part
+alone. An item whose only part is the test outcome gets no judge call and is
+routed `execution`. Two unit cases pin `_ratchet_judge_candidates` and
+`_ratchet_owned_verdict`. The world's `required_items` is the shared
+module-level `ITEMS` list (`World(items=ITEMS)`), so the test assigns a new
+list instead of appending, which would change every later test's items. Measured
+mutations: on `origin/main` all 8 fail, the round cases with "the read of the
+met items rejected the round first". With `_drop_test_outcome_parts` back in
+place of `_ratchet_owned_verdict`, the five round cases that read item 1 fail.
+With the judge's own `met: false` kept when the remaining owned parts hold no
+unmet one, the `not_inspected` case and the verdict unit case fail.
+
 `tests/test_near_tests_before_merge_gate.py` (DESIGN §8 *A round's near tests
 go before its worker's merge-check gate when they cost less*, issue #900) runs
 the real acceptance gate and the real re-drive over a real pytest near stage,
