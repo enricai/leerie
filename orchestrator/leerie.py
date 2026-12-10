@@ -102246,6 +102246,114 @@ _SG_ERR_RE = re.compile(
     r"|invalid)")
 
 
+# What may sit right before a defaulting operator's whole left operand: an
+# expression boundary of no higher precedence than `??`/`||`. A comparison,
+# arithmetic, `&&` or unary operator there makes the read one operand of a
+# larger left operand, not the thing defaulted (#1093).
+_SG_OPERAND_BOUNDARY_RE = re.compile(
+    r"(?:^|[(\[{,;:]|(?<!\?)\?|\?\?|\|\||(?<![=!<>])=|=>|\$\{|\.\.\."
+    r"|\b(?:return|yield|await|case|throw|of|else|do))$")
+# A type annotation that admits absence.
+_SG_OPTIONAL_TYPE_RE = re.compile(
+    r"\|\s*(?:undefined|null)\b|\b(?:undefined|null)\s*\|")
+
+
+def _sg_chain_start(code: str, i: int) -> int:
+    """Where the member/call chain ending at `code[i]` begins: back over
+    names, `.`/`?.`, a postfix `!`, balanced `(...)`/`[...]` and a `new`."""
+    j = i
+    while j > 0:
+        c = code[j - 1]
+        if c in ")]":
+            depth, k = 0, j - 1
+            while k >= 0:
+                depth += {")": 1, "]": 1, "(": -1, "[": -1}.get(code[k], 0)
+                if depth == 0:
+                    break
+                k -= 1
+            if k < 0:
+                break
+            j = k
+        elif re.match(r"[\w$.]", c) or (c == "?" and code[j:j + 1] == "."):
+            j -= 1
+        elif c == "!" and j >= 2 and re.match(r"[\w$)\]]", code[j - 2]):
+            j -= 1
+        else:
+            break
+    nm = re.search(r"\bnew\s+$", code[:j])
+    return nm.start() if nm else j
+
+
+def _sg_whole_left_operand(code: str, start: int) -> bool:
+    return bool(_SG_OPERAND_BOUNDARY_RE.search(code[:start].rstrip()))
+
+
+def _sg_chain_key(chain: str) -> str:
+    """A chain with its call/index arguments and whitespace dropped:
+    `f(a).b[i]` -> `f().b[]`."""
+    out: list[str] = []
+    depth = 0
+    for c in chain:
+        if c in "([":
+            if depth == 0:
+                out.append(c)
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+            if depth == 0:
+                out.append(c)
+        elif depth == 0 and not c.isspace():
+            out.append(c)
+    return "".join(out)
+
+
+def _sg_optional_bases(base_src: str, head_src: str, R: set) -> set[str]:
+    """What a `?.` may rightly sit on: the chains (`_sg_chain_key`) the base
+    source already reads through `?.`, and the names declared optional — a
+    member, parameter or variable `x?:` or `x: T | undefined`, a function or
+    method whose return annotation admits absence — that are not required
+    fields. A head declaration counts only for a name the base never
+    mentions: re-annotating an existing name as optional is the weakening
+    the gate looks for, not a declared branch."""
+    out: set[str] = set()
+    base = _sg_strip_comments(base_src)
+    for m in re.finditer(r"\?\.(?!\d)", base):
+        key = _sg_chain_key(base[_sg_chain_start(base, m.start()):m.start()])
+        if key:
+            out.add(key)
+    names = _sg_declared_optional(base) | {
+        n for n in _sg_declared_optional(_sg_strip_comments(head_src))
+        if not re.search(r"(?<![\w$])" + re.escape(n) + r"(?![\w$])", base)}
+    return out | (names - R)
+
+
+def _sg_declared_optional(src: str) -> set[str]:
+    """Names `src` declares optional: `x?:`, `x: T | undefined|null`, and
+    functions, methods and arrows whose return annotation admits absence."""
+    names: set[str] = set()
+    names |= {m.group(1) for m in re.finditer(
+        r"(" + _SG_ID + r")\s*\?\s*:", src)}
+    names |= {m.group(1) for m in re.finditer(
+        r"(" + _SG_ID + r")\s*:\s*([^=;{},()]*)", src)
+        if _SG_OPTIONAL_TYPE_RE.search(m.group(2))}
+    for m in re.finditer(
+            r"(?:\bfunction\s*\*?\s*(" + _SG_ID + r")|(" + _SG_ID
+            + r")\s*=\s*(?:async\s+)?(?=\()|^\s*(?:(?:public|private"
+            r"|protected|static|async|readonly)\s+)*(" + _SG_ID
+            + r"))\s*(?:<[^>(]*>)?\s*\(", src, re.M):
+        depth, e = 0, len(src)
+        for k in range(m.end() - 1, len(src)):
+            depth += {"(": 1, ")": -1}.get(src[k], 0)
+            if depth == 0:
+                e = k
+                break
+        rm = re.match(r"\s*:\s*([^{;]*?)\s*(?:=>|\{|;|$)",
+                      src[e + 1:e + 200])
+        if rm and _SG_OPTIONAL_TYPE_RE.search(rm.group(1)):
+            names.add(m.group(1) or m.group(2) or m.group(3))
+    return names
+
+
 def _sg_strip_comments(s: str) -> str:
     s = re.sub(r"/\*.*?\*/", "", s, flags=re.S)
     return re.sub(r"(^|[^:\"'`])//.*$", r"\1", s, flags=re.M)
@@ -102364,15 +102472,36 @@ def _sg_where_lines(src: str) -> set[int]:
     return inside
 
 
+def _sg_default_read(code: str, m: re.Match, op_group: int,
+                     optional: set[str], R: set) -> bool:
+    """Whether match `m` (an access, then a `??`/`||` in `op_group`) reads
+    with a default the field's own absence: the operator's whole left
+    operand is the read, the default is no empty collection, and a `?.`
+    access sits on no base declared optional (#1093)."""
+    if _SG_EMPTY_RE.match(code[m.start(op_group):]):
+        return False
+    start = _sg_chain_start(code, m.start())
+    if not _sg_whole_left_operand(code, start):
+        return False
+    if code.startswith("?.", m.start()):
+        key = _sg_chain_key(code[start:m.start()])
+        name = re.sub(r"(\(\)|\[\])+$", "", key).rsplit(".", 1)[-1]
+        name = name.lstrip("?").rstrip("!")
+        if key in optional or (name in optional and name not in R):
+            return False
+    return True
+
+
 def _sg_rules_on(code: str, R: set, BOOL: set,
-                 aliases: dict[str, str]) -> list[tuple[str, str]]:
+                 aliases: dict[str, str],
+                 optional: set[str]) -> list[tuple[str, str]]:
     """(rule, field) pairs one code line matches (gate (c) v2)."""
     out: list[tuple[str, str]] = []
     for fld in R:
         acc = r"(?:\.|\?\.)" + re.escape(fld) + r"\b(?:\([^()]*\))?"
         ops = r"(\?\?|\|\|)" if fld not in BOOL else r"(\?\?)"
-        m = re.search(acc + r"\s*" + ops + r"\s*(.{0,40})", code)
-        if m and not _SG_EMPTY_RE.match(code[m.start(1):]):
+        if any(_sg_default_read(code, m, 1, optional, R)
+               for m in re.finditer(acc + r"\s*" + ops, code)):
             out.append(("C1_default_read", fld))
         if fld not in BOOL and re.search(
                 r"!\s*[\w$.?\]\[]*" + acc + r"\s*\|\|", code):
@@ -102384,8 +102513,8 @@ def _sg_rules_on(code: str, R: set, BOOL: set,
             out.append(("C3_ternary_default", fld))
     for al, fld in aliases.items():
         ae = r"(?<![\w$.])" + re.escape(al) + r"\b"
-        m = re.search(ae + r"\s*(\?\?|\|\|)", code)
-        if ((m and not _SG_EMPTY_RE.match(code[m.start(1):]))
+        if (any(_sg_default_read(code, m, 1, optional, R)
+                for m in re.finditer(ae + r"\s*(\?\?|\|\|)", code))
                 or re.search(r"!\s*" + re.escape(al) + r"\b\s*\|\|", code)
                 or re.search(ae + r"\s*[=!]==?\s*(null|undefined)\s*\|\|",
                              code)):
@@ -102408,7 +102537,9 @@ def _redrive_schema_hits(repo: str | Path, base: str, head: str
                                                     models)
         if not R:
             continue
-        head_lines = _redrive_git(repo, "show", f"{head}:{f}").splitlines()
+        head_src = _redrive_git(repo, "show", f"{head}:{f}")
+        head_lines = head_src.splitlines()
+        optional = _sg_optional_bases(base_src, head_src, R)
         d = _redrive_git(repo, "--literal-pathspecs", "diff", "-U0", base,
                          head, "--", f)
         wl = _sg_where_lines(base_src)
@@ -102442,9 +102573,10 @@ def _redrive_schema_hits(repo: str | Path, base: str, head: str
         for h in hunks:
             removed = {r for _, ln in h["rem"]
                        for r in _sg_rules_on(_sg_strip_comments(ln), R, BOOL,
-                                             aliases)}
+                                             aliases, optional)}
             for ln, code in h["add"]:
-                for rule, fld in _sg_rules_on(code, R, BOOL, aliases):
+                for rule, fld in _sg_rules_on(code, R, BOOL, aliases,
+                                              optional):
                     if (rule, fld) in removed:
                         continue
                     if re.match(r"\s*(\}\s*else\s+)?if\s*\(", code) and \

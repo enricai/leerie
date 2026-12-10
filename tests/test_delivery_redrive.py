@@ -446,6 +446,105 @@ class TestSchemaGate:
             "order.status", 'input?.label ?? order.status ?? ""')
         assert self._pair(leerie, tmp_path, self.BEFORE, after) == []
 
+    # #1093: the default-read rule asks whether added code supplies a
+    # fallback for a required field's own absence.
+    PARAM_BASE = (
+        "interface Param {\n  key: string;\n  form: string;\n}\n"
+        "interface Entry {\n  primary: Param | undefined;\n"
+        "  value: string;\n}\n"
+        "export function lookupParam(entry: Entry)@SIG {\n"
+        "  return entry.primary;\n}\n"
+        "export function keyOf(entry: Entry) {\n"
+        "  return @KEYREAD;\n}\n")
+
+    def _param(self, leerie, tmp_path, sig: str, keyread: str,
+               added: str) -> list:
+        before = self.PARAM_BASE.replace("@SIG", sig).replace(
+            "@KEYREAD", keyread)
+        after = before + ("export function formOf(entry: Entry) {\n"
+                          f"  {added}\n}}\n")
+        repo, _ = _repo(tmp_path)
+        base = _commit(repo, {"src/param.ts": before}, "b")
+        head = _commit(repo, {"src/param.ts": after}, "h")
+        return [(h["rule"], h["field"]) for h in
+                leerie._redrive_schema_hits(repo, base, head)]
+
+    def test_comparison_operand_before_or_is_no_default_read(
+            self, leerie, tmp_path):
+        after = self.BEFORE.replace(
+            "  return order.status;\n",
+            "  return list.find((l) => l.status === order.status"
+            " || l.id === order.id);\n")
+        assert self._pair(leerie, tmp_path, self.BEFORE, after) == []
+
+    def test_a_real_default_after_a_comparison_on_the_line_still_hits(
+            self, leerie, tmp_path):
+        after = self.BEFORE.replace(
+            "  return order.status;\n",
+            "  const s = prev === order.status || order.status || 'OPEN';\n"
+            "  return s;\n")
+        hits = self._pair(leerie, tmp_path, self.BEFORE, after)
+        assert [(h["rule"], h["field"]) for h in hits] == [
+            ("C1_default_read", "status")]
+
+    def test_destructured_alias_follows_the_same_operand_rule(
+            self, leerie, tmp_path):
+        def hits(name: str, line: str) -> list:
+            (tmp_path / name).mkdir()
+            after = self.BEFORE.replace(
+                "  return order.status;\n",
+                "  const { status } = order;\n" + line + "  return x;\n")
+            return [(h["rule"], h["field"]) for h in
+                    self._pair(leerie, tmp_path / name,
+                               self.BEFORE, after)]
+        assert hits("cmp", "  const x = prev === status || other;\n") == []
+        assert hits("dflt", "  const x = status || 'OPEN';\n") == [
+            ("C1C2_alias", "status")]
+
+    def test_optional_chain_on_a_base_declared_optional_is_no_default_read(
+            self, leerie, tmp_path):
+        assert self._param(
+            leerie, tmp_path, ": Param | undefined", "entry.value",
+            "return lookupParam(entry)?.form ?? entry.value;") == []
+
+    def test_optional_chain_on_a_base_the_base_already_chains_is_exempt(
+            self, leerie, tmp_path):
+        assert self._param(
+            leerie, tmp_path, "", "lookupParam(entry)?.key",
+            "return lookupParam(entry)?.form ?? entry.value;") == []
+
+    def test_optional_chain_on_a_base_not_declared_optional_still_hits(
+            self, leerie, tmp_path):
+        assert self._param(
+            leerie, tmp_path, ": Param", "entry.value",
+            "return lookupParam(entry)?.form ?? entry.value;") == [
+            ("C1_default_read", "form")]
+
+    def test_optional_chain_on_a_base_the_change_declares_optional_is_exempt(
+            self, leerie, tmp_path):
+        assert self._param(
+            leerie, tmp_path, ": Param", "entry.value",
+            "return findParam(entry)?.form ?? entry.value;\n}\n"
+            "function findParam(entry: Entry): Param | undefined {\n"
+            "  return entry.primary;") == []
+
+    def test_an_existing_name_re_annotated_optional_still_hits(
+            self, leerie, tmp_path):
+        before = self.PARAM_BASE.replace("@SIG", ": Param").replace(
+            "@KEYREAD", "entry.value")
+        after = before.replace(
+            "lookupParam(entry: Entry): Param {",
+            "lookupParam(entry: Entry): Param | undefined {") + (
+            "export function formOf(entry: Entry) {\n"
+            "  return lookupParam(entry)?.form ?? entry.value;\n}\n")
+        assert "Entry): Param | undefined {" in after
+        repo, _ = _repo(tmp_path)
+        base = _commit(repo, {"src/param.ts": before}, "b")
+        head = _commit(repo, {"src/param.ts": after}, "h")
+        assert [(h["rule"], h["field"]) for h in
+                leerie._redrive_schema_hits(repo, base, head)] == [
+            ("C1_default_read", "form")]
+
     def test_where_key_removed(self, leerie, tmp_path):
         before = ("export async function find(db: any, id: string, t: string)"
                   " {\n  return db.order.findFirst({\n    where: {\n"

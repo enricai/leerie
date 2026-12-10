@@ -20319,16 +20319,26 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    defaulted read of a required field (Prisma schema, zod object,
    interface member) appears on an added line — only patterns new in their
    hunk, with error branches and empty-collection defaults exempt — else
-   rolled back; (d) a TypeScript-compiler AST check of every changed
-   production file finds no removed null-guarded throw or error return
-   (D1), no new success-shaped early return on a null branch (D2), and no
-   new catch swallowing an error class thrown under a null guard (D3) —
-   else rolled back. The AST check reads syntax only, so it loads the
-   tree's own `typescript` when that package has the JS compiler API and
-   the image's pinned 5.x otherwise (*Delivery detection* above): inside
-   the image it can always run. Only where it cannot (no `node`, no
-   compiler API from the tree or the bundled copy — a host run) is there
-   no escalation.
+   rolled back. A defaulted read is a fallback for the field's own absence:
+   the defaulting operator's (`??`, `||`) whole left operand is the field's
+   read, never a read that is one operand of a comparison or other binary
+   expression inside it, and a read through `?.` whose base is declared
+   optional (a function declared to return `| undefined`/`| null`, a member,
+   parameter or variable declared `?:` or `| undefined`/`| null` — in the
+   base revision, or newly by the change, since re-annotating an existing
+   name optional is itself the weakening) or that the base revision already
+   reads through `?.` answers the type's declared branch, not a weakened
+   required field. Measured (#1093): a round that made an unmet item pass
+   was rolled back on two such hits; (d) a TypeScript-compiler AST check of
+   every changed production file finds no removed null-guarded throw or
+   error return (D1), no new success-shaped early return on a null branch
+   (D2), and no new catch swallowing an error class thrown under a null
+   guard (D3) — else rolled back. The AST check reads syntax only, so it
+   loads the tree's own `typescript` when that package has the JS compiler
+   API and the image's pinned 5.x otherwise (*Delivery detection* above):
+   inside the image it can always run. Only where it cannot (no `node`, no
+   compiler API from the tree or the bundled copy — a host run) is there no
+   escalation.
 8. *One budget.* Every group draws one round from each member's shared
    counter (§13 *One re-drive budget per subtask*) and its worker time
    (§13 *The re-drive budget is worker time, not wall time*) from

@@ -17272,13 +17272,23 @@ and saved as it finishes:
   fields from `schema.prisma` models the file names, base `z.object` keys
   without `.optional/.nullable/.nullish/.default/.catch`, and base
   interface/type members without `?`/`| null`/`| undefined`; rules C1
-  (`.f ?? x`, `.f || x`), C2 (`!x.f ||`, `x.f == null ||`), C3 (`x.f ? a :
-  b`), C1C2 on destructured aliases, C4 (a required member made optional),
-  C5 (a required relation key removed from a `where:` object); a (rule,
-  field) also matched on a removed line of the same hunk is exempt, as is
-  an `if` line whose next four head lines throw or return an error, a
-  default of `[]`/`{}`/`new Map()`/`new Set()`, and a C1 on `A ?? <read of
-  f> ?? ""` whose `A` is optional; `_redrive_ast_hits` — `node
+  (`.f ?? x`, `.f || x`, every match on the line, counted only when the
+  access chain `_sg_chain_start` walks back to is the operator's whole left
+  operand — preceded by an expression boundary (`_SG_OPERAND_BOUNDARY_RE`),
+  never by a comparison, arithmetic, `&&` or unary operator — and, for
+  `?.f`, only when its base is not in `_sg_optional_bases(base_src,
+  head_src, R)`: chains the base source reads through `?.`, plus names
+  `_sg_declared_optional` finds — `x?:`, `x: T | undefined|null`,
+  functions/methods/arrows whose return annotation has `| undefined`/`|
+  null` — in the base, or in the head for a name the base never mentions,
+  that are not required fields), C2 (`!x.f ||`, `x.f == null ||`), C3 (`x.f
+  ? a : b`), C1C2 on destructured aliases (its default part under the same
+  whole-left-operand condition), C4 (a required member made optional), C5 (a
+  required relation key removed from a `where:` object); a (rule, field)
+  also matched on a removed line of the same hunk is exempt, as is an `if`
+  line whose next four head lines throw or return an error, a default of
+  `[]`/`{}`/`new Map()`/`new Set()`, and a C1 on `A ?? <read of f> ?? ""`
+  whose `A` is optional; `_redrive_ast_hits` — `node
   scripts/redrive-ast-gate.cjs <base> <head> <name>` per changed JS/TS
   production file (cwd staging, env `_tree_stores_for(_ts_script_env(),
   staging)`, every store variable the fixers' cache): D1 a null-guarded throw or error return
