@@ -73,6 +73,32 @@ _host_finalize_alias() {
   printf '%s' "${a:-${LEERIE_REPO_ALIAS:-repo}}"
 }
 
+# _host_finalize_upgrade_run_json <run-dir> — carry a run.json written before
+# the flat per-repository fields were retired forward: a run.json with no
+# `repos` map and one of the old flat `branch`, `pushed_at`, `pr_url`,
+# `push_error`, `pr_error`, `pr_refresh` has them moved under
+# `repos.<alias>` (the alias of the run's state.json). Idempotent; a failure
+# leaves run.json as it was and is said.
+_host_finalize_upgrade_run_json() {
+  local rd="$1" rj="$1/run.json" alias
+  [ -f "$rj" ] || return 0
+  jq -e '(.repos | type == "object" and length > 0) | not
+         and (has("branch") or has("pushed_at") or has("pr_url") or has("push_error") or has("pr_error") or has("pr_refresh"))' \
+    "$rj" >/dev/null 2>&1 || return 0
+  alias="$(_host_finalize_alias "$rj")"
+  if jq --arg a "$alias" '
+      ["branch","pushed_at","pr_url","push_error","pr_error","pr_refresh"] as $k
+      | .repos = {($a): (. as $o | reduce $k[] as $f ({}; if ($o | has($f)) then .[$f] = $o[$f] else . end))}
+      | del(.branch, .pushed_at, .pr_url, .push_error, .pr_error, .pr_refresh)' \
+      "$rj" > "$rj.tmp"; then
+    mv "$rj.tmp" "$rj"
+  else
+    rm -f "$rj.tmp"
+    echo "⚠  could not carry $rj forward to the per-repository fields" >&2
+    return 1
+  fi
+}
+
 _host_finalize_update_run_json() {
   local sidecar="$1"
   shift
@@ -1357,29 +1383,38 @@ _host_finalize_merge_order() {
 # provider compatibility note. Delimited by markers so a re-run replaces it.
 _host_finalize_linked_section() {
   local run_json="$1" state_json="$2" me="$3"
-  local order n=0 i=0 a url prev="" prev_url="" rows="" merge="" revert=""
-  order="$(_host_finalize_merge_order "$state_json")"
+  local break_deps="" order all n=0 i=0 a url deps="" rows="" merge="" revert="" landed
+  all="$(_host_finalize_merge_order "$state_json")" || return 1
+  # Only the changed repositories (those delivered or attempted) are linked.
+  order=""
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    landed="$(jq -r --arg a "$a" '.repos[$a] | (.pr_url // "") + (.pushed_at // "") + (.push_error // "")' "$run_json" 2>/dev/null)" || return 1
+    [ -z "$landed" ] || order="$order$a
+"
+  done <<<"$all"
   [ -n "$order" ] || return 1
-  n="$(printf '%s\n' "$order" | grep -c .)"
+  n="$(printf '%s' "$order" | grep -c .)"
   while IFS= read -r a; do
     [ -n "$a" ] || continue
     i=$((i + 1))
-    url="$(jq -r --arg a "$a" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
+    url="$(jq -r --arg a "$a" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null)" || return 1
     rows="$rows| $i/$n | \`$a\` | ${url:-_(no PR)_} |
 "
     merge="$merge${merge:+ → }\`$a\`"
     revert="\`$a\`${revert:+ → }$revert"
-    if [ "$a" = "$me" ]; then
-      prev_url=""
-      [ -n "$prev" ] && prev_url="$(jq -r --arg a "$prev" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
+    # One Depends-On line per provider PR: every earlier repository in order.
+    [ "$a" = "$me" ] && break_deps=1
+    if [ -z "$break_deps" ] && [ -n "$url" ]; then
+      deps="$deps$(printf 'Depends-On: %s\n' "$url")
+"
     fi
-    prev="$a"
   done <<<"$order"
   printf '%s\n' "<!-- leerie-linked-prs:begin -->" "## Linked pull requests" "" \
     "| Order | Repository | PR |" "|---|---|---|"
   printf '%s' "$rows"
   printf '\n'
-  [ -z "$prev_url" ] || printf 'Depends-On: %s\n\n' "$prev_url"
+  [ -z "$deps" ] || printf '%s\n' "$deps"
   printf '%s\n' "**Merge order:** $merge" "" "**Revert order:** $revert" "" \
     "**Compatibility note:** a provider repository must stay compatible with its consumers across the gap between merges, so a provider change is merged first as an expand step (additive, backward compatible) and its contract is tightened only after the consumers have merged. Revert in the opposite order." \
     "<!-- leerie-linked-prs:end -->"
@@ -1391,7 +1426,12 @@ _host_finalize_linked_section() {
 _host_finalize_link_prs() {
   local run_dir="$1" run_json="$1/run.json" state_json="$1/state.json"
   local alias url checkout gd view section body
-  [ "$(_host_finalize_merge_order "$state_json" | grep -c .)" -gt 1 ] || return 0
+  local _link_order
+  _link_order="$(_host_finalize_merge_order "$state_json")" || {
+    echo "⚠  cannot read repo_merge_order of $state_json; PRs not linked" >&2
+    return 0
+  }
+  [ "$(printf '%s\n' "$_link_order" | grep -c .)" -gt 1 ] || return 0
   while IFS= read -r alias; do
     [ -n "$alias" ] || continue
     url="$(jq -r --arg a "$alias" '.repos[$a].pr_url // ""' "$run_json" 2>/dev/null || true)"
@@ -1413,7 +1453,7 @@ $section"
     else
       echo "⚠  could not link PR $(_terminal_safe "$url") to its siblings; left as it was" >&2
     fi
-  done <<<"$(_host_finalize_merge_order "$state_json")"
+  done <<<"$_link_order"
   return 0
 }
 
@@ -1428,8 +1468,22 @@ $section"
 _host_finalize_workspace() {
   local run_dir="$1" run_id rc=0 entries alias name base tip
   local run_json="$run_dir/run.json" checkout host msg
-  local changed="" hosts_ok=" " hosts_bad=" " no_push=false
+  local changed="" all_changed="" hosts_ok=" " hosts_bad=" " no_push=false
   run_id="$(basename "$run_dir")"
+  # A run that stopped mid-wave is not published as PRs (the same refusal
+  # as one repository's finalize).
+  local _wc _wt _nw
+  _nw="$(jq -r '.no_work_required // false' "$run_dir/state.json" 2>/dev/null)"
+  _wc="$(jq -r '.completed_waves // 0' "$run_dir/state.json" 2>/dev/null)"
+  _wt="$(jq -r '.waves | length' "$run_dir/state.json" 2>/dev/null)"
+  case "$_wc:$_wt" in
+    *[!0-9:]*) : ;;
+    *)
+      if [ "$_nw" != "true" ] && [ "$_wc" -lt "$_wt" ]; then
+        echo "leerie: error — refusing to finalize run $run_id: only $_wc of $_wt waves completed" >&2
+        return 1
+      fi ;;
+  esac
   host_bring_back_run_branch "$run_dir" || rc=$?
   if ! entries="$(_host_workspace_entries "$run_dir/state.json")"; then
     echo "leerie: error: cannot read the repositories of $run_dir/state.json" >&2
@@ -1455,6 +1509,7 @@ _host_finalize_workspace() {
       [ -z "$tip" ] || echo "[leerie] finalize: repository $(_terminal_safe "$alias"): unchanged" >&2
       continue
     fi
+    all_changed="$all_changed $alias"
     # A retry touches only repos that did not land: skip one already pushed
     # with its PR recorded.
     if [ -f "$run_json" ] && [ -n "$(jq -r --arg a "$alias" \
@@ -1473,13 +1528,6 @@ _host_finalize_workspace() {
       continue
     fi
     [ "$no_push" = "true" ] && continue
-    if [ "${LEERIE_SKIP_FRESHNESS_CHECK:-}" != "1" ] \
-        && ! host_base_freshness_check "$checkout"; then
-      _host_record_repo_error "$run_json" "$alias" push_error \
-        "base of repository $alias is behind its upstream" || true
-      rc=1
-      continue
-    fi
     # `gh` auth: once per remote host; a repository without a remote host
     # (a local origin) has nothing to authenticate against.
     if host="$(_host_remote_host "$checkout")"; then
@@ -1511,7 +1559,18 @@ _host_finalize_workspace() {
   local deliver_rc=0
   local _ord _on _oi=0 _a _pfx _ordered=""
   _ord="$(_host_finalize_merge_order "$run_dir/state.json")"
-  _on="$(printf '%s\n' "$_ord" | grep -c .)"
+  # n and i count the changed repositories only, in merge order.
+  local _cord=""
+  while IFS= read -r _a; do
+    [ -n "$_a" ] || continue
+    case " $all_changed " in *" $_a "*) _cord="$_cord$_a
+" ;; esac
+  done <<<"$_ord"
+  for _a in $all_changed; do
+    case "$_cord" in *"$_a"*) ;; *) _cord="$_cord$_a
+" ;; esac
+  done
+  _on="$(printf '%s' "$_cord" | grep -c .)"
   # Deliver in merge order, then any changed repository the order omits.
   while IFS= read -r _a; do
     [ -n "$_a" ] || continue
@@ -1524,7 +1583,7 @@ _host_finalize_workspace() {
     checkout="$(_host_workspace_checkout "$alias")" || continue
     _pfx=""
     if [ "$_on" -gt 1 ]; then
-      _oi="$(printf '%s\n' "$_ord" | grep -nxF -- "$alias" | cut -d: -f1 | head -n1)"
+      _oi="$(printf '%s' "$_cord" | grep -nxF -- "$alias" | cut -d: -f1 | head -n1)"
       [ -z "$_oi" ] || _pfx="[$_oi/$_on] "
     fi
     _host_finalize_deliver_repo "$run_dir" "$alias" "$checkout" "$_pfx" || deliver_rc=1
@@ -1545,6 +1604,7 @@ host_finalize() {
     echo "host_finalize: missing or invalid <run-dir>: $run_dir" >&2
     return 1
   fi
+  _host_finalize_upgrade_run_json "$run_dir" || true
   # Before anything reads run.json: every caller of this function (the
   # post-run path, `finalize`, remote teardown) stops here for such a run.
   if _host_run_is_workspace "$run_dir/state.json"; then

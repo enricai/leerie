@@ -10400,7 +10400,7 @@ preserving idempotency, the chain wave-skip signal (which reads
 `pushed_at`, still set, not the tip), and the invariant `pr_url ⇒
 pushed_at`.
 
-**`run.json` at N>1.** The flat delivery fields (`pushed_at`, `push_error`, `pr_url`, `pr_error`) are replaced by a `repos` map keyed by workspace alias: `{alias: {branch, pushed_at, pr_url, push_error, pr_error, pr_refresh}}`. `pr_refresh` records the pass-2 body rewrite. Every rule above — `pushed_at` gating re-finalize by branch position, `pr_url ⇒ pushed_at` — holds per entry. An unchanged repo has no entry with a push or PR. At N=1 the flat fields are as before.
+**`run.json` at N>1.** The flat delivery fields (`pushed_at`, `push_error`, `pr_url`, `pr_error`) are replaced by a `repos` map keyed by workspace alias: `{alias: {branch, pushed_at, pr_url, push_error, pr_error, pr_refresh}}`. `pr_refresh` records the pass-2 body rewrite. Every rule above — `pushed_at` gating re-finalize by branch position, `pr_url ⇒ pushed_at` — holds per entry. An unchanged repo has no entry with a push or PR. The flat fields are retired at every N: a run of one repository has the same map with one entry, and a `run.json` written before the retirement is carried forward by `host_finalize` and the `finalize` verb, which move the old flat fields under `repos.<alias>`.
 
 **N>1 delivery.** A workspace run (§6 *The workspace*) delivers per repo, on
 the host, after the container exits; there is no atomic delivery across

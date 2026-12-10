@@ -4858,11 +4858,26 @@ for line in out:
       remote_log "  Run \`leerie list\` to see known runs on this host."
       exit 1
     fi
+    # shellcheck disable=SC1091
+    . "$LEERIE_REPO/scripts/host-finalize.sh"
+    _host_finalize_upgrade_run_json "$_fin_run_dir" || true
+    # --no-verify / --no-push apply to a run of any number of repositories.
+    NO_VERIFY_PUSH="${NO_VERIFY_PUSH:-false}"
+    _FINALIZE_NO_PUSH=false
+    for _a in "$@"; do
+      [ "$_a" = "--no-verify" ] && NO_VERIFY_PUSH=true
+      [ "$_a" = "--no-push" ] && _FINALIZE_NO_PUSH=true
+    done
+    export NO_VERIFY_PUSH
     # A run over more than one repository: host_finalize brings every run
     # branch back, rebases, pushes and opens a pull request per repository.
     # Nothing below applies to it: it has no one checkout, push record or
     # run branch to test, and no remote machine ran it.
     if _host_run_is_workspace "$_fin_run_dir/state.json"; then
+      if [ "$_FINALIZE_NO_PUSH" = "true" ]; then
+        remote_log "finalize: --no-push given; skipping push + PR"
+        exit 0
+      fi
       if [ "$_fin_runtime" != "local" ]; then
         remote_log "error: finalize: run $_fin_run_id spans more than one repository; a multi-repository run is local-runtime only"
         exit 1
@@ -4872,14 +4887,21 @@ for line in out:
       # every repository has. Leerie never merges.
       _fin_outcome() {
         jq -r '(.repos // {}) | to_entries
-          | (map(select((.value.pr_url // "") != "" and (.value.push_error // "") == "" and (.value.pr_error // "") == "") | .key) | join(",")) as $l
-          | (map(select(((.value.pr_url // "") == "" or (.value.push_error // "") != "" or (.value.pr_error // "") != "")) | .key) | join(",")) as $n
-          | "landed: \(if $l == "" then "none" else $l end); not landed: \(if $n == "" then "none" else $n end)"' \
+          | map(.value as $v | .key as $k
+              | if ($v.push_error // "") != "" or ($v.pr_error // "") != "" or ((($v.pushed_at // "") != "") and (($v.pr_url // "") == "")) then {k: $k, s: "n"}
+                elif ($v.pr_url // "") != "" then {k: $k, s: "l"}
+                else {k: $k, s: "u"} end) as $m
+          | def names($t): ($m | map(select(.s == $t) | .k) | join(","));
+            def or_none($x): if $x == "" then "none" else $x end;
+            "landed: \(or_none(names("l"))); not landed: \(or_none(names("n")))"
+            + (if names("u") == "" then "" else "; unchanged: \(names("u"))" end)' \
           "$_fin_run_dir/run.json" 2>/dev/null || echo "landed: unknown; not landed: unknown"
       }
+      # Skip only when something landed and nothing failed; a never-run
+      # finalize (nothing landed) delivers.
       case "$(_fin_outcome)" in
         "landed: none;"*) _fin_skip=false ;;
-        *"not landed: none") _fin_skip=true ;;
+        *"not landed: none"*) _fin_skip=true ;;
         *) _fin_skip=false ;;
       esac
       if [ "$_fin_skip" = false ]; then
@@ -5315,7 +5337,7 @@ for rid, d in matched:
         rid,
         status_of(d),
         _rf(d, "branch") or "",
-        _rf(d, "pr_url") or "" or d.get("push_error", "") or d.get("pause_reason", ""),
+        _rf(d, "pr_url") or _rf(d, "push_error") or d.get("pause_reason", ""),
     ))
 rows.sort(key=lambda r: (str(r[0]), r[1]))
 
@@ -7019,13 +7041,22 @@ if [ "$NO_PUSH" = "false" ] \
    && [ "$_skip_prepush_preflight" = "false" ]; then
   # shellcheck source=scripts/host-finalize.sh
   . "$LEERIE_REPO/scripts/host-finalize.sh"
-  _prepush_branch="$(git -C "$USER_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-  # A detached HEAD has no branch to push from; skip rather than guess.
-  if [ -n "$_prepush_branch" ] && [ "$_prepush_branch" != "HEAD" ]; then
-    # `|| true`: the probe's verdict is advisory, and `set -e` would turn
-    # its rc 1 into a refusal to start.
-    host_prepush_preflight "$USER_REPO" "$_prepush_branch" || true
+  # One probe per repository of the workspace (the one repository's
+  # `$USER_REPO` when there is exactly one).
+  _prepush_repos=("$USER_REPO")
+  if [ "${#WORKSPACE_PATHS[@]}" -gt 1 ]; then
+    _prepush_repos=("${WORKSPACE_PATHS[@]}")
   fi
+  for _prepush_repo in "${_prepush_repos[@]}"; do
+    _prepush_branch="$(git -C "$_prepush_repo" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    # A detached HEAD has no branch to push from; skip rather than guess.
+    if [ -n "$_prepush_branch" ] && [ "$_prepush_branch" != "HEAD" ]; then
+      # `|| true`: the probe's verdict is advisory, and `set -e` would turn
+      # its rc 1 into a refusal to start.
+      host_prepush_preflight "$_prepush_repo" "$_prepush_branch" || true
+    fi
+  done
+  unset _prepush_repos _prepush_repo
   unset _prepush_branch
 fi
 unset _skip_prepush_preflight

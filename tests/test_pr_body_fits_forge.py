@@ -248,7 +248,7 @@ def test_a_failed_edit_leaves_the_record_as_the_pr_holds_it(tmp_path,
     # The PR still holds what it was opened with, and so does the record.
     assert (run_dir / "pr-body.md").read_text() == was
     assert not (run_dir / "pr-body.md.next").exists()
-    assert json.loads((run_dir / "run.json").read_text())["pr_refresh"] \
+    assert json.loads((run_dir / "run.json").read_text())["repos"]["app"]["pr_refresh"] \
         is not None
     # The next finalize swaps the end state once, in the text the PR holds.
     (tmp_path / "edit-fails").unlink()

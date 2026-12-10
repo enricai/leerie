@@ -86329,6 +86329,12 @@ def _record_pr_review_shown(st: "State") -> None:
     there is no such review or the run branch cannot be read. Runs in
     `phase_finalize` after the outcome; the only reader is `_pr_advisory`."""
     st.data.pop("pr_review_shown", None)
+    if _multi_repo() and _BOUND_REPO.get() is None:
+        # The review reads one tree; with several repositories and none
+        # bound there is no single run branch to check it against, so the
+        # PR lists none (the same as a run with no review).
+        st.save()
+        return
     commit, tree = _shipping_commit(st), _shipping_tree(st)
     src = next(((k, r) for k in ("pr_review_shipped", "pr_review")
                 if isinstance(r := st.data.get(k), dict) and "error" not in r),
@@ -119578,11 +119584,14 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
         # Capture hook (DESIGN §6½). Non-fatal: any error is
         # swallowed so capture failure never blocks a run from completing.
         try:
-            await capture_repo_deps(
-                Path(st.repo_root), st,
-                caps=caps, models=models, efforts=efforts,
-                record_in=st.run_dir,
-            )
+            # Each repository's own capture, under its binding.
+            for _cap_alias in _repo_aliases():
+                with _bound_repo(_cap_alias):
+                    await capture_repo_deps(
+                        Path(st.repo_root), st,
+                        caps=caps, models=models, efforts=efforts,
+                        record_in=st.run_dir,
+                    )
         # TerminalAuthFailure / RateLimitedExit / ContextOverflow are BaseException
         # subclasses that a
         # bare `except Exception` would let escape — derailing a clean finalize into

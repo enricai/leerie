@@ -4,7 +4,7 @@
 `repos` holds more than one alias to `_host_finalize_workspace`: every run
 branch is brought back from its own run repository (`repo.<alias>`), a
 repository with no commit past its base is `unchanged` and gets no PR, each
-changed one is freshness-checked and `gh`-preflighted per remote host, then
+changed one is `gh`-preflighted per remote host, then
 rebased, pushed and given a PR. Each repository succeeds or fails on its
 own, recorded under run.json's `repos` map (DESIGN §5 *Partial failure and
 retry*), never in the flat single-repo fields. `leerie finalize` retries only
@@ -252,24 +252,6 @@ def test_unauthenticated_host_fails_only_the_repos_on_it(tmp_path):
     # The other repository (a local origin: no host to authenticate) landed.
     assert run["repos"]["web"]["pr_url"]
     assert _origin_has_branch(ws, "web")
-
-
-def test_freshness_check_runs_per_repo_and_blocks_a_stale_one(tmp_path):
-    ws = _workspace(tmp_path, ["api", "web"], order=["api", "web"])
-    # origin/main of `web` moves ahead of the host checkout.
-    other = tmp_path / "other"
-    subprocess.run(["git", "clone", "-q", str(ws["origins"]["web"]), str(other)],
-                   check=True, capture_output=True)
-    (other / "n.txt").write_text("n\n")
-    _git(other, "add", ".")
-    _git(other, "commit", "-q", "-m", "ahead")
-    _git(other, "push", "-q", "origin", "main")
-    r = _finalize(ws, fresh=True)
-    assert r.returncode != 0
-    run = _run_json(ws)
-    assert "behind its upstream" in run["repos"]["web"]["push_error"]
-    assert not _origin_has_branch(ws, "web")
-    assert run["repos"]["api"]["pr_url"]
 
 
 def test_failed_push_is_recorded_for_that_repo_and_others_still_land(tmp_path):

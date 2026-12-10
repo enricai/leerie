@@ -92,7 +92,7 @@ def test_an_inexact_tail_changes_nothing(tmp_path):
     assert "Argument list too long" not in r.stderr
     assert r.returncode == 1, r.stderr[-2000:]
     assert "git push failed" in r.stderr
-    recorded = json.loads((run_dir / "run.json").read_text())["push_error"]
+    recorded = json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["push_error"]
     marker, _, kept = recorded.partition("\n")
     assert marker == "…(truncated to the last 32 KiB)…"
     assert len(kept.encode()) == 32768
@@ -123,12 +123,12 @@ def test_a_pr_body_past_max_arg_strlen_is_refreshed(tmp_path):
         "repos": {"repo": {
             "branch": f"leerie/runs/{RUN}",
             "pushed_at": "2026-11-12T10:01:00Z",
-            "pr_url": "https://github.com/o/r/pull/7"}},
+            "pr_url": "https://github.com/o/r/pull/7",
+            "pr_refresh": {"end_state_was": old, "outcome": "done"}}},
         "working_branch": "main",
         "finished_at": "2026-11-12T10:00:00Z",
         "outcome": "done",
-        "pr_end_state": new,
-        "pr_refresh": {"end_state_was": old, "outcome": "done"}}))
+        "pr_end_state": new}))
     # A body GitHub allows (65,536 characters) that is past MAX_ARG_STRLEN
     # in bytes: three-byte characters.
     summary = "## Summary\n" + "語" * 60000 + "\n\n"
@@ -151,4 +151,4 @@ def test_a_pr_body_past_max_arg_strlen_is_refreshed(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
     body = (tmp_path / "body.md").read_text()
     assert body == summary + new
-    assert json.loads((run_dir / "run.json").read_text())["pr_refresh"] is None
+    assert json.loads((run_dir / "run.json").read_text())["repos"]["repo"]["pr_refresh"] is None
