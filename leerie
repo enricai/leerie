@@ -4867,8 +4867,23 @@ for line in out:
         remote_log "error: finalize: run $_fin_run_id spans more than one repository; remote runtimes for such a run land in stage 5"
         exit 1
       fi
-      host_finalize "$_fin_run_dir"
-      exit $?
+      # Per-repo outcome: a repository whose repos.<alias> holds a pr_url and
+      # no push_error / pr_error has landed; host_finalize is skipped when
+      # every repository has. Leerie never merges.
+      _fin_outcome() {
+        jq -r '(.repos // {}) | to_entries
+          | (map(select((.value.pr_url // "") != "" and (.value.push_error // "") == "" and (.value.pr_error // "") == "") | .key) | join(",")) as $l
+          | (map(select(((.value.pr_url // "") == "" or (.value.push_error // "") != "" or (.value.pr_error // "") != "")) | .key) | join(",")) as $n
+          | "landed: \(if $l == "" then "none" else $l end); not landed: \(if $n == "" then "none" else $n end)"' \
+          "$_fin_run_dir/run.json" 2>/dev/null || echo "landed: unknown; not landed: unknown"
+      }
+      if [ -f "$_fin_run_dir/run.json" ] && [ -z "$(_fin_outcome | grep -o 'not landed: none')" ] || [ ! -f "$_fin_run_dir/run.json" ]; then
+        host_finalize "$_fin_run_dir"; _fin_rc=$?
+      else
+        remote_log "finalize: every repository already landed; nothing to retry"; _fin_rc=0
+      fi
+      remote_log "finalize outcome: $(_terminal_safe "$(_fin_outcome)")"
+      exit $_fin_rc
     fi
     # Short-circuit if already finalized (only possible once run.json
     # exists, i.e. after fetch_branch has run at least once). This is
@@ -6819,14 +6834,6 @@ except Exception:
   unset _recorded_no_push
 fi
 unset _NO_PUSH_CLI _resume_run_id
-# A run over more than one repository is never pushed, whatever the command
-# line, the environment or its record says (DESIGN §6 *N>1 before stages
-# 3–5*).
-if [ ${#WORKSPACE_PATHS[@]} -gt 1 ]; then
-  NO_PUSH=true
-  remote_log "delivery of a run over more than one repository is not delivered until stage 4: running with --no-push (no push, no PR); each repository's run branch is brought back into it"
-fi
-
 # Parse --no-verify and export NO_VERIFY_PUSH here, BEFORE
 # provision_machine registers the EXIT trap. The trap's clean-exit
 # branch calls host_finalize, which reads NO_VERIFY_PUSH; exporting it
