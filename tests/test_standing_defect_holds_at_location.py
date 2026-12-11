@@ -55,9 +55,11 @@ def test_a_holds_quoting_a_signature_elsewhere_is_no_answer(
     `holds` quoting a signature that is in the file, lines away from it. That
     is no evidence: the defect is unanswered, its review quote is gone from
     the shipped file, and it leaves. On main it stayed, and the run ended
-    unconverged."""
+    unconverged. The re-drive claims only LATE: EMPTY's leaving is the
+    round's answer's to decide (#1088)."""
     w, wk, m, e = _run(leerie, tmp_path, monkeypatch,
-                       lines=[*FIXED_BOTH, *HELPER], shipped_review=[])
+                       lines=[*FIXED_BOTH, *HELPER], shipped_review=[],
+                       claims=(shipped.LATE,))
     assert SIGNATURE in (w.staging / "src/b.ts").read_text()
     wk.rejudge = _answers(("defect-1", leerie.STANDING_DEFECT_HOLDS,
                            SIGNATURE))

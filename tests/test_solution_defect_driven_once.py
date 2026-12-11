@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 
+from tests.conftest import attempted_handed_targets
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_delivery_redrive import World
 from tests.test_flipped_probe_rolls_back_its_group import _prompts
@@ -61,6 +62,9 @@ def _world(leerie, tmp_path, monkeypatch, *, where: str, file: str,
     w.st.data["conformance"] = _residual(where, file)
     w.st.save()
     w.install(monkeypatch)
+    # Each fixer attempts the defect it is handed: these tests are about
+    # where a driven defect goes, not one left untried (#1088).
+    w.defect_answer = "fixed"
     w.caps["subtask_redrive_rounds"] = 1
 
     async def met(task, its, staging, st, caps, models, efforts,
@@ -195,6 +199,14 @@ def test_a_group_a_flip_rolls_back_leaves_its_defect_open(
     # is kept, is handed it.
     r = Replay(leerie, tmp_path, monkeypatch, judge_reads_tree=True,
                edit=[_fix_mul_undo_add, _fix_mul])
+    # Each group's fixer attempts the defect it is handed (#1088).
+    inner = leerie.claude_p
+
+    async def attempted(**kw):
+        res = await inner(**kw)
+        return (attempted_handed_targets(kw, res)
+                if kw["schema_key"] == "implementer" else res)
+    monkeypatch.setattr(leerie, "claude_p", attempted)
     r.st.data["conformance"] = _residual("calc.py:4", "calc.py")
     r.st.save()
     r.run()

@@ -91,7 +91,11 @@ def test_a_defect_the_last_round_wrote_is_given_back_in_that_round(
         [GOOD_B, FILLER, GOOD_N]) + "\n"
     assert r1["post_sha"] == _git(w.staging, "rev-parse", "HEAD")
     assert w.st.data["redrive_rounds"] == {"s2": 1}
-    assert len(wk.redrives()) == 2        # the round and its one hand-back
+    # the round and its one hand-back, which resumes the round's session
+    # (`redrives()` lists each session's first call only: #1088).
+    assert [x["resume"] for x in seen
+            if x["sid"].startswith("delivery-redrive")] == [
+        None, "S-delivery-redrive-r1-g0"]
     assert new_key in rec["defects_handed"]
     assert not rec.get("conflicts")
     out, reasons, _after = _finalize_tail(leerie, w, wk, m, e)
@@ -120,7 +124,12 @@ def test_a_defect_the_repair_leaves_is_a_conflict_not_another_round(
     assert (c["round"], c["group"]) == (1, 0)
     assert new_key in leerie._redrive_conflicted(rec)
     assert w.st.data["redrive_rounds"] == {"s2": 1}
-    assert len(wk.redrives()) == 2        # never handed a third time
+    # the round and its one hand-back, a resume of its session: never
+    # handed a third time
+    # (`redrives()` lists each session's first call only: #1088).
+    assert [x["resume"] for x in seen
+            if x["sid"].startswith("delivery-redrive")] == [
+        None, "S-delivery-redrive-r1-g0"]
     out, reasons, _after = _finalize_tail(leerie, w, wk, m, e)
     assert out == "unconverged"
     assert c["reason"] in reasons

@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 import tests.test_shown_probe_contest as tsp
+from tests.conftest import attempted_handed_targets
 from tests.conftest import run_git_out as _git
 from tests.test_contradiction_judge import (BOTH_CAN_HOLD, EXCL_PROBE,
                                             EXCLUSIVE, _intent)
@@ -107,7 +108,9 @@ class RunWritten(World):
             edit = world.edits.pop(0) if world.edits else None
             if edit:
                 edit(world)
-            return {"status": "complete", "summary": "done"}
+            # It ran the probe it was handed through its self-check (#1088).
+            return attempted_handed_targets(
+                kw, {"status": "complete", "summary": "done"})
         monkeypatch.setattr(self.L, "claude_p", fake_claude_p)
         asyncio.run(self.L._run_delivery_redrive(
             self.st.run_dir, self.st, self._caps(),

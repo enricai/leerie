@@ -49,8 +49,10 @@ def test_a_resolvers_yes_adds_no_second_row(leerie, tmp_path, monkeypatch):
     assert rec["residual_defects"] == [_row(leerie, standing)]
     assert ([leerie._solution_defect_key(r) for r in rec["residual_defects"]]
             == [leerie._solution_defect_key(standing)])
+    # Not the re-drive fixer's own claim about LATE (#1088): the linked one.
     [qid] = [q for q, v in w.st.data["intent_questions"].items()
-             if (v.get("context") or {}).get("shipping_tree")]
+             if (v.get("context") or {}).get("shipping_tree")
+             and H._FIXER_CLAIM not in v["question"]]
     assert w.st.data["intent_questions"][qid].get("driven") is True
     assert rec["open_set_asides"] == []
 

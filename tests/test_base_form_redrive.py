@@ -965,6 +965,8 @@ def test_a_spent_files_failing_cases_ride_along_with_a_later_round(
     w = _world(leerie, tmp_path, monkeypatch)
     key = _spent(leerie, w)
     w.edits = [None]
+    # Its fixer attempts the defect it is handed (#1088).
+    w.defect_answer = "fixed"
     w.run()
     (call,) = w.calls
     n = _note(call)

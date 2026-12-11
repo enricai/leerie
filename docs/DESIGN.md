@@ -19116,6 +19116,43 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    case-insensitive fallback a kept earlier round had added). Each next
    note listed every such round as an attempt that did not fix it; four
    defects were re-handed in all five rounds.
+   *Handing a round a target is not attempting it, and only an attempt
+   spends the target's turn* (#1088). What a group was handed and what
+   its worker attempted are both on record, typed: each handed defect's
+   answer (`defect_answers`), and each handed probe — an item's confirmed
+   probe or a keep-both swing's — that the group's self-check ran (its
+   call log: a call naming no file runs every one). A handed defect
+   answered `not_attempted`, or not answered at all, and a handed probe no
+   self-check call ran, are *untried*; nothing else is read, never the
+   worker's prose. Before anything of the group's commit is measured, its
+   own session is asked once more, in the same round and on the same
+   charge (`untried_target_reasks`), to attempt every untried target it
+   names — make the change, run its probe through the self-check, commit,
+   answer each defect — so the one verdict that follows covers an attempt
+   at each. A worker whose call failed is not asked: it has no session,
+   and a failed call is no attempt. What is still untried after that,
+   with a probe that does not pass on the group's commit, is handed back
+   once the group is kept: a defect does not join `defects_driven`, so
+   the round's later groups that hold it are handed it, and its key and an
+   untried probe's evidence key leave `defects_handed` and
+   `evidence_handed`, so rule 8's swing offers them again — once per
+   draw, the bound a group cut off before its verdict has (#1002). A kept
+   group every one of whose handed targets is a defect or a probe, and
+   every one untried, attempted nothing: its members' round draw is
+   handed back too, once per draw, as a round a crash cut off is (§13).
+   A held-out case, a merge check, a base-form file and an item with no
+   probe have no typed record of an attempt, so a group handed one is
+   never read as having attempted nothing. Acceptance-repair and
+   final-conformer rounds hand no typed per-target answer and run no
+   self-check, so the rule has nothing to read there. Measured (#1088,
+   leerie 0.113.246, a TypeScript target repository): one group of ten
+   subtasks was handed 9 solution defects and 6 probes; its worker made a
+   one-line change for one probe, ran that probe alone, answered all 9
+   defects `not_attempted` and returned in 76 s. Leerie measured that
+   commit for ~69 min, kept it, counted all 9 defects driven — the seven
+   other groups holding one each were skipped `nothing_left` — and drew
+   every member's round, so the next round was every owner's last and
+   started from the same 7 unmet items and 9 defects.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once
@@ -19494,8 +19531,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    rolled-back one is reprieved once as any rolled-back attempt is (rule
    8 *A rollback is no verdict on a defect*); only a fixer that still
    withholds after the bound spends its swing unmeasured, the same bound
-   the probe rule has. `not_attempted` is not re-asked: a fixer that never
-   worked on a defect withheld nothing. The note says the rule where it
+   the probe rule has. `not_attempted` is not re-asked to commit: a fixer
+   that never worked on a defect withheld nothing; it is asked to attempt
+   it instead (rule 1 *Handing a round a target is not attempting it*,
+   #1088). The note says the rule where it
    hands the defect: a change that fixes it is committed even when it
    breaks such a case, and a `redecision_changes` candidate that also
    edits a test this run wrote is adopted for its production change only.
@@ -31142,7 +31181,9 @@ verdict is decided again on the tree that ships — inside the delivery
 re-drive and once more after the last step that commits (*Where it runs,
 and what it starts from*, below) — when any of three holds: `_final` left
 residual defects and its stamp is not the tree that ships; `_final` left residual
-defects and the delivery re-drive was handed one of them, whatever that
+defects and a kept delivery re-drive group attempted one of them — was
+handed it and did not leave it untried (§8 *Delivery re-drive* rule 1,
+*Handing a round a target is not attempting it*; #1088) — whatever that
 round committed; or the review of the tree that ships (below) has a
 verified finding the first review did not. The second is #495: the
 re-drive's implementer reported both handed defects already fixed and
@@ -31272,12 +31313,13 @@ finished re-decision of any tree, else `_final`. A crashed re-decision is
 never that judgment and never displaces one. Its
 defects are the standing set shown as `defect-<j>`. Its tree is the one
 compared with the tree that ships, and each standing defect is cleared
-against that tree. "Handed one of them" means a standing defect a kept
-re-drive group was handed after that judgment was made (still in
-`delivery_redrive.defects_driven`): each re-decision removes from it every
-defect it reports, so a defect it still finds is open again, whichever
-call made it. A record of the tree that ships is
-reused while no standing defect has been handed since it was made.
+against that tree. "Attempted one of them" means a standing defect a kept
+re-drive group was handed after that judgment was made and did not leave
+untried (still in `delivery_redrive.defects_driven`, which an untried
+defect never joins, §8 rule 1; #1088): each re-decision removes from it
+every defect it reports, so a defect it still finds is open again,
+whichever call made it. A record of the tree that ships is reused while no
+standing defect has been attempted since it was made.
 
 *A finished judgment of a tree is kept with that tree* (#856). The
 re-decision and the review it makes first are judgments of one tree, and the

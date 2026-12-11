@@ -51,6 +51,9 @@ def _defect_world(leerie, tmp_path, monkeypatch, *, answer: str = "yes"):
     defect's fix (FIXED) while the test still asserts the OLD value — the
     #753 shape."""
     w = _world(leerie, tmp_path, monkeypatch, cases=())
+    # Its implementer works on the defect it is handed, so it answers it
+    # (DESIGN §8 rule 1 *Handing a round a target is not attempting it*).
+    w.defect_answer = "fixed"
     w.st.data["conformance"] = {"_final": {
         "result": None, "warnings": [], "blocked": False,
         "residual_defects": [dict(DEFECT)]}}

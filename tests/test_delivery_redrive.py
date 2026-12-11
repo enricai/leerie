@@ -31,7 +31,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import per_repo, relocate_into_run_repo
+from tests.conftest import (attempted_handed_targets, per_repo,
+                            relocate_into_run_repo)
 from tests.conftest import run_git_out  # noqa: E402
 
 TS_DIR_ENV = "LEERIE_TEST_TYPESCRIPT_DIR"
@@ -853,6 +854,10 @@ class World:
         relocate_into_run_repo(leerie, st)
         self.calls: list[dict] = []
         self.edits: list = []          # one callable per expected drive
+        # Set, the implementer attempts what it is handed: it answers every
+        # defect this and runs its self-check (`attempted_handed_targets`;
+        # #1088).
+        self.defect_answer: str | None = None
         self.caps = {**leerie.DEFAULT_CAPS}
 
     def a_text(self, rev: str) -> str:
@@ -893,7 +898,9 @@ class World:
             edit = world.edits.pop(0) if world.edits else None
             if edit:
                 edit(world)
-            return {"status": "complete", "summary": "done"}
+            res = {"status": "complete", "summary": "done"}
+            return (attempted_handed_targets(kw, res, world.defect_answer)
+                    if world.defect_answer else res)
 
         async def no_ids(*a, **k):
             return None
@@ -1365,6 +1372,8 @@ def test_residual_solution_defect_goes_to_its_file_owner_once(
     w.st.save()
     w.install(monkeypatch)
     w.edits = [None]
+    # Its fixer attempts the defect (an untried one is handed back, #1088).
+    w.defect_answer = "fixed"
     w.run()
     rec = w.st.data["delivery_redrive"]
     assert [c["sid"] for c in w.calls] == ["delivery-redrive-r1-g0"]

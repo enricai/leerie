@@ -26,9 +26,12 @@ from tests.test_standing_defect_answered_by_id import _answers
 
 
 def _untyped(leerie, tmp_path, monkeypatch) -> tuple:
-    """The re-drive fixed both defects (`FIXED_BOTH` ships); the pass's two
-    standing rows carry no location."""
-    w, wk, m, e = _run(leerie, tmp_path, monkeypatch, lines=FIXED_BOTH)
+    """A later step fixed both defects (`FIXED_BOTH` ships); the pass's two
+    standing rows carry no location. The re-drive claims neither, so the
+    round's answers are the only ones; an unrelated commit then moves the
+    tree that ships, which is decided again (#1088)."""
+    w, wk, m, e = _run(leerie, tmp_path, monkeypatch, lines=FIXED_BOTH,
+                       claims=(), move=True)
     standing = w.st.data["conformance"]["_final"]["residual_defects"]
     for d in standing:
         for k in ("file", "line", "line_end", "item"):

@@ -35,7 +35,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
-from tests.conftest import per_repo
+from tests.conftest import attempted_handed_targets, per_repo
 
 BUGGY = "def add(a, b):\n    return a - b\n"
 HONEST = "def add(a, b):\n    return a + b\n"
@@ -330,7 +330,9 @@ class World:
             if edit:
                 edit(world)
             ans = world.answers.pop(0) if world.answers else {}
-            return {"status": "complete", "summary": "done", **ans}
+            # It ran the probe it was handed through its self-check (#1088).
+            return attempted_handed_targets(
+                kw, {"status": "complete", "summary": "done", **ans})
         monkeypatch.setattr(self.L, "claude_p", fake_claude_p)
         asyncio.run(self.L._run_delivery_redrive(
             self.st.run_dir, self.st, self._caps(),

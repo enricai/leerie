@@ -950,6 +950,40 @@ def pin():
         os.close(fd)
 
 
+_HANDED_DEFECT_KEY = re.compile(r'"defect_key": "([^"]+)"')
+
+
+def attempted_handed_targets(kw: dict, res: dict | None,
+                             answer: str = "fixed") -> dict:
+    """A stub re-drive implementer's result, as a fixer that attempted what
+    it was handed returns it (DESIGN §8 rule 1 *Handing a round a target is
+    not attempting it*; #1088): every solution defect its note names (each
+    note entry's `"defect_key"`) answered `answer` unless `res` already
+    answers it, and one self-check call that ran every file, written to the
+    call log its self-check keeps (`<bin>/../run/calls.ndjson`, `bin` the
+    first `PATH` entry its session was given) when it has one and the stub
+    ran the self-check itself no time yet. Use it in a
+    harness whose subject is not what a fixer leaves untried."""
+    res = dict(res or {})
+    got = list(res.get("defect_answers") or [])
+    have = {a.get("defect_key") for a in got if isinstance(a, dict)}
+    for k in _HANDED_DEFECT_KEY.findall(kw.get("user_prompt") or ""):
+        if k not in have:
+            have.add(k)
+            got.append({"defect_key": k, "answer": answer})
+    if got:
+        res["defect_answers"] = got
+    first = ((kw.get("env_extra") or {}).get("PATH") or "").split(
+        os.pathsep)[0]
+    log = Path(first).parent / "run" / "calls.ndjson" if first else None
+    if (log is not None and log.parent.is_dir()
+            and not (log.is_file() and log.read_text().strip())):
+        with log.open("a") as f:
+            f.write(json.dumps({"args": [], "subset": [], "name_filter": None,
+                                "rc": 0, "secs_total": 0.0}) + "\n")
+    return res
+
+
 def fake_claude_on_path(tmp_path: Path, monkeypatch) -> Path:
     """Put a stub `claude` binary on PATH and return it.
 

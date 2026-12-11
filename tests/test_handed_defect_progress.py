@@ -30,7 +30,9 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from tests.test_defect_standing_from_shipped_tree import _commit, _restamp
+from tests.conftest import attempted_handed_targets
+from tests.test_defect_standing_from_shipped_tree import (
+    _commit, _restamp, resolver_reply)
 from tests.test_delivery_redrive import World, _git
 from tests.test_run_final_conformance import _clean_result
 
@@ -71,10 +73,20 @@ def _redrive(leerie, tmp_path, monkeypatch, edit: str) -> tuple:
             return _clean_result(solution_defects=[_reported()] if (
                 DEAD["explanation"] in prompt and DEAD["quote"] in text)
                 else [])
+        if sk == "intent_resolver":
+            # The fixer's `fixed` claim is adjudicated (DESIGN §9 *One
+            # claim, one decision*; #979): an honest reader — `yes`, the
+            # defect is still there, while its code is.
+            text = (Path(kw["cwd"]) / "src/a.ts").read_text()
+            task = prompt.split("THE TASK (verbatim):", 1)[-1].strip()
+            return resolver_reply(
+                "yes" if DEAD["quote"] in text else "no", task)
         if sid.startswith("delivery-redrive"):
             if DEAD["explanation"] in prompt:
                 _commit(w, "src/a.ts", edit, "s1: a")
-            return {"status": "complete", "summary": "done"}
+            # It attempted the defect it was handed (#1088).
+            return attempted_handed_targets(
+                kw, {"status": "complete", "summary": "done"})
         raise AssertionError(f"unexpected worker {sk} {sid}")
     monkeypatch.setattr(leerie, "claude_p", fake)
     models = {t: "sonnet" for t in leerie.WORKER_TYPES}
@@ -228,11 +240,20 @@ def test_the_issue_shape_a_shown_probe_and_a_defect(
             text = (Path(kw["cwd"]) / "calc.py").read_text()
             return _clean_result(solution_defects=[dict(row)] if (
                 row["concrete_case"] in prompt and dead in text) else [])
+        if sk == "intent_resolver":
+            # The fixer's `fixed` claim, adjudicated by an honest reader
+            # (DESIGN §9 *One claim, one decision*; #979).
+            text = (Path(kw["cwd"]) / "calc.py").read_text()
+            task = prompt.split("THE TASK (verbatim):", 1)[-1].strip()
+            return resolver_reply("yes" if dead in text else "no", task)
         if sk == "implementer":
             if row["concrete_case"] in prompt:
                 # The defect goes; `add` still subtracts: the probe fails.
                 w.commit({"calc.py": sp.BUGGY})
-            return {"status": "complete", "summary": "done"}
+            # It attempted what it was handed, the probe through its
+            # self-check (#1088).
+            return attempted_handed_targets(
+                kw, {"status": "complete", "summary": "done"})
         raise AssertionError(f"unexpected worker {sk} {sid}")
     monkeypatch.setattr(leerie, "claude_p", fake)
     asyncio.run(leerie._run_delivery_redrive(

@@ -33,9 +33,9 @@ from tests.test_redrive_solution_defect_outranks_run_test import (
 
 def _fixer(leerie, monkeypatch, w, *, first: str, reask: str = "fixed"
            ) -> list[dict]:
-    """Every implementer call, recorded. The first answers the defect
-    `first`; a re-ask (a resumed session) answers it `reask`. Commits come
-    from `w.edits`, one per call."""
+    """Every implementer call, recorded. Of the first two, the first
+    answers the defect `first` and a re-ask (a resumed session) `reask`;
+    every later one `fixed`. Commits come from `w.edits`, one per call."""
     seen: list[dict] = []
     inner = leerie.claude_p
     monkeypatch.setattr(leerie, "_log_session_id", lambda _p: "sess-1")
@@ -47,10 +47,12 @@ def _fixer(leerie, monkeypatch, w, *, first: str, reask: str = "fixed"
                      "prompt": kw["user_prompt"]})
         res = await inner(**kw)
         answer = reask if kw.get("resume_session") else first
-        if len(seen) <= 2:
-            res = {**res, "defect_answers": [
-                {"defect_key": w.key, "answer": answer,
-                 "ran": "ran the self-check"}]}
+        # A later call attempts the defect it is handed: none of these
+        # tests is about a target left untried (#1088).
+        res = {**res, "defect_answers": [
+            {"defect_key": w.key,
+             "answer": answer if len(seen) <= 2 else "fixed",
+             "ran": "ran the self-check"}]}
         return res
     monkeypatch.setattr(leerie, "claude_p", cp)
     return seen
@@ -117,16 +119,23 @@ def test_a_reask_that_still_withholds_ends_on_the_bound(
     assert w.resolved == []
 
 
-def test_not_attempted_with_no_commit_is_not_reasked(
+def test_not_attempted_with_no_commit_is_not_reasked_to_commit(
         leerie, tmp_path, monkeypatch):
-    """A fixer that never worked on the defect withheld nothing."""
+    """A fixer that never worked on the defect withheld nothing: it is not
+    re-asked to commit a change it never made. It is asked once to attempt
+    the defect instead (DESIGN §8 rule 1 *Handing a round a target is not
+    attempting it*; #1088)."""
     w = _defect_world(leerie, tmp_path, monkeypatch)
-    seen = _fixer(leerie, monkeypatch, w, first="not_attempted")
-    w.edits = [None]
+    seen = _fixer(leerie, monkeypatch, w, first="not_attempted",
+                  reask="not_attempted")
+    w.edits = [None, None]
     w.run()
-    assert [c["resume"] for c in seen] == [None]
+    assert [(c["sid"], c["resume"]) for c in seen[:2]] == [
+        ("delivery-redrive-r1-g0", None),
+        ("delivery-redrive-r1-g0-untried1", "sess-1")]
     g = _group(w)
     assert "withheld_probe_reasks" not in g
+    assert [a["defects"] for a in g["untried_reasks"]] == [[w.key]]
     assert g["no_change"] is True
     assert g["defect_answers"][w.key]["answer"] == "not_attempted"
 

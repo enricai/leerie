@@ -57,7 +57,8 @@ class Workers:
             sk, sid = kw.get("schema_key"), kw.get("sid") or ""
             prompt = kw.get("user_prompt", "")
             self.calls.append({"schema_key": sk, "sid": sid,
-                               "prompt": prompt})
+                               "prompt": prompt,
+                               "resume": kw.get("resume_session")})
             if sk == "pr_reviewer":
                 return {"findings": self.reviews.pop(0)}
             if sk == "conformer":
@@ -101,8 +102,11 @@ class Workers:
         monkeypatch.setattr(leerie, "claude_p", fake)
 
     def redrives(self) -> list[str]:
+        """Each re-drive group's note: its session's first call, never a
+        re-ask of it (a resumed session)."""
         return [c["prompt"] for c in self.calls
-                if c["sid"].startswith("delivery-redrive")]
+                if c["sid"].startswith("delivery-redrive")
+                and not c["resume"]]
 
 
 def _world(leerie, tmp_path, monkeypatch, lines: list[str],
@@ -209,7 +213,10 @@ def test_a_handed_defect_reported_again_grants_no_further_pass(
     w, wk, m, e = _world(leerie, tmp_path, monkeypatch,
                          [LATE["quote"], FILLER, GOOD_N],
                          first_review=[dict(LATE)])
-    _pass_and_redrive(leerie, w, m, e)              # its fixer changes nothing
+    # Its fixer attempts it and changes nothing: one left untried would be
+    # handed back (#1088).
+    wk.answer[LATE["explanation"]] = "not_reproduced"
+    _pass_and_redrive(leerie, w, m, e)
     [prompt] = wk.redrives()
     assert LATE["explanation"] in prompt
     rec = w.st.data["delivery_redrive"]

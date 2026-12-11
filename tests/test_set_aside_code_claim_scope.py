@@ -25,7 +25,7 @@ import pytest
 
 from tests.conftest import HAS_TREESITTER
 from tests.test_defect_standing_from_shipped_tree import (
-    _commit, _restamp, resolver_reply)
+    _FIXER_CLAIM, _commit, _restamp, resolver_reply)
 from tests.test_run_final_conformance import _clean_result
 from tests.test_standing_defect_incorrect_adjudicated import (
     BESIDE, SHIPPED, _redecide, _world)
@@ -52,7 +52,10 @@ def _draws(leerie, monkeypatch, answers: list[str | None]) -> list[dict]:
     inner = leerie.claude_p
 
     async def fake(**kw):
-        if kw.get("schema_key") != "intent_resolver":
+        # The re-drive fixer's own claim about LATE (#1088) is the harness's
+        # to answer; these draws are the set-aside's.
+        if (kw.get("schema_key") != "intent_resolver"
+                or _FIXER_CLAIM in kw["user_prompt"]):
             return await inner(**kw)
         seen.append({"sid": kw.get("sid")})
         task = kw["user_prompt"].split("THE TASK (verbatim):", 1)[1]
