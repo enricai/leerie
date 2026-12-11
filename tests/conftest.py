@@ -429,6 +429,28 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+async def in_view_leases(leerie, coro):
+    """Await `coro` inside a `_view_leases` scope, as every measuring
+    function runs: a committed view (`_committed_view`, `_measured_tree`)
+    is a tree of the measurement pool held until the scope ends (DESIGN §8
+    *A view is held only by the measurement that asks for it*). The path
+    returned stays on disk at its commit after the scope gives it back."""
+    async with leerie._view_leases():
+        return await coro
+
+
+def pool_trees_at(leerie, st, tree) -> list[Path]:
+    """The trees of the run's measurement pool (detached worktrees) at
+    `tree`'s HEAD commit: where a committed view of `tree` was measured,
+    each left as its measurement left it until the next take moves it."""
+    head = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"],
+                          capture_output=True, text=True,
+                          check=True).stdout.strip()
+    with leerie._MEASURE_POOL_LOCK:
+        return [e["path"] for e in leerie._measure_pool(st, False)
+                if e["tip"] == head]
+
+
 async def ci_parity_baseline_to_end(leerie, leerie_dir, st, caps, models,
                                     efforts) -> None:
     """`_capture_ci_parity_baseline` and the run of the checks it starts

@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import in_view_leases
+
 from tests.test_run_repo import _git, _setup_run, _St, _user_repo
 
 pytestmark = pytest.mark.real_planning_worktree
@@ -84,7 +86,7 @@ def env(leerie, tmp_path, monkeypatch):
     caps = dict(leerie.DEFAULT_CAPS)
     caps["worker_timeout_sec"] = 60
     yield st, staging, caps, _count
-    for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._DEPS_KEPT,
+    for d in (leerie._KEPT_TREES, leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
               leerie._INSTALL_OUTPUTS, leerie._DEPS_REUSED,
               leerie._INSTALL_REUSED):
         d.clear()
@@ -102,8 +104,8 @@ def _commit(leerie, staging: Path, files: dict[str, str]) -> str:
 
 
 def _measure(leerie, st, staging, caps) -> Path:
-    return Path(asyncio.run(leerie._measured_tree(
-        st, staging, caps, log_path=st.run_dir / "view.log", label="t")))
+    return Path(asyncio.run(in_view_leases(leerie, leerie._measured_tree(
+        st, staging, caps, log_path=st.run_dir / "view.log", label="t"))))
 
 
 @pytest.fixture()
@@ -201,7 +203,7 @@ def test_a_command_records_the_install_its_view_holds(leerie, env,
     key = os.path.realpath(v2)
     assert first["install_key"] is not None
     assert first["install_reused"] is False
-    assert moved["install_key"] == leerie._VIEW_INSTALLS[key][0]
+    assert moved["install_key"] == leerie._KEPT_INSTALLS[key][0]
     assert moved["install_reused"] is True
     assert moved["tree"] == _git(v2, "rev-parse", "HEAD^{tree}")
     assert moved["tree"] != first["tree"]
@@ -253,7 +255,7 @@ def test_an_install_run_again_over_a_kept_install_records_it(
             for r in first] == [(None, False, ["new_path"])] * 3
     assert [r["cwd"] for r in again] == [str(v2), str(v2 / "pkg"), str(v2)]
     assert measured["install_key"] == \
-        leerie._VIEW_INSTALLS[os.path.realpath(v2)][0]
+        leerie._KEPT_INSTALLS[os.path.realpath(v2)][0]
     assert measured["install_reused"] is True
     assert [(r["install_key"], r["install_reused"], r["rerun_reasons"])
             for r in again] == \
@@ -472,7 +474,7 @@ def test_a_failed_install_is_not_recorded(leerie, env, monkeypatch):
     monkeypatch.setenv("FAIL_INSTALL", "1")
     _commit(leerie, staging, {"src/a.txt": "2"})
     v1 = _measure(leerie, st, staging, caps)
-    assert os.path.realpath(v1) not in leerie._VIEW_INSTALLS
+    assert os.path.realpath(v1) not in leerie._KEPT_INSTALLS
 
 
 # An install as uv's is: what it installs is a hard link of its own cache's
@@ -577,7 +579,7 @@ def test_an_input_named_on_no_list_makes_a_fresh_view(leerie, env, hold):
     assert not os.path.lexists(v2 / "deps" / "dropped")
     assert (v2 / "deps" / "kept").read_text() == "kept"
     assert not _is_held(held, v2 / "deps" / "kept")
-    files, _opened = leerie._VIEW_INSTALLS[os.path.realpath(v2)][2]
+    files, _opened = leerie._KEPT_INSTALLS[os.path.realpath(v2)][2]
     assert "deps.manifest" in files
 
 
@@ -627,7 +629,7 @@ def test_an_install_whose_reads_are_not_all_seen_is_not_recorded(
     _commit(leerie, staging, {"src/a.txt": "2"})
     v1 = _measure(leerie, st, staging, caps)
     assert (v1 / "node_modules" / "dep" / "index.js").is_file()
-    assert os.path.realpath(v1) not in leerie._VIEW_INSTALLS
+    assert os.path.realpath(v1) not in leerie._KEPT_INSTALLS
     held = hold(v1 / "node_modules" / "dep" / "index.js")
     _commit(leerie, staging, {"src/a.txt": "3"})
     v2 = _measure(leerie, st, staging, caps)
@@ -641,7 +643,7 @@ def test_the_install_key_is_what_the_install_read(leerie, env):
     st, staging, caps, _count = env
     a = _commit(leerie, staging, {"src/a.txt": "2"})
     v = _measure(leerie, st, staging, caps)
-    files, opened = leerie._VIEW_INSTALLS[os.path.realpath(v)][2]
+    files, opened = leerie._KEPT_INSTALLS[os.path.realpath(v)][2]
     assert "package.json" in files
     assert "src/a.txt" not in files    # the build read it, not the install
     b = _commit(leerie, staging, {"src/a.txt": "3"})
@@ -710,13 +712,13 @@ def test_a_kept_install_not_run_again_still_runs_the_builds_and_records(
     _commit(leerie, staging, {"src/a.txt": "2"})
     v1 = _measure(leerie, st, staging, caps)
     real = os.path.realpath(v1)
-    rec1 = leerie._VIEW_INSTALLS[real]
+    rec1 = leerie._KEPT_INSTALLS[real]
     for text in ("3", "4"):
         _commit(leerie, staging, {"src/a.txt": text})
         v = _measure(leerie, st, staging, caps)
         assert v == v1
         assert (v / "dist" / "out.txt").read_text() == text
         assert count(v) == 1
-        assert leerie._VIEW_INSTALLS[real] == rec1
+        assert leerie._KEPT_INSTALLS[real] == rec1
         assert real not in leerie._DEPS_REUSED
         assert real in leerie._DEPS_INSTALLED

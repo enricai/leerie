@@ -93,7 +93,7 @@ def tree(leerie, env, monkeypatch):
     # not by who asks*); `item-commands` names only the use, in its labels.
     env["wt"] = leerie._helper_worktree_path(st, "measure-1")
     yield env
-    for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
+    for d in (leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT, leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED,
               leerie._KEPT_PREREQS, leerie._KEPT_REBUILT):

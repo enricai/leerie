@@ -25,6 +25,7 @@ from pathlib import Path
 
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.conftest import run_git_out as _git_out
+from tests.conftest import relocate_into_run_repo
 from tests.test_delivery_detection import (EFFORTS, MODELS, _detection_env,
                                            _repo, _st, _staging)
 from tests.test_integration_repair_loop import DEFECT as _IRL_DEFECT
@@ -118,6 +119,9 @@ def test_settle_by_execution_records_the_commit_it_ran_on(env, monkeypatch):  # 
     leerie = env["leerie"]
     monkeypatch.setattr(leerie, "_cgroup_create", lambda *a, **k: None)
     monkeypatch.setattr(leerie, "resolve_blt", lambda root: {})
+    # The measurement checks the tip out in a tree of the run's measurement
+    # pool, from the run's own repository.
+    relocate_into_run_repo(leerie, env["st"])
     worktree = Path(env["worktree"])
     tip = _git(worktree, "rev-parse", "HEAD")
     res = _run_settle(leerie, env, [sys.executable, "-c", "pass"])

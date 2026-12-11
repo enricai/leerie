@@ -32,7 +32,7 @@ from test_shipping_tree_is_committed import _git, _repo  # noqa: E402
 from test_worker_confinement import (  # noqa: E402,F401  (fixtures)
     _St, _grants, _probe, pytestmark, run)
 
-from tests.conftest import REAL_HOME  # noqa: E402
+from tests.conftest import REAL_HOME, in_view_leases  # noqa: E402
 
 GOOD = "module.exports = true;\n"
 # The three generations whose store handling differs: 10.4.1 (no project
@@ -52,10 +52,8 @@ def _pnpm_js(version: str) -> Path | None:
 
 @pytest.fixture(autouse=True)
 def _no_views(leerie):
-    leerie._VIEWS.clear()
     leerie._DEPS_INSTALLED.clear()
     yield
-    leerie._VIEWS.clear()
     leerie._DEPS_INSTALLED.clear()
 
 
@@ -97,9 +95,9 @@ def _world(leerie, tmp_path, monkeypatch, pnpm: Path, name: str) -> dict:
 
 
 def _view(leerie, w) -> Path:
-    return Path(asyncio.run(leerie._measured_tree(
+    return Path(asyncio.run(in_view_leases(leerie, leerie._measured_tree(
         w["st"], str(w["staging"]), w["caps"],
-        log_path=w["run_dir"] / "logs" / "i.log", label="t")))
+        log_path=w["run_dir"] / "logs" / "i.log", label="t"))))
 
 
 def _installed(view: Path) -> Path:
@@ -148,7 +146,6 @@ def test_an_edit_in_one_runs_install_never_reaches_another_runs(
     os.write(fd, bad.encode())
     os.close(fd)
     os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
-    leerie._VIEWS.clear()
     leerie._DEPS_INSTALLED.clear()
     w2 = _world(leerie, tmp_path, monkeypatch, pnpm, "r2")
     assert w1["store"] != w2["store"]

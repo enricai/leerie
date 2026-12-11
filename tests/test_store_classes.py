@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 from test_shipping_tree_is_committed import _git, _repo  # noqa: E402
 
-from tests.conftest import measured_tmp_files  # noqa: E402
+from tests.conftest import in_view_leases, measured_tmp_files  # noqa: E402
 
 
 def test_the_per_tree_class_is_a_subset_of_the_store_variables(leerie):
@@ -162,18 +162,25 @@ def test_a_recipe_install_runs_as_the_recipe_names_it(leerie, tmp_path,
 
 def test_a_replaced_view_takes_its_tree_stores_with_it(leerie, tmp_path,
                                                        monkeypatch):
-    leerie._VIEWS.clear()
     w = _repo(leerie, tmp_path, monkeypatch)
     staging, st = w["staging"], w["st"]
-    view = asyncio.run(leerie._committed_view(st, str(staging)))
-    stores = leerie._run_worktrees(view.parent.parent) / ".stores" / "tree-stores" / view.name
+    view = asyncio.run(in_view_leases(
+        leerie, leerie._committed_view(st, str(staging))))
+    stores = (leerie._run_worktrees(view.parent.parent) / ".stores"
+              / "tree-stores" / view.name)
     leerie._tree_store_env({}, view)
     assert stores.is_dir()
     (stores / "uv" / "planted").write_text("x")
     _git(staging, "commit", "-qm", "next", "--allow-empty")
-    asyncio.run(leerie._committed_view(st, str(staging)))
+    again = asyncio.run(in_view_leases(
+        leerie, leerie._committed_view(st, str(staging))))
+    # The same pool tree, made again at the next tip (it holds no install
+    # to move): its first command's measurement directory finds a new tree
+    # at the path, whose own stores start empty (DESIGN §6 *The run's
+    # stores and the tree's*).
+    assert again == view
+    leerie._measure_dir(st, again)
     assert not (stores / "uv" / "planted").exists()
-    leerie._VIEWS.clear()
 
 
 def test_trees_with_equal_install_keys_share_the_keyed_store(leerie, tmp_path):

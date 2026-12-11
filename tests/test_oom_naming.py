@@ -34,6 +34,8 @@ import subprocess
 
 import pytest
 
+from tests.conftest import relocate_into_run_repo
+
 
 def _run(cmd, cwd, check=True):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
@@ -185,6 +187,9 @@ def test_has_commits_empty_handoff_rescue_logs_named_oom(env, monkeypatch, capsy
     _run(["git", "add", "-A"], cwd=env["worktree"])
     _run(["git", "commit", "-q", "-m", "implementer: add f()"],
          cwd=env["worktree"])
+    # The settle measures the tip in a tree of the run's measurement pool,
+    # checked out from the run's own repository.
+    relocate_into_run_repo(c, env["st"])
 
     res = asyncio.run(c._settle_subtask(
         env["sid"], env["run_dir"], env["caps"], env["st"],

@@ -48,7 +48,7 @@ def _clear_after(leerie):
 def _new_process(leerie) -> None:
     """What a resumed orchestrator process starts with: no record of any
     install."""
-    for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
+    for d in (leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT, leerie._DEPS_FAILED,
               leerie._INSTALL_OUTPUTS, leerie._CLONE_CACHES,
               leerie._CLONE_TIMES, leerie._TREE_INSTALL_KEYS,

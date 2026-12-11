@@ -92,7 +92,7 @@ def pool(leerie, env, monkeypatch):
     recs = {c["id"]: c for c in st.data["ci_parity"]["checks"]}
     assert recs["check"].get("gate") == "plain", recs["check"]
     yield env
-    for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
+    for d in (leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT, leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED):
         d.clear()
@@ -122,16 +122,21 @@ def test_a_commit_is_installed_from_nothing_once_whoever_measures_it(
         leerie, pool):
     """The base measured by the baseline, then by an item's command; a
     round's commit measured by CI parity's round check, then by an item's
-    command; the base once more by B*'s base-paired confirm. Each
-    committed tree is installed from nothing at most once, by whichever
-    measurement asked first; every later one at that commit takes its tree
-    — and c1, whose install inputs are the base's, is the base's tree moved
-    there with its install kept, so the run installs from nothing once."""
+    command; the base once more by B*'s base-paired confirm, whose final
+    side is staging's committed view at c1. Each committed tree is installed
+    in full at most once, by whichever measurement asked first; every later
+    one at that commit takes its tree — and c1, whose install inputs are the
+    base's, is the base's tree moved there with its install kept. The
+    confirm holds the base and c1 at once, so its view of staging takes a
+    second tree of the pool and installs c1 there: still a pool tree, never
+    a tree named for the worker tree (#1127), and the only other full
+    install of the run."""
     base = _head(pool)
     base_tree = _git(pool["staging"], "rev-parse", "HEAD^{tree}")
     assert _item(leerie, pool, base)["met"] is True
     _commit(pool, {"src/b.txt": "fine\n"})
     c1 = _head(pool)
+    c1_tree = _git(pool["staging"], "rev-parse", "HEAD^{tree}")
     out = _run(leerie._ci_round_regressions(
         pool["st"], pool["caps"], pool["staging"], base, c1, label="r1"))
     assert out["broke"] == [], out
@@ -143,16 +148,74 @@ def test_a_commit_is_installed_from_nothing_once_whoever_measures_it(
         log_path=pool["run_dir"] / "logs" / "cb.log", deps_label="cb-base",
         deps_log="confirm", run_prefix="cb", confirm_label="cb"))
     assert verdict.get("base_unavailable") is None, verdict
-    fresh: dict[str, list[str]] = {}
+    full: dict[str, list[str]] = {}
     for r in _installs(pool):
-        if r["kept_rebuilt"] is not None:      # made from nothing there
-            fresh.setdefault(r["tree"], []).append(r["cwd"])
-    tree = str(leerie._helper_worktree_path(pool["st"], "measure-1"))
-    assert fresh == {base_tree: [tree]}, fresh
-    # One tree serves them all, moved from the base to c1 and back (beside
-    # staging's committed view, which is that worker tree's own).
-    view = str(leerie._helper_worktree_path(pool["st"], "view-staging"))
-    assert {r["cwd"] for r in _installs(pool)} - {view} == {tree}
+        if not r["install_reused"]:            # the whole install ran there
+            full.setdefault(r["tree"], []).append(r["cwd"])
+    m1 = str(leerie._helper_worktree_path(pool["st"], "measure-1"))
+    m2 = str(leerie._helper_worktree_path(pool["st"], "measure-2"))
+    assert full == {base_tree: [m1], c1_tree: [m2]}, full
+    # Every install ran in a tree of the pool, staging's view's included.
+    assert {r["cwd"] for r in _installs(pool)} == {m1, m2}
+    assert _pool_trees(leerie, pool) == ["measure-1", "measure-2"]
+
+
+def _axes(leerie, env, label: str) -> dict:
+    """The real `_measure_axes` of staging (a worker tree: measured in its
+    committed view), its build axis the merge check's command."""
+    return _run(leerie._measure_axes(
+        str(env["staging"]), {"build": f"{PY} build.py"}, env["st"],
+        env["caps"], log_path=env["run_dir"] / "logs" / f"{label}.log",
+        verbosity="quiet", label_prefix=label, log_prefix=label,
+        memo=False))
+
+
+def _ran_in(env, label: str) -> set[str]:
+    """Where the commands labelled `label…` that are no install ran."""
+    return {r["cwd"] for r in _records(env)
+            if r["purpose"] != "install"
+            and (r["label"] or "").startswith(label)}
+
+
+def test_a_view_takes_the_pool_tree_its_commit_was_installed_in(
+        leerie, pool):
+    """The baseline installed the base in a pool tree. Staging's committed
+    view at the base is a measurement of that commit: it takes that tree,
+    its install in place, and installs nothing in full (#1127) — where it
+    used to be a tree of its own, `view-staging`, that installed the base
+    again."""
+    m1 = str(leerie._helper_worktree_path(pool["st"], "measure-1"))
+    before = len(_installs(pool))
+    res = _axes(leerie, pool, "viewaxes")
+    assert res["build"].get("passed") is True, res
+    assert _ran_in(pool, "viewaxes") == {m1}
+    assert [r for r in _installs(pool)[before:]
+            if not r["install_reused"]] == []
+    assert _pool_trees(leerie, pool) == ["measure-1"]
+
+
+def test_a_tree_a_view_installed_serves_the_next_measurement_of_its_commit(
+        leerie, pool):
+    """The reverse: staging's view at a new commit is the first to measure
+    it, and its install there is the pool's. Given back when its
+    measurement ends, the tree serves the next measurement of that commit —
+    an item's command — with nothing installed in full (#1127)."""
+    _commit(pool, {"package.json": '{"name": "y"}\n'})   # a new install key
+    c1 = _head(pool)
+    c1_tree = _git(pool["staging"], "rev-parse", "HEAD^{tree}")
+    before = len(_installs(pool))
+    res = _axes(leerie, pool, "viewaxes")
+    assert res["build"].get("passed") is True, res
+    (view,) = _ran_in(pool, "viewaxes")
+    made = _installs(pool)[before:]
+    assert [(r["tree"], r["cwd"]) for r in made
+            if not r["install_reused"]] == [(c1_tree, view)]
+    assert _item(leerie, pool, c1)["met"] is True
+    item = [r for r in _records(pool) if r["purpose"] != "install"
+            and (r["label"] or "").startswith("ci item-command")]
+    assert {r["cwd"] for r in item} == {view}
+    assert [r for r in _installs(pool)[before + len(made):]
+            if not r["install_reused"]] == []
     assert _pool_trees(leerie, pool) == ["measure-1"]
 
 

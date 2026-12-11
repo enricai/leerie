@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import (measure_run_dir, measure_state_root, needs_landlock,
-                            skip_without_landlock)
+                            pool_trees_at, skip_without_landlock)
 
 sys.path.insert(0, os.path.dirname(__file__))
 from test_redrive_test_id_diff_refresh import _git  # noqa: E402
@@ -100,7 +100,10 @@ def _node_repo(leerie, tmp_path, monkeypatch, *, lock_rewrite: bool):
     assert recipe and recipe[0]["command"][0] == "pnpm"
     run["st"].data["provision"] = {"recipe": recipe}
     # Shape 2 needs a pnpm too: an offline no-op that only creates deps.
-    _tool(tmp_path, monkeypatch, "pnpm", "mkdir -p node_modules" + (
+    # Its output holds a file, as pnpm's does (`.modules.yaml`): git lists
+    # no empty directory, so an empty one is no install output to keep.
+    _tool(tmp_path, monkeypatch, "pnpm", "mkdir -p node_modules"
+          " && : > node_modules/.modules.yaml" + (
         "\nprintf '\\nsettings:\\n  autoInstallPeers: true\\n'"
         " >> pnpm-lock.yaml" if lock_rewrite else ""))
     run["st"].save()
@@ -153,7 +156,8 @@ def test_shape3_an_install_that_rewrites_the_lockfile(
     # The install ran in staging's committed view (DESIGN §8 *Every
     # measurement reads the committed view*): its lockfile is put back
     # there and its dependencies stay there.
-    view = leerie._VIEWS[os.path.realpath(run["staging"])][1]
+    # The view is a tree of the measurement pool at staging's tip.
+    (view,) = pool_trees_at(leerie, run["st"], run["staging"])
     assert "pnpm-lock.yaml" not in _status(view)
     assert (view / "node_modules").is_dir()             # deps stay
     assert (out, sec) == ("done", "")

@@ -205,7 +205,7 @@ def test_the_install_a_tree_holds_is_recorded(leerie, tmp_path, monkeypatch):
     run_dir = _recording(leerie, monkeypatch, tmp_path)
     tree = init_git_repo(tmp_path / "view")
     key = os.path.realpath(tree)
-    monkeypatch.setitem(leerie._VIEW_INSTALLS, key, ("ikey-1", None, None))
+    monkeypatch.setitem(leerie._KEPT_INSTALLS, key, ("ikey-1", None, None))
     monkeypatch.setitem(leerie._INSTALL_REUSED, key, True)
 
     async def go():
@@ -300,7 +300,7 @@ def test_a_synchronous_spawn_records_the_declared_install(
     (#804)."""
     run_dir = _recording(leerie, monkeypatch, tmp_path)
     tree = init_git_repo(tmp_path / "tree")
-    monkeypatch.setitem(leerie._VIEW_INSTALLS, os.path.realpath(tree),
+    monkeypatch.setitem(leerie._KEPT_INSTALLS, os.path.realpath(tree),
                         ("memo-key", None, None))
 
     async def go():

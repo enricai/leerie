@@ -21,6 +21,8 @@ import sys
 
 import pytest
 
+from tests.conftest import in_view_leases
+
 sys.path.insert(0, os.path.dirname(__file__))
 from test_redrive_test_id_diff_refresh import CMD, SUITE, _git  # noqa: E402
 from test_shipping_tree_is_committed import (  # noqa: E402
@@ -54,8 +56,15 @@ def _setup(leerie, tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     tool = bindir / "fakeinst"
+    # It reads its manifest, as every package manager does: an install seen
+    # opening nothing is no install leerie can record, so the measurement
+    # pool's next take of the tree would install it again (DESIGN §8 *A view
+    # moves to the next tip when the install's inputs are unchanged*). Its
+    # manifest is the suite, so a commit that changes it changes the
+    # install's inputs and is installed again.
     tool.write_text("#!/bin/sh\n"
                     f"[ -e '{flag}' ] && exit 1\n"
+                    "cat tests/test_s.py > /dev/null\n"
                     "mkdir -p deps && touch deps/ok\n")
     tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
@@ -102,8 +111,8 @@ def test_a_regression_behind_a_failed_install_is_not_done(
     # A resume: a fresh process, which holds no record of any install or
     # view, installs into staging's view again (an install kept by a move
     # within one process is not run again, #701).
-    for memo in (leerie._DEPS_INSTALLED, leerie._DEPS_REUSED, leerie._VIEWS,
-                 leerie._VIEW_INSTALLS, leerie._DEPS_KEPT,
+    for memo in (leerie._DEPS_INSTALLED, leerie._DEPS_REUSED, leerie._KEPT_TREES,
+                 leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
                  leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED):
         memo.clear()
     _phase5(leerie, run)
@@ -130,9 +139,9 @@ def test_a_failed_base_install_gives_no_candidate_a_verdict(
     _git(staging, "commit", "-qam", "break")
     # Staging is measured in its committed view, which installs first;
     # then the registry goes down.
-    asyncio.run(leerie._measured_tree(
+    asyncio.run(in_view_leases(leerie, leerie._measured_tree(
         st, str(staging), run["caps"], log_path=tmp_path / "i.log",
-        label="t"))
+        label="t")))
     flag.write_text("")
     post = asyncio.run(leerie._measure_axes(
         str(staging), {"tests": "python3 -m pytest -q -p no:cacheprovider "
@@ -381,7 +390,10 @@ def test_a_final_build_failing_for_want_of_its_deps_is_no_regression(
     pre = measure()
     assert pre["build"]["measured"] is True and pre["build"]["passed"]
     flag.write_text("")
-    leerie._DEPS_INSTALLED.clear()          # a fresh process installs again
+    # A tree whose install record is gone installs again: the measurement
+    # pool's trees, with their persisted records.
+    for e in leerie._measure_pool(st, False):
+        leerie._forget_installs(e["path"])
     post = measure()
     assert post["build"]["measured"] is False
     assert post["build"]["deps_failed"] is True

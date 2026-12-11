@@ -63,7 +63,7 @@ def _result_event(tid, text):
 
 import pytest
 
-from tests.conftest import register_worker_transcript
+from tests.conftest import register_worker_transcript, relocate_into_run_repo
 
 
 # --- shared fixtures -------------------------------------------------------
@@ -158,6 +158,9 @@ def env(leerie, tmp_path):
     st = State(leerie_root, run_id)
     st.data = {"task": "x", "answers": {"source_of_truth": "codebase"}}
     st.save()
+    # A measurement checks the subtask's tip out in a tree of the run's
+    # measurement pool, from the run's own repository.
+    relocate_into_run_repo(leerie, st)
 
     caps = dict(leerie.DEFAULT_CAPS)
     models = {w: "sonnet" for w in leerie.WORKER_TYPES}
