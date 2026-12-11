@@ -15767,7 +15767,9 @@ drives it in the same group; a defect answered `fixed` is never re-asked
 answers, and a self-check call log in which a call naming no file runs
 every probe), the once-per-draw hand-back of defect and falsifier evidence
 keys, and that only a group whose every handed target is an untried defect
-or probe attempted nothing. With origin/main's `leerie.py`, 6 of the 7 fail
+or probe attempted nothing; since #1104 they also pin item keys handed on a
+reading (`items`, their hand-back, and an item attempted only when every
+record it has is untried). With origin/main's `leerie.py`, 6 of the 7 fail
 (the `fixed` control passes). Mutations: `untried_target_reasks` 0 — 3
 fail; the verdict's untried filter removed — 2 fail; the round refund
 turned off — 1 fails.
@@ -15781,3 +15783,54 @@ the file (`_run(claims=)`, default), answers those claims' questions from
 the code and records their draws as `intent_resolver/redrive-claim`, so a
 test's own `resolve` and counts stay on the claim it decides; tests about a
 round's answers alone pass `claims=()` and `move=True`.
+## A required item handed on a reading is answered, measured by the judge, and spends its turn only when attempted (#1104)
+
+A delivery re-drive group handed an unmet item whose open evidence was the
+delivery judge's reading gave it no typed answer and no measurement: a group
+kept on other progress counted the item driven and kept its key charged even
+when its fixer wrote that it did not touch it, a group handed only such items
+was kept unread, and the round ledger read `item:<n>` from the item's probe.
+`tests/test_judge_backed_item_answered.py` (6 tests) drives the real
+`_run_delivery_redrive` over the `World` of `tests/test_delivery_redrive.py`
+(real git, State, run repository), with only `claude_p`, the held-out
+evaluation and `_delivery_judge_unmet` stubbed: the helpers keep only typed
+answers to handed non-probe keys and read `not_attempted` or no answer as
+untried; a group that fixes a held-out case and answers the judge-read item
+`not_attempted` is re-asked once in its own session (sid `…-untried1`,
+#1088's untried-target re-ask, the key named in the note), answers it
+`not_attempted` again, is kept, records `untried.items`, hands the key's
+draw back (`untried_handed_back`, `handed_refunds == ["0:judge@1"]`) and the
+ledger ends `item:0: unknown`, and the next round's attempt is judged met on
+its own commit; a group handed only the item that never tries it attempted
+nothing (`attempted_nothing`), so its key and its member's round draw both
+go back (`redrive_rounds` 1 after two rounds) before the judge's re-read
+rolls it back; a group handed only the item whose commit the judge reads
+unmet again is rolled back with the named reason, twice, so nothing ships;
+one the judge reads met is kept;
+and `_redrive_unfixed_groups` decides a group only when every deferred
+judgment found everything again. Rebased onto #1088
+(`tests/test_redrive_untried_targets.py`), whose rule now reads the item
+keys too: `_redrive_untried_targets` returns them as `items`, and its
+unit tests pin an item key's answer (`fixed` and `contested_reading`
+tried), its hand-back and an item handed on a reading alone attempting
+nothing. With origin/main's `leerie.py` (`df3a2506e`, past #1125) all 6 of
+`tests/test_judge_backed_item_answered.py` fail, and 4 of the 7 of
+`tests/test_redrive_untried_targets.py`. Mutations: the re-ask gate
+ignoring item keys — 2 fail; the hand-back leaving item keys out — 3 fail;
+the attempted-nothing check reading no item key — 2 fail.
+
+Every re-drive harness's stub fixer answers each `item_keys` key it is shown
+`fixed` (`_attempted_items`, in `tests/stub_helpers.py`): directly in the
+`World` of `tests/test_delivery_redrive.py` and the replay of
+`tests/test_met_items_refalsified_after_kept_rounds.py`, and through
+`attempted_handed_targets` (`tests/conftest.py`) in the `World` of
+`tests/test_shown_probe_contest.py` and `RunWritten` of
+`tests/test_redrive_run_written_contradiction.py`. A stub that answers
+nothing models a fixer that tried nothing, so its handed key is re-asked once
+and, still untried, handed back when its group is kept. `tests/test_every_confirmed_finding_routed_or_typed.py`'s
+re-check stub reads nothing for an empty request, as the real one does.
+`tests/test_ratchet_watches_probe_made_pass.py`'s
+`test_a_recheck_rerun_failing_outside_its_assertion_never_joins_the_watch`
+still has no watch, but its round 1, handed item 0 on the judge's reading
+beside a probe with no verdict, is now rolled back on the judge's re-read
+of item 0 (its reason asserted), where before #1104 it was kept unread.

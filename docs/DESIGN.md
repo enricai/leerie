@@ -19122,26 +19122,29 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    answer (`defect_answers`), and each handed probe — an item's confirmed
    probe or a keep-both swing's — that the group's self-check ran (its
    call log: a call naming no file runs every one). A handed defect
-   answered `not_attempted`, or not answered at all, and a handed probe no
-   self-check call ran, are *untried*; nothing else is read, never the
-   worker's prose. Before anything of the group's commit is measured, its
+   answered `not_attempted`, or not answered at all, a handed probe no
+   self-check call ran, and an item key handed on a reading answered
+   `not_attempted` or not at all (below, #1104), are *untried*; nothing
+   else is read, never the worker's prose. Before anything of the group's commit is measured, its
    own session is asked once more, in the same round and on the same
    charge (`untried_target_reasks`), to attempt every untried target it
    names — make the change, run its probe through the self-check, commit,
-   answer each defect — so the one verdict that follows covers an attempt
+   answer each defect and item key — so the one verdict that follows covers an attempt
    at each. A worker whose call failed is not asked: it has no session,
    and a failed call is no attempt. What is still untried after that,
    with a probe that does not pass on the group's commit, is handed back
    once the group is kept: a defect does not join `defects_driven`, so
    the round's later groups that hold it are handed it, and its key and an
-   untried probe's evidence key leave `defects_handed` and
+   untried probe's or item key's evidence key leave `defects_handed` and
    `evidence_handed`, so rule 8's swing offers them again — once per
    draw, the bound a group cut off before its verdict has (#1002). A kept
-   group every one of whose handed targets is a defect or a probe, and
-   every one untried, attempted nothing: its members' round draw is
+   group every one of whose handed targets is a defect or an item with a
+   typed record of an attempt (a probe, or keys handed on a reading), and
+   every one untried (an item only when every record it has is), attempted
+   nothing: its members' round draw is
    handed back too, once per draw, as a round a crash cut off is (§13).
-   A held-out case, a merge check, a base-form file and an item with no
-   probe have no typed record of an attempt, so a group handed one is
+   A held-out case, a merge check, a base-form file and an item with
+   neither a probe nor a key handed on a reading have no typed record of an attempt, so a group handed one is
    never read as having attempted nothing. Acceptance-repair and
    final-conformer rounds hand no typed per-target answer and run no
    self-check, so the rule has nothing to read there. Measured (#1088,
@@ -19153,6 +19156,36 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    other groups holding one each were skipped `nothing_left` — and drew
    every member's round, so the next round was every owner's last and
    started from the same 7 unmet items and 9 defects.
+   *A fixer answers every item it is handed on a reading, typed, and only
+   an attempt spends its turn* (#1104). An unmet item's evidence that is
+   not a probe — the judge's reading, its untouched paths, its passing
+   command — has no test the fixer can run, so being handed it is not
+   attempting it either. Each such evidence key (`<item>:<key>`, e.g.
+   `5:judge`) is shown on its entry and answered by that key
+   (`item_answers`): `fixed` (the commit implements what the reading says
+   is missing), `not_attempted`, or `contested_reading` (the fixer holds
+   the reading wrong; it says why, and the answer is recorded for a
+   person, never an exemption). Only an answer to a key the group was
+   handed, of one of those three, is kept; its words are never read. Such
+   an item is measured by the check that found it: the judge reads it
+   again on the group's own commit (rule 4), and a probe of the same item
+   passing is its probe's progress, never the reading's. A key answered
+   `not_attempted`, or not answered, was never tried, and is an untried
+   target exactly as a defect is (*Handing a round a target is not
+   attempting it*, above): the group's own session is asked once more to
+   attempt it before its commit is measured; still untried once the group
+   is kept, its key is handed back — out of `evidence_handed`, once per
+   draw — and counts toward a group that attempted nothing, whose members'
+   round draw is handed back too; and an item none of whose handed keys
+   was tried does not join `items_driven`, so later groups and rule 8's
+   swing still see it open. A probe passing on the commit never makes a
+   reading tried: only the judge's re-read measures it.
+   Measured (#1104, two unattended runs of TypeScript repositories, leerie
+   0.113.177 → 0.113.223): four items the judge read unmet 3/3 were each
+   handed to kept rounds whose fixers wrote "I did not touch the [items]"
+   or fixed only the probe beside them; every such round was kept on the
+   probe, counted the item driven and spent its owners' turns, and both
+   runs ended `unconverged` with those items never attempted.
    So is an existing test whose base form fails on the tree the re-drive
    starts from (`existing_behaviour`, measured just before it): one typed
    `base_form_case` note per test file, routed like a control, driven once
@@ -20520,7 +20553,20 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    that fixed any defect it was handed keeps its commit, as one that fixed
    one case does. A judgment that gives no verdict decides nothing. A group
    handed only defects is never zero-progress: it had nothing measured, and
-   the judgment's verdict on it is rule 1's. Measured (#784, an unattended
+   the judgment's verdict on it is rule 1's. An unmet item handed on
+   evidence that is not a probe (rule 1, #1104) is progress the same way,
+   and its measurement is the delivery judge's re-read of it: a group
+   handed one that fixed no case waits, kept, for that read, made right
+   after it on its own commit (and tried against the groups before it as
+   the round's own re-read is, *An item already unmet is tried too*). When
+   every such item reads unmet again, every defect it waited on was
+   reported again, and it fixed no case, it fixed nothing and is rolled
+   back as above; a read that crashed or reads `unknown` decides nothing,
+   and such a group, or one whose read a resume skipped, is read again at
+   the pass's end on the tree the pass leaves, as an unjudged defect group
+   is judged there.
+   Before #1104 a group handed only such items had nothing measured and
+   was kept unread. Measured (#784, an unattended
    run of a TypeScript repository, read after 16 re-drive rounds): groups
    handed a `solution_defect` note together with an item's shown probe
    removed the defect each time, but left the probe failing. Each was
@@ -36310,7 +36356,12 @@ check `check:<id>`, an existing test's base-form cases `base-form:<file>`,
 a keep-both swing `keep_both:<n>`, an axis `axis:<name>`. Its `end` names the
 same targets, each with its state on the round's commit where the settle
 read one, and `unknown` where it read none — never dropped, never carried
-from the start. A round that opens with no targets is a ledger defect: until
+from the start. An item is the item's verdict, never one check's: a kept
+group's `item:<n>` is its probe's result on the commit only when its probe
+was its only handed evidence, and `unknown` when any of it was a reading
+no check makes before the round ends (#1104: a round read `item:<n>: pass`
+on its probe while the judge's re-check of the same commit read it unmet).
+A round that opens with no targets is a ledger defect: until
 #1077 a delivery re-drive group handed only a red merge check, a solution
 defect or base-form cases opened with none (26 runs; run 56b79151, 9 of 10
 groups), the final conformer listed only its axes, and an acceptance repair

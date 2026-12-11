@@ -26,7 +26,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
-from tests.stub_helpers import _falsifier_checked_item, _prompt_checklists
+from tests.stub_helpers import (_attempted_items, _falsifier_checked_item,
+                                _prompt_checklists)
 from tests.test_delivery_detection import (PROBE_REL, PROBE_SRC, _claim,
                                            _facts_for, _placed, _st, _staging)
 
@@ -134,7 +135,8 @@ class Replay:
                     replay.staging)
                 replay.drove = True
                 return {"status": "complete", "summary": "fixed mul; add "
-                        "keeps its documented default"}
+                        "keeps its documented default",
+                        "item_answers": _attempted_items(kw["user_prompt"])}
             if key == "verifiability_classifier":
                 return {"items": [{"item_index": i, "verifiability":
                                    "in_tree", "reason": "r"}

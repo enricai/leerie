@@ -325,7 +325,19 @@ def test_a_recheck_rerun_failing_outside_its_assertion_never_joins_the_watch(
     assert g1["probes_after"] == {"1": "unmeasured"}
     assert "watch" not in (r.st.data.get("delivery_ratchet") or {})
     assert all("watch" not in (g.get("ratchet") or {}) for g in (g1, g2))
-    assert not g1.get("rolled_back") and not g2.get("rolled_back")
+    # No watch rolls a group back. Round 1 was also handed item 0 on the
+    # judge's reading, and its probe beside it has no verdict, so the judge's
+    # re-read of item 0 on its commit is the only measure of the group: unmet
+    # again, the group fixed nothing and is rolled back on that (DESIGN §8
+    # *Delivery re-drive* rule 4; #1104). Round 2's commit reads it met.
+    assert g1.get("rolled_back") is True
+    assert g1["zero_progress_deferred_items"] == [0]
+    assert g1["items_refound"] == [0]
+    assert g1["rollback_reason"] == (
+        "it fixed no failing case it could be measured on, and the delivery "
+        "judge read every item it was handed on a reading unmet again on its "
+        "commit: item(s) 0")
+    assert not g2.get("rolled_back") and "items_refound" not in g2
 
 
 def _fault_on(leerie, monkeypatch, fault: str, hit):

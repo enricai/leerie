@@ -141,7 +141,7 @@ def test_a_handed_defect_fix_is_kept_and_judged_not_rolled_back(
     assert len(handed) == 1
     assert _git(w.staging, "show", "HEAD:src/a.ts") == "export const a = 0;"
     assert _git(w.staging, "rev-parse", "HEAD") != start
-    assert leerie._redrive_unfixed_defect_groups(rec) == []
+    assert leerie._redrive_unfixed_groups(rec) == []
 
 
 def test_a_group_whose_defect_the_judgment_refinds_is_rolled_back(
@@ -178,7 +178,7 @@ def test_a_group_whose_defect_the_judgment_refinds_is_rolled_back(
     assert "hedge" not in _git(w.staging, "show", "HEAD:src/a.ts")
     assert key not in rec["defects_driven"]
     assert rest and all(g["skipped"] == "budget" for g in rest)
-    assert leerie._redrive_unfixed_defect_groups(rec) == []
+    assert leerie._redrive_unfixed_groups(rec) == []
 
 
 def _g(gi: int, **kw) -> dict:
@@ -186,7 +186,7 @@ def _g(gi: int, **kw) -> dict:
 
 
 def test_only_a_judged_group_with_every_defect_refound_fixed_nothing(leerie):
-    """`_redrive_unfixed_defect_groups`: a group that cleared any defect it
+    """`_redrive_unfixed_groups`: a group that cleared any defect it
     was handed made progress; one not judged yet waits; a rolled-back one or
     one that committed nothing is not in staging's history."""
     rec = {"rounds": [{"round": 1, "groups": [
@@ -201,7 +201,7 @@ def test_only_a_judged_group_with_every_defect_refound_fixed_nothing(leerie):
          "zero_progress_deferred": ["k1"], "defects_judged": True,
          "defects_refound": ["k1"]},
         _g(5, defects_judged=True, defects_refound=["k1"])]}]}
-    got = leerie._redrive_unfixed_defect_groups(rec)
+    got = leerie._redrive_unfixed_groups(rec)
     assert [(r, g) for r, g, _ge in got] == [(1, 0)]
 
 

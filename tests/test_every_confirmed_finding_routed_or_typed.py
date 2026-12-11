@@ -123,6 +123,10 @@ def _recheck(monkeypatch, leerie, answers: list[dict]) -> list[list[int]]:
 
     async def recheck(leerie_dir, st, caps, models, efforts, staging,
                       items, **kw):
+        if not list(items):
+            # The real re-check reads nothing for no items: a read already
+            # made on this commit is reused, never drawn again.
+            return {}
         asked.append(list(items))
         return answers[min(len(asked), len(answers)) - 1]
     monkeypatch.setattr(leerie, "_redrive_recheck_items", recheck)
