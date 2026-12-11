@@ -11,8 +11,9 @@ wrote the new defect: the record contradicted itself and misattributed the
 residual defect's cause.
 
 Real path: `_run_final_conformance`, a first `_run_delivery_redrive` that
-stops right after round 1 is kept (its re-decision of round 1's commit
-raises, the shape of a stop), then the resume's real
+stops right after round 1 is kept (the judgment inside round 1 judges
+nothing; the first re-decision after it raises, the shape of a stop), then
+the resume's real
 `_run_delivery_redrive`. Real git, State and run repository; only
 `claude_p` is stubbed (the harness of
 `tests/test_redecided_defects_are_redriven.py`).
@@ -56,10 +57,16 @@ def test_a_kept_rounds_commit_is_the_redrives_after_a_resume(
     calls: list[int] = []
 
     async def stops_after_round_1(*a: object, **k: object) -> object:
-        # Call 1 is the re-decision at the call's start; call 2 is the one
-        # after round 1 is kept.
+        # Call 1 is the re-decision at the call's start. The one made in
+        # round 1, on its commit (#1121), judges nothing here, as a
+        # re-decision with nothing standing and no new finding does: round 1
+        # is kept on a commit no re-decision read. The next, after round 1
+        # is kept, is where the run stops.
         calls.append(1)
-        if len(calls) == 2:
+        rd = w.st.data.get("delivery_redrive") or {}
+        if (rd.get("in_flight") or {}).get("drive"):
+            return None
+        if len(calls) > 1:
             raise _Stopped()
         return await real(*a, **k)
     monkeypatch.setattr(leerie, "_redecide_final_defects",

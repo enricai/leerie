@@ -44,7 +44,10 @@ def _shipped(tree: str, **extra) -> dict:
 
 
 def _st(conformance: dict) -> types.SimpleNamespace:
-    return types.SimpleNamespace(data={"conformance": conformance})
+    # A State always has its run's id and directory; none here, so no run
+    # repository is read (`_run_repo_rev` -> "").
+    return types.SimpleNamespace(data={"conformance": conformance},
+                                 run_id="r", run_dir=None)
 
 
 def test_moved_tree_shows_the_redecision_of_the_shipping_tree(leerie):

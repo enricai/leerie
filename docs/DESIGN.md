@@ -18986,6 +18986,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    fixed it in one commit. A defect the run finds while budget remains is
    driven, wherever it is found; it stays in the outcome's reasons while
    the latest judgment reports it.
+   A defect a group's own lines introduce is judged in its round, before it
+   is kept, and given back to its worker there (*A defect the group's own
+   lines introduce is judged, and given back, in the round*, #1121): what
+   follows is about the defects it was handed.
    A kept group's effect on the defects it was handed is part of its
    verdict, as its effect on a failing case is. No rule of the group's own
    verdict rolls it back for what its commit did to the defect, because
@@ -20656,7 +20660,13 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    has a round left — and once they are spent it is not driven: it stays on
    the tree that ships with the re-decision's record of which groups wrote
    it (`introduced_by`), so the run is `unconverged` on it and the next run
-   is handed it. A group rolled
+   is handed it. Such a continuation is only what a later judgment first
+   reports: every round's own commit is judged in that round, before it is
+   kept, and a defect its own lines carry is given back to its worker there,
+   never left to a counter that may be spent (*A defect the group's own
+   lines introduce is judged, and given back, in the round*, #1121 — the
+   continuation left a round's own regression to ship whenever that round
+   was its owners' last). A group rolled
    back since did not write lines the tree holds, so it makes no defect a
    continuation. Every swing past the counter records what granted it
    (`swing_basis`: each unhanded item evidence key and each defect key no
@@ -25318,6 +25328,89 @@ whole measurement; a round that keeps the breach pays nothing more and loses
 nothing it would have kept. A rolled-back round's probes were not measured, so it hands no
 earlier fix to the next round (*Delivery re-drive* rule 8): its worker was told twice, in its
 note and in its re-ask.
+
+**A defect the group's own lines introduce is judged, and given back, in the
+round.** *Issue #1121.* **Invariant:** *a re-drive round is never kept, nor
+its draw left standing, on a commit whose own lines carry a solution defect
+the judgment of that commit confirms and its worker was never shown.* A
+group's commit was judged for solution defects only after the group was
+kept and its draw stood — at the pass's end, or right after a group whose
+zero progress waited for it — so a defect its own lines wrote was found once
+its round was closed: a continuation (*Delivery re-drive* rule 8, #1033),
+driven only while one of its owners had a round left. On the owners' last
+round none had, and the defect shipped with the re-drive budget mostly
+unspent. Measured (target repositories, TypeScript, leerie 0.113.253 and
+0.113.255): two runs ended `unconverged` on one defect each, its lines
+written by the last kept round (`introduced_by` naming it, git blame in its
+commits), no worker ever handed it, with 427 s and 6,038 s of 14,400 s
+spent; the same shape on 0.113.223 shipped two.
+
+*Root cause.* A defect in a round's own lines is the round's own result, as
+a breach of its own commit is (above): it belongs to the round's verdict,
+and the one worker who wrote it should see it, in the round. It was left to
+a later judgment and a counter that may already be spent.
+
+*The rule.* After the group's worker returns and every gate above has run —
+I1, the decided breaches given back, the near tests and the merge checks —
+when its commit moved and no gate already decided its rollback, the
+re-decision of the tree that ships (§9 *The final conformance's verdict is
+of the tree that ships*) runs on that commit: the same judgment the pass's
+end makes, not another. Its *own defects* are the rows of its residual
+defects that the latest judgment before the round did not report and whose
+typed lines git blame puts in a commit of the round's (`pre_sha`..HEAD) —
+the mechanical attribution rule 1 already uses (*A defect a kept fix wrote is
+handed with that fix*). That judgment records the round among the groups
+that wrote each new defect (`introduced_by`), as it records a kept group:
+once the round is kept, a defect it wrote is its own continuation like any
+other, never work no worker produced. While there are none, nothing changes. Otherwise the
+same worker is asked again, its session resumed, with each own defect as a
+typed note (kind, where, file, concrete case, why it ships a defect), what
+the round fixed that the repair must keep — the defects it was handed the
+judgment cleared, and the items and probes it was handed, its self-check
+still on its PATH — and the request to answer each defect typed
+(`defect_answers`), as every handed defect is answered (rule 1). Each own
+defect's key joins `defects_handed`. Then I1 again and the decided breaches
+again; a breach still there rolls the round back as above. The repaired
+commit is judged again, and the round's verdict measures it.
+
+*A repeat is a conflict, not another round.* The round is given back its
+own defects once. An own defect the judgment of the repaired commit still
+reports — not fixed, written again, or written anew by the repair — shows
+that the round's fix and that defect cannot both hold with the approaches
+tried: it is recorded as a conflict (rule 5) pairing the defect with each
+note the round was handed, for a person, and is never handed again; it stays
+in the outcome as a residual defect, and the conflict's reason is one of the
+outcome's reasons. A hand-back that fails (no session to resume, a worker
+error) showed the worker nothing: no conflict is recorded, and the defect is
+open as any defect in a kept round's lines is (rule 8).
+
+*The judgment in the round is the verdict on what it was handed.* When the
+round is kept on the very commit its judgment read, that judgment is also
+the verdict rule 1 reads on the defects the round was handed: those it
+reports again were not fixed by the round (`defects_refound`), and the round
+is judged, never judged again — the same record the pass's next judgment
+would make, made once. A round kept on a later commit (a follow-up moved
+it) waits for the next judgment, as before.
+
+*No counter moves.* The hand-back is the round's, never a new round: it
+draws nothing, and the judgments' worker time is not charged to the
+re-drive budget (it is measurement, not the group's worker — DESIGN §13
+*The re-drive budget is worker time, not wall time*); the worker's repair is
+the group's own time, charged as every re-ask's is. A defect in lines no
+round wrote keeps rule 8's one swing; rule 8's continuation still covers a
+defect a later judgment first reports in a kept round's lines.
+
+*A judgment of a commit later rolled back judges nothing that ships.* The
+round is judged before its sets and tests are measured, so a commit judged
+may still be rolled back; its judgment then describes no tree the run branch
+holds and no reader takes it (§9 *A judgment of a commit the run branch no
+longer holds judges nothing that ships*).
+
+*What it costs.* Every round whose commit reaches the measurements is judged
+once more than before (twice when it is given its defects back): a review of
+that tree and a conformer round, the same calls the pass's end makes. A
+round kept as the pass's last on the commit its round judged is not judged
+again at the end: that judgment of that tree is reused.
 
 **A broken base-form case whose cause is a change the run made is a question
 first.** *Designed 2026-11-12, lane BF, after navegando e0d101e3.* A failing
@@ -31179,7 +31272,21 @@ judgment.* The
 outcome reads the same latest judgment, worded as of its own tree when
 that is not the tree that ships (§6 *A verdict of another tree states no
 failure of the tree that ships*). A clean re-decision on an earlier tree
-therefore vetoes nothing, as a clean pass does. A re-decision that
+therefore vetoes nothing, as a clean pass does.
+*A judgment of a commit the run branch no longer holds judges nothing that
+ships* (#1121). "Latest" is of the run branch's history: a finished
+re-decision whose commit is not the shipping commit or one of its ancestors
+— a re-drive group judged in its round (§8 *A defect the group's own lines
+introduce is judged, and given back, in the round*), or kept and judged, and
+rolled back since — is no judgment of the tree that ships nor of any tree
+it was built from, so no reader takes it: not the outcome, not the
+re-drive's open defects, not the next re-decision's standing defects. Its
+record stays under its tree, put back if that commit ever ships again.
+*Measured on origin/main before the rule (a replay on real git): the pass
+left one defect, a re-drive commit fixed it and its re-decision was clean,
+the commit was rolled back, and the next re-decision found nothing standing
+to judge — so the outcome read the rolled-back commit's clean judgment and
+the run ended `done` on the tree that still had the defect.* A re-decision that
 crashes leaves the outcome on the latest finished judgment, the pass's own
 record only when there is no other.
 
