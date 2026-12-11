@@ -8973,36 +8973,12 @@ async def _rmtree_fallback_and_prune(worktree: Path, leerie_dir: Path) -> None:
     await asyncio.to_thread(_prune_leerie_worktrees, leerie_dir)
 
 
-def _drop_view(leerie_dir: Path, tree: Path) -> None:
-    """Remove the committed view of the worker tree `tree` and its own
-    stores (DESIGN §8 *A view lives no longer than its tree*): the view at
-    `<run-dir>/worktrees.<alias>/<prefix>-view-<tree name>`, the tree's own
-    alias (`_tree_alias`) — a checkout of that run repository — and
-    `<run-dir>/worktrees.<alias>/.stores/tree-stores/<view name>`, with every record
-    this process keeps of it. Derived from the tree's name alone, so a view
-    a process before a resume made goes too. Absent ones are the idempotent
-    case."""
-    run_dir = Path(leerie_dir)
-    alias = _tree_alias(tree)
-    view = _run_worktrees(run_dir, alias) / _worktree_dirname(
-        run_dir.name, f"view-{Path(tree).name}")
-    subprocess.run(["git", "--git-dir", str(_run_repo_path(run_dir, alias)),
-                    "worktree", "remove", "--force", str(view)],
-                   capture_output=True, check=False)
-    if view.exists() or view.is_symlink():
-        _rmtree_owned(view)
-    _rmtree_owned(_stores_home(run_dir, alias) / TREE_STORES_DIRNAME
-                  / view.name)
-    _VIEWS.pop(os.path.realpath(tree), None)
-    _forget_installs(view)
-
-
 def _forget_installs(tree: Path) -> None:
     """Every record leerie keeps of an install in `tree`, this process's and
     the persisted one of a kept tree (`_drop_kept_install_record`): a tree
     made again at its path installs afresh."""
     real = os.path.realpath(tree)
-    for memo in (_VIEW_INSTALLS, _KEPT_INSTALLS, _KEPT_TREES, _DEPS_FAILED,
+    for memo in (_KEPT_INSTALLS, _KEPT_TREES, _DEPS_FAILED,
                  _DEPS_KEPT, _INSTALL_OUTPUTS, _INSTALL_REUSED,
                  _KEPT_REBUILT, _KEPT_PREREQS):
         memo.pop(real, None)
@@ -9176,7 +9152,6 @@ async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> No
         # repository per committing tree (I6)*).
         await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
                                 worktree.name, take=False)
-        await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
 
 
 async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
@@ -9195,13 +9170,12 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
         worktree = _subtask_worktree_path(leerie_dir, sid)
         # A tree of its own repository: its branch is taken, then the tree and
         # its repository go (DESIGN §6 *A repository per committing tree
-        # (I6)*). A take that fails keeps both, and the view of what it holds.
+        # (I6)*). A take that fails keeps both.
         if (_run_tree_repos(Path(leerie_dir))
                 / worktree.name / "HEAD").is_file():
             if await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
                                        worktree.name, take=True):
                 await asyncio.to_thread(_rmtree_owned, worktree)
-                await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
             return
         try:
             await _run_proc(["git", "--git-dir",
@@ -9212,7 +9186,6 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
             log(f"[{sid}] git worktree remove timed out; "
                 "falling back to rmtree")
         await _rmtree_fallback_and_prune(worktree, leerie_dir)
-        await asyncio.to_thread(_drop_view, Path(leerie_dir), worktree)
 
 
 def _provider_repos(leerie_dir: Path, sid: str, own: str) -> list[str]:
@@ -9232,14 +9205,6 @@ def _peer_view_path(run_dir: Path, alias: str, sid: str) -> Path:
     repository `alias` that subtask `sid` reads."""
     return _run_worktrees(run_dir, alias) / _worktree_dirname(
         Path(run_dir).name, f"peer-{sid}")
-
-
-def _peer_view_keys(run_dir: Path, tree: str | Path) -> tuple[str, str]:
-    """The `_PEER_VIEWS` keys of a subtask tree: the tree and its committed
-    view."""
-    view = _run_worktrees(run_dir, _tree_alias(tree)) / _worktree_dirname(
-        Path(run_dir).name, f"view-{Path(tree).name}")
-    return os.path.realpath(tree), os.path.realpath(view)
 
 
 def _remove_peer_view(run_dir: Path, alias: str, view: Path) -> None:
@@ -9265,8 +9230,8 @@ async def _make_peer_views(st: "State", leerie_dir: Path, sid: str,
     if not _multi_repo():
         return
     run_dir = Path(st.run_dir)
-    keys = _peer_view_keys(run_dir, worktree)
-    have = dict(_PEER_VIEWS.get(keys[0], ()))
+    key = os.path.realpath(worktree)
+    have = dict(_PEER_VIEWS.get(key, ()))
     made: list[tuple[str, Path]] = []
     for alias in _provider_repos(leerie_dir, sid, _tree_alias(worktree)):
         repo = _run_repo_path(run_dir, alias)
@@ -9288,8 +9253,7 @@ async def _make_peer_views(st: "State", leerie_dir: Path, sid: str,
                     "once the cause is fixed")
         made.append((alias, view))
     if made:
-        for key in keys:
-            _PEER_VIEWS[key] = tuple(made)
+        _PEER_VIEWS[key] = tuple(made)
 
 
 def _drop_peer_views(leerie_dir: Path, sid: str, tree: Path) -> None:
@@ -9299,8 +9263,7 @@ def _drop_peer_views(leerie_dir: Path, sid: str, tree: Path) -> None:
     if not _multi_repo():
         return
     run_dir = Path(leerie_dir)
-    for key in _peer_view_keys(run_dir, tree):
-        _PEER_VIEWS.pop(key, None)
+    _PEER_VIEWS.pop(os.path.realpath(tree), None)
     for alias in _repo_aliases():
         view = _peer_view_path(run_dir, alias, sid)
         if view.exists() or view.is_symlink():
@@ -9308,7 +9271,8 @@ def _drop_peer_views(leerie_dir: Path, sid: str, tree: Path) -> None:
 
 
 def _peer_view_paths(tree: str | Path) -> list[Path]:
-    """The peer views recorded for a subtask tree or its committed view."""
+    """The peer views recorded for a subtask tree, or for a pool tree a
+    measurement of it holds as its committed view (`_committed_view`)."""
     return [v for _a, v in _PEER_VIEWS.get(os.path.realpath(tree), ())]
 
 
@@ -9327,10 +9291,9 @@ async def _release_settled_trees(sid: str, leerie_dir: Path,
                                  result: Mapping) -> None:
     """Release what a subtask that has just settled no longer needs (DESIGN
     §6 *A settled subtask's trees go when it settles*): its peer views
-    (`_drop_peer_views`) and its committed view
-    always — a later measurement of it makes the view again from its branch
-    (`_committed_view`) —, and, once it settled `complete`, its worktree and
-    tree repository too, its branch taken first (`_prune_subtask_worktree`):
+    (`_drop_peer_views`) always, and, once it settled `complete`, its
+    worktree and tree repository too, its branch taken first
+    (`_prune_subtask_worktree`):
     a re-drive remakes the tree from the run repository's branch
     (`new-worktree.sh`). A blocked or failed subtask keeps its worktree, the
     evidence an operator settles it from. Never raises: a failed release is
@@ -9342,8 +9305,6 @@ async def _release_settled_trees(sid: str, leerie_dir: Path,
             await _prune_subtask_worktree(sid, leerie_dir)
             if not tree.exists():
                 _forget_installs(tree)
-        else:
-            await asyncio.to_thread(_drop_view, Path(leerie_dir), tree)
     except Exception as e:  # disk pressure deferred, never a failed wave
         log(f"[{sid}] could not release its trees after it settled: "
             f"{type(e).__name__}: {e}")
@@ -15308,7 +15269,7 @@ async def _command_facts(cwd: str | None,
          facts["kept_rebuilt"]) = declared
     elif cwd is not None:
         key = os.path.realpath(cwd)
-        made = _VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
+        made = _KEPT_INSTALLS.get(key)
         if made is not None:
             facts["install_key"] = made[0]
             facts["install_reused"] = _INSTALL_REUSED.get(key, False)
@@ -59071,16 +59032,14 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # (`_install_snapshot`; DESIGN §8 *A view moves to the next tip when the
     # install's inputs are unchanged*). None in any other tree, and once
     # they cannot be told.
-    # A committed view, or a kept helper tree opted in the same way
-    # (`_KEPT_TREES`: every `_reuse_or_rebuild_kept_tree` consumer — the
-    # held-out evaluation tree, the base confirm worktrees, the CI-parity
-    # trees, the falsifier's checkouts): either records the install's
+    # A kept tree (`_KEPT_TREES`: every `_reuse_or_rebuild_kept_tree`
+    # consumer — every tree of the measurement pool, a committed view among
+    # them, and the falsifier's lanes): it records the install's
     # snapshot and reads so it can be moved to the next commit with the install kept (DESIGN §8 *A view
     # moves to the next tip when the install's inputs are unchanged*, *The
     # evaluation tree is kept across a run's evaluations*; §9 *The base
     # confirm worktree is kept across the run's confirms*).
-    is_view = (key in {os.path.realpath(v) for _tip, v in _VIEWS.values()}
-               or key in _KEPT_TREES)
+    is_view = key in _KEPT_TREES
     # A view moved, its install kept, to a tip where nothing the install
     # could observe differs (`_kept_install_moved`) is not installed again:
     # only its `build` entries run, and its install's record, snapshot and
@@ -59107,8 +59066,7 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # The install the recipe's own commands run with, read before its memo
     # is dropped below: the kept install's key, which the move verified at
     # this tip; a fresh install has none until its reads are recorded.
-    held = (_VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
-            if reused or kept else None)
+    held = _KEPT_INSTALLS.get(key) if reused or kept else None
     declared = (held[0] if held is not None else None, reused or bool(kept),
                 _KEPT_REBUILT.pop(key, None))
     if kept:
@@ -59120,13 +59078,11 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
         # tree's setup state*).
         _KEPT_PREREQS.pop(key, None)
         _INSTALL_OUTPUTS.pop(key, None)
-        _VIEW_INSTALLS.pop(key, None)
-        # A kept helper tree's memo is dropped at the start of a run of the
-        # recipe too, and re-recorded only on a successful install
+        # A kept tree's memo is dropped at the start of a run of the recipe,
+        # and re-recorded only on a successful install
         # (`_record_view_install`), so a failed install leaves no stale
-        # reuse entry for the next evaluation or confirm (parity with
-        # `_VIEW_INSTALLS`) — nor a persisted one for a resume, which an
-        # install a stop interrupted would otherwise leave.
+        # reuse entry for the next measurement — nor a persisted one for a
+        # resume, which an install a stop interrupted would otherwise leave.
         _KEPT_INSTALLS.pop(key, None)
         _drop_kept_install_record(key)
     # What the recipe opens at this tip, for the measurements that follow
@@ -59135,7 +59091,7 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     prep: set[str] | None = None
     if is_view:
         if reused:
-            held = _VIEW_INSTALLS.get(key) or _KEPT_INSTALLS.get(key)
+            held = _KEPT_INSTALLS.get(key)
             prep = set(held[2][0]) if held is not None else None
         else:
             prep = set()
@@ -60770,15 +60726,11 @@ def _measurement_need(records: Iterable[dict], files: int | None,
     return math.ceil(MEASUREMENT_BUDGET_HEADROOM * max(float(spent), fin))
 
 
-# The committed view of each worker tree measured in this process:
-# realpath(tree) → (the commit it shows, its path). One per tree, replaced
-# when the branch tip moves (DESIGN §8 *Every measurement reads the
-# committed view*).
-_VIEWS: dict[str, tuple[str, Path]] = {}
 # The peer views each subtask tree's workers and measurements read: realpath
-# of the tree, and of its committed view, → ((provider alias, view path), …).
-# Only a subtask with a cross-repo predecessor has an entry
-# (`_make_peer_views`).
+# of the tree → ((provider alias, view path), …), and, while a measurement of
+# it holds a pool tree as its committed view, of that tree too
+# (`_committed_view`, dropped as `_view_leases` gives it back). Only a subtask
+# with a cross-repo predecessor has an entry (`_make_peer_views`).
 _PEER_VIEWS: dict[str, tuple[tuple[str, Path], ...]] = {}
 # The workers that read their subtask's peer views.
 _PEER_VIEW_WORKERS = frozenset({"implementer", "conformer"})
@@ -60786,12 +60738,6 @@ _PEER_VIEW_WORKERS = frozenset({"implementer", "conformer"})
 # paths its `install` entries made, the listing of every entry under them
 # (zlib, NUL-separated) and a digest of each entry's state.
 InstallSnapshot = tuple[tuple[str, ...], bytes, str]
-# view realpath -> (install key, its install's snapshot, what it read, its
-# tracked-listing key): what the view's install was made from and what it
-# made (DESIGN §8 *A view moves to the next tip when the install's inputs are
-# unchanged*; `_install_keys`).
-_VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
-                                str]] = {}
 # A kept helper tree, kept across a run and moved to the next commit with its
 # install kept the way a view is: one mechanism (`_reuse_or_rebuild_kept_tree`,
 # whose docstring lists every consumer), first made for two — the held-out
@@ -60801,11 +60747,12 @@ _VIEW_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
 # base-paired confirm worktree (DESIGN §9 *The base confirm worktree is kept
 # across the run's confirms* — no sandbox, but a base commit fixed for a
 # confirm's key, so the install is reused and only re-verified intact).
-# `_KEPT_TREES` opts a tree into the view snapshot/key recording that is
-# otherwise `_VIEWS`-only: realpath -> (run repository, tip) its commits live
-# in, so `_install_key` can read the tip's blobs. `_KEPT_INSTALLS` is its
-# `_VIEW_INSTALLS`: realpath -> (install key, snapshot, reads,
-# tracked-listing key).
+# Every tree of the measurement pool is one, a committed view among them
+# (DESIGN §8 *A view is held only by the measurement that asks for it*).
+# `_KEPT_TREES` opts a tree into the install snapshot/key recording:
+# realpath -> (run repository, tip) its commits live in, so `_install_key`
+# can read the tip's blobs. `_KEPT_INSTALLS`: realpath -> (install key,
+# snapshot, reads, tracked-listing key).
 _KEPT_TREES: dict[str, tuple[Path, str]] = {}
 _KEPT_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
                                 str]] = {}
@@ -62171,53 +62118,32 @@ async def _install_provider_tips(st: "State", tree_key: str
 
 async def _record_view_install(st: "State", view_key: str,
                                reads: InstallReads) -> None:
-    """Record, for the committed view at `view_key`, the install key of its
-    tip from what the install just made there read (`reads`), with the
-    reads and that install's snapshot (`_VIEW_INSTALLS`;
-    DESIGN §8 *A view moves to the next tip when the install's inputs are
-    unchanged*). Nothing for a tree that is no view. The run repository is
-    found from the worker tree the view shows, never from the view.
-    A kept helper tree (a `_reuse_or_rebuild_kept_tree` consumer: the
-    held-out evaluation tree, the base confirm worktrees, the CI-parity
-    trees, the falsifier's checkouts) records the same way into
-    `_KEPT_INSTALLS`, but its run repository and tip are its own `_KEPT_TREES` entry's — it shows no worker
-    tree (DESIGN §8 *The evaluation tree is kept across a run's evaluations*;
-    §9 *The base confirm worktree is kept across the run's confirms*)."""
+    """Record, for the kept tree at `view_key` (a `_reuse_or_rebuild_kept_tree`
+    consumer: every tree of the measurement pool, a committed view among
+    them, and the falsifier's lanes), the install key of its tip from what
+    the install just made there read (`reads`), with the reads and that
+    install's snapshot (`_KEPT_INSTALLS`; DESIGN §8 *A view moves to the next
+    tip when the install's inputs are unchanged*, *The evaluation tree is
+    kept across a run's evaluations*). Its run repository and tip are its
+    `_KEPT_TREES` entry's. Nothing for a tree that is not kept."""
     kept_entry = _KEPT_TREES.get(view_key)
-    if kept_entry is not None:
-        reg, tip = kept_entry
-        recipe = _tree_recipe(st, view_key)
-        tips = await _install_provider_tips(st, view_key)
-        keys = await asyncio.to_thread(_install_keys, reg, tip, recipe,
-                                       reads, tips)
-        snap = _INSTALL_OUTPUTS.get(view_key)
-        if keys is not None and snap is not None:
-            ikey = keys[0]
-            _KEPT_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
-            _KEYED_INPUTS[ikey] = (list(recipe), reads, tips)
-            _adopt_install_store(view_key, ikey)
-            _TREE_INSTALL_KEYS[view_key] = ikey
-            # Persisted for a resumed process (DESIGN §8 *A kept tree's
-            # install survives a resume*).
-            await asyncio.to_thread(_persist_kept_install, st, view_key)
+    if kept_entry is None:
         return
-    for tree_key, (tip, path) in list(_VIEWS.items()):
-        if os.path.realpath(path) != view_key:
-            continue
-        recipe = _tree_recipe(st, view_key)
-        tips = await _install_provider_tips(st, view_key)
-        reg = await asyncio.to_thread(_view_repo, st, tree_key)
-        keys = (await asyncio.to_thread(_install_keys, reg, tip, recipe,
-                                        reads, tips)
-                if reg is not None else None)
-        snap = _INSTALL_OUTPUTS.get(view_key)
-        if keys is not None and snap is not None:
-            ikey = keys[0]
-            _VIEW_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
-            _KEYED_INPUTS[ikey] = (list(recipe), reads, tips)
-            _adopt_install_store(view_key, ikey)
-            _TREE_INSTALL_KEYS[view_key] = ikey
-        return
+    reg, tip = kept_entry
+    recipe = _tree_recipe(st, view_key)
+    tips = await _install_provider_tips(st, view_key)
+    keys = await asyncio.to_thread(_install_keys, reg, tip, recipe,
+                                   reads, tips)
+    snap = _INSTALL_OUTPUTS.get(view_key)
+    if keys is not None and snap is not None:
+        ikey = keys[0]
+        _KEPT_INSTALLS[view_key] = (ikey, snap, reads, keys[1])
+        _KEYED_INPUTS[ikey] = (list(recipe), reads, tips)
+        _adopt_install_store(view_key, ikey)
+        _TREE_INSTALL_KEYS[view_key] = ikey
+        # Persisted for a resumed process (DESIGN §8 *A kept tree's
+        # install survives a resume*).
+        await asyncio.to_thread(_persist_kept_install, st, view_key)
 
 
 async def _view_ref(st: "State", tree: str | Path) -> str | None:
@@ -62258,96 +62184,120 @@ async def _view_tree_sha(st: "State", tree: str | Path) -> str | None:
     return got.stdout.strip() if got.returncode == 0 else None
 
 
+# The views a measurement of a worker tree holds (DESIGN §8 *A view is held
+# only by the measurement that asks for it*): (realpath of the worker tree,
+# its branch tip) -> the take of the measurement pool entry there, a future
+# its asker resolves to the entry (a concurrent asker awaits it). Set by the
+# outermost `_view_leases` scope of the running context, None outside one.
+_VIEW_LEASES: contextvars.ContextVar[
+    dict[tuple[str, str], "asyncio.Future[dict]"] | None] = \
+    contextvars.ContextVar("leerie_view_leases", default=None)
+
+
+@contextlib.asynccontextmanager
+async def _view_leases() -> AsyncIterator[None]:
+    """The scope every measurement of a worker tree runs in, used as the
+    decorator of each function that asks for a committed view
+    (`_committed_view`): the pool trees its views took are held until it
+    ends, then given back (`_release_measurement_tree`), each at its commit
+    with its install in place for whichever measurement asks for that commit
+    next (DESIGN §8 *A view is held only by the measurement that asks for
+    it*). A scope inside another — a measuring function another one calls,
+    or a task it gathers, which copies its context — is the outer one's: the
+    outermost scope holds every view taken inside it."""
+    if _VIEW_LEASES.get() is not None:
+        yield
+        return
+    held: dict[tuple[str, str], dict] = {}
+    token = _VIEW_LEASES.set(held)
+    try:
+        yield
+    finally:
+        _VIEW_LEASES.reset(token)
+        for pending in held.values():
+            e = pending.result()
+            _PEER_VIEWS.pop(os.path.realpath(e["path"]), None)
+            _release_measurement_tree(e)
+
+
 async def _committed_view(st: "State", tree: str | Path) -> Path | None:
     """Where a measurement of the worker tree `tree` runs (DESIGN §8 *Every
-    measurement reads the committed view*): a detached checkout of its
-    branch tip (`_view_ref`) at `_helper_worktree_path(st, "view-<name>")`.
-    Nothing is shared in from `tree`: the view's environment and build
-    outputs are leerie's, made in it from the commit (`_measured_tree`).
-    Kept while the tip stands. When it moves, the view is moved to the new
-    tip with its install kept if the install's inputs are the same there
-    (`_install_keys`, `_move_view`), else replaced. A moved view whose tip
-    also has the tracked listing the install was made at is not installed
-    again (`_DEPS_REUSED`: only its builds run); one whose listing differs
-    has the recipe run there again in full, over the kept install. None when
-    `tree` is no worker tree: the caller measures it as it is. A worker
+    measurement reads the committed view*): a tree of the run's measurement
+    pool at its branch tip (`_view_ref`), taken and put there as every pool
+    tree is (`_measurement_tree_at`: one already at the tip first, its
+    install in place, whoever installed it; else the one asked for longest
+    ago, moved with its install kept when the install's inputs are the same
+    there; else a new one), and held until the enclosing `_view_leases`
+    scope ends (DESIGN §8 *A view is held only by the measurement that asks
+    for it*). Within one scope the view of a tree at one tip is one take.
+    Nothing of it is `tree`'s: its environment and build outputs are
+    leerie's, made in it from the commit (`_measured_tree`). While held it
+    reads the subtask's peer views (`_PEER_VIEWS`), as `tree` does. None
+    when `tree` is no worker tree: the caller measures it as it is. A worker
     tree whose branch or checkout cannot be had stops the run (`die`):
     measuring the tree itself would be measuring what may not ship, the
-    guess this removes."""
+    guess this removes. Outside a `_view_leases` scope it raises
+    `RuntimeError`: a view nothing gives back would be a pool tree no
+    measurement could take again."""
     ref = await _view_ref(st, tree)
     if ref is None:
         return None
-    # The run repository's record of the branch, and a checkout of the run
-    # repository: never the tree's own repository, which its worker can
-    # write (DESIGN §6 *A repository per committing tree (I6)*).
+    held = _VIEW_LEASES.get()
+    if held is None:
+        raise RuntimeError(f"the committed view of {tree} asked for outside "
+                           "a _view_leases scope")
+    # The run repository's record of the branch: never the tree's own
+    # repository, which its worker can write (DESIGN §6 *A repository per
+    # committing tree (I6)*).
     reg = await asyncio.to_thread(_view_repo, st, tree) or Path(tree)
     tip = await _ref_sha(str(reg), ref)
     if not tip:
         die(f"the committed view of {tree} cannot be made: its branch {ref} "
             "cannot be read (DESIGN §8 *Every measurement reads the "
             "committed view*)")
-    key = os.path.realpath(tree)
-    have = _VIEWS.get(key)
-    wt = _helper_worktree_path(st, f"view-{Path(key).name}")
-    tips = await asyncio.to_thread(_tips_for_tree, st, wt)
-    # Kept while the tip stands and its providers' tips are the ones its
-    # install and links were made at (`_DEPS_PROVIDER_TIPS`): a moved
-    # provider re-keys the install (`_install_keys`), so the view is moved
-    # or replaced as for a moved tip.
-    if have and have[0] == tip and have[1].is_dir() and \
-            _DEPS_PROVIDER_TIPS.get(os.path.realpath(have[1]), tips) == tips:
-        return have[1]
-    # The view moves to the new tip, its install kept, when the install's
-    # inputs are the same there and the install is as leerie's last install
-    # left it (DESIGN §8 *A view moves to the next tip when the install's
-    # inputs are unchanged*).
-    made = _VIEW_INSTALLS.get(os.path.realpath(wt))
-    if have and have[1].is_dir() and made is not None:
-        recipe = _tree_recipe(st, wt)
-        now = await asyncio.to_thread(_install_keys, reg, tip, recipe,
-                                      made[2], tips)
-        if now is not None and now[0] == made[0] and \
-                await asyncio.to_thread(_move_view, reg, wt, tip, made[1]):
-            _VIEWS[key] = (tip, wt)
-            _kept_install_moved(os.path.realpath(wt), made, now)
-            return wt
-    _VIEW_INSTALLS.pop(os.path.realpath(wt), None)
-
-    def _remove() -> None:
-        subprocess.run(["git", *_git_at(reg), "worktree", "remove",
-                        "--force", str(wt)], capture_output=True,
-                       check=False)
-        if wt.exists():
-            _rmtree_owned(wt)
-        # Its own stores go with it: what one commit's code left there must
-        # not reach the next commit's measurement (`_TREE_STORE_VARS`).
-        _rmtree_owned(_stores_home(wt.parent.parent) / TREE_STORES_DIRNAME
-                      / wt.name)
-    await asyncio.to_thread(_remove)
-    _release_link_views(wt)
-    _VIEWS.pop(key, None)
-    _DEPS_INSTALLED.discard(os.path.realpath(wt))
-    _DEPS_REUSED.discard(os.path.realpath(wt))
-    _DEPS_FAILED.pop(os.path.realpath(wt), None)
-    add = await _worktree_add_detached_async(st, wt, tip, repo=reg)
-    if add.returncode != 0:
+    key = (os.path.realpath(tree), tip)
+    # The scope records the take before it awaits it, so a task of the same
+    # scope asking meanwhile waits for that take rather than making another
+    # (which nothing would give back). A take that did not complete is asked
+    # again.
+    while (pending := held.get(key)) is not None:
+        try:
+            return (await asyncio.shield(pending))["path"]
+        except asyncio.CancelledError:
+            if not pending.cancelled():
+                raise
+    pending = held[key] = asyncio.get_running_loop().create_future()
+    try:
+        e, add = await _measurement_tree_at(st, tip)
+    except BaseException:
+        del held[key]
+        pending.cancel()
+        raise
+    if add is not None and add.returncode != 0:
+        del held[key]
+        pending.cancel()
+        _release_measurement_tree(e)
         die(f"the committed view of {tree} cannot be made: `git worktree "
-            f"add {wt}` failed ({(add.stderr or '').strip()[:300]}); "
+            f"add {e['path']}` failed ({(add.stderr or '').strip()[:300]}); "
             "`leerie resume` once the cause is fixed (DESIGN §8 *Every "
             "measurement reads the committed view*)")
-    _VIEWS[key] = (tip, wt)
-    return wt
+    pending.set_result(e)
+    peers = _PEER_VIEWS.get(key[0])
+    if peers:
+        _PEER_VIEWS[os.path.realpath(e["path"])] = peers
+    return e["path"]
 
 
 async def _measured_tree(st: "State", tree: str | Path, caps: dict, *,
                          log_path: Path, label: str) -> str:
     """Where a measurement of `tree` runs: its committed view
     (`_committed_view`) with the provision recipe's install and build
-    entries applied in it (`_ensure_worktree_deps`, once per view), so the
+    entries applied in it (`_ensure_worktree_deps`, once per take), so the
     dependencies come from the committed lockfile and the build outputs from
     the committed sources, never from a tree a worker can write (DESIGN §8
-    *Every measurement reads the committed view*); `tree` itself when it is
-    no worker tree."""
+    *Every measurement reads the committed view*), held as the view is, by
+    the enclosing `_view_leases` scope; `tree` itself when it is no worker
+    tree."""
     view = await _committed_view(st, tree)
     if view is None:
         return str(tree)
@@ -62823,6 +62773,7 @@ def _axis_tests(axis: str, selection: dict | None,
     return _command_tests(files)
 
 
+@_view_leases()
 async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         caps: dict, *, log_path: Path, verbosity: str,
                         label_prefix: str = "baseline",
@@ -64422,6 +64373,7 @@ def _junit_class_frame_file(classname: str, message: str) -> str | None:
     return None
 
 
+@_view_leases()
 async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     caps: dict, *, label: str,
                                     log_path: Path, timeout: float,
@@ -64944,6 +64896,7 @@ async def _paths_present_at(repo: str | Path, sha: str,
     return {p for p in want if os.path.normpath(p) in found}
 
 
+@_view_leases()
 async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                                 final_tree: str, cmd: str,
                                 candidates: list[str],
@@ -65838,6 +65791,7 @@ def _record_discovery(st: "State", key: str, out: dict) -> None:
     st.save()
 
 
+@_view_leases()
 async def _intermittent_discovery(st: "State", caps: dict, staging: str,
                                   cmd: str, base_sha: str, *,
                                   suspects: dict[str, str],
@@ -94946,6 +94900,7 @@ async def _contradiction_facts(st: "State", view: str, src: Path, rel: str,
     return await _probe_case_facts_placed(st, view, str(src), beside, case)
 
 
+@_view_leases()
 async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                                  efforts: dict, staging: Path, rec: dict, *,
                                  base: str, case: dict,
@@ -101857,6 +101812,7 @@ def _moved_literal_evidence(repo: str | Path, base: str, head: str,
     return out
 
 
+@_view_leases()
 async def _base_form_moved_literals(st: "State", caps: dict, staging: Path,
                                     rec: dict, facts_out: dict | None = None
                                     ) -> dict[str, list[dict]]:
@@ -102082,6 +102038,7 @@ def _base_form_run_form_check(base_facts: object, head_facts: object,
     return ""
 
 
+@_view_leases()
 async def _base_form_classify(st: "State", caps: dict, staging: Path,
                               rec: dict) -> None:
     """The causes of `rec["changed"]` (DESIGN §8 *A broken base-form case
@@ -114144,6 +114101,7 @@ async def _measure_subtask_coverage(sid: str, tree: Path, base_ref: str,
                 "skip_kind": "forbidden_by_task"}
 
 
+@_view_leases()
 async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
                                  st: "State", caps: dict, *,
                                  measured: dict | None = None) -> dict:
@@ -114327,6 +114285,7 @@ async def _install_settles(tree: Path, *, st: "State", caps: dict,
     return True
 
 
+@_view_leases()
 async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
                              *, redrive_changed: set[str],
                              measured: dict | None = None) -> list[dict]:
@@ -114581,15 +114540,17 @@ async def _coverage_redrive_changed(st: "State", sid: str) -> set[str]:
     return changed
 
 
+@_view_leases()
 async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
                                     leerie_dir: Path) -> dict:
     """One coverage evaluation of `sid` for `_redrive_uncovered_subtasks`:
     `_measure_subtask_coverage` with its typed gaps (`_settle_typed_gaps`),
     measured in its committed view, made from its branch in the run
     repository — the tree itself may be gone (DESIGN §6 *A settled
-    subtask's trees go when it settles*). The view is this evaluation's
-    alone: dropped when it ends, as nothing reads it again before the tip
-    moves. Never raises: an advisory measurement never kills a wave."""
+    subtask's trees go when it settles*). Both steps are one measurement:
+    they hold one view, given back to the pool when the evaluation ends
+    (DESIGN §8 *A view is held only by the measurement that asks for it*).
+    Never raises: an advisory measurement never kills a wave."""
     with _bound_subtask(leerie_dir, sid):
         tree = _subtask_worktree_path(leerie_dir, sid)
         try:
@@ -114612,9 +114573,6 @@ async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
         except Exception as e:  # advisory measurement: never kills a wave
             return {"measured": False,
                     "why": f"measurement error ({type(e).__name__}: {e})"}
-        finally:
-            with contextlib.suppress(Exception):
-                await asyncio.to_thread(_drop_view, Path(leerie_dir), tree)
 
 
 async def _redrive_uncovered_subtasks(
@@ -114830,6 +114788,7 @@ def _at_measured_ceiling(st: "State") -> bool:
     return isinstance(st.data.get("blt_peak"), dict)
 
 
+@_view_leases()
 async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                                caps: dict, *, sid: str) -> dict:
     """Run `subtask`'s `verify` argvs in `worktree` and decide its claim

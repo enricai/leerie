@@ -17,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import _run, measured_tmp_files
+from tests.conftest import (_run, measured_tmp_files, pool_trees_at,
+                            relocate_into_run_repo)
 from tests.test_oom_naming import env  # noqa: F401  (pytest fixture)
 
 
@@ -32,6 +33,10 @@ def _caps(env, **over):  # noqa: F811
 @pytest.fixture
 def harness(env, monkeypatch):  # noqa: F811
     leerie = env["leerie"]
+    # The run's own repository, which a run makes before any helper
+    # worktree (DESIGN §6 *The run's own repository*): the subtask's
+    # committed view is a tree of the measurement pool, checked out of it.
+    relocate_into_run_repo(leerie, env["st"])
     monkeypatch.setattr(leerie, "_cgroup_create", lambda *a, **k: None)
     gates: list = []
 
@@ -352,7 +357,7 @@ def test_untracked_output_of_a_verify_command_is_removed(harness):
         "exist_ok=True); open('deps/lib.js','w').write('x')")))
     assert res["verdict"] == "pass", res
     assert res["removed_untracked"] == ["out/sub/build.txt", "report.xml"]
-    view = harness["leerie"]._VIEWS[os.path.realpath(wt)][1]
+    (view,) = pool_trees_at(harness["leerie"], harness["st"], wt)
     assert not (view / "out").exists() and not (view / "report.xml").exists()
     assert (view / "deps" / "lib.js").is_file()             # ignored: kept
     assert not (view / "mine.txt").exists()                # not committed

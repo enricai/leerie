@@ -79,7 +79,7 @@ def env(leerie, tmp_path, monkeypatch):
     caps = dict(leerie.DEFAULT_CAPS)
     caps["worker_timeout_sec"] = 60
     yield st, staging, base, caps
-    for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
+    for d in (leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
               leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS, leerie._MEASURE_POOLS):

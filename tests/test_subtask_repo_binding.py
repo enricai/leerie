@@ -51,7 +51,6 @@ def test_concurrent_resets_each_act_on_their_own_run_repository(
 
     monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
     monkeypatch.setattr(leerie, "_prune_leerie_worktrees", lambda *_a: None)
-    monkeypatch.setattr(leerie, "_drop_view", lambda *_a: None)
 
     async def both():
         await asyncio.gather(*(
@@ -61,18 +60,3 @@ def test_concurrent_resets_each_act_on_their_own_run_repository(
     asyncio.run(both())
     assert seen == {a: {str(leerie._run_repo_path(run_dir, a))}
                     for a in ALIASES}
-
-
-def test_a_view_is_dropped_from_its_trees_repository(
-        leerie, tmp_path, monkeypatch):
-    run_dir = _run_dir(tmp_path, monkeypatch)
-    tree = leerie._subtask_worktree_path(run_dir, "feat-svc-b")
-    view = tree.parent / leerie._worktree_dirname(
-        run_dir.name, f"view-{tree.name}")
-    store = (leerie._stores_home(run_dir, "svc-b")
-             / leerie.TREE_STORES_DIRNAME / view.name)
-    view.mkdir(parents=True)
-    store.mkdir(parents=True)
-    # Unbound: the alias comes from the tree's own path.
-    leerie._drop_view(run_dir, tree)
-    assert not view.exists() and not store.exists()

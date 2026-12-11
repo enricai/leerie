@@ -168,7 +168,7 @@ def ci(leerie, env, monkeypatch):
     assert recs["check"].get("gate") == "plain", recs["check"]
     assert recs["lint"].get("ratchet") == "diagnostic", recs["lint"]
     yield env
-    for d in (leerie._VIEWS, leerie._VIEW_INSTALLS, leerie._KEPT_TREES,
+    for d in (leerie._KEPT_TREES,
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT,
               leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED,

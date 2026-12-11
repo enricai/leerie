@@ -3,10 +3,13 @@ subtask's trees go when it settles*).
 
 A `complete` subtask's worktree, tree repository and committed view used to
 stand until its whole wave was integrated: 14 views of 1.5 GB and seven
-worker trees of 1.2 GB on the navegando run a70fb4a6. Now each goes as its
-subtask settles, and whatever reads it later makes it again from the
-branch in the run repository. Real git, through the real scripts and
-helpers; nothing is stubbed but what a test names.
+worker trees of 1.2 GB on the navegando run a70fb4a6. Now its trees go as it
+settles, and whatever reads it later makes them again from the branch in the
+run repository. Its committed view is no tree of its own: a tree of the
+run's measurement pool, held while a measurement of it runs and given back
+at its commit (DESIGN §8 *A view is held only by the measurement that asks
+for it*, #1127). Real git, through the real scripts and helpers; nothing is
+stubbed but what a test names.
 """
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ from tests.test_run_repo import RUN_ID, _git, _setup_run, _St, _subtask, \
     _user_repo
 from tests.test_tree_repos import _commit
 
-from tests.conftest import PerRepoFields, per_repo
+from tests.conftest import PerRepoFields, in_view_leases, per_repo
 
 pytestmark = pytest.mark.real_planning_worktree
 
@@ -40,13 +43,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.chdir(repo)
     monkeypatch.setenv("LEERIE_STATE_DIR", str(state))
     return repo, state, _St(repo, state)
-
-
-@pytest.fixture(autouse=True)
-def _no_views(leerie):
-    leerie._VIEWS.clear()
-    yield
-    leerie._VIEWS.clear()
 
 
 def _settled(leerie, st) -> tuple[Path, str]:
@@ -65,7 +61,7 @@ def _registered(run_repo: Path) -> str:
 def test_a_complete_subtasks_trees_go_when_it_settles(leerie, env):
     _repo, _state, st = env
     wt, head = _settled(leerie, st)
-    view = asyncio.run(leerie._committed_view(st, wt))
+    view = asyncio.run(in_view_leases(leerie, leerie._committed_view(st, wt)))
     assert view is not None and view.is_dir()
     leerie._DEPS_INSTALLED.add(os.path.realpath(wt))
 
@@ -74,25 +70,27 @@ def test_a_complete_subtasks_trees_go_when_it_settles(leerie, env):
 
     assert not wt.exists()
     assert not (leerie._run_tree_repos(st.run_dir) / wt.name).exists()
-    assert not view.exists()
-    assert str(view) not in _registered(leerie._run_repo_path(st.run_dir))
+    # The pool's tree its view was measured in stays, at the subtask's
+    # commit, for the next measurement of it.
+    assert _git(view, "rev-parse", "HEAD") == head
+    assert str(view) in _registered(leerie._run_repo_path(st.run_dir))
     # A tree made again at its path installs afresh.
     assert os.path.realpath(wt) not in leerie._DEPS_INSTALLED
     # The work is the branch's, in the run repository.
     assert _git(leerie._run_repo_path(st.run_dir), "rev-parse", SUB) == head
 
 
-def test_a_blocked_subtask_keeps_its_tree_and_loses_its_view(leerie, env):
+def test_a_blocked_subtask_keeps_its_tree(leerie, env):
     _repo, _state, st = env
     wt, head = _settled(leerie, st)
-    view = asyncio.run(leerie._committed_view(st, wt))
+    view = asyncio.run(in_view_leases(leerie, leerie._committed_view(st, wt)))
 
     asyncio.run(leerie._release_settled_trees(
         "s1", st.run_dir, {"status": "blocked"}))
 
     assert (wt / "w.txt").is_file()
     assert _git(wt, "rev-parse", "HEAD") == head
-    assert not view.exists()
+    assert _git(view, "rev-parse", "HEAD") == head      # the pool's
 
 
 def test_a_released_subtasks_view_is_made_again_from_its_branch(leerie, env):
@@ -103,7 +101,7 @@ def test_a_released_subtasks_view_is_made_again_from_its_branch(leerie, env):
     assert not wt.exists()
 
     assert asyncio.run(leerie._view_ref(st, wt)) == SUB
-    view = asyncio.run(leerie._committed_view(st, wt))
+    view = asyncio.run(in_view_leases(leerie, leerie._committed_view(st, wt)))
     assert view is not None
     assert _git(view, "rev-parse", "HEAD") == head
     assert (view / "w.txt").read_text() == "x\n"
@@ -123,13 +121,13 @@ def test_a_re_drive_makes_the_released_tree_again(leerie, env):
     assert (leerie._run_tree_repos(st.run_dir) / wt.name / "HEAD").is_file()
 
 
-def test_a_coverage_evaluation_reads_the_branch_and_drops_its_view(
+def test_a_coverage_evaluation_reads_the_branch_and_gives_its_view_back(
         leerie, env, monkeypatch):
     _repo, _state, st = env
     wt, head = _settled(leerie, st)
     asyncio.run(leerie._release_settled_trees(
         "s1", st.run_dir, {"status": "complete"}))
-    view = leerie._helper_worktree_path(st, f"view-{wt.name}")
+    view = leerie._helper_worktree_path(st, "measure-1")
     seen: list[tuple[Path, str]] = []
     real_bin = leerie._vitest_coverage_bin
 
@@ -147,7 +145,10 @@ def test_a_coverage_evaluation_reads_the_branch_and_drops_its_view(
     # repository has no vitest), not refused for want of a tree.
     assert seen == [(view, head)], seen
     assert rec["measured"] is False and "vitest" in rec["why"], rec
-    assert not view.exists()
+    # Given back to the pool when the evaluation ended, at its commit.
+    with leerie._MEASURE_POOL_LOCK:
+        (e,) = leerie._measure_pool(st, False)
+    assert (e["path"], e["tip"], e["lessees"]) == (view, head, 0)
 
     missing = asyncio.run(leerie._evaluate_subtask_coverage(
         "s9", st, dict(leerie.DEFAULT_CAPS), st.run_dir))

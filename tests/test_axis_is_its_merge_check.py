@@ -16,11 +16,12 @@ the process boundary every confined command crosses.
 """
 from __future__ import annotations
 
+import inspect
 import os
 
 import pytest
 
-from tests.conftest import _run, run_git_out
+from tests.conftest import _run, pool_trees_at, run_git_out
 from tests.test_axis_ci_env import (  # noqa: F401  (fixture)
     BUILD_CMD, TEST_CMD, WORKFLOW, _check, _phase4, env)
 
@@ -222,6 +223,19 @@ def test_the_checks_prerequisites_run_first_in_the_axis_tree(
     env["checks"][:] = [chk]
     _blt(leerie, monkeypatch, INLINE_SAME)
     seen = _count_runs(leerie, monkeypatch)
+    # The view is a tree of the run's measurement pool, which the CI
+    # parity baseline at the same commit also takes (DESIGN §8 *A view is
+    # held only by the measurement that asks for it*): what the axis left is
+    # read as its measurement gives the tree back.
+    given_back: list[tuple[Path, bool, set[str]]] = []
+    real_release = leerie._release_measurement_tree
+
+    def release(e):
+        if any(f.function == "_view_leases" for f in inspect.stack()):
+            given_back.append((e["path"], (e["path"] / "gen.out").is_file(),
+                               leerie._untracked_files(e["path"])))
+        return real_release(e)
+    monkeypatch.setattr(leerie, "_release_measurement_tree", release)
     _phase4(env)
     axis = env["st"].data["conformance"]["_baseline"]["axes"]["build"]
     assert (axis["passed"], axis["summary"]) == (True, "built")
@@ -231,9 +245,8 @@ def test_the_checks_prerequisites_run_first_in_the_axis_tree(
     # The tree measured is staging's committed view. What the prerequisite
     # wrote that is not ignored left it with the command; its ignored output
     # stays, as a build's does.
-    view = leerie._VIEWS[os.path.realpath(staging)][1]
-    assert (view / "gen.out").is_file()
-    assert leerie._untracked_files(view) == set()
+    (view,) = pool_trees_at(leerie, env["st"], staging)
+    assert given_back == [(view, True, set())], given_back
 
 
 def test_a_run_that_is_not_an_axis_reads_the_axis_words_after_the_prefix(

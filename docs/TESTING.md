@@ -15269,7 +15269,7 @@ measurement trees, one tree per caller (`ci-base`, `ci-round`, `ci-round-pre`,
 `ci-final`, `ci-confirm-base`, `item-commands`, `acceptance-eval`,
 `confirm-base`, `redrive-base`, `falsifier-confirm`, …), so one commit was
 checked out and installed again for every caller that wanted it.
-`tests/test_measurement_trees_keyed_by_commit.py` (5 tests) drives the real CI
+`tests/test_measurement_trees_keyed_by_commit.py` (5 tests at #1107) drives the real CI
 parity baseline, `_passing_command_run`, `_ci_round_regressions`,
 `_confirm_against_base`, the pool itself and `_redecide_final_defects` over
 real git with a counting install recipe (`tests/test_ci_tree_reuse.py`'s), and
@@ -15305,6 +15305,69 @@ back (`lessees == 0`) where they once asserted a teardown.
 leerie's reads of its own directories: it lists only the run's worktrees
 directory, skips links, and reads no file's contents, like
 `_kept_tree_names`.
+
+## A committed view is a tree of the measurement pool, held only by its measurement (#1127)
+
+After #1107 every measurement tree leerie owns was one run-wide pool keyed by
+commit — but a worker tree's committed view was still a tree of its own
+(`view-<tree name>`, `_VIEWS`, `_VIEW_INSTALLS`, removed with its tree by
+`_drop_view`), so a view and a pool tree at one commit each installed it. On
+20 finished runs' `commands.ndjson`: of 242 views installed at a commit, 90
+were at a commit another tree of the same run installed too.
+`tests/test_measurement_trees_keyed_by_commit.py` pins by value, on the real
+CI parity baseline, `_measure_axes`, `_passing_command_run`,
+`_ci_round_regressions` and `_confirm_against_base` with a counting install:
+- staging's view at the base takes the pool tree the baseline installed it in
+  (`measure-1`) and installs nothing in full;
+- the reverse: a view first to measure a commit installs it in a pool tree,
+  and the next measurement of that commit (an item's command) runs in that
+  same tree with nothing installed in full;
+- over item, round, item and base confirm, every install runs in a pool tree
+  (the confirm, holding the base and c1 at once, takes `measure-2` for its
+  view of staging) and each commit is installed in full once — the test no
+  longer excludes `view-staging`.
+
+All 3 fail on #1126's tip (`e98f746`, the branch's test file run against its
+code), each naming `view-staging`. With `_view_leases` not giving its trees
+back, the reverse-direction test fails.
+`tests/test_committed_view.py` adds four: a view asked for outside a
+`_view_leases` scope raises and takes no tree; within one scope — its own
+calls, a nested measuring function and gathered tasks — a tree's view at one
+tip is one take, given back (`lessees == 0`) when the outermost scope ends;
+two gathered tasks asking at once, before either has it, share that one
+take (the take slowed so they overlap; with the scope recording the take
+only once it is made, it fails: two takes, one never given back); and a held
+view reads the subtask's peer views, dropped as it is given back.
+`tests/conftest.py` gains `in_view_leases` (await a coroutine in a scope, as
+each measuring function runs) and `pool_trees_at` (the pool trees at a tree's
+HEAD), used by the existing tests that called `_committed_view` /
+`_measured_tree` directly or read `_VIEWS` for the view's path.
+`tests/test_prune_subtask_worktree.py` and
+`tests/test_settled_trees_released.py` now assert that a prune, a reset or a
+release leaves the pool tree at the subtask's commit, where they asserted the
+view's removal; `tests/test_per_repo_measurement.py`'s provider-moved test
+drives the kept-tree move, which holds that check now;
+`tests/test_subtask_repo_binding.py` loses the test of the removed
+`_drop_view`. `tests/test_bstar_confirm.py`'s flake tests drive the real
+confirm, whose final-side reruns are one measurement: with
+`_confirm_against_base` undecorated each rerun takes the view afresh, the
+take's clean resets the test's flake counter, and 2 of them fail.
+Two fakes now give the pool what a real install gives it: the fake
+installer in `tests/test_failed_install_is_never_pre_existing.py` reads its
+manifest (an install seen opening nothing is never recorded, so every take
+would install again), the fake `pnpm` in
+`tests/test_own_commands_leave_tracked_files.py` writes a file into
+`node_modules` (git lists no empty directory, so an empty one is no install
+output and the next move cleans it). A test that measures a subtask now
+makes the run's own repository a pool tree is checked out from
+(`relocate_into_run_repo`), after its own commits:
+`tests/test_settle_by_execution.py`'s `harness`,
+`tests/test_run_conformance_phase.py`'s `env`,
+`tests/test_external_claim_check.py`'s `_verify_sub`, and the one measuring
+test each of `tests/test_oom_naming.py` and
+`tests/test_verdict_stamp_is_the_commit_read.py` (`test_oom_naming.py`'s
+`env` stays as it is: 15 files share it, and some commit the run branch in
+the user's repository).
 
 ## Stage 3 of a multi-repository run: link step, workspace epoch, per-repo measurement
 

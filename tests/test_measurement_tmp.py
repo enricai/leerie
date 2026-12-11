@@ -71,8 +71,7 @@ def test_the_container_measurement_tmpdir_fits_a_socket_path(leerie):
     rid = "f" * 64
     made = []
     try:
-        for name in ("view-staging", "acceptance-eval",
-                     "view-" + leerie._worktree_dirname(rid, "feat-mul")):
+        for name in ("measure-1", "acceptance-eval", "measure-clone-99"):
             tree = leerie._worktree_dirname(rid, name)
             own = Path(f"/leerie-state/runs/{rid}/{leerie.MEASURE_DIRNAME}/"
                        f"{tree}-{'0' * 16}")

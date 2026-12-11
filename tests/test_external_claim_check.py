@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import relocate_into_run_repo
 from tests.test_oom_naming import env  # noqa: F401  (pytest fixture)
 
 
@@ -423,6 +424,11 @@ def runs(ext, monkeypatch):
 
 
 def _verify_sub(env, code):  # noqa: F811
+    """The subtask with one verify command, for a check that runs it. The
+    run reads it in a tree of the run's measurement pool, checked out from
+    the run's own repository: the run's branches move there now, so a test
+    commits (`_commit`) before it asks for this."""
+    relocate_into_run_repo(env["leerie"], env["st"])
     return {**env["subtask"], "verify": [
         {"criterion": "exports", "argv": [sys.executable, "-c", code]}]}
 
@@ -442,9 +448,10 @@ def test_verify_argvs_must_fail_naming_the_resource(runs, code, verdict):
 
 def test_verify_argvs_that_cannot_run_leave_it_unverified(runs):
     """A dirty worktree: execution returns `none`, which never accepts."""
+    sub = _verify_sub(runs, "import sys; sys.exit(1)")
     (runs["worktree"] / "README.md").write_text("dirty\n")
     out = _check(runs, {"kind": "env_var", "name": "LEERIE_T_BILLING_TOKEN"},
-                 subtask=_verify_sub(runs, "import sys; sys.exit(1)"))
+                 subtask=sub)
     assert out["verdict"] == "unverified"
 
 

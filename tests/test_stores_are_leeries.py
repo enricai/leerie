@@ -31,6 +31,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import in_view_leases
+
 sys.path.insert(0, os.path.dirname(__file__))
 from test_invoke_token_env import _patch_invoke_internals  # noqa: E402
 from test_shipping_tree_is_committed import _git, _repo  # noqa: E402
@@ -65,9 +67,7 @@ if os.environ.get("POISON"):
 
 @pytest.fixture(autouse=True)
 def _no_views(leerie):
-    leerie._VIEWS.clear()
     yield
-    leerie._VIEWS.clear()
 
 
 def _world(leerie, tmp_path, monkeypatch, *, run: str = "") -> dict:
@@ -111,9 +111,9 @@ def _worker_installs_and_poisons(leerie, w, sid: str) -> Path:
 
 
 def _view_dep(leerie, w) -> str:
-    tree = asyncio.run(leerie._measured_tree(
+    tree = asyncio.run(in_view_leases(leerie, leerie._measured_tree(
         w["st"], str(w["staging"]), w["caps"],
-        log_path=w["run_dir"] / "logs" / "i.log", label="t"))
+        log_path=w["run_dir"] / "logs" / "i.log", label="t")))
     return (Path(tree) / "node_modules" / "dep" / "index.js").read_text()
 
 
@@ -140,7 +140,6 @@ def test_an_edit_in_one_runs_view_never_reaches_another_runs(
     assert "PWND" in _view_dep(leerie, w1)
     s1 = Path(os.environ["npm_config_store_dir"])
     assert "PWND" in (s1 / "index.js").read_text()     # its run's store
-    leerie._VIEWS.clear()
     leerie._DEPS_INSTALLED.clear()
     w2 = _world(leerie, tmp_path, monkeypatch, run="r2")
     s2 = Path(os.environ["npm_config_store_dir"])

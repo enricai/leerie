@@ -230,8 +230,11 @@ def _subtask_with_view(leerie, repo: Path, sid: str):
              f"leerie/subtasks/run-id/{sid}", "leerie/runs/run-id",
              cwd=run_repo)
     assert r.returncode == 0, r.stderr
+    # The tree of the run's measurement pool a view of the subtask was
+    # measured in (DESIGN §8 *A view is held only by the measurement that
+    # asks for it*), given back at the subtask's commit with its install.
     view = leerie._run_worktrees(leerie_dir) / leerie._worktree_dirname(
-        "run-id", f"view-{wt.name}")
+        "run-id", f"measure-{sid}")
     r = _git("worktree", "add", "--detach", str(view),
              f"leerie/subtasks/run-id/{sid}", cwd=run_repo)
     assert r.returncode == 0, r.stderr
@@ -243,31 +246,28 @@ def _subtask_with_view(leerie, repo: Path, sid: str):
     return leerie_dir, run_repo, wt, view, stores
 
 
-def test_prune_removes_the_trees_view_and_its_stores(leerie, tmp_path,
-                                                      monkeypatch):
-    """DESIGN §8 *A view lives no longer than its tree*: the live runs held
-    41 views (~27 GB), one run 9 views beside 2 remaining trees. Another
-    subtask's view stays."""
+def test_prune_keeps_the_pool_tree_its_view_was_measured_in(
+        leerie, tmp_path, monkeypatch):
+    """DESIGN §8 *A view is held only by the measurement that asks for it*
+    (#1127): a view is no tree of the subtask's, so pruning the subtask's
+    tree leaves the pool's tree at its commit — its checkout, its install
+    and its stores — for the next measurement of that commit."""
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir, run_repo, wt, view, stores = _subtask_with_view(
         leerie, repo, "sid-x")
-    *_, other_view, other_stores = _subtask_with_view(leerie, repo, "sid-y")
-    leerie._VIEWS[str(wt.resolve())] = ("tip", view)
 
     asyncio.run(leerie._prune_subtask_worktree("sid-x", leerie_dir))
 
     assert not wt.exists()
-    assert not view.exists() and not stores.exists()
-    assert str(wt.resolve()) not in leerie._VIEWS
-    listed = _git("worktree", "list", "--porcelain", cwd=run_repo).stdout
-    assert str(view) not in listed
-    assert other_view.is_dir() and other_stores.is_dir()
-    assert str(other_view) in listed
+    assert (view / "node_modules" / "dep.js").is_file()
+    assert (stores / "uv").is_dir()
+    assert str(view) in _git("worktree", "list", "--porcelain",
+                             cwd=run_repo).stdout
 
 
-def test_reset_removes_the_trees_view_and_its_stores(leerie, tmp_path,
-                                                      monkeypatch):
+def test_reset_keeps_the_pool_tree_its_view_was_measured_in(
+        leerie, tmp_path, monkeypatch):
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir, run_repo, wt, view, stores = _subtask_with_view(
@@ -277,6 +277,7 @@ def test_reset_removes_the_trees_view_and_its_stores(leerie, tmp_path,
                                                "run-id"))
 
     assert not wt.exists()
-    assert not view.exists() and not stores.exists()
-    assert str(view) not in _git("worktree", "list", "--porcelain",
-                                 cwd=run_repo).stdout
+    assert (view / "node_modules" / "dep.js").is_file()
+    assert (stores / "uv").is_dir()
+    assert str(view) in _git("worktree", "list", "--porcelain",
+                             cwd=run_repo).stdout

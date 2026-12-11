@@ -11253,24 +11253,28 @@ view and the planning tree: 33.8 GB of the run's 36 GB, and the host at
 So when a subtask settles: the coverage re-drive's evaluation runs then,
 in the view the settle measured (`_evaluate_subtask_coverage`, inside the
 wave's `max_parallel` slot), instead of after the whole wave in a view made
-again; the view is dropped when any evaluation ends; and a `complete`
+again; and a `complete`
 subtask's worktree and tree repository go too, its branch taken first
 (`_release_settled_trees` → `_prune_subtask_worktree`). A `blocked` or
-`failed` subtask keeps its worktree, as above; its view goes. The
+`failed` subtask keeps its worktree, as above. Its view is no tree of its
+own to drop: a measurement holds a tree of the run's measurement pool only
+while it measures (§8 *A view is held only by the measurement that asks for
+it*), and gives it back at its commit for whichever measurement asks next. The
 evaluation at a settle holds for every settle that ends `complete` while the
 coverage re-drive still has to read it, a first settle or any re-drive's (blocked or coverage): release is
 decided by who reads next, not by which caller settled. A re-drive's settle
 that dropped its view first was followed at once by the same evaluation at
 the same tip, which made the view again and installed it from nothing (#904:
 31 s of install per coverage round on a pnpm repository, on the path to
-integration). So the evaluation reads nothing a settle cannot give it: what
+integration); a view given back to the pool is that tree, at that commit,
+with its install, so no drop stands between the two. So the evaluation reads nothing a settle cannot give it: what
 the subtask's coverage re-drives changed so far comes from the commits its
 recorded rounds started at (`coverage_redrive[sid].rounds[].pre_sha`) and its
 branch tip, read in the run repository, not from a value its loop computes
 after the settle returns. A later
 reader makes what it needs from refs: the view from the branch tip in the
-run repository (`_view_repo`), the tree by `new-worktree.sh`, each
-installing afresh (`_forget_installs`) from the run's own store, which —
+run repository (`_view_repo`), a tree of the pool at that commit, and the
+tree by `new-worktree.sh`, installing afresh from the run's own store, which —
 now that a tree links from its store (§6 *The write grants on one mount
 are one mount*) — costs a link pass, not a copy. A resumed run finds the
 same: its trees gone, its branches in the run repository.
@@ -21621,9 +21625,13 @@ IDs, the integration gate's), settle by execution's verify commands and
 the coverage settle's — runs in that tree's *committed view*
 (`_committed_view`): a detached checkout of its branch tip (the run branch
 for staging, the subtask branch for a subtask's worktree; never the
-tree's HEAD, which a worker can move), kept while the tip stands and
-replaced when it moves. The view is bracketed by I2 like any tree, so one
-measurement's reports never reach the next.
+tree's HEAD, which a worker can move). The view is a tree of the run's
+measurement pool at that commit, held by the measurement that asked for it
+until it ends (*Leerie's measurement trees are keyed by what they hold, not
+by who asks*): the worker tree is who asks, the commit is what is measured.
+The view is bracketed by I2 like any tree, and the pool's move undoes what
+one measurement left before the next takes the tree, so one measurement's
+reports never reach the next.
 
 Nothing a measurement reads comes from a tree a worker can write. Its
 environment is installed by leerie into the view, from the view's own
@@ -21652,10 +21660,11 @@ its own tree for its own runs, and leerie never measures through it.
 (review round 18 L1). Making a view per tip measured 7.3 s (barnacle) and
 15.8 s (funeralworks) per new tip with a warm store — a fresh checkout, the
 removal of the old view's 0.6–1.4 GB of dependencies, and a full install —
-and a run makes several views per subtask. So a view is kept per tree and,
-when the tree's tip moves, moved rather than made again, if the install it
-holds is one leerie made from the same inputs and is as that install left
-it:
+and a run makes several views per subtask. So a tree a view was measured
+in is kept and, when a measurement asks for another commit, moved rather
+than made again, if the install it holds is one leerie made from the same
+inputs and is as that install left it (the kept-tree move every tree of the
+measurement pool takes, `_reuse_or_rebuild_kept_tree`):
 - the install's *reads* are what its `install` entries opened in the
   view: while leerie runs each one there it watches every tracked
   directory of the view (inotify `IN_OPEN`), and every file and directory
@@ -21811,28 +21820,44 @@ when that directory was read or holds a file read — a new `.npmrc` beside a
 tip where it changed has another tracked listing, so the install runs again
 over the moved view and reads it there, incrementally.
 
-*A view lives no longer than its tree.* *Designed 2026-11-03 (the live
-0.43.0 barnacle runs).* A view was replaced or moved only when its tree's
-tip moved, so nothing removed it when its tree went: a subtask's tree is
-pruned once its branch is integrated, and reset before a retry, and its
-view — a full checkout with a copied install, about 650 MB on barnacle
-(603 MB of it `node_modules`, link count 1 by the copy import of the
-read-only-store design used through 0.44.3, *The stores a view installs
-from are leerie's*) — stayed until the run ended. Counted on the
-seven live runs: 43 views (37 of subtask trees, 6 of staging), about 27 GB
-of the runs' 40 GB by `du`; one run held 9 subtask views beside 2
-remaining subtask trees. And the in-process record of views
-does not survive a resume, so a view made before one was reachable by
-nothing for the rest of the run. Now the view of a tree, and the tree's
-view stores, are removed wherever the tree is: when a subtask's tree is
-pruned after integration (only once its branch is taken, as the tree
-itself) and when it is reset for a retry (`_drop_view`). The view's path is
-derived from the tree's name, never from the process's record, so a view a
-process before a resume made goes the same way. A view goes sooner still
-when nothing measures it again: as its subtask settles, and when a
-coverage evaluation of it ends (§6 *A settled subtask's trees go when it
-settles*); a later measurement makes it again from the branch tip, read
-in the run repository when the tree itself is gone (`_view_repo`).
+*A view is held only by the measurement that asks for it* (#1127).
+*Designed 2026-11-03 (the live 0.43.0 barnacle runs), as "a view lives no
+longer than its tree"; redesigned 2026-12-10.* A view was first a checkout
+per worker tree, replaced or moved only when that tree's tip moved, so
+nothing removed it when its tree went: counted on seven live runs, 43 views
+(37 of subtask trees, 6 of staging), about 27 GB of the runs' 40 GB by `du`.
+The fix then tied each view's life to its tree — removed as the tree was
+pruned, reset, settled or its coverage evaluation ended. That left a view
+the one tree leerie measures in that was named for who asked for it, with
+its own install memo, after every other measurement tree had joined the
+pool keyed by commit (*Leerie's measurement trees are keyed by what they
+hold, not by who asks*): a view at a commit the pool already held installed
+again, and the reverse. Measured on the telemetry of 20 finished runs: of
+242 views installed at a commit, 90 were at a commit another tree of the
+same run installed too, 74 of them by a full install in the view (the run's own start: staging's view beside the
+CI base, the validity tree and the base confirm; a re-drive's base: staging's
+view beside `ci-round-pre`, `redrive-base` and the evaluation tree).
+
+So a view is the pool's: a measurement of a worker tree takes a tree of the
+pool at the tree's branch tip, in the tree's own repository, holds it while
+it measures and gives it back when it ends (`_view_leases`, the scope every
+measurement of a worker tree runs in; within one, a tree's view at one tip
+is one take). What judges a commit by several runs is one measurement: a
+B\* confirm's final-side reruns hold the view throughout, as the confirm
+holds its base tree, and so do the intermittent-discovery repeats and a
+coverage evaluation's two steps. Nothing about it is the worker tree's: not its path, not its
+install record, not its life. A tree given back stays in the pool at its
+commit, its install in place, for whichever measurement asks for that commit
+next — a view's or any other's; it lives as the pool's trees do, for the
+run, reaped with its worktrees, so a pruned, reset or settled worker tree
+leaves nothing of a view behind, and the pool holds as many trees as
+measurements run at once. A measurement in a view reads the subtask's peer
+views (§6 *The workspace*) for as long as it holds the tree. Taken again at
+the same tip, the tree is moved there as any pool tree is: its install
+re-verified, only the recipe's builds run (*A view moves to the next tip
+when the install's inputs are unchanged*), where the per-tree view was
+handed back as it stood; none of the 2,863 recipe runs in those 20 runs
+had a build entry.
 
 Measured with the confined install, copy import, the store fetch and the
 stores emptied on a move (review round 19), a new tip with unchanged install
@@ -25936,8 +25961,13 @@ above. A tree a resumed process finds on disk joins the pool free, at the
 commit its checkout is at; that commit only orders the choice, since every
 take re-verifies the install. A tree a worker writes is never in the pool:
 the held-out writers' and the surrogate's checkouts, the falsifier lanes, the
-judges' checkouts, staging, and a worker tree's committed view, which is
-that tree's (*A view lives no longer than its tree*). The shipping tree's
+judges' checkouts and staging. A worker tree's committed view is no such
+tree — no worker writes it (I5) — and no exemption: a measurement of a
+worker tree is a measurement of its branch tip, so it asks the pool for a
+tree at that commit like every other measurement, in the worker tree's own
+repository (*A view is held only by the measurement that asks for it*). The
+own start a run installs in its validity tree, its baseline's CI tree and
+staging's view is then one tree's install. The shipping tree's
 re-decision checkout (§9 *Where it runs, and what it starts from*), which a
 conformer writes, is kept for the run as a falsifier lane is (*The
 falsifier's checkouts are kept too*) — it used to be removed and cloned

@@ -34,8 +34,8 @@ def _world(leerie, tmp_path, monkeypatch):
     # too: a collider to exclude.
     (root / "src/lib/rand.test.tsx").write_text("export {};\n")
     # The committed view: a checkout of the same files at another path, as
-    # `view-staging` is to `staging`.
-    view = leerie._run_worktrees(tmp_path) / "view-staging"
+    # the measurement pool's tree at staging's tip is to `staging`.
+    view = leerie._run_worktrees(tmp_path) / "measure-1"
     shutil.copytree(root, view)
     leerie._SOURCE_GRAPHS.clear()
     ran: list[tuple[str, str]] = []

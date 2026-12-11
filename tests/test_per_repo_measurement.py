@@ -448,14 +448,15 @@ def test_a_moved_provider_installs_and_links_the_consumer_again(
 
 def test_a_view_whose_provider_moved_is_not_kept(leerie, two_repos, tmp_path,
                                                  monkeypatch):
-    # The consumer's own tip stands; alpha's moves: the view's memo no
-    # longer stands for its install, so it is made again. The provider tips
-    # are read off the event loop.
+    # A committed view is a tree of the measurement pool (DESIGN §8 *A view
+    # is held only by the measurement that asks for it*), put at its tip by
+    # the kept-tree move. The consumer's own tip stands; alpha's moves: the
+    # install key, which holds the provider tips, is no longer the one its
+    # install was made from, so the tree is made again rather than moved.
+    # The provider tips are read off the event loop.
     run = tmp_path / "run"
-    tree = leerie._run_worktrees(run, "beta") / "sub"
-    tree.mkdir(parents=True)
-    wt = leerie._run_worktrees(run, "beta") / "view-sub"
-    wt.mkdir()
+    wt = leerie._run_worktrees(run, "beta") / "r1-measure-1"
+    wt.mkdir(parents=True)
     st = types.SimpleNamespace(data={}, run_dir=run, run_id="r1",
                                save=lambda: None)
     tip = "a" * 40
@@ -466,37 +467,43 @@ def test_a_view_whose_provider_moved_is_not_kept(leerie, two_repos, tmp_path,
         on_loop.append(threading.current_thread() is threading.main_thread())
         return dict(tips["now"])
 
-    async def view_ref(_st, _tree):
-        return "ref"
-
-    async def ref_sha(_repo, _ref):
-        return tip
+    def install_keys(_repo, _tip, _recipe, _reads, provider_tips):
+        return (f"key-{provider_tips['alpha']}", "listing")
 
     added = []
 
-    async def add(_st, path, sha, repo):
+    async def add(_st, path, sha, repo=None):
         added.append(sha)
         path.mkdir(parents=True, exist_ok=True)
         return types.SimpleNamespace(returncode=0, stderr="")
 
-    monkeypatch.setattr(leerie, "_view_ref", view_ref)
-    monkeypatch.setattr(leerie, "_view_repo", lambda _st, _t: run / "reg")
-    monkeypatch.setattr(leerie, "_ref_sha", ref_sha)
+    moved = []
     monkeypatch.setattr(leerie, "_tips_for_tree", fake_tips)
-    monkeypatch.setattr(leerie, "_helper_worktree_path", lambda _st, _n: wt)
+    monkeypatch.setattr(leerie, "_install_keys", install_keys)
+    monkeypatch.setattr(leerie, "_move_view",
+                        lambda *_a: moved.append(_a[2]) or True)
+    monkeypatch.setattr(leerie, "_kept_teardown", lambda *_a: None)
+    monkeypatch.setattr(leerie, "_persist_kept_install", lambda *_a: None)
     monkeypatch.setattr(leerie, "_worktree_add_detached_async", add)
     _fresh_install_memos(leerie, monkeypatch)
-    monkeypatch.setattr(leerie, "_VIEWS", {os.path.realpath(tree): (tip, wt)})
-    monkeypatch.setattr(leerie, "_VIEW_INSTALLS", {})
-    leerie._DEPS_PROVIDER_TIPS[os.path.realpath(wt)] = {"alpha": "1" * 40}
+    key = os.path.realpath(wt)
+    monkeypatch.setitem(leerie._KEPT_INSTALLS, key,
+                        (f"key-{'1' * 40}", ((), b"", ""),
+                         (frozenset(), frozenset()), "listing"))
 
     with leerie._bound_repo("beta"):
-        assert asyncio.run(leerie._committed_view(st, tree)) == wt
-        assert added == []
+        assert asyncio.run(leerie._reuse_or_rebuild_kept_tree(
+            st, run / "reg", wt, tip)) is None
+        assert (moved, added) == ([tip], [])
         tips["now"] = {"alpha": "2" * 40}
-        assert asyncio.run(leerie._committed_view(st, tree)) == wt
-    assert added == [tip]
+        got = asyncio.run(leerie._reuse_or_rebuild_kept_tree(
+            st, run / "reg", wt, tip))
+    assert got is not None and got.returncode == 0
+    assert (moved, added) == ([tip], [tip])
+    assert leerie._KEPT_REBUILT[key] == "inputs_changed"
     assert on_loop and not any(on_loop)
+    leerie._KEPT_TREES.pop(key, None)
+    leerie._KEPT_REBUILT.pop(key, None)
 
 
 def test_one_link_view_is_made_once_for_concurrent_consumers(
@@ -682,7 +689,9 @@ def test_no_coroutine_reads_provider_tips_on_the_event_loop():
                     for a in c.args):
                 handed.append(fn.name)
     assert called == []
-    assert {"_committed_view", "_ensure_worktree_deps",
+    # A committed view reads none itself: it is put at its tip by the
+    # kept-tree move (`_reuse_or_rebuild_kept_tree`; #1127).
+    assert {"_ensure_worktree_deps",
             "_reuse_or_rebuild_kept_tree"} <= set(handed)
 
 
