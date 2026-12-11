@@ -401,7 +401,10 @@ def test_a_mixed_item_is_driven_on_its_judge_part_alone(
     for c in w.calls:
         work, _files = _note_work_and_selfcheck(c["prompt"])
         assert work == [{"kind": "unmet_item", "item": "a does X",
-                         "evidence": JUDGE_EVIDENCE}]
+                         "evidence": JUDGE_EVIDENCE,
+                         # The judge's part is a reading the fixer answers
+                         # by its key (#1104).
+                         "item_keys": ["0:judge"]}]
         assert QUOTE not in c["prompt"]
         assert "falsifier" not in c["prompt"]
     # The probe part reached no worker, and the record says so: every

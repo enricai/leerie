@@ -373,9 +373,10 @@ DEFAULT_CAPS = {
     "withheld_probe_reasks": 1,
     # How many times a re-drive group's worker that left a handed target
     # untried — a solution defect answered `not_attempted` or not at all, a
-    # handed probe no self-check call ran — is re-asked, its own session
-    # resumed, to attempt them before anything of its commit is measured
-    # (`_untried_target_gate`, DESIGN §8 *Delivery re-drive* rule 1
+    # handed probe no self-check call ran, an item key handed on a reading
+    # answered `not_attempted` or not at all (#1104) — is re-asked, its own
+    # session resumed, to attempt them before anything of its commit is
+    # measured (`_untried_target_gate`, DESIGN §8 *Delivery re-drive* rule 1
     # *Handing a round a target is not attempting it*; #1088). Each re-ask
     # is a worker, drawn in the group's round.
     "untried_target_reasks": 1,
@@ -3804,6 +3805,12 @@ SET_OBJECTION_UNDECIDED = ("abstained", "moot")
 REDRIVE_DEFECT_ANSWERS = ("fixed", "already_fixed", "not_reproduced",
                           "withheld", "in_run_test", "not_attempted")
 REDRIVE_DEFECT_CLAIMS = ("fixed", "already_fixed", "not_reproduced")
+# A re-drive fixer's typed answer to each unmet item evidence key it is
+# handed that is not a probe — a reading no test it can run measures (DESIGN
+# §8 *Delivery re-drive* rule 1, *A fixer answers every item it is handed on
+# a reading, typed*; #1104). Only `not_attempted` (or no answer) changes
+# anything: the key is handed back.
+REDRIVE_ITEM_ANSWERS = ("fixed", "not_attempted", "contested_reading")
 
 # The contradiction judge (DESIGN §8 *Delivery re-drive* rule 4, *A pinned
 # case a required item's probe contradicts is task-required*): the payload
@@ -4393,6 +4400,24 @@ SCHEMAS: dict[str, dict] = {
                         "test_file": {"type": "string"},
                         "start_line": {"type": "integer"},
                         "end_line": {"type": "integer"},
+                    },
+                },
+            },
+            # DESIGN §8 *Delivery re-drive* rule 1: a re-drive implementer
+            # answers every unmet item evidence key it is handed that is not
+            # a probe, by its key, typed (#1104). Optional;
+            # `_redrive_item_answers` keeps one naming a key the group was
+            # handed — never trusted as true.
+            "item_answers": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["item_key", "answer"],
+                    "properties": {
+                        "item_key": {"type": "string"},
+                        "answer": {"type": "string",
+                                   "enum": list(REDRIVE_ITEM_ANSWERS)},
+                        "reason": {"type": "string"},
                     },
                 },
             },
@@ -96521,6 +96546,57 @@ def _redrive_apply_set_ruling(F: dict[str, dict], ge: dict
             **(ruled.get("failing") or {})}
 
 
+def _redrive_answer_keys(n: dict) -> list[str]:
+    """The evidence keys of note `n` its fixer answers in `item_answers`, as
+    `"<item_index>:<key>"`: every evidence key of an `unmet_item` note that
+    is not its probe's (`falsifier…`) — the judge's reading, its untouched
+    paths, its passing command, evidence no test the fixer can run measures
+    (DESIGN §8 *Delivery re-drive* rule 1; #1104). None for any other
+    note."""
+    if n.get("kind") != "unmet_item":
+        return []
+    return [f"{n['item_index']}:{k}" for k in n.get("evidence_keys") or ()
+            if not str(k).startswith("falsifier")]
+
+
+def _redrive_item_answers(raw: object, live: list[dict]
+                          ) -> dict[str, dict]:
+    """The `item_answers` a group's implementer returned, by key: the first
+    entry per `item_key` that is one of the group's handed answer keys
+    (`_redrive_answer_keys` over `live`) and whose `answer` is in
+    `REDRIVE_ITEM_ANSWERS`, as `{answer, reason?}` (DESIGN §8 *Delivery
+    re-drive* rule 1, *A fixer answers every item it is handed on a reading,
+    typed*; #1104). Nothing in it is trusted: the item's measurement is the
+    judge's re-read (rule 4); only an answer that it was not attempted
+    changes anything (`_redrive_untried_item_keys`)."""
+    handed = {k for n in live for k in _redrive_answer_keys(n)}
+    out: dict[str, dict] = {}
+    for a in (raw if isinstance(raw, list) else [])[:40]:
+        if not isinstance(a, dict):
+            continue
+        key = str(a.get("item_key") or "").strip()
+        answer = a.get("answer")
+        if (key not in handed or key in out
+                or answer not in REDRIVE_ITEM_ANSWERS):
+            continue
+        out[key] = {"answer": answer,
+                    **({"reason": str(a["reason"])[:1200]}
+                       if str(a.get("reason") or "").strip() else {})}
+    return out
+
+
+def _redrive_untried_item_keys(live: Iterable[dict],
+                               answers: dict | None) -> list[str]:
+    """The answer keys of `live` (`_redrive_answer_keys`) its fixer never
+    tried, sorted: answered `not_attempted` in `answers`
+    (`_redrive_item_answers`' output), or not answered at all. Only an
+    attempt spends a key's turn (DESIGN §8 rule 1; #1104)."""
+    answers = answers or {}
+    return sorted(k for n in live for k in _redrive_answer_keys(n)
+                  if (answers.get(k) or {}).get("answer")
+                  in (None, "not_attempted"))
+
+
 def _redrive_failing(results: list[dict], sets: list[dict],
                      indices: set) -> tuple[dict[str, dict], list]:
     """`"<index>:<file>"` -> `{set_index, file, kind, failing_cases}` for
@@ -101726,7 +101802,9 @@ async def _withheld_change_gate(tree: Path, pre_sha: str,
 def _redrive_untried_targets(live: Iterable[dict],
                              probe_sets: Iterable[dict],
                              answers: dict[str, dict],
-                             calls: list[dict] | None) -> dict[str, list]:
+                             calls: list[dict] | None,
+                             item_answers: dict[str, dict]
+                             ) -> dict[str, list]:
     """What a re-drive group was handed and did not attempt (DESIGN §8
     *Delivery re-drive* rule 1 *Handing a round a target is not attempting
     it*; #1088), from typed records only: `defects`, each `solution_defect`
@@ -101734,8 +101812,11 @@ def _redrive_untried_targets(live: Iterable[dict],
     `not_attempted` or absent; `probes`, `[{item_index, file}]` for each
     handed probe of `probe_sets` (`_redrive_probe_sets`) no self-check call
     in `calls` (`_selfcheck_calls`) ran — a call naming no file runs every
-    one. `calls` None (the group had no self-check command to run a probe
-    with) leaves no probe untried."""
+    one; `items`, each item evidence key handed on a reading whose answer in
+    `item_answers` (`_redrive_item_answers`) is `not_attempted` or absent
+    (`_redrive_untried_item_keys`; #1104). `calls` None (the group had no
+    self-check command to run a probe with) leaves no probe untried."""
+    live = list(live)
     defects = sorted(n["key"] for n in live
                      if n.get("kind") == "solution_defect"
                      and (answers.get(n["key"]) or {}).get("answer")
@@ -101747,7 +101828,8 @@ def _redrive_untried_targets(live: Iterable[dict],
         probes = [{"item_index": p_["item_index"],
                    "file": p_["defect_files"][0]} for p_ in probe_sets
                   if not every and p_["defect_files"][0] not in ran]
-    return {"defects": defects, "probes": probes}
+    return {"defects": defects, "probes": probes,
+            "items": _redrive_untried_item_keys(live, item_answers)}
 
 
 def _untried_target_reask_note(untried: dict[str, list]) -> str:
@@ -101768,6 +101850,13 @@ def _untried_target_reask_note(untried: dict[str, list]) -> str:
                 f"`{p_['file']}`" for p_ in untried["probes"]) + ". Run "
             "each with the self-check, make the production change that "
             "makes it pass, and commit it.")
+    if untried["items"]:
+        parts.append(
+            "You answered the item key(s) " + ", ".join(
+                f"`{k}`" for k in untried["items"]) + " `not_attempted`, or "
+            "did not answer them. Attempt each now: make the production "
+            "change its evidence says is missing, commit it, and answer each "
+            "of them again in `item_answers`.")
     parts.append(
         "Never edit, skip or loosen a test to do it. A target you attempt "
         "and cannot fix, say so in its typed answer. Leave the tree clean.")
@@ -101777,7 +101866,8 @@ def _untried_target_reask_note(untried: dict[str, list]) -> str:
 async def _untried_target_gate(tree: Path, live: list[dict],
                                probe_sets: list[dict],
                                answers: dict[str, dict],
-                               calls: Callable[[], list[dict] | None], *,
+                               calls: Callable[[], list[dict] | None],
+                               item_answers: dict[str, dict], *,
                                caps: dict, label: str,
                                reask: Callable[..., Awaitable[dict | None]]
                                ) -> tuple[list[dict], dict[str, list]]:
@@ -101785,26 +101875,30 @@ async def _untried_target_gate(tree: Path, live: list[dict],
     not attempting it* (#1088), called after a re-drive group's worker
     returned and its withheld changes were re-asked, before any gate that
     measures its commit: while `_redrive_untried_targets(live, probe_sets,
-    answers, calls())` names a target and fewer than
+    answers, calls(), item_answers)` names a target and fewer than
     `caps["untried_target_reasks"]` re-asks were spent,
     `reask(_untried_target_reask_note(untried), "untried")` (the same
     worker, `_clean_tree_reasker`); a re-ask that raises spends its
-    attempt. Returns `(asked, untried)`: one `{defects, probes, post_sha,
-    answers?, error?}` per re-ask — `answers` the re-ask's own typed
-    answers, which replace the group's for their keys — and what is still
-    untried after the last."""
+    attempt. Returns `(asked, untried)`: one `{defects, probes, items,
+    post_sha, answers?, item_answers?, error?}` per re-ask — `answers` and
+    `item_answers` the re-ask's own typed answers (`_redrive_defect_answers`,
+    `_redrive_item_answers`; #1104), which replace the group's for their
+    keys — and what is still untried after the last."""
     cap = int(caps.get("untried_target_reasks",
                        DEFAULT_CAPS["untried_target_reasks"]))
     asked: list[dict] = []
     cur = dict(answers)
+    cur_items = dict(item_answers)
     while True:
-        untried = _redrive_untried_targets(live, probe_sets, cur, calls())
-        if len(asked) >= cap or not (untried["defects"]
-                                     or untried["probes"]):
+        untried = _redrive_untried_targets(live, probe_sets, cur, calls(),
+                                           cur_items)
+        if len(asked) >= cap or not (untried["defects"] or untried["probes"]
+                                     or untried["items"]):
             return asked, untried
         asked.append(dict(untried))
         log(f"  {label}: left {len(untried['defects'])} handed solution "
-            f"defect(s) and {len(untried['probes'])} handed probe(s) "
+            f"defect(s), {len(untried['probes'])} handed probe(s) and "
+            f"{len(untried['items'])} item key(s) handed on a reading "
             "untried — re-asking its worker to attempt them before its "
             f"commit is measured ({len(asked)}/{cap})")
         try:
@@ -101818,6 +101912,11 @@ async def _untried_target_gate(tree: Path, live: list[dict],
             if got:
                 asked[-1]["answers"] = got
                 cur.update(got)
+            got_items = _redrive_item_answers(
+                (res or {}).get("item_answers"), live)
+            if got_items:
+                asked[-1]["item_answers"] = got_items
+                cur_items.update(got_items)
         asked[-1]["post_sha"] = await _branch_head_sha(str(tree)) or ""
 
 
@@ -101825,13 +101924,16 @@ def _redrive_untried_after(ge: dict) -> dict[str, list]:
     """A kept group's targets still untried at its verdict (#1088): its
     gate's `untried` (`_untried_target_gate`), less a probe whose item's
     `probes_after` reads `pass` on the group's commit — that probe was made
-    to pass, whatever ran it."""
+    to pass, whatever ran it. An item key handed on a reading stays untried
+    (#1104): only the judge's re-read measures it, and a probe passing is
+    never the reading's progress."""
     u = ge.get("untried") or {}
     passed = {k for k, v in (ge.get("probes_after") or {}).items()
               if v == "pass"}
     return {"defects": list(u.get("defects") or []),
             "probes": [p_ for p_ in u.get("probes") or []
-                       if str(p_["item_index"]) not in passed]}
+                       if str(p_["item_index"]) not in passed],
+            "items": list(u.get("items") or [])}
 
 
 def _redrive_untried_hand_back(rec: dict, ge: dict, live: list[dict],
@@ -101839,29 +101941,39 @@ def _redrive_untried_hand_back(rec: dict, ge: dict, live: list[dict],
                                ) -> tuple[list[str], bool]:
     """A kept group's untried targets go back (DESIGN §8 rule 1 *Handing a
     round a target is not attempting it*; #1088): of `charge` (its
-    `in_flight.handed`), each untried defect's key and each untried probe's
-    falsifier evidence keys (`"<item>:falsifier:…"`) are handed back through
-    `_redrive_refund_handed` — once per draw. Returns `(keys, nothing)`:
-    the keys handed back, and whether the group attempted nothing at all —
-    every note in `live` a defect or a note carrying a probe, each one
-    untried — which hands its members' round back too
-    (`_settle_redrive_group(refund=…)`)."""
+    `in_flight.handed`), each untried defect's key, each untried probe's
+    falsifier evidence keys (`"<item>:falsifier:…"`) and each untried item
+    key handed on a reading (`"<item>:<key>"`; #1104) are handed back
+    through `_redrive_refund_handed` — once per draw. Returns `(keys,
+    nothing)`: the keys handed back, and whether the group attempted nothing
+    at all — every note in `live` a defect or an item with a typed record of
+    an attempt (a probe, or keys handed on a reading), each one untried, an
+    item only when every record it has is — which hands its members' round
+    back too (`_settle_redrive_group(refund=…)`)."""
     u = _redrive_untried_after(ge)
     probe_items = {p_["item_index"] for p_ in u["probes"]}
-    keys = set(u["defects"]) | {
+    keys = set(u["defects"]) | set(u["items"]) | {
         f"{n['item_index']}:{k}" for n in live
         if n.get("kind") == "unmet_item" and n.get("item_index") in probe_items
         for k in n.get("evidence_keys") or ()
         if str(k).startswith("falsifier:")}
     back = _redrive_refund_handed(
         rec, [c for c in charge or () if c["key"] in keys], untried=True)
+
+    def has_probe(n: dict) -> bool:
+        return isinstance(n.get("probe"), dict)
+
+    def untried(n: dict) -> bool:
+        if n.get("kind") == "solution_defect":
+            return n["key"] in u["defects"]
+        return ((not has_probe(n) or n.get("item_index") in probe_items)
+                and set(_redrive_answer_keys(n)) <= set(u["items"]))
     targets = [n for n in live
                if n.get("kind") == "solution_defect"
                or (n.get("kind") in ("unmet_item", "keep_both_case")
-                   and isinstance(n.get("probe"), dict))]
+                   and (has_probe(n) or _redrive_answer_keys(n)))]
     nothing = bool(live) and len(targets) == len(live) and all(
-        n["key"] in u["defects"] if n.get("kind") == "solution_defect"
-        else n.get("item_index") in probe_items for n in targets)
+        untried(n) for n in targets)
     return sorted(back), nothing
 
 
@@ -102923,18 +103035,30 @@ def _redrive_defects_refound(rec: dict, again: Iterable[str]) -> None:
             ge["defects_judged"] = True
 
 
-def _redrive_unfixed_defect_groups(rec: dict) -> list[tuple[int, int, dict]]:
+def _redrive_unfixed_groups(rec: dict) -> list[tuple[int, int, dict]]:
     """The kept groups, in the order they landed (`_redrive_kept_groups`),
-    whose zero progress waited for the judgment of the solution defects they
-    were handed (`zero_progress_deferred`), once that judgment reported every
-    one of them again (`defects_refound`): such a group fixed no case and no
-    defect, so it fixed nothing it could be measured on (DESIGN §8 *Delivery
-    re-drive* rule 4; #784). A group not judged yet is not one: no verdict
-    decides nothing."""
-    return [(r, g, ge) for r, g, ge in _redrive_kept_groups(rec)
-            if ge.get("zero_progress_deferred") and ge.get("defects_judged")
-            and set(ge["zero_progress_deferred"])
-            <= set(ge.get("defects_refound") or [])]
+    whose zero progress waited for a judgment — of the solution defects they
+    were handed (`zero_progress_deferred`; #784), of the items they were
+    handed on a reading (`zero_progress_deferred_items`; #1104), or both —
+    once every such judgment found every one of them again
+    (`defects_refound`, `items_refound`): such a group fixed no case, no
+    defect and no item, so it fixed nothing it could be measured on (DESIGN
+    §8 *Delivery re-drive* rule 4). A group any of whose judgments has not
+    been made is not one: no verdict decides nothing."""
+    out: list[tuple[int, int, dict]] = []
+    for r, g, ge in _redrive_kept_groups(rec):
+        dd = ge.get("zero_progress_deferred") or []
+        di = ge.get("zero_progress_deferred_items") or []
+        if not (dd or di):
+            continue
+        if dd and not (ge.get("defects_judged") and set(dd)
+                       <= set(ge.get("defects_refound") or [])):
+            continue
+        if di and not (ge.get("items_judged") and set(di)
+                       <= set(ge.get("items_refound") or [])):
+            continue
+        out.append((r, g, ge))
+    return out
 
 
 def _redrive_redecision_changes(st: "State", key: str) -> list[dict]:
@@ -104792,6 +104916,10 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                                "failing_assertion": p_.get(
                                    "assertion_quote"),
                                "why_it_fails": p_.get("reason")}
+            ak = _redrive_answer_keys(n)
+            if ak:
+                # The keys it answers in `item_answers` (rule 1; #1104).
+                e_["item_keys"] = ak
             shown.append(e_)
         elif k == "ci_check":
             shown.append({"kind": k, "check": n.get("id"),
@@ -105059,6 +105187,25 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "that the reported defect still reproduces, and making one pass "
             "is not progress: never change production code only to make a "
             "contested case pass.")
+    if any(_redrive_answer_keys(n) for n in notes):
+        # Rule 1 *A fixer answers every item it is handed on a reading,
+        # typed* (#1104): the item's success bar, and its typed answer.
+        parts.append(
+            "ITEM ANSWERS: an unmet_item with `item_keys` was found unmet by "
+            "a reading of this tree (its `evidence`), not only by a test you "
+            "can run, so a probe of the same item passing does not settle "
+            "it. After your commit the delivery judge reads the item again "
+            "on that commit; a commit that fixes no case and leaves every "
+            "such item read unmet again is rolled back. Answer each of its "
+            "`item_keys` in `item_answers`, one entry `{item_key, answer, "
+            "reason}` each: `fixed` — your commit implements what the "
+            "evidence says is missing, everywhere it says so; "
+            "`not_attempted` — you did not work on it; `contested_reading` "
+            "— you hold that the evidence misreads the task, and `reason` "
+            "says why (recorded for a person; it exempts nothing). An item "
+            "key you leave `not_attempted`, or do not answer, is asked of "
+            "you again before your commit is measured, and never counted as "
+            "tried; answer what you did, not what you hoped.")
     if any(n["kind"] == "solution_defect" for n in notes):
         # Rule 1 *A fixer answers every defect it is handed, typed* (#979):
         # what it found goes in typed fields, never only in `summary`.
@@ -105333,6 +105480,9 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
         if isinstance(res.get("set_case_objections"), list):
             # Kept by `_redrive_set_objections`, ruled on by the set audit.
             out["set_case_objections"] = res["set_case_objections"][:10]
+        if isinstance(res.get("item_answers"), list):
+            # Kept by `_redrive_item_answers`, never trusted as true.
+            out["item_answers"] = res["item_answers"][:40]
         return out
     except (WorkerError, subprocess.TimeoutExpired) as e:
         return {"error": _brief_worker_exc(e)}
@@ -107762,8 +107912,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 ge["contested_fixed_cases"] = not_counted
             else:
                 ge.pop("contested_fixed_cases", None)
+            # An item handed on a reading is measured by the judge's re-read
+            # of it, right after the group (rule 4; #1104).
+            judge_items = sorted({n["item_index"] for n in live
+                                  if _redrive_answer_keys(n)})
             no_case_fixed = bool(
-                (measured_live or measured_probes or bf_live)
+                (measured_live or measured_probes or bf_live or judge_items)
                 and not counted
                 and not held_counted and not probe_fixed
                 and not ge.get("base_form_fixed"))
@@ -107775,7 +107929,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                      if n["kind"] == "solution_defect"})
             if no_case_fixed and handed_defects:
                 ge["zero_progress_deferred"] = handed_defects
-            ge["zero_progress"] = no_case_fixed and not handed_defects
+            if no_case_fixed and judge_items:
+                ge["zero_progress_deferred_items"] = judge_items
+            else:
+                ge.pop("zero_progress_deferred_items", None)
+            ge["zero_progress"] = (no_case_fixed and not handed_defects
+                                   and not judge_items)
             return v
         v = sets_verdict()
         void = False
@@ -108298,8 +108457,10 @@ def _redrive_group_items(live: list[dict], failing: dict | None,
     it was handed, whatever its kind, under its note's key (DESIGN §14 *A
     round names every target it was handed*; #1077). Each handed item
     (`item:<i>`, `fail` until its probe on the group's commit says
-    otherwise), each held-out case (`case:<key>`, `fail` while in the
-    failing map `failing`, `unknown` with no map), each solution defect
+    otherwise when its probe was its only handed evidence; one handed on a
+    reading too is `unknown` at a kept group's end, which no check reads
+    before the round ends — #1104), each held-out case (`case:<key>`,
+    `fail` while in the failing map `failing`, `unknown` with no map), each solution defect
     (`defect:<key>`), red merge check (`check:<id>`), base-form note
     (`base-form:<file>`) and keep-both swing (`keep_both:<i>`), `fail` at
     the start. At the group's end (`ge`, its entry): rolled back, its commit
@@ -108313,8 +108474,9 @@ def _redrive_group_items(live: list[dict], failing: dict | None,
     for n in live:
         kind = n["kind"]
         if kind == "unmet_item":
-            out[f"item:{n['item_index']}"] = str(
-                (probes or {}).get(str(n["item_index"]), "fail"))
+            out[f"item:{n['item_index']}"] = (
+                "unknown" if kept and _redrive_answer_keys(n)
+                else str((probes or {}).get(str(n["item_index"]), "fail")))
         elif n.get("set_index") is not None:
             out[f"case:{n['key']}"] = (
                 "unknown" if failing is None
@@ -108423,6 +108585,12 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
         # #979): only `fixed` is an attempt, and a claim the code does not
         # have the defect is the re-decision's adjudication's to decide.
         ge["defect_answers"] = answers
+    item_answers = _redrive_item_answers(
+        ge["implementer"].pop("item_answers", None), drive["live"])
+    if item_answers:
+        # Its typed answer to each item key handed on a reading (rule 1;
+        # #1104): `not_attempted`, or none, leaves the key untried.
+        ge["item_answers"] = item_answers
     objs = _redrive_probe_objections(
         ge["implementer"].pop("probe_objections", None), probe_sets)
     if objs:
@@ -108474,28 +108642,33 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
             if a.get("answers"):
                 ge.setdefault("defect_answers", {}).update(a["answers"])
     # Handing a round a target is not attempting it (DESIGN §8 rule 1;
-    # #1088): what it left untried — read from its typed answers and its
-    # self-check's call log — goes back to the same session before anything
-    # of its commit is measured. A worker whose call failed has no session
-    # to resume, and attempted nothing.
+    # #1088, #1104): what it left untried — read from its typed answers and
+    # its self-check's call log — goes back to the same session before
+    # anything of its commit is measured. A worker whose call failed has no
+    # session to resume, and attempted nothing.
 
     def calls() -> list[dict] | None:
         return _selfcheck_calls(sc) if sc and sc.get("command") else None
     if ge["implementer"].get("error"):
         untried = _redrive_untried_targets(
             drive["live"], drive["probe_sets"],
-            ge.get("defect_answers") or {}, calls())
+            ge.get("defect_answers") or {}, calls(),
+            ge.get("item_answers") or {})
     else:
         u_asked, untried = await _untried_target_gate(
             staging, drive["live"], drive["probe_sets"],
-            ge.get("defect_answers") or {}, calls, caps=caps,
+            ge.get("defect_answers") or {}, calls,
+            ge.get("item_answers") or {}, caps=caps,
             label=f"delivery re-drive r{rnd} g{gi}", reask=reask)
         if u_asked:
             ge["untried_reasks"] = u_asked
             for a in u_asked:
                 if a.get("answers"):
                     ge.setdefault("defect_answers", {}).update(a["answers"])
-    if untried["defects"] or untried["probes"]:
+                if a.get("item_answers"):
+                    ge.setdefault("item_answers", {}).update(
+                        a["item_answers"])
+    if untried["defects"] or untried["probes"] or untried["items"]:
         ge["untried"] = untried
     branch = _compute_run_branch(st.run_id)
     unclean = await _clean_tree_gate(
@@ -108603,6 +108776,10 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
     returned)."""
     rnd, gi = int(drive["round"]), int(drive["group"])
     live, pre_sha = drive["live"], drive["pre_sha"]
+    # Only an attempt spends a key's turn (DESIGN §8 rule 1; #1104): an item
+    # every key of which was handed on a reading and left untried after its
+    # re-ask (`_untried_target_gate`) is not driven.
+    untried = set((ge.get("untried") or {}).get("items") or ())
     early: tuple[str, list[str]] | None = None
     if unclean:
         ge["unclean_tree"] = unclean[:_UNCLEAN_LINES_MAX]
@@ -108658,7 +108835,10 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
     rec["items_driven"] = sorted(
         set(rec.get("items_driven") or [])
         | {n["item_index"] for n in live
-           if n["kind"] in ("unmet_item", "keep_both_case")})
+           if n["kind"] in ("unmet_item", "keep_both_case")
+           and not (_redrive_answer_keys(n) and {
+               f"{n['item_index']}:{k}" for k in n.get("evidence_keys") or ()}
+               <= untried)})
     # The group's commit is on record from here: a resume finishes its
     # verdict from this record rather than undoing it (DESIGN §6 *A
     # delivery re-drive group whose commit is on record is finished, never
@@ -109657,22 +109837,63 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         log(f"  delivery re-drive: {label} rolled back — {reason}")
         _save()
 
-    async def roll_back_unfixed_defects() -> bool:
+    async def judge_items(ge_: dict) -> list[tuple[dict, dict]]:
+        # The items a group was handed on a reading are read by the judge on
+        # its own commit, right after it, before any group builds on it
+        # (DESIGN §8 *Delivery re-drive* rule 4; #1104). A read that crashed
+        # or reads `unknown` decides nothing. The read is the round's own
+        # (reused on this commit), so what it confirms is tried against the
+        # kept groups here as the round's re-read would (*An item already
+        # unmet is tried too*): the culprits are returned.
+        now_ep = await _whole_change_head(st, staging)
+        idx = list(ge_.get("zero_progress_deferred_items") or [])
+        if not now_ep or not idx:
+            return []
+        met_before = _redrive_met_items(st)
+        ver = await _redrive_recheck_items(
+            leerie_dir, st, caps, models, efforts, staging,
+            _reuse_item_reads(st, now_ep, idx))
+        _redrive_apply_read(st, ver, now_ep,
+                            await _shipped_trees_of(st, staging, now_ep))
+        rows = {r.get("item_index"): r for r in (
+            st.data.get("delivery_gate") or {}).get("items") or []
+            if isinstance(r, dict)}
+        unv = _ratchet_record(st).get("unverified") or {}
+        got = {i: (rows.get(i) or {}).get("verdict") for i in idx}
+        if all(got[i] in ("met", "unmet") and str(i) not in unv
+               for i in idx):
+            ge_["items_judged"] = True
+            refound = [i for i in idx if got[i] == "unmet"]
+            if refound:
+                ge_["items_refound"] = refound
+        _save()
+        return await flip_culprits(ver, met_before)
+
+    async def roll_back_unfixed() -> bool:
         # A group whose zero progress waited for the judgment of the
-        # solution defects it was handed, which reported every one of them
-        # again: it fixed nothing it could be measured on (DESIGN §8
-        # *Delivery re-drive* rule 4; #784). The earliest goes, and every
-        # kept group after it. True when one was rolled back.
-        unfixed = _redrive_unfixed_defect_groups(rec)
+        # solution defects (#784) or the items (#1104) it was handed, which
+        # found every one of them again: it fixed nothing it could be
+        # measured on (DESIGN §8 *Delivery re-drive* rule 4). The earliest
+        # goes, and every kept group after it. True when one was rolled
+        # back.
+        unfixed = _redrive_unfixed_groups(rec)
         if not unfixed:
             return False
         kept = _redrive_kept_groups(rec)
         r0, g0, ge0 = unfixed[0]
         at = [(r_, g_) for r_, g_, _ge in kept].index((r0, g0))
-        reason = (
-            "it fixed no failing case it could be measured on, and the "
-            "judgment after it reported again every solution defect it was "
-            "handed: " + ", ".join(ge0["zero_progress_deferred"]))
+        found = []
+        if ge0.get("zero_progress_deferred"):
+            found.append(
+                "the judgment after it reported again every solution defect "
+                "it was handed: " + ", ".join(ge0["zero_progress_deferred"]))
+        if ge0.get("zero_progress_deferred_items"):
+            found.append(
+                "the delivery judge read every item it was handed on a "
+                "reading unmet again on its commit: item(s) " + ", ".join(
+                    map(str, ge0["zero_progress_deferred_items"])))
+        reason = ("it fixed no failing case it could be measured on, and "
+                  + "; and ".join(found))
         await roll_back_kept_from(kept, at, reason, ("no_progress",))
         ge0["zero_progress"] = True
         log(f"  delivery re-drive: r{r0}g{g0} rolled back — {reason}")
@@ -109681,7 +109902,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
 
     async def reread_after_unfixed(label: str, also: Iterable[int] = ()
                                    ) -> tuple[dict, list, str]:
-        # The tree staging is back on after `roll_back_unfixed_defects`, or
+        # The tree staging is back on after `roll_back_unfixed`, or
         # after a flip's rollback found after a round: what the rolled-back
         # groups had fixed is open again, so the items open at the start,
         # those driven and `also` (the flipped items) are re-checked there,
@@ -110206,15 +110427,27 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 ids_before = got["ids_before"]
                 trade_pairs = {tuple(p) for p in rec["trade_pairs"]}
                 # A group kept with its zero progress waiting for the
-                # judgment of the defects it was handed is judged now, on its
-                # own tree, before any group builds on it (rule 4; #784): one
-                # that fixed nothing goes alone, and the defect is open again
+                # judgment of the defects (#784) or the items read unmet on a
+                # reading (#1104) it was handed is judged now, on its own
+                # tree, before any group builds on it (rule 4): one that fixed
+                # nothing goes alone, and what it was handed is open again
                 # for the next group.
                 ge_ = _redrive_group_entry(rec, rnd, gi)
-                if (ge_.get("zero_progress_deferred")
+                if ((ge_.get("zero_progress_deferred")
+                     or ge_.get("zero_progress_deferred_items"))
                         and not ge_.get("rolled_back")):
-                    await judge_defects()
-                    if await roll_back_unfixed_defects():
+                    if ge_.get("zero_progress_deferred"):
+                        await judge_defects()
+                    culprits = await judge_items(ge_)
+                    if culprits:
+                        await roll_back_flips(culprits)
+                        F, ids_before, rechecked_sha = (
+                            await reread_after_unfixed(
+                                f"flip-r{rnd}g{gi}", also=[
+                                    c["item_index"] for c, _s in culprits]))
+                        H_known = None
+                        reread = True
+                    if await roll_back_unfixed():
                         F, ids_before, rechecked_sha = (
                             await reread_after_unfixed(f"r{rnd}g{gi}"))
                         H_known = None
@@ -110398,7 +110631,25 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # #784); one whose judgment a crash cut off is judged by this one,
         # and goes if it fixed nothing, the pass's end then reading the tree
         # staging is back on, as after a flip's rollback.
-        if await roll_back_unfixed_defects():
+        # So is a group waiting on the items it was handed on a reading whose
+        # read a resume skipped or a crash left without a verdict: read on
+        # the tree the pass leaves, as an unjudged defect group is (rule 4;
+        # #1104).
+        flipped = []
+        for _r, _g, ge_ in _redrive_kept_groups(rec):
+            if (ge_.get("zero_progress_deferred_items")
+                    and not ge_.get("items_judged")):
+                flipped = await judge_items(ge_)
+                if flipped:
+                    break
+        if flipped:
+            await roll_back_flips(flipped)
+            F, ids_before, rechecked_sha = await reread_after_unfixed(
+                "flip-pass", also=[c["item_index"] for c, _s in flipped])
+            H_known = None
+            reread = True
+            continue
+        if await roll_back_unfixed():
             F, ids_before, rechecked_sha = await reread_after_unfixed("pass")
             H_known = None
             reread = True

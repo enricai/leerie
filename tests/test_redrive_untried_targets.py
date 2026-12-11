@@ -83,7 +83,7 @@ def test_an_untried_defect_is_reasked_then_handed_to_the_next_group(
     [asked] = g0["untried_reasks"]
     assert (asked["defects"], asked["probes"]) == ([key], [])
     assert asked["answers"] == {key: {"answer": "not_attempted"}}
-    assert g0["untried"] == {"defects": [key], "probes": []}
+    assert g0["untried"] == {"defects": [key], "probes": [], "items": []}
     # Kept, but the defect was not driven by it, and its key went back.
     assert not g0.get("rolled_back")
     assert "defects_driven" not in g0
@@ -112,7 +112,7 @@ def test_a_missing_answer_is_untried_like_not_attempted(
     w.run()
     g0, g1 = w.st.data["delivery_redrive"]["rounds"][0]["groups"]
     assert [c["resume"] for c in seen] == [None, "sess-1", None]
-    assert g0["untried"] == {"defects": [key], "probes": []}
+    assert g0["untried"] == {"defects": [key], "probes": [], "items": []}
     assert "defects_driven" not in g0
     assert g1["defects_driven"] == [key]
 
@@ -173,22 +173,31 @@ def test_untried_reads_answers_and_the_selfcheck_log(leerie):
     sets = leerie._redrive_probe_sets(LIVE)
     answers = {"d1": {"answer": "fixed"}, "d2": {"answer": "not_attempted"},
                "x": {"answer": "not_attempted"}}
-    # d2 not_attempted, d3 unanswered; p7 run by name, p4 never.
+    # d2 not_attempted, d3 unanswered; p7 run by name, p4 never; item 4's
+    # reading key `4:judge:x` unanswered (#1104).
     got = leerie._redrive_untried_targets(
-        LIVE, sets, answers, [{"subset": ["tests/p7.test.ts"]}])
+        LIVE, sets, answers, [{"subset": ["tests/p7.test.ts"]}], {})
     assert got == {"defects": ["d2", "d3"],
-                   "probes": [{"item_index": 4, "file": "tests/p4.test.ts"}]}
+                   "probes": [{"item_index": 4, "file": "tests/p4.test.ts"}],
+                   "items": ["4:judge:x"]}
     # A call naming no file ran every one.
     assert leerie._redrive_untried_targets(
         LIVE, sets, answers, [{"subset": ["tests/p7.test.ts"]},
-                              {"subset": []}])["probes"] == []
+                              {"subset": []}], {})["probes"] == []
     # No self-check command: no probe can be read untried.
     assert leerie._redrive_untried_targets(
-        LIVE, sets, answers, None)["probes"] == []
+        LIVE, sets, answers, None, {})["probes"] == []
     # `withheld`, `already_fixed`, `not_reproduced` are attempts.
     for a in ("withheld", "already_fixed", "not_reproduced"):
         assert leerie._redrive_untried_targets(
-            LIVE[:1], [], {"d1": {"answer": a}}, [])["defects"] == []
+            LIVE[:1], [], {"d1": {"answer": a}}, [], {})["defects"] == []
+    # An item key is untried only while answered `not_attempted` or not at
+    # all: `fixed` and `contested_reading` are attempts.
+    for a, untried in (("not_attempted", ["4:judge:x"]), ("fixed", []),
+                       ("contested_reading", [])):
+        assert leerie._redrive_untried_targets(
+            LIVE, sets, answers, None,
+            {"4:judge:x": {"answer": a}})["items"] == untried
 
 
 def test_hand_back_refunds_untried_keys_once_per_draw(leerie):
@@ -223,9 +232,30 @@ def test_hand_back_refunds_untried_keys_once_per_draw(leerie):
 def test_nothing_attempted_only_when_every_target_is_untried(leerie):
     live = LIVE[1:3] + LIVE[3:4]
     ge = {"untried": {"defects": ["d2", "d3"],
-                      "probes": [{"item_index": 4, "file": "a"}]}}
+                      "probes": [{"item_index": 4, "file": "a"}],
+                      "items": ["4:judge:x"]}}
     rec = {"defects_handed": [], "evidence_handed": []}
     assert leerie._redrive_untried_hand_back(rec, ge, live, [])[1] is True
+    # Item 4 carries a reading too (#1104): its reading key answered, it
+    # attempted something even with its probe never run.
+    ge_read = {"untried": {**ge["untried"], "items": []}}
+    assert leerie._redrive_untried_hand_back(rec, ge_read, live, [])[1] \
+        is False
+    # An item handed on a reading alone, its key untried: nothing; answered,
+    # something (#1104).
+    reading = [{"kind": "unmet_item", "item_index": 9,
+                "evidence_keys": ["judge"]}]
+    rec9 = {"defects_handed": [], "evidence_handed": ["9:judge"]}
+    charge9 = leerie._redrive_charge_handed(
+        {"evidence_handed": [], "defects_handed": []}, reading)
+    rec9["handed_draws"] = {c["key"]: c["n"] for c in charge9}
+    assert leerie._redrive_untried_hand_back(
+        rec9, {"untried": {"items": ["9:judge"]}}, reading, charge9) == (
+        ["9:judge"], True)
+    assert rec9["evidence_handed"] == []
+    assert rec9["handed_refunds"] == ["9:judge@1"]
+    assert leerie._redrive_untried_hand_back(
+        {"evidence_handed": ["9:judge"]}, {}, reading, []) == ([], False)
     # The probe passes on its commit: it attempted something.
     ge_pass = {**ge, "probes_after": {"4": "pass"}}
     assert leerie._redrive_untried_hand_back(rec, ge_pass, live, [])[1] \

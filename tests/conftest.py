@@ -962,8 +962,12 @@ def attempted_handed_targets(kw: dict, res: dict | None,
     answers it, and one self-check call that ran every file, written to the
     call log its self-check keeps (`<bin>/../run/calls.ndjson`, `bin` the
     first `PATH` entry its session was given) when it has one and the stub
-    ran the self-check itself no time yet. Use it in a
+    ran the self-check itself no time yet; and, unless `res` answers them,
+    every item key its note shows on a reading (`item_keys`) answered
+    `fixed` (`_attempted_items`; #1104). Use it in a
     harness whose subject is not what a fixer leaves untried."""
+    # Local: conftest loads before the `tests` package is importable here.
+    from tests.stub_helpers import _attempted_items
     res = dict(res or {})
     got = list(res.get("defect_answers") or [])
     have = {a.get("defect_key") for a in got if isinstance(a, dict)}
@@ -973,6 +977,10 @@ def attempted_handed_targets(kw: dict, res: dict | None,
             got.append({"defect_key": k, "answer": answer})
     if got:
         res["defect_answers"] = got
+    if "item_answers" not in res:
+        items = _attempted_items(kw.get("user_prompt") or "")
+        if items:
+            res["item_answers"] = items
     first = ((kw.get("env_extra") or {}).get("PATH") or "").split(
         os.pathsep)[0]
     log = Path(first).parent / "run" / "calls.ndjson" if first else None

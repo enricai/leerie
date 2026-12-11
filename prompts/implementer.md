@@ -791,5 +791,16 @@ check out is driven again as `other`, with the reason.
   existing test pins, never by editing that test: the orchestrator
   measures the break and adjudicates it. Do not revert to keep such a case
   passing; a fix left uncommitted (`withheld`) is asked of you again.
+- `item_answers` is only for a delivery re-drive note that hands you an
+  `unmet_item` with `item_keys`; omit it otherwise. Such an item was found
+  unmet by a reading of the tree, which the delivery judge makes again on
+  your commit, so a probe of the item passing does not settle it. Answer
+  every one of its `item_keys`, one entry each, with what you actually did:
+  `fixed` (your commit implements what its evidence says is missing,
+  everywhere it says so), `not_attempted` (you did not work on it) or
+  `contested_reading` (you hold that the evidence misreads the task; `reason`
+  says why — recorded for a person, it exempts nothing). An item key you
+  leave `not_attempted` or unanswered is asked of you again before your
+  commit is measured, as a defect is.
 
 {{include: _confidence.md}}

@@ -34,6 +34,7 @@ import pytest
 from tests.conftest import (attempted_handed_targets, per_repo,
                             relocate_into_run_repo)
 from tests.conftest import run_git_out  # noqa: E402
+from tests.stub_helpers import _attempted_items
 
 TS_DIR_ENV = "LEERIE_TEST_TYPESCRIPT_DIR"
 
@@ -898,7 +899,8 @@ class World:
             edit = world.edits.pop(0) if world.edits else None
             if edit:
                 edit(world)
-            res = {"status": "complete", "summary": "done"}
+            res = {"status": "complete", "summary": "done",
+                   "item_answers": _attempted_items(kw["user_prompt"])}
             return (attempted_handed_targets(kw, res, world.defect_answer)
                     if world.defect_answer else res)
 

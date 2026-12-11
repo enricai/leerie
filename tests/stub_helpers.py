@@ -237,3 +237,18 @@ def _falsifier_checked_item(user_prompt: str) -> str:
     start = user_prompt.index("\n", head) + 1
     item, _ = json.JSONDecoder().raw_decode(user_prompt, start)
     return json.dumps(item, ensure_ascii=False)
+
+
+def _attempted_items(prompt: str) -> list[dict]:
+    """The `item_answers` of a fixer that works every item it is handed on a
+    reading (DESIGN §8 *Delivery re-drive* rule 1; #1104): `fixed` for each
+    `item_keys` key its note shows. The harness's drives model a worker that
+    attempted what it was handed; a test of an untried item says so."""
+    import json
+    if "DELIVERY RE-DRIVE" not in prompt:
+        return []
+    at = prompt.index("DELIVERY RE-DRIVE")
+    entries = json.JSONDecoder().raw_decode(
+        prompt, prompt.index("\n[", at) + 1)[0]
+    return [{"item_key": k, "answer": "fixed"} for e in entries
+            if isinstance(e, dict) for k in e.get("item_keys") or ()]
