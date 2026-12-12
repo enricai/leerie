@@ -14429,6 +14429,32 @@ The first four fail on origin/main (the converse through its build half).
 Mutation: dropping `env=` from the settle's `_run_contained` call
 fails those four; the five lookup tests drive `_ci_argv_env` directly.
 
+## A verify command gets the database a test needs (#1131)
+
+`tests/test_settle_exec_test_db.py` (DESIGN §9 *A verify command gets the
+database a test needs*) drives the real `_settle_by_execution` on the
+`harness` of `tests/test_settle_by_execution.py` (a real git worktree, real
+child processes; the broker and the host-pressure gate stubbed). Only
+`_prisma_project` (the repository's shape) and `SANDBOX_DB_SCRIPT` (a
+stand-in that exports the URL the real wrapper composes for its database
+name, then execs its command) are replaced; `_test_db_argv` itself runs,
+spied for the `(tree, key)` it was called with.
+
+- `test_a_verify_argv_that_needs_a_database_is_handed_one`: the #1131
+  shape. A command that exits 0 only with a postgres `DATABASE_URL` settles
+  `pass`, rc 0, on its first run, and prints exactly the URL composed for
+  key `settle-exec-<sid>-1` on the tree it ran in. On origin/main it is
+  `fail` after 3 runs, `DB=<unset>`.
+- `test_every_run_has_a_database_of_its_own`: a command that always fails is
+  re-checked under B\*; its three runs are keyed `settle-exec-<sid>-1..3`
+  and each prints its own, distinct URL (read from the settle's log).
+- `test_elsewhere_the_argv_runs_as_written`: the converse. Without a
+  Prisma/PostgreSQL project the same command gets no wrapper and no URL
+  (`DB=<unset>`, `fail`).
+
+Mutation: removing the `_test_db_argv` prefix from the settle's `_once`
+fails the first two; the converse passes either way, by design.
+
 ## A persisted accounting value is never read in a unit it was not charged in
 
 `redrive_spent_sec` changed from each re-drive window's wall time to its

@@ -7073,7 +7073,11 @@ of the command instead of entering `_test_db_session`: every held-out run
 (`_run_acceptance_file`, key `<label>:<rel>`), CI parity's checks that
 `require` a database (`_ci_run`, key `ci-<label>`), the falsifier's
 confirm runs (`_capture_failing_test_ids(…, db=True)`, which replaces its
-`env_extra`); a worker that needs one for its session — the writer, the
+`env_extra`), each run of a settle by execution's `verify` argv, B\*
+reruns included (`_settle_by_execution`'s `_once`, key
+`settle-exec-<sid>-<n>`, `n` that settle's run counter: each run its own
+database; DESIGN §9 *A verify command gets the database a test needs*);
+a worker that needs one for its session — the writer, the
 surrogate fixer, each falsifier sample, the re-drive implementer when it
 has shown sets or shown probes (`_redrive_drive(…, db=)`) — is spawned through
 `claude_p(…, db=True)`, which puts the prefix (keyed by the worker's sid)
@@ -12623,10 +12627,15 @@ about to run; the commit the one record is read and written on):
   `exec-<sid>-<n>`, the sid passed through `_CGROUP_NAME_UNSAFE_RE`;
   `env=_with_ci_env(None, _ci_argv_env(st, argv, blt))`, the environment the
   repository's CI declares for that argv, DESIGN §9 *A command runs in the
-  environment its merge check declares, whoever runs it*). An
+  environment its merge check declares, whoever runs it*), and argv
+  `_test_db_argv(st, worktree, f"settle-exec-{sid}-{n}") + argv` (`n` the
+  same counter as the cgroup name, so every run — the first and each B\*
+  rerun — has a throwaway database of its own on a Prisma/PostgreSQL
+  repository, `[]` elsewhere; DESIGN §9 *A verify command gets the database
+  a test needs*), prefixed after `_blt_shell_argv`'s check. An
   argv `_is_blt_build_test_argv` matches (its tokens begin with the
-  `shlex.split` of the configured build or test command) holds a
-  `_build_class_slot`.
+  `shlex.split` of the configured build or test command; read on the argv
+  before the database prefix) holds a `_build_class_slot`.
 - The commit's one record (DESIGN §8 *A command's result on a commit is one
   record, whoever ran it*): each argv's key is `_command_record_id(st, argv,
   env)` — `_axis_ci_check(st, shlex.join(argv), env)`'s id when the argv

@@ -115292,7 +115292,9 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     (DESIGN §8 *Settled by execution*). Each argv is exec'd directly —
     never through a shell — inside a capped broker cgroup at the worker
     caps, spawn-held (`_run_contained`), in the environment the
-    repository's CI declares for it (`_ci_argv_env`); one that is the
+    repository's CI declares for it (`_ci_argv_env`), each run with a
+    throwaway database of its own on a Prisma/PostgreSQL repository
+    (`_test_db_argv`); one that is the
     repo's build or test command holds a host build slot. A command passes on exit 0; one
     that fails is re-checked under B* (`_confirm_gate`, then up to
     `confirm_pairs` / `confirm_pairs_escalated` reruns inside
@@ -115393,9 +115395,15 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         # check above already refused these, so a hit here is a defect
         # upstream, and it is still never run.
         argv = _blt_shell_argv(argv, forbidden)
+        slot = _is_blt_build_test_argv(argv, blt)
+        # Each run its own throwaway database on a Prisma/PostgreSQL
+        # repository, as every other run of the repository's tests gets
+        # (DESIGN §9 *A verify command gets the database a test needs*):
+        # without it a test that needs one fails on every tree, the base's
+        # included, and refutes a claim no worker could make good.
+        argv = _test_db_argv(st, worktree, f"settle-exec-{sid}-{seq}") + argv
         try:
-            async with (_build_class_slot(st, label=label)
-                        if _is_blt_build_test_argv(argv, blt)
+            async with (_build_class_slot(st, label=label) if slot
                         else contextlib.nullcontext()):
                 with _command_purpose("verify"):
                     return await _run_contained(

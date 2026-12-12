@@ -15414,7 +15414,8 @@ around it.
 
 *Built 2026-11-09 (lane BP).* **Root cause.** Every command leerie gives a
 database — a held-out set run, an acceptance writer's session, a falsifier,
-a CI check that `requires` one, the browser suite — gets it from
+a CI check that `requires` one, the browser suite, a settle's `verify`
+argv (§9 *A verify command gets the database a test needs*) — gets it from
 `scripts/sandbox-db.sh`, which starts a private PostgreSQL cluster from the
 server binaries in the confined command's root. Those binaries were left to
 "the repository's own provisioning", a channel no repository could learn
@@ -24092,7 +24093,9 @@ like `src/app/[locale]/…` is a literal argument — in the subtask's
 worktree, as `leerie`, inside a capped broker cgroup, spawn-held (§6), in
 the environment the repository's CI declares for that same command (§9
 *A command runs in the environment its merge check declares, whoever runs
-it*). A
+it*), and on a Prisma repository with a PostgreSQL datasource with a
+throwaway database of its own (§9 *A verify command gets the database a
+test needs*). A
 command passes on exit 0; a command that fails is re-checked under B\*
 (§9 *Which failures are new*: the host-pressure gate, then up to
 `confirm_pairs` reruns, any exit 0 passing it as `resource_affected`).
@@ -27862,7 +27865,9 @@ database. Each command that needs one — a set run, the writer's session
 in its checkout, an evaluation, the audit, the surrogate's clone, a
 delivery-detection falsifier's (§8 *Delivery detection*), a CI-parity
 check that `require`s a database (§9 *The repository's own merge checks
-run too*) — gets a private PostgreSQL cluster of its own, from the server
+run too*), each run of a subtask's `verify` argv in a settle by execution
+(§8 *Settled by execution*; *A verify command gets the database a test
+needs*, §9) — gets a private PostgreSQL cluster of its own, from the server
 binaries leerie's base image ships (§6½ *A database server in the base
 image*), started inside that command's own confinement and isolation and
 gone with it, listening only on a socket in that command's own `/tmp`,
@@ -33833,6 +33838,33 @@ held-out set, so a failure the base shares still refutes the claim — a
 subtask planned to fix that very failure must not settle by doing nothing.
 The #708 failure was never the base's: in the environment its check
 declares, the command passes on the base and on the subtask's tree alike.
+
+**A verify command gets the database a test needs.** *Decided 2026-12-12,
+from issue #1131.* On a Prisma repository with a PostgreSQL datasource, two
+`nothing_to_change` claims of a code-removal task were refuted by their
+`verify` argv, `pnpm vitest run` over two test directories: 39 of its 40
+files passed, and one integration file, which needs a real database and
+says so, failed at its first query on every run. The claims were re-driven,
+settled `unconverged` (`no_op_refuted`), and three dependents settled
+`unconverged` without running. The file was not red on the base: the run's
+base measurement of the test command, which reached a database through the
+repository's own wrapper, passed it, as did every other file of the suite.
+The planner's argv is no merge check's and no form of an axis command, so
+it took no CI environment (above), and settle by execution was the one
+leerie path running the repository's tests that handed its command no
+database, while a held-out run, a database-backed CI check, a falsifier
+and a writer each get a throwaway one (§8 *Prisma repositories get a real
+database*). **Root cause:** a command's database, like its environment,
+belongs to every run of the repository's tests, and the settle's runner
+had no way to receive one. **Invariant: on such a repository each run of a
+`verify` argv — the first and every B\* rerun — goes through the same
+wrapper, with a throwaway database of its own, created, schema-pushed and
+gone with that run.** A command that uses no database is unaffected by it,
+and a repository's own test-database wrapper defers to the database it is
+handed. On any other repository the argv runs as written. The settle's
+missing base side stands, for the reason above: here too the failure was
+never the base's, and a comparison with the base would have hidden the
+missing database instead of supplying it.
 
 **A merge check that needs the network runs.** *Decided 2026-11-22, with
 *A measurement reaches its inputs too* (§6), from reading the rule; no run
