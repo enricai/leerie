@@ -29827,7 +29827,10 @@ minitest, `go test` or `cargo test` invocation (below) — rendered from a
 template with `{files}` and `{base}`. It is **not a subset** of the
 canonical command and is not expected to be — `tsc --noEmit` catches a
 different set than `next build`. It is a cheap falsifier run once per
-subtask, backed by an expensive oracle run twice.
+subtask, backed by an expensive oracle run twice. A falsifier still has to
+run the subtask's own tests: a scoped run that leaves them unrun is no
+verdict for the subtask, and the canonical command measures it instead
+(*A subtask's own tests that did not run are no evidence for it*, below).
 
 **A subtask runs the tests it names, even on a runner that can do more.**
 *Designed 2026-11-07.* An impact-analysis runner's `tests` axis runs its direct
@@ -32880,6 +32883,50 @@ operands made npm's own spawn of vitest fail `E2BIG` and `npx` exit 249
 with no output; leerie recorded it `measured: True, passed: False` with no
 failing IDs — a false red on the tree that ships, and on the base side a
 red that excused a real regression as pre-existing.
+
+**A subtask's own tests that did not run are no evidence for it.** A
+subtask's tests run measures the subtask only if the tests it added or
+changed ran in it. A scoped form can drop setup the canonical command
+performs: a package manager's lifecycle pre-script, or any other step the
+canonical command runs before its runner. When that setup is missing, the
+subtask's own tests skip. The run may still exit 0, or exit red on another
+file's failure, which a red base then excuses as pre-existing. Either way
+the subtask's own tests never ran anywhere in its evidence. So the subtask's
+own tests are its changed test files that are still in the tree (the
+implementer's diff, by the same test-file shape the scoped templates read).
+When the run's report lists one of those files and records no executed case
+for it (every case skipped), the run is no verdict for the subtask. That
+holds whatever its exit code. A file that failed to load is not such a
+file: it is a failure the tree owns. The axis is unmeasured with
+`unmeasured_reason: own_tests_not_executed`, naming the files, and no
+reader keeps it red or green. Because it is unmeasured, a red base excuses
+nothing: an attempted, unmeasured axis is never clean.
+
+The scoped form is the usual cause, and the canonical command is faithful
+to itself by definition. So when a scoped run leaves the subtask's own tests
+unrun, the subtask is measured again with the canonical test command, and
+that run's result is the axis's when it reaches a verdict. If its report
+also records the subtask's own tests as not run, if it reaches no verdict
+(the task forbids it, it timed out, it could not be started), or if there
+is no canonical command, the axis stays unmeasured. The subtask is then **blocked**, never `complete`, whether or
+not `--strict-conformer` is set: no evidence is not evidence of green.
+Blocked, it is re-driven from the shared budget like any blocked subtask.
+
+Two limits keep the rule from blocking what it cannot judge. A file the
+report does not list at all is not counted, because the runner never took it
+as one of its tests (an end-to-end spec its configuration excludes, a test
+of another runner). Counting it would block a subtask no round can change.
+A run that gives no report has only its exit code. That is the same limit as
+above, so a canonical command whose report cannot be asked for is read by its
+exit code, as every whole-tree measurement of it is. Nothing is
+runner-specific: the reading is the per-case status of the report leerie
+already asks for. Measured (#1135): a test subtask added 4 database-backed
+tests. The repository's declared scoped form ran the runner directly, behind
+its database wrapper, so the package manager's `pretest`, which creates the
+database the test setup redirects to, never ran. The report recorded
+`4 skipped (46)`, exit 1 on another file. The base was red on `tests`, so
+the axis and the conformer's `tests` residual were both excused, and the
+subtask settled `complete` with its own tests never executed.
 
 **A failed install is no measurement.** Every side of the diff is a tree
 leerie installed into itself, and a suite run without its dependencies

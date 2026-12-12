@@ -58017,6 +58017,65 @@ def _axis_no_test_result(ax: dict | None) -> bool:
     return _axis_launch_failed(ax) or _axis_no_test_ran(ax)
 
 
+def _own_test_files(changed: Iterable[str], tree: str | Path,
+                    test_globs: list[str] | None) -> list[str]:
+    """A subtask's own tests: its changed files that are test-shaped
+    (`_is_test_file`) and still a regular file in `tree`, reached without
+    following a link (DESIGN §6 *Leerie never reads through a path confined
+    code shaped*), sorted (DESIGN §9 *A subtask's own tests that did not
+    run are no evidence for it*)."""
+    root = Path(str(tree))
+    return sorted({f for f in changed
+                   if _is_test_file(f, test_globs)
+                   and _regular_file_beneath(root, root / f)})
+
+
+def _own_tests_verdict(res: dict, own: list[str],
+                       cases: list[dict] | None) -> dict:
+    """`res`, a measured `tests` result, with `own_tests` recorded: `own`
+    and the files of it the report's `cases` list with every case skipped
+    (None when there is no report). A file that failed to load is a failure
+    the tree owns, not a test that did not run. A file the report does not
+    list is not counted: the runner never took it as one of its tests.
+    When any is listed and not run, the result is unmeasured,
+    `own_tests_not_executed`, whatever its exit: it is no verdict for the
+    subtask, and a red base must not excuse it (DESIGN §9 *A subtask's own
+    tests that did not run are no evidence for it*). A new dict."""
+    if cases is None:
+        return {**res, "own_tests": {"files": own, "unexecuted": None}}
+    listed: set[str] = set()
+    executed: set[str] = set()
+    for c in cases:
+        if not c.get("file"):
+            continue
+        f = os.path.normpath(str(c["file"]))
+        listed.add(f)
+        if c.get("status") in ("passed", "failed", "load_error"):
+            executed.add(f)
+    unexec = [f for f in own if f in listed and f not in executed]
+    out = {**res, "own_tests": {"files": own, "unexecuted": unexec}}
+    if not unexec:
+        return out
+    out = {k: v for k, v in out.items()
+           if k not in ("failing_ids", "failing_id_files",
+                        "failing_messages", "failing_load_errors")}
+    why = "the subtask's own tests did not run: " + ", ".join(unexec)
+    tail = str(res.get("summary") or "").strip()
+    out.update({"measured": False, "passed": None,
+                "unmeasured_reason": "own_tests_not_executed",
+                "summary": f"{why} — {tail}" if tail else why})
+    return out
+
+
+def _own_tests_unexecuted(ax: dict | None) -> list[str]:
+    """The subtask's own test files a `tests` result recorded as not run
+    (`unmeasured_reason == "own_tests_not_executed"`), else `[]`."""
+    if not (isinstance(ax, dict)
+            and ax.get("unmeasured_reason") == "own_tests_not_executed"):
+        return []
+    return list((ax.get("own_tests") or {}).get("unexecuted") or [])
+
+
 def _axis_attempted(ax: dict | None) -> bool:
     """True when leerie tried to run the axis's configured command: it ran,
     or its launch failed. False only for an axis with nothing leerie meant
@@ -58094,6 +58153,8 @@ def _unmeasured_reason_text(ax: dict) -> str:
         why = str(ax.get("summary") or "").strip()[:160]
         return ("the test run ran no test: its report records none"
                 + (f" ({why})" if why else ""))
+    if unexec := _own_tests_unexecuted(ax):
+        return "the subtask's own tests did not run: " + ", ".join(unexec)
     if not ax.get("ran"):
         return "it could not be started"
     return "runner not available"
@@ -58575,9 +58636,14 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     scoped_mode = st.data.get("subtask_tests") or "scoped"
     blt = resolve_blt(repo_root)
     changed = await _changed_files(worktree, run_branch)
+    test_globs = resolve_test_file_globs(repo_root)
+    # The tests this subtask added or changed: a tests run is evidence for
+    # it only if they ran (DESIGN §9 *A subtask's own tests that did not
+    # run are no evidence for it*).
+    own_tests = _own_test_files(changed, worktree, test_globs)
     subtask_axes, blt_scope = _select_subtask_axes(
         blt, resolve_blt_scoped(repo_root), changed, run_branch,
-        scoped_mode, resolve_test_file_globs(repo_root),
+        scoped_mode, test_globs,
         direct=resolve_test_files_scoped(repo_root),
         named_tests=[str(f) for f in subtask.get("files_likely_touched")
                      or [] if isinstance(f, str)])
@@ -58597,7 +58663,32 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
             measured = await _measure_axes(
                 worktree, subtask_axes, st, caps, log_path=conf_log,
                 verbosity=verbosity, label_prefix=f"{sid}-{label}",
-                log_prefix=f"{sid}")
+                log_prefix=f"{sid}", own_tests=own_tests)
+        scoped = measured.get("tests") or {}
+        canonical = (blt.get("test") or "").strip()
+        unrun = _own_tests_unexecuted(scoped)
+        if (unrun and canonical
+                and (subtask_axes.get("tests") or "").strip() != canonical):
+            # The scoped form left the subtask's own tests unrun — it can
+            # drop setup the canonical command performs — so the canonical
+            # command, faithful to itself, measures the subtask instead.
+            log(f"  {sid}: the scoped tests run did not run the subtask's "
+                f"own tests ({', '.join(unrun)}) — measuring with the "
+                "canonical test command")
+            whole = (await _measure_axes(
+                worktree, {"tests": canonical}, st, caps, log_path=conf_log,
+                verbosity=verbosity, label_prefix=f"{sid}-{label}-canonical",
+                log_prefix=f"{sid}", own_tests=own_tests))["tests"]
+            if _axis_measured(whole) or _own_tests_unexecuted(whole):
+                measured["tests"] = {**whole, "scoped_fallback": {
+                    "command": scoped.get("command") or "",
+                    "unexecuted": unrun}}
+            else:
+                # No verdict from it (forbidden, timed out, not started):
+                # the scoped run's stands, unmeasured for the subtask.
+                measured["tests"] = {**scoped, "canonical_fallback": {
+                    "command": canonical,
+                    "why": _unmeasured_reason_text(whole)}}
         # Recorded, not omitted -- see `_DEFERRED_AXIS`.
         for axis in deferred:
             measured[axis] = dict(_DEFERRED_AXIS)
@@ -58948,6 +59039,18 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
             blocked_reason = (
                 "strict-conformer: " + "; ".join(residuals[:3])
                 if residuals else "strict-conformer: conformance not clean")
+    # Whatever --strict-conformer says: a subtask whose own tests did not
+    # run in its last measurement (the canonical command's, when there is
+    # one and it reached a verdict) has no evidence for them, and no
+    # evidence is not evidence of green (DESIGN §9 *A subtask's own tests
+    # that did not run are no evidence for it*).
+    unrun = _own_tests_unexecuted(
+        (last_res if last_res is not None else last_pre or {}).get("tests"))
+    if unrun and blocked_reason is None:
+        blocked_reason = (
+            "own tests did not run: " + ", ".join(unrun)
+            + " — the subtask's tests measurement recorded every case of "
+            "them skipped (fix + resume)")
 
     return last_res, warnings, blocked_reason
 
@@ -62441,7 +62544,11 @@ def _read_axis_report(st: "State", tree: str, res: dict,
     test: its exit says the command failed, not that a test did, so `res`
     becomes unmeasured, `no_test_ran` (DESIGN §9 *A test run whose report
     records no test is no verdict*; #559: npx's own spawn of vitest failing
-    `E2BIG` was recorded red), and None is returned."""
+    `E2BIG` was recorded red), and None is returned.
+
+    A run that reached a verdict also leaves every case its report records
+    in `request["cases"]` (None when there is no readable report), even
+    when None is returned for having executed none."""
     if request is None:
         return None
     own, report, kind = request["own"], request["report"], request["kind"]
@@ -62454,6 +62561,11 @@ def _read_axis_report(st: "State", tree: str, res: dict,
         return None
     ids = _runner_report_failing_ids(kind, data or None, str(tree))
     cases = _runner_report_cases(kind, data or None, str(tree))
+    # Every case the report records, whatever it says about a verdict: a
+    # run whose only cases skipped executed nothing, and which files they
+    # are is what the subtask's own-tests check reads (DESIGN §9 *A
+    # subtask's own tests that did not run are no evidence for it*).
+    request["cases"] = cases
     if ids is None and res.get("passed") is False:
         res.update({"measured": False, "passed": None,
                     "unmeasured_reason": "no_test_ran"})
@@ -62818,7 +62930,8 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         near_of: str | None = None,
                         near_named: Iterable[str] = (),
                         ahead: Callable[..., Awaitable[str | None]]
-                        | None = None
+                        | None = None,
+                        own_tests: Iterable[str] = ()
                         ) -> dict[str, dict]:
     """Measure each axis in `axes` (axis name → command) on `tree`, serving
     repeat measurements of an unchanged tree from `st.data["blt_results"]`.
@@ -62901,8 +63014,17 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     axis command's own recorded durations (`_measurement_budget` over
     `st.data["blt_durations"]`), never the worker ceiling; every run that
     ends with a verdict or times out adds its own (DESIGN §9 *A
-    measurement's budget is its own command's recorded time*)."""
+    measurement's budget is its own command's recorded time*).
+
+    `own_tests`, a subtask's own test files (`_own_test_files`): the `tests`
+    run asks for its report and records `own_tests` — those files and which
+    of them the report lists with no executed case (None with no report).
+    Any such file makes the result unmeasured, `own_tests_not_executed`,
+    whatever its exit (DESIGN §9 *A subtask's own tests that did not run
+    are no evidence for it*). A recorded result serves only the same
+    `own_tests`."""
     results: dict[str, dict] = {}
+    own = sorted({os.path.normpath(f) for f in own_tests})
     # A worker tree is measured in its committed view, installed there below
     # (DESIGN §8 *Every measurement reads the committed view*).
     view = await _committed_view(st, tree)
@@ -62968,7 +63090,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
 
         key = (_blt_memo_key(axis, cmd, tree_sha, ci_env) if tree_sha
                else None)
-        if key and key in store:
+        own_here = own if axis == "tests" else []
+        if key and key in store and (
+                not own_here
+                or (store[key].get("own_tests") or {}).get("files")
+                == own_here):
             results[axis] = dict(store[key])
             if replacement is not None:
                 results[axis]["scoped_replacement"] = replacement
@@ -62996,8 +63122,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # gate's CI job does: its measurement is the check's, in the commit's
         # one record (DESIGN §8 *An axis whose command is a gate's command
         # is that check, in the same record*).
+        # A subtask's own tests are read off the run's report, which a
+        # merge check's job, run as written, does not write.
         check = (_axis_ci_check(st, cmd, ci_env)
-                 if memo and tree_sha and replacement is None else None)
+                 if memo and tree_sha and replacement is None
+                 and not own_here else None)
         commit = await _branch_head_sha(tree) if check is not None else ""
         kept = (_ci_recorded_results(st, commit).get(check["id"])
                 if check is not None and commit else None)
@@ -63187,6 +63316,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                                   f"at least {need}s, over the "
                                   f"{int(ceiling)}s measurement ceiling"}
             st.save()
+        # After the durations: the run's time is its command's, whatever
+        # it says about the subtask's own tests.
+        if own_here and deps_ok and _axis_measured(res):
+            res = _own_tests_verdict(res, own_here, (request or {}).get(
+                "cases"))
         if axis in failing_ids_axes and "failing_ids" not in res:
             with _axis_tests(axis, selection, replacement):
                 await _attach_failing_ids(res, tree, run_cmd, st, caps,
@@ -117561,7 +117695,9 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
             # blocking when --strict-conformer is on. Runs only on the
             # success path (every check above has passed). In advisory
             # mode, attaches warnings to `res`; in strict mode, returns
-            # `blocked` if residuals remain.
+            # `blocked` if residuals remain; in either, `blocked` when the
+            # subtask's own tests did not run (*A subtask's own tests that
+            # did not run are no evidence for it*).
             #
             # The broad try/except is load-bearing: `_run_conformance_phase`
             # calls `_run_proc` → `asyncio.create_subprocess_exec`, which
