@@ -14044,6 +14044,37 @@ measured red fails 1; `_round_axis_regressions` back to launch failures only
 fails 1; the reason text removed fails 2; `_axis_no_test_ran` reading a run
 after a failed install fails 1.
 
+## A subtask's own tests that did not run are no evidence for it
+
+`tests/test_own_tests_not_executed.py` (#1135, 7 tests) runs on the real
+path: real git, real pytest, `_run_conformance_phase` → `_measure_axes` →
+`_measure_blt` → the confined run → pytest's JUnit report. Only the
+conformer is stubbed, and it changes nothing. The repository's canonical
+test command sets an environment variable, its setup. The declared scoped
+form does not set it, and the subtask's new test skips without it, as a test
+whose database a pre-script creates does. The tests cover:
+- a scoped run whose own test skipped (exit 0) is unmeasured,
+  `own_tests_not_executed`, the file named in `own_tests` and in
+  `_unmeasured_reason_text`, and never clean;
+- the live shape, red on another file with the own test skipped, is not
+  clean against a base red on `tests`, while the same run read as a measured
+  red is (the control);
+- the setup done, the own test runs and the axis is green;
+- a file the report does not list is not counted, a file that failed to load
+  stays measured red, and a run with no report keeps its exit code
+  (`unexecuted: None`);
+- a green result recorded without the check is measured again when the check
+  is asked for;
+- in the phase, the canonical command measures the subtask
+  (`scoped_fallback` names the scoped run) with no block;
+- with the canonical command skipping it too and a base red on `tests`, the
+  subtask is blocked without `--strict-conformer`.
+
+On origin/main 068bb9e55 the file gives 7 failed. Mutants, each undone alone:
+the unmeasured conversion in `_own_tests_verdict` fails 5; the canonical
+fallback fails 1; the block fails 1; a recorded result served whatever
+`own_tests` is asked fails 1.
+
 ## A heal replay is a run of its own state root, and only a worker's failure is a failed sample
 
 `_replay_capture` builds a `_ReplayState` whose run directory is
