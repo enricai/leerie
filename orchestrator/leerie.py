@@ -20453,8 +20453,11 @@ def _bump_delivery_judge_workers(st: "State", caps: dict,
     can spend the calls the fixing rounds need (DESIGN §13 *Judging cannot
     spend the budget the fixing rounds need*). Checked before any counter
     moves: a refused call charges nothing. A refusal raises
-    `DeliveryJudgeBudgetExceeded`, which the gate handles as a failed judge
-    call (a refused pack ends, the others finish).
+    `DeliveryJudgeBudgetExceeded`, which ends the refused call's pack (the
+    others finish); a pack's call reaches it only once no other running
+    pack's share holds the calls it needs (`_delivery_judge_unmet`'s
+    `_slot`, DESIGN §13 *One pack cannot spend another pack's share of a
+    read*).
     `delivery_judge_worker_count` is the run's total, kept for telemetry;
     no check reads it."""
     if read["calls"] >= read["bound"]:
@@ -27547,11 +27550,10 @@ class DeliveryJudgeBudgetExceeded(WorkerError):
     read started; DESIGN §13 *Judging cannot spend the budget the fixing
     rounds need*). Raised by `_bump_delivery_judge_workers` before any
     counter moves; `calls` and `bound` are the read's spend and bound.
-    Within the gate a refused enumerator, or a refusal in the pack asked
-    the contract, ends the gate, which every reader reads as a crashed
-    gate; any other refusal, a follow-up's included, ends its own pack, and
-    the gate raises this with `partial` and `refused` set once the other
-    packs finish. No
+    Within the gate a refused enumerator ends the gate, which every reader
+    reads as a crashed gate; any other refusal, a follow-up's and the
+    contract pack's included, ends its own pack, and the gate raises this
+    with `partial` and `refused` set once the other packs finish. No
     reader ever takes a refusal for a met. Final detection does not retry
     it: a retry is the same read with a smaller bound."""
 
@@ -73694,9 +73696,13 @@ async def _delivery_judge_unmet(
     `delivery_entry_answers`; DESIGN §8 *An entry's answer is carried to a
     read whose lines it rests on did not change*).
     Exceptions (WorkerError / timeout) propagate; the callers treat the
-    whole gate as advisory. A read refused in some judge packs raises
+    whole gate as advisory. Each pack is guaranteed an equal share of what
+    the read has left once the packs are cut (`_slot`; DESIGN §13 *One pack
+    cannot spend another pack's share of a read*). A read refused in some
+    judge packs, the contract's among them, raises
     `DeliveryJudgeBudgetExceeded` with `partial` — the result over the
-    items the other packs answered — and `refused`, their items."""
+    items the other packs answered — and `refused`, their items, each with
+    a `refused` detail."""
     # Normalize BEFORE numbering (review rounds 1–2): required_items
     # can reach state as plain strings (an existing test seeds that
     # shape, and pre-gate consumers all tolerate it), and a dict item
@@ -73941,6 +73947,42 @@ async def _delivery_judge_unmet(
     # here, never against the reads before it (DESIGN §13 *Judging cannot
     # spend the budget the fixing rounds need*).
     read = _delivery_judge_read(st, caps)
+    # Each pack's equal share of what the read has left once its packs are
+    # cut, what each has spent, the packs still running, and the event a
+    # finishing pack sets to free its unspent share (DESIGN §13 *One pack
+    # cannot spend another pack's share of a read*). Set after the repack.
+    shares: dict = {"share": 0.0, "spent": {}, "open": set(),
+                    "released": asyncio.Event()}
+
+    def _held(p: int) -> float:
+        # What the other running packs' shares still hold.
+        return sum(max(0.0, shares["share"] - shares["spent"].get(q, 0))
+                   for q in shares["open"] if q != p)
+
+    def _waits(p: int) -> bool:
+        held = _held(p)
+        return held > 0 and read["calls"] + held >= read["bound"]
+
+    @contextlib.asynccontextmanager
+    async def _slot(p: int) -> AsyncIterator[None]:
+        # A worker slot for one of pack `p`'s calls, charged to the read. A
+        # call that would take another running pack's share waits for that
+        # pack to finish, holding no slot (so the pack it waits on can run),
+        # and is refused only at the read's own bound: no await between the
+        # last check and the charge.
+        while True:
+            while _waits(p):
+                await shares["released"].wait()
+            await limit.acquire()
+            if not _waits(p):
+                break
+            limit.release()
+        try:
+            _bump_delivery_judge_workers(st, caps, read)
+            shares["spent"][p] = shares["spent"].get(p, 0) + 1
+            yield
+        finally:
+            limit.release()
     # The answers earlier reads reached on each item's hunk entries, per
     # sample, and what they were reached under (DESIGN §8 *An entry's answer
     # is carried to a read whose lines it rests on did not change*).
@@ -74264,8 +74306,7 @@ async def _delivery_judge_unmet(
 
             async def _one_check(n: int, brk: dict,
                                  e: dict) -> tuple[str, bool | None, str]:
-                async with limit:
-                    _bump_delivery_judge_workers(st, caps, read)
+                async with _slot(p):
                     try:
                         out = await claude_p(
                             user_prompt=_delivery_break_prompt(
@@ -74304,9 +74345,9 @@ async def _delivery_judge_unmet(
         async def _ask(prompt: str, turns: int, allowed: set[int],
                        sid: str) -> dict:
             # Bounded like a wave's workers, a call at a time: an item's
-            # chunks run side by side within the bound.
-            async with limit:
-                _bump_delivery_judge_workers(st, caps, read)
+            # chunks run side by side within the bound, and within the
+            # pack's share of the read.
+            async with _slot(p):
                 smp = await claude_p(
                     user_prompt=prompt,
                     system_prompt=_load_prompt("delivery_judge"),
@@ -74372,14 +74413,23 @@ async def _delivery_judge_unmet(
             with _calls_collected() as ids:
                 samples = await _judge_pack_samples(p, pack)
         except DeliveryJudgeBudgetExceeded as e:
-            if contract_ctx is not None and p == 0:
-                # The contract is the read's: refused, the read is.
-                raise
+            # The contract pack's too: its items and the contract stay
+            # unread, and the other packs' verdicts stand (DESIGN §13).
             refused[p] = e
+            for i in pack:
+                item_calls.setdefault(i, []).extend(ids)
             log(f"  delivery_judge ({phase_label}) refused at its bound in "
-                f"the pack of item(s) {pack} ({_brief_worker_exc(e)}) — "
-                "they stay unread; the other packs finish")
+                f"the pack of item(s) {pack}"
+                + (" and the defect contract"
+                   if contract_ctx is not None and p == 0 else "")
+                + f" ({_brief_worker_exc(e)}) — they stay unread; the other "
+                "packs finish")
             return None
+        finally:
+            # Its unspent share is free for the packs still running.
+            shares["open"].discard(p)
+            done, shares["released"] = shares["released"], asyncio.Event()
+            done.set()
         for i in pack:
             item_calls.setdefault(i, []).extend(ids)
         return samples
@@ -74401,6 +74451,8 @@ async def _delivery_judge_unmet(
         packs = _delivery_repack(packs, checklists, contract_ctx is not None)
         if routing is not None:
             routing["packs"] = len(packs)
+        shares["share"] = (read["bound"] - read["calls"]) / max(1, len(packs))
+        shares["open"] = set(range(len(packs)))
         per_pack = await _gather([_judge_pack(p, pack)
                                   for p, pack in enumerate(packs)])
     human: dict[int, dict] = {}
@@ -74409,6 +74461,17 @@ async def _delivery_judge_unmet(
     n_samples = 0
     refused_items = {i for p, pack in enumerate(packs) if p in refused
                      for i in pack}
+    if item_details is not None:
+        # A refused pack's items: unknown, never met, to every reader of
+        # the details (`_judged_unknown_reason`; DESIGN §13).
+        for i in sorted(refused_items):
+            item_details[i] = {"item_index": i, "samples": 0,
+                               "unmet_votes": 0, "rejected": 0,
+                               "unmet_parts": [], "met_evidence": "",
+                               "call_ids": list(item_calls.get(i) or []),
+                               "refused": True}
+    if routing is not None and refused_items:
+        routing["refused"] = sorted(refused_items)
     for pack, samples in zip(packs, per_pack):
         if samples is None:
             continue
@@ -74519,13 +74582,15 @@ async def _delivery_judge_unmet(
                 + "; ".join(t[:80] for _, t in sorted(asked.items())))
         if routing is not None:
             routing["not_inspected"] = sorted(unread)
-    if untyped and per_pack:
+    # A refused contract pack answered neither the contract nor its sites.
+    contract_read = bool(per_pack) and per_pack[0] is not None
+    if untyped and contract_read:
         _settle_untyped_sites(st, untyped, per_pack[0], staging,
                               exec_digest, cite_cache)
     if routing is not None and human:
         routing["human_verification"] = sorted(human)
     contract_result: dict | None = None
-    if contract_ctx is not None and per_pack:
+    if contract_ctx is not None and contract_read:
         samples = per_pack[0]
         if len(samples) == 1:
             contract_result = _downgrade_ungrounded_met(
@@ -86078,12 +86143,14 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
     try:
         async with _whole_change_tree(st, leerie_dir, "delivery-gate",
                                       judged_epoch) as staging:
-            unmet, n, contract = await _delivery_judge_unmet(
-                st.data.get("task", ""), items, staging, st, caps, models,
-                efforts, phase_label="pre", contract_ctx=contract_ctx,
-                exec_digest=exec_digest, ground_truth=ground_truth,
-                routing=routing, typed_evidence=evidence,
-                item_details=details)
+            unmet, n, contract = await _delivery_judge_read_kept(
+                _delivery_judge_unmet(
+                    st.data.get("task", ""), items, staging, st, caps,
+                    models, efforts, phase_label="pre",
+                    contract_ctx=contract_ctx, exec_digest=exec_digest,
+                    ground_truth=ground_truth, routing=routing,
+                    typed_evidence=evidence, item_details=details),
+                "pre", contract_ctx is not None)
     except (WorkerError, subprocess.TimeoutExpired) as e:
         log(f"  delivery_judge crashed ({_brief_worker_exc(e)}); "
             "gate skipped (advisory)")
@@ -86126,6 +86193,30 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
         _log_contract_unverifiable(contract, ground_truth,
                                    "delivery_gate.contract_before")
     return unmet
+
+
+async def _delivery_judge_read_kept(
+        read: Awaitable[tuple[list[dict], int, dict | None]],
+        phase_label: str, contract_asked: bool,
+        ) -> tuple[list[dict], int, dict | None]:
+    """The result of one gate read (`_delivery_judge_unmet`), the verdicts
+    of a read refused in some packs included: its `partial`, whose refused
+    items are unknown through their `refused` details (DESIGN §13 *Judging
+    cannot spend the budget the fixing rounds need*). A refusal with no
+    `partial` (a refused enumerator) propagates, as a crashed gate."""
+    try:
+        return await read
+    except DeliveryJudgeBudgetExceeded as e:
+        if e.partial is None:
+            raise
+        unmet, n, contract = e.partial
+        log(f"  delivery_judge ({phase_label}) read refused at its bound "
+            f"after {e.calls} calls — {len(e.refused)} item(s) it never "
+            f"answered are unknown {e.refused}"
+            + ("; the defect contract stays unread"
+               if contract_asked and contract is None else "")
+            + "; the verdicts its other packs reached stand")
+        return unmet, n, contract
 
 
 async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
@@ -86187,13 +86278,15 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
     try:
         async with _whole_change_tree(st, leerie_dir, "delivery-gate",
                                       judged_epoch) as staging:
-            unmet, n, contract = await _delivery_judge_unmet(
-                st.data.get("task", ""), items, staging, st, caps, models,
-                efforts, phase_label="recheck", contract_ctx=contract_ctx,
-                exec_digest=exec_digest, ground_truth=ground_truth,
-                routing=routing, typed_evidence=evidence,
-                item_details=details,
-                full_vote=_judge_majority_items(unmet_before))
+            unmet, n, contract = await _delivery_judge_read_kept(
+                _delivery_judge_unmet(
+                    st.data.get("task", ""), items, staging, st, caps,
+                    models, efforts, phase_label="recheck",
+                    contract_ctx=contract_ctx, exec_digest=exec_digest,
+                    ground_truth=ground_truth, routing=routing,
+                    typed_evidence=evidence, item_details=details,
+                    full_vote=_judge_majority_items(unmet_before)),
+                "recheck", contract_ctx is not None)
     except (WorkerError, subprocess.TimeoutExpired) as e:
         log(f"  delivery_judge recheck crashed ({_brief_worker_exc(e)}); "
             "residual unrecorded (advisory)")
@@ -89160,6 +89253,9 @@ def _judged_unknown_reason(detail: object) -> str | None:
     thereby met."""
     if not isinstance(detail, dict):
         return None
+    if detail.get("refused"):
+        return ("the delivery judge's read was refused at its bound before "
+                "it judged it")
     if detail.get("worker_only"):
         return ("its only evidence is a command a worker ran in its own "
                 "working tree, which leerie does not re-run")
@@ -92603,8 +92699,12 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     if not isinstance(judged, dict):
         for key in ("judged_after", "judged_before"):
             rec = gate.get(key)
+            # A pass refused in some packs never read their items: not
+            # detection's read of the commit (DESIGN §13).
             if (isinstance(rec, dict)
-                    and _epoch_equal(rec.get("sha"), cur_epoch)):
+                    and _epoch_equal(rec.get("sha"), cur_epoch)
+                    and not any(isinstance(d, dict) and d.get("refused")
+                                for d in rec.get("details") or [])):
                 judged = {**rec, "source": key}
                 break
     if not isinstance(judged, dict) and reused and not to_read:
@@ -92640,15 +92740,24 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                 break
             except DeliveryJudgeBudgetExceeded as e:
                 # The read ran away: a retry is the same read with a smaller
-                # bound (the pool only shrank), so it is not retried. Its
-                # items are unknown and go to a human.
+                # bound (the pool only shrank), so it is not retried. The
+                # verdicts its finished packs reached stand; the items it
+                # never answered are unknown and go to a human.
                 log(f"  delivery_judge (final) read refused at its bound "
-                    f"({_brief_worker_exc(e)}) — not retried; its items are "
-                    "unknown, the falsifier still runs")
-                judged = {"sha": cur_epoch, "unmet": [], "details": [],
-                          "source": "final", "error": _brief_worker_exc(e),
-                          "attempts": attempt, "refused_at": e.calls,
-                          "bound": e.bound}
+                    f"({_brief_worker_exc(e)}) — not retried; "
+                    + (f"{len(e.refused)} item(s) it never answered are "
+                       f"unknown {e.refused}, the others' verdicts stand"
+                       if e.partial is not None else "its items are unknown")
+                    + ", the falsifier still runs")
+                judged = (
+                    {**_delivery_judged_record(cur_epoch, e.partial[0],
+                                               details, routing=routing),
+                     "samples": e.partial[1]}
+                    if e.partial is not None else
+                    {"sha": cur_epoch, "unmet": [], "details": []})
+                judged.update(source="final", error=_brief_worker_exc(e),
+                              attempts=attempt, refused_at=e.calls,
+                              bound=e.bound)
                 break
             except Exception as e:
                 # A judge that fails reads nothing, whatever failed — a
@@ -92731,7 +92840,9 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
         st, await _shipped_trees_of(st, staging, cur_epoch))
         if any(_test_id_diff_item(it) for it in normalized) else None)
     unknown_tests: list[str] = []
-    crashed = bool(judged.get("error"))
+    # The judge failed; an item it reached a verdict for before a refusal
+    # keeps it (its detail), only the others read nothing (DESIGN §13).
+    judge_failed = bool(judged.get("error"))
     unjudged: list[str] = []
     # What code settled in the pass, per item: written on its row (DESIGN
     # §8 *A settlement in code is a check, and it is recorded where the
@@ -92742,6 +92853,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     for i, it in enumerate(normalized):
         row: dict = {"item_index": i, "item": it.get("item", "")[:500]}
         code = code_by_idx.get(i)
+        crashed = judge_failed and i not in details_by_idx
         if it.get("verifiability") == "external":
             row.update(verdict="external", by=[])
             rows.append(row)
@@ -92849,11 +92961,14 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
         unknown_why = _judged_unknown_reason(details_by_idx.get(i))
         if not by and unknown_why:
             # The judge read nothing that settles it: unknown, listed for a
-            # human (`_set_record_worker_gap`, `_set_judge_uninspected_gap`),
+            # human (`_set_record_worker_gap`, `_set_judge_uninspected_gap`;
+            # an item a refused pack held, with the crashed judge's),
             # never met.
             row.update(verdict="unknown", by=[], falsifier=fi,
                        judge=details_by_idx.get(i), reason=unknown_why)
             rows.append(row)
+            if details_by_idx[i].get("refused"):
+                unjudged.append(str(it.get("item", "")))
             continue
         if crashed and not by and settled is None:
             # Nothing read this commit for the item: unknown, never met.
@@ -92912,8 +93027,9 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     _set_regression_base_gap(st, rows, normalized)
     _set_delivery_unknown_gap(st, DELIVERY_JUDGE_GAP_SOURCE, unjudged,
                               "the final delivery judge crashed on every "
-                              "attempt, so nothing read the shipping commit "
-                              "for these required items")
+                              "attempt or was refused at its bound before it "
+                              "judged them, so nothing read the shipping "
+                              "commit for these required items")
     # Every item was re-read on this commit (or is unknown above): the
     # ratchet's unverified marks are superseded.
     rat_rec = _ratchet_record(st)
@@ -97831,8 +97947,7 @@ def _ratchet_prior_met_all(st: "State", items: list) -> dict[int, str]:
                if isinstance(d, dict)}
         for i, it in enumerate(normalized):
             if (it.get("verifiability") != "external" and i not in unmet
-                    and not (det.get(i) or {}).get("worker_only")
-                    and not (det.get(i) or {}).get("not_inspected")):
+                    and _judged_unknown_reason(det.get(i)) is None):
                 met[i] = str((det.get(i) or {}).get("met_evidence") or "")
     later = _ratchet_record(st).get("evidence") or {}
     for i in met:

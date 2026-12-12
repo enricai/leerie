@@ -35990,37 +35990,62 @@ share bounds only a read that runs away.
 
 A read refused at its bound ran away. Final detection does not retry it:
 a retry is the same read again, with a smaller bound, since the pool only
-shrank. Its items are unknown and go to a human. A resume asks again
-only when the new read's bound is larger than what the refused read
-spent, which the operator gets by raising the cap; otherwise the refusal
-cannot succeed, and the recorded unknown stands.
+shrank. The items it never answered are unknown and go to a human. A
+resume asks again only when the new read's bound is larger than what the
+refused read spent, which the operator gets by raising the cap; otherwise
+the refusal cannot succeed, and the recorded unknown stands.
 
 Within a read, a refused call is not a judge call that failed. A failed
 follow-up leaves its entries unanswered and the vote goes on without
 them, but a refused one would let the vote close on the samples that ran
 before the bound was spent: an item whose last sample's re-ask was refused
 would read met on its first two. So a refusal ends what it is part of. A
-refused enumerator, or a refused call in the pack that is asked the defect
-contract, ends the gate, because nothing is decided before the enumerator
-and the contract belongs to the whole read. Any other refused call (a
-sample's first call, a follow-up, a break check) ends only its own
-pack. The other packs finish, and the gate reports the refusal together
-with the verdicts the finished packs reached and the items the refused
-packs held. A refused read keeps the verdicts it reached: only the items
-it never answered read nothing. Measured in #1115, two refused re-reads of
-21 met items threw away about 50 minutes of judging, with every item
-dropped together.
+refused enumerator ends the gate, because nothing is decided before it. Any
+other refused call (a sample's first call, a follow-up, a break check) ends
+only its own pack, the pack asked the defect contract included. A refused
+contract pack leaves its items unread and the contract unanswered, which
+every reader already reads as a contract not asked; it does not take the
+other packs' verdicts with it. The other packs finish, and the gate
+reports the refusal together with the verdicts the finished packs reached
+and the items the refused packs held. A refused read keeps the verdicts it
+reached: only the items it never answered read nothing. Measured in #1115,
+two refused re-reads of 21 met items threw away about 50 minutes of
+judging, with every item dropped together.
 
-Each reader then reads the refused items as it reads a crashed gate. Before
-the fix rounds the gate is skipped as advisory. A re-drive re-check applies
-the finished items' verdicts, and its refused items stay unmet and are
-listed unverified, read again on the tree that ships (§8 *A re-judge that
-crashed read nothing*). Final detection still reads a refused read whole,
-as unknown items for a human, under the resume rule above. Each hunk entry
-its refused read answered is kept, though (§8), so the read it asks again
-re-asks only what was never answered. None is ever read as met. Whatever
-decomposition and judging leave is kept for the rest of the run, the fixing
-rounds among it.
+**One pack cannot spend another pack's share of a read.** The packs of a
+read run side by side, and one item can cost thousands of calls where
+another costs three: an item over the run's own code is judged hunk by
+hunk, and every hunk is listed. Spent first come, first served, the
+read's bound goes to whichever pack asks fastest. Measured in #1139: a
+pre-judge of 6 items, one of them listing 11,757 hunks, spent 326 calls
+and 49 minutes. That item's pack drew 317 of them; the four small items'
+re-samples were refused, so every pack ended refused and the gate read
+nothing. The rule above, that a refused pack ends and the others finish,
+cannot hold when one pack's spend refuses the others.
+
+So once a read's packs are cut, each is guaranteed an equal share of what
+the read has left. A pack spends past its share only from calls no other
+unfinished pack's share still holds. A call that would need them waits,
+holding no worker slot, until a pack finishes and frees what it did not
+spend; it is refused only at the read's own bound. A pack within its share
+never waits and is never refused, so the packs another waits on always
+finish. A read that fits its bound spends exactly what it did before; a
+read that runs away refuses only the packs that ran away.
+
+Each reader then keeps what the finished packs reached and reads the
+refused items as it reads a crashed gate's: an item the refused read never
+answered is unknown, never met. The pre-judge routes the finished packs'
+unmet items into the fix rounds, and the recheck records their residual,
+with each refused item unknown. A re-drive re-check applies the finished
+items' verdicts, and its refused items stay unmet and are listed
+unverified, read again on the tree that ships (§8 *A re-judge that
+crashed read nothing*). Final detection keeps the finished items' verdicts
+and lists the refused items as unknown for a human, under the resume rule
+above; a pre-judge or recheck record holding refused items is not taken as
+detection's read of the commit. Each hunk entry its refused read answered
+is kept, though (§8), so the read it asks again re-asks only what was never
+answered. None is ever read as met. Whatever decomposition and judging
+leave is kept for the rest of the run, the fixing rounds among it.
 
 ---
 

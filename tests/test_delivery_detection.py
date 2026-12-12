@@ -3078,6 +3078,64 @@ class TestAJudgeCrashIsNeverMet:
         # No judge call was charged; the falsifier still ran (its own calls).
         assert st.data.get("delivery_judge_worker_count", 0) == 0
 
+    def test_a_read_refused_in_one_pack_keeps_the_others_verdicts(
+            self, leerie, tmp_path, monkeypatch):
+        """#1139: a final read refused in one pack keeps the verdicts its
+        other packs reached. Items 0 and 3 are judged in packs of one; item
+        0's pack flags it and is refused at the read's bound (5 calls: two
+        enumerators, item 0's first two samples, item 3's one), item 3's
+        pack reads it met. Item 3 stays met; item 0 is unknown and listed
+        for a human; the record says where the read stopped. Before, any
+        refusal made every judged item unknown."""
+        repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch,
+                                              judged=False, k=1)
+        st.data["repo_state_before_planning"] = {"head": head}
+        st.save()
+        caps.update(d1_pack_items=1, delivery_judge_budget_share=0.0025)
+        judge_calls: list[str] = []
+
+        async def fake_claude_p(**kw):
+            if kw["schema_key"] == "delivery_enumerator":
+                return {"sets": []}
+            if kw["schema_key"] == "observability_judge":
+                return {"items": []}        # every part observable
+            if kw["schema_key"] == "delivery_judge":
+                # Item 3 met with every entry cited on the tree, item 0
+                # unmet: its pack flags it and asks two more samples.
+                judge_calls.append(kw["sid"])
+                return {"verdicts": [{
+                    "item_index": i, "met": i == 3, "evidence": f"read {i}",
+                    "parts": [{"requirement": "r", "kind": "static",
+                               "status": "met" if i == 3 else "unmet",
+                               "checklist_index": j,
+                               "cites": [{"path": "calc.py",
+                                          "line_start": 1, "line_end": 1,
+                                          "quote": "def add(a, b):"}]}
+                              for j in entries]}
+                    for i, entries in sorted(
+                        _prompt_checklists(kw["user_prompt"]).items())]}
+            return {"status": "no_probe"}
+        monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+        asyncio.run(leerie._run_delivery_detection(
+            st.run_dir, st, caps, MODELS, EFFORTS))
+        gate = st.data["delivery_gate"]
+        rows = {r["item_index"]: r for r in gate["items"]}
+        assert rows[3]["verdict"] == "met"
+        assert rows[3]["judge"]["samples"] == 1
+        assert rows[0]["verdict"] == "unknown"
+        assert rows[0]["reason"] == (
+            "the delivery judge's read was refused at its bound before it "
+            "judged it")
+        assert rows[2]["verdict"] == "met"            # git diff own..HEAD
+        fj = gate["final_judge"]
+        assert (fj["attempts"], fj["refused_at"], fj["bound"]) == (
+            1, 5, 5.0)
+        assert len(judge_calls) == 3
+        (e,) = [e for e in st.data["needs_human_verification"]
+                if e["source"] == "delivery_judge_unknown"]
+        assert ITEM in e["detail"]
+        assert "the module keeps its name" not in e["detail"]
+
     def test_a_resume_re_asks_a_refusal_once_its_bound_is_larger(
             self, leerie, tmp_path, monkeypatch):
         """The run stopped after a final read refused at 5 calls. On a
