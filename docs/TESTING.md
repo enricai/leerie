@@ -13434,6 +13434,33 @@ against `share * cap`) fails 7 of the 14 budget tests; the no-retry arm
 removed fails `test_a_read_refused_at_its_bound_is_not_retried`; the resume
 always re-asking fails `test_a_resume_with_no_larger_bound_keeps_the_refusal`.
 
+`tests/test_delivery_judge_pack_share.py` pins DESIGN §13 *One pack cannot
+spend another pack's share of a read* (#1139) through the real
+`_delivery_judge_unmet` and `_run_delivery_prejudge` over real git trees;
+only `claude_p` is scripted:
+- one item listing 3,000 hunks beside two small items flagged unmet, in a
+  60-call read: the big pack is refused at exactly 60 calls, the small
+  pack asks its three samples and both small items are confirmed unmet
+  with their evidence (`partial`), the refused item's detail is
+  `refused` and `_judged_unknown_reason` names the refusal. On origin/main
+  every item was refused with no verdict;
+- the same items with 1,000 hunks fit the bound: every pack finishes in the
+  54 calls the read spent before shares (a share that refused a pack once
+  past its own share, without waiting for the others to free theirs,
+  refused the big item at 34);
+- a refusal in the contract pack ends only that pack: the other pack's
+  verdict is in `partial`, the contract is None (origin/main raised it
+  bare, with no `partial`);
+- the pre-judge records the gate from a read refused in one pack: the met
+  item met, the refused item unknown, `routed_before.refused` (origin/main
+  logged "gate skipped" and recorded nothing).
+`tests/test_delivery_detection.py::TestAJudgeCrashIsNeverMet::test_a_read_refused_in_one_pack_keeps_the_others_verdicts`
+does the same for final detection: the finished pack's item stays met, the
+refused item is an unknown row listed under `delivery_judge_unknown`, and
+`final_judge` records `refused_at` and `bound`. Mutations, each caught: no
+waiting in `_slot` (2 tests fail), the contract pack's refusal raised again
+(1), the pre-judge dropping `partial` (1), final detection dropping it (1).
+
 ## A read costs what changed, and a refused read keeps what it reached
 
 `tests/test_delivery_entry_answers_carried.py` (10 tests) pins DESIGN §8
