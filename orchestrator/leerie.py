@@ -100037,7 +100037,8 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
         # The line of the base form the runner reports the case failing at,
         # read from the whole message before it is shortened.
         return {"id": cid, "file": rel,
-                "message": str(messages.get(cid) or "")[:400],
+                "message": _base_form_row_message(
+                    cid, str(messages.get(cid) or "")),
                 "line": _evidence_line(messages.get(cid), rel)}
     out["changed"] = [_row(c) for c in verdict.get("new") or []]
     # Failing on `before` too: not this commit's change, but a round's re-drive
@@ -100056,6 +100057,26 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
             "test pinned on the base fail in their base form: "
             + "; ".join(r["id"] for r in out["changed"][:_BASE_FORM_SHOWN]))
     return out
+
+
+# A base-form row's kept message; a load failure's keeps its end too.
+_BASE_FORM_MESSAGE_MAX = 400
+_BASE_FORM_LOAD_MESSAGE_HALF = 200
+# The id every runner's load failure has (`_runner_report_cases`).
+_LOAD_FAILURE_CASE = "(file failed to load)"
+
+
+def _base_form_row_message(cid: str, message: str) -> str:
+    """A base-form row's message: its first `_BASE_FORM_MESSAGE_MAX`
+    characters; a load failure's longer than that keeps its first and last
+    `_BASE_FORM_LOAD_MESSAGE_HALF`, since a runner may name the module it
+    could not load last (pytest's traceback ends `No module named 'm'`),
+    which is what `_removed_module_evidence` reads."""
+    if (len(message) <= _BASE_FORM_MESSAGE_MAX
+            or not cid.endswith(_LOAD_FAILURE_CASE)):
+        return message[:_BASE_FORM_MESSAGE_MAX]
+    half = _BASE_FORM_LOAD_MESSAGE_HALF
+    return message[:half] + "\n…\n" + message[-half:]
 
 
 def _base_form_reason(changed: list[dict]) -> str:
@@ -102356,11 +102377,93 @@ def _mock_missing_export_evidence(repo: str | Path, base: str, head: str,
             "files": sorted(files), "lines": lines[:_BASE_FORM_QUESTION_SHOWN]}
 
 
+def _base_form_deleted_sources(repo: str | Path, base: str, head: str,
+                               globs: list[str] | None = None) -> list[str]:
+    """The files the base had that `head` deleted — `git diff -M` reads
+    them `D`, so a renamed file is not one — that are not test files,
+    sorted."""
+    rows = _redrive_git(repo, "diff", "--name-status", "-M", "-z", base,
+                        head).split("\0")
+    out: list[str] = []
+    i = 0
+    while i < len(rows) and rows[i]:
+        status = rows[i]
+        n = 2 if status[0] in "RC" else 1
+        paths = rows[i + 1:i + 1 + n]
+        i += 1 + n
+        if status == "D" and paths and not _is_test_file(paths[0], globs):
+            out.append(paths[0])
+    return sorted(out)
+
+
+def _removed_module_names(repo: str | Path, head: str,
+                          deleted: Iterable[str]) -> dict[str, str]:
+    """The paths the run removed, from the files of `deleted`, each with the
+    name it goes by when nothing of `head` goes by that name too: each file,
+    by its stem unless a file there has its basename; and each directory
+    holding one that `head` no longer has (removed whole), by its name
+    unless a directory there has it. A name another path bears
+    (`__init__.py`, `index.ts`) does not tell which one is meant.
+    `{removed path: name}`, files before the directories they were in."""
+    paths = _git_paths_at(repo, head)
+    bases = {posixpath.basename(p) for p in paths}
+    dirs = {posixpath.dirname(p) for p in paths}
+    dirs |= {d[:i] for d in dirs for i, ch in enumerate(d) if ch == "/"}
+    dir_names = {posixpath.basename(d) for d in dirs if d}
+    out: dict[str, str] = {}
+    for rel in deleted:
+        base = posixpath.basename(rel)
+        if base not in bases and posixpath.splitext(base)[0]:
+            out[rel] = posixpath.splitext(base)[0]
+        d = posixpath.dirname(rel)
+        while d and d not in dirs:
+            if posixpath.basename(d) not in dir_names:
+                out.setdefault(d, posixpath.basename(d))
+            d = posixpath.dirname(d)
+    return out
+
+
+def _occurs_as_name(name: str, text: str) -> bool:
+    """`name` in `text` with no letter, digit, `_` or `$` either side."""
+    return re.search(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])",
+                     text) is not None
+
+
+def _removed_module_evidence(cid: str, base_src: str | None, message: str,
+                             names: dict[str, str]) -> list[dict]:
+    """The `removed_module` causes of one failing base-form case: it is a
+    load failure (`_LOAD_FAILURE_CASE`), and for each removed path of
+    `names` (`_removed_module_names`) its name occurs whole
+    (`_occurs_as_name`) in the runner's failure `message` and in the base
+    form's text `base_src`. `[{kind: "removed_module", file}]`, `file` the
+    removed path, in `names`' order."""
+    if not cid.endswith(_LOAD_FAILURE_CASE) or base_src is None:
+        return []
+    return [{"kind": "removed_module", "file": f} for f, n in names.items()
+            if _occurs_as_name(n, message) and _occurs_as_name(n, base_src)]
+
+
+def _removed_module_run_form(repo: str | Path, head: str,
+                             causes: list[dict]) -> str:
+    """The check of a case's `removed_module` causes at `head`: "" while
+    every removed path is still gone there, else why not."""
+    for c in causes:
+        f = str(c.get("file") or "")
+        if c.get("kind") == "removed_module" and _redrive_exists_at(
+                repo, head, f):
+            return f"the run's tree has `{f}` again"
+    return ""
+
+
 def _base_form_cause_key(c: dict) -> str:
     """The question a cause belongs to: every moved literal of a run is one
-    question; each (module, export) of a missing mock export is one."""
+    question; each (module, export) of a missing mock export is one; each
+    path of a removed module is one."""
     if c.get("kind") == "moved_literal":
         return "moved-literal"
+    if c.get("kind") == "removed_module":
+        return "removed-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", str(
+            c.get("file"))).strip("-")[:80]
     return "mock-" + re.sub(r"[^A-Za-z0-9_.-]+", "-", f"{c.get('module')}-"
                             f"{c.get('export')}").strip("-")[:80]
 
@@ -102449,12 +102552,15 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
     """The causes of `rec["changed"]` (DESIGN §8 *A broken base-form case
     whose cause is a change the run made is a question first*):
     `moved_literal` (`_base_form_moved_literals`, also stored as
-    `rec["moved_literal"]`) and `mock_missing_export`
-    (`_mock_missing_export_evidence`), as `rec["causes"]` {case id:
-    [cause]}; and for each caused case the check of the run's own form of it
-    (`_base_form_run_form_check`, its facts read at the commit `rec`
-    measured), as `rec["run_form"]` {case id: "" or why not}. Never raises:
-    a case it did not reach has no cause, or no check."""
+    `rec["moved_literal"]`), `mock_missing_export`
+    (`_mock_missing_export_evidence`) and, in any language,
+    `removed_module` (`_removed_module_evidence`), as `rec["causes"]` {case
+    id: [cause]}; and for each caused case the check of the run's own form
+    of it, as `rec["run_form"]` {case id: "" or why not}: for one whose
+    every cause is `removed_module`, `_removed_module_run_form` at the
+    commit `rec` measured; for any other, `_base_form_run_form_check` (its
+    facts read at that commit), then `_removed_module_run_form`. Never
+    raises: a case it did not reach has no cause, or no check."""
     facts: dict = {}
     rec["moved_literal"] = await _base_form_moved_literals(
         st, caps, staging, rec, facts)
@@ -102470,6 +102576,24 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
     rows = [r for r in rec.get("changed") or [] if isinstance(r, dict)
             and str(r.get("file") or "").endswith(_JS_SRC_EXT)]
     try:
+        deleted = await asyncio.to_thread(
+            _base_form_deleted_sources, repo, base, head,
+            resolve_test_file_globs(st.repo_root))
+        names = (await asyncio.to_thread(_removed_module_names, repo, head,
+                                         deleted) if deleted else {})
+        base_srcs: dict[str, str | None] = {}
+        for r in (rec.get("changed") or []) if deleted else []:
+            rel = str(r.get("file") or "") if isinstance(r, dict) else ""
+            if not rel:
+                continue
+            if rel not in base_srcs:
+                base_srcs[rel] = await asyncio.to_thread(_git_blob_text,
+                                                         repo, base, rel)
+            ev = _removed_module_evidence(str(r.get("id") or ""),
+                                          base_srcs[rel],
+                                          str(r.get("message") or ""), names)
+            if ev:
+                causes.setdefault(str(r["id"]), []).extend(ev)
         for r in rows:
             if not _MOCK_MISSING_EXPORT_RE.search(str(r.get("message") or "")):
                 continue
@@ -102480,7 +102604,13 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
                 str(r.get("message") or ""))
             if ev:
                 causes.setdefault(str(r["id"]), []).append(ev)
-        if not causes:
+        # A removed module's case is a whole file the run's tree cannot
+        # load: no facts of a case to read, only whether the file is back.
+        for cid, cs in causes.items():
+            if all(c.get("kind") == "removed_module" for c in cs):
+                rec["run_form"][cid] = await asyncio.to_thread(
+                    _removed_module_run_form, repo, head, cs)
+        if all(cid in rec["run_form"] for cid in causes):
             return
         values = await asyncio.to_thread(_message_file_values, repo, head)
         tree = await _measured_tree(
@@ -102489,7 +102619,7 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
         srcs: dict[str, str | None] = {}
         for r in rows:
             cid, rel = str(r["id"]), str(r["file"])
-            if cid not in causes:
+            if cid not in causes or cid in rec["run_form"]:
                 continue
             if rel not in srcs:
                 blob = await asyncio.to_thread(_git_blob_text, repo, head, rel)
@@ -102509,8 +102639,10 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
             if cid not in facts:
                 facts[cid] = await _base_form_case_facts(st, tree, repo, base,
                                                          rel, cid)
-            rec["run_form"][cid] = _base_form_run_form_check(
+            rec["run_form"][cid] = (_base_form_run_form_check(
                 facts.get(cid), head_facts, causes[cid], values)
+                or await asyncio.to_thread(_removed_module_run_form, repo,
+                                           head, causes[cid]))
     except Exception as e:
         log(f"  base-form cause classification raised {type(e).__name__}: "
             f"{e} — the cases it did not reach have no check")
@@ -102537,6 +102669,13 @@ def _base_form_cause_question(key: str, rows: list[tuple[str, dict]]) -> str:
     cases = sorted({cid for cid, _c in rows})
     shown_cases = ", ".join(f"`{c}`" for c in cases[:3])
     first = rows[0][1]
+    if first.get("kind") == "removed_module":
+        f = first.get("file")
+        return (f"The run deleted `{f}`, which the repository had at the "
+                f"run's base. {len(cases)} existing test case(s) whose base "
+                f"form refers to it fail to load on the run's tree (for "
+                f"example {shown_cases}); they can pass only if `{f}` exists "
+                f"again. Does the task ask for `{f}` to be removed?")
     if first.get("kind") == "moved_literal":
         lits: dict[str, dict] = {}
         for _cid, c in rows:
