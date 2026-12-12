@@ -12638,12 +12638,34 @@ about to run; the commit the one record is read and written on):
   `read_from` (its `by`), logged as `<sid>:`, the argv, then `green on
   <sha12> (<by>) — read, not run`. Otherwise an argv that is a check runs
   `_ci_prepare(Path(worktree), [check], st, caps, "settle-exec-<sid>")`
-  just before its first run, inside the same `_leaves_tree_as_found`. On a
-  `pass` verdict every command that ran and passed on its first attempt is
-  kept by `_ci_remember(st, sha, {key: {rc: 0, passed: True, dirty: False,
-  timed_out: False, killed: None, duration_sec, wall_sec}}, "settle-exec
-  <sid>")`; a fail, an environment limit or a pass only a rerun gave writes
-  nothing. `_shell_free_words(command) -> list[str] | None`: the words of a
+  just before its first run, inside the same `_leaves_tree_as_found`. A
+  command that passed on its first run is kept at once, still inside its
+  lock, when `git status --porcelain --untracked-files=no` then shows the
+  tracked tree unchanged, by `_ci_remember(st, sha, {key: {rc: 0, passed:
+  True, dirty: False, timed_out: False, killed: None, duration_sec,
+  wall_sec}}, "settle-exec <sid>")` and `st.save()`, whatever the other
+  commands do; an environment limit or a pass only a rerun gave writes
+  nothing. A fail writes the command's confirmed red (DESIGN §8 *A settle's
+  confirmed red is the command's result on its commit, and one settle
+  measures it*) when B\*'s verdict lists it `confirmed` and every run of it
+  was a measurement (`_settle_run_measured(run)`: `rc` an int other than
+  0, 126 and 127, not `timed_out`, not `_resource_killed(run,
+  run["tail"])`): `_ci_remember(st, sha, {key: {**<the red result already
+  under key, if any>, rc, passed: False, dirty: <tracked files changed
+  after the last run, read before the put-back>, timed_out: False, killed,
+  confirmed_red: <runs>, tail, duration_sec, wall_sec}}, "settle-exec
+  <sid>")`. A kept result under the key with `passed` False, an int
+  `confirmed_red` ≥ 1 and `_ci_run_unmeasured` None is taken without a run:
+  the command's `rc`, `attempts: 0`, `read_from` (its `by`),
+  `confirmed_red`, `tail`; the verdict is `fail`, its `why` `` `<argv>`
+  exited <rc> on <confirmed_red> run(s) on <sha12> (<by>) ``; logged as
+  `<sid>:`, the argv, then `red on <sha12> (<by>), confirmed on <N>
+  run(s) — read, not run`. On a known commit each argv's read, run, B\*
+  and write hold `_settle_command_lock(st, sha, key)` — an `asyncio.Lock`
+  per (run directory, commit, key), one table per event loop
+  (`_SETTLE_COMMAND_LOCKS`, a `WeakKeyDictionary` as `_CONFIRM_LOCKS`) —
+  and the record is read inside it, so a settle that waited reads what the
+  one before it wrote. `_shell_free_words(command) -> list[str] | None`: the words of a
   shell string when `shlex.join` of them is the string itself and
   `_peel_env_prefix` reads no assignment off them, else None.
 - Exit 0 passes. A failure is re-checked by the B\* engine with no side A

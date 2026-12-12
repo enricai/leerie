@@ -115256,6 +115256,35 @@ def _at_measured_ceiling(st: "State") -> bool:
     return isinstance(st.data.get("blt_peak"), dict)
 
 
+# One settle at a time measures a command on a commit (DESIGN §8 *A settle's
+# confirmed red is the command's result on its commit, and one settle
+# measures it*): per event loop, as `_CONFIRM_LOCKS`, a lock per (run
+# directory, commit, the command's record key).
+_SETTLE_COMMAND_LOCKS: ("weakref.WeakKeyDictionary[asyncio.AbstractEventLoop,"
+                        " dict[tuple[str, str, str], asyncio.Lock]]") = (
+    weakref.WeakKeyDictionary())
+
+
+def _settle_command_lock(st: "State", sha: str, key: str) -> asyncio.Lock:
+    """The lock a settle holds while it reads, runs, confirms and records
+    command `key` on commit `sha`, so a settle that waited reads what the
+    one before it recorded. Call from a coroutine."""
+    table = _SETTLE_COMMAND_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    return table.setdefault((str(st.run_dir), sha, key), asyncio.Lock())
+
+
+def _settle_run_measured(run: dict) -> bool:
+    """Whether one of `_settle_by_execution`'s failing runs (a
+    `_run_contained` result) measured its tree, as `_ci_run_unmeasured`
+    reads a run (DESIGN §9 *A merge check's run that gives no measurement
+    is no verdict*): an exit code other than 0, 126 and 127, no timeout,
+    no kill by the container's limits."""
+    rc = run.get("rc")
+    return (isinstance(rc, int) and rc not in (0, 126, 127)
+            and not run.get("timed_out")
+            and not _resource_killed(run, run.get("tail") or ""))
+
+
 @_view_leases()
 async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                                caps: dict, *, sid: str) -> dict:
@@ -115274,9 +115303,15 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     The commit's one record is read first and written after (DESIGN §8 *A
     command's result on a commit is one record, whoever ran it*): an argv
     whose kept result there (`_command_record_id`) is green and left the
-    tracked tree unchanged is not run; one that is a merge check runs that
-    check's prerequisites first, as its CI job does; on a `pass`, each
-    command that passed on its first run is kept (`_ci_remember`).
+    tracked tree unchanged is not run, nor one whose red a settle's B*
+    confirmed there (`confirmed_red`); one that is a merge check runs that
+    check's prerequisites first, as its CI job does; each command that
+    passed on its first run and left the tracked tree unchanged is kept
+    (`_ci_remember`) at once, and the failing command's red when B*
+    confirmed it on runs that each measured the tree. Each argv's read, run, B* and write hold
+    `_settle_command_lock`, so one settle at a time measures a command on a
+    commit (DESIGN §8 *A settle's confirmed red is the command's result on
+    its commit, and one settle measures it*).
 
     Returns and persists (`settled_by_execution[sid]`) `{verdict, why,
     commands, dirty}`; `verdict` is `pass` (every command passed and the
@@ -115344,12 +115379,6 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     at_ceiling = _at_measured_ceiling(st)
     seq = 0
 
-    # The green results the commit's one record already holds, by each
-    # argv's key there (DESIGN §8 *A command's result on a commit is one
-    # record, whoever ran it*), and each command's own first run.
-    kept = _ci_recorded_results(st, record["sha"])
-    first_runs: dict[int, tuple[str, float]] = {}
-
     async def _once(argv: list[str], limit: float) -> dict:
         nonlocal seq
         seq += 1
@@ -115410,54 +115439,138 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                 record["commands"].append(cmd)
                 env = _ci_argv_env(st, argv, blt)
                 key = _command_record_id(st, argv, env)
-                got = kept.get(key)
-                if (isinstance(got, dict) and got.get("passed") is True
-                        and not got.get("dirty")
-                        and _ci_run_unmeasured(got) is None):
-                    # Green, and it left the tracked tree as it was: what a
-                    # settle's pass needs of each command.
-                    cmd.update({"rc": got.get("rc"), "passed": True,
-                                "read_from": got.get("by")})
-                    log(f"  {sid}: `{shlex.join(argv)[:120]}` green on "
-                        f"{str(record['sha'])[:12]} ({got.get('by')}) — "
-                        "read, not run")
-                    continue
-                check = _axis_ci_check(st, shlex.join(argv), env)
-                if check is not None:
-                    # As the gate's CI job runs it: its own prerequisites
-                    # first, in the same put-back as the command.
-                    await _ci_prepare(Path(worktree), [check], st, caps,
-                                      f"settle-exec-{sid}")
-                t_first = time.monotonic()
-                _take(cmd, await _once(argv, timeout))
-                first_runs[len(record["commands"]) - 1] = (
-                    key, round(time.monotonic() - t_first, 3))
-                if not cmd["passed"] and not cmd["environment_limit"]:
-                    # B* with no base side, a required-behaviour check: the
-                    # failure stands unless a rerun passes (DESIGN §9 *Which
-                    # failures are new*); the record is read from the runs.
-                    raised: list[BaseException] = []
+                sha = str(record["sha"] or "")
+                # One settle at a time measures this command on this commit;
+                # the record is read inside the lock, so a settle that
+                # waited reads what the one before it kept (DESIGN §8 *A
+                # settle's confirmed red is the command's result on its
+                # commit, and one settle measures it*). With no commit
+                # nothing is kept, so there is nothing to wait for.
+                async with (_settle_command_lock(st, sha, key) if sha
+                            else contextlib.nullcontext()):
+                    got = _ci_recorded_results(st, sha).get(key)
+                    if (isinstance(got, dict) and got.get("passed") is True
+                            and not got.get("dirty")
+                            and _ci_run_unmeasured(got) is None):
+                        # Green, and it left the tracked tree as it was:
+                        # what a settle's pass needs of each command.
+                        cmd.update({"rc": got.get("rc"), "passed": True,
+                                    "read_from": got.get("by")})
+                        log(f"  {sid}: `{shlex.join(argv)[:120]}` green on "
+                            f"{sha[:12]} ({got.get('by')}) — read, not run")
+                        continue
+                    runs_red = (got.get("confirmed_red")
+                                if isinstance(got, dict) else None)
+                    if (isinstance(runs_red, int) and runs_red >= 1
+                            and got.get("passed") is False
+                            and _ci_run_unmeasured(got) is None):
+                        # A red a settle's B* confirmed on this commit: the
+                        # same question, already answered.
+                        cmd.update({"rc": got.get("rc"),
+                                    "read_from": got.get("by"),
+                                    "confirmed_red": runs_red,
+                                    "tail": str(got.get("tail") or "")})
+                        record["why"] = (
+                            f"`{shlex.join(argv)}` exited {got.get('rc')} "
+                            f"on {runs_red} run(s) on {sha[:12]} "
+                            f"({got.get('by')})")
+                        log(f"  {sid}: `{shlex.join(argv)[:120]}` red on "
+                            f"{sha[:12]} ({got.get('by')}), confirmed on "
+                            f"{runs_red} run(s) — read, not run")
+                        verdict = "fail"
+                        break
+                    check = _axis_ci_check(st, shlex.join(argv), env)
+                    if check is not None:
+                        # As the gate's CI job runs it: its own
+                        # prerequisites first, in the same put-back as the
+                        # command.
+                        await _ci_prepare(Path(worktree), [check], st, caps,
+                                          f"settle-exec-{sid}")
+                    runs: list[dict] = []
+                    t_first = time.monotonic()
+                    runs.append(await _once(argv, timeout))
+                    first_sec = round(time.monotonic() - t_first, 3)
+                    _take(cmd, runs[-1])
+                    if cmd["passed"] and sha:
+                        # Green on its first run, on a committed tree it
+                        # left unchanged: the command's result on this
+                        # commit, kept now, inside the lock, for every
+                        # settle waiting on it, whatever the other commands
+                        # do; a pass only a rerun gave is B*'s verdict on a
+                        # flaky command, not kept as one.
+                        post = await _run_proc(
+                            ["git", *_tree_git_args(worktree), "status",
+                             "--porcelain", "--untracked-files=no"],
+                            cwd=worktree)
+                        if post.returncode == 0 and not post.stdout.strip():
+                            _ci_remember(st, sha, {key: {
+                                "rc": 0, "passed": True, "dirty": False,
+                                "timed_out": False, "killed": None,
+                                "duration_sec": first_sec,
+                                "wall_sec": first_sec}},
+                                f"settle-exec {sid}")
+                            st.save()
+                    if not cmd["passed"] and not cmd["environment_limit"]:
+                        # B* with no base side, a required-behaviour check:
+                        # the failure stands unless a rerun passes (DESIGN
+                        # §9 *Which failures are new*); the record is read
+                        # from the runs.
+                        raised: list[BaseException] = []
 
-                    async def _rerun(left: float, _a=argv, _c=cmd,
-                                     _r=raised) -> set[str] | None:
-                        try:
-                            _take(_c, await _once(_a, min(timeout, left)))
-                        except Exception as e:
-                            # Never a rerun's verdict: it ends the re-check
-                            # and leaves the loop below as it always did.
-                            _r.append(e)
-                            return None
-                        if _c["environment_limit"]:
-                            return None
-                        return set() if _c["passed"] else {"verify"}
-                    await _confirm_new_failures(
-                        ["verify"], None, _rerun, caps,
-                        label=f"settle-exec {sid}", observed="asserted",
-                        stop=lambda _c=cmd, _r=raised: bool(
-                            _r or _c["passed"] or _c["environment_limit"]))
-                    if raised:
-                        raise raised[0]
-                    cmd["resource_affected"] = cmd["passed"]
+                        async def _rerun(left: float, _a=argv, _c=cmd,
+                                         _r=raised,
+                                         _runs=runs) -> set[str] | None:
+                            try:
+                                _runs.append(
+                                    await _once(_a, min(timeout, left)))
+                                _take(_c, _runs[-1])
+                            except Exception as e:
+                                # Never a rerun's verdict: it ends the
+                                # re-check and leaves the loop below as it
+                                # always did.
+                                _r.append(e)
+                                return None
+                            if _c["environment_limit"]:
+                                return None
+                            return set() if _c["passed"] else {"verify"}
+                        bstar = await _confirm_new_failures(
+                            ["verify"], None, _rerun, caps,
+                            label=f"settle-exec {sid}", observed="asserted",
+                            stop=lambda _c=cmd, _r=raised: bool(
+                                _r or _c["passed"] or _c["environment_limit"]))
+                        if raised:
+                            raise raised[0]
+                        cmd["resource_affected"] = cmd["passed"]
+                        if (sha and not cmd["passed"]
+                                and not cmd["environment_limit"]
+                                and "verify" in (bstar.get("confirmed")
+                                                 or [])
+                                and all(_settle_run_measured(r)
+                                        for r in runs)):
+                            # The command's confirmed red on this commit,
+                            # kept for every later settle (DESIGN §8 *A
+                            # settle's confirmed red is the command's result
+                            # on its commit, and one settle measures it*),
+                            # over the red result already kept under its
+                            # key, so a merge check's diagnostics stay.
+                            post = await _run_proc(
+                                ["git", *_tree_git_args(worktree), "status",
+                                 "--porcelain", "--untracked-files=no"],
+                                cwd=worktree)
+                            had = _ci_recorded_results(st, sha).get(key)
+                            _ci_remember(st, sha, {key: {
+                                **(had if isinstance(had, dict)
+                                   and had.get("passed") is False else {}),
+                                "rc": cmd["rc"], "passed": False,
+                                "dirty": (bool(post.stdout.strip())
+                                          if post.returncode == 0 else None),
+                                "timed_out": False,
+                                "killed": runs[-1].get("killed"),
+                                "confirmed_red": len(runs),
+                                "tail": cmd["tail"],
+                                "duration_sec": first_sec,
+                                "wall_sec": first_sec}},
+                                f"settle-exec {sid}")
                 if cmd["environment_limit"]:
                     verdict = "environment_limit"
                     break
@@ -115477,18 +115590,6 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                 record["dirty"] = changed[:20]
                 record["why"] = ("the commands changed tracked files, so "
                                  "they did not verify the committed tree")
-    if verdict == "pass" and record["sha"]:
-        # A command that passed on its first run, on a committed tree left
-        # unchanged, is that command's result on this commit; a pass only a
-        # rerun gave is B*'s verdict on a flaky command, not kept as one.
-        ran = {key: {"rc": 0, "passed": True, "dirty": False,
-                     "timed_out": False, "killed": None,
-                     "duration_sec": sec, "wall_sec": sec}
-               for i, (key, sec) in first_runs.items()
-               if record["commands"][i]["attempts"] == 1
-               and record["commands"][i]["passed"]}
-        if ran:
-            _ci_remember(st, record["sha"], ran, f"settle-exec {sid}")
     if undone["removed"]:
         record["removed_untracked"] = undone["removed"][:20]
     record["verdict"] = verdict

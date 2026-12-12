@@ -24099,9 +24099,12 @@ command passes on exit 0; a command that fails is re-checked under B\*
 The settle needs every command to pass and the worktree's tracked files
 to be unchanged afterwards (a command that rewrites tracked files has not
 verified the tree it ran on). A command whose green result on the commit
-another path already recorded is read, not run, and what the settle runs
-is recorded for the others (§8 *A command's result on a commit is one
-record, whoever ran it*). The verify commands are leerie's own
+another path already recorded is read, not run, and so is one whose red an
+earlier settle confirmed there. What the settle runs is recorded for the
+others, and one settle at a time measures a given command on a given commit
+(§8 *A command's result on a commit is one record, whoever ran it*, *A
+settle's confirmed red is the command's result on its commit, and one
+settle measures it*). The verify commands are leerie's own
 commands in a worker's tree, so they run inside the I2 bracket (§6½) on
 every exit — a pass, a fail, an environment limit, a forbidden argv that
 stops the loop, an exception: a tracked file they changed is put back and
@@ -27525,14 +27528,46 @@ join of those words and sets no variable itself. Otherwise the shell gives
 it a meaning its words alone do not have, and it keeps its own memo. A settle
 by execution runs an argv that is a check as the check's job does: the
 check's prerequisites go first, in the same put-back as the command. It
-takes only a green result that left the tracked tree unchanged, because a
-settle's pass needs both. A red one is measured again for its B\* reruns and
-its output, as an axis measures a red gate. A run that rewrote tracked files
-is measured again so the settle can see that. It
-writes a command's result only when the settle passed and the command
-passed on its first run, on a committed tree it left unchanged. A pass
-that only a rerun gave is B\*'s verdict on a flaky command, and it is not
-recorded as the command's result.
+takes a green result that left the tracked tree unchanged, because a
+settle's pass needs both, and a red one a settle confirmed (below). Any other
+red is measured again for its B\* reruns and its output, as an axis measures
+a red gate. A run that rewrote tracked files is measured again so the settle
+can see that. It writes a command's green result as soon as the command
+passed on its first run and left the committed tree's tracked files
+unchanged, whatever the settle's other commands then do (#1132 below). A
+pass that only a rerun gave is B\*'s verdict on a flaky command, and it is
+not recorded as the command's result.
+
+**A settle's confirmed red is the command's result on its commit, and one
+settle measures it.** *Built 2026-12-12 (#1132; found by a live run's
+telemetry audit).* The record above kept a settle's green but not its red.
+A settle's red is confirmed by B\* with no base side, which asks only
+whether the command fails stably on this commit. Every later settle of the
+same command on the same commit asks the same question again. Measured
+(0.113.282, a TypeScript repository): two split subtasks shared one
+`verify` command and settled on the same commit, then each settled again
+after its re-drive round, which committed nothing. That made 16 runs of the
+command on one commit in eight minutes, all exiting 1: four settles, each a
+first run and three B\* reruns, 29–53 s a run (576 s of runs in all). The
+first two settles started 9 s apart, so neither had written anything when
+the other read.
+**Invariant: a settle's measurement of a command on a commit is taken once.
+One settle at a time measures a given command on a given commit, and every
+other settle that wants it waits and then reads the record. The settle keeps
+its green there before it lets the next one in (above). The record keeps
+a red that the settle's B\* confirmed (every required rerun ran and failed)
+as the command's result there, with the number of runs that confirmed it and
+the output's tail, and a settle reads it as a failure without running
+anything.** A red is kept only when every one of the settle's runs measured
+the tree: an exit code other than 0, 126 or 127, no timeout and no kill by
+the container's limits (§9 *A merge check's run that gives no measurement is
+no verdict*). It records whether the runs left tracked files changed. A red
+the reruns did not confirm (a rerun passed, a run hit the measured ceiling,
+no rerun gave a verdict) is not kept, so the next settle measures again. A
+kept red is written over the red result already under its key, so a merge
+check's diagnostics on that commit stay. Readers that ask another question
+measure a red themselves, as before. The final pass and a round's start ask
+whether the red is new against the base, and an axis needs the output.
 
 **A test file's run on a tree is one measurement of its cases, whoever ran
 it.** *Built 2026-12-10 (#1106; found by a finished-run telemetry audit).*
