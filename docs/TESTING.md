@@ -14899,21 +14899,50 @@ command no check runs is read by the item commands on its commit, with
 converse order runs no settle command (`attempts: 0`, `read_from:
 "item-commands"`,
 `test_an_item_commands_run_is_read_by_a_settle_on_its_commit`); a failed
-settle keeps nothing and the item still runs
-(`test_a_settle_that_failed_keeps_nothing_and_the_item_still_runs`); a kept
+settle keeps its first-run green and its failing command's confirmed red, and
+the items read both
+(`test_a_failed_settle_keeps_its_green_and_its_confirmed_red`, rewritten by
+#1132 below); a kept
 pass that rewrote tracked files is run again by the settle, which fails on what
 it changed (`test_a_kept_pass_that_rewrote_tracked_files_is_run_by_the_settle`);
 the key
 is the check in the check's environment, and otherwise the argv and its
 environment (`test_the_key_carries_the_check_or_the_argv_and_its_environment`);
 and a shell string is its words only when the shell adds nothing
-(`test_a_shell_string_is_its_words_only_when_the_shell_adds_nothing`). On
-origin/main all 6 fail. With settle-exec's write removed, the first test
+(`test_a_shell_string_is_its_words_only_when_the_shell_adds_nothing`). Before
+#975 all 6 failed. With settle-exec's write removed, the first test
 fails; with its read removed, the second fails; with the read's `dirty`
 condition removed, the tracked-files test fails.
 `tests/test_settle_exec_ci_env.py::test_a_verify_argv_a_merge_check_runs_takes_its_environment`
 now settles on a commit past the base, because the baseline's green build on
 the base is read rather than run.
+
+## A settle's confirmed red is the command's result on its commit, and one settle measures it (#1132)
+
+Two split subtasks shared one `verify` command and settled on the same commit,
+then settled again after re-drive rounds that committed nothing: 16 runs of
+the command on one commit, all exiting 1, because settle-exec kept only a
+green result and two concurrent settles each measured before either wrote.
+On the same #678 harness, `tests/test_command_result_one_record.py` pins: a
+failed settle keeps the failing command's confirmed red (`rc`, `passed:
+False`, `confirmed_red: 4`, `dirty: False`, `by`) and the green `build` it ran
+first, clean, and `_passing_command_verdict` reads both without running
+(`test_a_failed_settle_keeps_its_green_and_its_confirmed_red`); a later
+settle on the commit reads the red with no run (`attempts: 0`, `read_from`,
+`confirmed_red`, its `why`)
+(`test_a_confirmed_red_is_read_by_every_later_settle_on_its_commit`); two
+settles of a failing command run together with `asyncio.gather` make 4 runs
+in all, not 8
+(`test_concurrent_settles_of_one_command_on_one_commit_measure_it_once`), and
+of a passing command 1, not 2
+(`test_concurrent_settles_of_a_passing_command_run_it_once`); and a red a
+rerun passed is not kept (`test_a_red_a_rerun_passed_is_not_kept`, a guard
+that also passes on origin/main). On origin/main's `leerie.py` the first four
+fail. With `_settle_command_lock` returning a fresh lock each call, the
+failing-command concurrent test fails; with the in-lock green write
+removed,
+`test_a_settles_pass_is_read_by_the_item_commands_on_its_commit`, the
+failed-settle test and the passing-command concurrent test fail.
 
 ## A test file's run on a tree is one measurement of its cases (#1106)
 
