@@ -25567,22 +25567,48 @@ reads and is one the base form cannot survive without undoing it:
   test reaches in the import graph at the run's tree imports `X` from `M`
   there and did not at the base. The base form passes only if that code
   stops using `X`.
+- **`removed_module`** (#1137): the case is a load failure (`(file failed to
+  load)`, every runner's), and a file the base had that is not a test file
+  is one the run deleted — `git diff -M` reads it `D`, not renamed — and it,
+  or a directory holding it that the run's tree no longer has (a package
+  removed whole), goes by a name that occurs whole (no letter, digit, `_` or
+  `$` either side) both in the runner's failure message and in the base
+  form's text. A file goes by its stem, a directory by its name (`pkg/foo/`
+  by `foo`), and a name some path of the run's tree also goes by
+  (`__init__.py`, `index.ts`) names nothing. The base form passes only if
+  that path exists again. This is how a task that removes dead code meets
+  the tests that tested only that code: in one run, the deleted components'
+  own tests failed to load in their base form (`Failed to resolve import
+  "<the deleted module>"`), 234 cases by the third conformance round. Their
+  load failure named no failing line of the base form, so the contradiction
+  judge (below) was never asked about them and they stayed a regression:
+  every round was told to restore the modules the task required removing,
+  and no round could satisfy both. Asked per removed path, the question is
+  the one the task can answer. The run's own form of such a case is not a
+  case at all (the run usually deleted the test with its subject), so the
+  check of it below is that the path is still gone from the tree measured. A
+  load failure's message is kept with its end as well as its start, since a
+  runner may put the missing module last (pytest's `No module named
+  'pkg.foo'`).
 
-A case may have both. A case with neither is unchanged by this section: the
-rounds that try to keep both, then a person (above), and #379's
+A case may have more than one. A case with none is unchanged by this
+section: the rounds that try to keep both, then a person (above), and #379's
 contradiction judge. That is how K1, K2 and the two-up grid stay regressions
 — no fact names their cause, and none of them is asked.
 
 **One question per cause, not per case.** All of a run's `moved_literal`
-cases are one question, and each `(M, X)` of `mock_missing_export` is one;
-e0d101e3's 272 cases are two questions. The question is a typed intent
+cases are one question, each `(M, X)` of `mock_missing_export` is one, and
+each removed path of `removed_module` is one; e0d101e3's 272 cases are two
+questions. The question is a typed intent
 question (§11 *Intent conflicts are settled with evidence, else asked*,
 source (d)), asked of the `intent_resolver` (opus, high), built by code from
 the facts: for `moved_literal`, "the run moved this user-facing text out of
 production code into the message files" with the literals, the files they
 left and the keys they went to (a bounded sample, and the counts); for
 `mock_missing_export`, the module, the export and the production lines that
-now use it. It asks whether the task asks for that change — not whether the
+now use it; for `removed_module`, the removed path and the cases whose base
+form refers to it, read against the base, where the resolver sees what
+used it. It asks whether the task asks for that change — not whether the
 test may change: a test is never the subject of the question, the run's
 change is. The resolver's answer is applied by code:
 
@@ -25593,7 +25619,9 @@ change is. The resolver's answer is applied by code:
   each moved literal, its reachable code still holds the literal, a key
   whose value in a message file is the literal (whole, or its last dotted
   segment), or another message file's value under such a key (a regex
-  literal: one that matches any of those). A case that passes is listed
+  literal: one that matches any of those). A case whose every cause is
+  `removed_module` is checked only for that: each removed path is still
+  gone from the tree measured. A case that passes is listed
   under *Existing tests changed by this run* as "changed because the task
   changes what it pins", with its cause and the question's id, and does not
   make the run `unconverged`. A case that fails it — deleted, renamed,

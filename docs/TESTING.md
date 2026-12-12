@@ -11956,6 +11956,22 @@ a JSON outside a message directory, and a bracketed path read as a glob are not.
 moved-literal case gets no round and is listed in the PR, and
 `scripts/test-case-facts.cjs`'s `literals` are checked against a real
 `typescript` where one is installed.
+The `removed_module` cause (`tests/test_base_form_removed_module.py`, #1137;
+DESIGN §8 *A broken base-form case whose cause is a change the run made is a
+question first*) runs over real git and the real `_base_form_classify`,
+`_base_form_questions`, `_apply_base_form_rulings`, `_redrive_base_form_notes`
+and `_format_base_form_feedback`; only the intent resolver is stubbed, and no
+committed view is ever built. A run that deleted a JS component with its test
+and a Python package whole: each test's base-form load failure is caused by
+its removed path (the file; the package directory, one question, since
+`__init__.py` names nothing the tree still has), with the question's exact
+text and no case facts read. Open, the cases stay out of the conformer brief
+while a real regression stays in it; `yes` makes them task-required; `no`
+keeps the JS case's restore round. A path back on the commit measured fails
+the run-form check. Not the cause: a renamed module, a deleted test file, a
+case that ran, a message naming no removed path, a longer name containing the
+module's, a test the base did not have. A load failure's row keeps its
+message's end, where pytest names the missing module.
 A kept group that #365's flip rollback later rolls back has its base-form
 attempts read `rolled_back` and its file's `fixed` recomputed from the
 still-kept ones (`_redrive_base_form_unkept`, unit), and the real flip path
