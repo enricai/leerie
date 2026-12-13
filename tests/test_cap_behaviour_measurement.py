@@ -4,8 +4,8 @@ boundary through the code that reads it (DESIGN §9).
 Every cap is overridden to a value that is not its default, so a path that
 ignored the cap would give different numbers. No test waits in real time: the
 gate and the confirm take a fake clock, and the measured commands are stubbed
-at the process boundary. `deps_install_retries` is covered where its test
-already lives, tests/test_ensure_worktree_deps.py.
+at the process boundary. tests/test_ensure_worktree_deps.py also runs
+`deps_install_retries` at its default.
 """
 from __future__ import annotations
 
@@ -234,6 +234,31 @@ def test_a_slow_run_never_raises_the_budget_past_the_ceiling(
         leerie, tmp_path, monkeypatch, [130.0, 190.0, 1.0],
         measurement_budget_floor_sec=100, measurement_budget_max_sec=200)
     assert budgets == [100.0, 195.0, 200.0]
+
+
+# --- install attempts --------------------------------------------------------
+
+@pytest.mark.covers("cap:deps_install_retries")
+@pytest.mark.parametrize("retries", [0, 1, 4])
+def test_a_broken_install_is_attempted_once_plus_its_retries(
+        leerie, tmp_path, monkeypatch, retries):
+    attempts: list[list[str]] = []
+
+    async def broken(cmd, **kw):
+        attempts.append(cmd)
+        raise OSError("boom")
+    monkeypatch.setattr(leerie, "_run_streaming", broken)
+    st = types.SimpleNamespace(
+        run_dir=measure_run_dir(tmp_path, beside=True),
+        state_root=measure_state_root(tmp_path, beside=True),
+        data={"provision": {"recipe": [
+            {"kind": "install", "command": ["pnpm", "install"]}]}},
+        save=lambda: None)
+    got = [asyncio.run(leerie._ensure_worktree_deps(
+        str(tmp_path), st, _caps(leerie, deps_install_retries=retries),
+        log_path=None, verbosity="quiet")) for _ in range(retries + 4)]
+    assert got == [False] * (retries + 4)
+    assert len(attempts) == 1 + retries
 
 
 # --- the coverage ratchet ----------------------------------------------------
