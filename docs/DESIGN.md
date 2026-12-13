@@ -5421,7 +5421,12 @@ or nowhere.** It is constructed in three parts.
    confined code wrote take the same walk and refuse a link or a FIFO
    (`_read_beneath`); removals and chmods likewise (`_unlink_beneath`,
    `_remove_beneath`, `_add_dir_bits_beneath`, which reaches each directory
-   through an `O_PATH` descriptor). A directory of leerie's own layout
+   through an `O_PATH` descriptor). A walk over a whole tree — giving its
+   directories their bits before a removal, copying it — takes each entry
+   one step from its parent's descriptor, never again from the anchor: each
+   entry reached from the anchor makes the walk cost entries × depth, and
+   one removal of a tree's private temporary directory spent 644 s, 443 of
+   them on CPU, re-opening the same parents. A directory of leerie's own layout
    found as a link or a file — a measurement's `reports/`, a tree's stores —
    is removed and made a directory (`_mkdir_private`).
 3. *A checkout of committed code is confined code's too.* A set's files, a

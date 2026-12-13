@@ -10608,6 +10608,20 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   module classifies every function that uses a raw write primitive
   (primitives, leerie-only, confined), and the converted sites use none.
   The real-sandbox cases skip where the host cannot build a sandbox.
+- `tests/test_tree_walks_are_linear.py` (6 tests; DESIGN §6 *Leerie never
+  writes through a path confined code shaped*, issue #1171): a walk over a
+  whole tree takes each entry one step from its parent's descriptor, never
+  again from the anchor. Each counts the `os.open` calls on a chain 200
+  deep against a linear bound (8 per level): `_rmtree_owned` of a
+  read-only chain whose first directory has no read bit removes it all (origin/main:
+  20502 opens); `_restore_write_bits` gives a read-only untracked chain
+  its bits back (20504); `_copytree_beneath`, plain and confined, copies
+  every file with its mode and every link as a link and drops exactly what
+  `ignore` names given the source's own path (20911 and 41823). A link in
+  a removed tree leaves the directory it names untouched, and a link on
+  the way to a confined copy's source refuses it.
+  `tests/test_leerie_reads_never_follow_links.py`'s raw-read rule counts
+  `os.fwalk` as a listing, as it does `os.walk`.
 - `tests/test_cgroup_broker_descriptor.py` (7 tests; DESIGN §6 *No leerie
   service is reachable by a path from a process it does not serve*, review
   round 21 isolation R3): the real `scripts/cgroup-broker.py --spawn`
