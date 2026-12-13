@@ -17210,3 +17210,73 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `check:an-independent-semantic-judge-is-the-secondary-layer-for-the` | `tests/test_enforcement_checks_isolation.py::test_judge_alone_rejects_a_plan_the_floor_passes`<br>`tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_short_circuits_when_not_prescribed_returns_plans_unchanged` |
 | `check:on-violation-the-plan-is-not-silently-accepted-or-silently` | `tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_exhaustion_dies`<br>`tests/test_phase_adherence_gate.py::test_low_adherence_triggers_replan_then_converges` |
 | `check:language-to-json-natural-language-interpretation-is-never-regex` | `tests/test_protocol_markup_guard.py::test_claude_p_reprompts_a_leaked_answer_and_returns_the_clean_retry`<br>`tests/test_protocol_markup_guard.py::test_claude_p_returns_a_clean_answer_on_the_first_attempt` |
+
+## Failure-mode scenarios (`tests/scenarios/`)
+
+Whole runs of the real `main()` over a synthetic repository, pinning leerie's
+four failure modes (DESIGN §14 *The verdict ledger*). Only the `claude` CLI is
+scripted (`scripted_claude.py`, answers keyed by worker type and call order);
+a host with no `mise` gets a stub that installs nothing, since the projects pin
+no toolchain.
+`synthetic_repos.py` builds one Python and one `node:test` project;
+`harness.py` runs them and reads `run-report.json`, `verdicts.ndjson`,
+`commands.ndjson` and `rounds.ndjson`. `test_harness.py`,
+`test_scripted_claude.py` and `test_synthetic_repos.py` test the harness
+itself. The scenarios need Landlock and skip without it.
+
+One run costs tens of CPU seconds, so a file starts its runs side by side and
+its wall time depends on the host's free CPUs: on a loaded host (load 25-35 on
+5 CPUs) the mode 1-3 files took 90-175 s each and the mode 4 file about 60 s.
+
+### Mode 1, false done (`test_false_done.py`)
+
+`test_a_run_never_reports_done_over_an_undelivered_item`; each pair's workers
+claim the same success, and only leerie's measurement differs.
+
+| Scenario (runs) | Guards | Inverse | Issue class |
+| --- | --- | --- | --- |
+| `check_fails` | a required command that fails on the shipped tree overrides the judge's `met` | `check_passes`: `done` | code settles the item (#702, #827) |
+| `own_tests_skip` | a subtask whose own new test was skipped is not `complete` | `own_tests_run`: `done` | tests that did not run are no evidence (#1135) |
+| `merge_check_red` | a delivered change that turns a merge check red is not `done` | `merge_check_green`: `done` | red repository check (#931) |
+
+### Mode 2, never converging (`test_never_converging.py`)
+
+`test_repair_loops_close_what_they_can_and_keep_settled_verdicts`.
+
+| Scenario (runs) | Guards | Inverse | Issue class |
+| --- | --- | --- | --- |
+| `unattempted` | a re-drive target the worker did not attempt is asked once more | `claimed`: not asked again | handing is not attempting (#1088, #1002) |
+| `claimed` | an unchanged tree keeps its verdict, with no new judge calls | `unattempted`: a changed tree gets a new one | verdict reopened on the same tree (#883, #925, #1066) |
+| `broke_once` | a repair round that breaks a passing test is rolled back and a later round closes the item | `broke_always`: the item stays open | breaking repair round (#892, #1023) |
+
+### Mode 3, false no-work (`test_false_no_work.py`)
+
+| Scenario (runs) | Guards | Inverse | Issue class |
+| --- | --- | --- | --- |
+| `test_no_work_only_where_the_task_is_done`: `disputed` / `confirmed` | a classifier's already-done claim ends a run only when the no-work judge confirms it, with the reader's git verbs | `confirmed`: `no_work` | unchecked no-work claim (#961) |
+| same test: `disputed` / `noop` | an implementer that commits nothing for an unmet item is not settled complete, whatever the satisfied probe says | `noop`: `no_work` | empty delivery settled (#679) |
+| same test: `dropped` | the satisfied probe's correct drop never runs the subtask | the planned runs above | plan-time drop |
+| `test_a_failing_python_probe_refutes_no_work` (xfail) | a falsifier probe that fails refutes a no-work claim | `confirmed` and `dropped` | executed check on no work (#1056) |
+
+### Mode 4, needless tests (`test_needless_tests.py`)
+
+Three runs (`unchanged`, `kept`, `relocked`), made once per session and shared
+between xdist workers.
+
+| Test | Guards | Inverse | Issue class |
+| --- | --- | --- | --- |
+| `test_later_checks_of_an_unchanged_tree_read_the_recorded_result` | later rounds read the tree's one measurement | `test_a_changed_tree_is_measured_again` | recorded result re-run (#1089, #1106) |
+| `test_a_moved_tree_with_the_same_lockfile_is_not_installed_again` | install reused while its inputs are unchanged | `test_a_changed_lockfile_is_installed_again` | reinstall (#805, #810, #829, #889) |
+| `test_a_merge_check_that_is_an_axis_command_is_not_run_beside_it` | one command on one commit is measured once | `test_a_merge_check_that_differs_from_the_axis_command_is_run` | duplicate measurement (#975, #1132, #955) |
+| `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` (xfail) | a result follows the tree, not the commit | none | same class |
+
+### Defects the scenarios expose (strict xfail)
+
+- **A Python falsifier probe is never confirmed.** The case's facts are read
+  only by the TypeScript AST script (`scripts/test-case-facts.cjs`, which
+  answers `case_not_found` for a `.py` file), so a false no-work claim on a
+  Python repository stands over a probe that fails under B*.
+- **CI parity re-runs a gate command on an identical tree.** A merge check's
+  result is keyed by commit, so the final pass re-runs a command the lint axis
+  already measured on the same tree under the subtask's commit (the merge
+  commit differs).

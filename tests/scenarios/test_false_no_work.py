@@ -200,11 +200,17 @@ def test_no_work_only_where_the_task_is_done(leerie, tmp_path):
     _check_satisfied_drop(records["dropped"])
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+class _ProbeIgnored(Exception):
+    """The known defect, and nothing else: a run that did not finish must not
+    pass as the expected failure."""
+
+
+@pytest.mark.xfail(strict=True, raises=_ProbeIgnored, reason=(
     "defect: a falsifier probe written in Python is never confirmed, because "
     "its case is read only by the TypeScript AST script "
     "(scripts/test-case-facts.cjs: case_not_found), so a false no-work claim "
-    "on a Python repository stands over a probe that fails under B*"))
+    "on a Python repository stands over a probe that fails under B*. "
+    "See docs/TESTING.md."))
 def test_a_failing_python_probe_refutes_no_work(leerie, tmp_path):
     """#1056's hazard: the falsifier is the executed check on a no-work
     claim, at the run's start and at the satisfied probe's drop. The inverses
@@ -223,5 +229,7 @@ def test_a_failing_python_probe_refutes_no_work(leerie, tmp_path):
         if record.unanswered or not _asked(record, "falsifier"):
             pytest.fail(f"{name}: the falsifier was not reached: "
                         f"{record.unanswered}")
-    for name, record in records.items():
-        assert record.outcome != "no_work", (name, _no_work(record))
+    ignored = {name: _no_work(record) for name, record in records.items()
+               if record.outcome == "no_work"}
+    if ignored:
+        raise _ProbeIgnored(ignored)

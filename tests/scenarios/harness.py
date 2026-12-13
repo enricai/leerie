@@ -1,5 +1,7 @@
-"""Drive leerie's real `main()` over a synthetic repository, with only the
-`claude` CLI scripted, and read back the run's own records.
+"""Drive leerie's real `main()` over a synthetic repository, with the
+`claude` CLI scripted, and read back the run's own records. A host with no
+`mise` gets a stub that installs nothing: the synthetic projects pin no
+toolchain.
 
 `run_leerie` pins the state root beneath the test's `tmp_path`, installs
 `scripted_claude`, and returns a `RunRecord`. `one_subtask_script` is the
@@ -17,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import pickle
+import shutil
 import sys
 import traceback
 from collections.abc import Mapping, Sequence
@@ -95,6 +98,13 @@ class RunRecord:
         return [(c["key"], c["error"]) for c in self.calls if c["error"]]
 
 
+def _stub_mise(bin_dir: Path) -> None:
+    """A `mise` in `bin_dir` with no tool to install and none to report."""
+    stub = bin_dir / "mise"
+    stub.write_text('#!/bin/sh\nif [ "$1" = ls ]; then echo "{}"; fi\n')
+    stub.chmod(0o755)
+
+
 def _ndjson(path: Path) -> list[dict]:
     if not path.is_file():
         return []
@@ -125,13 +135,15 @@ def run_leerie(leerie, monkeypatch, tmp_path: Path, repo: SyntheticRepo,
             if name.startswith("LEERIE_") and name not in _KEPT_ENV:
                 m.delenv(name)
         m.setenv("LEERIE_STATE_DIR", str(state_root))
-        m.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
+        m.setattr(leerie, "_CURRENT_RUN_ID", None)
         if one_sample:
             for cap in [c for c in leerie.DEFAULT_CAPS
                         if c.endswith("_samples")]:
                 m.setitem(leerie.DEFAULT_CAPS, cap, 1)
         stub = fake_claude_on_path(tmp_path, m)
         scripted_claude.install(stub, leerie, script)
+        if shutil.which("mise") is None:
+            _stub_mise(stub.parent)
         m.chdir(repo.path)
         m.setattr(sys, "stdout", sys.stdout)
         m.setattr(sys, "stderr", sys.stderr)

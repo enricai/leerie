@@ -9,6 +9,10 @@ and `run-report.json`. Three runs serve every scenario, started side by side.
 """
 from __future__ import annotations
 
+import fcntl
+import os
+import pickle
+
 import pytest
 
 from tests.conftest import run_git_cwd_first_stdout
@@ -106,9 +110,22 @@ _RECORDS: dict[str, harness.RunRecord] = {}
 
 @pytest.fixture
 def records(leerie, monkeypatch, tmp_path_factory):
-    """The three runs, made once per test process. Function-scoped so that the
-    autouse fixtures of `conftest.py` are in place when they run."""
-    if not _RECORDS:
+    """The three runs, made once per test session, xdist workers included.
+    Function-scoped so that the autouse fixtures of `conftest.py` are in place
+    when they run."""
+    if _RECORDS:
+        return _RECORDS
+    # An xdist worker's base temp lies beneath the session's.
+    session = tmp_path_factory.getbasetemp()
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        session = session.parent
+    shared = session / "needless-records.pickle"
+    # A second worker waits here for the first one's runs.
+    with open(f"{shared}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if shared.is_file():
+            _RECORDS.update(pickle.loads(shared.read_bytes()))
+            return _RECORDS
         # One re-drive round is enough to read an unchanged tree again.
         monkeypatch.setitem(leerie.DEFAULT_CAPS, "subtask_redrive_rounds", 1)
         root = tmp_path_factory.mktemp("needless")
@@ -118,6 +135,7 @@ def records(leerie, monkeypatch, tmp_path_factory):
             repo, script = make(root / name)
             runs[name] = {"repo": repo, "script": script, "args": _ARGS}
         _RECORDS.update(harness.run_together(leerie, root, runs))
+        shared.write_bytes(pickle.dumps(_RECORDS))
     return _RECORDS
 
 
