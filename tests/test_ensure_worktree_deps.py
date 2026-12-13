@@ -255,6 +255,7 @@ def test_measure_installs_once_across_repeated_rounds(
     assert len(installs) == 1
 
 
+@pytest.mark.covers("cap:deps_install_retries")
 def test_a_failing_install_is_retried_a_bounded_number_of_times(
         leerie, st, streaming, tmp_path):
     """A broken install is retried once per later measurement, but only
