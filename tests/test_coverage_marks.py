@@ -109,6 +109,74 @@ def test_a_mark_it_cannot_read_raises(tmp_path, source):
         _collect(tmp_path, source)
 
 
+@pytest.mark.parametrize("source, live", [
+    ("@pytest.mark.skip", False),
+    ("@pytest.mark.skip(reason='later')", False),
+    ("@pytest.mark.skipif(True, reason='x')", False),
+    ("@pytest.mark.skipif(sys.platform == 'x', reason='x')", True),
+    ("@pytest.mark.xfail", False),
+    ("@pytest.mark.xfail(strict=True)", False),
+    ("@pytest.mark.xfail(reason='')", False),
+    ("@pytest.mark.xfail(reason='x', run=False)", False),
+    ("@pytest.mark.xfail(strict=True, reason='a real defect')", True),
+])
+def test_live_only_drops_disabled_tests(tmp_path, source, live):
+    (tmp_path / "test_synthetic.py").write_text(
+        f"import pytest, sys\n{source}\n"
+        "@pytest.mark.covers('cap:a')\ndef test_a():\n    pass\n")
+    assert set(coverage_marks.collect(tmp_path)) == {"cap:a"}
+    assert set(coverage_marks.collect(tmp_path, live_only=True)) == (
+        {"cap:a"} if live else set())
+
+
+def test_live_only_follows_module_class_param_and_body_skips(tmp_path):
+    (tmp_path / "test_module.py").write_text(textwrap.dedent("""
+        import pytest
+        pytestmark = pytest.mark.skip
+        @pytest.mark.covers("cap:module")
+        def test_a():
+            pass
+    """))
+    (tmp_path / "test_rest.py").write_text(textwrap.dedent("""
+        import pytest
+        @pytest.mark.skip
+        class TestOff:
+            @pytest.mark.covers("cap:class")
+            def test_a(self):
+                pass
+
+        @pytest.mark.covers("cap:body")
+        def test_b():
+            pytest.skip("x")
+
+        @pytest.mark.parametrize("v", [
+            pytest.param(1, marks=[pytest.mark.skip,
+                                   pytest.mark.covers("cap:off-case")]),
+            pytest.param(2, marks=pytest.mark.covers("cap:on-case")),
+        ])
+        def test_c(v):
+            pass
+    """))
+    assert set(coverage_marks.collect(tmp_path, live_only=True)) == {
+        "cap:on-case"}
+
+
+def test_doc_rows_reads_only_the_map_section():
+    text = ("x\n## Entry-to-test map\n\n| `cap:a` | `t::b`<br>`t::a` |\n"
+            "## Later\n| `cap:z` | `t::z` |\n")
+    assert coverage_marks.doc_rows(text) == {"cap:a": ["t::a", "t::b"]}
+
+
+@pytest.mark.parametrize("text, message", [
+    ("## Other\n", "no '## Entry-to-test map'"),
+    ("\n## Entry-to-test map\n| `cap:a` | `t` |\n| `cap:a` | `t` |\n",
+     "two rows"),
+])
+def test_unusable_map_raises(text, message):
+    with pytest.raises(ValueError, match=message):
+        coverage_marks.doc_rows(text)
+
+
 def test_the_real_tests_dir_is_readable():
     coverage_marks.collect()
 

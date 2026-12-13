@@ -16239,6 +16239,13 @@ that names no check goes in `CHECK_EXEMPTIONS` with its reason.
 After adding a cap, schema or check, write the behaviour test, mark it, and
 add its row here.
 
+Three guards fail otherwise: `tests/test_every_cap_has_behaviour_test.py`,
+`tests/test_every_schema_has_validation_test.py` and
+`tests/test_every_enforcement_check_has_test.py`. Each fails on an entry
+with no live test (an unconditional skip, or an xfail with no reason, does
+not count), on a mark naming no entry, and on a row here that differs from
+the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
+
 
 ### Caps
 

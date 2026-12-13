@@ -4,7 +4,8 @@ A behaviour test declares what it executes with
 `@pytest.mark.covers("cap:<name>" | "schema:<name>" | "check:<key>")`.
 This module reads those marks from the test files (`collect`) and derives
 the entries that exist from the code and the design doc (`expected_entries`),
-so a guard can compare the two sets in both directions.
+so a guard can compare the two sets in both directions (`coverage_gaps`,
+`doc_drift`, `stale_exemptions`).
 """
 from __future__ import annotations
 
@@ -110,10 +111,47 @@ def _elements(node: ast.expr) -> list[ast.expr]:
     return list(node.elts) if isinstance(node, (ast.List, ast.Tuple)) else [node]
 
 
+def _disables(mark: ast.expr) -> bool:
+    """Whether `mark` stops a test from proving anything: an unconditional
+    skip, or an xfail that gives no reason or never runs the test."""
+    func = mark.func if isinstance(mark, ast.Call) else mark
+    args = mark.args if isinstance(mark, ast.Call) else []
+    keywords = ({k.arg: k.value for k in mark.keywords}
+                if isinstance(mark, ast.Call) else {})
+
+    def literal(node: ast.expr | None, default: object) -> object:
+        if node is None:
+            return default
+        return node.value if isinstance(node, ast.Constant) else node
+
+    if _is_mark(func, "skip"):
+        return True
+    if _is_mark(func, "skipif"):
+        condition = literal(args[0] if args else keywords.get("condition"), None)
+        return condition is True
+    if _is_mark(func, "xfail"):
+        return (not literal(keywords.get("reason"), "")
+                or literal(keywords.get("run"), True) is False)
+    return False
+
+
+def _body_skips(stmt: ast.stmt) -> bool:
+    """A `pytest.skip(...)` statement directly in a test's body."""
+    return any(
+        isinstance(line, ast.Expr) and isinstance(line.value, ast.Call)
+        and isinstance(line.value.func, ast.Attribute)
+        and line.value.func.attr == "skip"
+        and isinstance(line.value.func.value, ast.Name)
+        and line.value.func.value.id == "pytest"
+        for line in getattr(stmt, "body", []))
+
+
 class _FileCollector:
-    def __init__(self, rel_path: str, found: dict[str, set[str]]) -> None:
+    def __init__(self, rel_path: str, found: dict[str, set[str]],
+                 live: dict[str, set[str]]) -> None:
         self.rel_path = rel_path
         self.found = found
+        self.live = live
         self.read: set[ast.AST] = set()
 
     def _entries(self, expr: ast.expr) -> list[str]:
@@ -129,26 +167,31 @@ class _FileCollector:
         self.read.add(expr.func)
         return values
 
-    def _decorator_entries(self, decorator: ast.expr) -> list[str]:
+    def _decorator_entries(
+            self, decorator: ast.expr) -> list[tuple[str, bool]]:
+        """(entry, whether its own `pytest.param` case is disabled)."""
         if not (isinstance(decorator, ast.Call)
                 and _is_mark(decorator.func, "parametrize")):
-            return self._entries(decorator)
+            return [(entry, False) for entry in self._entries(decorator)]
         # Marks on individual cases: pytest.param(..., marks=...).
         argvalues = decorator.args[1:2] + [
             k.value for k in decorator.keywords if k.arg == "argvalues"]
-        entries: list[str] = []
+        entries: list[tuple[str, bool]] = []
         for value in argvalues:
             for case in _elements(value):
                 if not isinstance(case, ast.Call):
                     continue
                 for keyword in case.keywords:
                     if keyword.arg == "marks":
-                        for mark in _elements(keyword.value):
-                            entries += self._entries(mark)
+                        marks = _elements(keyword.value)
+                        off = any(_disables(mark) for mark in marks)
+                        for mark in marks:
+                            entries += [(e, off) for e in self._entries(mark)]
         return entries
 
     def walk(self, body: list[ast.stmt], prefix: str,
-             inherited: list[str], own: list[str]) -> int:
+             inherited: list[str], own: list[str],
+             disabled: bool = False) -> int:
         """Attribute the marks to the tests in `body`; return how many
         there are. `own` are the marks written on this class or module."""
         tests = 0
@@ -158,6 +201,7 @@ class _FileCollector:
                             for t in stmt.targets)):
                 for mark in _elements(stmt.value):
                     own = own + self._entries(mark)
+                    disabled = disabled or _disables(mark)
 
         for stmt in body:
             if isinstance(stmt, ast.ClassDef):
@@ -168,37 +212,47 @@ class _FileCollector:
                 continue
             if not is_test:
                 continue  # a mark here stays unread and is reported
-            marks: list[str] = []
+            marks: list[tuple[str, bool]] = []
             for decorator in stmt.decorator_list:
                 marks += self._decorator_entries(decorator)
+            off = (disabled or _body_skips(stmt)
+                   or any(_disables(d) for d in stmt.decorator_list))
             node_id = f"{prefix}::{stmt.name}"
             if isinstance(stmt, ast.ClassDef):
-                tests += self.walk(stmt.body, node_id, inherited + own, marks)
+                tests += self.walk(stmt.body, node_id, inherited + own,
+                                   [entry for entry, _ in marks], off)
             else:
                 tests += 1
-                for entry in inherited + own + marks:
+                for entry, case_off in (
+                        [(e, False) for e in inherited + own] + marks):
                     self.found.setdefault(entry, set()).add(node_id)
+                    if not (off or case_off):
+                        self.live.setdefault(entry, set()).add(node_id)
         if own and not tests:
             raise ValueError(
                 f"{prefix}: covers mark {own} applies to no test written here")
         return tests
 
 
-def collect(tests_dir: Path = TESTS_DIR) -> dict[str, list[str]]:
+def collect(tests_dir: Path = TESTS_DIR,
+            live_only: bool = False) -> dict[str, list[str]]:
     """entry -> sorted node ids of the tests marked as covering it.
 
     Reads `test_*.py` directly under `tests_dir`. A node id names the test
     function, without a parameter suffix, including for a mark on one
     `pytest.param` case. A `covers` mark written where this cannot attribute
     it to a test raises, so none is silently dropped.
+
+    `live_only` leaves out tests that are skipped or xfail without a reason.
     """
     found: dict[str, set[str]] = {}
+    live: dict[str, set[str]] = {}
     for path in sorted(tests_dir.glob("test_*.py")):
         source = path.read_text(encoding="utf-8")
         if "covers" not in source:
             continue
         tree = ast.parse(source, filename=str(path))
-        collector = _FileCollector(f"{tests_dir.name}/{path.name}", found)
+        collector = _FileCollector(f"{tests_dir.name}/{path.name}", found, live)
         collector.walk(tree.body, collector.rel_path, [], [])
         unread = sorted(node.lineno for node in ast.walk(tree)
                         if _is_mark(node, "covers")
@@ -208,4 +262,49 @@ def collect(tests_dir: Path = TESTS_DIR) -> dict[str, list[str]]:
                 f"{collector.rel_path}: covers mark on line(s) {unread} is not "
                 "on a test function, test class, pytestmark or a pytest.param "
                 "written inside parametrize")
-    return {entry: sorted(ids) for entry, ids in sorted(found.items())}
+    chosen = live if live_only else found
+    return {entry: sorted(ids) for entry, ids in sorted(chosen.items())}
+
+
+def coverage_gaps(prefix: str, expected: set[str], marked: set[str],
+                  live: set[str]) -> tuple[list[str], list[str]]:
+    """(entries with no live test, marks naming no entry) for one family.
+    `prefix` is `cap:`, `schema:` or `check:`."""
+    return (sorted(e for e in expected - live if e.startswith(prefix)),
+            sorted(m for m in marked - expected if m.startswith(prefix)))
+
+
+def doc_rows(testing_text: str) -> dict[str, list[str]]:
+    """entry -> node ids, as the tables under `## Entry-to-test map` list
+    them."""
+    _, found, section = testing_text.partition("\n## Entry-to-test map\n")
+    if not found:
+        raise ValueError("no '## Entry-to-test map' heading")
+    rows: dict[str, list[str]] = {}
+    for line in section.split("\n## ")[0].splitlines():
+        row = re.match(r"\| `((?:cap|schema|check):[^`]+)` \|(.*)\|$", line)
+        if not row:
+            continue
+        entry, cell = row.groups()
+        if entry in rows:
+            raise ValueError(f"{entry} has two rows")
+        rows[entry] = sorted(re.findall(r"`([^`]+)`", cell))
+    return rows
+
+
+def doc_drift(prefix: str, rows: dict[str, list[str]],
+              collected: dict[str, list[str]]) -> list[str]:
+    """The entries of one family whose documented tests are not the
+    collected ones, a missing or extra row included."""
+    return sorted(e for e in set(rows) | set(collected)
+                  if e.startswith(prefix) and rows.get(e) != collected.get(e))
+
+
+def stale_exemptions(design_text: str,
+                     exemptions: dict[str, str] | None = None) -> list[str]:
+    """Exemptions that name no §12 key or give no reason."""
+    if exemptions is None:
+        exemptions = CHECK_EXEMPTIONS
+    keys = set(section12_keys(design_text))
+    return sorted(k for k, why in exemptions.items()
+                  if k not in keys or not why.strip())
