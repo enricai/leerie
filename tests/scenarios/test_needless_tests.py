@@ -5,7 +5,7 @@ command leaves one record*).
 Each claim is paired with its inverse: a changed tree is measured again, a
 changed lockfile is installed again, a command that differs from the recorded
 one is run. All values come from the run's `commands.ndjson`, `rounds.ndjson`
-and `run-report.json`. Four runs serve every scenario, started side by side.
+and `run-report.json`. Three runs serve every scenario, started side by side.
 """
 from __future__ import annotations
 
@@ -45,11 +45,6 @@ def _unchanged_tree(tmp_path):
     # The re-drives settle more often than a delivering run does.
     script["satisfied_probe"] *= 3
     return repo, script
-
-
-def _changed_tree(tmp_path):
-    repo = build_repo(tmp_path / "repo", "python")
-    return repo, harness.one_subtask_script(repo)
 
 
 def _with_merge_check(tmp_path, ci_command: str):
@@ -102,14 +97,16 @@ def _changed_lockfile(tmp_path):
     return repo, script
 
 
-_RUNS = {"unchanged": _unchanged_tree, "changed": _changed_tree,
-         "kept": _kept_lockfile, "relocked": _changed_lockfile}
+_RUNS = {"unchanged": _unchanged_tree, "kept": _kept_lockfile,
+         "relocked": _changed_lockfile}
+# Neither writes a command record, and each run costs tens of CPU seconds.
+_ARGS = (*harness.SKIP_ACCEPTANCE, "--skip-repo-map", "--skip-smoke")
 _RECORDS: dict[str, harness.RunRecord] = {}
 
 
 @pytest.fixture
 def records(leerie, tmp_path_factory):
-    """The four runs, made once per test process. Function-scoped so that the
+    """The three runs, made once per test process. Function-scoped so that the
     autouse fixtures of `conftest.py` are in place when they run."""
     if not _RECORDS:
         root = tmp_path_factory.mktemp("needless")
@@ -117,7 +114,7 @@ def records(leerie, tmp_path_factory):
         for name, make in _RUNS.items():
             (root / name).mkdir()
             repo, script = make(root / name)
-            runs[name] = {"repo": repo, "script": script}
+            runs[name] = {"repo": repo, "script": script, "args": _ARGS}
         _RECORDS.update(harness.run_together(leerie, root, runs))
     return _RECORDS
 
@@ -168,7 +165,7 @@ def test_later_checks_of_an_unchanged_tree_read_the_recorded_result(records):
 
 def test_a_changed_tree_is_measured_again(records):
     """The inverse: the same command, once on each of the two trees."""
-    record = records["changed"]
+    record = records["kept"]
     assert record.outcome == "done", record.report["outcome_reasons"]
     base, final = _tests(record)
     assert base["identity"] == final["identity"]
