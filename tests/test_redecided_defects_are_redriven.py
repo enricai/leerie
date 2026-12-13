@@ -149,8 +149,12 @@ def test_a_defect_found_only_on_the_moved_tree_is_driven_not_left(
     nothing open, so before this rule it ended with no round, and the
     re-decision after it made the run `unconverged` on that one defect."""
     w, wk, m, e = _world(leerie, tmp_path, monkeypatch,
-                         [GOOD_B, FILLER, NEW["quote"]], first_review=[])
-    _commit(w, "src/c.ts", "export const c = 1;\n", "later step")
+                         [GOOD_B, FILLER, GOOD_N], first_review=[])
+    # The later step writes NEW's line, so the review of the moved tree is
+    # the first to read it (DESIGN §9 *A review made again on a later tree
+    # judges only code that changed*; #1148).
+    _commit(w, "src/b.ts", "\n".join([GOOD_B, FILLER, NEW["quote"]]) + "\n",
+            "later step")
     _restamp(w)
     # The pass is clean; the review of the moved tree finds NEW.
     wk.reviews += [[dict(NEW)], []]

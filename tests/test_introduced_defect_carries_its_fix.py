@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 
-from tests.test_defect_standing_from_shipped_tree import _reported
+from tests.test_defect_standing_from_shipped_tree import _reported, _restamp
 from tests.test_redecided_defects_are_redriven import (
     FILLER, GOOD_B, GOOD_N, LATE, NEW, _commit, _pass_and_redrive, _world)
 
@@ -154,8 +154,15 @@ def test_a_new_defect_in_lines_no_group_wrote_carries_none(
     it; the review then finds NEW in a line the pass wrote. No kept group
     wrote it, so its note names no author."""
     w, wk, m, e = _world(leerie, tmp_path, monkeypatch,
-                         [LATE["quote"], FILLER, NEW["quote"]],
+                         [LATE["quote"], FILLER, GOOD_N],
                          first_review=[dict(LATE)])
+    # A step after the first review, before the pass, writes NEW's line, so
+    # the review of a later tree is the first to read it (DESIGN §9 *A
+    # review made again on a later tree judges only code that changed*;
+    # #1148).
+    _commit(w, "src/b.ts", "\n".join([LATE["quote"], FILLER, NEW["quote"]])
+            + "\n", "later step")
+    _restamp(w)
     wk.fixes[LATE["explanation"]] = lambda: _commit(
         w, "src/b.ts", "\n".join([GOOD_B, FILLER, NEW["quote"]]) + "\n",
         "s2: late fixed")

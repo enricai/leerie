@@ -35,6 +35,8 @@ LATE = {"item_id": None, "kind": "bug", "path": "src/b.ts", "line_start": 1,
 EMPTY = {"item_id": None, "kind": "bug", "path": "src/b.ts", "line_start": 2,
          "line_end": 2, "quote": "export const e = 0; // EMPTY_CRASH",
          "item_span_quote": None, "explanation": "an empty list crashes"}
+# What the first review's draft of a line carries beyond the finding's quote.
+DRAFT = "/* first draft */"
 NEW = {"item_id": None, "kind": "bug", "path": "src/b.ts", "line_start": 3,
        "line_end": 3, "quote": "export const n = -1; // OFF_BY_ONE",
        "item_span_quote": None, "explanation": "found on the shipped tree"}
@@ -163,6 +165,18 @@ class Workers:
         return [c for c in self.calls if c["sid"] == sid]
 
 
+def _rewrite_empty_line(w) -> None:
+    """A later step rewrites EMPTY's line and keeps its defect, so a review
+    of the tree it leaves reads that line afresh (DESIGN §9 *A review made
+    again on a later tree judges only code that changed*; #1148)."""
+    text = (w.staging / "src/b.ts").read_text()
+    assert EMPTY["quote"] in text
+    _commit(w, "src/b.ts", text.replace(EMPTY["quote"],
+                                        f"{EMPTY['quote']} // reformatted"),
+            "later: EMPTY's line reformatted, its defect kept")
+    _restamp(w)
+
+
 def _restamp(w) -> None:
     """Final detection read the tree the branch now holds (as finalize
     re-reads it), so only the defect logic differs between cases."""
@@ -196,8 +210,13 @@ def _run(leerie, tmp_path, monkeypatch, *, lines: list[str],
     wk.resolve = resolve
     models = {t: "sonnet" for t in leerie.WORKER_TYPES}
     efforts = {t: None for t in leerie.WORKER_TYPES}
-    _commit(w, "src/b.ts", LATE["quote"] + "\n" + EMPTY["quote"] + "\n",
-            "s2: b")
+    # The first review reads a draft of each line that the later step
+    # rewrites, so a later review's finding on a line `lines` holds is on
+    # code changed since the first review read it, not a re-read of it
+    # (DESIGN §9 *A review made again on a later tree judges only code that
+    # changed*; #1148).
+    _commit(w, "src/b.ts", f"{LATE['quote']} {DRAFT}\n"
+            f"{EMPTY['quote']} {DRAFT}\n", "s2: b")
     wk.reviews.append([dict(LATE), dict(EMPTY)])
     assert asyncio.run(leerie._run_pr_review(
         w.dir, w.st, w.caps, models, efforts))["n_verified"] == 2

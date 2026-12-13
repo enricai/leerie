@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import tests.test_defect_standing_from_shipped_tree as H
 from tests.test_defect_standing_from_shipped_tree import (
-    FIXED_BOTH, _commit, _restamp, _run)
+    FIXED_BOTH, _run)
 from tests.test_standing_defect_same_finding_settled import (
     ITEM, SHIPPED, _kinds, _redecide, _round, _world)
 
@@ -110,8 +110,9 @@ def test_restated_again_on_a_later_tree_the_set_does_not_grow(
     wk.rejudge = _linked(leerie, 1)
     wk.resolve = "yes"
     first = _redecide(leerie, w, m, e)["residual_defects"]
-    _commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
-    _restamp(w)
+    # The line is rewritten, its defect kept, so the next review's finding
+    # on it is read afresh, not the earlier review's re-read (#1148).
+    H._rewrite_empty_line(w)
     wk.reviews.append([dict(SHIPPED)])
     # The standing set is now the last record's: `defect-0`.
     wk.rejudge = _linked(leerie, 0)

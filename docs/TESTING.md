@@ -2593,6 +2593,44 @@ has now expect only `prs-0`, and `tests/test_final_defects_of_the_shipping_tree.
 set-aside fixture, a `verified` finding with an empty quote no review can
 make, quotes `return 1` on line 2 of the shipped `src.py`.
 
+### A review made again on a later tree judges only code that changed (#1148)
+
+`tests/test_review_rerun_judges_only_changed_code.py` (7 tests) pins DESIGN
+§9 *A review made again on a later tree judges only code that changed*: the
+real `_run_pr_review` and `_run_shipping_pr_review` over a real run
+repository and real commits, then `_shipped_review_new_findings`; only
+`claude_p` is stubbed. Paths covered: a re-read of the first review's lines in
+other words and other bounds is not new while a finding on a line the commit
+changed is; lines moved by an edit above them are still unchanged; lines a
+commit rewrote are read afresh; a finding an intermediate shipped review
+raised is not new again after a commit that left its lines alone; a file no
+earlier review saw is new; at several repositories each finding is checked
+in the repository it names, between that repository's commits in the two
+epochs (unchanged there: not new; changed: new; a repository neither epoch
+lists: new). The first, second and fourth, and the several-repository case
+with `a`'s lines unchanged, fail on `origin/main` (its exact-text comparison
+with the first review counts each re-read as new) and with the
+earlier-review check disabled (mutation); the rest pass on both, holding the
+rule to unchanged code.
+
+Fixtures whose shipped-review "new" finding was a re-read of lines the first
+review had read unchanged now write those lines after the first review: the
+`tests/test_defect_standing_from_shipped_tree.py` `_run` harness's first
+review reads a draft of each line (`DRAFT`) that the later step rewrites, and
+its `_rewrite_empty_line` rewrites EMPTY's line, defect kept, where a test
+needs a second shipped review to raise it again
+(`tests/test_set_aside_restating_standing_defect_one_row.py`,
+`tests/test_standing_defect_incorrect_adjudicated.py`); NEW's line is written
+by the later step in `tests/test_redecided_defects_are_redriven.py`,
+`tests/test_redecision_change_is_handed.py`,
+`tests/test_redecision_run_case_change_is_handed.py` and
+`tests/test_introduced_defect_carries_its_fix.py`.
+`tests/test_standing_defect_same_finding_settled.py`'s
+`test_a_later_reread_of_the_decided_finding_reopens_nothing` replaces the
+test that relied on the re-read coming back as `prs-0` to link a decided
+finding: on a tree that left its lines alone, the re-read is not shown,
+nothing is asked again, and the defect set stays its one row.
+
 ### A defect's location is typed, never read out of its words (#770)
 
 `tests/test_standing_defect_typed_location.py` pins DESIGN §9 *A defect's
