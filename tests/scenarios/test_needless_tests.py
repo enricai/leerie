@@ -228,13 +228,21 @@ def test_a_merge_check_that_differs_from_the_axis_command_is_run(records):
     assert (axis["rc"], check["rc"]) == (0, 0)
 
 
-@pytest.mark.xfail(strict=True, reason=(
+class _RanAgain(Exception):
+    """The known defect, and nothing else: a run that failed some other way
+    must not pass as the expected failure."""
+
+
+@pytest.mark.xfail(strict=True, raises=_RanAgain, reason=(
     "CI parity keys a check's result by commit: the final pass re-runs a "
     "gate command the lint axis already measured on the identical tree of "
     "the subtask's commit (the merge commit differs). See docs/TESTING.md."))
 def test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again(records):
     record = records["kept"]
+    assert record.outcome == "done", record.report["outcome_reasons"]
     final_tree = _tests(record)[-1]["tree"]
     runs = [c for c in record.commands
             if c["tree"] == final_tree and _text(c) == _LINT]
-    assert len(runs) == 1, [(c["purpose"], c["label"]) for c in runs]
+    assert runs
+    if len(runs) > 1:
+        raise _RanAgain([(c["purpose"], c["label"]) for c in runs])
