@@ -17,6 +17,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_delivery_redrive import DEFECT, World
 from tests.test_redrive_added_test_breach_early import (CASE,
@@ -128,6 +130,7 @@ def test_a_leak_is_given_back_in_the_round_and_the_round_is_kept(
     assert leerie._decide_outcome(w.st, any_commits=True) == "done"
 
 
+@pytest.mark.covers("cap:commit_breach_reasks")
 def test_a_leak_kept_is_rolled_back_with_nothing_measured(
         leerie, tmp_path, monkeypatch):
     w = _world(leerie, tmp_path, monkeypatch)

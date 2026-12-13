@@ -22,6 +22,8 @@ and its re-ask (told apart by `resume_session`). Synthetic placeholders
 only."""
 from __future__ import annotations
 
+import pytest
+
 from tests.test_solution_defect_driven_once import (
     CASE, DEFECT_NOTE, _key, _world)
 
@@ -56,6 +58,7 @@ def _two_groups(leerie, tmp_path, monkeypatch):
                   file="src/elsewhere.ts")
 
 
+@pytest.mark.covers("cap:untried_target_reasks")
 def test_an_untried_defect_is_reasked_then_handed_to_the_next_group(
         leerie, tmp_path, monkeypatch):
     """The issue's shape: group 0 commits something and answers the defect

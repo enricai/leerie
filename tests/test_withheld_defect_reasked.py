@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_base_form_redrive import _world
 from tests.test_delivery_redrive import CONTROL
@@ -102,6 +104,7 @@ def test_a_withheld_defect_fix_is_reasked_and_its_break_adjudicated(
     assert len(rec["rounds"]) == 1
 
 
+@pytest.mark.covers("cap:withheld_probe_reasks")
 def test_a_reask_that_still_withholds_ends_on_the_bound(
         leerie, tmp_path, monkeypatch):
     """Bounded: a re-ask that commits nothing again is not asked again."""
