@@ -439,7 +439,7 @@ def test_a_failed_clone_falls_back_to_a_worktree(leerie, tmp_path,
         st, wt, own, writer="acceptance_writer") == "worktree"
     assert "detached worktree" in capsys.readouterr().out
     assert _git(wt, "rev-parse", "HEAD") == own
-    leerie._remove_acceptance_checkout(st, wt)
+    asyncio.run(leerie._remove_acceptance_checkout(st, wt))
     assert not wt.exists()
 
 

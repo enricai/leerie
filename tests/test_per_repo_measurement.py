@@ -482,7 +482,9 @@ def test_a_view_whose_provider_moved_is_not_kept(leerie, two_repos, tmp_path,
     monkeypatch.setattr(leerie, "_install_keys", install_keys)
     monkeypatch.setattr(leerie, "_move_view",
                         lambda *_a: moved.append(_a[2]) or True)
-    monkeypatch.setattr(leerie, "_kept_teardown", lambda *_a: None)
+    async def _no_teardown(*_a) -> None:
+        return None
+    monkeypatch.setattr(leerie, "_kept_teardown", _no_teardown)
     monkeypatch.setattr(leerie, "_persist_kept_install", lambda *_a: None)
     monkeypatch.setattr(leerie, "_worktree_add_detached_async", add)
     _fresh_install_memos(leerie, monkeypatch)
@@ -646,9 +648,9 @@ def test_a_removed_tree_lets_its_link_views_go(leerie, two_repos, tmp_path,
         if remove == "_forget_installs":
             fn(removed)
         elif remove == "_kept_teardown":
-            fn(tmp_path / "run-repo.git", removed)
+            asyncio.run(fn(tmp_path / "run-repo.git", removed))
         else:
-            fn(st, removed)
+            asyncio.run(fn(st, removed))
         asyncio.run(leerie._drop_unheld_link_views(st))
     assert not gone.exists() and kept.is_dir()
     assert leerie._LINK_ENV == {}
@@ -667,32 +669,6 @@ def test_a_link_command_installs_from_a_private_copy_of_the_view(
         "[project]\nname = 'core'\n")
     assert not (src / ".git").exists()
     assert "unverified_links" not in lt.st.data
-
-
-def test_no_coroutine_reads_provider_tips_on_the_event_loop():
-    # `_provider_tips` runs git: a coroutine hands it to a thread (the
-    # function as an argument of `asyncio.to_thread`), never calls it.
-    import ast
-    src = (Path(__file__).resolve().parent.parent / "orchestrator"
-           / "leerie.py").read_text()
-    names = {"_tips_for_tree", "_provider_tips", "_run_branch_tips"}
-    called, handed = [], []
-    for fn in ast.walk(ast.parse(src)):
-        if not isinstance(fn, ast.AsyncFunctionDef):
-            continue
-        for c in ast.walk(fn):
-            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) \
-                    and c.func.id in names:
-                called.append(fn.name)
-            if isinstance(c, ast.Call) and any(
-                    isinstance(a, ast.Name) and a.id in names
-                    for a in c.args):
-                handed.append(fn.name)
-    assert called == []
-    # A committed view reads none itself: it is put at its tip by the
-    # kept-tree move (`_reuse_or_rebuild_kept_tree`; #1127).
-    assert {"_ensure_worktree_deps",
-            "_reuse_or_rebuild_kept_tree"} <= set(handed)
 
 
 # --- review round 3 (lane R3): link records per tree, tips, grants --------

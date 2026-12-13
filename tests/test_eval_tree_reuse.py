@@ -207,7 +207,7 @@ def test_the_tree_is_forgotten_when_torn_down(leerie, env):
     _status, wt = _prepare(leerie, st, caps, a)
     key = os.path.realpath(wt)
     assert key in leerie._KEPT_INSTALLS and key in leerie._KEPT_TREES
-    leerie._kept_teardown(leerie._run_repo(st), wt)
+    asyncio.run(leerie._kept_teardown(leerie._run_repo(st), wt))
     assert not wt.exists()
     assert key not in leerie._KEPT_INSTALLS
     assert key not in leerie._KEPT_TREES

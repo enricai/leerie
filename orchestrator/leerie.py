@@ -79,7 +79,7 @@ from collections.abc import (AsyncIterator, Awaitable, Callable, Collection,
                              Sequence)
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import NamedTuple, NoReturn, TextIO
+from typing import NamedTuple, NoReturn, TextIO, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # tenacity is imported lazily inside claude_p() (its sole use site), not at
@@ -7789,7 +7789,8 @@ class _DescendantTracker:
     async def _poll_loop(self) -> None:
         try:
             while not self._stopped:
-                descendants = _enumerate_descendants(self._leader_pid)
+                descendants = await _off_loop(_enumerate_descendants,
+                                              self._leader_pid)
                 self._observe(descendants)
                 # Publish to the zombie reaper's allowlist (DESIGN §6 *Zombie
                 # reaping*). These PIDs are observed descendants of a worker
@@ -7819,7 +7820,7 @@ class _DescendantTracker:
                                 _PID_REAP_CRITICAL_AGE_SEC
                                 if cur / mx >= _PID_REAP_CRITICAL_WATER
                                 else _PID_REAP_MIN_AGE_SEC)
-                            candidates = _reparented_orphans(
+                            candidates = await _off_loop(_reparented_orphans,
                                 self._seen, min_age)
                             for pid in candidates:
                                 recheck = _cgroup_stat(self._cgroup_sid)
@@ -7866,7 +7867,8 @@ class _DescendantTracker:
         if self._task is not None:
             # One final snapshot to catch anything spawned since the
             # last poll cycle (still cheap — one `ps` call).
-            self._observe(_enumerate_descendants(self._leader_pid))
+            self._observe(await _off_loop(_enumerate_descendants,
+                                          self._leader_pid))
             # Fire-and-forget cancel: the poll loop notices `_stopped`
             # at its next iteration and exits cleanly. We don't `await`
             # the cancelled task here because doing so would block at
@@ -7935,7 +7937,7 @@ async def _terminate_proc_tree(proc: asyncio.subprocess.Process) -> None:
     leader_pgid = proc.pid  # PGID == PID when spawned with start_new_session=True
     # Pass 1: enumerate descendants while parent is still alive (PPID chain
     # intact), then signal everything we found AND the leader's PG.
-    descendants = _enumerate_descendants(leader_pid)
+    descendants = await _off_loop(_enumerate_descendants, leader_pid)
     try:
         os.killpg(leader_pgid, signal.SIGTERM)
     except (ProcessLookupError, PermissionError, OSError):
@@ -7955,7 +7957,7 @@ async def _terminate_proc_tree(proc: asyncio.subprocess.Process) -> None:
         # `exited_cleanly` — the leader may be reaped but its detached
         # grandchildren are not in its PGID, so its exit doesn't take them
         # with it.
-        survivors = _enumerate_descendants(leader_pid)
+        survivors = await _off_loop(_enumerate_descendants, leader_pid)
         try:
             os.killpg(leader_pgid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
@@ -8845,32 +8847,11 @@ def _worktree_add_detached(st: "State", wt: Path, rev: str, *,
 async def _worktree_add_detached_async(st: "State", wt: Path, rev: str, *,
                                        repo: Path | None = None
                                        ) -> subprocess.CompletedProcess:
-    """`_worktree_add_detached` off the event loop: its lock wait (up to
-    `_WORKTREE_ADD_LOCK_WAIT_SEC`) and the checkout would otherwise stall
-    every worker's watchdog and stream reader (review r2 L3). Cancelled, it
-    still returns only once the add has: a thread cannot be cancelled, so
-    the add runs to its end whatever the caller does, and a caller's
-    teardown of `wt` that ran first would find nothing and leave the tree
-    the add then makes (DESIGN §6 *Never a repository-global git
-    operation*)."""
-    loop = asyncio.get_running_loop()
-    # A future, not a task: nothing but this function waits on it, and
-    # shutting the loop down cancels every task. `asyncio.wait` never
-    # cancels what it waits on.
-    add = loop.run_in_executor(None, functools.partial(
-        contextvars.copy_context().run, _worktree_add_detached, st, wt, rev,
-        repo=repo))
-    cancelled: asyncio.CancelledError | None = None
-    while not add.done():
-        try:
-            await asyncio.wait({add})
-        except asyncio.CancelledError as e:
-            cancelled = cancelled or e
-    if cancelled is not None:
-        if not add.cancelled():
-            add.exception()     # the cancellation is what the caller gets
-        raise cancelled
-    return add.result()
+    """`_worktree_add_detached` off the event loop (DESIGN §14 *Nothing
+    waits on the event loop's thread*): cancelled, it returns only once the
+    add has, so a caller's teardown of `wt` never runs before the add makes
+    the tree (DESIGN §6 *Never a repository-global git operation*)."""
+    return await _off_loop(_worktree_add_detached, st, wt, rev, repo=repo)
 
 
 def _prune_leerie_worktrees(leerie_root: Path | str) -> None:
@@ -9019,17 +9000,17 @@ async def _rmtree_fallback_and_prune(worktree: Path, leerie_dir: Path) -> None:
     fallback for a worktree git's remove left behind, then re-prune stale
     registrations.
 
-    to_thread: this is reached concurrently for every subtask in a wave
-    under `gather`, and _prune_leerie_worktrees is synchronous (two
-    subprocess calls). Measured at ~16 ms, so the mean cost is negligible
+    Off the loop (`_off_loop`): this is reached concurrently for every
+    subtask in a wave under `gather`, and _prune_leerie_worktrees is
+    synchronous (two subprocess calls). Measured at ~16 ms, so the mean cost is negligible
     -- but each call carries a 10 s timeout, and a git that blocks would
     stall the whole loop for it."""
     if worktree.exists():
         try:
-            _rmtree_owned(worktree)
+            await _off_loop(_rmtree_owned, worktree)
         except OSError:
             pass
-    await asyncio.to_thread(_prune_leerie_worktrees, leerie_dir)
+    await _off_loop(_prune_leerie_worktrees, leerie_dir)
 
 
 def _forget_installs(tree: Path) -> None:
@@ -9209,8 +9190,8 @@ async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> No
         # Its tree repository goes too, untaken: the branch is deleted, and the
         # retry's tree is made afresh from the run repository (DESIGN §6 *A
         # repository per committing tree (I6)*).
-        await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
-                                worktree.name, take=False)
+        await _off_loop(_drop_tree_repo, Path(leerie_dir),
+                        worktree.name, take=False)
 
 
 async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
@@ -9232,9 +9213,9 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
         # (I6)*). A take that fails keeps both.
         if (_run_tree_repos(Path(leerie_dir))
                 / worktree.name / "HEAD").is_file():
-            if await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir),
-                                       worktree.name, take=True):
-                await asyncio.to_thread(_rmtree_owned, worktree)
+            if await _off_loop(_drop_tree_repo, Path(leerie_dir),
+                               worktree.name, take=True):
+                await _off_loop(_rmtree_owned, worktree)
             return
         try:
             await _run_proc(["git", "--git-dir",
@@ -9303,7 +9284,7 @@ async def _make_peer_views(st: "State", leerie_dir: Path, sid: str,
         view = _peer_view_path(run_dir, alias, sid)
         if not (have.get(alias) == view and view.is_dir()
                 and await _branch_head_sha(str(view)) == tip):
-            await asyncio.to_thread(_remove_peer_view, run_dir, alias, view)
+            await _off_loop(_remove_peer_view, run_dir, alias, view)
             add = await _worktree_add_detached_async(st, view, tip, repo=repo)
             if add.returncode != 0:
                 die(f"the view of {alias} for {sid} cannot be made: `git "
@@ -9359,7 +9340,7 @@ async def _release_settled_trees(sid: str, leerie_dir: Path,
     disk the integration prune or the run's cleanup gets back."""
     tree = _subtask_worktree_path(leerie_dir, sid)
     try:
-        await asyncio.to_thread(_drop_peer_views, Path(leerie_dir), sid, tree)
+        await _off_loop(_drop_peer_views, Path(leerie_dir), sid, tree)
         if result.get("status") == "complete":
             await _prune_subtask_worktree(sid, leerie_dir)
             if not tree.exists():
@@ -14884,6 +14865,36 @@ def resolve_heal_success_threshold(repo_root: Path,
     return HEAL_SUCCESS_THRESHOLD_DEFAULT
 
 
+_T = TypeVar("_T")
+
+
+async def _off_loop(fn: Callable[..., _T], /, *args: object,
+                    **kwargs: object) -> _T:
+    """`fn(*args, **kwargs)` in the loop's executor, in a copy of the
+    caller's context: the one way a coroutine reaches work that waits
+    (DESIGN §14 *Nothing waits on the event loop's thread*). A thread cannot
+    be cancelled, so a cancelled caller still returns only once the thread
+    has: what the caller holds for the work (the execution lock, a tree it
+    tears down) never ends before the work does."""
+    loop = asyncio.get_running_loop()
+    # A future, not a task: nothing but this function waits on it, and
+    # shutting the loop down cancels every task. `asyncio.wait` never
+    # cancels what it waits on.
+    fut = loop.run_in_executor(None, functools.partial(
+        contextvars.copy_context().run, fn, *args, **kwargs))
+    cancelled: asyncio.CancelledError | None = None
+    while not fut.done():
+        try:
+            await asyncio.wait({fut})
+        except asyncio.CancelledError as e:
+            cancelled = cancelled or e
+    if cancelled is not None:
+        if not fut.cancelled():
+            fut.exception()     # the cancellation is what the caller gets
+        raise cancelled
+    return fut.result()
+
+
 async def _run_proc(cmd: list[str], *, cwd: str | None = None,
                    timeout: float | None = None,
                    env: dict[str, str] | None = None,
@@ -15349,14 +15360,11 @@ async def _command_facts(cwd: str | None,
 
 def _command_facts_sync(cwd: str | None,
                         sandbox: HeldOutSandbox | None) -> dict:
-    """`_command_facts` for a synchronous spawner, which may run on the
-    event loop's own thread: on a private loop in a helper thread, in a
-    copy of the caller's context, whose declarations (`_command_install`)
-    a helper thread would not otherwise see."""
-    ctx = contextvars.copy_context()
-    with concurrent.futures.ThreadPoolExecutor(1) as ex:
-        return ex.submit(ctx.run, asyncio.run,
-                         _command_facts(cwd, sandbox)).result()
+    """`_command_facts` for a synchronous spawner, which a coroutine reaches
+    only off the loop (DESIGN §14 *Nothing waits on the event loop's
+    thread*): on a loop of its own in the caller's thread, whose context
+    carries the caller's declarations (`_command_install`)."""
+    return asyncio.run(_command_facts(cwd, sandbox))
 
 
 # What stands, in a command's identity, for a location leerie put into its
@@ -15632,7 +15640,7 @@ async def _run_streaming(
             if _COMMANDS_RECORD_RUN is not None:
                 facts = await _command_facts(cwd, sandbox)
             if reads_of is not None:
-                watch = await asyncio.to_thread(_watch_reads, reads_of)
+                watch = await _off_loop(_watch_reads, reads_of)
                 if watch is not None:
                     asyncio.get_running_loop().add_reader(
                         watch.fd, lambda w=watch: _drain_reads(w)
@@ -15667,7 +15675,7 @@ async def _run_streaming(
             _close_fd(gate_r)
             if cgroup_sid is not None:
                 try:
-                    refused = await asyncio.to_thread(
+                    refused = await _off_loop(
                         _cgroup_enroll, cgroup_sid, proc.pid)
                 except BaseException:
                     _release_spawn_gate(gate_w, run=False)
@@ -15942,7 +15950,7 @@ REPO_PR_BASES_ENV = "LEERIE_REPO_PR_BASES"
 _REPO_ALIAS_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 # The repository the current context acts on (`_bound_repo`). A context
-# variable, so each asyncio task and `asyncio.to_thread` call keeps its own.
+# variable, so each asyncio task and `_off_loop` call keeps its own.
 _BOUND_REPO: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "leerie_bound_repo", default=None)
 
@@ -16611,7 +16619,7 @@ def _branch_commit_for_tree(tree: str | Path, name: str) -> str:
 
 
 async def _branch_commit_for_tree_async(tree: str | Path, name: str) -> str:
-    return await asyncio.to_thread(_branch_commit_for_tree, tree, name)
+    return await _off_loop(_branch_commit_for_tree, tree, name)
 
 
 def _drop_tree_repo(run_dir: Path, name: str, *, take: bool,
@@ -16635,7 +16643,7 @@ def _drop_tree_repo(run_dir: Path, name: str, *, take: bool,
 
 
 async def _take_tree_branch_async(tree: str | Path) -> str | None:
-    return await asyncio.to_thread(_take_tree_branch, tree)
+    return await _off_loop(_take_tree_branch, tree)
 
 
 async def _take_after_worker(cwd: str | Path) -> None:
@@ -16648,14 +16656,14 @@ async def _take_after_worker(cwd: str | Path) -> None:
     counted against it. Settings that still differ stop the run: leerie
     could not then read the tree through its own."""
     try:
-        done = await asyncio.to_thread(_restore_settings, cwd)
+        done = await _off_loop(_restore_settings, cwd)
     except OSError as e:
         done = []
         log(f"  could not put leerie's git settings back in {cwd}: {e}")
     if done:
         log(f"  put leerie's git settings back in {cwd} "
             f"({', '.join(done)}): the worker changed its tree's repository")
-    left = await asyncio.to_thread(_settings_dirt, cwd)
+    left = await _off_loop(_settings_dirt, cwd)
     if left:
         die(f"leerie cannot read {cwd} through its own git settings: "
             f"{'; '.join(left)} (DESIGN §8 *The settings are leerie's*)")
@@ -17144,7 +17152,7 @@ async def _ensure_run_repo_or_die(st: "State") -> Path:
     """`_ensure_run_repo` off the event loop (the first fetch copies the
     working branch's history), dying on failure."""
     try:
-        return await asyncio.to_thread(_ensure_run_repo, st)
+        return await _off_loop(_ensure_run_repo, st)
     except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
         die(f"the run's own repository under "
             f"{_operator_path(_run_repo_path(Path(st.run_dir)))}: {e}\n"
@@ -17155,7 +17163,7 @@ async def _ensure_run_repo_or_die(st: "State") -> Path:
 
 async def _refresh_run_repo_base_or_die(st: "State", where: str) -> str:
     try:
-        return await asyncio.to_thread(_refresh_run_repo_base, st)
+        return await _off_loop(_refresh_run_repo_base, st)
     except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
         die(f"{where}: could not refresh the run's repository from yours: {e}")
         raise  # unreachable: die() exits
@@ -17628,7 +17636,7 @@ async def _base_tree_sha(repo_root: str, st: "State") -> str:
     the working branch's tree under the other branch's sha, and a later
     advance of the working branch would never invalidate them (DESIGN §6,
     §12 L4)."""
-    ref = await asyncio.to_thread(_working_branch_ref, repo_root, st)
+    ref = await _off_loop(_working_branch_ref, repo_root, st)
     if ref is not None:
         try:
             r = await _run_proc(["git", *_tree_git_args(repo_root), "rev-parse", "--verify", "--quiet",
@@ -17682,14 +17690,14 @@ async def _ensure_planning_worktree(st: "State") -> str:
         st.save()
         # After the reset, not before: `git clean -fd` would remove anything
         # staged by a previous call.
-        _stage_worktree_extras(st, path)
+        await _off_loop(_stage_worktree_extras, st, path)
         return path
     for alias in _repo_aliases():
         with _bound_repo(alias):
             path = await _ensure_planning_tree(st)
             st.data.setdefault("planning_worktrees", {})[alias] = path
             st.save()
-            _stage_worktree_extras(st, path)
+            await _off_loop(_stage_worktree_extras, st, path)
     return _judgment_cwd(st)
 
 
@@ -17749,7 +17757,7 @@ async def _snapshot_repo_state(repo_root: str) -> dict:
 
     # Untracked entries from the one listing (DESIGN §8 *One ignore rule*),
     # a wholly untracked directory as `dir/`, as status would show it.
-    u_args, u_env = await asyncio.to_thread(
+    u_args, u_env = await _off_loop(
         functools.partial(_untracked_cmd, repo_root, directory=True))
     u = await _run_proc(["git", *u_args], env=u_env)
     if u.returncode != 0:
@@ -18008,7 +18016,7 @@ async def _assert_checkout_unchanged(st: "State", phase: str, *,
     if not st.data.get("stop_on_repo_change"):
         warned = record.setdefault("repo_change_warned", {})
         root = Path(st.repo_root)
-        fps = {d: await asyncio.to_thread(_delta_fingerprint, root, d)
+        fps = {d: await _off_loop(_delta_fingerprint, root, d)
                for d in deltas}
         if isinstance(warned, list):
             # Written by an earlier build that kept only the delta strings;
@@ -19033,7 +19041,7 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
     # Nothing else reaps them: a paused or died run keeps a full checkout
     # plus node_modules per subtask for as long as its directory exists.
     try:
-        reap = await asyncio.to_thread(
+        reap = await _off_loop(
             _reap_idle_worktrees, leerie_dir.parent, leerie_dir.name)
         if reap["reaped"] or reap["bytes"]:
             log(f"preflight: reaped the worktrees of {len(reap['reaped'])} "
@@ -19047,7 +19055,7 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
         log(f"preflight: worktree reap skipped ({type(e).__name__}: {e})")
     # The launchers' logs, by the same idle bound (DESIGN §6 *A launcher's
     # logs go with the same retention*). Never raises.
-    logs = await asyncio.to_thread(_reap_launcher_logs,
+    logs = await _off_loop(_reap_launcher_logs,
                                    _checked_state_root(st))
     if logs["removed"] or logs["errors"]:
         log(f"preflight: removed {logs['removed']} launcher log(s) idle >= "
@@ -19074,7 +19082,7 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
     #    *live* model call (auth + a turn), not for skipping local CLI sanity
     #    checks. Without this, a stale CLI fails the smoke test with a cryptic
     #    'unknown option' that tells the user nothing actionable.
-    _check_claude_cli_version()
+    await _off_loop(_check_claude_cli_version)
 
     # 5. gh CLI preflight moved to the host launcher (DESIGN §6
     #    *Finalization*). The launcher checks `gh auth status` + origin
@@ -19092,13 +19100,14 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
         # directories, by one builder*): the orchestrator's own `TMPDIR`
         # (`_use_run_tmp`) is outside its grant, and the CLI stops at
         # start when it cannot make `$TMPDIR/claude-<uid>`.
-        smoke_env = _confined_cli_env(leerie_dir, "smoke")
+        smoke_env = await _off_loop(_confined_cli_env, leerie_dir, "smoke")
         cmd = _contained_claude_argv(
             schema=SMOKE_SCHEMA, allowed_tools=SMOKE_TOOLS,
             max_turns=SMOKE_MAX_TURNS, model=model, prompt=SMOKE_PROMPT,
             # Confined below, so its settings are a confined worker's,
             # from the run's template its configuration was made from.
-            settings=_confined_cli_settings(None, run_dir=leerie_dir,
+            settings=await _off_loop(_confined_cli_settings,
+                                     None, run_dir=leerie_dir,
                                             repo_root=None),
             settings_only=True)
         # An EMPTY cwd, not the repo. This validates the CLI, not the
@@ -19160,7 +19169,7 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
             die(f"the smoke-test working directory {smoke_cwd} is a symlink "
                 f"(to {os.path.realpath(smoke_cwd)}); refusing to run the "
                 "smoke test in it. Remove it and re-run.")
-        grants = _worker_grants(run_dir=leerie_dir, state={},
+        grants = await _off_loop(_worker_grants, run_dir=leerie_dir, state={},
                                 state_root=_checked_state_root(st),
                                 schema_key="smoke", cwd=smoke_cwd,
                                 allowed_tools=SMOKE_TOOLS,
@@ -19186,7 +19195,7 @@ async def preflight(leerie_dir: Path, verbosity: str = VERBOSITY_DEFAULT,
         except WorkerError as e:
             die(f"claude -p smoke test failed: {e}")
         finally:
-            _rmtree_owned(Path(smoke_env["TMPDIR"]))
+            await _off_loop(_rmtree_owned, Path(smoke_env["TMPDIR"]))
         # No cleanup: the directory is empty by construction (SMOKE_TOOLS
         # allows only Read, and four real probe runs left theirs empty), and
         # two runs sharing one state root share this path — an rmtree here
@@ -20566,7 +20575,8 @@ async def _recursive_decompose(
     # executeStepWithHealing) is tier-2 line-window split even if it would have
     # scored well-fit; one within the cap is a leaf. Depth cap still bounds it.
     if subtask.get("owned_region") and depth < max_depth:
-        region_children = _subfile_split(subtask, repo_root, max_span)
+        region_children = await _off_loop(_subfile_split,
+                                          subtask, repo_root, max_span)
         if region_children:
             leaves: list[dict] = []
             for child in region_children:
@@ -20693,7 +20703,7 @@ async def _recursive_decompose(
     # whole-file splitter below cannot break one file. Checked first; falls
     # through to the file-count fork when it returns no children (not a
     # candidate, or already small enough). Deterministic — no worker spawn.
-    subfile_children = _subfile_split(
+    subfile_children = await _off_loop(_subfile_split,
         subtask, repo_root,
         caps.get("subfile_split_max_span",
                  DEFAULT_CAPS["subfile_split_max_span"]))
@@ -29798,7 +29808,7 @@ def _cgroup_request(payload: str, timeout: float = 5.0) -> str:
     """Send one request to the cgroup broker and return its response line
     (without trailing newline). The request is one message on the broker's
     descriptor, carrying a fresh socket the response comes back on, so
-    concurrent requests (from `asyncio.to_thread`) never share a reply and
+    concurrent requests (from `_off_loop`) never share a reply and
     one that times out leaves nothing behind for the next. Raises OSError
     if the broker is unreachable or the round-trip fails."""
     ctrl = _CGROUP_BROKER
@@ -30540,7 +30550,7 @@ async def _rotate_oauth_token_or_raise(
     refusals: dict[str, RateLimitedExit] = {}
     while True:
         others = [t for t in oauth_tokens if t not in limited]
-        ranked = await asyncio.to_thread(_rank_tokens, others, cache_sec)
+        ranked = await _off_loop(_rank_tokens, others, cache_sec)
         winner = ranked[0] if ranked else None
         winner_probe = (_TOKEN_PROBE_CACHE.get(
             _token_fingerprint(winner), (None, 0.0))[0]
@@ -30665,7 +30675,7 @@ async def _select_active_oauth_token(st: "State", caps: dict) -> None:
         return
     cache_sec = caps.get("token_probe_cache_sec",
                           DEFAULT_CAPS["token_probe_cache_sec"])
-    ranked = await asyncio.to_thread(_rank_tokens, tokens, cache_sec)
+    ranked = await _off_loop(_rank_tokens, tokens, cache_sec)
     winner = ranked[0]
     result = _TOKEN_PROBE_CACHE.get(_token_fingerprint(winner), (None, 0.0))[0]
     if result is not None:
@@ -32182,12 +32192,16 @@ async def _reader_repo_acquire(dest: Path, cwd: str | Path,
                                commits: list[str]) -> None:
     """Hold `dest` for one reader call: made by the first holder, shared by
     every call on the same tree and commits while one holds it. Raises
-    WorkerError when it cannot be made, holding nothing."""
+    WorkerError when it cannot be made, holding nothing. An entry whose
+    directory is being removed is waited for, never built over."""
     key = str(dest)
     entry = _READER_REPOS.get(key)
+    while entry is not None and "removing" in entry:
+        await asyncio.shield(entry["removing"])
+        entry = _READER_REPOS.get(key)
     if entry is None:
         entry = {"users": 0, "built": asyncio.ensure_future(
-            asyncio.to_thread(_make_reader_repo, cwd, commits, dest))}
+            _off_loop(_make_reader_repo, cwd, commits, dest))}
         _READER_REPOS[key] = entry
         # An entry outlives its holders until its build ends, so a later
         # call on the same key never starts a second build beside it, and
@@ -32215,14 +32229,24 @@ def _reader_repo_release(dest: Path) -> None:
 
 def _reader_repo_drop(key: str, entry: dict) -> None:
     """Remove `entry` and its directory when it is still the key's, no call
-    holds it and its build has ended."""
+    holds it and its build has ended. On the loop: the registry is the
+    loop's (DESIGN §14 *Nothing waits on the event loop's thread*). The
+    entry stays, `removing`, while its directory is removed off the loop, so
+    a new holder of the key waits for the removal instead of building where
+    it deletes."""
     if (_READER_REPOS.get(key) is not entry or entry["users"] > 0
-            or not entry["built"].done()):
+            or not entry["built"].done() or "removing" in entry):
         return
-    del _READER_REPOS[key]
     if not entry["built"].cancelled():
         entry["built"].exception()      # retrieved: its holders saw it
-    _rmtree_owned(Path(key))
+
+    async def remove() -> None:
+        try:
+            await _off_loop(_rmtree_owned, Path(key))
+        finally:
+            if _READER_REPOS.get(key) is entry:
+                del _READER_REPOS[key]
+    entry["removing"] = asyncio.ensure_future(remove())
 
 
 def _checkout_repo_dirs(checkout: str | Path) -> list[Path]:
@@ -33993,7 +34017,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     _tree_tools_file_env(worker_env, cwd)
     # A tree leerie did not install for: the keyed stores existing for its
     # install inputs (BUNDLE_PATH), so its hooks find the dependencies.
-    for var, d in (await asyncio.to_thread(_visible_keyed_stores, cwd)
+    for var, d in (await _off_loop(_visible_keyed_stores, cwd)
                    ).items():
         worker_env[var] = str(d)
     # Every command and hook of a confined worker runs in a domain nested in
@@ -34006,7 +34030,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
         # terms*): nested, on leerie's addressing, on settings leerie put
         # back, never through a `.git` an earlier worker rewrote.
         worker_env.pop(WORKER_COMMAND_ENV, None)
-        restored = await asyncio.to_thread(_ready_tree_for_worker, cwd)
+        restored = await _off_loop(_ready_tree_for_worker, cwd)
         if restored:
             log(f"  [{sid}] put back {', '.join(restored)} of "
                 f"{_operator_path(Path(cwd))} before the worker started")
@@ -34130,7 +34154,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     # mid-stream (DESIGN §6 *Memory containment*, run-scoped cgroup name).
     # `run_id` is None for callers with no run context (the smoke test never
     # enters this block anyway, since it passes no memory/pids caps).
-    # The broker round-trips go through `asyncio.to_thread`: inline they
+    # The broker round-trips go through `_off_loop`: inline they
     # would block the whole event loop for up to `_cgroup_request`'s 5 s.
     # A per-worker failure returns None and the worker runs without its own
     # sub-cgroup — the cgroup path never aborts the worker; enforcement was
@@ -34162,7 +34186,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     try:
         if (worker_memory_max_bytes is not None
                 and worker_pids_max is not None):
-            cgroup_sid = await asyncio.to_thread(
+            cgroup_sid = await _off_loop(
                 _cgroup_create, _cgroup_worker_sid(run_id, sid),
                 worker_memory_max_bytes, worker_pids_max)
     except BaseException:
@@ -34273,7 +34297,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     cgroup_enroll_failure: str | None = None
     if cgroup_sid is not None:
         try:
-            cgroup_enroll_failure = await asyncio.to_thread(
+            cgroup_enroll_failure = await _off_loop(
                 _cgroup_enroll, cgroup_sid, proc.pid)
         except BaseException:
             # The closed gate exits without running the worker.
@@ -34770,7 +34794,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                 # the teardown ends*). It is bounded by the broker client's
                 # timeout; the cancellation is re-raised once it returns.
                 await _finish_despite_cancel(
-                    asyncio.to_thread(_cgroup_destroy, cgroup_sid))
+                    _off_loop(_cgroup_destroy, cgroup_sid))
             finally:
                 _cpu_worker_live(-1)
 
@@ -41414,14 +41438,15 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # integrator also uses (`_worker_guard`), so no caller can send a deny
     # without its notice (#292: deny alone ended 2/2 replayed workers
     # `blocked`) and no call site can drift from another.
-    guard = (_workspace_guard(allowed_tools, st, worker=schema_key,
+    guard = (await _off_loop(_workspace_guard,
+                             allowed_tools, st, worker=schema_key,
                               read_revisions=read_revisions,
                               measured=measured) if repoless
-             else _worker_guard(allowed_tools,
-                                getattr(st, "repo_root", os.getcwd()),
-                                st.data, worker=schema_key,
-                                read_revisions=read_revisions,
-                                measured=measured))
+             else await _off_loop(_worker_guard, allowed_tools,
+                                  getattr(st, "repo_root", os.getcwd()),
+                                  st.data, worker=schema_key,
+                                  read_revisions=read_revisions,
+                                  measured=measured))
     hook_settings = guard["settings"]
     if guard["env"]:
         env_extra = {**guard["env"], **(env_extra or {})}
@@ -41436,7 +41461,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     if read_revisions and not reader:
         raise ValueError(f"read_revisions given to {schema_key!r}, which is "
                          "no base-tree reader")
-    reader_commits = (await asyncio.to_thread(
+    reader_commits = (await _off_loop(
         _reader_commits, cwd, list(read_revisions or ())) if reader else None)
     reader_dir = (_reader_repo_dir(leerie_dir, cwd, reader_commits)
                   if reader_commits else None)
@@ -41459,7 +41484,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # (`_confined_cli_settings`): the one `_worker_dirs` makes below.
     _wrun_dir = _wrun if isinstance(_wrun, (str, os.PathLike)) else None
     if isinstance(_wrun, (str, os.PathLike)):
-        own = _confined_cli_env(Path(_wrun), sid, resume_session,
+        own = await _off_loop(_confined_cli_env,
+                              Path(_wrun), sid, resume_session,
                                 private_tmp=not caps.get(HOST_SEAM_CAP))
         worker_tmp = Path(own["TMPDIR"])
         env_extra = {**(env_extra or {}), **own}
@@ -41484,7 +41510,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                 else contextlib.nullcontext())
 
     with _stores_bound():
-        grants = None if caps.get(HOST_SEAM_CAP) else _worker_grants(
+        grants = None if caps.get(HOST_SEAM_CAP) else await _off_loop(
+            _worker_grants,
             run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
             allowed_tools=allowed_tools, env=_genv,
             notes_id=notes_id, selfcheck_dir=selfcheck_dir,
@@ -41513,7 +41540,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         if callable(getattr(st, "save", None)):
             st.save()
 
-    use_file_flag = _append_system_prompt_file_supported()
+    use_file_flag = await _off_loop(_append_system_prompt_file_supported)
     system_prompt_file: str | None = None
     if use_file_flag:
         system_prompt_file = _write_system_prompt_file(
@@ -41599,8 +41626,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
         # `classifier` — measured p99 412 s — no longer holds its phase for
         # the same 90 minutes a full `implementer` legitimately needs.
         timeout = resolve_worker_timeout(schema_key, caps)
-        db_argv = (_test_db_argv(st, cwd, db_key or sid,
-                                 require=db_required)
+        db_argv = (await _off_loop(_test_db_argv, st, cwd, db_key or sid,
+                                   require=db_required)
                    if db else [])
 
         async def _spawn(retry_note: str) -> dict:
@@ -41615,7 +41642,8 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             # effect on the very next _invoke call, including a retry
             # inside this same claude_p invocation.
             with _stores_bound():
-                envelope = await _invoke_admitted(db_argv + build(retry_note),
+                argv_ = db_argv + await _off_loop(build, retry_note)
+                envelope = await _invoke_admitted(argv_,
                                          cwd, timeout,
                                          sid, leerie_dir, verbosity,
                                          stdin_data=user_prompt + retry_note,
@@ -41958,7 +41986,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             with contextlib.suppress(OSError):
                 os.unlink(system_prompt_file)
         if worker_tmp is not None:
-            _rmtree_owned(worker_tmp)
+            await _off_loop(_rmtree_owned, worker_tmp)
 
 
 async def _replay_capture(record: dict, *,
@@ -42043,10 +42071,12 @@ async def _replay_capture(record: dict, *,
         # hooks with the replayed worker (DESIGN §6 *The run's own
         # repository*).
         checkout = tmp_run_dir / "replay-checkout"
-        head = subprocess.run(["git", *_tree_git_args(_replay_root), "rev-parse",
-                               "--verify", "-q", "HEAD^{commit}"],
-                              capture_output=True, text=True, check=False)
-        why = (_ref_less_clone(_replay_root, checkout, head.stdout.strip())
+        head = await _off_loop(
+            subprocess.run, ["git", *_tree_git_args(_replay_root),
+                             "rev-parse", "--verify", "-q", "HEAD^{commit}"],
+            capture_output=True, text=True, check=False)
+        why = (await _off_loop(_ref_less_clone,
+                               _replay_root, checkout, head.stdout.strip())
                if head.returncode == 0 and head.stdout.strip()
                else "no HEAD commit")
         if why:
@@ -42180,16 +42210,17 @@ class State:
     acquire on the unlocked replacement. Directory inodes are never
     replaced, so the lock fd stays valid for the process lifetime.
 
-    No async-side lock: every mutator runs on the single asyncio event
-    loop, so reads and writes are not preempted mid-statement.
-    Concurrent `claude -p` workers spawned via `asyncio.gather`
-    interleave only at `await` points, which never fall inside a
-    `st.data[k] = v; st.save()` pair.
+    No async-side lock: coroutines interleave only at `await` points,
+    which never fall inside a `st.data[k] = v; st.save()` pair. A function
+    run off the loop (`_off_loop`) may save beside a coroutine, so the save
+    itself is serialised by `_save_lock`.
 
     Per-run scope: every State instance is anchored at
     `leerie_root / "runs" / run_id / state.json`. Two State instances
     with different run_ids share no on-disk state. See DESIGN.md §6
     and §10."""
+
+    _save_lock = threading.Lock()
 
     # What the verdict ledger holds and how many events it has, seeded from
     # it on this process's first save (`_record_verdict_transitions`).
@@ -42364,24 +42395,30 @@ class State:
         patches the `os` module's `replace` attribute afterward does not
         affect what `Path.replace()` actually calls — only Python 3.12's
         rewritten pathlib looks it up dynamically. Calling `os.replace()`
-        explicitly keeps the ENOSPC-catch behavior version-independent."""
-        tmp = self.path.with_suffix(".tmp")
-        try:
-            tmp.write_text(json.dumps(self.data, indent=2))
-            os.replace(tmp, self.path)   # atomic on POSIX; best-effort on Windows
-        except OSError as e:
-            if e.errno in _OUT_OF_SPACE_ERRNOS:
-                raise DiskLowSpace(
-                    f"State.save() failed: {os.strerror(e.errno)} writing "
-                    f"{self.path}"
-                ) from e
-            raise
-        # Every verdict this save persists is an event in the ledger, here
-        # and nowhere else (DESIGN §14 *The verdict ledger*); then the round
-        # events it carries (DESIGN §14 *The round ledger*), which the
-        # verdict events name.
-        _record_verdict_transitions(self)
-        _flush_round_events(self)
+        explicitly keeps the ENOSPC-catch behavior version-independent.
+
+        One save at a time: a function run off the loop may save while a
+        coroutine does, and both write the one temporary file (DESIGN §14
+        *Nothing waits on the event loop's thread*)."""
+        with self._save_lock:
+            tmp = self.path.with_suffix(".tmp")
+            try:
+                tmp.write_text(json.dumps(self.data, indent=2))
+                # Atomic on POSIX; best-effort on Windows.
+                os.replace(tmp, self.path)
+            except OSError as e:
+                if e.errno in _OUT_OF_SPACE_ERRNOS:
+                    raise DiskLowSpace(
+                        f"State.save() failed: {os.strerror(e.errno)} writing "
+                        f"{self.path}"
+                    ) from e
+                raise
+            # Every verdict this save persists is an event in the ledger,
+            # here and nowhere else (DESIGN §14 *The verdict ledger*); then
+            # the round events it carries (DESIGN §14 *The round ledger*),
+            # which the verdict events name.
+            _record_verdict_transitions(self)
+            _flush_round_events(self)
 
     def bump_workers(self, caps: dict) -> None:
         self.data["worker_count"] = self.data.get("worker_count", 0) + 1
@@ -43177,14 +43214,15 @@ async def _run_setup_hook(repo_root: Path, log_dir: Path,
              else (RUN_LAYER_NEW_NAME, RUN_LAYER_NAME))
     for name in stale:
         if os.path.lexists(run_dir / name) \
-                and not _rmtree_owned(run_dir / name):
+                and not await _off_loop(_rmtree_owned, run_dir / name):
             die(f"leerie could not remove {run_dir / name}, left by an "
                 "earlier attempt at .leerie-setup.sh: remove it and resume")
     try:
         with _command_purpose("setup_hook"):
             rc, tail = await _run_streaming(
                 ["bash", str(hook)],
-                grants=_measurement_grants(st, repo_root, SETUP_HOOK_KIND),
+                grants=await _off_loop(_measurement_grants,
+                                       st, repo_root, SETUP_HOOK_KIND),
                 cwd=str(repo_root),
                 timeout=600,  # 10 minutes
                 log_path=log_path,
@@ -43238,7 +43276,8 @@ async def _mise_registry_names(st: "State") -> frozenset[str]:
             with _command_purpose("toolchain_query"):
                 r = await _run_confined_capture(
                     ["mise", "registry"],
-                    grants=_measurement_grants(st, tree), cwd=tree,
+                    grants=await _off_loop(_measurement_grants,
+                                           st, tree), cwd=tree,
                     env=os.environ, timeout=_MISE_REGISTRY_TIMEOUT,
                     label="mise registry")
             out = r.stdout if r.returncode == 0 else ""
@@ -43303,7 +43342,8 @@ async def _mise_latest(st: "State", tool: str, version: str
         with _command_purpose("toolchain_query"):
             r = await _run_confined_capture(
                 ["mise", "latest", f"{tool}@{version}"],
-                grants=_measurement_grants(st, tree, TOOLCHAIN_KIND),
+                grants=await _off_loop(_measurement_grants,
+                                       st, tree, TOOLCHAIN_KIND),
                 cwd=tree, env=os.environ, timeout=_MISE_LATEST_TIMEOUT,
                 label=f"mise latest {tool}@{version}")
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -44061,7 +44101,8 @@ async def _run_mise_install(repo_root: Path, log_dir: Path,
     # Confined, trusting no configuration (DESIGN §6 *Leerie's runs of the
     # repository's commands are confined too*): one grant for the install
     # and the version read after it.
-    grants = _measurement_grants(st, repo_root, TOOLCHAIN_KIND)
+    grants = await _off_loop(_measurement_grants,
+                             st, repo_root, TOOLCHAIN_KIND)
     # One install and its corepack enable at a time across the host: every
     # run shares `MISE_DATA_DIR` (DESIGN §6 *One toolchain install at a
     # time on a host*).
@@ -45327,7 +45368,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     # Requirement coverage (DESIGN §8): the classifier sees the task cut
     # into numbered spans (and each untracked referenced report into
     # sections); the check below holds it to accounting for every ID.
-    units = _d1_units(task, repo_root)
+    units = await _off_loop(_d1_units, task, repo_root)
     user_prompt_parts: list[str] = [
         "TASK (split mechanically; the text is verbatim):\n\n"
         + _d1_render(units)
@@ -45460,7 +45501,8 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     # Each file a sweep's enumeration hits becomes a derived item, appended
     # after the classifier's own (DESIGN §8 *A sweep's instances are
     # items*).
-    items, sweep_rec = _derive_sweep_items(items, sweep_tree, caps,
+    items, sweep_rec = await _off_loop(_derive_sweep_items,
+                                       items, sweep_tree, caps,
                                            sweep_cache)
     st.data["required_items"] = items
     st.data["sweeps"] = sweep_rec
@@ -45650,7 +45692,8 @@ async def _confirm_no_work_on_converged_gate(
             log("  no-work confirmation held pending the held-out "
                 "acceptance check on HEAD")
             return False
-        _finish_no_work_run(st, {"<confirmed already-satisfied>":
+        await _off_loop(_finish_no_work_run,
+                        st, {"<confirmed already-satisfied>":
                                  judge_evidence})
         return True
     if judge_evidence:
@@ -45910,7 +45953,7 @@ async def phase_classification_gate(task: str, st: State, caps: dict,
                 "the task's deliverable already on HEAD — routing to the "
                 "cleared-but-empty terminal state instead of dying "
                 f"(evidence: {satisfied_evidence!r})")
-            _finish_no_work_run(
+            await _off_loop(_finish_no_work_run,
                 st, {"<unresolved classification>": satisfied_evidence})
             return True
         n = reclassify_rounds[0]
@@ -46416,7 +46459,7 @@ async def _detect_base_recipe(repo_root: Path, st: State, caps: dict,
     result, None when the table gave the base."""
     prov = _provision_record(st)
     # 4a. Detect install commands — table first.
-    recipe = _detect_recipe_from_lockfiles(repo_root)
+    recipe = await _off_loop(_detect_recipe_from_lockfiles, repo_root)
     llm_links_result: dict | None = None
 
     if recipe:
@@ -46543,14 +46586,14 @@ async def _discover_links(st: "State", repo_root: Path,
             continue
         read = _reader_beneath(Path(root))
         for eco in ls.SUPPORTED_ECOSYSTEMS:
-            for sub, pkg in await asyncio.to_thread(
+            for sub, pkg in await _off_loop(
                     ls.published_packages, Path(root), eco, read=read):
                 providers.setdefault(eco, []).append(
                     {"repo": a, "subdir": sub, "package": pkg})
     found: list[dict] = []
     read = _reader_beneath(Path(repo_root))
     for eco, provs in providers.items():
-        for cdir in await asyncio.to_thread(
+        for cdir in await _off_loop(
                 ls.consumer_dirs, Path(repo_root), eco,
                 exists=_exists_beneath(Path(repo_root)),
                 listdir=lambda d: _listdir_beneath(Path(repo_root), d)):
@@ -46956,7 +46999,8 @@ async def phase_artifact_registry(
     if not st.data.get("skip_repo_map"):
         try:
             ranked = _planning_repo_map_text(
-                _planning_repo_maps(_planning_roots(st), st.leerie_root), {})
+                await _off_loop(_planning_repo_maps,
+                                _planning_roots(st), st.leerie_root), {})
             if ranked:
                 ctx_dict["repo_map"] = ranked
         except Exception:
@@ -47832,7 +47876,8 @@ async def phase_plan(task: str, st: State, caps: dict,
     repo_maps: dict[str, dict] = {}
     if not st.data.get("skip_repo_map"):
         try:
-            repo_maps = _planning_repo_maps(repo_root, st.leerie_root)
+            repo_maps = await _off_loop(_planning_repo_maps,
+                                        repo_root, st.leerie_root)
             seed_files = {
                 a: [_repo_rel(f, repo_root[a] if _multi_repo() else repo_root)
                     for f in found]
@@ -47960,7 +48005,7 @@ async def phase_plan(task: str, st: State, caps: dict,
             if not samples:
                 die(f"all {n_samples} planner samples for {c} crashed "
                     "— no plan produced")
-            best = _select_best_planner_sample(
+            best = await _off_loop(_select_best_planner_sample,
                 samples, _plan_check_base(st), c, _repo_roots(st, repo_root),
                 st.data.get("inspect_dirs") or [])
             plans.append(best)
@@ -56769,7 +56814,7 @@ async def _round_deleted_paths(tree: str | Path, start: str) -> frozenset[str]:
     through leerie's git directory, never its own `.git`. Empty when git
     cannot say, logged: a missing cited path is then rejected, as one
     nothing shows the round removed."""
-    prefix, env = _git_view(tree)
+    prefix, env = await _off_loop(_git_view, tree)
     r = await _run_proc(["git", *prefix, "diff", "--no-renames",
                          "--name-only", "--diff-filter=D", "-z", start, "--"],
                         env=env)
@@ -57226,16 +57271,16 @@ async def _tree_dirt(tree: str | Path, *, branch: str | None = None,
     the tree's size no record may add to every command."""
     try:
         with contextlib.suppress(OSError):
-            await asyncio.to_thread(_restore_settings, tree)
-        prefix, env = await asyncio.to_thread(_git_view, tree)
-        settings = await asyncio.to_thread(_settings_dirt, tree)
+            await _off_loop(_restore_settings, tree)
+        prefix, env = await _off_loop(_git_view, tree)
+        settings = await _off_loop(_settings_dirt, tree)
         r = await _run_proc(["git", *prefix, "status", "--porcelain",
                             "--untracked-files=no"], env=env)
         fresh = (await _fresh_status(prefix, env) if rehash
                  else subprocess.CompletedProcess([], 0, "", ""))
         flags = await _run_proc(["git", *prefix, "ls-files", "-v", "-z"],
                                env=env)
-        others_args, others_env = _untracked_cmd(tree)
+        others_args, others_env = await _off_loop(_untracked_cmd, tree)
         others = await _run_proc(["git", *others_args], env=others_env)
     except OSError:
         return None
@@ -57907,7 +57952,7 @@ async def _run_checked_loop(
             warnings.append(f"{name} round {rnd}: worker returned None")
             break
 
-        all_issues = check(last_res)
+        all_issues = await _off_loop(check, last_res)
         if log_path is not None and _detect_malformed_tool_envelope(log_path):
             all_issues = [
                 *all_issues,
@@ -59295,7 +59340,7 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # workspace*: each repository is provisioned on its own).
     tree_alias = ((_tree_alias(Path(tree)) or _repo_alias())
                   if _multi_repo() else None)
-    tips = (await asyncio.to_thread(_provider_tips, st, tree_alias)
+    tips = (await _off_loop(_provider_tips, st, tree_alias)
             if tree_alias else {})
     if key in _DEPS_INSTALLED and _DEPS_PROVIDER_TIPS.get(key, {}) != tips:
         # A provider's run branch moved since the install here: what it and
@@ -59424,8 +59469,8 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
         # gone, so a later move does not read their removal as a change.
         rm = _STORES_REMOVING.pop(key, None)
         if rm is not None:
-            await asyncio.to_thread(rm.join)
-        got = (await asyncio.to_thread(_install_snapshot, tree, made)
+            await _off_loop(rm.join)
+        got = (await _off_loop(_install_snapshot, tree, made)
                if made is not None and ok else None)
         if got is not None:
             _INSTALL_OUTPUTS[key] = got
@@ -59455,7 +59500,7 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
             if snap_due and e.get("kind") == "build":
                 await _snap()
                 snap_due = False
-            pre = (await asyncio.to_thread(_ignored_paths, tree)
+            pre = (await _off_loop(_ignored_paths, tree)
                    if e.get("kind") == "install" and made is not None
                    else None)
             if pre is None and e.get("kind") == "install":
@@ -59483,7 +59528,8 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                 kind = (INSTALL_KIND if e.get("kind") == "install"
                         else MEASURE_KIND)
                 if kind not in entry_grants:
-                    entry_grants[kind] = _measurement_grants(st, tree, kind)
+                    entry_grants[kind] = await _off_loop(_measurement_grants,
+                                                         st, tree, kind)
                 # What the install opens, watched by the spawner for the
                 # command's own life only: its key is read from it. A build's
                 # opens are watched too, for `_PREP_READS` alone.
@@ -59526,7 +59572,7 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
                         copied=copied)
                     linked = True
                 if e.get("kind") == "install" and made is not None:
-                    post = await asyncio.to_thread(_ignored_paths, tree)
+                    post = await _off_loop(_ignored_paths, tree)
                     made = (made | (post - pre)
                             if post is not None and pre is not None
                             else None)
@@ -59678,7 +59724,7 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
     already decided that was acceptable. Always confined (`grants`,
     `_run_streaming`), in `sandbox` when given; `kill_lines`,
     `report_into`, `reads_of` and `reads_into` are `_run_streaming`'s."""
-    cg = await asyncio.to_thread(
+    cg = await _off_loop(
         _cgroup_create, _cgroup_worker_sid(run_id, name),
         int(memory_max_bytes or 0), int(pids_max or 0))
     out: dict = {"rc": None, "tail": "", "timed_out": False,
@@ -59692,7 +59738,7 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
     async def _poll_pids() -> None:
         nonlocal polled
         while not stop.is_set():
-            stat = await asyncio.to_thread(_cgroup_stat, cg)
+            stat = await _off_loop(_cgroup_stat, cg)
             if stat is not None:
                 polled = max(polled, stat[0])
             with contextlib.suppress(asyncio.TimeoutError):
@@ -59705,7 +59751,7 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
         # the counts above it are cumulative, so a kill is their rise over
         # the command's life.
         if cg is not None:
-            kills_before = await asyncio.to_thread(_cgroup_kills, cg)
+            kills_before = await _off_loop(_cgroup_kills, cg)
         try:
             rc, tail = await _run_streaming(
                 argv, grants=grants, cwd=cwd, env=env, timeout=timeout,
@@ -59730,18 +59776,18 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
         if refused:
             out["contained"] = False
         elif cg is not None:
-            stat = await asyncio.to_thread(_cgroup_stat, cg)
+            stat = await _off_loop(_cgroup_stat, cg)
             if stat is not None:
                 out["pids_denied"], out["oom_kill"] = stat[2], stat[3]
             out["killed"] = _kills_verdict(
-                kills_before, await asyncio.to_thread(_cgroup_kills, cg))
+                kills_before, await _off_loop(_cgroup_kills, cg))
             if measure:
-                pk = await asyncio.to_thread(_cgroup_peak, cg)
+                pk = await _off_loop(_cgroup_peak, cg)
                 if pk is not None and pk[0] > 0:
                     out["peak"] = {"memory_bytes": pk[0],
                                    "pids": max(pk[1], polled)}
         if cg is not None:
-            await asyncio.to_thread(_cgroup_destroy, cg)
+            await _off_loop(_cgroup_destroy, cg)
     return out
 
 
@@ -60899,13 +60945,13 @@ async def _leaves_tree_as_found(tree: str | Path, what: str,
     tracked paths restored."""
     rec: dict = {"removed": [], "put_back": []}
     try:
-        before = (await asyncio.to_thread(
+        before = (await _off_loop(
             functools.partial(_tracked_content, tree, write=True))
             if tracked else None)
     except Exception:
         before = None
     try:
-        untracked_before = await asyncio.to_thread(_untracked_files, tree)
+        untracked_before = await _off_loop(_untracked_files, tree)
     except Exception:
         untracked_before = None
     try:
@@ -60914,7 +60960,7 @@ async def _leaves_tree_as_found(tree: str | Path, what: str,
         put_back: list[str] = []
         if before is not None:
             try:
-                put_back = await asyncio.to_thread(
+                put_back = await _off_loop(
                     _restore_tracked_content, tree, before)
             except Exception:
                 put_back = []
@@ -60923,7 +60969,7 @@ async def _leaves_tree_as_found(tree: str | Path, what: str,
             # Without the listing from before, nothing tells a file the
             # command made from one that was already there: none goes.
             try:
-                removed = await asyncio.to_thread(
+                removed = await _off_loop(
                     _remove_new_untracked, tree, untracked_before)
             except Exception:
                 removed = []
@@ -60933,7 +60979,7 @@ async def _leaves_tree_as_found(tree: str | Path, what: str,
             # The run repository's settings are leerie's (DESIGN §8 *The
             # settings are leerie's*): a command that changed them (husky's
             # install sets `core.hooksPath`) does not keep the change.
-            settings = await asyncio.to_thread(_restore_settings, tree)
+            settings = await _off_loop(_restore_settings, tree)
         except Exception:
             settings = []
         _log_undone(log_prefix, "put back",
@@ -60945,8 +60991,8 @@ async def _leaves_tree_as_found(tree: str | Path, what: str,
         _log_undone(log_prefix, "removed",
                     f"untracked file(s) its own {what} created", removed,
                     _tree_alias(tree))
-        left = await asyncio.to_thread(_not_as_found, tree, before,
-                                       untracked_before)
+        left = await _off_loop(_not_as_found, tree, before,
+                               untracked_before)
         if left:
             die(f"{log_prefix}: leerie's own {what} left {len(left)} "
                 f"path(s) in {tree} it cannot remove or put back: "
@@ -61347,7 +61393,7 @@ async def _link_provider_view(st: "State", provider: str,
             if any(str(view) in h for h in _LINK_VIEW_REFS.values()
                    if h is not held):
                 return None
-        await asyncio.to_thread(_remove_peer_view, run_dir, provider, view)
+        await _off_loop(_remove_peer_view, run_dir, provider, view)
         add = await _worktree_add_detached_async(st, view, tip, repo=repo)
         return view if add.returncode == 0 else None
 
@@ -61428,8 +61474,8 @@ async def _drop_unheld_link_views(st: "State") -> None:
                 # Held since the listing: a consumer is making it now.
                 if any(str(view) in h for h in _LINK_VIEW_REFS.values()):
                     continue
-                await asyncio.to_thread(_remove_peer_view, run_dir, alias,
-                                        view)
+                await _off_loop(_remove_peer_view, run_dir, alias,
+                                view)
 
 
 def _fresh_link_copy(run_dir: Path, view: Path, copy: Path) -> None:
@@ -61620,13 +61666,14 @@ async def _apply_links(st: "State", alias: str, tree: str | Path, *,
         for prov in sorted({l["provider_repo"] for l in links
                             if l["ecosystem"] in ls.INSTALLED_FROM_COPY}
                            & views.keys()):
-            copy = _measure_dir(st, root) / LINK_COPIES_NAME / prov
+            copy = await _off_loop(_measure_dir,
+                                   st, root) / LINK_COPIES_NAME / prov
             # Once per install: a later application of the same install, at the
             # same view (so the same tip), installs from the copy made.
             if (copied is None or copied.get(str(copy)) != views[prov]
                     or not copy.is_dir()):
-                await asyncio.to_thread(_fresh_link_copy, run_dir,
-                                        Path(views[prov]), copy)
+                await _off_loop(_fresh_link_copy, run_dir,
+                                Path(views[prov]), copy)
                 if copied is not None:
                     copied[str(copy)] = views[prov]
             copies[prov] = str(copy)
@@ -61636,7 +61683,8 @@ async def _apply_links(st: "State", alias: str, tree: str | Path, *,
             exists=_exists_beneath(Path(root), *map(Path, views.values())),
             consumer_repo=alias, install_from=copies)
         reads = [Path(v) for v in views.values()]
-        grants = _measurement_grants(st, root, INSTALL_KIND, extra_reads=reads)
+        grants = await _off_loop(_measurement_grants,
+                                 st, root, INSTALL_KIND, extra_reads=reads)
         env: dict[str, str] = {}
         patches: list[tuple[dict, tuple[str, str, str]]] = []
         applied = 0
@@ -61653,7 +61701,7 @@ async def _apply_links(st: "State", alias: str, tree: str | Path, *,
                 _write_beneath(run_dir, Path(path), content.encode(),
                                mode=0o600)
             for d in r.empty_dirs:
-                _remove_beneath(run_dir, Path(d))
+                await _off_loop(_remove_beneath, run_dir, Path(d))
                 _mkdir_private(Path(d), run_dir)
             failed = ""
             for command in r.commands:
@@ -61721,7 +61769,8 @@ async def _apply_cargo_patches(
     _write_beneath(run_dir, home / ".cargo" / "config.toml",
                    ls.cargo_config([p for _l, p in patches]).encode(),
                    mode=0o600)
-    grants = _measurement_grants(st, root, MEASURE_KIND, extra_reads=reads)
+    grants = await _off_loop(_measurement_grants,
+                             st, root, MEASURE_KIND, extra_reads=reads)
     missed = 0
     for link, (_src, crate, pdir) in patches:
         cwd = root / link["consumer_dir"]
@@ -62432,7 +62481,7 @@ async def _install_provider_tips(st: "State", tree_key: str
     made_at = _DEPS_PROVIDER_TIPS.get(tree_key)
     if made_at is not None:
         return dict(made_at)
-    return await asyncio.to_thread(_tips_for_tree, st, tree_key)
+    return await _off_loop(_tips_for_tree, st, tree_key)
 
 
 async def _record_view_install(st: "State", view_key: str,
@@ -62451,8 +62500,8 @@ async def _record_view_install(st: "State", view_key: str,
     reg, tip = kept_entry
     recipe = _tree_recipe(st, view_key)
     tips = await _install_provider_tips(st, view_key)
-    keys = await asyncio.to_thread(_install_keys, reg, tip, recipe,
-                                   reads, tips)
+    keys = await _off_loop(_install_keys, reg, tip, recipe,
+                           reads, tips)
     snap = _INSTALL_OUTPUTS.get(view_key)
     if keys is not None and snap is not None:
         ikey = keys[0]
@@ -62462,7 +62511,7 @@ async def _record_view_install(st: "State", view_key: str,
         _TREE_INSTALL_KEYS[view_key] = ikey
         # Persisted for a resumed process (DESIGN §8 *A kept tree's
         # install survives a resume*).
-        await asyncio.to_thread(_persist_kept_install, st, view_key)
+        await _off_loop(_persist_kept_install, st, view_key)
 
 
 async def _view_ref(st: "State", tree: str | Path) -> str | None:
@@ -62486,7 +62535,7 @@ async def _view_ref(st: "State", tree: str | Path) -> str | None:
     branch = _compute_subtask_branch(run_id, sid)
     # Read in the run repository, where leerie took the branch (DESIGN §6 *A
     # repository per committing tree (I6)*).
-    reg = await asyncio.to_thread(_view_repo, st, t) or t
+    reg = await _off_loop(_view_repo, st, t) or t
     return branch if sid and await _ref_sha(str(reg), branch) else None
 
 
@@ -62497,7 +62546,7 @@ async def _view_tree_sha(st: "State", tree: str | Path) -> str | None:
     ref = await _view_ref(st, tree)
     if ref is None:
         return await _committed_tree_sha(str(tree))
-    reg = await asyncio.to_thread(_view_repo, st, tree) or Path(tree)
+    reg = await _off_loop(_view_repo, st, tree) or Path(tree)
     got = await _run_proc(["git", *_git_at(reg), "rev-parse", "--verify",
                           "-q", f"refs/heads/{ref}^{{tree}}"])
     return got.stdout.strip() if got.returncode == 0 else None
@@ -62568,7 +62617,7 @@ async def _committed_view(st: "State", tree: str | Path) -> Path | None:
     # The run repository's record of the branch: never the tree's own
     # repository, which its worker can write (DESIGN §6 *A repository per
     # committing tree (I6)*).
-    reg = await asyncio.to_thread(_view_repo, st, tree) or Path(tree)
+    reg = await _off_loop(_view_repo, st, tree) or Path(tree)
     tip = await _ref_sha(str(reg), ref)
     if not tip:
         die(f"the committed view of {tree} cannot be made: its branch {ref} "
@@ -62977,8 +63026,10 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
         comment_only = ({c for c in edited
                          if not _is_test_case_file(c, globs)
                          and _comment_only_in_place(
-                             c, _git_blob_bytes(tree, measured, c),
-                             _git_blob_bytes(tree, tree_sha, c))}
+                             c, await _off_loop(_git_blob_bytes,
+                                                tree, measured, c),
+                             await _off_loop(_git_blob_bytes,
+                                             tree, tree_sha, c))}
                         if agreed else set())
         # A deleted test case nothing reached on `measured`, the tree that
         # still holds it, reaches only itself (DESIGN §8 *A deleted path's
@@ -63033,7 +63084,7 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
             f"measurement reaches none of the {len(kept)} test file(s)")
         return {"command": whole_cmd, "files": [], "kept": kept,
                 "carried": carried}
-    scoped = _acceptance_cmd(st, files, tree)
+    scoped = await _off_loop(_acceptance_cmd, st, files, tree)
     if not scoped or _forbidden_command_hit(scoped, forbidden):
         return None
     log(f"  {log_prefix}: tests narrowed — running the {len(files)} test "
@@ -63090,7 +63141,7 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
                    if (Path(tree) / f).is_file() and not here.get(f))
     if not files or set(files) >= whole:
         return None
-    scoped = _acceptance_cmd(st, files, tree)
+    scoped = await _off_loop(_acceptance_cmd, st, files, tree)
     if not scoped or _forbidden_command_hit(scoped, forbidden):
         return None
     log(f"  {log_prefix}: tests near first — running {len(files)} of "
@@ -63318,7 +63369,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # is that check, in the same record*).
         # A subtask's own tests are read off the run's report, which a
         # merge check's job, run as written, does not write.
-        check = (_axis_ci_check(st, cmd, ci_env)
+        check = (await _off_loop(_axis_ci_check, st, cmd, ci_env)
                  if memo and tree_sha and replacement is None
                  and not own_here else None)
         commit = await _branch_head_sha(tree) if check is not None else ""
@@ -63431,8 +63482,8 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # case's status is kept for the tree (DESIGN §8 *A test file's run
         # on a tree is one measurement of its cases, whoever ran it*); a
         # merge check's own job runs its argv exactly.
-        request = (_axis_report_request(st, tree, run_cmd,
-                                        f"{label_prefix}-{axis}", ci_env)
+        request = (await _off_loop(_axis_report_request, st, tree, run_cmd,
+                                   f"{label_prefix}-{axis}", ci_env)
                    if axis in failing_ids_axes
                    or (axis == "tests" and check is None) else None)
         # What a ledger run opens: a non-graph path it did not open is one no
@@ -63457,7 +63508,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                             else contextlib.nullcontext()):
                     res = await _measure_blt(
                         axis, run_cmd, tree,
-                        grants=_measurement_grants(st, tree),
+                        grants=await _off_loop(_measurement_grants, st, tree),
                         timeout=budget,
                         log_path=log_path, verbosity=verbosity,
                         label_prefix=label_prefix, measure_peak=measure_peak,
@@ -63858,7 +63909,8 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
     # *The run's own repository*), never the user's. The tests of what
     # changed, never every importer of a changed file: under a module nearly
     # every test imports, the importers ARE the forbidden suite.
-    coupled = (_name_coupled_tests(tree, base, head, changed, globs)
+    coupled = (await _off_loop(_name_coupled_tests,
+                               tree, base, head, changed, globs)
                if head else {})
     if limit is not None:
         # Only what the limit lets run: the test files the run added or
@@ -63884,7 +63936,7 @@ async def _scoped_test_replacement(tree: str, st: "State", canonical: str,
                         f"the tests of the run's changes are all "
                         f"{len(suite)} test files, so running them is the "
                         "forbidden suite")
-    scoped = _acceptance_cmd(st, tests, tree)
+    scoped = await _off_loop(_acceptance_cmd, st, tests, tree)
     if not scoped:
         return _gap("forbidden_no_scoped_runner",
                     "the repo has no scoped test runner leerie can render")
@@ -64817,7 +64869,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     placed = {rel: src for src, rel in (*place, *replace)}
     if run_files:
         scoped = (_browser_suite_cmd(suite, run_files) if suite is not None
-                  else _acceptance_cmd(st, run_files, tree, placed))
+                  else await _off_loop(_acceptance_cmd,
+                                       st, run_files, tree, placed))
         if scoped:
             cmd = scoped
         else:
@@ -64858,9 +64911,9 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     # The report is the command's output: beside its tree, in the tree's own
     # measurement directory (DESIGN §6 *Leerie's runs of the repository's
     # commands are confined too*).
-    grants = (_heldout_grants(st, tree) if sandboxed
-              else _measurement_grants(st, tree))
-    own = _measure_dir(st, tree)
+    grants = (await _off_loop(_heldout_grants, st, tree) if sandboxed
+              else await _off_loop(_measurement_grants, st, tree))
+    own = await _off_loop(_measure_dir, st, tree)
     reports = own / "reports"
     forbidden = _forbidden_specs(getattr(st, "data", None))
     # Run time spent by earlier attempts: charged to the retry's timeout.
@@ -64896,7 +64949,7 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                    **_browser_suite_env(suite)}
         if db:
             # Its own database, as its own report: one per run.
-            argv = _test_db_argv(st, tree, report.name) + argv
+            argv = await _off_loop(_test_db_argv, st, tree, report.name) + argv
         left = float(timeout) - spent
         if spent and left < 1.0:
             # The serial run used what the caller gave: no as-written retry
@@ -65624,7 +65677,8 @@ async def _measure_scoped_base(st: "State", caps: dict, files: Iterable[str],
         for f in need:
             if f not in present:
                 rec["files"][f] = {"measured": False, "absent": True}
-        cmd = _acceptance_cmd(st, present, str(wt)) if present else None
+        cmd = await _off_loop(_acceptance_cmd,
+                              st, present, str(wt)) if present else None
         if present and not cmd:
             for f in present:
                 rec["files"][f] = {"measured": False,
@@ -66242,7 +66296,7 @@ async def _intermittent_discovery(st: "State", caps: dict, staging: str,
             log(f"  B* {label}: discovery not run — no import-coupled test "
                 "file holds a failure that needs a verdict")
             return out
-        if not _acceptance_cmd(st, files, staging):
+        if not await _off_loop(_acceptance_cmd, st, files, staging):
             # Without a scoped runner a repeat would run the whole suite.
             out["skipped"] = "no scoped test runner for the coupled files"
             return out
@@ -66851,7 +66905,7 @@ async def _retry_failed_baseline(st: "State", caps: dict, *,
     log("  base-baseline: the base was measured after a failed dependency "
         f"install — measuring {sha[:12]} again in a fresh checkout")
     wt = _helper_worktree_path(st, "baseline-retry")
-    _remove_acceptance_checkout(st, wt)
+    await _remove_acceptance_checkout(st, wt)
     try:
         add = await _worktree_add_detached_async(st, wt, sha)
         if add.returncode != 0:
@@ -66864,7 +66918,7 @@ async def _retry_failed_baseline(st: "State", caps: dict, *,
             label_prefix="baseline-retry", log_prefix="base-baseline",
             failing_ids_axes={"tests"})
     finally:
-        _remove_acceptance_checkout(st, wt)
+        await _remove_acceptance_checkout(st, wt)
     if _any_deps_failed(axes):
         log("  base-baseline: the install failed again — the baseline stays "
             "unmeasured")
@@ -67568,7 +67622,8 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
     text = (argv if isinstance(argv, str)
             else shlex.join(str(a) for a in argv))
     if _ci_runs_db_reset([argv] if isinstance(argv, str) else argv,
-                         _db_reset_rule_patterns(st.repo_root)):
+                         await _off_loop(_db_reset_rule_patterns,
+                                         st.repo_root)):
         log(f"  ci parity: {label} not run — it pushes to or resets a "
             f"database: {text[:200]}")
         out["skipped"] = "db_reset"
@@ -67587,12 +67642,13 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
         # wrapper exports DATABASE_URL over the check's own env, whose
         # value names the CI service (DESIGN §6 *No database server leerie
         # starts is ever unconfined*).
-        argv = _test_db_argv(st, tree, f"ci-{label}") + argv
+        argv = await _off_loop(_test_db_argv, st, tree, f"ci-{label}") + argv
     try:
         async with _build_class_slot(st, label=f"ci {label}"):
             with _command_purpose("ci_parity"):
                 run = await _run_contained(
-                    argv, grants=_measurement_grants(st, tree, kind),
+                    argv, grants=await _off_loop(_measurement_grants,
+                                                 st, tree, kind),
                     cwd=str(cwd), name=f"ci-{label}"[:60], run_id=st.run_id,
                     memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
                     pids_max=int(caps.get("worker_pids_max") or 0),
@@ -67834,7 +67890,7 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
             todo.append((rec, j, pre, key, _ci_prereq_argv(pre), as_rec))
     if not todo:
         return round(time.monotonic() - t0, 3)
-    before = (await asyncio.to_thread(_setup_state_before, tkey, held)
+    before = (await _off_loop(_setup_state_before, tkey, held)
               if at is not None else None)
     commit = await _tree_commit(tree)
     run_dir = os.path.realpath(st.run_dir)
@@ -67883,13 +67939,13 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
                 _PREREQ_OUTCOMES[okey] = (prior[0] + 1,
                                          str(run.get("log") or ""))
     if at is not None:
-        snap, setup = await asyncio.to_thread(
+        snap, setup = await _off_loop(
             _retake_setup_snapshots, tkey, held, before)
         made = _KEPT_INSTALLS.get(tkey)
         if snap is not None and made is not None:
             _KEPT_INSTALLS[tkey] = (made[0], snap, *made[2:])
             _INSTALL_OUTPUTS[tkey] = snap
-            await asyncio.to_thread(_persist_kept_install, st, tkey)
+            await _off_loop(_persist_kept_install, st, tkey)
         _KEPT_PREREQS[tkey] = (at[1], frozenset(ran), setup)
     return round(time.monotonic() - t0, 3)
 
@@ -68188,8 +68244,8 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
     (`ci_parity.baseline_progress`); of the same candidate (`check_id`,
     `argv`) it is taken, not run again (DESIGN §9 *The base's merge checks
     run beside the waves*). A record this finishes is saved there."""
-    cand = _browser_suite_candidate(ci.get("checks") or [],
-                                    st.repo_root, _forbidden_specs(st.data))
+    cand = await _off_loop(_browser_suite_candidate, ci.get("checks") or [],
+                           st.repo_root, _forbidden_specs(st.data))
     if cand is None or not base_sha:
         return
     if (isinstance(kept, dict) and kept.get("check_id") == cand["check_id"]
@@ -68210,7 +68266,7 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
                           "browser")
         cmd, path_env = _runner_command(shlex.join(cand["argv"]), wt,
                                         BROWSER_SUITE_RUNNERS)
-        own = _measure_dir(st, wt)
+        own = await _off_loop(_measure_dir, st, wt)
         reports = own / "reports"
         _mkdir_private(reports, own)
         report = reports / f"browser-suite-{uuid.uuid4().hex[:8]}"
@@ -68420,7 +68476,8 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
         log(f"  ci parity: skipped — {ci['skipped']}")
         return
     try:
-        recs = (_ci_select(checks, wt, _forbidden_specs(st.data))
+        recs = (await _off_loop(_ci_select,
+                                checks, wt, _forbidden_specs(st.data))
                 if checks else [])
         ci["checks"] = recs
         for r in recs:
@@ -72390,7 +72447,7 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
     # A checkout of the run repository, never of staging's own repository,
     # which a worker of staging can write (DESIGN §6 *A repository per
     # committing tree (I6)*); the commit is brought there first.
-    reg = await asyncio.to_thread(_run_repo_for_tree, staging) or staging
+    reg = await _off_loop(_run_repo_for_tree, staging) or staging
 
     def _remove() -> None:
         # The directory first, write bits restored (a read-only directory,
@@ -72407,12 +72464,20 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
         # child is removed after its repository's binding has ended.
         _rmtree_owned(_stores_home(wt.parent.parent, _tree_alias(wt))
                       / TREE_STORES_DIRNAME / wt.name)
-        _forget_installs(wt)
-    _remove()
+
+    async def _forget() -> None:
+        # The tree's records are the loop's: dropped there, after the
+        # removal, cancelled or not (DESIGN §14 *Nothing waits on the event
+        # loop's thread*).
+        try:
+            await _off_loop(_remove)
+        finally:
+            _forget_installs(wt)
+    await _forget()
     try:
         if head:
             try:
-                await asyncio.to_thread(_bring_commit, staging, head)
+                await _off_loop(_bring_commit, staging, head)
             except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
                 raise WorkerError(f"{name}: {e}") from e
         add = (await _worktree_add_detached_async(st, wt, head, repo=reg)
@@ -72428,7 +72493,7 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
                 "— a command it runs may find no dependency")
         yield wt
     finally:
-        _remove()
+        await _forget()
 
 
 # The name prefix of a workspace checkout's per-repository `_judge_checkout`:
@@ -72464,7 +72529,7 @@ async def _judge_workspace_checkout(st: "State", name: str, revs=None, *,
     top = Path(st.run_dir) / WORKSPACE_CHECKOUTS_NAME
     ws = top / _worktree_dirname(Path(st.run_dir).name,
                                  f"{name}-{next(_JUDGE_CHECKOUT_SEQ)}")
-    _rmtree_owned(ws)
+    await _off_loop(_rmtree_owned, ws)
     _mkdir_private(ws, Path(st.run_dir))
     try:
         async with contextlib.AsyncExitStack() as stack:
@@ -72477,7 +72542,7 @@ async def _judge_workspace_checkout(st: "State", name: str, revs=None, *,
                 os.symlink(child, ws / alias, target_is_directory=True)
             yield ws
     finally:
-        _rmtree_owned(ws)
+        await _off_loop(_rmtree_owned, ws)
 
 
 def _repo_tree(tree: str | Path, repo: str) -> Path:
@@ -72836,7 +72901,8 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
     # in the environment `_passing_command_run` gives it (none).
     free = _shell_free_words(command) if rec is None else None
     key = (rec["id"] if rec is not None else
-           _command_record_id(st, free, {}) if free is not None else None)
+           await _off_loop(_command_record_id,
+                           st, free, {}) if free is not None else None)
     seen = _ci_recorded_results(st, sha).get(key) if key else None
     if isinstance(seen, dict) and _ci_run_unmeasured(seen) is None:
         verdict = {"met": seen["rc"] == 0, "rc": seen["rc"],
@@ -72888,7 +72954,7 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
         # on a commit is one record, whoever ran it*).
         took = round(time.monotonic() - t0, 3)
         key = (rec["id"] if rec is not None
-               else _command_record_id(st, free, {}))
+               else await _off_loop(_command_record_id, st, free, {}))
         _ci_remember(st, sha, {key: {
             "rc": rc, "passed": bool(run["passed"]), "dirty": run["dirty"],
             "timed_out": False, "killed": run.get("killed"),
@@ -73880,7 +73946,8 @@ async def _settle_reading_splits(
     by_idx = {u["item_index"]: u for u in confirmed}
     for i, votes in sorted(item_votes.items()):
         drawn = "unmet" if i in by_idx else "met"
-        cur = _judge_read(votes, drawn, head, staging, record, cache,
+        cur = await _off_loop(_judge_read,
+                              votes, drawn, head, staging, record, cache,
                           phase_label)
         kept = reads.setdefault(str(i), {})
         other = kept.get("met" if drawn == "unmet" else "unmet")
@@ -73891,7 +73958,8 @@ async def _settle_reading_splits(
             ctx = q.get("context") if isinstance(q, dict) else None
             if (not isinstance(ctx, dict) or q.get("source") != "split"
                     or ctx.get("item_index") != i or not ctx.get("lines")
-                    or not _lines_present_at(staging, head, ctx["lines"],
+                    or not await _off_loop(_lines_present_at,
+                                           staging, head, ctx["lines"],
                                              memo)):
                 continue
             d = await _decide_split(st, q_id, caps, models, efforts)
@@ -73903,14 +73971,15 @@ async def _settle_reading_splits(
                 break
         if decision is None and isinstance(other, dict):
             u, m = (cur, other) if drawn == "unmet" else (other, cur)
-            if _reads_split(u, m, staging, memo):
+            if await _off_loop(_reads_split, u, m, staging, memo):
                 qid = _split_qid(i, u["lines"])
                 pair = [{k: r.get(k) for k in ("sha", "verdict", "phase")}
                         for r in (other, cur)]
                 _register_intent_question(
                     st, qid, "split",
                     _split_question(i, str(normalized[i].get("item") or ""),
-                                    u, m, _same_tree(staging, u["sha"],
+                                    u, m, await _off_loop(_same_tree,
+                                                          staging, u["sha"],
                                                      m["sha"], memo)),
                     {"item_index": i, "lines": u["lines"],
                      "unmet_parts": u["parts"], "reads": pair})
@@ -74101,7 +74170,7 @@ async def _delivery_judge_unmet(
             continue
         paths = it.get("untouched_paths")
         if isinstance(paths, list) and paths:
-            verdict = _untouched_verdict(st, staging, paths)
+            verdict = await _off_loop(_untouched_verdict, st, staging, paths)
             if verdict is not None:
                 untouched.append({"item_index": i, "met": verdict["met"],
                                   "files": verdict["files"]})
@@ -74368,7 +74437,7 @@ async def _delivery_judge_unmet(
                         kept[str(i)] = {"item": normalized[i]["item"],
                                         "sets": mine}
                 st.save()
-        members = _delivery_enumeration(
+        members = await _off_loop(_delivery_enumeration,
             {"sets": sets}, staging, declared, cwd=judge_cwd[0],
             cap=int(caps.get("delivery_set_members",
                              DEFAULT_CAPS["delivery_set_members"])),
@@ -74481,7 +74550,7 @@ async def _delivery_judge_unmet(
                     continue
                 ps = [{**p, "checklist_index": e["checklist_index"]}
                       for p in got["parts"] if isinstance(p, dict)]
-                if (not ps or _delivery_entry_basis(
+                if (not ps or await _off_loop(_delivery_entry_basis,
                         ps, e, staging, exec_digest, cite_cache)
                         != got.get("basis")):
                     continue
@@ -74491,7 +74560,7 @@ async def _delivery_judge_unmet(
             pending = [e["checklist_index"] for e in entries
                        if not e.get("unlisted")
                        and e["checklist_index"] not in kept_ci]
-            verdict: dict | None = (_delivery_merge_entries(
+            verdict: dict | None = (await _off_loop(_delivery_merge_entries,
                 None, {"item_index": i, "met": True, "evidence": "",
                        "parts": kept_parts}, kept_ci, entries)
                 if kept_ci else None)
@@ -74571,21 +74640,22 @@ async def _delivery_judge_unmet(
                             "unanswered")
                         return None
                     checks, reasons = await _check_breaks(
-                        _delivery_verdict_breaks(
+                        await _off_loop(_delivery_verdict_breaks,
                             got, entries, chunk, staging, exec_digest,
                             cite_cache, decision_texts), sid)
-                    dv = _delivery_decide_verdict(
+                    dv = await _off_loop(_delivery_decide_verdict,
                         got, entries, chunk, staging, exec_digest,
                         cite_cache, decision_texts, checks, reasons)
-                    _keep(dv, chunk)
+                    await _off_loop(_keep, dv, chunk)
                     return dv
 
                 got = await _gather([_one(c, ch)
                                      for c, ch in enumerate(chunks)])
                 for chunk, nv in zip(chunks, got):
-                    verdict = _delivery_merge_entries(verdict, nv, chunk,
+                    verdict = await _off_loop(_delivery_merge_entries,
+                                              verdict, nv, chunk,
                                                       entries)
-                answered = _delivery_answered_entries(
+                answered = await _off_loop(_delivery_answered_entries,
                     verdict, staging, exec_digest, cite_cache, entries)
                 left = [j for j in pending if j not in answered]
                 r += 1
@@ -74593,7 +74663,8 @@ async def _delivery_judge_unmet(
                     break
                 pending = left
                 size = max(1, -(-size // 2))
-            smp = _screen({"verdicts": [verdict] if verdict else []})
+            smp = await _off_loop(_screen,
+                                  {"verdicts": [verdict] if verdict else []})
             still = _delivery_uninspected(smp, pack, checklists)
             if r > 1 or still:
                 log(f"  delivery_judge ({phase_label}) sample {k}: item {i}'s "
@@ -74611,7 +74682,7 @@ async def _delivery_judge_unmet(
                 return await _sample_entries(k)
             raw = await _ask(user_prompt, judge_max_turns, allowed,
                              f"{sid_base}-s{k}")
-            smp = _screen(raw)
+            smp = await _off_loop(_screen, raw)
             # Every item is judged before its vote counts (DESIGN §8): what
             # the sample handed back unread goes back once — for an item
             # with a checklist, the entries no part answered, whatever
@@ -74642,7 +74713,7 @@ async def _delivery_judge_unmet(
                         f"({_brief_worker_exc(e)}) — they stay uninspected")
                     continue
                 raw = _delivery_merge_reask(raw, again, set(chunk), asked)
-            smp = _screen(raw)
+            smp = await _off_loop(_screen, raw)
             still = _delivery_uninspected(smp, missing, checklists)
             log(f"  delivery_judge ({phase_label}) sample {k} left "
                 f"{len(missing)} of {len(pack)} item(s) uninspected; "
@@ -74687,7 +74758,7 @@ async def _delivery_judge_unmet(
                 async with _slot(p):
                     try:
                         out = await claude_p(
-                            user_prompt=_delivery_break_prompt(
+                            user_prompt=await _off_loop(_delivery_break_prompt,
                                 brk, e, staging, cite_cache),
                             system_prompt=_load_prompt(
                                 "delivery_break_check"),
@@ -74895,7 +74966,8 @@ async def _delivery_judge_unmet(
                         continue
                     d["unmet_votes"] += 1
                     d["rejected"] += 1 if v.get("rejected") else 0
-                    for part in _delivery_unmet_parts(v, staging,
+                    for part in await _off_loop(_delivery_unmet_parts,
+                                                v, staging,
                                                       exec_digest,
                                                       cite_cache):
                         key = json.dumps(part, sort_keys=True)
@@ -74964,7 +75036,8 @@ async def _delivery_judge_unmet(
     # A refused contract pack answered neither the contract nor its sites.
     contract_read = bool(per_pack) and per_pack[0] is not None
     if untyped and contract_read:
-        _settle_untyped_sites(st, untyped, per_pack[0], staging,
+        await _off_loop(_settle_untyped_sites,
+                        st, untyped, per_pack[0], staging,
                               exec_digest, cite_cache)
     if routing is not None and human:
         routing["human_verification"] = sorted(human)
@@ -76489,13 +76562,14 @@ async def _test_db_present(st: "State", tree: str | Path, key: str, *,
     as a measurement, over `REQUIRE_TEST_DB_SCRIPT` and `true`. False outside
     a Prisma/PostgreSQL repo, and on any failure — the wrapper's own
     fallback, a timeout, a spawn error (logged)."""
-    prefix = _test_db_argv(st, tree, key, require=True)
+    prefix = await _off_loop(_test_db_argv, st, tree, key, require=True)
     if not prefix:
         return False
     try:
         with _command_purpose("test_db_check"):
             rc, tail = await _run_streaming(
-                prefix + ["true"], grants=_measurement_grants(st, tree),
+                prefix + ["true"], grants=await _off_loop(_measurement_grants,
+                                                          st, tree),
                 cwd=str(tree), timeout=300, log_path=log_path,
                 label=f"test database check {key}", verbosity="quiet")
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -77887,7 +77961,7 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
                                       place: tuple[tuple[str, str], ...]
                                       ) -> tuple[bool | None, str]:
     """`_acceptance_parse_probe`'s run, with the probe's source at `src`."""
-    cmd = _acceptance_cmd(st, [probe], tree,
+    cmd = await _off_loop(_acceptance_cmd, st, [probe], tree,
                           {**{r: s for s, r in place}, probe: str(src)})
     if cmd is None:
         return None, "no test command here could run the parse check"
@@ -77902,8 +77976,8 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
     # it on disk, where its directory is the tree's measurement directory,
     # which confined code writes (DESIGN §6 *Leerie never writes through a
     # path confined code shaped*).
-    grants = _heldout_grants(st, tree)
-    marker = _measure_dir(st, tree) / "reports" / (
+    grants = await _off_loop(_heldout_grants, st, tree)
+    marker = await _off_loop(_measure_dir, st, tree) / "reports" / (
         f"{label}-probe-{hashlib.sha256(test_rel.encode()).hexdigest()[:12]}")
     got = bytearray()
     kill_lines: list[str] = []
@@ -78214,7 +78288,8 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     command in the environment its CI declares, as it was confirmed (DESIGN
     §8 *A probe is re-run through the channel that confirmed it*)."""
     cmd = (_browser_suite_cmd(suite, [rel]) if suite is not None
-           else _acceptance_cmd(st, [rel], tree, {r: src for src, r in place}))
+           else await _off_loop(_acceptance_cmd,
+                                st, [rel], tree, {r: src for src, r in place}))
     if cmd is None:
         return None
     written = cmd
@@ -78229,8 +78304,8 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     # its bytes, never put on disk, where that directory is one confined
     # code writes (DESIGN §6 *Leerie never writes through a path confined
     # code shaped*).
-    grants = _heldout_grants(st, tree)
-    report = _measure_dir(st, tree) / "reports" / (
+    grants = await _off_loop(_heldout_grants, st, tree)
+    report = await _off_loop(_measure_dir, st, tree) / "reports" / (
         f"{label}-{hashlib.sha256(rel.encode()).hexdigest()[:12]}")
     got_report = bytearray()
     kill_lines: list[str] = []
@@ -78257,7 +78332,7 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     except ForbiddenByTask as e:
         log(f"  {label}: `{rel}` not run — {e}")
         return None
-    argv = _test_db_argv(st, tree, f"{label}:{rel}") + argv
+    argv = await _off_loop(_test_db_argv, st, tree, f"{label}:{rel}") + argv
     sandbox = HeldOutSandbox(view=str(tree), place=tuple(place),
                              report=str(report) if spec is not None
                              else None)
@@ -78404,7 +78479,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
     # Outside every try: budget exhaustion must propagate, not read as an
     # invalid set (the same discipline as the no_work_judge call).
     st.bump_workers(caps)
-    _remove_acceptance_checkout(st, wt)
+    await _remove_acceptance_checkout(st, wt)
     refs: list[str] = []
 
     async def _build() -> str:
@@ -78412,10 +78487,10 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         # with backoff like the validity tree's (DESIGN §8 *A validity tree
         # that could not be built is a measurement failure*).
         nonlocal refs
-        await asyncio.to_thread(_remove_acceptance_checkout, st, wt)
+        await _remove_acceptance_checkout(st, wt)
         _forget_installs(wt)
-        made = await asyncio.to_thread(_acceptance_writer_checkout, st, wt,
-                                       base, writer="acceptance_writer")
+        made = await _off_loop(_acceptance_writer_checkout, st, wt,
+                               base, writer="acceptance_writer")
         if made.startswith("failed"):
             return made
         # The report is usually an untracked file in the user's checkout,
@@ -78463,13 +78538,13 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         ]
         db_ctx = None
         if has_db:
-            db_ctx = _prisma_db_context(_run_repo(st), base)
+            db_ctx = await _off_loop(_prisma_db_context, _run_repo(st), base)
             lines += ["", _prisma_real_db_section(
                 db_ctx, resolve_test_files_scoped(st.repo_root) or "")]
         user = "\n".join(lines)
         # What existed before the writer (the dependency install's
         # output) is never the writer's file.
-        pre = _untracked_listing(wt, which="all")
+        pre = await _off_loop(_untracked_listing, wt, which="all")
         if pre is None:
             out["reason"] = "could not read the writer's worktree status"
             return out
@@ -78521,10 +78596,11 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
             out["reason"] = _foreign(res)
             return out
         if db_ctx is not None:
-            hits = _prisma_mock_hits(_run_repo(st), base, wt,
-                                     _acceptance_new_files(wt, pre_untracked,
-                                                           refs),
-                                     db_ctx["client"])
+            hits = await _off_loop(_prisma_mock_hits, _run_repo(st), base, wt,
+                                   await _off_loop(_acceptance_new_files,
+                                                   wt, pre_untracked,
+                                                   refs),
+                                   db_ctx["client"])
             if hits:
                 # One fix-up call (Q6/R4): a set that mocks the client is
                 # the hand-rolled fake the real database exists to replace.
@@ -78593,8 +78669,9 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         out["reason"] = f"{type(e).__name__}: {e}"[:200]
         return out
     finally:
-        _rmtree_owned(_acceptance_dir(st) / f"{dest_name}.written")
-        _remove_acceptance_checkout(st, wt)
+        await _off_loop(_rmtree_owned,
+                        _acceptance_dir(st) / f"{dest_name}.written")
+        await _remove_acceptance_checkout(st, wt)
         for e in made_view:
             _release_measurement_tree(e)
 
@@ -78657,13 +78734,13 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     # the set, and every undeclared new file (a fixture module, a helper)
     # becomes a support file copied with the set — without it a correct
     # fix fails the set elsewhere.
-    porcelain = _git_z_output(
+    porcelain = await _off_loop(_git_z_output,
         ["git", *_tree_git_args(wt), "status", "--porcelain=v1", "-z",
          "--untracked-files=no"])
     # Untracked files INCLUDING ignored ones: a helper the repo's
     # .gitignore happens to match is still needed.
-    post = _untracked_listing(wt, which="all")
-    visible = _untracked_listing(wt)
+    post = await _off_loop(_untracked_listing, wt, which="all")
+    visible = await _off_loop(_untracked_listing, wt)
     if porcelain.returncode != 0 or post is None or visible is None:
         out["reason"] = "could not read the writer's worktree status"
         return out
@@ -78689,9 +78766,10 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
         # New files only (code, not the prompt, enforces it): an edited
         # existing test would collide with the target tree's own copy at
         # evaluation and could never be run there.
-        if subprocess.run(["git", *_tree_git_args(wt), "cat-file", "-e",
-                           f"{base}:{rel}"], capture_output=True,
-                          check=False).returncode == 0:
+        if (await _off_loop(
+                subprocess.run, ["git", *_tree_git_args(wt), "cat-file",
+                                 "-e", f"{base}:{rel}"],
+                capture_output=True, check=False)).returncode == 0:
             continue
         if (f.get("kind") == "defect" and f.get("failure_mode") == "import"
                 and not rel.endswith(".py")):
@@ -78715,7 +78793,7 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     # invalid for another reason, nor sent to the writer's retry, on runs
     # that lacked a file it needed.
     written = _acceptance_dir(st) / f"{dest_name}.written"
-    _rmtree_owned(written)
+    await _off_loop(_rmtree_owned, written)
     copies: dict[str, Path] = {}
     # What each copy placed is: its bytes and mode, the placement's key.
     digests: dict[str, str] = {}
@@ -78902,10 +78980,10 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
             + ", ".join(sorted({rel for _f, rel in declared} - kept)))
         declared = [(f, rel) for f, rel in declared if rel in kept]
     dest = _acceptance_dir(st) / dest_name
-    _rmtree_owned(dest)
+    await _off_loop(_rmtree_owned, dest)
     for rel in defect + control + support:
         _copy_beneath(copies[rel], st.run_dir, dest / rel)
-    _rmtree_owned(written)
+    await _off_loop(_rmtree_owned, written)
     out.update(valid=True, dir=str(dest), defect_files=defect,
                control_files=control, support_files=support, cases=cases,
                modes=modes, base_failing_cases=base_failing,
@@ -79140,18 +79218,27 @@ def _commit_checkout_change(st: "State", wt: Path, parent: str,
         return None
 
 
-def _remove_acceptance_checkout(st: "State", wt: Path) -> None:
+async def _remove_acceptance_checkout(st: "State", wt: Path) -> None:
     """Remove a writer checkout, whichever kind it is, and a ref-less
-    clone's leerie-owned git directory with it."""
-    subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree", "remove",
-                    "--force", str(wt)], capture_output=True, check=False)
-    _rmtree_owned(wt)
-    _rmtree_owned(_clone_git_dir(wt))
-    _DEPS_INSTALLED.discard(os.path.realpath(wt))
-    _release_link_views(wt)
-    _CLONE_CACHES.pop(os.path.realpath(wt), None)
-    _CLONE_TIMES.pop(os.path.realpath(wt), None)
-    _drop_kept_install_record(wt)
+    clone's leerie-owned git directory with it: off the loop, then its
+    records, on the loop (DESIGN §14 *Nothing waits on the event loop's
+    thread*)."""
+    def remove() -> None:
+        subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree",
+                        "remove", "--force", str(wt)], capture_output=True,
+                       check=False)
+        _rmtree_owned(wt)
+        _rmtree_owned(_clone_git_dir(wt))
+    try:
+        await _off_loop(remove)
+    finally:
+        # After the removal even when the caller is cancelled: `_off_loop`
+        # returns only once its thread has.
+        _DEPS_INSTALLED.discard(os.path.realpath(wt))
+        _release_link_views(wt)
+        _CLONE_CACHES.pop(os.path.realpath(wt), None)
+        _CLONE_TIMES.pop(os.path.realpath(wt), None)
+        _drop_kept_install_record(wt)
 
 
 async def phase_acceptance_write(task: str, st: "State", caps: dict,
@@ -79178,7 +79265,8 @@ async def phase_acceptance_write(task: str, st: "State", caps: dict,
             return keyed
         if sets:
             return {"validity_base": pre["base"],
-                    "report_base": _acceptance_report_base(st), "sets": sets,
+                    "report_base": await _off_loop(_acceptance_report_base,
+                                                   st), "sets": sets,
                     "written": 0, "discarded": [], "settled_bar_key": key,
                     "settled_bar": bar}
         return {**keyed, "settled_bar": bar}
@@ -79207,7 +79295,7 @@ async def phase_acceptance_write(task: str, st: "State", caps: dict,
     sets, unmeasured, discarded = await _acceptance_write_indices(
         task, st, caps, models, efforts, base, list(range(1, n + 1)))
     await _acceptance_scope_judge_sets(task, st, caps, models, efforts, sets)
-    report_base = _acceptance_report_base(st)
+    report_base = await _off_loop(_acceptance_report_base, st)
     await _record_report_reproduced(st, caps, sets, base, report_base)
     # A regressed bar's sets, indexed past these (`written=n`), join them.
     sets += pre["sets"]
@@ -79443,16 +79531,21 @@ async def _record_report_reproduced(st: "State", caps: dict,
         f"{report_base[:12]} (report_reproduced; informational)")
 
 
-def _kept_teardown(repo: Path, wt: Path) -> None:
+async def _kept_teardown(repo: Path, wt: Path) -> None:
     """Remove the kept helper worktree `wt` (a `_reuse_or_rebuild_kept_tree`
-    consumer) and forget every record this process keeps of its
-    install: a tree remade at the path installs afresh (`_forget_installs`,
+    consumer), off the loop, and forget every record this process keeps of
+    its install, on the loop (DESIGN §14 *Nothing waits on the event loop's
+    thread*): a tree remade at the path installs afresh (`_forget_installs`,
     which drops its `_KEPT_TREES`/`_KEPT_INSTALLS` entries too). Absent ones
     are the idempotent case."""
-    subprocess.run(["git", "--git-dir", str(repo), "worktree", "remove",
-                    "--force", str(wt)], capture_output=True, check=False)
-    _rmtree_owned(wt)
-    _forget_installs(wt)
+    def remove() -> None:
+        subprocess.run(["git", "--git-dir", str(repo), "worktree", "remove",
+                        "--force", str(wt)], capture_output=True, check=False)
+        _rmtree_owned(wt)
+    try:
+        await _off_loop(remove)
+    finally:
+        _forget_installs(wt)    # after the removal, cancelled or not
 
 
 async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
@@ -79513,7 +79606,7 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
         # A tree kept across a resume: this process has no record of its
         # install yet, the one an earlier process persisted stands in
         # (DESIGN §8 *A kept tree's install survives a resume*).
-        rebuilt = await asyncio.to_thread(_load_kept_install, st, key)
+        rebuilt = await _off_loop(_load_kept_install, st, key)
     made = _KEPT_INSTALLS.get(key)
     if made is None and rebuilt is None:
         rebuilt = "no_record"
@@ -79533,9 +79626,9 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
             made, rebuilt = None, "not_a_clone"
     if wt.is_dir() and made is not None:
         recipe = _tree_recipe(st, wt)
-        tips = await asyncio.to_thread(_tips_for_tree, st, wt)
-        now = await asyncio.to_thread(_install_keys, repo, tip, recipe,
-                                      made[2], tips)
+        tips = await _off_loop(_tips_for_tree, st, wt)
+        now = await _off_loop(_install_keys, repo, tip, recipe,
+                              made[2], tips)
         # Back at the commit its check prerequisites ran at, the tree keeps
         # what they left when it is as they left it; anywhere else, or
         # otherwise, the install alone, and they run again (DESIGN §9 *What
@@ -79543,14 +79636,14 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
         held = _KEPT_PREREQS.pop(key, None)
         setup = (held[2] if held is not None and held[0] == tip
                  and held[2] is not None
-                 and await asyncio.to_thread(
+                 and await _off_loop(
                      lambda: _entries_as_recorded(
                          _output_entries(wt, held[2][0]), held[2]))
                  else None)
         if now is None or now[0] != made[0]:
             rebuilt = "inputs_changed"
-        elif await asyncio.to_thread(_move_view, repo, wt, tip,
-                                     setup or made[1]):
+        elif await _off_loop(_move_view, repo, wt, tip,
+                             setup or made[1]):
             if setup is not None:
                 _KEPT_PREREQS[key] = held
             _kept_install_moved(key, made, now)
@@ -79558,26 +79651,26 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
             _KEPT_REBUILT.pop(key, None)
             # A clone's move records its new file times
             # (`_keep_unchanged_times`).
-            await asyncio.to_thread(_persist_kept_install, st, key)
+            await _off_loop(_persist_kept_install, st, key)
             return None
         else:
             rebuilt = "move_refused"
     if writer_checkout:
-        await asyncio.to_thread(_remove_acceptance_checkout, st, wt)
+        await _remove_acceptance_checkout(st, wt)
         _forget_installs(wt)
         _KEPT_REBUILT[key] = rebuilt
-        kind = await asyncio.to_thread(_acceptance_writer_checkout, st, wt,
-                                       tip, writer=writer)
+        kind = await _off_loop(_acceptance_writer_checkout, st, wt,
+                               tip, writer=writer)
         failed = kind.startswith("failed")
         if kind == "clone":
             # Before any install or worker: the times its next move gives
             # back (`_keep_unchanged_times`). None recorded costs a rebuild.
-            await asyncio.to_thread(_record_clone_times, repo, wt, tip)
+            await _off_loop(_record_clone_times, repo, wt, tip)
         if not failed:
             _KEPT_TREES[key] = (repo, tip)
         return subprocess.CompletedProcess(["checkout"], int(failed), "",
                                            kind)
-    await asyncio.to_thread(_kept_teardown, repo, wt)
+    await _kept_teardown(repo, wt)
     _KEPT_REBUILT[key] = rebuilt
     # Add through the default repository (the run's own, which `repo` already
     # is for a kept tree), not `repo=repo`: the default path keeps the
@@ -79724,7 +79817,7 @@ async def _measurement_tree_at(
     tree moved with its install kept, else the add (a clone's checkout),
     whose non-zero `returncode` is no tree (the next taker's move makes it
     afresh: a tree with no install record is never moved)."""
-    e = _take_measurement_tree(st, sha, clone=clone)
+    e = await _off_loop(_take_measurement_tree, st, sha, clone=clone)
     r = await _reuse_or_rebuild_kept_tree(st, _run_repo(st), e["path"], sha,
                                           writer_checkout=clone, writer=None)
     return e, r
@@ -79813,8 +79906,9 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
         return [{"index": s_["index"], "passed": False, "unmeasured": True,
                  "failing_files": [], "unmeasured_reason": why}
                 for s_ in of]
-    head = subprocess.run(["git", *_git_at(tree), "rev-parse", rev],
-                          capture_output=True, text=True, check=False)
+    head = await _off_loop(subprocess.run,
+                           ["git", *_git_at(tree), "rev-parse", rev],
+                           capture_output=True, text=True, check=False)
     if head.returncode != 0:
         return unmeasured(sets, "no_commit")
     sha = head.stdout.strip()
@@ -79835,7 +79929,7 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
     # A tree of the run's measurement pool at `sha` (DESIGN §8 *Leerie's
     # measurement trees are keyed by what they hold, not by who asks*), held
     # while the sets run.
-    lease = _take_measurement_tree(st, sha)
+    lease = await _off_loop(_take_measurement_tree, st, sha)
     wt = lease["path"]
     try:
         status = await _prepare_eval_tree(st, caps, repo, wt, sha,
@@ -80306,7 +80400,7 @@ async def _acceptance_discover_deferred(st: "State", caps: dict,
     # A tree of the run's measurement pool at `sha`, held while the owed
     # discovery runs (DESIGN §8 *Leerie's measurement trees are keyed by
     # what they hold, not by who asks*).
-    lease = _take_measurement_tree(st, sha) if sha else None
+    lease = await _off_loop(_take_measurement_tree, st, sha) if sha else None
     wt = lease["path"] if lease is not None else Path()
     try:
         status = (await _prepare_eval_tree(st, caps, _run_repo(st), wt, sha,
@@ -80497,7 +80591,7 @@ async def _acceptance_discovery_keys(st: "State", wt: Path, s_: dict,
     keys: dict[str, str] = {}
     for rel in rels:
         cmd = (_browser_suite_cmd(suite, [rel]) if suite is not None
-               else _acceptance_cmd(st, [rel], str(wt),
+               else await _off_loop(_acceptance_cmd, st, [rel], str(wt),
                                     {r: src for src, r in place}))
         if cmd:
             keys[rel] = _acceptance_discovery_key(
@@ -81014,7 +81108,7 @@ async def _acceptance_scope_judge_sets(task: str, st: "State", caps: dict,
     fails (anything but budget exhaustion, which propagates) leaves the set
     unbounded, so every failing file counts, as before. No-op on any other
     task."""
-    reports = _d1_report_sources(task, st.repo_root)
+    reports = await _off_loop(_d1_report_sources, task, st.repo_root)
     if not reports or not sets:
         return
     haystack = _scope_norm(task + "\n" + "\n".join(reports.values()))
@@ -81579,8 +81673,9 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
     try:
         task = st.data.get("task") or ""
         refs_copied, refs = _copy_task_references(st, wt, task)
-        g = _js_source_graph(_run_repo(st), harness_rev)
-        harness = _repo_test_harness(_run_repo(st), harness_rev,
+        g = await _off_loop(_js_source_graph, _run_repo(st), harness_rev)
+        harness = await _off_loop(_repo_test_harness,
+                                  _run_repo(st), harness_rev,
                                      _set_production_imports(g, set_))
         shape = (st.data.get("defect_scope") or {}).get("defect_shape")
         user = "\n\n".join([
@@ -81717,18 +81812,26 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
     wt = _helper_worktree_path(st, name)
     log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
 
-    def _teardown() -> None:
+    def _remove() -> None:
         subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree", "remove",
                         "--force", str(wt)], capture_output=True, check=False)
         _rmtree_owned(wt)
-        real = os.path.realpath(wt)
-        _DEPS_INSTALLED.discard(real)
-        _DEPS_FAILED.pop(real, None)
-        _DEPS_FAIL_REASON.pop(real, None)
-        _release_link_views(real)
+
+    async def _teardown() -> None:
+        # Removed off the loop, its records dropped on it (DESIGN §14
+        # *Nothing waits on the event loop's thread*).
+        try:
+            await _off_loop(_remove)
+        finally:
+            # After the removal, cancelled or not.
+            real = os.path.realpath(wt)
+            _DEPS_INSTALLED.discard(real)
+            _DEPS_FAILED.pop(real, None)
+            _DEPS_FAIL_REASON.pop(real, None)
+            _release_link_views(real)
 
     async def _build() -> str:
-        _teardown()
+        await _teardown()
         add = await _worktree_add_detached_async(st, wt, rev)
         if add.returncode != 0:
             return (f"git worktree add exited {add.returncode}: "
@@ -81749,7 +81852,7 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
                 f"{attempts} attempt(s): {error}")
         yield wt
     finally:
-        _teardown()
+        await _teardown()
 
 
 async def _validity_tree(st: "State", caps: dict, rev: str) -> dict:
@@ -81772,7 +81875,7 @@ async def _validity_tree(st: "State", caps: dict, rev: str) -> dict:
     the add's or install's error when it cannot be prepared after bounded
     retries (`_tree_build_with_backoff`), the tree given back first; a
     failed preparation is never memoised."""
-    e = _take_measurement_tree(st, rev, shared=True)
+    e = await _off_loop(_take_measurement_tree, st, rev, shared=True)
     wt = e["path"]
     key = os.path.realpath(wt)
     repo = _run_repo(st)
@@ -81909,12 +82012,12 @@ async def _acceptance_surrogate(st: "State", caps: dict, models: dict,
     it witnesses nothing. In a Prisma/PostgreSQL repo its session has a
     database of its own (`claude_p(db=True)`)."""
     wt = _helper_worktree_path(st, "acceptance-surrogate")
-    _remove_acceptance_checkout(st, wt)
+    await _remove_acceptance_checkout(st, wt)
     try:
         return await _acceptance_surrogate_fix(st, caps, models, efforts,
                                                own, wt)
     finally:
-        _remove_acceptance_checkout(st, wt)
+        await _remove_acceptance_checkout(st, wt)
 
 
 async def _acceptance_surrogate_fix(st: "State", caps: dict, models: dict,
@@ -81922,8 +82025,8 @@ async def _acceptance_surrogate_fix(st: "State", caps: dict, models: dict,
                                     ) -> dict | None:
     """`_acceptance_surrogate`'s work in its checkout `wt`."""
     log_path = _logs_dir(st.run_dir) / "acceptance-surrogate.log"
-    if (await asyncio.to_thread(_acceptance_writer_checkout, st, wt, own,
-                                writer="surrogate_fixer")
+    if (await _off_loop(_acceptance_writer_checkout, st, wt, own,
+                        writer="surrogate_fixer")
             ).startswith("failed"):
         return None
     task = st.data.get("task") or ""
@@ -81971,8 +82074,8 @@ async def _acceptance_surrogate_fix(st: "State", caps: dict, models: dict,
     # What it measures is what was committed: a file it left ignored (a
     # build output, an install) is not the fix, and the witness's tree
     # makes its own from the committed sources and manifests.
-    rev = await asyncio.to_thread(_commit_checkout_change, st, wt, own,
-                                  "leerie: the surrogate's fix")
+    rev = await _off_loop(_commit_checkout_change, st, wt, own,
+                          "leerie: the surrogate's fix")
     if rev is None:
         return {"abstained": "the independent fix could not be committed"}
     if not rev:
@@ -82186,7 +82289,8 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                     _save()
                 continue
             triggers: list[dict] = []
-            mech = (_acceptance_mechanical_findings(_run_repo(st), own, s_)
+            mech = (await _off_loop(_acceptance_mechanical_findings,
+                                    _run_repo(st), own, s_)
                     if own else [])
             if mech:
                 triggers.append({"kind": "mechanical", "findings": mech})
@@ -82813,7 +82917,7 @@ async def _settled_bar_own_start_once(task: str, st: "State",
             and resolve_test_files_scoped(st.repo_root)):
         # Before anything reads the report: a bar is recorded under the
         # report this run worked from, whatever happens to the file.
-        key = _settled_bar_key(task, st.repo_root)
+        key = await _off_loop(_settled_bar_key, task, st.repo_root)
         n = (int(caps.get("acceptance_sets", DEFAULT_CAPS["acceptance_sets"]))
              if "bug-fixing" in (st.data.get("categories") or []) else 0)
         sets: list[dict] = []
@@ -82862,7 +82966,8 @@ async def _settled_bar_check(key: str | None, st: "State", caps: dict,
     bar = _load_settled_bar(root, key)
     change = bar.get("change")
     if not change:
-        change = _settled_change_backfill(st, key, st.data.get("task") or "",
+        change = await _off_loop(_settled_change_backfill,
+                                 st, key, st.data.get("task") or "",
                                           bar)
         if change:
             bar["change"] = change
@@ -82878,7 +82983,8 @@ async def _settled_bar_check(key: str | None, st: "State", caps: dict,
                  "change_failed": []}
     landed = False
     if change:
-        landed = _settled_change_landed(st, root, key, change, base)
+        landed = await _off_loop(_settled_change_landed,
+                                 st, root, key, change, base)
         rec["change"] = {"run": change["run"], "landed": landed,
                          "backfilled": bool(change.get("backfilled"))}
         log(f"  settled bar: the change of run {change['run'][:12]}, which "
@@ -83000,7 +83106,8 @@ async def _settled_bar_check(key: str | None, st: "State", caps: dict,
             return rec
         if failures or rec["change_failed"]:
             rec["status"] = "regressed"
-            rec["injected"] = _inject_settled_bar_sets(st, sets, failures,
+            rec["injected"] = await _off_loop(_inject_settled_bar_sets,
+                                              st, sets, failures,
                                                        written)
             log(f"  settled bar: {rec['failed']} accepted case(s) fail on "
                 "this tree — a regression; added as held-out set(s) "
@@ -84964,8 +85071,8 @@ async def _reset_subtask_branch(st: "State", leerie_dir: Path, sid: str,
     # A tree repository the tree outlived would hand the round's commits
     # back at the next take (`leerie_tree` takes a stale one): it goes,
     # untaken (DESIGN §6 *A repository per committing tree (I6)*).
-    await asyncio.to_thread(_drop_tree_repo, Path(leerie_dir), tree.name,
-                            take=False)
+    await _off_loop(_drop_tree_repo, Path(leerie_dir), tree.name,
+                    take=False)
     return error
 
 
@@ -85145,24 +85252,28 @@ async def _restore_tree_error(tree: str | Path, rev: str, *, where: str,
     names the step)."""
     if not rev:
         return "no commit to reset to"
-    await asyncio.to_thread(_restore_settings, tree)
-    prefix, env = await asyncio.to_thread(_git_view, tree)
-    await asyncio.to_thread(_restore_write_bits, tree)
+    await _off_loop(_restore_settings, tree)
+    prefix, env = await _off_loop(_git_view, tree)
+    await _off_loop(_restore_write_bits, tree)
+
+    def git(args: list[str], **kw: object) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *prefix, *args], capture_output=True,
+                              check=False, env=env, **kw)
     # Index flags off first: `reset --hard` leaves a skip-worktree edit in
     # place, and either flag hides an edit from the checker's status
     # (review round 16 H1). One flag per call: `update-index` applies only
     # the last of two such options to `--stdin` paths.
     # Bytes, file-system decoded (`_git_z_output`): a non-UTF-8 path is
     # still named, and handed back to git as the same bytes.
-    ls_v = _git_z_output(["git", *prefix, "ls-files", "-v", "-z"], env=env)
+    ls_v = await _off_loop(_git_z_output,
+                           ["git", *prefix, "ls-files", "-v", "-z"], env=env)
     flagged = [p for p, _f in _flagged_entries(ls_v.stdout)]
     if flagged:
         paths = b"".join(os.fsencode(p) + b"\0" for p in flagged)
         for opt in ("--no-skip-worktree", "--no-assume-unchanged"):
-            subprocess.run(["git", *prefix, "update-index", opt, "-z",
-                            "--stdin"], input=paths, capture_output=True,
-                           check=False, env=env)
-    await asyncio.to_thread(_drop_lying_index, tree, prefix, env)
+            await _off_loop(git, ["update-index", opt, "-z", "--stdin"],
+                            input=paths)
+    await _off_loop(_drop_lying_index, tree, prefix, env)
     error: str | None = "HEAD could not be read after the reset"
     # Up to three attempts, a second apart: a spawn failure (EAGAIN) on the
     # reset or an unreadable HEAD afterwards is not yet a failed reset.
@@ -85172,16 +85283,12 @@ async def _restore_tree_error(tree: str | Path, rev: str, *, where: str,
         try:
             failed = None
             if branch:
-                failed = _git_failure(subprocess.run(
-                    ["git", *prefix, "checkout", "-q", "-f", branch],
-                    capture_output=True, text=True, check=False, env=env))
-            failed = _git_failure(subprocess.run(
-                ["git", *prefix, "reset", "-q", "--hard", rev],
-                capture_output=True, text=True, check=False,
-                env=env)) or failed
-            on = subprocess.run(["git", *prefix, "symbolic-ref", "-q", "HEAD"],
-                                capture_output=True, text=True, check=False,
-                                env=env).stdout.strip()
+                failed = _git_failure(await _off_loop(
+                    git, ["checkout", "-q", "-f", branch], text=True))
+            failed = _git_failure(await _off_loop(
+                git, ["reset", "-q", "--hard", rev], text=True)) or failed
+            on = (await _off_loop(git, ["symbolic-ref", "-q", "HEAD"],
+                                  text=True)).stdout.strip()
         except OSError as e:
             error = f"git could not be started: {e}"
             continue
@@ -85201,8 +85308,7 @@ async def _restore_tree_error(tree: str | Path, rev: str, *, where: str,
     await _take_after_worker(tree)
     if error is not None:
         return error
-    subprocess.run(["git", *prefix, "clean", "-ffdq"], capture_output=True,
-                   check=False, env=env)
+    await _off_loop(git, ["clean", "-ffdq"])
     left = await _tree_dirt(tree, branch=branch)
     if left != []:
         lines = (["(git status failed — the tree could not be read)"]
@@ -85388,7 +85494,7 @@ async def _shipped_trees_of(st: "State", staging: Path | None, epoch):
     commits at several (`_epoch_trees`)."""
     if not _multi_repo():
         return await _committed_tree_sha(str(staging))
-    return _epoch_trees(st, epoch)
+    return await _off_loop(_epoch_trees, st, epoch)
 
 
 async def _whole_change_head(st: "State", staging: Path):
@@ -85690,7 +85796,7 @@ async def _finish_if_every_fix_already_on_head(st: "State", caps: dict,
         return False
     if not passes:
         return False
-    _finish_no_work_run(st, {
+    await _off_loop(_finish_no_work_run, st, {
         "<every fix already on HEAD>": (
             "every subtask fixing the reported symptom was dropped as "
             "already satisfied, and the held-out acceptance sets show no "
@@ -85837,7 +85943,7 @@ async def _finish_if_every_fix_absent_on_base(
         log(f"phase 5: the symptom-absent check raised {type(e).__name__}: "
             f"{e} — proceeding")
         return False
-    _finish_no_work_run(
+    await _off_loop(_finish_no_work_run,
         st,
         {"<every fix found absent on the base>": (
             "every subtask fixing the reported symptom ("
@@ -85979,7 +86085,8 @@ async def _no_work_unless_falsified(st: "State", caps: dict, models: dict,
     shown = await _falsify_no_work(st, caps, models, efforts)
     if not shown:
         st.data["no_work_acceptance"] = record
-        _finish_no_work_run(st, {"<confirmed already-satisfied>": basis})
+        await _off_loop(_finish_no_work_run,
+                        st, {"<confirmed already-satisfied>": basis})
         return True
     cases = [f"item {d['item_index']}: {d['case'] or d['probe']}"
              for d in shown][:20]
@@ -85992,7 +86099,8 @@ async def _no_work_unless_falsified(st: "State", caps: dict, models: dict,
         log("  WARNING: a falsifier probe still shows required item(s) unmet "
             "on HEAD, but the previous run of this task already disputed — "
             "accepting no work (the dispute bound). " + "; ".join(cases[:5]))
-        _finish_no_work_run(st, {"<confirmed already-satisfied>": (
+        await _off_loop(_finish_no_work_run,
+                        st, {"<confirmed already-satisfied>": (
             basis + " — accepted at the acceptance-dispute bound; a "
             "falsifier probe still shows " + "; ".join(cases[:5]))})
         return True
@@ -86144,8 +86252,9 @@ async def _settle_pending_no_work(st: "State", caps: dict,
         # The run ends here: what was left failing, as the tests that show
         # it (DESIGN §6 *What is still unmet when the run ends is shown as
         # tests the reader can run*).
-        _record_unmet_evidence(st, res)
-        _finish_no_work_run(st, {"<confirmed already-satisfied>":
+        await _off_loop(_record_unmet_evidence, st, res)
+        await _off_loop(_finish_no_work_run,
+                        st, {"<confirmed already-satisfied>":
                                  judge_evidence + " — accepted at the "
                                  "acceptance-dispute bound; residual "
                                  "recorded"})
@@ -86191,7 +86300,8 @@ async def _settle_pending_no_work_failing_open(
             f"{type(e).__name__}: {e} — the judge's confirmation stands")
         st.data["no_work_acceptance"] = {
             "verdict": f"error: {type(e).__name__}"}
-        _finish_no_work_run(st, {"<confirmed already-satisfied>": (
+        await _off_loop(_finish_no_work_run,
+                        st, {"<confirmed already-satisfied>": (
             (st.data.get("no_work_confirmation") or {})
             .get("judge_evidence") or "")})
         return True
@@ -86507,18 +86617,18 @@ async def _run_delivery_prejudge(leerie_dir: Path, st: "State", caps: dict,
     await _refresh_delivery_case_status(leerie_dir, st, caps)
     # The record is an optional add-on: a torn log or stat race must
     # degrade, never take the whole gate down (review round 1).
-    exec_digest = _delivery_record(
+    exec_digest = await _off_loop(_delivery_record,
         leerie_dir, st, (ground_truth or {}).get("repro_command"))
     routing: dict = {}
     # Typed evidence (DESIGN §8 *Typed evidence for the delivery judge*):
     # the site-token hits `_run_phases` just recorded, and the
     # contract-literal check on this tree.
-    evidence, ev_counts = _delivery_typed_evidence(
+    evidence, ev_counts = await _off_loop(_delivery_typed_evidence,
         st, leerie_dir, refresh_tokens=False)
     details: dict = {}
     # The workspace epoch the gate reads, recorded before it reads it.
     judged_epoch = _epoch_store(await _workspace_epoch(st))
-    judged_tree = _stamp_epoch(st, judged_epoch)["tree"]
+    judged_tree = (await _off_loop(_stamp_epoch, st, judged_epoch))["tree"]
     try:
         async with _whole_change_tree(st, leerie_dir, "delivery-gate",
                                       judged_epoch) as staging:
@@ -86644,16 +86754,16 @@ async def _run_delivery_recheck(leerie_dir: Path, st: "State", caps: dict,
     # test citations are evidence (DESIGN §8 *A run-written case counts
     # as evidence only if it fails on the base*).
     await _refresh_delivery_case_status(leerie_dir, st, caps)
-    exec_digest = _delivery_record(
+    exec_digest = await _off_loop(_delivery_record,
         leerie_dir, st, (ground_truth or {}).get("repro_command"))
     routing: dict = {}
     # Recomputed: the final conformer may have changed what the hits and
     # flags were about.
-    evidence, ev_counts = _delivery_typed_evidence(
+    evidence, ev_counts = await _off_loop(_delivery_typed_evidence,
         st, leerie_dir, refresh_tokens=True)
     details: dict = {}
     judged_epoch = _epoch_store(await _workspace_epoch(st))
-    judged_tree = _stamp_epoch(st, judged_epoch)["tree"]
+    judged_tree = (await _off_loop(_stamp_epoch, st, judged_epoch))["tree"]
     try:
         async with _whole_change_tree(st, leerie_dir, "delivery-gate",
                                       judged_epoch) as staging:
@@ -86861,17 +86971,80 @@ def _contract_literal_verdict(ext: dict, *, tree_files: list[str],
     return False, "honoured in non-test code"
 
 
+def _commit_sha(git_args: tuple[str, ...], rev: str) -> str | None:
+    """`rev`'s commit sha in the repository `git_args` name, None when it
+    names none."""
+    r = subprocess.run(["git", *git_args, "rev-parse", "--verify", "-q",
+                        f"{rev}^{{commit}}"], capture_output=True, text=True,
+                       check=False)
+    return (r.stdout.strip() or None) if r.returncode == 0 else None
+
+
+class _HistoryUnread(Exception):
+    """A git read of history that failed. Raised inside a memoised read, so
+    a failure is never kept as history (`_history`)."""
+
+
+def _history(read: Callable[..., _T], *args: object, empty: _T) -> _T:
+    """`read(*args)`, or `empty` when git could not read it: read again next
+    time."""
+    try:
+        return read(*args)
+    except _HistoryUnread:
+        return empty
+
+
+# History over a commit cannot change: what is read of it is read once per
+# repository and commit (DESIGN §14 *Nothing waits on the event loop's
+# thread*), not once per subtask and cited item. Every range's ends are
+# commit shas, never a ref that moves.
+@functools.lru_cache(maxsize=256)
+def _integrate_merges_in(git_args: tuple[str, ...],
+                         rng: str) -> tuple[tuple[str, str], ...]:
+    """`(sha, sid)` of every first-parent `leerie: integrate <sid>` merge of
+    `rng` (a commit sha, or a range between them), newest first."""
+    r = subprocess.run(
+        ["git", *git_args, "log", "--first-parent", "--format=%H%x09%s",
+         rng], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        raise _HistoryUnread(rng)
+    merges = []
+    for line in r.stdout.splitlines():
+        sha, _, subject = line.partition("\t")
+        sid = subject.removeprefix("leerie: integrate ")
+        if sid != subject:
+            merges.append((sha, sid))
+    return tuple(merges)
+
+
+@functools.lru_cache(maxsize=256)
+def _integration_merges(git_args: tuple[str, ...],
+                        head: str) -> Mapping[str, str]:
+    """sid -> the newest first-parent `leerie: integrate <sid>` merge at the
+    commit `head`; read-only, since every caller shares it."""
+    merges: dict[str, str] = {}
+    for sha, sid in _integrate_merges_in(git_args, head):
+        merges.setdefault(sid, sha)
+    return types.MappingProxyType(merges)
+
+
+@functools.lru_cache(maxsize=4096)
+def _rev_set(git_args: tuple[str, ...], rng: str) -> frozenset[str]:
+    """The commits of `rng`, a range between commit shas."""
+    r = subprocess.run(["git", *git_args, "rev-list", rng],
+                       capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        raise _HistoryUnread(rng)
+    return frozenset(r.stdout.split())
+
+
 def _integration_commit(staging: Path, sid: str) -> str | None:
     """The newest first-parent `leerie: integrate <sid>` merge at HEAD."""
-    out = subprocess.run(
-        ["git", *_tree_git_args(staging), "log", "--first-parent",
-         "--format=%H%x09%s", "HEAD"],
-        capture_output=True, text=True, check=False).stdout
-    for line in out.splitlines():
-        sha, _, subject = line.partition("\t")
-        if subject == f"leerie: integrate {sid}":
-            return sha
-    return None
+    args = tuple(_tree_git_args(staging))
+    head = _commit_sha(args, "HEAD")
+    if not head:
+        return None
+    return _history(_integration_merges, args, head, empty={}).get(sid)
 
 
 def _contract_risks(st: "State") -> list[tuple[str, str, int, dict]]:
@@ -87401,13 +87574,15 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
         return None
     # At several repositories the commits and trees of every repository:
     # the review is of the whole change.
-    commit, tree = _shipping_epoch(st), _shipping_trees(st)
+    commit, tree = await _off_loop(_shipping_epoch,
+                                   st), await _off_loop(_shipping_trees, st)
     if (not commit or not tree or (_multi_repo() and len(tree) != len(
             _repo_aliases())) or _of_shipping(
-                _stamp_epoch(st, first["head"])["tree"], tree)):
+                (await _off_loop(_stamp_epoch,
+                                 st, first["head"]))["tree"], tree)):
         return None
     prev = st.data.get("pr_review_shipped")
-    prev_tree = (_stamp_epoch(st, prev.get("head"))["tree"]
+    prev_tree = ((await _off_loop(_stamp_epoch, st, prev.get("head")))["tree"]
                  if isinstance(prev, dict) else "")
     if _of_shipping(prev_tree, tree):
         return prev
@@ -87637,7 +87812,7 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
     cut = len(diff) > _PR_REVIEW_DIFF_MAX
     parts = ["TASK:", task.strip(), ""]
     try:
-        reports = _change_report_sources(st, task)
+        reports = await _off_loop(_change_report_sources, st, task)
     except Exception:
         reports = {}
     for rel, text in reports.items():
@@ -87665,7 +87840,7 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
     if runners:
         trees, paths = await _change_review_test_files(st, staging, head,
                                                        runners)
-        parts += _pr_review_test_results(st, trees, paths)
+        parts += await _off_loop(_pr_review_test_results, st, trees, paths)
     parts += ["Review this PR and return your findings per your schema."]
     record: dict = {"base": base, "head": head,
                     "model": models.get("pr_reviewer", MODEL_DEFAULT),
@@ -87686,8 +87861,9 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
             # Each finding is checked in the repository it names.
             for f in (out or {}).get("findings") or []:
                 if isinstance(f, dict):
-                    record["findings"].append({**f, **_verify_pr_finding(
-                        f, _repo_tree(cwd, f.get("repo")), items)})
+                    record["findings"].append({**f, **await _off_loop(
+                        _verify_pr_finding, f, _repo_tree(cwd, f.get("repo")),
+                        items)})
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     record["n_findings"] = len(record["findings"])
@@ -88470,7 +88646,7 @@ async def _intent_reading(st: "State", at: str | None = None):
     planning = st.data.get("planning_worktree")
     tree = (staging if staging.is_dir()
             else Path(planning) if planning else None)
-    base = _intent_base(st, tree)
+    base = await _off_loop(_intent_base, st, tree)
     if not base or tree is None or not tree.is_dir():
         raise WorkerError("intent resolver: no base commit or tree to "
                           "check out")
@@ -88558,7 +88734,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                         make_feedback_prompt=_fb)
                 except (WorkerError, subprocess.TimeoutExpired) as e:
                     return {"error": _brief_worker_exc(e)}
-                ev = _evidence(out)
+                ev = await _off_loop(_evidence, out)
                 d = {"decision": str((out or {}).get("decision") or ""),
                      "answer": (out or {}).get("answer"),
                      "task_asks": (out or {}).get("task_asks"),
@@ -89241,7 +89417,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                 "— that reported row is its one row; not asked")
             continue
         if shipping_tree:
-            about = _set_aside_about(st, finding, entry, commit)
+            about = await _off_loop(_set_aside_about,
+                                    st, finding, entry, commit)
             pinned = _set_aside_pinned(st, finding, entry)
             qid = _settled_set_aside_question(st, finding, entry, about,
                                               pinned)
@@ -89290,7 +89467,7 @@ async def _adjudicate_set_asides(st: "State", res: dict,
             continue
         # A claim about the code is of the code this round leaves: asked
         # again once a later round changes it (#962).
-        about = _set_aside_about(st, finding, entry, commit)
+        about = await _off_loop(_set_aside_about, st, finding, entry, commit)
         # The pinned cases' verdicts are part of the question (#1001).
         pinned = _set_aside_pinned(st, finding, entry)
         # At several repositories each pass asks its own: a finding every
@@ -89963,7 +90140,7 @@ async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
     # A path inside the sandbox only: the JSON comes back through its
     # descriptor, never on disk (DESIGN §6 *Leerie never writes through a
     # path confined code shaped*).
-    report = _measure_dir(st, tree) / "reports" / (
+    report = await _off_loop(_measure_dir, st, tree) / "reports" / (
         f"facts-{uuid.uuid4().hex[:12]}")
     got = bytearray()
     try:
@@ -89972,7 +90149,8 @@ async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
                 await _run_streaming(
                     ["node", str(TEST_CASE_FACTS), str(Path(tree) / rel), case,
                      str(report)],
-                    grants=_heldout_grants(st, tree), cwd=str(tree),
+                    grants=await _off_loop(_heldout_grants,
+                                           st, tree), cwd=str(tree),
                     env=_ts_script_env(), timeout=120,
                     log_path=_held_out_logs(st.run_dir) / "falsifier-facts.log",
                     label="falsifier facts", verbosity="quiet",
@@ -90982,14 +91160,15 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
         rel).parts
     g["new_file"] = bool(
         safe and (lane / rel).is_file()
-        and subprocess.run(["git", *_tree_git_args(lane), "cat-file", "-e",
-                            f"{sha}:{rel}"], capture_output=True,
-                           check=False).returncode != 0)
+        and (await _off_loop(
+            subprocess.run, ["git", *_tree_git_args(lane), "cat-file", "-e",
+                             f"{sha}:{rel}"],
+            capture_output=True, check=False)).returncode != 0)
     g["not_a_lead"] = bool(
         safe and not rel.startswith(FALSIFIER_LEADS_DIR + "/")
         and rel not in acc_paths)
     cmd = ((_browser_suite_cmd(suite, [rel]) if suite is not None
-            else _acceptance_cmd(st, [rel], str(lane)))
+            else await _off_loop(_acceptance_cmd, st, [rel], str(lane)))
            if g["new_file"] else None)
     g["runnable"] = cmd is not None
     quote = _scope_norm(str(res.get("item_span_quote") or ""))
@@ -91099,7 +91278,7 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
             # every AST script caller does (inside this evaluation's
             # exclusive hold, that passes through).
             async with _exec_lock().shared():
-                cp = await asyncio.to_thread(
+                cp = await _off_loop(
                     _falsifier_coupling, facts, rel, _run_repo(st), sha,
                     item_text, base=_diff_base(st), tree=confirm_tree,
                     # Handed a symbol the probe imports: what is read from
@@ -92303,7 +92482,7 @@ async def _falsify_items_holding(
             # Off the event loop: the script's CPU claim may wait its turn
             # (DESIGN §6 *CPU is one host-wide budget, and a command waits
             # for its share of it*).
-            ts_ok = await asyncio.to_thread(
+            ts_ok = await _off_loop(
                 _ts_resolvable, tree, grants=_measurement_grants(st, tree))
         if not ts_ok:
             # The AST coupling check is JS/TS-only, as benched: without it
@@ -92365,7 +92544,8 @@ async def _falsify_items_holding(
 
     async def _sample_in(i: int, n: int, lane: Path,
                          item: dict) -> dict:
-        ctx, refs = _falsifier_place_leads(st, lane, sets, task)
+        ctx, refs = await _off_loop(_falsifier_place_leads,
+                                    st, lane, sets, task)
         # The leads go out before the sample answers, so they stay the
         # whole item's; the base check is decided by its answer below.
         leads_for = not base_claim and _test_id_diff_item(item)
@@ -92401,7 +92581,7 @@ async def _falsify_items_holding(
                      "lead_sets": sorted(
                          s_["index"] for s_ in
                          _falsifier_lead_sets(sets))}
-        activity = _falsifier_probe_activity(
+        activity = await _off_loop(_falsifier_probe_activity,
             _worker_log_path(st.run_dir, sid, "falsifier"), lane,
             st.repo_root)
         rec["probe_activity"] = activity
@@ -92454,9 +92634,9 @@ async def _falsify_items_holding(
             sha=sha, item_text=_falsifier_item_text(item),
             acc_paths=acc_paths, label=f"{_name(i)}-s{n}", suite=via))
         if rec.get("confirmed") and not is_regression:
-            saved = _falsifier_save_probe(st, lane, i, res,
-                                          name=_name(i),
-                                          root=probes_root)
+            saved = await _off_loop(_falsifier_save_probe, st, lane, i, res,
+                                    name=_name(i),
+                                    root=probes_root)
             if saved:
                 rec["probe_saved"] = saved
         elif rec.get("confirmed"):
@@ -92466,7 +92646,7 @@ async def _falsify_items_holding(
             # one is kept: a sample the check does not confirm never touches
             # what an earlier confirmed sample saved (a re-check, the
             # ratchet's watch read it).
-            own_store = _falsifier_save_probe(
+            own_store = await _off_loop(_falsifier_save_probe,
                 st, lane, i, res, name=f"{_name(i)}-s{n}", root=probes_root,
                 scratch=True)
             if own_store:
@@ -92480,7 +92660,8 @@ async def _falsify_items_holding(
                 rec["confirmed"] = base["passes_on_base"] is True
                 rec.pop("probe_saved", None)
                 if rec["confirmed"]:
-                    saved = _falsifier_save_probe(st, lane, i, res,
+                    saved = await _off_loop(_falsifier_save_probe,
+                                            st, lane, i, res,
                                                   name=_name(i),
                                                   root=probes_root)
                     if saved:
@@ -92489,7 +92670,7 @@ async def _falsify_items_holding(
                 # Whatever ends the check, the sample's own store goes.
                 if own_store:
                     with contextlib.suppress(OSError):
-                        _rmtree_owned(Path(own_store["dir"]))
+                        await _off_loop(_rmtree_owned, Path(own_store["dir"]))
         if (rec.get("confirmed") and not base_claim
                 and rec.get("probe_saved") and _ratchet_watch(st)):
             # Confirmed on execution, but measured against no probe the run
@@ -92714,14 +92895,15 @@ async def _falsify_items_holding(
         own = None if base_claim else _acceptance_own_start(st)
         stat = ""
         if own:
-            stat = subprocess.run(
-                ["git", "--git-dir", str(_run_repo(st)), "diff",
-                 "--stat=160", f"{own}..{sha}"], capture_output=True,
-                text=True, check=False).stdout
+            stat = (await _off_loop(
+                subprocess.run, ["git", "--git-dir", str(_run_repo(st)),
+                                 "diff", "--stat=160", f"{own}..{sha}"],
+                capture_output=True, text=True, check=False)).stdout
         regression = (not base_claim
                       and any(_test_id_diff_item(normalized[i])
                               for i in todo))
-        leads = (_regression_leads(st, own, _regression_hunks(st, own, sha))
+        leads = (_regression_leads(st, own, await _off_loop(_regression_hunks,
+                                                            st, own, sha))
                  if regression else "")
     except BaseException:
         for t in (confirm_prep, *lanes):
@@ -93038,7 +93220,8 @@ async def _observability_record(st: "State", caps: dict, models: dict,
             return None
     samples = await asyncio.gather(*[_one(n)
                                      for n in range(OBSERVABILITY_SAMPLES)])
-    found = _observability_unobservable(list(samples), payload, tree)
+    found = await _off_loop(_observability_unobservable,
+                            list(samples), payload, tree)
     rec = {"sha": sha, "samples": sum(1 for s in samples if s is not None),
            "unobservable": {str(i): v for i, v in found.items()},
            "reading_only": _observability_reading_only(list(samples),
@@ -93152,7 +93335,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     # test citations are evidence (DESIGN §8 *A run-written case counts
     # as evidence only if it fails on the base*).
     await _refresh_delivery_case_status(leerie_dir, st, caps)
-    record = _delivery_record(
+    record = await _off_loop(_delivery_record,
         leerie_dir, st, ((ds.get("ground_truth") or {}).get("repro_command")
                          if isinstance(ds.get("ground_truth"), dict)
                          else None))
@@ -93196,7 +93379,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             f"item(s) on the final tree {_epoch_text(cur_epoch)}")
         # The same typed evidence the recheck hands its judge, recomputed
         # on this tree.
-        evidence, _counts = _delivery_typed_evidence(st, leerie_dir,
+        evidence, _counts = await _off_loop(_delivery_typed_evidence,
+                                            st, leerie_dir,
                                                      refresh_tokens=True)
         attempts = 1 + max(0, int(caps.get(
             "delivery_judge_crash_retries",
@@ -93411,7 +93595,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
                 "fails under B* on the final tree")
             evidence_by["falsifier"] = evidence[-1][:1200]
         paths = it.get("untouched_paths")
-        settled = (_untouched_verdict(st, staging, paths)
+        settled = (await _off_loop(_untouched_verdict, st, staging, paths)
                    if crashed and not by and isinstance(paths, list)
                    and paths else None)
         if settled is not None:
@@ -93519,7 +93703,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     gate = dict(st.data.get("delivery_gate") or {})
     gate.pop("final_progress", None)
     gate.pop("verdict_dropped", None)
-    stamp = _stamp_epoch(st, cur_epoch)
+    stamp = await _off_loop(_stamp_epoch, st, cur_epoch)
     gate.update(items=rows, unmet_final=unmet_final, final_sha=cur_epoch,
                 final_tree=stamp["tree"],
                 final_judge={k_: judged.get(k_) for k_ in
@@ -93672,11 +93856,11 @@ def _redrive_location_owners(staging: Path, rec: dict,
     production files only), so a line-less test or vendored location never
     routes. Git only: no language knowledge."""
 
+    git_args = tuple(_tree_git_args(staging))
+    head = _commit_sha(git_args, "HEAD")
+
     def revs(rng: str) -> set[str]:
-        r = subprocess.run(["git", *_tree_git_args(staging), "rev-list",
-                            rng], capture_output=True, text=True,
-                           check=False)
-        return set(r.stdout.split()) if r.returncode == 0 else set()
+        return set(_history(_rev_set, git_args, rng, empty=frozenset()))
 
     wrote: dict[str, set[str]] | None = None
 
@@ -93684,8 +93868,10 @@ def _redrive_location_owners(staging: Path, rec: dict,
         nonlocal wrote
         if wrote is None:
             wrote = {}
+            merges = (_history(_integration_merges, git_args, head, empty={})
+                      if head else {})
             for sid in subfiles:
-                m = _integration_commit(staging, sid)
+                m = merges.get(sid)
                 if m:
                     wrote.setdefault(sid, set()).update(revs(f"{m}^1..{m}"))
             for rd in rec.get("rounds") or []:
@@ -93709,17 +93895,13 @@ def _redrive_location_owners(staging: Path, rec: dict,
         no non-routed subtask's integrate merge brought in."""
         nonlocal run_own
         if run_own is None:
-            run_own = revs(f"{base}..HEAD")
+            run_own = revs(f"{base}..{head}") if head else set()
             for cs in commits().values():
                 run_own -= cs
-            log_ = subprocess.run(
-                ["git", *_tree_git_args(staging), "log", "--first-parent",
-                 "--format=%H%x09%s", f"{base}..HEAD"],
-                capture_output=True, text=True, check=False).stdout
-            for line in log_.splitlines():
-                sha, _, subject = line.partition("\t")
-                sid = subject.removeprefix("leerie: integrate ")
-                if sid != subject and sid not in subfiles:
+            for sha, sid in (_history(_integrate_merges_in, git_args,
+                                      f"{base}..{head}", empty=())
+                             if head else ()):
+                if sid not in subfiles:
                     run_own -= revs(f"{sha}^1..{sha}")
         return run_own
 
@@ -95720,7 +95902,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     verdicts = rec.setdefault("contradiction_verdicts", [])
     repo = _run_repo(st)
     pdir = Path(str(probe.get("dir") or ""))
-    pinned_src = await asyncio.to_thread(_git_blob_text, repo, at, rel)
+    pinned_src = await _off_loop(_git_blob_text, repo, at, rel)
     try:
         probe_src = _read_beneath(pdir, pdir / prel,
                                   limit=READ_LIMIT_TEXT).decode(
@@ -95755,7 +95937,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
                               for k in ("item_index", "round", "group")}
         verdicts.append(out)
         return out
-    g = await asyncio.to_thread(_js_source_graph, repo, at)
+    g = await _off_loop(_js_source_graph, repo, at)
     code = {r: g["src"][r] for r in _contradiction_code_files(
         g, [(rel, pinned_src), (prel, probe_src)]) if r in g.get("src", {})}
     pin_case = out["case"].split(" :: ", 1)[-1]
@@ -95769,7 +95951,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
     run_dir = Path(st.run_dir)
     d = run_dir / CONTRADICTION_DIRNAME / key
     try:
-        _rmtree_owned(d)
+        await _off_loop(_rmtree_owned, d)
         _mkdir_private(d, run_dir)
         for side, p_, text in (("pinned", rel, pinned_src),
                                ("independent", prel, probe_src),
@@ -95810,7 +95992,7 @@ async def _contradiction_verdict(st: "State", caps: dict, models: dict,
         verdicts.append(out)
         return out
     finally:
-        _rmtree_owned(d)
+        await _off_loop(_rmtree_owned, d)
     res = res if isinstance(res, dict) else {}
     fails, first = _contradiction_check(
         res, {"pinned": pinned_src, "independent": probe_src}, code,
@@ -96331,7 +96513,7 @@ async def _redrive_judged_run_licence(st: "State", caps: dict, models: dict,
     out: dict[str, dict] = {}
     for c in cases:
         cid, rel, rev = str(c["id"]), str(c.get("file") or ""), str(c["rev"])
-        text = await asyncio.to_thread(_git_blob_text, repo, rev, rel) or ""
+        text = await _off_loop(_git_blob_text, repo, rev, rel) or ""
         digest = hashlib.sha256("\0".join(
             (cid, rel, text, *base_cases, *keys)).encode()).hexdigest()[:8]
         slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", cid)[:80]
@@ -96447,7 +96629,7 @@ async def _redrive_run_test_defect_decisions(st: "State", caps: dict,
     does, and a defect whose question is still open is handed to no group.
     The question's id is over the key, the path, the lines and their text
     at `head`, so it is asked once while they stand."""
-    got = _final_defects_record(st)
+    got = await _off_loop(_final_defects_record, st)
     rows = got[0].get("residual_defects") if got else None
     if not rows:
         rec["run_test_defects"] = {}
@@ -96466,17 +96648,17 @@ async def _redrive_run_test_defect_decisions(st: "State", caps: dict,
         key = _solution_defect_key(d)
         if key in closed or key in out:
             continue
-        site = await asyncio.to_thread(_redrive_run_test_site, repo, base,
-                                       head, *_defect_location(d), globs)
+        site = await _off_loop(_redrive_run_test_site, repo, base,
+                               head, *_defect_location(d), globs)
         if site is None:
             said = _redrive_in_run_test_answer(rec, key)
             if said:
-                site = await asyncio.to_thread(_redrive_run_test_site, repo,
-                                               base, head, *said, globs)
+                site = await _off_loop(_redrive_run_test_site, repo,
+                                       base, head, *said, globs)
         if site is None:
             continue
-        whole = (await asyncio.to_thread(_git_blob_text, repo, head,
-                                         site["file"]) or "").splitlines()
+        whole = (await _off_loop(_git_blob_text, repo, head,
+                                 site["file"]) or "").splitlines()
         text = "\n".join(whole[site["start_line"] - 1:site["end_line"]])
         digest = hashlib.sha256("\0".join(
             (key, site["file"], str(site["start_line"]),
@@ -96683,9 +96865,10 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
         return None
     rec_["post_sha"] = head
     globs = resolve_test_file_globs(st.repo_root)
-    touched = [f for f in _redrive_git(staging, "diff", "--name-only",
+    touched = [f for f in (await _off_loop(_redrive_git,
+                                           staging, "diff", "--name-only",
                                        "--no-renames", "-z", post_sha,
-                                       head).split("\0")
+                                           head)).split("\0")
                if f and _is_test_file(f, globs)]
     stray = sorted(set(touched) - set(rec_["files"]))
     if stray:
@@ -97000,7 +97183,7 @@ async def _redrive_rule_objections(leerie_dir: Path, st: "State", caps: dict,
     # The evidence changed, not the commit: no read made with the probe is
     # reused, and the items are read now without it.
     _drop_item_reads(st, withdrawn)
-    _redrive_apply_read(
+    await _off_loop(_redrive_apply_read,
         st, await _redrive_recheck_items(leerie_dir, st, caps, models,
                                          efforts, staging, sorted(withdrawn)),
         head, await _committed_tree_sha(str(staging)))
@@ -98607,15 +98790,17 @@ async def _ratchet_judge(st: "State", caps: dict, models: dict,
         # A group's commits are its own repository's (it runs bound): the
         # change it judges is the workspace with that repository's pair, so
         # every other repository's diff is empty.
-        now = _workspace_epoch_sync(st)
+        now = await _off_loop(_workspace_epoch_sync, st)
         pre_ep = {**now, _repo_alias(): pre_sha}
         post_ep = {**now, _repo_alias(): post_sha}
         diff = await _change_diff(st, staging, pre_ep, post_ep, sep="..")
-        diff_files = _change_diff_files(st, pre_ep, post_ep)
+        diff_files = await _off_loop(_change_diff_files, st, pre_ep, post_ep)
     else:
-        diff = _redrive_git(staging, "diff", pre_sha, post_sha)
-        diff_files = {f for f in _redrive_git(
-            staging, "diff", "--name-only", pre_sha, post_sha).split() if f}
+        diff = await _off_loop(_redrive_git,
+                               staging, "diff", pre_sha, post_sha)
+        names = await _off_loop(_redrive_git, staging, "diff",
+                                "--name-only", pre_sha, post_sha)
+        diff_files = {f for f in names.split() if f}
     diff_bytes = len(diff)
     if diff_bytes > RATCHET_DIFF_MAX_BYTES:
         diff = (diff[:RATCHET_DIFF_MAX_BYTES]
@@ -98842,7 +99027,8 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
                          if s_.get(i, {}).get("met") is False]
                 parts: list[dict] = []
                 for v in votes:
-                    for part in _delivery_unmet_parts(v, cwd, "",
+                    for part in await _off_loop(_delivery_unmet_parts,
+                                                v, cwd, "",
                                                       cite_cache):
                         if part not in parts:
                             parts.append(part)
@@ -98907,7 +99093,8 @@ async def _ratchet_settle_splits(st: "State", caps: dict, models: dict,
         out["met_evidence"].pop(str(i), None)
         ctx = (st.data["intent_questions"][split["qid"]].get("context")
                or {})
-        if _lines_present_at(cwd, pre_sha, ctx.get("lines") or [], memo):
+        if await _off_loop(_lines_present_at,
+                           cwd, pre_sha, ctx.get("lines") or [], memo):
             continue
         kept.append(i)
         out["unmet"][str(i)] = {
@@ -99718,7 +99905,7 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     rest: list[int] = []
     for i in sorted(prior):
         paths = normalized[i].get("untouched_paths")
-        v = (_d1_untouched_verdict(staging, own, paths)
+        v = (await _off_loop(_d1_untouched_verdict, staging, own, paths)
              if isinstance(paths, list) and paths else None)
         cmd = _item_passing_command(normalized[i]) if v is None else None
         cv = (await _passing_command_verdict(st, caps, post_sha, cmd)
@@ -100310,7 +100497,7 @@ async def _store_tracked_test_report(st: "State", base: str) -> None:
     """Measure the run branch against `base` and keep it in
     `tracked_test_report`. Never raises: a report must not stop a finalize."""
     try:
-        st.data["tracked_test_report"] = await asyncio.to_thread(
+        st.data["tracked_test_report"] = await _off_loop(
             _tracked_test_report, _run_repo(st), base,
             _compute_run_branch(st.run_id))
     except Exception as e:
@@ -100560,23 +100747,24 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
         return out
     repo = _run_repo(st)
     globs = resolve_test_file_globs(st.repo_root)
-    files, unsupported = await asyncio.to_thread(
+    files, unsupported = await _off_loop(
         _base_form_files, repo, base, after, globs)
     out["unsupported"] = unsupported
     # A case the run once measured breaking is reached by its change: its
     # file runs whatever the diff or a reach analysis now says (DESIGN §8 *A
     # case once broken stays measured*).
     recorded = set(_base_form_recorded_files(st))
-    kept = await asyncio.to_thread(_base_form_unchanged, repo, base, after,
-                                   [f for f in {*also, *recorded}
-                                    if f not in files
-                                    and f not in unsupported], globs)
+    kept = await _off_loop(_base_form_unchanged, repo, base, after,
+                           [f for f in {*also, *recorded}
+                            if f not in files and f not in unsupported],
+                           globs)
     files = sorted(set(files) | set(kept))
     if files and reach_of:
-        touched = _redrive_git(repo, "diff", "--name-only", "--no-renames",
-                               "-z", reach_of, after).split("\0")
+        touched = (await _off_loop(_redrive_git,
+                                   repo, "diff", "--name-only", "--no-renames",
+                                   "-z", reach_of, after)).split("\0")
         touched = [t for t in touched if t]
-        reached, unknown = await asyncio.to_thread(
+        reached, unknown = await _off_loop(
             _change_reach, repo, after, touched, globs)
         if not unknown:
             files = [f for f in files
@@ -100590,7 +100778,7 @@ async def _base_form_regressions(st: "State", caps: dict, staging: Path,
         out["unmeasured"] = list(files)
         out["unmeasured_reason"] = "no scoped test command resolves"
         return out
-    pairs, taken, removed = await asyncio.to_thread(
+    pairs, taken, removed = await _off_loop(
         _base_form_place, st, repo, base, files, [before, after])
     if taken:
         out["unmeasured"] = list(taken)
@@ -100891,7 +101079,7 @@ async def _redrive_dropped_cases(st: "State", caps: dict, staging: Path,
         return []
     repo = _run_repo(st)
     globs = resolve_test_file_globs(st.repo_root)
-    files, _unsupported = await asyncio.to_thread(
+    files, _unsupported = await _off_loop(
         _base_form_files, repo, pre_sha, after, globs)
     if not files:
         return []
@@ -100899,7 +101087,7 @@ async def _redrive_dropped_cases(st: "State", caps: dict, staging: Path,
            or "").strip()
     if not cmd or not resolve_test_files_scoped(st.repo_root):
         return None
-    pairs, taken, removed = await asyncio.to_thread(
+    pairs, taken, removed = await _off_loop(
         _base_form_place, st, repo, pre_sha, files, [after])
     if taken:
         return None
@@ -100917,7 +101105,8 @@ async def _redrive_dropped_cases(st: "State", caps: dict, staging: Path,
         return []
     of = start.get("case_files") or {}
     holding = {os.path.normpath(f) for c in held if (f := of.get(c))}
-    kept_files = [f for f in files if _redrive_exists_at(repo, after, f)
+    kept_files = [f for f in files if await _off_loop(_redrive_exists_at,
+                                                      repo, after, f)
                   and (os.path.normpath(f) in holding
                        or any(not of.get(c) for c in held))]
     # Which cases the commit's own form reports: read from the commit's own
@@ -101298,7 +101487,7 @@ async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
     through, or staging not at `post_sha`). `only`: just those of the
     files. Measured by
     `_same_cases_verdicts`."""
-    files = await asyncio.to_thread(
+    files = await _off_loop(
         _comment_only_files, _run_repo(st), pre_sha, post_sha,
         resolve_test_file_globs(st.repo_root))
     if only is not None:
@@ -101337,7 +101526,7 @@ async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
     if not cmd or not resolve_test_files_scoped(st.repo_root) or (
             after != post_sha):
         return out
-    pairs, taken, removed = await asyncio.to_thread(
+    pairs, taken, removed = await _off_loop(
         _base_form_place, st, repo, pre_sha, files, [after])
     timeout = float(caps.get("worker_timeout_sec",
                              DEFAULT_CAPS["worker_timeout_sec"]))
@@ -101592,8 +101781,8 @@ async def _comment_only_restore(st: "State", caps: dict, staging: Path,
     sides: dict[str, tuple] = {}
     units: list[tuple] = []
     for f in agreed:
-        pre_b = await asyncio.to_thread(_git_blob_bytes, repo, pre_sha, f)
-        post_b = await asyncio.to_thread(_git_blob_bytes, repo, post_sha, f)
+        pre_b = await _off_loop(_git_blob_bytes, repo, pre_sha, f)
+        post_b = await _off_loop(_git_blob_bytes, repo, post_sha, f)
         sp = _comment_gap_split(f, pre_b, post_b)
         sides[f] = (pre_b, post_b, sp)
         # One comment per unit, never a stretch of them: a comment a check
@@ -101620,7 +101809,7 @@ async def _comment_only_restore(st: "State", caps: dict, staging: Path,
         if key not in made:
             forms = {f: form(f, chosen) for f in agreed
                      if any(u[0] == f for u in chosen)}
-            made[key] = await asyncio.to_thread(
+            made[key] = await _off_loop(
                 _commit_blobs, st, staging, post_sha, forms,
                 "leerie: the round-start comments of its tests put back")
         return made[key]
@@ -101630,7 +101819,7 @@ async def _comment_only_restore(st: "State", caps: dict, staging: Path,
         mine = frozenset(u for u in chosen if u[0] == f)
         key = (base, f, mine)
         if key not in made:
-            made[key] = await asyncio.to_thread(
+            made[key] = await _off_loop(
                 _commit_blobs, st, staging, base, {f: form(f, mine)},
                 "leerie: the base with one test file of the round",
                 mode_from=post_sha) if base else None
@@ -102186,7 +102375,7 @@ async def _redrive_escalation_gate_read(st: "State", staging: Path,
     execution lock shared and off the event loop (its AST script's claim
     may wait), with staging's measurement grants."""
     async with _exec_lock().shared():
-        return await asyncio.to_thread(
+        return await _off_loop(
             _redrive_escalation_gate, staging, pre_sha, head,
             grants=_measurement_grants(st, staging))
 
@@ -102206,7 +102395,7 @@ async def _commit_breaches_of_head(st: "State", tree: Path, pre_sha: str,
     head = await _branch_head_sha(str(tree))
     if not head or head == pre_sha:
         return head, {}
-    found = await asyncio.to_thread(
+    found = await _off_loop(
         _redrive_commit_breaches_at, _run_repo(st), _diff_base(st) or "",
         tree, pre_sha, head, notes, resolve_test_file_globs(st.repo_root),
         staged, prints)
@@ -102338,7 +102527,8 @@ async def _own_defect_judge(leerie_dir: Path, st: "State", caps: dict,
         drive["judged_sec"] = (float(drive.get("judged_sec") or 0.0)
                                + _worker_seconds() - t0)
         st.data["current_phase"] = "phase 5: delivery re-drive"
-    got = _redrive_own_defects(st, before, str(drive["pre_sha"]), head)
+    got = await _off_loop(_redrive_own_defects,
+                          st, before, str(drive["pre_sha"]), head)
     if got is None:
         return None
     ge["judged_in_round"] = {"sha": head, "reported": sorted(got[1])}
@@ -102362,7 +102552,7 @@ async def _own_defect_gate(leerie_dir: Path, st: "State", caps: dict,
     caller then checks I1 and the decided breaches again and settles the
     repaired commit with `_own_defect_settle` — else None. Draws nothing."""
     pre_sha = str(drive["pre_sha"])
-    got0 = _final_defects_record(st)
+    got0 = await _off_loop(_final_defects_record, st)
     before = {_solution_defect_key(d)
               for d in ((got0[0].get("residual_defects") if got0 else None)
                         or []) if isinstance(d, dict)}
@@ -102426,7 +102616,8 @@ async def _own_defect_settle(leerie_dir: Path, st: "State", caps: dict,
     entry = ge["own_defect_reasks"][-1]
     head = await _branch_head_sha(str(staging))
     if head == entry["post_sha"]:
-        got = _redrive_own_defects(st, before, str(drive["pre_sha"]), head)
+        got = await _off_loop(_redrive_own_defects,
+                              st, before, str(drive["pre_sha"]), head)
         own = got[0] if got else []
     else:
         judged = await _own_defect_judge(leerie_dir, st, caps, models,
@@ -102928,8 +103119,8 @@ async def _base_form_moved_literals(st: "State", caps: dict, staging: Path,
         for r in rows:
             rel = str(r["file"])
             if rel not in srcs:
-                blob = await asyncio.to_thread(_git_blob_text, repo, base,
-                                               rel)
+                blob = await _off_loop(_git_blob_text, repo, base,
+                                       rel)
                 if blob is None:
                     continue
                 path = (Path(st.run_dir) / "base-form-facts" / base[:12]
@@ -102952,8 +103143,8 @@ async def _base_form_moved_literals(st: "State", caps: dict, staging: Path,
                 continue
             if facts_out is not None:
                 facts_out[str(r["id"])] = facts
-            ev = await asyncio.to_thread(_moved_literal_evidence, repo, base,
-                                         head, lits, globs)
+            ev = await _off_loop(_moved_literal_evidence, repo, base,
+                                 head, lits, globs)
             if ev:
                 out[str(r["id"])] = ev
     except Exception as e:
@@ -103239,18 +103430,18 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
     rows = [r for r in rec.get("changed") or [] if isinstance(r, dict)
             and str(r.get("file") or "").endswith(_JS_SRC_EXT)]
     try:
-        deleted = await asyncio.to_thread(
+        deleted = await _off_loop(
             _base_form_deleted_sources, repo, base, head,
             resolve_test_file_globs(st.repo_root))
-        names = (await asyncio.to_thread(_removed_module_names, repo, head,
-                                         deleted) if deleted else {})
+        names = (await _off_loop(_removed_module_names, repo, head,
+                                 deleted) if deleted else {})
         base_srcs: dict[str, str | None] = {}
         for r in (rec.get("changed") or []) if deleted else []:
             rel = str(r.get("file") or "") if isinstance(r, dict) else ""
             if not rel:
                 continue
             if rel not in base_srcs:
-                base_srcs[rel] = await asyncio.to_thread(_git_blob_text,
+                base_srcs[rel] = await _off_loop(_git_blob_text,
                                                          repo, base, rel)
             ev = _removed_module_evidence(str(r.get("id") or ""),
                                           base_srcs[rel],
@@ -103261,9 +103452,9 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
             if not _MOCK_MISSING_EXPORT_RE.search(str(r.get("message") or "")):
                 continue
             rel = str(r["file"])
-            ev = await asyncio.to_thread(
+            ev = await _off_loop(
                 _mock_missing_export_evidence, repo, base, head, rel,
-                await asyncio.to_thread(_git_blob_text, repo, base, rel),
+                await _off_loop(_git_blob_text, repo, base, rel),
                 str(r.get("message") or ""))
             if ev:
                 causes.setdefault(str(r["id"]), []).append(ev)
@@ -103271,11 +103462,11 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
         # load: no facts of a case to read, only whether the file is back.
         for cid, cs in causes.items():
             if all(c.get("kind") == "removed_module" for c in cs):
-                rec["run_form"][cid] = await asyncio.to_thread(
+                rec["run_form"][cid] = await _off_loop(
                     _removed_module_run_form, repo, head, cs)
         if all(cid in rec["run_form"] for cid in causes):
             return
-        values = await asyncio.to_thread(_message_file_values, repo, head)
+        values = await _off_loop(_message_file_values, repo, head)
         tree = await _measured_tree(
             st, str(staging), caps, label="base-form-run-form",
             log_path=_logs_dir(st.run_dir) / "existing-behaviour.log")
@@ -103285,7 +103476,7 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
             if cid not in causes or cid in rec["run_form"]:
                 continue
             if rel not in srcs:
-                blob = await asyncio.to_thread(_git_blob_text, repo, head, rel)
+                blob = await _off_loop(_git_blob_text, repo, head, rel)
                 srcs[rel] = None
                 if blob is not None:
                     path = (Path(st.run_dir) / "base-form-facts" / head[:12]
@@ -103304,8 +103495,8 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
                                                          rel, cid)
             rec["run_form"][cid] = (_base_form_run_form_check(
                 facts.get(cid), head_facts, causes[cid], values)
-                or await asyncio.to_thread(_removed_module_run_form, repo,
-                                           head, causes[cid]))
+                or await _off_loop(_removed_module_run_form, repo, head,
+                                   causes[cid]))
     except Exception as e:
         log(f"  base-form cause classification raised {type(e).__name__}: "
             f"{e} — the cases it did not reach have no check")
@@ -103314,7 +103505,7 @@ async def _base_form_classify(st: "State", caps: dict, staging: Path,
 async def _base_form_case_facts(st: "State", tree: str, repo: str | Path,
                                 base: str, rel: str, cid: str) -> object:
     """A case's base-form facts, read beside its own path."""
-    blob = await asyncio.to_thread(_git_blob_text, repo, base, rel)
+    blob = await _off_loop(_git_blob_text, repo, base, rel)
     if blob is None:
         return None
     path = Path(st.run_dir) / "base-form-facts" / base[:12] / rel
@@ -104714,7 +104905,8 @@ async def _check_existing_behaviour(leerie_dir: Path, st: "State",
     _existing_behaviour_task_required(st, rec)
     if not rec.get("error"):
         await _judge_existing_behaviour(st, caps, models, efforts, rec)
-        rec["literal_restored"] = _base_form_literals_restored(st, rec)
+        rec["literal_restored"] = await _off_loop(_base_form_literals_restored,
+                                                  st, rec)
     st.save()
     _set_base_form_gap(st, rec)
 
@@ -105091,7 +105283,7 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     task = str(st.data.get("task") or "")
     repo = _run_repo(st)
     pinned = (pinned_text if pinned_text is not None
-              else await asyncio.to_thread(_git_blob_text, repo, base, rel)
+              else await _off_loop(_git_blob_text, repo, base, rel)
               if rel and base else None)
     lines = (pinned or "").splitlines()
     if (not task.strip() or pinned is None or not isinstance(n, int)
@@ -105136,9 +105328,9 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                                   for e in evidence]
     if d_ev:
         out["evidence_defects"] = len(d_ev)
-    code = await asyncio.to_thread(_task_contradiction_code, repo, base,
-                                   head, resolve_test_file_globs(
-                                       st.repo_root))
+    code = await _off_loop(_task_contradiction_code, repo, base,
+                           head, resolve_test_file_globs(
+                               st.repo_root))
     out["code_files"] = len(code)
     try:
         st.bump_workers(caps)
@@ -106525,11 +106717,12 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
         sources(i) & {"judge", "untouched_paths", "passing_command"})]
     if judge_idx:
         ds = st.data.get("defect_scope") or {}
-        record = _delivery_record(
+        record = await _off_loop(_delivery_record,
             leerie_dir, st, ((ds.get("ground_truth") or {}).get(
                 "repro_command") if isinstance(ds.get("ground_truth"), dict)
                 else None))
-        evidence, _c = _delivery_typed_evidence(st, leerie_dir,
+        evidence, _c = await _off_loop(_delivery_typed_evidence,
+                                       st, leerie_dir,
                                                 refresh_tokens=True)
         routing: dict = {}
         # What the judge showed, per item: kept on the row as detection
@@ -107226,7 +107419,9 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
         async def bstar() -> dict:
             # The case was seen failing on the commit just above.
             return await _confirm_new_failures(
-                [cid], runner("pre"), runner("post"), caps,
+                [cid], await _off_loop(runner,
+                                       "pre"), await _off_loop(runner,
+                                                               "post"), caps,
                 label=f"re-drive flip {label}", observed="pair",
                 absent_on_base="fail")
         verdict: dict | None = None
@@ -107238,7 +107433,7 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                     # pass (DESIGN §9 *Which failures are new*: absent on
                     # side A); a commit whose report lists the case neither
                     # failing nor passing measured nothing there.
-                    res = await runner(side, why)(timeout)
+                    res = await (await _off_loop(runner, side, why))(timeout)
                     got = _side_failing(res, [cid],
                                         "fail" if side == "pre" else "pass")
                     out[side] = (
@@ -108377,8 +108572,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     if prints is None:
         # A digest of the shown sets' files against the group's start: the
         # same on every call, so a resume derives it again.
-        prints = await asyncio.to_thread(_heldout_fingerprints, staging,
-                                         staged, pre_sha)
+        prints = await _off_loop(_heldout_fingerprints, staging,
+                                 staged, pre_sha)
     w0 = _worker_seconds()
     # The failing held-out cases on the group's commit, once measured: what
     # its ledger `end` reads its cases from.
@@ -108410,7 +108605,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # The anti-cheat history check, over the follow-up's commits
             # too (read at the group's own commit first,
             # `_commit_breach_gate`).
-            committed = ge["committed_staged"] = await asyncio.to_thread(
+            committed = ge["committed_staged"] = await _off_loop(
                 _redrive_committed_staged, staging, pre_sha, post_sha,
                 staged, prints)
             # Its shown and held sets are measured without their discovery
@@ -108484,7 +108679,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             checks_first: dict = vrec.setdefault("steps", {}).setdefault(
                 f"merge_checks_first@{post_sha}", {})
             ahead = None
-            ships = not await asyncio.to_thread(
+            ships = not await _off_loop(
                 _comment_only_files, _run_repo(st), pre_sha, post_sha,
                 resolve_test_file_globs(st.repo_root))
             if ships and "merge_checks" not in checks_first:
@@ -108570,7 +108765,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             # read for the judged-sides licence below (#750, #753).
             defect_sides = [n for n in live
                             if n["kind"] == "solution_defect"]
-            breaks = (_redrive_pinned_breaks(
+            breaks = (await _off_loop(_redrive_pinned_breaks,
                 _run_repo(st), _diff_base(st) or "", post_sha, newv,
                 pre_sha=pre_sha)
                 if probe_fixed or set_sides or ge.get("base_form_fixed")
@@ -108637,7 +108832,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     "or a held-out case contradicts are task-required — a "
                     "test that changes, a conflict with no item")
             if found:
-                _redrive_redecide_contests(st, rec, rnd=rnd, gi=gi)
+                await _off_loop(_redrive_redecide_contests,
+                                st, rec, rnd=rnd, gi=gi)
                 _save()
             if settled:
                 ge["task_required"] = [
@@ -108762,7 +108958,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         # cites (#685): there the test is the code at fault, so
         # its change stays, comments included — the restore
         # below puts back no file of it.
-        located = set(await asyncio.to_thread(
+        located = set(await _off_loop(
             _redrive_located_test_licence, _run_repo(st),
             pre_sha, post_sha, gnotes))
         kept_v = {f: v for f, v in comment_v.items()
@@ -108782,7 +108978,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         # locates its fault in (#700): no code change can turn
         # it green, so a change to their layout alone that their
         # runner agrees with stays.
-        laid_out = await asyncio.to_thread(
+        laid_out = await _off_loop(
             _redrive_ci_test_licence, _run_repo(st), pre_sha,
             post_sha, gnotes,
             resolve_test_file_globs(st.repo_root))
@@ -108800,12 +108996,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 f"{len(layout_ok)} test file(s) the run added "
                 "changed in layout alone, where a red merge "
                 "check located its fault — kept")
-        followed_files = await asyncio.to_thread(
+        followed_files = await _off_loop(
             _redrive_licensed_test_files, _run_repo(st), pre_sha,
             post_sha, ge.get("run_test_change"))
         licensed_files = sorted(set(followed_files) | located
                                 | set(layout_ok))
-        ge["added_test_breach"] = await asyncio.to_thread(
+        ge["added_test_breach"] = await _off_loop(
             _redrive_added_test_breach, _run_repo(st),
             _diff_base(st) or "", pre_sha, post_sha,
             resolve_test_file_globs(st.repo_root), comment_v,
@@ -108817,7 +109013,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         bf_shown = sorted({n["file"] for n in gnotes
                            if n["kind"] == "base_form_case"})
         if bf_shown:
-            ge["test_closure_breach"] = await asyncio.to_thread(
+            ge["test_closure_breach"] = await _off_loop(
                 _base_form_closure_breach, _run_repo(st),
                 _diff_base(st) or "", pre_sha, post_sha,
                 bf_shown,
@@ -109224,7 +109420,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     ver = await _redrive_recheck_items(
                         leerie_dir, st, caps, models, efforts,
                         staging, sorted(withdrawn))
-                    _redrive_apply_read(
+                    await _off_loop(_redrive_apply_read,
                         st, ver, now_sha,
                         await _committed_tree_sha(str(staging)))
                     _save()
@@ -109371,7 +109567,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 files = newv.get("files") or {}
                 for fa, fb in again:
                     f = files.get(fb)
-                    if f and own and _redrive_exists_at(
+                    if f and own and await _off_loop(_redrive_exists_at,
                             st.repo_root, own, f):
                         rec["contradictions"].append(
                             {"fixed": fa, "tracked_test": fb,
@@ -109893,10 +110089,10 @@ async def _redrive_continue_paused(leerie_dir: Path, st: "State",
         f"{paused} pause — continued on its commits ({head[:12]}), not "
         "redone")
     basis = _redrive_basis(st)
-    basis["graph"] = (_js_source_graph(_run_repo(st), pre_sha)
+    basis["graph"] = (await _off_loop(_js_source_graph, _run_repo(st), pre_sha)
                       if basis["sets"] else {})
-    prints = await asyncio.to_thread(_heldout_fingerprints, staging,
-                                     drive["staged"], pre_sha)
+    prints = await _off_loop(_heldout_fingerprints, staging,
+                             drive["staged"], pre_sha)
     w0 = _worker_seconds()
     sc: dict | None = None
     try:
@@ -109912,7 +110108,8 @@ async def _redrive_continue_paused(leerie_dir: Path, st: "State",
                 await _ci_prepare(staging, [_browser_suite_rec(suite)], st,
                                   caps, "redrive", done=set())
             if basis["shown"] or sc_probes:
-                sc = _selfcheck_prepare(st, caps, staging, basis["shown"],
+                sc = await _off_loop(_selfcheck_prepare,
+                                     st, caps, staging, basis["shown"],
                                         label, probes=sc_probes)
             (unclean, breaches, drive_mc,
              near_first) = await _redrive_drive_and_gates(
@@ -109927,7 +110124,7 @@ async def _redrive_continue_paused(leerie_dir: Path, st: "State",
                     ge["selfcheck_calls"] = [
                         *(ge.get("selfcheck_calls") or []),
                         *calls][:_SELFCHECK_CALLS_MAX]
-            _selfcheck_cleanup(sc)
+            await _off_loop(_selfcheck_cleanup, sc)
         await _redrive_after_drive(
             leerie_dir, st, caps, models, efforts, staging, rec, ge, drive,
             unclean, breaches, drive_mc, near_first, w0=w0, basis=basis,
@@ -109999,7 +110196,8 @@ async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
         f"{str(vrec.get('drive_sha'))[:12]} is on record — its verdict is "
         "finished from the record, not driven again")
     basis = _redrive_basis(st)
-    basis["graph"] = (_js_source_graph(_run_repo(st), vrec["pre_sha"])
+    basis["graph"] = (await _off_loop(_js_source_graph,
+                                      _run_repo(st), vrec["pre_sha"])
                       if basis["sets"] else {})
     try:
         await _redrive_group_verdict(leerie_dir, st, caps, models, efforts,
@@ -110040,8 +110238,9 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
         return False
     # Its self-check directory (never in staging) goes either way: the
     # drive that used it is over.
-    _rmtree_owned(st.run_dir / "selfcheck")
-    _rmtree_owned(_run_worktrees(st.run_dir) / SELFCHECK_COPIES_NAME)
+    await _off_loop(_rmtree_owned, st.run_dir / "selfcheck")
+    await _off_loop(_rmtree_owned,
+                    _run_worktrees(st.run_dir) / SELFCHECK_COPIES_NAME)
     # A group finished from its record is the attempt it continues.
     _resume_round(st, _round_id(
         "delivery re-drive", f"r{flight.get('round')}g{flight.get('group')}"))
@@ -110168,7 +110367,7 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
         st.save()
         return
     tree = await _shipped_trees_of(st, staging, head)
-    _redrive_apply_read(st, ver, head, tree)
+    await _off_loop(_redrive_apply_read, st, ver, head, tree)
     _resettle_test_outcome_rows(st, tree)
     rr = _ratchet_record(st)
     if rr.get("unverified"):
@@ -110183,7 +110382,7 @@ async def _restamp_verdict_on_head(leerie_dir: Path, st: "State", caps: dict,
         _set_ratchet_unverified_gap(st)
     dg = dict(st.data.get("delivery_gate") or {})
     dg.pop("verdict_dropped", None)
-    dg.update(final_sha=head, final_tree=_shipping_trees(st))
+    dg.update(final_sha=head, final_tree=await _off_loop(_shipping_trees, st))
     st.data["delivery_gate"] = dg
     st.save()
     log(f"  delivery verdict: re-read on staging's HEAD {_epoch_text(head)} "
@@ -110289,7 +110488,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # A contest an earlier pass or session recorded is decided again over
     # what the run has settled since (DESIGN §8 *A case the task requires
     # to change conflicts with no item*).
-    _redrive_redecide_contests(st, rec, rnd=None, gi=None)
+    await _off_loop(_redrive_redecide_contests, st, rec, rnd=None, gi=None)
     # A withdrawn probe's item whose re-judge an interruption cut off still
     # reads unmet by that probe: it is read first, on the tree staging is
     # on, as the group would have (DESIGN §8 *A probe the task does not ask
@@ -110302,9 +110501,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                   and _falsifier_withdrawn(rows0.get(u.get("item_index"))))
     if owed:
         at = await _whole_change_head(st, staging)
-        _redrive_apply_read(st, await _redrive_recheck_items(
+        await _off_loop(_redrive_apply_read, st, await _redrive_recheck_items(
             leerie_dir, st, caps, models, efforts, staging, owed), at,
-            await _shipped_trees_of(st, staging, at))
+                        await _shipped_trees_of(st, staging, at))
     # The browser suite's prerequisites run in staging once per pass.
     suite_prepared: set[str] = set()
     acc = _repo_record(st.data).get("acceptance") or {}
@@ -110338,7 +110537,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # lacked. A blocked one's blocker is outside the tree (§13), and an
     # accepted one is the operator's call (DESIGN §8 *An unmet item reaches
     # its owner, or is recorded as reaching none*).
-    subfiles = {sid: _redrive_subtask_files(staging, sid, spec)
+    subfiles = {sid: await _off_loop(_redrive_subtask_files,
+                                     staging, sid, spec)
                 for sid, spec in specs.items()
                 if isinstance(spec, dict)
                 and statuses.get(sid) not in ("blocked", "accepted_external")
@@ -110622,18 +110822,21 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # Solution defects are judged on the tree this pass starts from before
     # anything decides there is no work (DESIGN §8 rule 1; #608).
     await judge_defects()
-    if not (F or (held and H_known is None) or H_known or open_items()
-            or open_checks() or open_defects() or open_base_forms()
+    if not (F or (held and H_known is None) or H_known
+            or await _off_loop(open_items) or open_checks()
+            or await _off_loop(open_defects) or open_base_forms()
             or open_keep_both()):
         # An item no fixer could reproduce is still recorded (rule 4).
-        record_unrouted()
+        await _off_loop(record_unrouted)
         rec["done"] = True
         _save()
         return
+    unrepro = await _off_loop(unreproducible_items)
     log("phase 5: delivery re-drive — "
-        f"{len(F)} failing shown set file(s), {len(open_items())} unmet "
+        f"{len(F)} failing shown set file(s), "
+        f"{len(await _off_loop(open_items))} unmet "
         f"item(s), {len(open_checks())} red merge check(s), "
-        f"{len(open_defects())} unfixed solution defect(s), "
+        f"{len(await _off_loop(open_defects))} unfixed solution defect(s), "
         f"{len(open_base_forms())} existing test file(s) failing in their "
         "base form"
         + "".join(
@@ -110642,17 +110845,18 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 ("unreproducible", "only a held-out falsifier probe shows"),
                 ("no_code_target", "a process constraint with no evidence "
                                    "naming code a subtask changed"))
-            for n in [sum(1 for u in unreproducible_items()
+            for n in [sum(1 for u in unrepro
                           if u.get("reason") == reason)] if n))
     cap = int(caps.get("subtask_redrive_rounds",
                        DEFAULT_CAPS["subtask_redrive_rounds"]))
     budget = float(caps.get("redrive_budget_sec",
                             DEFAULT_CAPS["redrive_budget_sec"]))
-    basis["graph"] = _js_source_graph(_run_repo(st), head) if sets else {}
+    basis["graph"] = await _off_loop(_js_source_graph,
+                                     _run_repo(st), head) if sets else {}
     shape = (st.data.get("defect_scope") or {}).get("defect_shape") or ""
     async with _exec_lock().shared():
         # Off the event loop, as every AST script's claim may wait.
-        ast_ok = await asyncio.to_thread(
+        ast_ok = await _off_loop(
             _redrive_ast_available, staging,
             grants=_measurement_grants(st, staging))
     trade_pairs = {tuple(p) for p in rec["trade_pairs"]}
@@ -110682,8 +110886,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # re-run on a tree the groups moved. Items a group drove, and items a
     # group held but could not drive for its members' budget: what is left
     # reached no worker (`_redrive_unrouted_items`).
-    start_items = sorted({u["item_index"] for u in open_items()
-                          + unreproducible_items()})
+    start_items = sorted({u["item_index"] for u in await _off_loop(open_items)
+                          + await _off_loop(unreproducible_items)})
     # A verdict stamped on another commit than the one staging stands on (an
     # in-flight round rolled back, detection on an older commit) describes a
     # tree that does not ship: every open item is read again on `head`.
@@ -110822,8 +111026,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         ver = await _redrive_recheck_items(
             leerie_dir, st, caps, models, efforts, staging,
             _reuse_item_reads(st, now_ep, idx))
-        _redrive_apply_read(st, ver, now_ep,
-                            await _shipped_trees_of(st, staging, now_ep))
+        await _off_loop(_redrive_apply_read, st, ver, now_ep,
+                        await _shipped_trees_of(st, staging, now_ep))
         rows = {r.get("item_index"): r for r in (
             st.data.get("delivery_gate") or {}).get("items") or []
             if isinstance(r, dict)}
@@ -110889,8 +111093,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             | set(also)))
         ver = await _redrive_recheck_items(
             leerie_dir, st, caps, models, efforts, staging, redo)
-        _redrive_apply_read(st, ver, now,
-                            await _shipped_trees_of(st, staging, now))
+        await _off_loop(_redrive_apply_read, st, ver, now,
+                        await _shipped_trees_of(st, staging, now))
         rec["items_rechecked_sha"] = now
         failing, _u = await measure(shown, f"redrive-defects-{label}")
         ids = await _redrive_test_ids(st, caps, staging,
@@ -110911,7 +111115,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 break
             rnd += 1
             if (_redrive_rounds_spent(rec) >= max_rounds
-                    and not never_handed(open_items() + open_defects())
+                    and not never_handed(await _off_loop(open_items)
+                                         + await _off_loop(open_defects))
                     and not _redrive_escalation_open(open_base_forms()
                                                      + open_keep_both())):
                 # Every round counted here drew a member's counter, and only
@@ -110943,14 +111148,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if any(k not in conflicted for k in H):
                     held_mode = True
                     rec["held_round_done"] = True
-            items_open = open_items()
+            items_open = await _off_loop(open_items)
             seen_keys.update(f"{n['item_index']}:{k}" for n in items_open
                              for k in n.get("evidence_keys") or ())
             checks_open = open_checks()
             # A fixer's `in_run_test` answer, and the earlier groups'
             # commits, are this round's start (#1108).
             await decide_run_tests()
-            defects_open = open_defects()
+            defects_open = await _off_loop(open_defects)
             base_forms_open = open_base_forms()
             keep_both_open = open_keep_both()
             if not held_mode and not (F_open or items_open or checks_open
@@ -111033,7 +111238,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     # settled*, #958).
                     globs = resolve_test_file_globs(st.repo_root)
                     for n in gchecks:
-                        files = _redrive_ci_unclosable(
+                        files = await _off_loop(_redrive_ci_unclosable,
                             staging, str(_diff_base(st)), at, n,
                             readings.get(n["key"]),
                             rec["ci_handed"].get(str(n.get("id"))) or [],
@@ -111190,7 +111395,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # decision, whatever defects that re-decision reported; a
                 # copy, so the kept note is never changed (rule 8; #1006).
                 for j, n in enumerate(pend):
-                    made = (await asyncio.to_thread(
+                    made = (await _off_loop(
                         _redrive_run_case_redecision_changes, st, n)
                         if n.get("run_case") else [])
                     if made:
@@ -111282,7 +111487,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 staged = [{"dir": s_["dir"], "files": _set_files(s_)}
                           for s_ in [*shown, *probe_sets, *keep_sets]
                           if s_.get("dir")]
-                prints = await asyncio.to_thread(
+                prints = await _off_loop(
                     _heldout_fingerprints, staging, staged, pre_sha)
                 sc: dict | None = None
                 label = f"delivery-redrive-r{rnd}-g{gi}"
@@ -111329,7 +111534,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         await _ci_prepare(staging, [_browser_suite_rec(suite)],
                                           st, caps, "redrive", done=suite_prepared)
                     if shown or probe_sets or keep_sets:
-                        sc = _selfcheck_prepare(st, caps, staging, shown,
+                        sc = await _off_loop(_selfcheck_prepare,
+                                             st, caps, staging, shown,
                                                 label, probes=[*probe_sets,
                                                                *keep_sets])
                     merged = [{"id": m,
@@ -111386,7 +111592,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         calls = _selfcheck_calls(sc)
                         if calls:
                             ge["selfcheck_calls"] = calls
-                    _selfcheck_cleanup(sc)
+                    await _off_loop(_selfcheck_cleanup, sc)
                 drove = True
                 prior_members += [m for m in members if m not in prior_members]
                 if not unclean and not breaches:
@@ -111451,7 +111657,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging,
                     _reuse_item_reads(st, now_ep, sorted(routed_items)))
-                _redrive_apply_read(st, ver, now_ep, await _shipped_trees_of(
+                await _off_loop(_redrive_apply_read,
+                                st, ver, now_ep, await _shipped_trees_of(
                     st, staging, now_ep))
                 rechecked_sha = rec["items_rechecked_sha"] = now_ep
                 _save()
@@ -111514,7 +111721,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             if unread:
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging, unread)
-                _redrive_apply_read(st, ver, final_ep, final_tree)
+                await _off_loop(_redrive_apply_read,
+                                st, ver, final_ep, final_tree)
                 read_final.update(ver)
             # A kept group whose ratchet failed left items unverified: they are
             # read once more on `final`; a read that crashes again leaves them
@@ -111525,7 +111733,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 ver = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging, unv)
                 done_ = {i: v for i, v in ver.items() if not v.get("crashed")}
-                _redrive_apply_item_verdicts(st, done_, final_ep, final_tree)
+                await _off_loop(_redrive_apply_item_verdicts,
+                                st, done_, final_ep, final_tree)
                 read_final.update(done_)
                 rr = _ratchet_record(st)
                 left = {k: v for k, v in (rr.get("unverified") or {}).items()
@@ -111551,7 +111760,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     leerie_dir, st, caps, models, efforts, staging, met)
                 # A judge that crashed read nothing: unknown and listed, never
                 # met, and the verdict is not re-keyed to `final` (below).
-                _redrive_apply_read(st, ver, final_ep, final_tree)
+                await _off_loop(_redrive_apply_read,
+                                st, ver, final_ep, final_tree)
                 read_final.update(ver)
             # An item whose confirmed probe passed on a kept group's start and
             # fails on its commit, under B*, was regressed by that group: it is
@@ -111572,7 +111782,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     | {c["item_index"] for c, _s in culprits}))
                 ver2 = await _redrive_recheck_items(
                     leerie_dir, st, caps, models, efforts, staging, redo)
-                _redrive_apply_read(st, ver2, now, now_tree)
+                await _off_loop(_redrive_apply_read, st, ver2, now, now_tree)
                 rechecked_sha = rec["items_rechecked_sha"] = now
                 F, _u = await measure(shown, "redrive-flip-rollback")
                 H_known = None
@@ -111595,8 +111805,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             if (isinstance(dg, dict) and "unmet_final" in dg and det_epoch
                     and _epoch_equal(det_epoch, start_epoch)
                     and not _ratchet_record(st).get("unverified")):
-                st.data["delivery_gate"] = {**dg, "final_sha": final_ep,
-                                            "final_tree": _shipping_trees(st)}
+                st.data["delivery_gate"] = {
+                    **dg, "final_sha": final_ep,
+                    "final_tree": await _off_loop(_shipping_trees, st)}
                 st.save()
         # The re-check of the tree that ships may have surfaced a drivable
         # evidence key of an item no worker was handed any evidence of (the
@@ -111644,14 +111855,15 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # driven within its owners' counters, so the pass re-enters for it
         # only while one of them has a round left (rule 8; #1033).
         if (_redrive_time_left(st, caps) and drove_this_pass
-                and (never_handed(open_items() + open_defects())
-                     or _redrive_continuation_open(st, caps, rec,
-                                                   open_defects()))):
+                and (never_handed(await _off_loop(open_items)
+                                  + await _off_loop(open_defects))
+                     or _redrive_continuation_open(
+                         st, caps, rec, await _off_loop(open_defects)))):
             reread = True
             continue
         break
     rec["final_sha"] = await _whole_change_head(st, staging)
-    record_unrouted()
+    await _off_loop(record_unrouted)
     rec["done"] = True
     _save()
     log("  delivery re-drive: done"
@@ -112027,7 +112239,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # round starts from, read in staging's own repository, which has a
         # round's commit before the run repository does (DESIGN §9 *A review
         # finding is evidence about the tree it quotes*; #1064).
-        shown_findings = _set_aside_findings(
+        shown_findings = await _off_loop(_set_aside_findings,
             st, unmet_required_items,
             _contract_gate if _contract_gate.get("verdict") == "unmet"
             else None,
@@ -112356,7 +112568,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # leaves, which the resolver reads from the run repository (#962).
         round_commit = await _branch_head_sha(str(staging))
         try:
-            await asyncio.to_thread(_bring_commit, staging, round_commit)
+            await _off_loop(_bring_commit, staging, round_commit)
         except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
             log(f"  final conformer round {c_round}: {round_commit[:12]} not "
                 f"brought into the run repository: {e}")
@@ -113600,7 +113812,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     fin = conf.get("_final")
     if not isinstance(fin, dict) or not fin.get("tree_sha"):
         return None
-    commit, tree = _shipping_commit(st), _shipping_tree(st)
+    commit, tree = await _off_loop(_shipping_commit,
+                                   st), await _off_loop(_shipping_tree, st)
     if not commit or not tree:
         return None
     if not _multi_repo():
@@ -113610,7 +113823,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     # runs, and what it starts from*): this runs inside the delivery re-drive
     # and again after it, so an earlier re-decision may have judged them.
     # Never None here: `_final` is a dict.
-    latest, latest_tree = _final_defects_record(st)  # type: ignore[misc]
+    latest, latest_tree = await _off_loop(_final_defects_record,
+                                          st)  # type: ignore[misc]
     standing = [d for d in latest.get("residual_defects") or []
                 if isinstance(d, dict)]
     rd = _repo_record(st.data).get("delivery_redrive")
@@ -113634,7 +113848,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 "already decided (DESIGN §9)")
         return prev
     moved = latest_tree != tree
-    new_findings = _shipped_review_new_findings(st)
+    new_findings = await _off_loop(_shipped_review_new_findings, st)
     if not ((standing and (moved or handed)) or new_findings):
         return None
     working_branch = _diff_base(st)
@@ -113652,7 +113866,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     # What this re-decision judged, so a residual defect's cause is
     # measurable per run (DESIGN §9 *Where it runs, and what it starts
     # from*; #882).
-    record: dict = {**_stamp(st, commit), "of_tree": latest_tree,
+    record: dict = {**await _off_loop(_stamp,
+                                      st, commit), "of_tree": latest_tree,
                     "why": ("moved" if moved else
                             "handed" if standing and handed
                             else "new_findings"),
@@ -113719,7 +113934,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # An item verdict is of the whole change: at several repositories
         # its stamp is `{alias: tree}`, compared with every repository's
         # tree that ships, as the outcome compares it.
-        ships = _shipping_trees(st)
+        ships = await _off_loop(_shipping_trees, st)
         still_unmet: set[int] | None = None
         if latest is not None and _of_shipping(latest[1], ships):
             still_unmet = {u.get("item_index") for u in latest[0]
@@ -113759,7 +113974,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # order, and their `defect-<j>` ids are of this list.
         kept: list[dict] = []
         for d in standing:
-            why_left = _standing_defect_overturned(st, d, tree)
+            why_left = await _off_loop(_standing_defect_overturned,
+                                       st, d, tree)
             if why_left is None:
                 kept.append(d)
                 continue
@@ -113771,7 +113987,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # commit's file (#1064), and the scope applies; both before the
         # display cap, so first-review findings they drop never take a slot
         # from the shipped review's.
-        shown_findings = _set_aside_findings(
+        shown_findings = await _off_loop(_set_aside_findings,
             st, None, contract_unmet,
             lambda p: _blob_at(st, commit, p), new_findings,
             scope_items=still_unmet)
@@ -113804,7 +114020,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # What the round changed is kept before its checkout goes: it does
         # not ship, but the next fixer of these defects reads it (DESIGN §9;
         # §8 rule 8 *A re-decision's own change is handed on*; #964).
-        rev = await asyncio.to_thread(
+        rev = await _off_loop(
             _commit_checkout_change, st, wt, commit,
             "leerie: the shipping-tree re-decision's change")
         if rev is None:
@@ -113920,12 +114136,13 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         for j, d in enumerate(standing):
             if _solution_defect_key(d) in held:
                 continue
-            claim = _standing_defect_incorrect_claim(
+            claim = await _off_loop(_standing_defect_incorrect_claim,
                 st, j, d, res, shown_findings, commit, judged, groups)
             qid = (None if claim is None else
                    await _adjudicate_standing_incorrect(
                        st, j, d, *claim, commit, caps, models, efforts))
-            gone = _standing_defect_cleared(st, j, d, res, shown_findings,
+            gone = await _off_loop(_standing_defect_cleared,
+                                   st, j, d, res, shown_findings,
                                             latest_tree, commit, claim,
                                             judged, groups)
             if gone:
@@ -113948,7 +114165,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                     "same_as": [_solution_defect_key(d)]})
             kinds = {e.get("reason_kind")
                      for e in _standing_defect_answers(res, j)}
-            answered = _standing_defect_holds_verified(st, d, res, j, commit,
+            answered = await _off_loop(_standing_defect_holds_verified,
+                                       st, d, res, j, commit,
                                                        latest_tree)
             # Every `incorrect` not linked or judged is adjudicated (#972),
             # and one anchored to a verdict is logged by that verdict (#978):
@@ -113994,7 +114212,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             for d in rows:
                 k = _solution_defect_key(d)
                 if k not in standing_keys:
-                    made = _redrive_defect_introduced_by(st, rd, d, commit)
+                    made = await _off_loop(_redrive_defect_introduced_by,
+                                           st, rd, d, commit)
                     if made:
                         rd.setdefault("defects_introduced", {})[k] = made
                         record["introduced_by"][k] = [
@@ -114532,7 +114751,7 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                     != "in_progress":
                 # Its settle wrote the attempt's verdict; only the clear was
                 # lost. Decided: nothing is undone, its charge stays spent.
-                _clear_redrive_in_flight(st, sid)
+                await _off_loop(_clear_redrive_in_flight, st, sid)
                 st.save()
                 continue
             pre = str(m.get("pre_sha") or "")
@@ -114585,7 +114804,7 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                 + (f"rolled back to {pre[:12]}, status {statuses.get(sid)}"
                    if ok else "no commit to roll its branch back to; the "
                    "attempt re-runs"))
-            _clear_redrive_in_flight(st, sid)
+            await _off_loop(_clear_redrive_in_flight, st, sid)
             st.save()
 
 
@@ -114798,7 +115017,7 @@ async def _redrive_blocked_subtasks(
             # meanwhile undoes a settled round (DESIGN §6 *A re-drive
             # interrupted mid-round is undone, never integrated*).
             results[s] = await settle(s, notes[s])
-            _clear_redrive_in_flight(st, s)
+            await _off_loop(_clear_redrive_in_flight, st, s)
             st.save()
 
         with _worker_clock() as clock:
@@ -115082,14 +115301,15 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
         if not cmd or not resolve_test_files_scoped(st.repo_root):
             out["why"] = "no scoped test command resolves"
             return out
-        rev = _git_bytes(_run_repo(st), "rev-parse", "--verify", "-q",
+        rev = await _off_loop(_git_bytes,
+                              _run_repo(st), "rev-parse", "--verify", "-q",
                          f"{base_ref}^{{commit}}")
         base_sha = rev.stdout.decode().strip() if rev.returncode == 0 else ""
         if not base_sha:
             out["why"] = f"the base {base_ref} is not in the run's repository"
             return out
         async with _cases_base_lock():
-            commit, blobs = await asyncio.to_thread(
+            commit, blobs = await _off_loop(
                 _cases_base_commit, st, tree, base_sha, over)
             out.update(base=base_sha, commit=commit)
             helpers = {f: b for f, b in blobs.items()
@@ -115156,7 +115376,7 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             # never rerun on the base, where nothing they do can change
             # how they count.
             for f in files:
-                res[f]["unchanged"] = sorted(await asyncio.to_thread(
+                res[f]["unchanged"] = sorted(await _off_loop(
                     _unchanged_in_file, _run_repo(st), base_sha, f,
                     blobs.get(f, ""),
                     sorted(c for c in seen if file_of[c] == f)))
@@ -115338,7 +115558,8 @@ async def _cov_contained(argv: list[str] | str, *, tree: Path, st: "State",
                 _build_class_slot(st, label=f"coverage {sid} {tag}"):
             with _command_purpose("coverage"):
                 run = await _run_contained(
-                    argv, grants=_measurement_grants(st, root, kind),
+                    argv, grants=await _off_loop(_measurement_grants,
+                                                 st, root, kind),
                     cwd=str(tree),
                     name=name, run_id=st.run_id,
                     memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
@@ -115399,7 +115620,7 @@ async def _vitest_run(exe: Path, tree: Path, tests: list[str],
     `tree` is the subtask's measured tree (`_measure_subtask_coverage`).
     `name_pattern`: only the cases whose full name it matches run (`-t`).
     Raises `ForbiddenByTask`, running nothing, when the gate refuses it."""
-    work, covdir, report = _vitest_paths(st, tree, sid, tag)
+    work, covdir, report = await _off_loop(_vitest_paths, st, tree, sid, tag)
     argv = _vitest_argv(exe, tests, include, report=report, covdir=covdir,
                         coverage=coverage, name_pattern=name_pattern)
     # A refused run is no measurement: never read its missing report as
@@ -115414,7 +115635,7 @@ async def _vitest_run(exe: Path, tree: Path, tests: list[str],
     own = work.parent.parent
     _mkdir_private(work, own)
     with contextlib.suppress(OSError):
-        _remove_beneath(own, covdir)
+        await _off_loop(_remove_beneath, own, covdir)
     with contextlib.suppress(OSError):
         _unlink_beneath(own, report)
     await _cov_contained(argv, tree=tree, st=st, caps=caps,
@@ -115683,7 +115904,7 @@ async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
     open_files = [p for p in prods if unc[p]]
     if open_files:
         head = await _branch_head_sha(str(tree))
-        graph = (await asyncio.to_thread(_js_source_graph, str(tree), head)
+        graph = (await _off_loop(_js_source_graph, str(tree), head)
                  if head else {"importers": {}, "src": {}, "files": set(),
                                "aliases": {}})
         per = {p: [t for t in _js_test_importers(graph, p, globs)
@@ -115785,7 +116006,7 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
     exe = _vitest_coverage_bin(tree)
     globs = resolve_test_file_globs(st.repo_root)
     head = await _branch_head_sha(str(tree))
-    graph = (await asyncio.to_thread(_js_source_graph, str(tree), head)
+    graph = (await _off_loop(_js_source_graph, str(tree), head)
              if head else {"importers": {}, "src": {}, "files": set(),
                            "aliases": {}})
     out: list[dict] = []
@@ -115843,7 +116064,8 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
             if exe is not None:
                 # The settle's own first run, over the files it would name —
                 # with none known yet, the where_paths (a run naming files).
-                _w, covdir, report = _vitest_paths(st, tree, sid,
+                _w, covdir, report = await _off_loop(_vitest_paths,
+                                                     st, tree, sid,
                                                    f"gap{i}-1")
                 refused = _cov_refusal(_vitest_argv(
                     exe, cands or paths, paths, report=report,
@@ -115900,7 +116122,7 @@ async def _settle_gap_scoped(row: dict, i: int, cands: list[str],
             unmeasured("forbidden_scoped_runner",
                        f"its scoped runner is forbidden too ({also})")
         return
-    cmd = _acceptance_cmd(st, files, str(tree))
+    cmd = await _off_loop(_acceptance_cmd, st, files, str(tree))
     if not cmd:
         return unmeasured("no_scoped_runner", "the repo has no scoped test "
                           "runner leerie can render over its tests")
@@ -116171,7 +116393,7 @@ async def _redrive_uncovered_subtasks(
             previous[s] = recs[s]
             if r.get("status") == "complete":
                 results[s] = r
-                return finish(s, True)
+                return await _off_loop(finish, s, True)
             # Adding tests must never cost finished work: back to the
             # commit the subtask completed at, and its earlier result.
             tree = _subtask_worktree_path(leerie_dir, s)
@@ -116202,7 +116424,7 @@ async def _redrive_uncovered_subtasks(
             log(f"  {s}: coverage re-drive ended {r.get('status')} — "
                 f"rolled back to {pre[s][:12] or '?'}; the subtask stays "
                 "complete")
-            return finish(s, False)
+            return await _off_loop(finish, s, False)
 
         with _worker_clock() as clock:
             keeps = await _gather_or_cancel(*(
@@ -116379,7 +116601,7 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     # The commit the verify commands run on (DESIGN §6 *Every statement
     # about the result is keyed to the commit it was made on*).
     record["sha"] = await _branch_head_sha(worktree)
-    grants = _measurement_grants(st, worktree)
+    grants = await _off_loop(_measurement_grants, st, worktree)
     try:
         blt = resolve_blt(st.repo_root)
     except Exception:
@@ -116413,7 +116635,8 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         # (DESIGN §9 *A verify command gets the database a test needs*):
         # without it a test that needs one fails on every tree, the base's
         # included, and refutes a claim no worker could make good.
-        argv = _test_db_argv(st, worktree, f"settle-exec-{sid}-{seq}") + argv
+        argv = await _off_loop(_test_db_argv,
+                               st, worktree, f"settle-exec-{sid}-{seq}") + argv
         try:
             async with (_build_class_slot(st, label=label) if slot
                         else contextlib.nullcontext()):
@@ -116458,7 +116681,7 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                              "environment_limit": False, "tail": ""}
                 record["commands"].append(cmd)
                 env = _ci_argv_env(st, argv, blt)
-                key = _command_record_id(st, argv, env)
+                key = await _off_loop(_command_record_id, st, argv, env)
                 sha = str(record["sha"] or "")
                 # One settle at a time measures this command on this commit;
                 # the record is read inside the lock, so a settle that
@@ -116517,7 +116740,8 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                             f"least the {int(budget)}s its recorded runs "
                             "give — not re-running")
                         break
-                    check = _axis_ci_check(st, shlex.join(argv), env)
+                    check = await _off_loop(_axis_ci_check,
+                                            st, shlex.join(argv), env)
                     if check is not None:
                         # As the gate's CI job runs it: its own
                         # prerequisites first, in the same put-back as the
@@ -118779,7 +119003,8 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                     # Written ahead like a wave-end round: a crash in it is
                     # rolled back to `pre_retry` and its draw handed back
                     # once (DESIGN §6, §13).
-                    _open_completeness_flight(st, sid, pre_retry, n_retry)
+                    await _off_loop(_open_completeness_flight,
+                                    st, sid, pre_retry, n_retry)
                     _open_redrive_clock(st, sid)
                     continuation = True
                     note = _format_solution_defects(solution_defects)
@@ -118987,15 +119212,15 @@ async def _rescue_integrator_work(staging: Path, sid: str,
             cwd=str(staging), env=env)
         if commit.returncode != 0 or not commit.stdout.strip():
             return None
-        ref = _next_rescue_ref(staging, run_id, sid)
+        ref = await _off_loop(_next_rescue_ref, staging, run_id, sid)
         if ref is None:
             return None
         # The commit is made in staging's own repository; it is brought into
         # the run repository, where the rescue ref lives (DESIGN §6 *A
         # repository per committing tree (I6)*).
-        await asyncio.to_thread(_bring_commit, staging,
-                                commit.stdout.strip())
-        run_repo = await asyncio.to_thread(_run_repo_for_tree, staging)
+        await _off_loop(_bring_commit, staging,
+                        commit.stdout.strip())
+        run_repo = await _off_loop(_run_repo_for_tree, staging)
         # update-ref deliberately runs WITHOUT the throwaway index env: refs
         # live in the repo, not the index, and the temp file is about to go.
         # The empty old value makes it create-only: a rescue ref is never
@@ -119010,7 +119235,7 @@ async def _rescue_integrator_work(staging: Path, sid: str,
     except Exception:
         return None
     finally:
-        _rmtree_owned(rescue_dir)
+        await _off_loop(_rmtree_owned, rescue_dir)
 
 
 # --- Integration repair (DESIGN §6 *When integration cannot succeed*) -------
@@ -119226,7 +119451,7 @@ async def _integration_test_failures(
     if not scope:
         out["skipped"] = "no test in the conflicted area"
         return out
-    scoped = _acceptance_cmd(st, scope, str(staging))
+    scoped = await _off_loop(_acceptance_cmd, st, scope, str(staging))
     if scoped is None:
         out["skipped"] = "no scoped runner for the conflicted area's tests"
         return out
@@ -119257,7 +119482,7 @@ async def _integration_test_failures(
             present = [f for f in files if (tree / f).is_file()]
             if not present:
                 return set()
-            run = _acceptance_cmd(st, present, str(tree))
+            run = await _off_loop(_acceptance_cmd, st, present, str(tree))
             if run is None:
                 # Never the raw command over the whole suite: no verdict.
                 return None
@@ -119488,7 +119713,7 @@ async def _ancestor_codes(staging: Path, refs: list[str],
     repository per committing tree (I6)*): staging's own repository holds
     only the run branch and whatever a worker put there. `rev` "HEAD" is
     staging's HEAD."""
-    run_repo = await asyncio.to_thread(_run_repo_for_tree, staging)
+    run_repo = await _off_loop(_run_repo_for_tree, staging)
     if rev == "HEAD" and run_repo is not None:
         rev = await _branch_head_sha(str(staging))
         if not rev:
@@ -119697,7 +119922,7 @@ async def _synthetic_merge(staging: Path, head: str, p1: str, p2: str,
     # Made in staging's own repository; the judge's checkout is the run
     # repository's (DESIGN §6 *A repository per committing tree (I6)*).
     try:
-        await asyncio.to_thread(_bring_commit, staging, sha)
+        await _off_loop(_bring_commit, staging, sha)
     except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
         log(f"  synthetic merge {sha[:12]} not brought into the run "
             f"repository: {e}")
@@ -120900,7 +121125,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
     # from the prior invocation persists on the volume. Prune before
     # any wave creates new worktrees so stale entries don't crash
     # `git worktree list --porcelain` in new-worktree.sh.
-    _prune_leerie_worktrees(leerie_dir)
+    await _off_loop(_prune_leerie_worktrees, leerie_dir)
     # A reset of a subtask's branch the last process decided and could not
     # land is taken again before any baseline, wave, settle, merge or judge:
     # a subtask stopped inside its settle may already read `complete`
@@ -121039,7 +121264,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                     # decides it).
                     if ((st.data.get("redrive_in_flight") or {}).get(sid)
                             or {}).get("kind") == "completeness":
-                        _clear_redrive_in_flight(st, sid)
+                        await _off_loop(_clear_redrive_in_flight, st, sid)
                         st.save()
                     if r.get("status") == "complete":
                         await _record_settled_head(st, leerie_dir, sid)
@@ -121718,7 +121943,8 @@ async def _compose_pr_via_llm(st: "State",
         for alias in _repo_aliases():
             with _bound_repo(alias):
                 base = _diff_base(st)
-                if base and _shipping_commit(st) not in ("", base):
+                if base and await _off_loop(_shipping_commit,
+                                            st) not in ("", base):
                     await _compose_pr_via_llm(st, caps, models, efforts,
                                               pr_template_override)
         return
@@ -121732,8 +121958,8 @@ async def _compose_pr_via_llm(st: "State",
         base = _diff_base(st)
         if base:
             try:
-                tpl = _find_pr_template(_run_repo(st), base,
-                                        pr_template_override)
+                tpl = await _off_loop(_find_pr_template, _run_repo(st), base,
+                                      pr_template_override)
             except (OSError, subprocess.SubprocessError) as e:
                 log(f"pr_writer: failed to read the PR template: {e} "
                     "(falling back to no-template mode)")
@@ -121830,7 +122056,9 @@ async def _compose_pr_via_llm(st: "State",
             "diff_sample": diff_sample,
             "diff_sample_truncated": diff_truncated,
         }
-        fc = _final_conformance_payload(st, _shipping_tree(st))
+        fc = await _off_loop(_final_conformance_payload,
+                             st, await _off_loop(_shipping_tree,
+                                                 st))
         if fc is not None:
             payload["final_conformance"] = fc
         bh = _base_health_payload(st)
@@ -121840,7 +122068,7 @@ async def _compose_pr_via_llm(st: "State",
         # to an inference from the diff, which is silent about work the base
         # already had (DESIGN §6 *What the base already had is stated from
         # the run's records*).
-        required = _pr_required_items_payload(st)
+        required = await _off_loop(_pr_required_items_payload, st)
         if required:
             payload["required_items"] = required
         on_base = _pr_already_on_base(st.data)
@@ -121992,7 +122220,7 @@ async def _remeasure_finished_run(task: str, st: "State", caps: dict,
             if not await _acceptance_measure_unmeasured(task, st, caps,
                                                         models, efforts):
                 continue
-            sha = _shipping_commit(st)
+            sha = await _off_loop(_shipping_commit, st)
             if sha:
                 await _acceptance_final_cover(st, caps, str(_run_repo(st)),
                                               sha, "resume-final")
@@ -122005,7 +122233,7 @@ async def _remeasure_finished_run(task: str, st: "State", caps: dict,
     st.save()
     after = [h.get("acceptance") for _a, h in _acceptance_holders(st.data)]
     if after != before or _acceptance_operator_pending(st.data):
-        _redecide_finished_run(
+        await _off_loop(_redecide_finished_run,
             st, "held-out set(s) the run left unmeasured were measured again")
 
 
@@ -122383,7 +122611,7 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
                 changed[alias] = not (ahead.returncode == 0
                                       and ahead.stdout.strip() == "0")
     if not any(changed.values()):
-        _finish_no_work_run(
+        await _off_loop(_finish_no_work_run,
             st,
             {"<finalize>": (
                 "every subtask completed, but the run branch carries no "
@@ -122426,7 +122654,7 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     tel = st.data.get("telemetry", {})
     # The run branch carries commits; whether they finish the task is the
     # decider's call — `unconverged` makes the host open a draft PR.
-    outcome = _decide_outcome(st, any_commits=True)
+    outcome = await _off_loop(_decide_outcome, st, any_commits=True)
     # Report-only (DESIGN §8 *Existing tests the run changed are listed in
     # the PR*): measured once, base to final tree, after the outcome is
     # decided and read by nothing that decides. Fail-open.
@@ -122437,10 +122665,10 @@ async def phase_finalize(leerie_dir: Path, st: State, no_push: bool,
     # Only now, the outcome decided: what is still unmet, as the held-out
     # tests that show it (DESIGN §6 *What is still unmet when the run ends
     # is shown as tests the reader can run*).
-    _record_unmet_evidence(st)
+    await _off_loop(_record_unmet_evidence, st)
     # What the PR lists of the whole-PR review, re-checked on the tree that
     # ships (DESIGN §9 *The review the PR shows is of the tree that ships*).
-    _record_pr_review_shown(st)
+    await _off_loop(_record_pr_review_shown, st)
     st.data["finished_at"] = now()
     st.save()
     will_push = not no_push
@@ -122798,7 +123026,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 and not st.data.get("no_work_required")
                 and not remeasure_finished):
             if _acceptance_operator_pending(st.data):
-                _redecide_finished_run(
+                await _off_loop(_redecide_finished_run,
                     st, "the operator accepted held-out case(s)")
             host = "host launcher will push + open PR"
             log(f"run already completed at {st.data['finished_at']} — "
@@ -123329,7 +123557,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 and await _settled_bar_holds_first(task, st, caps)):
             await _acceptance_write_every_repo(task, st, caps, models,
                                                efforts)
-            if _settled_bar_settles_run(st):
+            if await _off_loop(_settled_bar_settles_run, st):
                 return
         # Shared artifact vocabulary (DESIGN §5 *Artifact-registry worker*).
         # Runs after classify (so it has the task) and before phase_plan (so
@@ -123363,7 +123591,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # presence-keyed checkpoint, so a resume derives nothing twice.
         if ("scope_reading" not in st.data
                 and "plans_after_plan" not in st.data):
-            _settle_scope_reading(st)
+            await _off_loop(_settle_scope_reading, st)
         # Held-out acceptance sets (DESIGN §8 *Held-out acceptance tests*):
         # written from the report alone, before the plan exists. Presence-
         # keyed checkpoint like defect_scope; advisory (a failure records a
@@ -123376,7 +123604,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
         # classifier, the judge or the fresh sets say (DESIGN §8 *Done is a
         # fixed bar per task*).
         if ("plans_after_plan" not in st.data
-                and _settled_bar_settles_run(st)):
+                and await _off_loop(_settled_bar_settles_run, st)):
             return
         if (st.data.get("no_work_pending")
                 and "no_work_acceptance" not in st.data):
@@ -123427,7 +123655,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             no_work_map = _detect_no_work(plans)
             if no_work_map is not None:
                 _mark_dispute_unacted(st)
-                _finish_no_work_run(st, no_work_map)
+                await _off_loop(_finish_no_work_run, st, no_work_map)
                 return
         else:
             plans = copy.deepcopy(st.data["plans_after_reconcile"])
@@ -123580,7 +123808,7 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
                 protect=protect)
             if satisfied_no_work is not None:
                 _mark_dispute_unacted(st)
-                _finish_no_work_run(st, satisfied_no_work)
+                await _off_loop(_finish_no_work_run, st, satisfied_no_work)
                 return
             if await _finish_if_every_fix_already_on_head(
                     st, caps, fix_ids_before, plans):
@@ -123802,14 +124030,14 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     # its own record.
     for alias in _repo_aliases():
         with _bound_repo(alias):
-            _unsettle(st, "delivery", _run_repo_rev(
+            _unsettle(st, "delivery", await _off_loop(_run_repo_rev,
                 st, f"refs/heads/{_compute_run_branch(st.run_id)}^{{commit}}"),
                 keep=True)
     st.save()
     for alias in _repo_aliases():
         with _bound_repo(alias):
             try:
-                _warn_site_token_leaks(st, leerie_dir)
+                await _off_loop(_warn_site_token_leaks, st, leerie_dir)
             except Exception as e:
                 # Advisory output must never abort a run.
                 log(f"site-token check errored ({type(e).__name__}: {e}); "

@@ -162,9 +162,9 @@ def _validity_tree_lost_for_the_second_set(leerie, monkeypatch) -> None:
     async def tree(st_, caps, rev):
         calls.append(rev)
         if len(calls) == 2:
-            leerie._kept_teardown(leerie._run_repo(st_),
-                                  leerie._helper_worktree_path(
-                                      st_, "measure-1"))
+            await leerie._kept_teardown(leerie._run_repo(st_),
+                                        leerie._helper_worktree_path(
+                                            st_, "measure-1"))
             _failing_add(leerie, monkeypatch)
         return await real(st_, caps, rev)
     monkeypatch.setattr(leerie, "_validity_tree", tree)

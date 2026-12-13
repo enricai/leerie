@@ -3921,9 +3921,10 @@ stayed). `test_only_a_staged_file_survives_a_blocked_event_loop` drives
 both transports against a blocked loop behaviourally (pipe: lost; file:
 delivered) rather than trusting source order, and the remaining tests pin
 the staging order, that no writer task exists, that stdin is never a pipe
-when a prompt is given, that the broker calls stay off the loop
-(`test_cgroup_calls_do_not_block_the_event_loop`), that `gather` awaits no
-stdin task, and the staged file's cleanup. One harness
+when a prompt is given, that `gather` awaits no stdin task, and the staged
+file's cleanup. That the broker calls stay off the loop is no longer pinned
+here: `tests/test_no_blocking_call_on_the_event_loop.py` (below, #1163)
+holds every coroutine to it. One harness
 trap: `_invoke_src` strips comments via `tokenize`, not a `#` heuristic (a
 `#` inside a string literal would corrupt the result), because the region's
 comments name the old feeder, `await` and `_cgroup_enroll` while explaining
@@ -16188,6 +16189,29 @@ Five of the six fail on the pre-fix code; the red-run pin passes on both.
 `tests/test_bstar_confirm.py`'s two `_run_streaming` stubs now return
 `_run_streaming`'s `(rc, tail)` contract, since `_capture_failing_test_ids`
 reads the exit code.
+
+**Nothing waits on the event loop's thread** (DESIGN §14, #1163).
+`tests/test_no_blocking_call_on_the_event_loop.py` (20) replaces three
+narrower guards of the same class it deleted — the blocking worktree add
+(#296, `tests/test_helper_worktree_lock.py`), the cgroup broker calls (#198,
+`tests/test_stdin_feeder_ordering.py`) and the provider-tip reads
+(`tests/test_per_repo_measurement.py`). Its guard reads `leerie.py`'s call
+graph and fails naming every coroutine that reaches a waiting call
+(`subprocess.run` and its kin, `time.sleep`, `os.walk`, `shutil.rmtree`/
+`copytree`, a blocking `flock`) except through `_off_loop`, transitively and
+through callbacks handed to synchronous calls or loop callbacks; eleven
+synthetic sources pin what the reading sees (a nested `def`, a lambda, a
+`LOCK_NB` flock, an `_off_loop` argument), and any `asyncio.to_thread` fails
+it. Behaviour: a cancelled `_off_loop` caller returns only once its thread
+has; the thread runs in the caller's context; the real
+`_run_delivery_redrive` (#772's world) lets a loop coroutine tick while the
+ownership reading waits on an event only that coroutine sets, and routes the
+same subtasks; history reads (`rev-list`, first-parent `log`) never repeat
+and never name `HEAD`; a range git could not read reads again once the
+commit is there; `_kept_teardown` and `_remove_acceptance_checkout`
+cancelled mid-removal still drop the tree's install record. Six of the
+first seventeen fail on the pre-fix code; undoing the removal-records
+`finally` fails two, memoising a failed read fails one.
 
 ## A decision on a finding binds every later round that reads the same code (#1164)
 

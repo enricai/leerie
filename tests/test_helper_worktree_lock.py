@@ -147,54 +147,6 @@ def test_the_add_does_not_block_the_event_loop(leerie, tmp_path):
     assert (wt / "a.txt").is_file()
 
 
-def _blocking_add_callers(tree: ast.Module) -> list[tuple[int, str, str]]:
-    """Direct calls, from an `async def`, to `_worktree_add_detached` or to
-    any sync function that reaches it — each blocks the event loop for the
-    lock wait and the checkout."""
-    fns = {n.name: n for n in ast.walk(tree)
-           if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-
-    def callees(fn: ast.AST) -> set[str]:
-        return {c.func.id for c in ast.walk(fn) if isinstance(c, ast.Call)
-                and isinstance(c.func, ast.Name)}
-    blocking = {"_worktree_add_detached"}
-    grew = True
-    while grew:
-        grew = False
-        for name, fn in fns.items():
-            if (isinstance(fn, ast.FunctionDef) and name not in blocking
-                    and callees(fn) & blocking):
-                blocking.add(name)
-                grew = True
-    bad = []
-    for name, fn in fns.items():
-        if not isinstance(fn, ast.AsyncFunctionDef):
-            continue
-        for c in ast.walk(fn):
-            if (isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
-                    and c.func.id in blocking):
-                bad.append((c.lineno, name, c.func.id))
-    return bad
-
-
-def test_no_coroutine_calls_the_blocking_add(leerie):
-    """Structural, paired with the test above: every coroutine reaches the
-    blocking add off the event loop (`_worktree_add_detached_async` runs it
-    in the loop's default executor; or a sync checkout helper that calls
-    it), never by a direct call in a coroutine."""
-    assert _blocking_add_callers(ast.parse(inspect.getsource(leerie))) == []
-
-
-def test_the_blocking_caller_scan_sees_a_transitive_call():
-    src = ("def _worktree_add_detached(st, wt, rev):\n    pass\n"
-           "def helper(st):\n    return _worktree_add_detached(st, 1, 2)\n"
-           "async def bad(st):\n    helper(st)\n"
-           "async def good(st):\n"
-           "    await asyncio.to_thread(helper, st)\n")
-    assert [b[1:] for b in _blocking_add_callers(ast.parse(src))] == [
-        ("bad", "helper")]
-
-
 def test_a_cancelled_tree_is_removed_after_its_add_not_before(
         leerie, tmp_path, monkeypatch):
     """A helper tree cancelled while its add waits in its thread (the run's

@@ -3588,7 +3588,7 @@ def test_wiring_order_in_run_phases(leerie):
         leerie._settled_bar_holds_first)
     i_registry = src.index("await phase_artifact_registry(")
     i_audit = src.index("await phase_defect_scope_audit(")
-    i_scope = src.index("_settle_scope_reading(st)")
+    i_scope = src.index("await _off_loop(_settle_scope_reading, st)")
     i_write = src.rindex(write)
     i_plan = src.index("plans = await phase_plan(")
     assert (i_bar < i_early < i_registry < i_audit < i_scope < i_write
