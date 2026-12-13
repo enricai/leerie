@@ -9,9 +9,11 @@ counts on its own. An `Answer` may also write files in the worker's cwd and
 commit them, as an acting worker does.
 
 The stand-in runs inside the worker's confinement, so it holds its script in
-its own file (the only file of the test's the grant names) and keeps its
-counters and call log in the worker cache set of its run, which the grant
-lets it write. `calls` reads that log back.
+its own file (the only file of the test's the grant names). Its counters are
+in the worker cache set of its run, which the grant lets it write; its call
+log is in the worker's own configuration directory, which outlives the run's
+cleanup of its worktrees but not the process that owns the run. `calls` reads
+that log back.
 
 An unscripted worker, or one whose script is used up, answers with an error
 result and is logged; `failures` lists those, since some of leerie's callers
@@ -82,8 +84,7 @@ def calls(run_dir: Path) -> list[dict]:
     """Every call the stand-in answered in run `run_dir`, oldest first:
     `key`, `n` (0-based, per key), `cwd`, `prompt`, `argv`, `error`."""
     found = []
-    for log in Path(run_dir).glob(f"worktrees*/.stores/*/{STATE_DIRNAME}/"
-                                  f"{LOG_NAME}"):
+    for log in Path(run_dir).glob(f"workers/*/config/{LOG_NAME}"):
         found += [json.loads(line) for line in log.read_text().splitlines()]
     return sorted(found, key=lambda c: c["at"])
 
@@ -177,7 +178,7 @@ def main(argv):
             output = script[n]["output"]
         except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             error = f"scripted claude: {key!r} could not act: {e}"
-    with open(state / LOG_NAME, "a") as log:
+    with open(Path(os.environ["CLAUDE_CONFIG_DIR"]) / LOG_NAME, "a") as log:
         log.write(json.dumps({"at": time.time(), "key": key, "n": n,
                               "cwd": os.getcwd(), "prompt": prompt,
                               "argv": argv, "error": error}) + "\n")
