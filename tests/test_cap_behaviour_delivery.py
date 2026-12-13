@@ -4,7 +4,7 @@ The caps an existing test already drives to the limit carry their
 `covers("cap:...")` mark there (`acceptance_repair_rounds`,
 `acceptance_rewrite_rounds`, `set_audit_samples`, `falsifier_samples`,
 `tree_build_backoff_sec`, `acceptance_intermittent_repeats`,
-`sweep_max_instances`); this file holds the rest. Each sets the cap to a
+`sweep_max_instances`, `acceptance_sets`); this file holds the rest. Each sets the cap to a
 non-default value, so a hardcoded default fails it."""
 from __future__ import annotations
 
@@ -13,29 +13,9 @@ import json
 
 import pytest
 
-from tests import test_acceptance_gate as gate
 from tests import test_delivery_checklist as checklist
 from tests import test_delivery_judge_uninspected as packs
 from tests import test_sweep_instances as sweeps
-
-
-@pytest.mark.covers("cap:acceptance_sets")
-def test_the_phase_writes_the_capped_number_of_sets(leerie, tmp_path,
-                                                    monkeypatch):
-    repo, head = gate._repo(tmp_path)
-    st = gate._st(leerie, tmp_path, repo, head)
-    files = {"acc/test_defect_sum.py": ("defect", gate.DEFECT_TEST, ["sums"]),
-             "acc/test_control_zero.py": ("control", gate.CONTROL_TEST,
-                                          ["zero"])}
-    seen = gate._writer_stub(leerie, monkeypatch,
-                             {k: files for k in range(1, 6)})
-    acc = asyncio.run(leerie.phase_acceptance_write(
-        st.data["task"], st, gate._caps(leerie, 3), gate.MODELS,
-        gate.EFFORTS))
-    assert sorted(kw["sid"] for kw in seen) == [
-        "acceptance-1", "acceptance-2", "acceptance-3"]
-    assert [s["index"] for s in acc["sets"]] == [1, 2, 3]
-    assert acc["written"] == 3
 
 
 @pytest.mark.covers("cap:d1_pack_items")

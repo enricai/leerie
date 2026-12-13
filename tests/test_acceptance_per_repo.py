@@ -80,6 +80,7 @@ def _write(leerie, st, n=2):
 
 # --- the record is each repository's ----------------------------------------
 
+@pytest.mark.covers("cap:acceptance_sets")
 def test_each_repository_writes_its_own_record(leerie, two_repos, tmp_path,
                                                monkeypatch):
     st = _state(leerie, tmp_path)

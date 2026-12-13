@@ -16263,10 +16263,10 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:subtask_redrive_rounds` | `tests/test_redrive_budget.py::test_exhausted_subtask_is_unconverged_after_exactly_the_cap` |
 | `cap:redrive_budget_sec` | `tests/test_redrive_budget.py::test_spent_run_budget_stops_every_redrive` |
 | `cap:clean_tree_reasks` | `tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
-| `cap:merge_check_reasks` | `tests/test_cap_behaviour_reasks.py::test_merge_check_reasks_follow_the_cap_then_roll_back`<br>`tests/test_round_worker_fixes_its_merge_checks.py::test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back` |
-| `cap:commit_breach_reasks` | `tests/test_cap_behaviour_reasks.py::test_commit_breach_reasks_follow_the_cap_then_roll_back`<br>`tests/test_redrive_commit_decided_breach.py::test_a_leak_kept_is_rolled_back_with_nothing_measured` |
-| `cap:withheld_probe_reasks` | `tests/test_cap_behaviour_reasks.py::test_withheld_probe_reasks_follow_the_cap_then_end_no_change`<br>`tests/test_withheld_defect_reasked.py::test_a_reask_that_still_withholds_ends_on_the_bound` |
-| `cap:untried_target_reasks` | `tests/test_cap_behaviour_reasks.py::test_untried_target_reasks_follow_the_cap_then_hand_the_target_back`<br>`tests/test_redrive_untried_targets.py::test_an_untried_defect_is_reasked_then_handed_to_the_next_group` |
+| `cap:merge_check_reasks` | `tests/test_round_worker_fixes_its_merge_checks.py::test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back` |
+| `cap:commit_breach_reasks` | `tests/test_redrive_commit_decided_breach.py::test_a_leak_kept_is_rolled_back_with_nothing_measured` |
+| `cap:withheld_probe_reasks` | `tests/test_withheld_defect_reasked.py::test_a_reask_that_still_withholds_ends_on_the_bound` |
+| `cap:untried_target_reasks` | `tests/test_redrive_untried_targets.py::test_an_untried_defect_is_reasked_then_handed_to_the_next_group` |
 | `cap:delivery_judge_crash_retries` | `tests/test_round14_delivery_verdicts.py::test_a_final_judge_that_fails_any_way_reads_nothing` |
 | `cap:confirm_psi_cpu_max` | `tests/test_bstar_confirm.py::test_gate_waits_until_pressure_drops` |
 | `cap:confirm_gate_wait_sec` | `tests/test_bstar_confirm.py::test_gate_times_out_after_max_wait` |
@@ -16284,7 +16284,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:worker_timeout_sec` | `tests/test_cap_behaviour_worker.py::test_a_worker_past_the_timeout_is_stopped`<br>`tests/test_cap_behaviour_worker.py::test_the_worker_is_started_with_the_resolved_timeout` |
 | `cap:measurement_budget_floor_sec` | `tests/test_measurement_budget_from_durations.py::test_a_timeout_is_followed_by_one_run_that_can_finish` |
 | `cap:measurement_budget_max_sec` | `tests/test_measurement_budget_from_durations.py::test_a_timeout_is_followed_by_one_run_that_can_finish` |
-| `cap:acceptance_sets` | `tests/test_cap_behaviour_delivery.py::test_the_phase_writes_the_capped_number_of_sets` |
+| `cap:acceptance_sets` | `tests/test_acceptance_per_repo.py::test_each_repository_writes_its_own_record` |
 | `cap:acceptance_repair_rounds` | `tests/test_acceptance_gate.py::test_repair_rounds_follow_the_cap` |
 | `cap:acceptance_rewrite_rounds` | `tests/test_acceptance_set_audit.py::test_a_set_at_the_rewrite_cap_is_left_alone`<br>`tests/test_acceptance_set_audit.py::test_a_still_passing_retry_discards_the_set`<br>`tests/test_acceptance_set_audit.py::test_the_retry_is_bounded_by_the_rewrite_cap` |
 | `cap:set_audit_samples` | `tests/test_acceptance_set_audit.py::test_the_sample_count_follows_the_cap` |
