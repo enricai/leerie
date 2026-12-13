@@ -7497,6 +7497,10 @@ def _install_signal_handlers() -> None:
 
 
 _PROC_TREE_GRACE_SEC = 2.0
+# How long a command that hit its budget gets, after the interrupt, to write
+# its report and exit before its tree is ended (DESIGN §9 *A stopped run is
+# interrupted, and its finished failures are kept*).
+_INTERRUPT_GRACE_SEC = 30.0
 
 
 def _enumerate_descendants(root_pid: int) -> set[int]:
@@ -7876,6 +7880,22 @@ class _DescendantTracker:
         signalled = _signal_observed(self._seen, signal.SIGKILL)
         self._seen = {}
         return len(signalled)
+
+
+async def _interrupt_proc_group(proc: asyncio.subprocess.Process,
+                                drain: Callable[[], Awaitable[None]]) -> None:
+    """Stop a command whose budget ran out the way an operator does: SIGINT
+    to its process group (the shim takes and ignores it; the command, in the
+    same group, gets it as a Ctrl-C), its output still read by `drain`, for
+    up to `_INTERRUPT_GRACE_SEC` while it exits — a runner writes its report
+    then (DESIGN §9 *A stopped run is interrupted, and its finished failures
+    are kept*). Never raises for a command that does not exit: the caller
+    ends the tree next (`_terminate_proc_tree`)."""
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+        os.killpg(proc.pid, signal.SIGINT)
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(asyncio.gather(drain(), proc.wait()),
+                               timeout=_INTERRUPT_GRACE_SEC)
 
 
 async def _terminate_proc_tree(proc: asyncio.subprocess.Process) -> None:
@@ -15438,8 +15458,9 @@ async def _run_streaming(
       - the full output should land on disk regardless of verbosity, and
       - the last N lines should be available in any exception we raise.
 
-    Returns `(returncode, tail)`. On timeout raises
-    `subprocess.TimeoutExpired` (same shape `_run_proc` raises) with
+    Returns `(returncode, tail)`. On timeout the command is interrupted
+    first (`_interrupt_proc_group`), its tree ended after, and
+    `subprocess.TimeoutExpired` raised (same shape `_run_proc` raises) with
     `output` populated with the captured tail so callers can include it
     in their error message. On any other exception, terminates the
     process tree via `_terminate_proc_tree` (same exception-safety
@@ -15697,7 +15718,10 @@ async def _run_streaming(
                         log_fh.write(f"=== TIMEOUT after {timeout}s ===\n")
                     except OSError:
                         pass
-                await _terminate_proc_tree(proc)
+                try:
+                    await _interrupt_proc_group(proc, read_loop)
+                finally:
+                    await _terminate_proc_tree(proc)
                 captured = "\n".join(tail)
                 exc = subprocess.TimeoutExpired(cmd, timeout)
                 # Standard TimeoutExpired exposes `output` and `stderr`; populate
@@ -62698,7 +62722,14 @@ def _read_axis_report(st: "State", tree: str, res: dict,
 
     A run that reached a verdict also leaves every case its report records
     in `request["cases"]` (None when there is no readable report), even
-    when None is returned for having executed none."""
+    when None is returned for having executed none.
+
+    A run leerie stopped at its budget (`timed_out`) stays unmeasured and
+    keeps only `stopped_failing_ids`, the cases its report records failing:
+    nothing in a stopped run's report tells a file it finished from one it
+    was still running, so no file gets a result from it, and None is
+    returned (DESIGN §9 *A stopped run is interrupted, and its finished
+    failures are kept*)."""
     if request is None:
         return None
     own, report, kind = request["own"], request["report"], request["kind"]
@@ -62707,9 +62738,13 @@ def _read_axis_report(st: "State", tree: str, res: dict,
         data = _read_beneath(own, report, limit=READ_LIMIT_LARGE)
     with contextlib.suppress(OSError):
         _unlink_beneath(own, report)
+    ids = _runner_report_failing_ids(kind, data or None, str(tree))
+    if res.get("unmeasured_reason") == "timed_out":
+        if ids is not None:
+            res["stopped_failing_ids"] = sorted(ids)
+        return None
     if not res.get("ran") or not res.get("measured"):
         return None
-    ids = _runner_report_failing_ids(kind, data or None, str(tree))
     cases = _runner_report_cases(kind, data or None, str(tree))
     # Every case the report records, whatever it says about a verdict: a
     # run whose only cases skipped executed nothing, and which files they
@@ -63444,7 +63479,8 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             res = {**{k: v for k, v in res.items()
                       if k not in ("failing_ids", "failing_id_files",
                                    "failing_messages",
-                                   "failing_load_errors")},
+                                   "failing_load_errors",
+                                   "stopped_failing_ids")},
                    "measured": False, "passed": None,
                    "deps_failed": True,
                    "summary": ("not measured: the dependency install "
@@ -65747,7 +65783,13 @@ async def _confirm_final_test_failures(st: "State", caps: dict, staging: str,
     # *Which failures are new*, *A diff with no base side*).
     base_unknown = base_ids is None and not scoped
     if base_unknown:
-        base_ids = []
+        # A base run leerie stopped at its budget still says which cases it
+        # failed (DESIGN §9 *A stopped run is interrupted, and its finished
+        # failures are kept*); every other final failure stays a candidate.
+        base_ids = list(((((_repo_record(st.data).get("conformance") or {})
+                           .get("_baseline") or {}).get("axes") or {})
+                         .get("tests") or {}).get("stopped_failing_ids")
+                        or [])
     if tests.get("deps_failed"):
         # Every test may fail for want of its dependencies: no final side
         # (DESIGN §9 *A failed install is no measurement*). Ahead of the

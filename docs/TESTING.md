@@ -14233,6 +14233,42 @@ measured red fails 1; `_round_axis_regressions` back to launch failures only
 fails 1; the reason text removed fails 2; `_axis_no_test_ran` reading a run
 after a failed install fails 1.
 
+## A stopped run is interrupted, and its finished failures are kept
+
+`tests/test_stopped_run_keeps_failures.py` (#1155) runs on the real path:
+real git, a real pytest and a node runner that writes a jest-compatible
+report, through `_capture_conformance_baseline` → `_measure_axes` →
+`_measure_blt` → `_run_contained` → `_run_streaming` → `_read_axis_report`,
+then the real `_confirm_final_test_failures` with real B\* reruns. The
+confinement shim is swapped for the bare argv there; the shim's own part runs
+the real shim, confined. With a measurement budget of 8 s and a serial suite
+whose last file is still running when the budget runs out:
+- the base-health `tests` axis stays unmeasured (`timed_out`, `passed` None,
+  no `failing_ids`). Its `stopped_failing_ids` are exactly the two failures
+  the runner finished, and not the case it was running. The run ends within
+  20 s of the budget. `baseline_failing_ids` stays None, and the case record
+  and `test_file_durations` stay empty;
+- the final diff's candidates are only the failure the stopped base did not
+  record (`final_candidates == new == [test_c]`), with `base_ids_unknown`
+  still set;
+- the node runner: one that writes its report on SIGINT keeps its one
+  failure; one that writes none (as jest and vitest do) keeps nothing, and
+  is still `timed_out`;
+- a run with no verdict that leerie did not stop (`resource_killed`) keeps
+  no failure;
+- SIGINT to the shim's process group reaches a command whose trap takes
+  half a second, and the shim exits as the command did (3).
+
+On origin/main 0acb84a03 the file gives 4 failed, 2 passed: the two guards
+(a runner that writes no report, a resource kill) pass either way.
+Mutations: the reader returning on "not measured" before the timed-out
+branch fails 3; the timeout path skipping the interrupt fails 3; SIGINT back
+in the shim's `_STOP_SIGNALS` fails 1; the diff ignoring the stopped base
+fails 1. The autouse `_interruptible` fixture gives the commands the tests
+start SIGINT at its default action: a harness that runs pytest in the
+background starts it with SIGINT ignored, which `exec` hands on to every
+command, as it would outside leerie.
+
 ## A subtask's own tests that did not run are no evidence for it
 
 `tests/test_own_tests_not_executed.py` (#1135, 7 tests) runs on the real
