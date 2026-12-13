@@ -33231,32 +33231,43 @@ def _copytree_beneath(src: Path, anchor: Path, dst: Path, *,
                       ignore: Callable[[str, list[str]], Iterable[str]]
                       | None = None,
                       src_anchor: Path | None = None,
-                      limit: int | None = None) -> None:
+                      limit: int | None = None,
+                      _shown: Path | None = None) -> None:
     """`shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True,
     ignore=ignore)` with every write beneath `anchor` (`_write_beneath`): a
     link in `src` is copied as a link, never followed on either side.
-    `src_anchor`: `src` is read beneath it (`_listdir_beneath`,
-    `_read_beneath`), so a link on the way to `src` refuses the copy."""
+    `src_anchor`: `src` is read beneath it (`_read_beneath`), so a link on
+    the way to `src` refuses the copy. Each level is copied from its own
+    directories' descriptors, so every entry is one step from its parent's,
+    never re-reached from an anchor (DESIGN §6 *Leerie never writes through
+    a path confined code shaped*); `ignore` is handed the source's own path
+    (`_shown`, as the recursion carries it)."""
     src = Path(src)
-    with _dir_beneath(anchor, dst, make=True):
-        pass
-    names = (_listdir_beneath(src_anchor, src) if src_anchor is not None
-             else os.listdir(src))
-    skip = set(ignore(str(src), names)) if ignore is not None else set()
-    for name in names:
-        if name in skip:
-            continue
-        s, d = src / name, Path(dst) / name
-        if s.is_symlink():
-            with _dir_beneath(anchor, d.parent) as dfd:
+    shown = src if _shown is None else _shown
+    with _dir_beneath(anchor, dst, make=True) as dfd, (
+            _dir_beneath(src_anchor, src) if src_anchor is not None
+            else contextlib.nullcontext()) as sfd:
+        at = Path(f"/proc/self/fd/{dfd}")
+        frm = src if sfd is None else Path(f"/proc/self/fd/{sfd}")
+        frm_anchor = None if sfd is None else frm
+        names = os.listdir(frm)
+        skip = (set(ignore(str(shown), names)) if ignore is not None
+                else set())
+        for name in names:
+            if name in skip:
+                continue
+            s = frm / name
+            if s.is_symlink():
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(name, dir_fd=dfd)
                 os.symlink(os.readlink(s), name, dir_fd=dfd)
-        elif s.is_dir():
-            _copytree_beneath(s, anchor, d, ignore=ignore,
-                              src_anchor=src_anchor, limit=limit)
-        else:
-            _copy_beneath(s, anchor, d, src_anchor=src_anchor, limit=limit)
+            elif s.is_dir():
+                _copytree_beneath(s, at, at / name, ignore=ignore,
+                                  src_anchor=frm_anchor, limit=limit,
+                                  _shown=shown / name)
+            else:
+                _copy_beneath(s, at, at / name, src_anchor=frm_anchor,
+                              limit=limit)
 
 
 def _mkdir_private(path: Path, top: Path) -> None:
@@ -60751,13 +60762,18 @@ def _writable_dirs_to(tree: str | Path, rel: str) -> None:
         _add_dir_bits_beneath(Path(tree), Path(*Path(rel).parts[:-1]), 0o300)
 
 
-def _add_dir_bits_beneath(anchor: Path, rel: Path, bits: int) -> None:
+def _add_dir_bits_beneath(anchor: Path, rel: Path, bits: int, *,
+                          below: int = 0) -> None:
     """Give `anchor` and every directory from it down to `anchor/rel` the
     owner bits `bits` each lacks, reached without following a link: a link
     or a non-directory on the way ends the walk, so no chmod lands outside
     (DESIGN §6 *Leerie never writes through a path confined code shaped*).
     Through `O_PATH` descriptors, so a directory with no read or search bit
-    is reached once its parent's are given."""
+    is reached once its parent's are given. `below` (read and search
+    included): `anchor/rel` and every directory under it get those bits
+    too, in one top-down walk where each child is given them from its
+    parent's descriptor before it is listed, so the walk is linear in the
+    tree's entries, never re-reaching one from `anchor`."""
     o_path = getattr(os, "O_PATH", None)
     parts = [x for x in Path(rel).parts if x not in ("", ".")]
     if o_path is None:
@@ -60768,8 +60784,14 @@ def _add_dir_bits_beneath(anchor: Path, rel: Path, bits: int) -> None:
             mode = os.lstat(d).st_mode
             if not stat.S_ISDIR(mode):
                 return
-            if (mode & bits) != bits:
-                os.chmod(d, stat.S_IMODE(mode) | bits)
+            want = bits | (below if i == len(parts) else 0)
+            if (mode & want) != want:
+                os.chmod(d, stat.S_IMODE(mode) | want)
+        walk = os.fwalk(d, follow_symlinks=False) if below else ()
+        for top, dirs, _files, _dfd in walk:
+            for name in dirs:
+                with contextlib.suppress(OSError):
+                    _add_dir_bits_beneath(Path(top), Path(name), below)
         return
     fd = os.open(anchor, o_path | os.O_CLOEXEC)
     try:
@@ -60777,15 +60799,22 @@ def _add_dir_bits_beneath(anchor: Path, rel: Path, bits: int) -> None:
             st_ = os.fstat(fd)
             if not stat.S_ISDIR(st_.st_mode):
                 return
-            if (st_.st_mode & bits) != bits:
+            want = bits | (below if i == len(parts) else 0)
+            if (st_.st_mode & want) != want:
                 os.chmod(f"/proc/self/fd/{fd}",
-                         stat.S_IMODE(st_.st_mode) | bits)
+                         stat.S_IMODE(st_.st_mode) | want)
             if i == len(parts):
-                return
+                break
             nxt = os.open(parts[i], o_path | os.O_NOFOLLOW | os.O_CLOEXEC,
                           dir_fd=fd)
             os.close(fd)
             fd = nxt
+        walk = os.fwalk(".", dir_fd=fd, follow_symlinks=False) if below else ()
+        for _top, dirs, _files, dfd in walk:
+            for name in dirs:
+                with contextlib.suppress(OSError):
+                    _add_dir_bits_beneath(Path(f"/proc/self/fd/{dfd}"),
+                                          Path(name), below)
     finally:
         os.close(fd)
 
@@ -60793,10 +60822,11 @@ def _add_dir_bits_beneath(anchor: Path, rel: Path, bits: int) -> None:
 def _rmtree_owned(path: Path) -> bool:
     """Remove `path` — a directory tree, a file or a link — after giving
     every directory under it the owner's read, write and search bits, top
-    down, so a read-only directory (the run's configuration template, a
-    killed test's directory) and one with no read bit give up their
-    contents; never following a link. True when nothing is left at `path`
-    (DESIGN §6 *Every deleter of a run's directories deletes them*)."""
+    down in one walk, so a read-only directory (the run's configuration
+    template, a killed test's directory) and one with no read bit give up
+    their contents; never following a link. True when nothing is left at
+    `path` (DESIGN §6 *Every deleter of a run's directories deletes
+    them*)."""
     p = Path(path)
     if not os.path.lexists(p):
         return True
@@ -60804,16 +60834,8 @@ def _rmtree_owned(path: Path) -> bool:
         with contextlib.suppress(OSError):
             p.unlink()
         return not os.path.lexists(p)
-    stack = [str(p)]
-    while stack:
-        d = stack.pop()
-        with contextlib.suppress(OSError):
-            _add_dir_bits_beneath(p, Path(os.path.relpath(d, p)), 0o700)
-        try:
-            with os.scandir(d) as it:
-                stack += [e.path for e in it if e.is_dir(follow_symlinks=False)]
-        except OSError:
-            pass
+    with contextlib.suppress(OSError):
+        _add_dir_bits_beneath(p, Path(), 0o700, below=0o700)
     shutil.rmtree(p, ignore_errors=True)
     return not os.path.lexists(p)
 
@@ -84418,13 +84440,9 @@ def _restore_write_bits(tree: str | Path) -> None:
         with contextlib.suppress(OSError):
             _add_dir_bits_beneath(Path(tree), Path(d), 0o300)
     for rel in _untracked_listing(tree, directory=True) or []:
-        full = Path(tree) / rel
-        _writable_dirs_to(tree, rel.rstrip("/"))
-        if full.is_dir() and not full.is_symlink():
-            for d, _dirs, _files in os.walk(full):
-                with contextlib.suppress(OSError):
-                    _add_dir_bits_beneath(
-                        Path(tree), Path(os.path.relpath(d, tree)), 0o700)
+        with contextlib.suppress(OSError):
+            _add_dir_bits_beneath(Path(tree), Path(rel.rstrip("/")), 0o300,
+                                  below=0o700)
 
 
 def _drop_lying_index(tree: str | Path, prefix: list[str],

@@ -547,8 +547,10 @@ _NAMES_ONLY = {
     # `_no_link_beneath` passes; any content is read through `_beneath`.
     "_build_repo_map", "_category_evidence_found", "_glob_task_references",
     "_node_lockfile_paths", "_output_entries", "_same_settings_path",
-    "_tree_bytes", "_vitest_filter_colliders", "_restore_write_bits",
-    "_rmtree_owned",
+    "_tree_bytes", "_vitest_filter_colliders",
+    # One `os.fwalk` without following a link, each directory reached from
+    # its parent's descriptor (`O_NOFOLLOW`): names only, no content read.
+    "_add_dir_bits_beneath", "_strip_output_xattrs",
     # A moved clone's tracked directory, listed through a descriptor
     # `_dir_beneath` reached and each name `stat`ed without following it.
     "_reset_tracked_dir",
@@ -572,7 +574,7 @@ def _raw_readers() -> dict[str, set[str]]:
             base = f.value.id if isinstance(f.value, ast.Name) else None
             if base == "os":
                 return (f"os.{f.attr}" if f.attr in
-                        {"walk", "listdir", "scandir"} else None)
+                        {"walk", "fwalk", "listdir", "scandir"} else None)
             if base in ("json", "tomllib") and f.attr == "load":
                 return f"{base}.load"
             if base == "ast":

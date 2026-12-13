@@ -6216,11 +6216,20 @@ link:
   within `limit`), `_copytree_beneath(src, anchor, dst, *, ignore=None,
   src_anchor=None, limit=None)` (links copied as
   links).
-- `_add_dir_bits_beneath(anchor, rel, bits)` — the owner bits on `anchor`
+- `_add_dir_bits_beneath(anchor, rel, bits, *, below=0)` — the owner bits on `anchor`
   and each directory down to `rel` through `O_PATH|O_NOFOLLOW` descriptors
   and `chmod("/proc/self/fd/N")`; a link ends the walk (by path, each
-  component `lstat`ed, where `os.O_PATH` is absent). Used by
-  `_writable_dirs_to`, `_restore_write_bits` and `_rmtree_owned`.
+  component `lstat`ed, where `os.O_PATH` is absent). `below` (read and
+  search included): `rel` and every directory under it get those bits too,
+  in one top-down `os.fwalk(follow_symlinks=False)` from `rel`'s
+  descriptor, each child given them from its parent's descriptor before it
+  is listed — linear in the tree's entries (DESIGN §6 *Leerie never writes
+  through a path confined code shaped*: a walk never re-reaches an entry
+  from the anchor). Used by `_writable_dirs_to`, `_restore_write_bits`
+  (`below=0o700` for each untracked entry) and `_rmtree_owned`
+  (`below=0o700`, then `shutil.rmtree`). `_copytree_beneath` likewise
+  recurses from each level's directory descriptors
+  (`/proc/self/fd/N`), handing `ignore` the source's own path.
 - `_mkdir_private(path, top)` — `_open_dir_beneath(top, path, make=True,
   dir_mode=0o700, replace=True)`; a `path` not beneath `top` is left alone.
 
