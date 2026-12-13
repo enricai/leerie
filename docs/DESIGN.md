@@ -16751,8 +16751,8 @@ tree)"). So the payload, not the judge, says what must be answered:
   write down. A member whose `path` is not a file of `HEAD` is dropped.
   A search is bounded as an absence claim is; one the bound cuts leaves
   the set's members unknown, not none, so the set is not listed (its
-  other searches are not run) and is left to a person, as a set too large
-  to list is.
+  other searches are not run) and is one entry no verdict answers: the
+  item is unknown on it, never met.
   A sweep's derived item is not enumerated: its entries already are its
   instances (*A sweep's instances are items*). A failed enumerator call lists nothing: the pass runs on the
   declared parts alone.
@@ -16773,26 +16773,61 @@ tree)"). So the payload, not the judge, says what must be answered:
   failing-test-ID diff settles only the test outcome (*A test outcome is
   the failing-test-ID diff's to settle*).
 - **The turn budget counts the checklist.** A pack's budget adds one
-  turn per set member to the per-item allowance, under the same
-  ceiling.
-- **An item with a listed set is judged alone, and a set too large to
-  list is left to a person.** The enumerators run before any judge,
-  bounded by `max_parallel` like the judges; then every item a set was
-  listed for leaves its pack for a pack of its own, so its members are
-  sized to one item's budget, not shared with up to 29 others (a pack
-  holds up to 30). A judge
-  spends at least a turn per member, within 30 + 6 per item, stopped at
-  90: one item alone can be answered on 54 members
-  (`delivery_set_members`). Listed past that, it cannot be answered in
-  one sample, and an unbounded list can outgrow the prompt and fail the
-  call. So when an item's sets together hold more, its largest sets are
-  not listed until the rest fit: each is one entry no verdict answers,
-  met or unmet — a part answering it is dropped, since none of its
-  members was shown — so the item is never `met`; what the gate finds
-  unmet by other means still counts. A search lists each file once (its
-  first match). An item judged alone costs calls of its own, and one with
-  an unlisted set takes all three samples, each re-asked once — up to 6
-  judge calls a pass — though it can never come out `met`.
+  turn per member entry (a member, or a group of them, below) to the
+  per-item allowance, under the same ceiling.
+- **An item with a listed set is judged alone, on a checklist whose size
+  code bounds.** The enumerators run before any judge, bounded by
+  `max_parallel` like the judges; then every item a set was listed for
+  leaves its pack for a pack of its own, so its members are sized to one
+  item's budget, not shared with up to 29 others (a pack holds up to 30).
+  A judge spends at least a turn per entry, within 30 + 6 per item,
+  stopped at 90: one item alone can be answered on 54 member entries
+  (`delivery_set_members`). Every set counts toward that bound alike — a
+  set of places and a set of the hunks the run adds (below). A search
+  lists each file once (its first match).
+- **An item's judgment is bounded and its unit stable, whatever its sets
+  hold.** How many entries an item has is the number of verdicts it needs:
+  its judge calls grow with it, and so do its odds of a false unmet — an
+  item of n entries each answered right with probability p comes out met
+  with probability pⁿ, about 8 in a million at p = 0.999 and n = 11,757.
+  So the entry count is code's, never the enumeration's: when an item's
+  sets together list more than `delivery_set_members` members, each set's
+  members, in path and line order, are cut into consecutive runs of one
+  common size — the smallest that brings the item's entries within the
+  bound — and each run is one entry, a **group** (a run of one is the
+  member entry it always was). A group names its count and its first and
+  last place in path order (its prompt text is bounded too, so a large set
+  never outgrows the prompt); every place it holds stays with code. It is
+  answered as a member is, by a part whose citation lies in one of its
+  places (a file for a member of places, the
+  added lines for a hunk), and a decision is a group's when its `at`
+  overlaps one of the group's hunks. An item's judge calls are then
+  bounded by `delivery_set_members`, not by its sets' size, and a large
+  item reaches a verdict as a small one does. The price is scrutiny: a
+  group is read once for all its places, so on an item past the bound a
+  part answers many places on fewer citations than one entry each would
+  take — the bound is what lets the item be judged at all. This replaces
+  two rules of the same class (#1141): a set too large to list became one
+  entry no verdict answered, so its item could never be met (measured on
+  one saved gate: 4 of 6 items ended so), and a set over the run's hunks was
+  exempt from the bound, so one item's three hunk entries listed 11,757
+  members and its pack drew 317 of the read's 326 calls without a verdict
+  (#1139).
+- **An item's members are fixed once per commit.** Whether an entry
+  quantifies, and over what, is the enumerator's reading, and a fresh
+  reading can differ: on one run, reading two of its commits, an item's
+  entry was typed over the run's decisions on one read and its additions
+  on the next, and another item's hunk sets went from two to three, with
+  nothing in the task changed — and nothing kept a reading for a later
+  read of the same commit either. So
+  the sets the enumerator returns for an item are kept per commit, and
+  every later read of that commit — a re-check, a read refused at its
+  bound and asked again — lists them from what was kept, with no
+  enumerator call. Code derives the members from
+  the kept sets on the commit (its searches and its diff), so two reads of
+  one tree list the same entries, in the same groups; a verdict then
+  changes only when the code it covers does (*A finished read of an item
+  is reused on the commit it was made on*).
 
 The risk is new false unmets: a declared part no tree can decide, and a
 list wider than the requirement. Lane W6 measured the second on
@@ -16829,18 +16864,19 @@ how the change is made, including that clause of a compound entry whose
 other clauses ask something else — and code lists its members itself:
 one per hunk of `git diff --unified=0 <base>..HEAD` that adds lines,
 every file and language alike, never the worker's members or searches.
-Every hunk is listed; the member bound counts only the other sets, and a
-diff git cannot read within the search bound leaves the set unmeasured,
-as a cut search does. The item is judged alone, entry by entry: calls of
-at most `d1_pack_items` entries, side by side within `max_parallel`,
-each answering exactly the entries it was shown — an extra part speaks
-for no entry, and only an `unmet` one is kept. A judge that finds one
-entry unmet tends to stop answering the rest of its call (measured on
-pre-registration 6's bench: calls with an unmet part answered only some
-of their entries 59% of the time, against 11% without), and the rate of
-full answers falls with the entries shown (100% at one entry, 66% at
-13–20). So the entries a round leaves unanswered — answered by no part
-the screened verdict keeps, as above — are asked again in
+Its hunks count toward the member bound as any set's members do (a
+large diff is grouped, above), and a diff git cannot read within the
+search bound leaves the set unmeasured, as a cut search does. The item
+is judged alone, entry by entry: calls of at most `d1_pack_items`
+entries, side by side within `max_parallel`, each answering exactly the
+entries it was shown — an extra part speaks for no entry, and only an
+`unmet` one is kept. A judge that finds one entry unmet tends to stop
+answering the rest of its call (measured on pre-registration 6's bench:
+calls with an unmet part answered only some of their entries 59% of the
+time, against 11% without), and the rate of full answers falls with the
+entries shown (100% at one entry, 66% at 13–20). So the entries a round
+leaves unanswered — answered by no part the screened verdict keeps, as
+above — are asked again in
 chunks half the previous size, down to one entry a call; the asking
 stops when every entry is answered, when a round of single-entry calls
 answers none, or after `d1_pack_items` rounds. An entry still

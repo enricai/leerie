@@ -154,14 +154,17 @@ def test_every_entry_kind_with_a_place_is_answerable_by_its_own_lines(
                           {}) == "test_passes_on_base", e
     assert any(e.get("path") == "store.py" for e in entries)
 
-    # A set too large to list is left to a person: no citation answers it.
-    unlisted = [e for e in leerie._delivery_checklist(
+    # A set past the cap is grouped (DESIGN §8 *An item's judgment is
+    # bounded and its unit stable*): a group is answered by a citation in
+    # any of its places, as a member is, and by no other.
+    grouped = [e for e in leerie._delivery_checklist(
         item, leerie._delivery_enumeration(raw, tree, declared, cap=0,
                                            base=base)[0])
-                if e.get("unlisted")]
-    assert unlisted
-    for e in unlisted:
-        assert status(IMPORT, e, tree, rec, {}) == "test_outside_case", e
+               if e.get("group")]
+    assert grouped
+    for e in grouped:
+        holds = any(g["path"] == TEST_FILE for g in e["group"])
+        assert (status(IMPORT, e, tree, rec, {}) == "ok") is holds, e
 
 
 def test_a_member_is_answered_only_in_its_own_repository(

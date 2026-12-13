@@ -124,7 +124,12 @@ def test_an_item_with_thousands_of_hunks_never_starves_the_small_items(
     st = _state(leerie, tmp_path, base, items)
     sids: list[str] = []
     monkeypatch.setattr(leerie, "claude_p", _judge(tree, sids))
-    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 150}
+    # A cap that lists every hunk keeps a pack able to outrun its share:
+    # under the default an item's entries are bounded (#1141; DESIGN §8 *An
+    # item's judgment is bounded and its unit stable*), and the share rule
+    # is about any pack that runs past its share, whatever its size.
+    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 150,
+            "delivery_set_members": 10_000}
     details: dict = {}
     routing: dict = {}
     got = _gate(leerie, st, tree, items, caps, item_details=details,
@@ -163,7 +168,12 @@ def test_a_read_that_fits_its_bound_spends_what_it_always_did(
     st = _state(leerie, tmp_path, base, items)
     sids: list[str] = []
     monkeypatch.setattr(leerie, "claude_p", _judge(tree, sids))
-    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 150}
+    # A cap that lists every hunk keeps a pack able to outrun its share:
+    # under the default an item's entries are bounded (#1141; DESIGN §8 *An
+    # item's judgment is bounded and its unit stable*), and the share rule
+    # is about any pack that runs past its share, whatever its size.
+    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 150,
+            "delivery_set_members": 10_000}
     details: dict = {}
     got = _gate(leerie, st, tree, items, caps, item_details=details)
     assert got == ([{"item_index": 1, "item": SMALL_1["item"],
