@@ -28,8 +28,6 @@ def test_delivering_and_delivering_nothing_record_opposite_values(
         repo = build_repo(tmp_path / name / "repo", language)
         runs[name] = {"repo": repo, "script": harness.one_subtask_script(
             repo, delivers=delivers)}
-    # One re-drive round reaches the same verdict as the default two.
-    runs["nothing"]["caps"] = {"subtask_redrive_rounds": 1}
     records = harness.run_together(leerie, tmp_path, runs)
 
     for language in LANGUAGES:
@@ -49,7 +47,7 @@ def test_delivering_and_delivering_nothing_record_opposite_values(
     assert record.items == {"item:0": "unmet"}
     assert record.transitions("item:0")[-1][1] == "unmet"
     assert not _last_measurement_passed(record)
-    # The inverse is where rounds happen: every one that opened also ended.
+    # Every round that opened also ended.
     events = [e["event"] for e in record.rounds]
     assert events.count("begin") >= 1
     assert events.count("begin") == events.count("end")

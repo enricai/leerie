@@ -105,15 +105,13 @@ def run_leerie(leerie, monkeypatch, tmp_path: Path, repo: SyntheticRepo,
                script: Mapping[str, Sequence[Answer | dict]], *,
                task: str = TASK, run_id: str = "scn000",
                args: Sequence[str] = SKIP_ACCEPTANCE,
-               one_sample: bool = True,
-               caps: Mapping[str, int] | None = None) -> RunRecord:
+               one_sample: bool = True) -> RunRecord:
     """Run `leerie <task> <args>` in `repo` to its exit. Nothing is pushed,
     and the cgroup cap is waived (a test host has no broker).
 
     `one_sample` sets every sample count of leerie's votes to 1: a script
     answers each sample of a vote alike, so the others only cost processes. A
-    scenario about a split vote passes False. `caps` overrides entries of
-    leerie's `DEFAULT_CAPS` for this run."""
+    scenario about a split vote passes False."""
     if leerie._ensure_planning_worktree.__name__ != "_ensure_planning_worktree":
         raise RuntimeError("the planning worktree is stubbed: mark the test "
                            "with harness.MARKS")
@@ -132,10 +130,6 @@ def run_leerie(leerie, monkeypatch, tmp_path: Path, repo: SyntheticRepo,
             for cap in [c for c in leerie.DEFAULT_CAPS
                         if c.endswith("_samples")]:
                 m.setitem(leerie.DEFAULT_CAPS, cap, 1)
-        for cap, value in (caps or {}).items():
-            if cap not in leerie.DEFAULT_CAPS:
-                raise KeyError(cap)
-            m.setitem(leerie.DEFAULT_CAPS, cap, value)
         stub = fake_claude_on_path(tmp_path, m)
         scripted_claude.install(stub, leerie, script)
         m.chdir(repo.path)
