@@ -127,7 +127,7 @@ def test_an_acyclic_reconciliation_is_not_respawned(
                                "gap_to_close": {}}}
 
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
-    st = leerie.State(tmp_path / ".leerie", "recon-run-aaa111")
+    st = leerie.State(tmp_path / ".leerie", "example-run-aaa111")
     st.run_dir.mkdir(parents=True, exist_ok=True)
     st.data = {"task": "t", "worker_count": 0}
     st.save()
