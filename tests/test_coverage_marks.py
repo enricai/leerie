@@ -97,6 +97,12 @@ def test_collects_parametrized_marks(tmp_path):
     'import pytest\n@pytest.mark.covers()\ndef test_a():\n    pass\n',
     'import pytest\nK = "cap:a"\n@pytest.mark.covers(K)\n'
     'def test_a():\n    pass\n',
+    # no test of its own to attribute to: inherited methods, or none
+    'import pytest\n@pytest.mark.covers("cap:a")\n'
+    'class TestSub(Base):\n    pass\n',
+    'import pytest\nclass TestSub(Base):\n'
+    '    pytestmark = pytest.mark.covers("cap:a")\n',
+    'import pytest\npytestmark = pytest.mark.covers("cap:a")\n',
 ])
 def test_a_mark_it_cannot_read_raises(tmp_path, source):
     with pytest.raises(ValueError, match="covers"):
@@ -162,6 +168,11 @@ def test_section12_keys_are_cut_by_delimiters():
 def test_an_added_bullet_or_subsection_adds_a_key(added, key):
     grown = _DESIGN.replace("## 13.", f"{added}\n\n## 13.")
     assert coverage_marks.check_keys(grown) == _KEYS[:-1] + [key]
+
+
+def test_a_wrapped_layer_lead_in_is_still_a_key():
+    text = "## 12. X\n\n**L5 — a long\nlead-in.** Text.\n"
+    assert coverage_marks.section12_keys(text) == ["l5-a-long-lead-in"]
 
 
 @pytest.mark.parametrize("text, message", [

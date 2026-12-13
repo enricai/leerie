@@ -52,7 +52,7 @@ def section12_keys(design_text: str) -> list[str]:
             keys.append(_slug(" ".join(words[:_BULLET_SLUG_WORDS])))
             bullet.clear()
 
-    for line in lines[start + 1:]:
+    for number, line in enumerate(lines[start + 1:], start + 1):
         if line.lstrip().startswith("```"):
             end_bullet()
             in_fence = not in_fence
@@ -65,7 +65,9 @@ def section12_keys(design_text: str) -> list[str]:
             bullet.append(line.strip())
             continue
         end_bullet()
-        layer = _LAYER_LEAD_IN.match(line)
+        # A lead-in may wrap, so match against the line and the two after it.
+        layer = line.startswith("**L") and _LAYER_LEAD_IN.match(
+            " ".join(part.strip() for part in lines[number:number + 3]))
         if line.startswith("- "):
             bullet.append(line[2:])
         elif line.startswith(("### ", "#### ")):
@@ -146,13 +148,16 @@ class _FileCollector:
         return entries
 
     def walk(self, body: list[ast.stmt], prefix: str,
-             inherited: list[str]) -> None:
+             inherited: list[str], own: list[str]) -> int:
+        """Attribute the marks to the tests in `body`; return how many
+        there are. `own` are the marks written on this class or module."""
+        tests = 0
         for stmt in body:
             if (isinstance(stmt, ast.Assign)
                     and any(isinstance(t, ast.Name) and t.id == "pytestmark"
                             for t in stmt.targets)):
                 for mark in _elements(stmt.value):
-                    inherited = inherited + self._entries(mark)
+                    own = own + self._entries(mark)
 
         for stmt in body:
             if isinstance(stmt, ast.ClassDef):
@@ -163,15 +168,20 @@ class _FileCollector:
                 continue
             if not is_test:
                 continue  # a mark here stays unread and is reported
-            entries = list(inherited)
+            marks: list[str] = []
             for decorator in stmt.decorator_list:
-                entries += self._decorator_entries(decorator)
+                marks += self._decorator_entries(decorator)
             node_id = f"{prefix}::{stmt.name}"
             if isinstance(stmt, ast.ClassDef):
-                self.walk(stmt.body, node_id, entries)
+                tests += self.walk(stmt.body, node_id, inherited + own, marks)
             else:
-                for entry in entries:
+                tests += 1
+                for entry in inherited + own + marks:
                     self.found.setdefault(entry, set()).add(node_id)
+        if own and not tests:
+            raise ValueError(
+                f"{prefix}: covers mark {own} applies to no test written here")
+        return tests
 
 
 def collect(tests_dir: Path = TESTS_DIR) -> dict[str, list[str]]:
@@ -189,7 +199,7 @@ def collect(tests_dir: Path = TESTS_DIR) -> dict[str, list[str]]:
             continue
         tree = ast.parse(source, filename=str(path))
         collector = _FileCollector(f"{tests_dir.name}/{path.name}", found)
-        collector.walk(tree.body, collector.rel_path, [])
+        collector.walk(tree.body, collector.rel_path, [], [])
         unread = sorted(node.lineno for node in ast.walk(tree)
                         if _is_mark(node, "covers")
                         and node not in collector.read)
