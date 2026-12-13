@@ -25119,8 +25119,9 @@ hold (`_comment_only_change`, `_comment_only_verdicts`):
 - **The runner reports the same cases with the same outcomes.** The
   repository's runner runs the file's round-start form in place of its
   round-end form on the round's commit, then the round-end form itself. Both
-  runs must report at least one case, and the same case IDs with the same
-  outcomes. A comment can be read by the runner: Go's `// Output:`, a build
+  runs must report the same case IDs with the same outcomes; two runs that
+  each collect no case of the file agree (*A clean run's report is the
+  runner's answer about what it collects*, §9). A comment can be read by the runner: Go's `// Output:`, a build
   constraint, a docblock's `@test` or `@requires`, an environment pragma. No
   list of such names can be complete, and the runner is the authority on
   what it collects and runs. A file the runner cannot report on is unmeasured,
@@ -25245,11 +25246,23 @@ back exactly removes every one of them. A case the restored behaviour
 contradicts may go; one that still passes may not: the round's commit is
 measured for the cases of each test file it modified whose form at the
 round's start passes on its commit but that the commit's own form no
-longer has (`_redrive_dropped_cases`); any such case, or a measurement
-with no report, voids the round. The closure rule does not catch this: in T9 bench 3 a kept round wrote a79384a4's
+longer has (`_redrive_dropped_cases`). A case can be dropped only from a
+file its start form reported passing, so only those files' own forms are
+run; a file whose start form passed no case has nothing to drop, and a file
+the runner collects no case of in either form is no measurement gap (*A
+clean run's report is the runner's answer about what it collects*, §9). Any
+dropped case voids the round as a broken existing test. A check that could
+not be measured (no report, a timeout, a forbidden run) voids it too, under
+its own cause, `unchecked_existing_test`: no measurement found a broken test,
+and the reason never says one did. The closure rule does not catch a
+dropped case: in T9 bench 3 a kept round wrote a79384a4's
 original `flow-runner.post-click-settle.test.ts` back exactly (no breach) and
 dropped 10 of the 32 run-start cases still passing there, the task's own
-guards among them.
+guards among them. In #1149 a round deleting dead modules also changed two
+test files under a sub-package the test command's runner configuration
+excludes; their runs exited 0 with reports of no case, were read as "no
+report", and the round, otherwise clean, was rolled back as having broken
+an existing test.
 
 **No re-drive round changes a test the run added.** The rule above over a
 test file the run added is not a rule about base-form cases: it holds for
@@ -33036,6 +33049,28 @@ operands made npm's own spawn of vitest fail `E2BIG` and `npx` exit 249
 with no output; leerie recorded it `measured: True, passed: False` with no
 failing IDs — a false red on the tree that ships, and on the base side a
 red that excused a real regression as pre-existing.
+
+**A clean run's report is the runner's answer about what it collects.** The
+rule above is about a red exit. A run that exits 0 and writes a readable
+report has answered, even when the report records no case: the runner is
+the authority on what it collects, so a named file the report holds no case
+of is a file the runner does not collect, and no case of it can be broken,
+dropped or changed. Leerie used to read such a report as no report at all —
+the one predicate said "executed no test and recorded no load failure"
+whatever the exit — so every check over a test file the runner never
+collects (one its configuration excludes, under a sub-package with its own
+runner) failed closed as unmeasured, and the serial form was retried as
+written for nothing. Only a run that wrote no readable report, a red run
+whose report records nothing (above), a timeout or a run the task forbids is
+unmeasured. The fact is kept per file: a clean run's named file the report
+holds no case of is entered in the case record as a file with no cases (*A
+test file's run on a tree is one measurement of its cases, whoever ran it*,
+§8), so no later reader runs it again — but only when every case the report
+records names a file the run was given, since a report that attributes its
+cases elsewhere says nothing about the files it was given. Measured
+(#1149): `vitest run` scoped over two test files under `worker/`, which the
+root configuration's `exclude` lists, exited 0 with `numTotalTests: 0` twice,
+and a re-drive round was rolled back on the "unmeasured" result.
 
 **A subtask's own tests that did not run are no evidence for it.** A
 subtask's tests run measures the subtask only if the tests it added or

@@ -62473,14 +62473,17 @@ def _case_record_key(st: "State", tree_sha: str, runner: str,
 
 
 def _case_record_put(st: "State", tree_sha: str, runner: str,
-                     env: Mapping[str, str], cases: list[dict]) -> None:
-    """Enter a report's cases (`_runner_report_cases` rows) per file. A file
-    already recorded keeps what the first run gave. A case that names no
-    file could belong to any file the run ran, so such a report records
-    nothing."""
+                     env: Mapping[str, str], cases: list[dict],
+                     uncollected: Iterable[str] = ()) -> None:
+    """Enter a report's cases (`_runner_report_cases` rows) per file, and
+    each of `uncollected` (files the run's runner collects no case of) with
+    none. A file already recorded keeps what the first run gave. A case
+    that names no file could belong to any file the run ran, so such a
+    report records nothing."""
     if any(not c.get("file") for c in cases):
         return
-    by_file: dict[str, dict[str, str]] = {}
+    by_file: dict[str, dict[str, str]] = {
+        os.path.normpath(f): {} for f in uncollected}
     for c in cases:
         by_file.setdefault(os.path.normpath(c["file"]), {})[c["id"]] = \
             c["status"]
@@ -64507,18 +64510,24 @@ def _rerun_cost(samples: object) -> dict | None:
 
 
 def _runner_report_failing_ids(kind: str, report: bytes | None,
-                               tree: str) -> dict[str, str | None] | None:
+                               tree: str, *, clean_exit: bool = False
+                               ) -> dict[str, str | None] | None:
     """Failing test ID -> repo-relative file (None when the report does not
     say) from a runner's structured report — the cases
     `_runner_report_cases` reads (DESIGN §12). None when there is no
-    readable report, or it executed no test and recorded no load failure."""
+    readable report, or, from a run that did not exit clean
+    (`clean_exit`), when it executed no test and recorded no load failure
+    (DESIGN §9 *A test run whose report records no test is no verdict*). A
+    clean run's readable report is the runner's answer, whatever it records
+    (*A clean run's report is the runner's answer about what it
+    collects*)."""
     cases = _runner_report_cases(kind, report, str(tree))
     if cases is None:
         return None
     out = {c["id"]: c["file"] for c in cases
            if c["status"] in ("failed", "load_error")}
     executed = sum(1 for c in cases if c["status"] in ("passed", "failed"))
-    if executed == 0 and not out:
+    if executed == 0 and not out and not clean_exit:
         return None
     return out
 
@@ -64570,7 +64579,11 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     the cases the report records as passed; `case_files`: each case's file;
     `cases`: each case's status; `load_error`: those it records as load
     failures) — or None when the runner has no known report or
-    none was written. A separate run on purpose: the axis verdict
+    none was written. A run that exits 0 with a readable report has
+    answered, even with no case in it: a named file it records no case of
+    is one the runner does not collect, entered in the case record with
+    none (DESIGN §9 *A clean run's report is the runner's answer about what
+    it collects*). A separate run on purpose: the axis verdict
     `_measure_blt` records is never measured with altered flags. With
     `serial`, the runner's `_SERIAL_RUNNER_FLAGS` are appended first; a
     serial form that yields no report (a repo whose config insists on a
@@ -64718,6 +64731,7 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
         wrote: list[str] | None = (
             [] if sandboxed and written_into is not None else None)
         run_wall = 0.0
+        rc: int | None = None
         try:
             _mkdir_private(reports, own)
             _unlink_beneath(own, report)
@@ -64731,7 +64745,7 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                     if sandboxed:
                         async with _held_out_section(st):
                             with _command_purpose("failing_ids"):
-                                await _run_streaming(
+                                rc, _tail = await _run_streaming(
                                     argv, grants=grants, cwd=str(tree), env=env,
                                     timeout=max(1.0, left), log_path=log_path,
                                     label=f"{label}-ids: {run_cmd}",
@@ -64746,7 +64760,7 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                         async with _build_class_slot(st,
                                                      label=f"{label}-ids"):
                             with _command_purpose("failing_ids"):
-                                await _run_streaming(
+                                rc, _tail = await _run_streaming(
                                     argv, grants=grants, cwd=str(tree), env=env,
                                     timeout=max(1.0, left), log_path=log_path,
                                     label=f"{label}-ids: {run_cmd}",
@@ -64781,7 +64795,11 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                 data = _read_beneath(own, report, limit=READ_LIMIT_LARGE)
             with contextlib.suppress(OSError):
                 _unlink_beneath(own, report)
-        ids = _runner_report_failing_ids(kind, data or None, str(tree))
+        # A clean exit's readable report is the runner's answer, even with
+        # no case in it (DESIGN §9 *A clean run's report is the runner's
+        # answer about what it collects*).
+        ids = _runner_report_failing_ids(kind, data or None, str(tree),
+                                         clean_exit=rc == 0)
         durations = _runner_report_file_durations(kind, data or None,
                                                   str(tree))
         _record_test_durations(st, durations)
@@ -64794,7 +64812,16 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
         messages = {c["id"]: c.get("message", "") for c in cases
                     if ids and c["id"] in ids}
         if ids is not None and tree_sha:
-            _case_record_put(st, tree_sha, runner, record_env, cases)
+            # A named file a clean run's report holds no case of is one its
+            # runner does not collect — known only when every case of the
+            # report names a file the run was given.
+            named = {os.path.normpath(f) for f in run_files}
+            ran = {os.path.normpath(c["file"]) for c in cases
+                   if c.get("file")}
+            _case_record_put(
+                st, tree_sha, runner, record_env, cases,
+                uncollected=(named - ran if rc == 0 and ran <= named
+                             else ()))
         if ids is not None:
             return {"ids": sorted(ids), "files": ids, "kind": kind,
                     "messages": messages, "durations": durations,
@@ -84206,7 +84233,7 @@ ROLLBACK_CAUSES = frozenset({
     "broke_existing_test", "regressed_met_item", "regressed_unmet_item",
     "red_merge_check",
     "unchecked_met_item", "evidence_leak", "test_gate_void",
-    "heldout_unmeasurable"})
+    "heldout_unmeasurable", "unchecked_existing_test"})
 
 # The round the running coroutine works for — its id and its record's
 # `commands` list — what a repository command or a memo hit is attributed to
@@ -100577,8 +100604,12 @@ async def _redrive_dropped_cases(st: "State", caps: dict, staging: Path,
     cases its start form passes on the commit (run in place of the commit's
     form, in a held-out sandbox, as a base form is) that the commit's own
     form of the file no longer reports. A case its start form fails on the
-    commit is the one the round's change contradicts, and may go. None when
-    either run gives no report: unmeasured, never a pass."""
+    commit is the one the round's change contradicts, and may go. Only a
+    file holding a case the start form passes can lose one, so only those
+    files' own forms are read (every file still present when such a case
+    names no file). None when a run gives no report: unmeasured, never a
+    pass; a file the runner collects no case of is a measurement (DESIGN §8
+    *And it may not drop a case that still holds*)."""
     after = await _branch_head_sha(str(staging)) or ""
     if not after or not pre_sha or after == pre_sha:
         return []
@@ -100602,7 +100633,17 @@ async def _redrive_dropped_cases(st: "State", caps: dict, staging: Path,
         str(staging), cmd, st, caps, label=f"{label}-start-form",
         log_path=log_path, timeout=timeout, serial=True, files=files,
         replace=tuple(pairs), remove=removed[after])
-    kept_files = [f for f in files if _redrive_exists_at(repo, after, f)]
+    if start is None:
+        return None
+    held = sorted(c for c, status in (start.get("cases") or {}).items()
+                  if status == "passed")
+    if not held:
+        return []
+    of = start.get("case_files") or {}
+    holding = {os.path.normpath(f) for c in held if (f := of.get(c))}
+    kept_files = [f for f in files if _redrive_exists_at(repo, after, f)
+                  and (os.path.normpath(f) in holding
+                       or any(not of.get(c) for c in held))]
     # Which cases the commit's own form reports: read from the commit's own
     # run of those files when there was one (DESIGN §8 *A test file's run on
     # a tree is one measurement of its cases, whoever ran it*).
@@ -100611,11 +100652,10 @@ async def _redrive_dropped_cases(st: "State", caps: dict, staging: Path,
         log_path=log_path, timeout=timeout, serial=True, files=kept_files,
         recorded=True)
         if kept_files else {"cases": {}})
-    if start is None or own is None:
+    if own is None:
         return None
     have = set(own.get("cases") or {})
-    return sorted(c for c, status in (start.get("cases") or {}).items()
-                  if status == "passed" and c not in have)
+    return [c for c in held if c not in have]
 
 
 def _base_form_closure(repo: str | Path, rev: str, case_files: list[str],
@@ -100976,10 +101016,11 @@ async def _comment_only_verdicts(st: "State", caps: dict, staging: Path,
     change to the test, when its runner agrees*): its `pre_sha` form run in
     place of its own (`_base_form_place(base=pre_sha)`, held-out sandbox),
     then its own form, each once (`_capture_failing_test_ids(serial=True)`).
-    True when both report at least one case and the same case IDs with the
-    same outcomes, False when they differ, None when unmeasured (no report,
-    no scoped test command, a path not written through, or staging not at
-    `post_sha`). `only`: just those of the files. Measured by
+    True when both report the same case IDs with the same outcomes (none
+    collected by either agrees), False when they differ, None when
+    unmeasured (no report, no scoped test command, a path not written
+    through, or staging not at `post_sha`). `only`: just those of the
+    files. Measured by
     `_same_cases_verdicts`."""
     files = await asyncio.to_thread(
         _comment_only_files, _run_repo(st), pre_sha, post_sha,
@@ -101003,10 +101044,12 @@ async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
     re-drive round changes a test the run added*): its `pre_sha` form run
     in place of its own (`_base_form_place(base=pre_sha)`, held-out
     sandbox), then its own form, each once
-    (`_capture_failing_test_ids(serial=True)`). True when both report at
-    least one case and the same case IDs with the same outcomes, False when
-    they differ, None when unmeasured (no report, no scoped test command, a
-    path not written through, or staging not at `post_sha`)."""
+    (`_capture_failing_test_ids(serial=True)`). True when both report the
+    same case IDs with the same outcomes — two runs that each collect no
+    case of the file agree (DESIGN §9 *A clean run's report is the runner's
+    answer about what it collects*) — False when they differ, None when
+    unmeasured (no report, no scoped test command, a path not written
+    through, or staging not at `post_sha`)."""
     repo = _run_repo(st)
     files = list(files)
     out: dict[str, bool | None] = {f: None for f in files}
@@ -101036,8 +101079,7 @@ async def _same_cases_verdicts(st: "State", caps: dict, staging: Path,
             log_path=log_path, timeout=timeout, serial=True, files=[f])
         if start is None or own is None:
             continue
-        a, b = start.get("cases") or {}, own.get("cases") or {}
-        out[f] = (a == b) if a and b else None
+        out[f] = (start.get("cases") or {}) == (own.get("cases") or {})
     return out
 
 
@@ -107805,9 +107847,13 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
         why.append((
             "broke_existing_test",
             "it dropped case(s) of a test it changed that still hold on its "
-            "commit, or could not show it kept them: " + "; ".join(shown)
+            "commit: " + "; ".join(shown)
             + (f" (+{len(ge['dropped_cases']) - len(shown)} more)"
                if len(ge["dropped_cases"]) > len(shown) else "")))
+    if ge.get("dropped_unmeasured"):
+        why.append(("unchecked_existing_test",
+                    "the check that it kept every case of a test it changed "
+                    "that still holds on its commit gave no verdict"))
     if ge.get("base_form_changed") and not paid:
         why.append(("broke_existing_test",
                     "it changed what an existing test pinned on the base: "
@@ -108470,9 +108516,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     st, caps, staging, pre_sha,
                     label=f"redrive-r{rnd}g{gi}-dropped",
                     log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG))
-            ge["dropped_cases"] = (
-                dropped if dropped is not None
-                else ["(not measured)"])
+            ge["dropped_cases"] = dropped or []
+            ge["dropped_unmeasured"] = dropped is None
         def sets_verdict() -> dict:
             """The group's verdict on its sets and probes, as measured
             now (`F1`, `H1`, `unm`), its counts and zero progress
@@ -108567,6 +108612,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 or bool((ge.get("run_test_change") or {})
                         .get("void"))
                 or bool(ge.get("dropped_cases"))
+                or bool(ge.get("dropped_unmeasured"))
                 or bool(ge.get("test_closure_breach"))
                 or bool(ge.get("added_test_breach")))
         if escalate:
