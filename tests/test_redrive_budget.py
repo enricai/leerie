@@ -156,6 +156,7 @@ def test_spent_run_budget_stops_every_redrive(patched, monkeypatch, tmp_path):
                                      {}, {}))
     assert calls == [("a", None)]
     assert st.data["subtask_status"]["a"] == "unconverged"
+    assert not st.data.get("redrive_rounds")     # no round was drawn
 
 
 def test_counter_consumed_earlier_is_not_handed_back(patched, monkeypatch,

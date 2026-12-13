@@ -440,6 +440,7 @@ def test_rounds_cap_respected_with_residuals(env):
     assert state["i"] == env["caps"]["conformance_rounds"]
     assert any("rule-residual" in w for w in warnings)
     assert any("build-failed" in w for w in warnings)
+    assert _blocked is None      # exhaustion is advisory (DESIGN §9)
 
 
 # --- the phase never returns failure --------------------------------------

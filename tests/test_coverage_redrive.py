@@ -397,9 +397,10 @@ def test_coverage_rounds_are_bounded_by_their_own_cap(leerie, env):
     env["caps"]["subtask_redrive_rounds"] = 5
     _commit(env["tree"], {"src/a.ts": A_NEW})
     calls: list[str] = []
-    _results, rec = _redrive(env, _noop_settle(calls))
+    results, rec = _redrive(env, _noop_settle(calls))
     assert len(calls) == 1
     assert "round 1 of at most 1" in calls[0]
+    assert results["feat-001"]["status"] == "complete"
     assert rec["drawn"] == 1 and rec["final"] == "untested"
 
 
