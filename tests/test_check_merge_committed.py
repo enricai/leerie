@@ -10,6 +10,8 @@ import asyncio
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import run_git_cwd_kw as _git
 
 
@@ -40,6 +42,8 @@ def test_clean_worktree_returns_none(leerie, tmp_path):
     assert asyncio.run(leerie.check_merge_committed(repo)) is None
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-an-integrator-s-resolved-claim-it")
 def test_merge_head_present_returns_mid_merge_error(leerie, tmp_path):
     """A worktree mid-merge with MERGE_HEAD set returns the mid-merge error."""
     repo = _make_repo(tmp_path / "repo")
@@ -65,6 +69,8 @@ def test_merge_head_present_returns_mid_merge_error(leerie, tmp_path):
     assert "mid-merge" in err
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-an-integrator-s-resolved-claim-it")
 def test_staged_uncommitted_returns_staged_error(leerie, tmp_path):
     """A worktree with staged-but-uncommitted changes (and no MERGE_HEAD)
     returns the staged-uncommitted error."""
@@ -90,6 +96,8 @@ def test_unstaged_changes_only_returns_none(leerie, tmp_path):
     assert asyncio.run(leerie.check_merge_committed(repo)) is None
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-an-integrator-s-resolved-claim-it")
 def test_completed_merge_returns_none(leerie, tmp_path):
     """After a successful, fully-committed merge, MERGE_HEAD is gone
     and the index is clean — check_merge_committed returns None."""

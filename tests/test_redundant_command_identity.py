@@ -104,6 +104,7 @@ def test_the_per_command_database_name_is_no_part_of_the_same_command(
         "npx", "vitest", "run", "a.test.ts"]
 
 
+@pytest.mark.covers("cap:acceptance_intermittent_repeats")
 def test_held_out_discovery_repeats_are_asked_for(leerie, tmp_path, reruns,
                                                   monkeypatch):  # noqa: F811
     """The real evaluation of a held-out set whose held case passes: every

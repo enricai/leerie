@@ -18,6 +18,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import register_worker_transcript
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_acceptance_gate import (FIXED, _caps, _make_sets, _repo,
@@ -118,6 +120,7 @@ def test_a_check_already_red_at_the_rounds_start_re_asks_nobody(
         ["typecheck", "prepush-typecheck", "build", "smoke-load-dist"])
 
 
+@pytest.mark.covers("cap:merge_check_reasks")
 def test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back(
         leerie, tmp_path, monkeypatch):
     w = _redrive_world(leerie, tmp_path, monkeypatch, [

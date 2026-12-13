@@ -74,6 +74,7 @@ def _run(leerie, st):
 
 
 class TestEnsurePlanningWorktree:
+    @pytest.mark.covers("check:l2-they-run-in-a-disposable-worktree")
     def test_creates_the_worktree_and_records_the_path(self, leerie, env):
         repo, state, st = env
         path = _run(leerie, st)
@@ -98,6 +99,7 @@ class TestEnsurePlanningWorktree:
         second = _run(leerie, st)
         assert first == second
 
+    @pytest.mark.covers("check:l2-they-run-in-a-disposable-worktree")
     def test_script_failure_dies_and_does_not_fall_back(
             self, leerie, env, monkeypatch):
         """Fail closed. A silent fallback to the real checkout reinstates

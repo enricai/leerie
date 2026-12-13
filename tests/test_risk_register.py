@@ -193,6 +193,8 @@ def test_conformer_own_unexercised_evidence_joins_unchallenged(leerie):
                     "addressed": False}]
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach")
 def test_no_risks_means_empty_register_entry(leerie):
     res = {"subtask_id": "s", "status": "complete",
            "production_evidence": {"exercised": True, "how": "ran it",
@@ -467,6 +469,8 @@ def _complete_impl_result(sid, risks=True):
     return res
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach")
 def test_settle_success_path_populates_and_pops_the_register(
         settle_env, monkeypatch):
     c = settle_env["leerie"]

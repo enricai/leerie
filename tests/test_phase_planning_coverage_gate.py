@@ -126,6 +126,8 @@ class TestAdvisoryContract:
         _run(leerie, [_plan("d", _subtask("feat-001"))], st)
         assert len(calls) == 1
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
     def test_findings_are_still_recorded(self, leerie, st, monkeypatch):
         """Advisory is not silent — #117's insight is preserved."""
         async def fake(*a, **kw): return GAP
@@ -139,12 +141,15 @@ class TestAdvisoryContract:
         _run(leerie, [_plan("d", _subtask("feat-001"))], st)
         assert "advisory coverage gap" in capsys.readouterr().out
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
     def test_a_clean_result_passes_plans_through(self, leerie, st, monkeypatch):
         plans = [_plan("d", _subtask("feat-001"))]
 
         async def fake(*a, **kw): return CLEAN
         monkeypatch.setattr(leerie, "claude_p", fake)
         assert _run(leerie, plans, st) is plans
+        assert not st.data["coverage_gate"]["coverage_gaps"]
 
     def test_a_vague_gap_is_not_counted(self, leerie, st, monkeypatch, capsys):
         """The anti-gaming rule survives: a gap with no concrete evidence is

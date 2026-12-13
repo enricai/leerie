@@ -415,6 +415,7 @@ def test_advisory_mode_clobber_warns_but_does_not_block(env):
 
 # --- rounds cap is respected ----------------------------------------------
 
+@pytest.mark.covers("cap:conformance_rounds")
 def test_rounds_cap_respected_with_residuals(env):
     """If the conformer keeps returning a clean-looking result that the
     orchestrator considers non-clean (e.g. build failed), the loop runs
@@ -439,6 +440,7 @@ def test_rounds_cap_respected_with_residuals(env):
     assert state["i"] == env["caps"]["conformance_rounds"]
     assert any("rule-residual" in w for w in warnings)
     assert any("build-failed" in w for w in warnings)
+    assert _blocked is None      # exhaustion is advisory (DESIGN §9)
 
 
 # --- the phase never returns failure --------------------------------------

@@ -186,6 +186,8 @@ _CLEAN = {"applicable": True, "defect_shape": "a contract",
 _LEAKED = {"applicable": True, "defect_shape": _LEAKED_SHAPE, "sites": []}
 
 
+@pytest.mark.covers(
+    "check:language-to-json-natural-language-interpretation-is-never-regex")
 def test_claude_p_reprompts_a_leaked_answer_and_returns_the_clean_retry(
         leerie, monkeypatch, tmp_path):
     out, prompts = _run_auditor_call(leerie, monkeypatch, tmp_path,
@@ -205,6 +207,8 @@ def test_claude_p_raises_worker_error_when_both_attempts_leak(
     assert len(prompts) == 2
 
 
+@pytest.mark.covers(
+    "check:language-to-json-natural-language-interpretation-is-never-regex")
 def test_claude_p_returns_a_clean_answer_on_the_first_attempt(
         leerie, monkeypatch, tmp_path):
     out, prompts = _run_auditor_call(leerie, monkeypatch, tmp_path, [_CLEAN])

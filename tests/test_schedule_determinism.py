@@ -25,6 +25,8 @@ from __future__ import annotations
 import copy
 import json
 
+import pytest
+
 
 def _subtask(sid: str, *, depends_on=None, requires=None,
              provides=None) -> dict:
@@ -100,6 +102,8 @@ def _reverse_subtask_order(plans: list[dict]) -> list[dict]:
     return out
 
 
+@pytest.mark.covers(
+    "check:the-scheduler-does-not-trust-a-planner-s-ordering-it-computes")
 def test_schedule_deterministic_across_json_roundtrip_and_reordering(leerie):
     plans = _multi_domain_plans()
 

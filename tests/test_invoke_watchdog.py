@@ -233,6 +233,7 @@ def test_spawn_heartbeat_suppressed_at_quiet(leerie, leerie_dir,
 
 # ---- A2 + A4: idle watchdog --------------------------------------------
 
+@pytest.mark.covers("cap:worker_idle_warn_sec")
 def test_idle_watchdog_warns_on_silent_worker(leerie, leerie_dir,
                                                 monkeypatch, capsys):
     """The watchdog fires when no stdout event arrives within
@@ -250,7 +251,7 @@ def test_idle_watchdog_warns_on_silent_worker(leerie, leerie_dir,
     # Patch DEFAULT_CAPS so the watchdog fires after 0.3s of silence,
     # well below the simulated 1.0s gap. Restore on test exit.
     monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 0.3)
-    asyncio.run(leerie._invoke(
+    envelope = asyncio.run(leerie._invoke(
         ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
         timeout=10, sid="t-idle", leerie_dir=leerie_dir,
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
@@ -259,6 +260,8 @@ def test_idle_watchdog_warns_on_silent_worker(leerie, leerie_dir,
     assert "[t-idle] no stdout events in" in out, (
         "expected watchdog warning; got:\n" + out
     )
+    # A warning only: the silent worker is left to finish.
+    assert envelope["subtype"] == "success"
 
 
 def test_idle_watchdog_does_not_fire_on_active_worker(leerie, leerie_dir,
@@ -484,6 +487,7 @@ _OK_ENVELOPE = {
 }
 
 
+@pytest.mark.covers("cap:worker_idle_warn_sec")
 def test_idle_warn_sec_threads_from_caps_through_claude_p(
         leerie, tmp_path, monkeypatch):
     """Regression test for the D1 defect: `claude_p` must pass its

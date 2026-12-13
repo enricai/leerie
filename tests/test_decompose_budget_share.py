@@ -75,6 +75,7 @@ def test_default_cap_value(leerie):
     assert leerie.DEFAULT_CAPS["decompose_budget_share"] == 0.40
 
 
+@pytest.mark.covers("cap:decompose_budget_share")
 def test_decomposition_stops_before_starving_execution_budget(leerie):
     """A subtask tree that would need far more than 40% of a small
     max_total_workers cap to fully decompose (every node scores low and

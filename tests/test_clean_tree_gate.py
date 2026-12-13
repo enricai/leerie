@@ -254,6 +254,7 @@ def test_redrive_bash_made_file_is_committed_by_the_worker_on_reask(
     assert "unclean_trees" not in w.st.data
 
 
+@pytest.mark.covers("cap:clean_tree_reasks")
 def test_redrive_bash_made_file_left_uncommitted_ends_unconverged(
         leerie, tmp_path, monkeypatch):
     """The same case when the implementer never commits it: the group is

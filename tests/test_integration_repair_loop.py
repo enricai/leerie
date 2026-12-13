@@ -197,6 +197,7 @@ def test_intent_conflict_backs_out_without_a_repair(leerie, tmp_path,
     assert loss[-1]["kind"] == "integration_content_loss"
 
 
+@pytest.mark.covers("cap:integration_repair_rounds")
 def test_exhausted_rounds_back_out(leerie, tmp_path, monkeypatch):
     st, staging, p1, _merge = _setup(leerie, tmp_path)
     w = _Workers(staging, [[DEFECT], [DEFECT], [DEFECT]])

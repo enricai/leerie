@@ -220,6 +220,7 @@ def test_recursive_decompose_oversized_recurses(leerie):
 # _recursive_decompose — depth cap terminates recursion
 # ---------------------------------------------------------------------------
 
+@pytest.mark.covers("cap:decompose_max_depth")
 def test_recursive_decompose_depth_cap(leerie):
     """At depth >= decompose_max_depth (5), subtask is accepted as leaf regardless
     of fit score."""
@@ -251,6 +252,7 @@ def test_recursive_decompose_depth_cap(leerie):
 # _recursive_decompose — no-progress guard
 # ---------------------------------------------------------------------------
 
+@pytest.mark.covers("cap:decompose_noprogress_rounds")
 def test_recursive_decompose_noprogress_guard(leerie, capsys):
     """If noprogress_rounds consecutive rounds produce no improvement, accept as leaf
     and emit a warning via log()."""
@@ -284,8 +286,9 @@ def test_recursive_decompose_noprogress_guard(leerie, capsys):
 
     # Must return exactly one leaf (the stuck subtask or one of its descendants).
     assert len(leaves) == 1
-    # bump_workers must have been called (judge + splitter at each level).
-    assert st.bump_workers.call_count >= 1
+    # Two splits, then the second no-progress round stops it.
+    assert [k for k, _ in call_log] == [
+        "fit_judge", "splitter", "fit_judge", "splitter", "fit_judge"]
     # The no-progress guard must emit a warning via log() (prints to stdout).
     out = capsys.readouterr().out
     assert "no-progress guard" in out, (
@@ -971,6 +974,7 @@ def test_peel_unit_single_file_declines(leerie, tmp_path):
     assert leerie._peel_oversized_file(parent, tmp_path, 700, 8) == []
 
 
+@pytest.mark.covers("cap:subfile_split_max_span")
 def test_peel_end_to_end_dense_file_tiles(leerie, tmp_path):
     """Full _recursive_decompose on the impl+test shape: the dense file peels
     then tiles into region leaves; the test file survives as its own leaf.

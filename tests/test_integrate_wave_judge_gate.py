@@ -854,6 +854,7 @@ def _timeout():
     return subprocess.TimeoutExpired(["claude", "-p", "SYSTEM PROMPT"], 1770)
 
 
+@pytest.mark.covers("cap:integrator_crash_retries")
 def test_integrator_crash_every_time_backs_out_and_the_wave_continues(
         leerie, tmp_path, monkeypatch):
     """Rewritten (was `..._rescues_work_aborts_and_dies`): an integrator that

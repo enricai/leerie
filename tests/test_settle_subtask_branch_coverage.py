@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 from tests.conftest import _run, run_git_cwd_kw as _git
 from tests.test_oom_naming import env  # noqa: F401  (pytest fixture)
 
@@ -40,6 +42,7 @@ def _settle(leerie_mod, env, *, caps_overrides=None):  # noqa: F811
 
 # --- infrastructure-failure retry-in-place: PidExhaustedError / OomKilledError
 
+@pytest.mark.covers("cap:failed_retries")
 def test_pid_exhausted_retries_in_place_then_terminates(env, monkeypatch):  # noqa: F811
     """PidExhaustedError is an infrastructure kind: retried WITHOUT a
     worktree reset (that would `git branch -D` a partially-completed
@@ -179,6 +182,7 @@ def test_worker_reported_failed_with_no_summary_hits_invariant_check(
 
 # --- continuation-cap exhaustion: incomplete-handoff / needs-clarification -
 
+@pytest.mark.covers("cap:subtask_continuations")
 def test_incomplete_handoff_exceeding_continuation_cap_is_blocked(
         env, monkeypatch):  # noqa: F811
     """A worker that keeps handing off (writing a valid checkpoint each

@@ -14,6 +14,7 @@ trivially — but the pair with `test_raising_the_cap_raises_the_peak`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import subprocess
 import types
 
@@ -67,11 +68,18 @@ def _peak_under(leerie, monkeypatch, tmp_path, cap, n=6, tag=""):
     """Run `n` concurrent measurements on distinct worktrees; return the peak
     number of BLT commands in flight at once."""
     state = {"cur": 0, "peak": 0}
+    all_in = asyncio.Event()
 
     async def _fake_run_streaming(cmd, **kw):
         state["cur"] += 1
         state["peak"] = max(state["peak"], state["cur"])
-        await asyncio.sleep(0.02)          # hold the slot long enough to overlap
+        if state["cur"] == n:
+            all_in.set()
+        # Hold the slot until all `n` are in flight, which only an unbounded
+        # gate allows; a bounded one times out. A fixed short sleep let the
+        # peak depend on how fast each measurement reached its command.
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(all_in.wait(), 0.5)
         state["cur"] -= 1
         return (0, "ok")
 
@@ -109,10 +117,12 @@ def _peak_under(leerie, monkeypatch, tmp_path, cap, n=6, tag=""):
     return state["peak"]
 
 
+@pytest.mark.covers("cap:blt_parallel")
 def test_peak_concurrency_is_bounded_by_the_cap(leerie, monkeypatch, tmp_path):
     assert _peak_under(leerie, monkeypatch, tmp_path, cap=2) <= 2
 
 
+@pytest.mark.covers("cap:blt_parallel")
 def test_raising_the_cap_raises_the_peak(leerie, monkeypatch, tmp_path):
     """ANTI-VACUITY PARTNER. Without it, the bound test passes against an
     implementation that serialises everything — which is not the fix, it is a

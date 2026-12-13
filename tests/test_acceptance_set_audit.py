@@ -214,6 +214,7 @@ def test_a_set_whose_defect_passes_at_own_start_gets_one_retry(
     assert res["defect_files"] == ["acc/test_defect_1.py"]
 
 
+@pytest.mark.covers("cap:acceptance_rewrite_rounds")
 def test_the_retry_is_bounded_by_the_rewrite_cap(leerie, tmp_path,
                                                  monkeypatch):
     repo, head = _repo(tmp_path)
@@ -228,6 +229,7 @@ def test_the_retry_is_bounded_by_the_rewrite_cap(leerie, tmp_path,
     assert res["valid"] is False and "no_defect_fails" not in res
 
 
+@pytest.mark.covers("cap:acceptance_rewrite_rounds")
 def test_a_still_passing_retry_discards_the_set(leerie, tmp_path,
                                                 monkeypatch):
     repo, head = _repo(tmp_path)
@@ -367,6 +369,7 @@ def test_each_sample_keeps_its_own_kinds_beyond_the_union(
     assert leerie._redrive_audit_blocks({"audit": res}) is False
 
 
+@pytest.mark.covers("cap:set_audit_samples")
 def test_the_sample_count_follows_the_cap(leerie, tmp_path, monkeypatch):
     repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)
     w = Workers()
@@ -472,6 +475,7 @@ def test_a_rewrite_that_still_fails_and_is_retyped_is_broken(
     assert len(w.of("acceptance_writer")) == 1  # never chased again
 
 
+@pytest.mark.covers("cap:acceptance_rewrite_rounds")
 def test_a_set_at_the_rewrite_cap_is_left_alone(leerie, tmp_path,
                                                 monkeypatch):
     repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)

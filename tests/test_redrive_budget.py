@@ -120,6 +120,7 @@ def test_blocked_then_redriven_to_complete_integrates(patched, monkeypatch,
     assert st.data["completed_waves"] == 1
 
 
+@pytest.mark.covers("cap:subtask_redrive_rounds")
 def test_exhausted_subtask_is_unconverged_after_exactly_the_cap(
         patched, monkeypatch, tmp_path):
     leerie = patched
@@ -146,6 +147,7 @@ def test_failed_subtask_is_not_redriven(patched, monkeypatch, tmp_path):
     assert st.data["unconverged_subtasks"]["a"]["previous_status"] == "failed"
 
 
+@pytest.mark.covers("cap:redrive_budget_sec")
 def test_spent_run_budget_stops_every_redrive(patched, monkeypatch, tmp_path):
     leerie = patched
     st = _mock_st([["a"]], redrive_spent_sec=14400.0)
@@ -154,6 +156,7 @@ def test_spent_run_budget_stops_every_redrive(patched, monkeypatch, tmp_path):
                                      {}, {}))
     assert calls == [("a", None)]
     assert st.data["subtask_status"]["a"] == "unconverged"
+    assert not st.data.get("redrive_rounds")     # no round was drawn
 
 
 def test_counter_consumed_earlier_is_not_handed_back(patched, monkeypatch,

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_delivery_detection import EFFORTS, MODELS, _detection_env
 from tests.test_delivery_redrive import World
@@ -26,6 +28,7 @@ def _tree(staging) -> str:
 
 # --- M2 ---------------------------------------------------------------------
 
+@pytest.mark.covers("cap:delivery_judge_crash_retries")
 def test_a_final_judge_that_fails_any_way_reads_nothing(leerie, tmp_path,
                                                         monkeypatch):
     """The driver: the judge failed with a non-worker exception, detection

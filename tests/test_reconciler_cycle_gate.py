@@ -1887,6 +1887,8 @@ def test_unresolved_retry_dies_after_attempt_2(
 # claude_p to drive phase_reconcile through the retry path).
 # ===========================================================================
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-the-reconciler-to-verify-its")
 def test_cycle_retry_loop_integration_with_stubbed_reconciler(
     leerie, monkeypatch, tmp_path
 ):

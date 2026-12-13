@@ -402,6 +402,8 @@ class TestCheckPlannerOutput:
                                     decomposition_quality=9.5)
         return d
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
     def test_clean_plan(self, leerie, tmp_path):
         (tmp_path / "src").mkdir()
         (tmp_path / "src" / "foo.ts").touch()
@@ -413,6 +415,8 @@ class TestCheckPlannerOutput:
         }])
         assert leerie.check_planner_output(plan, tmp_path, "testing") == []
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
     def test_phantom_path(self, leerie, tmp_path):
         plan = self._plan([{
             "id": "test-001", "title": "t",
@@ -536,6 +540,8 @@ class TestCheckPlannerOutput:
         issues = leerie.check_planner_output(plan, tmp_path, "testing")
         assert any("PROTECTED_PATH" in i for i in issues)
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
     def test_intra_domain_cycle(self, leerie, tmp_path):
         plan = self._plan([
             {"id": "test-001", "title": "a",
@@ -548,6 +554,8 @@ class TestCheckPlannerOutput:
         issues = leerie.check_planner_output(plan, tmp_path, "testing")
         assert any("INTRA_DOMAIN_CYCLE" in i for i in issues)
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
     def test_no_cycle_when_linear(self, leerie, tmp_path):
         plan = self._plan([
             {"id": "test-001", "title": "a",

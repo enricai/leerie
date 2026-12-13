@@ -143,6 +143,7 @@ def test_die_message_names_the_per_subtask_upstream_phases(leerie, capsys):
 # Edge: at the boundary, just below the boundary
 # ---------------------------------------------------------------------------
 
+@pytest.mark.covers("cap:subtask_call_estimate")
 def test_just_under_boundary_passes(leerie):
     """An estimate that lands just under the cap (within the safety
     margin) must pass without dying."""
@@ -160,6 +161,7 @@ def test_just_under_boundary_passes(leerie):
     leerie.check_budget_feasibility(st, caps, _make_subtasks(19), _make_waves(1))
 
 
+@pytest.mark.covers("cap:subtask_call_estimate", "cap:budget_safety_margin")
 def test_just_over_boundary_dies(leerie, capsys):
     """An estimate that crosses the cap (after safety multiplier) must
     die. Adjacent to test_just_under_boundary_passes by one subtask."""

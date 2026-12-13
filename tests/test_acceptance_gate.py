@@ -2142,6 +2142,7 @@ def test_a_failed_install_in_the_writer_discards_the_set(
     assert "dependency install failed" in capsys.readouterr().out
 
 
+@pytest.mark.covers("cap:max_total_workers")
 def test_writer_budget_exhaustion_propagates(leerie, tmp_path, monkeypatch):
     """`bump_workers` sits outside the writer's try: an exhausted budget
     stops the run instead of reading as an invalid set."""
@@ -2175,6 +2176,7 @@ def test_write_or_skip_lets_budget_exhaustion_stop_the_run(
             "skipped": "error: OSError"}
 
 
+@pytest.mark.covers("cap:max_total_workers")
 def test_budget_exhaustion_cancels_the_other_writers(leerie, tmp_path,
                                                     monkeypatch):
     """`_gather_or_cancel`, not `asyncio.gather`: once one writer stops the
@@ -2418,6 +2420,7 @@ def test_resume_mid_repair_still_rolls_back_a_red_repair(
     assert _git(staging, "rev-parse", "HEAD") == before
 
 
+@pytest.mark.covers("cap:acceptance_repair_rounds")
 @needs_landlock
 @skip_without_landlock
 def test_repair_rounds_follow_the_cap(leerie, tmp_path, monkeypatch):

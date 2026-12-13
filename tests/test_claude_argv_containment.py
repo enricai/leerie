@@ -102,6 +102,8 @@ def _hand_rolled_argv_sites(source: str) -> list[str]:
     return sites
 
 
+@pytest.mark.covers(
+    "check:acting-worker-isolation-the-same-deny-scoped-to-a-path")
 def test_no_hand_rolled_claude_p_argv_in_python():
     """Only the builder (and the annotated probe) may construct one."""
     sites = _hand_rolled_argv_sites(LEERIE_PY.read_text())
@@ -126,6 +128,8 @@ def test_the_scan_finds_the_known_sites():
         )
 
 
+@pytest.mark.covers(
+    "check:acting-worker-isolation-the-same-deny-scoped-to-a-path")
 def test_the_scan_can_find_a_reproduction():
     """Guard-the-guard: plant a hand-rolled site, prove the walker fires."""
     planted = (
@@ -187,6 +191,8 @@ def _adjacent(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
+@pytest.mark.covers(
+    "check:acting-worker-isolation-the-same-deny-scoped-to-a-path")
 def test_builder_places_each_value_beside_its_flag(leerie):
     """Adjacency, not membership: a value moved away from its flag passes a
     membership check and changes what the CLI actually receives."""

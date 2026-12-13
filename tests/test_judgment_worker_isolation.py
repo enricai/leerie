@@ -197,6 +197,7 @@ def _drive(leerie, monkeypatch, tmp_path, *, schema_key, cwd, repo_root,
     return seen
 
 
+@pytest.mark.covers("check:l1-the-flag-never-reaches-a-judgment-worker")
 class TestL1PermissionFlag:
     """The load-bearing layer: the flag is unreachable for judgment workers."""
 
@@ -234,6 +235,9 @@ class TestL1PermissionFlag:
 
 
 class TestCwdGuard:
+    @pytest.mark.covers(
+        "check:l2-they-run-in-a-disposable-worktree",
+        "check:judgment-worker-isolation")
     def test_judgment_worker_in_the_real_checkout_is_refused(
             self, leerie, tmp_path, monkeypatch):
         repo = tmp_path / "repo"
@@ -242,6 +246,9 @@ class TestCwdGuard:
             _drive(leerie, monkeypatch, tmp_path, schema_key="planner",
                    cwd=str(repo), repo_root=repo)
 
+    @pytest.mark.covers(
+        "check:l2-they-run-in-a-disposable-worktree",
+        "check:judgment-worker-isolation")
     def test_the_same_worker_elsewhere_reaches_invoke(
             self, leerie, tmp_path, monkeypatch):
         """Positive control: the negative above is also satisfied by a
@@ -345,6 +352,7 @@ class TestL3AllowlistWidening:
         for verb in ("pnpm", "vitest"):
             assert f"Bash({verb}:*)" in allowed, allowed
 
+    @pytest.mark.covers("check:l3-the-operator-s-escape-hatch-re-expressed")
     def test_flag_widens_the_allowlist_with_the_repo_build_verbs(
             self, leerie, tmp_path, monkeypatch):
         repo = self._repo_with_blt(tmp_path)
@@ -356,6 +364,7 @@ class TestL3AllowlistWidening:
             assert f"Bash({verb}:*)" in allowed, (
                 f"{verb} missing from the widened allowlist: {allowed}")
 
+    @pytest.mark.covers("check:l3-the-operator-s-escape-hatch-re-expressed")
     def test_without_the_flag_the_allowlist_is_untouched(
             self, leerie, tmp_path, monkeypatch):
         """The anti-vacuity partner: if widening happened unconditionally the
@@ -366,6 +375,7 @@ class TestL3AllowlistWidening:
                       skip_perms=False, allowed_tools=leerie.INSPECT_TOOLS)
         assert self._allowed(seen) == leerie.INSPECT_TOOLS
 
+    @pytest.mark.covers("check:l3-the-operator-s-escape-hatch-re-expressed")
     def test_widening_never_adds_a_writer(self, leerie, tmp_path, monkeypatch):
         """Widening grants build verbs, not file tools. `Write`/`Edit`
         reaching a judgment worker is the original incident."""

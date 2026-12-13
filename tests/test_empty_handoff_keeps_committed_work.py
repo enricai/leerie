@@ -30,6 +30,8 @@ import asyncio
 import inspect
 import subprocess
 
+import pytest
+
 from tests.conftest import run_git_repo_first
 
 
@@ -101,6 +103,8 @@ class TestCheckBranchHasCommitsUnchanged:
     keep its original semantics after the refactor — indeterminate states
     return None (don't block), only a proven-empty branch is `no_commits`."""
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-an-implementer-s-complete-claim-it")
     def test_has_commits_returns_none(self, leerie, tmp_path):
         d = _repo_with_run_branch(tmp_path)
         (d / "feature.py").write_text("x\n")
@@ -109,6 +113,8 @@ class TestCheckBranchHasCommitsUnchanged:
         r = asyncio.run(leerie.check_branch_has_commits("sid", str(d), "run"))
         assert r is None
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-an-implementer-s-complete-claim-it")
     def test_empty_branch_returns_no_commits(self, leerie, tmp_path):
         d = _repo_with_run_branch(tmp_path)
         r = asyncio.run(leerie.check_branch_has_commits("sid", str(d), "run"))

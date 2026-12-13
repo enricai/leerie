@@ -214,6 +214,7 @@ def test_handler_gives_a_resume_hint(leerie):
 # case (docs/IMPLEMENTATION.md §3 "Auth/quota backoff")
 # ---------------------------------------------------------------------------
 
+@pytest.mark.covers("cap:auth_retry_max_sec")
 @pytest.mark.parametrize("status", [401, 429, 529])
 def test_gateway_status_exhaustion_still_raises_worker_error(
         leerie, monkeypatch, tmp_path, status):
@@ -256,8 +257,11 @@ def test_gateway_status_exhaustion_still_raises_worker_error(
     assert not isinstance(excinfo.value, leerie.TerminalAuthFailure)
     # The loop must have actually retried (more than the single initial
     # _spawn) before exhausting — proving it entered tenacity's loop
-    # rather than short-circuiting through the terminal-auth path.
-    assert len(invoke_calls) > 1
+    # rather than short-circuiting through the terminal-auth path. Three
+    # calls exactly: the first, the loop's immediate one, and one after the
+    # sleep that spends the 1 s budget. A budget that ignored the cap would
+    # keep calling.
+    assert len(invoke_calls) == 3
 
 
 # ---------------------------------------------------------------------------

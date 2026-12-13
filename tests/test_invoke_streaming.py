@@ -1075,6 +1075,7 @@ def _run_with_surface(leerie, leerie_dir, monkeypatch, cmd, tools, sid):
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
 
 
+@pytest.mark.covers("check:a-worker-s-tool-surface-is-its-grant")
 def test_a_login_tool_outside_the_grant_stops_the_worker(
         leerie, leerie_dir, monkeypatch, capsys):
     """An acting worker whose surface names a tool its grant does not — the
@@ -1116,6 +1117,7 @@ def test_a_judgment_worker_may_not_hold_a_writer(leerie, leerie_dir,
 @pytest.mark.parametrize("tools_name", ["ACT_TOOLS", "INSPECT_TOOLS",
                                         "TREE_READER_TOOLS",
                                         "PAYLOAD_ONLY_TOOLS"])
+@pytest.mark.covers("check:a-worker-s-tool-surface-is-its-grant")
 def test_a_surface_within_the_grant_runs(leerie, leerie_dir, monkeypatch,
                                           capsys, tools_name):
     """A surface of exactly the `--tools` set plus the injected
