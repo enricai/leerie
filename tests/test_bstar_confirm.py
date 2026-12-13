@@ -759,7 +759,7 @@ def test_e3_confirms_the_real_regression_and_types_the_flake(
     wt = leerie._helper_worktree_path(st, "measure-1")
     assert wt.exists()
     assert os.path.realpath(wt) in leerie._KEPT_TREES
-    leerie._kept_teardown(leerie._run_repo(st), wt)   # don't leak the memo
+    asyncio.run(leerie._kept_teardown(leerie._run_repo(st), wt))   # no leak
 
 
 # Drives a real confined measurement (`_confined_argv` -> the Landlock

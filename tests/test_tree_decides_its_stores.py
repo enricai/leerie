@@ -120,7 +120,8 @@ def test_a_clone_made_for_a_worker_is_that_workers_side(leerie, run, writer,
     assert leerie._tree_cache(wt) == want
     # Removed, its record goes with it: a tree made again at that path for
     # leerie alone is leerie's.
-    leerie._remove_acceptance_checkout(_St(run["user"], run["run_dir"]), wt)
+    asyncio.run(leerie._remove_acceptance_checkout(
+        _St(run["user"], run["run_dir"]), wt))
     assert leerie._tree_cache(wt) is None
     again = _clone(leerie, run, f"clone-{writer}", None)
     assert again == wt and leerie._tree_cache(wt) is None
@@ -229,7 +230,7 @@ def test_every_checkout_names_who_writes_it(leerie):
             continue
         args = [*node.args]
         name = getattr(node.func, "id", getattr(node.func, "attr", ""))
-        if name == "to_thread" and args:
+        if name == "_off_loop" and args:
             name = getattr(args[0], "id", "")
             args = args[1:]
         if name not in ("_acceptance_writer_checkout",

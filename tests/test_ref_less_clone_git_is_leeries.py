@@ -11,6 +11,7 @@ clone's commit, written by leerie alone — and every leerie read of the
 clone, in Python and in the shell, goes through it."""
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 from pathlib import Path
@@ -133,5 +134,5 @@ def test_removing_the_checkout_removes_leeries_git_dir(leerie, clone):
     st = _St(clone["run_dir"], clone["run_dir"])
     shadow = leerie._clone_git_dir(clone["wt"])
     assert shadow.is_dir()
-    leerie._remove_acceptance_checkout(st, clone["wt"])
+    asyncio.run(leerie._remove_acceptance_checkout(st, clone["wt"]))
     assert not shadow.exists() and not clone["wt"].exists()

@@ -268,17 +268,20 @@ def test_a_captured_command_records_too(leerie, tmp_path, monkeypatch):
     assert (rec["outcome"], rec["rc"]) == ("exited", 0)
 
 
-def test_an_ast_script_records_from_the_event_loop_thread(
+def test_an_ast_script_records_from_off_the_event_loop(
         leerie, tmp_path, monkeypatch):
-    """`_ts_script_run` is synchronous and its callers may run it on the
-    loop's own thread: its facts are read on a loop of their own."""
+    """`_ts_script_run` is synchronous: a coroutine reaches it off the loop
+    (DESIGN §14 *Nothing waits on the event loop's thread*), its facts read
+    on a loop of their own in that thread, the caller's declarations (the
+    execution lock, the purpose) carried there."""
     run_dir = _recording(leerie, monkeypatch, tmp_path)
     tree = init_git_repo(tmp_path / "tree")
 
     async def go():
         async with leerie._exec_lock().shared():
             with leerie._command_purpose(reason="ratchet_watch"):
-                return leerie._ts_script_run(
+                return await leerie._off_loop(
+                    leerie._ts_script_run,
                     _py("print('ast')"), tree=tree, grants=_open(leerie),
                     timeout=60, text=True)
     r = _run(go())
@@ -294,7 +297,7 @@ def test_an_ast_script_records_from_the_event_loop_thread(
 
 def test_a_synchronous_spawn_records_the_declared_install(
         leerie, tmp_path, monkeypatch):
-    """`_ts_script_run` reads its facts on a helper thread: the install a
+    """`_ts_script_run` reads its facts in the thread it runs in: the install a
     caller declared (`_command_install`) still reaches its record, as it
     does a streamed command's, and wins over the memo of its directory
     (#804)."""
@@ -307,7 +310,8 @@ def test_a_synchronous_spawn_records_the_declared_install(
         async with leerie._exec_lock().shared():
             with leerie._command_purpose("install"), \
                     leerie._command_install("declared-key", True):
-                leerie._ts_script_run(
+                await leerie._off_loop(
+                    leerie._ts_script_run,
                     _py("pass"), tree=tree, grants=_open(leerie),
                     timeout=60, text=True)
                 await _streamed(leerie, _py("pass"), tree)

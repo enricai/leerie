@@ -1096,8 +1096,8 @@ def test_phase_records_a_build_failure_apart_from_a_discard(
         if sorted(leerie._run_worktrees(st_.run_dir).glob(
                 "*-acceptance-3")) and not broken:
             broken.append(True)
-            leerie._kept_teardown(leerie._run_repo(st_),
-                                  _validity(leerie, st_, head))
+            await leerie._kept_teardown(leerie._run_repo(st_),
+                                        _validity(leerie, st_, head))
         return await real_tree(st_, caps, rev)
     monkeypatch.setattr(leerie, "_worktree_add_detached_async", add)
     monkeypatch.setattr(leerie, "_validity_tree", tree)

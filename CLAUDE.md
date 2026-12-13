@@ -278,8 +278,16 @@ the rest of the family stay denied.
 - **All run state goes through the `State` class.** Never write to
   `state.json` (under `<state-root>/runs/<run-id>/`) directly —
   `State.save()` writes a temp file then `os.replace()`s it for atomicity. The orchestrator runs on a single asyncio
-  event loop, so no in-process lock is needed: coroutines only interleave at `await`
-  points and never inside a `st.data[k] = v; st.save()` pair.
+  event loop: coroutines only interleave at `await` points and never inside
+  a `st.data[k] = v; st.save()` pair. A function run off the loop
+  (`_off_loop`) may save beside a coroutine, so the save itself holds
+  `State._save_lock`.
+- **Nothing waits on the event loop's thread.** A coroutine reaches a child
+  process run to its end, a sleep, a blocking lock or a directory walk,
+  copy or removal only through `_off_loop` (or the async spawn path), never
+  `asyncio.to_thread`; what the loop owns (registries coroutines iterate) is
+  changed on the loop. Enforced over the whole call graph by
+  `tests/test_no_blocking_call_on_the_event_loop.py` (DESIGN §14).
   (Cross-process contention — two orchestrators on the same run
   dir — is prevented separately by `State.__init__`'s exclusive
   `fcntl.flock` on the run directory; see DESIGN §6 *Single

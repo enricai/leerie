@@ -39,6 +39,9 @@ def world(leerie, tmp_path, monkeypatch):
     async def no_db(*a, **k):
         return False
 
+    async def _no_removal(*a, **k) -> None:
+        return None
+
     async def collect(k, st_, caps, wt, base, res, *a, measured=None):
         collected.append(res)
         return {"valid": True}
@@ -46,7 +49,7 @@ def world(leerie, tmp_path, monkeypatch):
                      ("_test_db_present", no_db),
                      ("_untracked_listing", lambda *a, **k: []),
                      ("_collect_acceptance_set", collect),
-                     ("_remove_acceptance_checkout", lambda *a, **k: None)):
+                     ("_remove_acceptance_checkout", _no_removal)):
         monkeypatch.setattr(leerie, name, fn)
 
     def answers(*repos):

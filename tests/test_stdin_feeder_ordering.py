@@ -145,25 +145,6 @@ def test_stdin_is_never_a_pipe_when_a_prompt_is_given(leerie):
         "stdin must not be a PIPE when a prompt is given")
 
 
-def test_cgroup_calls_do_not_block_the_event_loop(leerie):
-    """`_cgroup_create` / `_cgroup_enroll` are synchronous socket
-    round-trips; run inline they stall the WHOLE loop — every sibling
-    worker's feeder included — for up to 5 s apiece."""
-    src = _invoke_src(leerie)
-    for fn in ("_cgroup_create", "_cgroup_enroll"):
-        # Every CALL of it, not the first mention: `_cgroup_enroll` is also
-        # named in a comment (stripped above) and assigned to a variable
-        # (`cgroup_enroll_failure`), so anchor on the call syntax.
-        calls = [i for i in range(len(src))
-                 if src.startswith(fn + ",", i) or src.startswith(fn + "(", i)]
-        assert calls, f"no call site found for {fn}"
-        for i in calls:
-            window = src[max(0, i - 80):i]
-            assert "to_thread" in window, (
-                f"{fn} is called inline and will block the event loop: "
-                f"{src[max(0, i - 80):i + len(fn) + 40]!r}")
-
-
 def test_gather_awaits_no_stdin_task(leerie):
     """Nothing stdin-related may remain in the gather.
 

@@ -9230,17 +9230,14 @@ run deaths across 4 chains. Four rules close it:
   and names the directory `<run-id[:12]>-<name>`. It waits a bounded time
   for the lock and then adds without it, logged: these trees are
   fail-open evidence, and a stuck lock holder must not stall the run.
-  Nor may the wait stall the event loop: every caller is a coroutine, and
-  a lock wait (up to that bound) plus the checkout run on the loop froze
-  every worker's watchdog and stream reader while another run's script
-  held the lock. A coroutine reaches the add only through a worker thread
-  (the event loop's executor), enforced by a test over every coroutine that
-  calls the add or a sync helper that reaches it. A thread cannot be
-  cancelled, so a coroutine cancelled during the add (a sibling of its
-  gather failed) still returns only once the add has: the caller then
-  removes the tree by its path, and a removal that ran first found
-  nothing and left the tree the add went on to make, registered in the
-  run's repository.
+  Nor may the wait stall the event loop: a lock wait (up to that bound)
+  plus the checkout run on the loop froze every worker's watchdog and
+  stream reader while another run's script held the lock. The add is one
+  case of §14 *Nothing waits on the event loop's thread*: a coroutine
+  reaches it off the loop, and one cancelled during the add (a sibling of
+  its gather failed) still returns only once the add has, so its removal
+  of the tree by its path cannot run first, find nothing, and leave the
+  tree the add went on to make registered in the run's repository.
 
 The planning worktree also pruned *after* its orphan check, the order
 `new-worktree.sh` had already learned is wrong (a prune is what orphans a
@@ -36707,6 +36704,57 @@ and the run report totals the stalls (below).
 It is a record, not a timer that keeps the log fresh: it writes only when the
 loop has actually stopped, so a live run gets none and a stopped one cannot
 look busy.
+
+### Nothing waits on the event loop's thread
+
+The record names the call; the rule removes the class. Every stall it ever
+recorded was a synchronous function, called from a coroutine, that waited on
+something outside the interpreter on the loop's own thread: the delivery
+re-drive's ownership reading ran a whole first-parent `git log` per subtask,
+for every cited item (twelve stalls of 60 to 359 s across three runs, the loop
+busy on the spawns); a measurement's grants swept away an earlier tree's
+directories (one stall of 644 s). A rule per call site — the helper worktree's
+add, the cgroup broker's round-trips, each moved off the loop when it was
+caught — leaves every other one where it was: 312 such calls stood in 136
+coroutines when the rule was written.
+
+So the rule is one, over the whole orchestrator: **a coroutine reaches
+anything that waits — a child process run to its end, a sleep, a blocking
+file lock, a walk, copy or removal of a directory tree — only off the loop's
+thread**: through the async spawn path, or through one helper that runs a
+synchronous function in the loop's executor (`_off_loop`). What waits is
+decided transitively: a synchronous function waits when anything it calls
+does, and a function handed to a synchronous call, or to a callback the loop
+itself runs, is called there. One handed to a coroutine is that coroutine's to
+take off the loop (the checked loop runs its worker's `check` off it). One
+test reads the orchestrator's call graph and names every coroutine that
+breaks the rule, with the call that does.
+
+Three properties keep work off the loop as correct as it was on it:
+
+- **A cancelled caller still waits for its thread.** A thread cannot be
+  cancelled: work a coroutine started there runs to its end whatever the
+  coroutine does. A caller that returned at once would leave its locks and
+  teardowns behind it — the execution lock an AST script runs under, so a
+  held-out evaluation could start beside the script, or a tree torn down
+  before the add that makes it. The helper returns, cancelled, only once the
+  thread has.
+- **What the loop owns stays the loop's.** Work off the loop computes and
+  writes the repository; the registries coroutines iterate and decide on (a
+  tree's link views, its install records, the reader repositories) are
+  changed on the loop, after the work. A removal that a later holder could
+  race keeps its entry until the removal ends, so a new holder waits for it
+  rather than building where it is being deleted.
+- **A save is one save at a time.** Off the loop, a function may write the
+  run's state while a coroutine does; each save writes the whole state
+  through one temporary file, so saves are serialised by a lock, and two
+  never share the file.
+
+And what is read again is read once: history over a commit cannot change, so
+the re-drive's ownership reading keeps, per repository and commit, the
+first-parent integration merges and the commits of a range, instead of
+reading them again for every subtask and every item. Only what git read is
+kept: a read that failed is no history, and is read again.
 
 ### Every run leaves one report, derived from its records
 
