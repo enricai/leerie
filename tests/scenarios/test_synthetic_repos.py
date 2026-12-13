@@ -40,9 +40,11 @@ def test_the_configured_commands_tell_the_defect_from_the_fix(
     for command in (canonical, scoped):
         result = _run(shlex.split(command), repo, tmp_path)
         assert (result.returncode == 0) is fixed, result.stdout + result.stderr
-        # A real test ran and judged the code; not a collection error.
-        assert "a partly filled crate" in result.stdout or "passed" in (
-            result.stdout) or "failed" in result.stdout
+        # One real test ran and judged the code; not a collection error.
+        counted = ("pass", "passed") if fixed else ("fail", "failed")
+        tally = {"python": f"1 {counted[1]}",
+                 "javascript": f"{counted[0]} 1"}[language]
+        assert tally in result.stdout, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
