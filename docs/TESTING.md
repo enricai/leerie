@@ -16170,3 +16170,24 @@ Five of the six fail on the pre-fix code; the red-run pin passes on both.
 `tests/test_bstar_confirm.py`'s two `_run_streaming` stubs now return
 `_run_streaming`'s `(rc, tail)` contract, since `_capture_failing_test_ids`
 reads the exit code.
+
+## A verify command that hits its time budget is no verdict (#1156)
+
+A settle's verify command that timed out was "not passed", so it was a
+`fail`; its B\* reruns ran under what was left of the confirm budget, and
+their timeouts "confirmed" the red, so the subtask was blocked and the same
+command ran again on the same commit. `tests/test_settle_timeout_no_verdict.py`
+(5) drives the real `_settle_by_execution` and `_settle_nothing_to_change` on
+`tests/test_settle_by_execution.py`'s `harness`; only `_run_contained` (the
+process boundary), the host-pressure gate and the satisfied-probe are
+stubbed. Pinned: a timed-out run is `unmeasured` (`{reason: timed_out,
+budget_sec}`), one run at the measurement floor rather than
+`worker_timeout_sec`, no B\* gate, nothing kept as the commit's confirmed
+red; a second settle on the commit is served from `blt_timeouts`, and a
+recorded timeout at the floor gives one run at the ceiling, then none; the
+budget is 1.5x the command's recorded finished run; a measured red whose
+reruns time out stays `fail` but is not kept as confirmed; a no-op whose
+verify timed out settles `complete` on the probe, which is told no execution
+passed, recording `verify_unmeasured` in place of `executed`. All five fail
+on the pre-fix code; undoing the first-run timeout handling fails three,
+counting a timed-out rerun as a verdict fails one.
