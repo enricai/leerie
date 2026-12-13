@@ -247,7 +247,9 @@ def test_drop_budget_exhaustion_raises_transport_worker_error(
         f"must point at the bare `leerie resume <run-id>` verb, got: {exc!r}")
     assert "--resume" not in str(exc), (
         f"must not use the retired --resume flag form, got: {exc!r}")
-    assert n > 1, "must have retried before exhausting"
+    # First call, the loop's immediate one, one after the sleep that spends
+    # the 1 s budget. A budget that ignored the cap would keep calling.
+    assert n == 3, "the retry loop did not stop at the 1 s budget"
 
 
 # ---------------------------------------------------------------------------
