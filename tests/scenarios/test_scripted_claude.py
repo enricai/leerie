@@ -138,3 +138,23 @@ def test_preflights_smoke_call_is_answered_without_a_script(leerie, stub):
                          stdin=subprocess.DEVNULL).stdout
     result = json.loads(out.splitlines()[-1])
     assert (result["type"], result["is_error"]) == ("result", False)
+
+
+@needs_landlock
+@skip_without_landlock
+def test_a_held_out_worker_counts_in_its_own_cache_set(leerie, stub, run):
+    """Its grant names the held-out cache set and not the fixers', so its
+    counter and log live apart, and `calls` reads both."""
+    judged = {"report_ranges": [], "cases": []}
+    scripted_claude.install(stub, leerie, {
+        "scope_judge": [judged, judged], "pr_writer": [_pr("first")]})
+    for key in ("scope_judge", "pr_writer", "scope_judge"):
+        _call(leerie, run, key)
+    run_dir = run[0].run_dir
+    assert [(c["key"], c["n"]) for c in scripted_claude.calls(run_dir)] == [
+        ("scope_judge", 0), ("pr_writer", 0), ("scope_judge", 1)]
+    held = leerie._worker_cache_dir(run_dir, "scope_judge")
+    assert held != leerie._worker_cache_dir(run_dir, "pr_writer")
+    assert (held / scripted_claude.STATE_DIRNAME / "scope_judge.count"
+            ).read_text() == "2"
+    assert scripted_claude.failures(run_dir) == []
