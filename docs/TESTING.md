@@ -16183,6 +16183,30 @@ Five of the six fail on the pre-fix code; the red-run pin passes on both.
 `_run_streaming`'s `(rc, tail)` contract, since `_capture_failing_test_ids`
 reads the exit code.
 
+## A decision on a finding binds every later round that reads the same code (#1164)
+
+`tests/test_settled_finding_binds_later_rounds.py` (6 tests) pins DESIGN §9
+*A decision on a finding binds every later round that reads the same code*.
+Four drive the real `_run_pr_review`, `_run_final_conformance`, delivery
+re-drive and two `_redecide_final_defects` on a real run repository
+(`tests/test_defect_standing_from_shipped_tree.py`'s harness; only
+`claude_p` is stubbed): a first-review finding on a required item set aside
+and settled `no` (`incorrect`, or `larger_change` for scope) is not in the
+next re-decision's prompt after a commit that leaves its code alone, nothing
+is asked again, and the residual defects are the standing ones; the controls
+— the finding's own line edited, or a settled `yes` — show it again and the
+round's silence is a `finding_unanswered` row. Two drive `_finding_decided`
+on state alone: the code the question was asked of, read through
+`content_of` (an edit elsewhere in the file still binds; one inside the
+cited line, a missing file, other content or a `yes` decide nothing), and at
+several repositories a question binds only the repository it was asked in.
+The harness's first review reads before the run's required items exist, so
+the test puts its EMPTY finding on item 0 where the review records it, and
+drops the item verdicts so the first review's findings are not item-scoped,
+as in #1164's run. The silent-round, scope and two state-only tests fail
+on `origin/main`, and with `_finding_decided` returning nothing on a `no`
+(mutation); the two controls pass on both.
+
 ## A verify command that hits its time budget is no verdict (#1156)
 
 A settle's verify command that timed out was "not passed", so it was a

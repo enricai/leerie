@@ -31725,6 +31725,27 @@ review does not make it again and final delivery detection measures its
 item met on the tree that ships — two readings of that tree against one of
 an earlier tree.
 
+**A decision on a finding binds every later round that reads the same
+code** (#1164). A finding the run has decided — a settled `set_aside`
+question of the same finding, by content, decided `no` — is not shown to any
+later round, of the pass or of a re-decision, whose tree still has the code
+that decision is about: for a claim about the code (`incorrect`), the code
+the finding names is byte for byte what the question was asked of (*One
+claim, one decision*); for a claim about scope, which is of the task, the
+same pinned cases. That round is not asked again, so neither its silence
+(above) nor a fresh answer under another reason re-samples the decision; a
+commit that changes that code reopens it, and it is shown again as any
+finding is. A `yes` is not hidden: a finding the task requires resolved is a
+row whatever the round answers. It holds for every finding a round is shown,
+whichever review or check made it; at several repositories, where each
+repository's pass asks its own question, a decision binds only the
+repository whose pass asked it. Measured on one run: three first-review
+findings set aside as `incorrect`, each settled `no` by three resolver
+draws, were shown to each of six re-decisions on byte-identical code; the
+sixth round set none of them aside, and the silence rule made three open
+defects of code the run had already decided was fine — the residual count
+grew with no code change.
+
 A standing defect leaves the outcome only through evidence about the tree
 that ships, or through the decision that the task does not require resolving
 the finding it records (*One finding, one decision*, below), never through
@@ -32440,7 +32461,9 @@ the commit of every earlier finished review of the run (the first review,
 and each kept review of an earlier tree made before it). Lines unchanged
 since an earlier review were judged by that review: if it raised them, its
 finding and every decision made on it stand — the first review's finding
-is still shown, scoped as above, and an earlier tree's finding was judged
+is still shown, scoped as above, until a decision on it binds (*A decision
+on a finding binds every later round that reads the same code*), and an
+earlier tree's finding was judged
 by that tree's re-decision, a standing defect now or settled; if it did
 not, its reading stands. Only code a commit changed, or code no earlier
 review saw, gets a fresh reading. Lines whose place cannot be followed or
