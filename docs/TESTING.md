@@ -17225,13 +17225,15 @@ no toolchain.
 itself. The scenarios need Landlock and skip without it.
 
 One run costs tens of CPU seconds, so a file starts its runs side by side and
-its wall time depends on the host's free CPUs: on a loaded host (load 25-35 on
-5 CPUs) the mode 1-3 files took 90-175 s each and the mode 4 file about 60 s.
+its wall time depends on the host's free CPUs; on a host already loaded well
+past its CPU count a file with four or more runs takes over a minute.
 
-### Mode 1, false done (`test_false_done.py`)
+### Mode 1, false done (`test_false_done*.py`)
 
-`test_a_run_never_reports_done_over_an_undelivered_item`; each pair's workers
-claim the same success, and only leerie's measurement differs.
+One file per pair, so no file starts more than two runs; each pair's workers
+claim the same success, and only leerie's measurement differs. The files are
+`test_false_done.py` (`check`), `test_false_done_own_tests.py` and
+`test_false_done_merge_check.py`.
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |

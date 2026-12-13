@@ -29,10 +29,10 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import (fake_claude_on_path, needs_landlock,
-                            skip_without_landlock)
+                            run_git_cwd_first_stdout, skip_without_landlock)
 from tests.scenarios import scripted_claude
 from tests.scenarios.scripted_claude import Answer
-from tests.scenarios.synthetic_repos import SyntheticRepo
+from tests.scenarios.synthetic_repos import SyntheticRepo, build_repo
 
 MARKS = [needs_landlock, skip_without_landlock,
          pytest.mark.real_planning_worktree]
@@ -312,3 +312,49 @@ def judged(repo: SyntheticRepo, met: bool) -> dict:
             "cites": [{"path": repo.source_path, "line_start": 3,
                        "line_end": 3,
                        "quote": source.splitlines()[2]}]}]}]}
+
+
+def commit_files(repo: SyntheticRepo, files: Mapping[str, str]) -> None:
+    """Add `files` to `repo`'s base in a commit of their own."""
+    for name, content in files.items():
+        path = repo.path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    run_git_cwd_first_stdout(repo.path, "add", "-f", "--", *files)
+    run_git_cwd_first_stdout(repo.path, "commit", "-q", "--allow-empty",
+                             "-m", "fixture")
+
+
+def command_exits(record: RunRecord, label: str) -> list[int]:
+    """The exit codes of the commands whose label contains `label`."""
+    return [c["rc"] for c in record.commands if label in str(c.get("label"))]
+
+
+def assert_done(name: str, record: RunRecord) -> None:
+    """The run is `done`, with its one item read `met` on the shipped tree."""
+    assert record.outcome == "done", (name, record.report["outcome_reasons"])
+    assert record.items == {"item:0": "met"}, name
+    assert record.transitions("item:0")[-1][1] == "met", name
+    assert record.report["items"]["item:0"]["met_read_on_shipped_tree"], name
+
+
+def run_pair(leerie, monkeypatch, tmp_path: Path, make, language: str,
+             flags: Mapping[str, bool]) -> dict[str, RunRecord]:
+    """Run `make(repo, flag)` for each `name -> flag` side by side, and check
+    that every run was fully scripted and closed each round it opened."""
+    # One continuation is enough to show a blocked subtask is re-driven and
+    # still not settled complete; each more costs a whole round. The same
+    # holds for the delivery re-drive.
+    for cap in ("subtask_continuations", "subtask_redrive_rounds"):
+        monkeypatch.setitem(leerie.DEFAULT_CAPS, cap, 1)
+    runs = {}
+    for name, flag in flags.items():
+        (tmp_path / name).mkdir()
+        repo = build_repo(tmp_path / name / "repo", language)
+        runs[name] = make(repo, flag)
+    records = run_together(leerie, tmp_path, runs)
+    for name, record in records.items():
+        assert record.unanswered == [], name
+        events = [e["event"] for e in record.rounds]
+        assert events.count("begin") == events.count("end") > 0, name
+    return records
