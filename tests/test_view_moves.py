@@ -599,14 +599,86 @@ class _LimitedLibc:
         return getattr(self._real, name)
 
 
+# An install whose inputs are all its arguments, as a named-package install
+# is: it opens no tracked file (`-I`: not even the tree, which a plain
+# `python -c` lists for its `sys.path`), and writes its packages.
+NAMED = ("import pathlib; p = pathlib.Path('node_modules/named');"
+         "p.mkdir(parents=True, exist_ok=True); (p / 'v').write_text('1')")
+
+
+def _with_named_install(st, at: int) -> None:
+    st.data["provision"]["recipe"].insert(at, {
+        "kind": "install", "command": [sys.executable, "-I", "-c", NAMED],
+        "working_dir": "."})
+
+
+@pytest.mark.parametrize("at", [0, 1])
+def test_an_install_entry_that_opens_nothing_read_nothing(
+        leerie, env, hold, at):
+    """An `install` entry seen opening nothing read nothing of the tree: its
+    inputs are its command line, already in the key (#1167). Before or after
+    the manifest's entry, the install is recorded with the manifest's reads
+    alone, the next tip moves the view with both entries' outputs kept and
+    neither run again, and the view's reads are known, so a measurement
+    there records what it read (DESIGN §8 *A change's reach is never
+    guessed*). Before #1167 the empty set was taken for a watch gone blind:
+    no install of the repository was ever recorded or moved."""
+    st, staging, caps, count = env
+    _with_named_install(st, at)
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    v1 = _measure(leerie, st, staging, caps)
+    key = os.path.realpath(v1)
+    ikey, _snap, reads, _listing = leerie._KEPT_INSTALLS[key]
+    assert ikey
+    # The manifest entry's reads alone (its `python -c` lists the tree for
+    # `sys.path`); the named entry adds none.
+    assert reads == (frozenset({"package.json"}), frozenset({""}))
+    assert leerie._PREP_READS[key] == (
+        _git(v1, "rev-parse", "HEAD^{tree}"),
+        frozenset({"package.json", "src/a.txt"}))
+    dep = hold(v1 / "node_modules" / "dep" / "index.js")
+    named = hold(v1 / "node_modules" / "named" / "v")
+    b = _commit(leerie, staging, {"src/a.txt": "3"})
+    assert b != a
+    v2 = _measure(leerie, st, staging, caps)
+    assert v2 == v1
+    assert _is_held(dep, v2 / "node_modules/dep/index.js")
+    assert _is_held(named, v2 / "node_modules/named/v")
+    assert count(v2) == 1                     # moved, not run again
+    tree_sha = _git(v2, "rev-parse", "HEAD^{tree}")
+    assert leerie._PREP_READS[key] == (
+        tree_sha, frozenset({"package.json", "src/a.txt"}))
+    assert leerie._measured_reads(
+        str(v2), b, tree_sha, {"whole": True, "files": {"src/a.txt"}}) == [
+            "package.json", "src/a.txt"]
+
+
+def test_a_held_out_sandbox_is_never_watched_for_reads(leerie, tmp_path,
+                                                      monkeypatch):
+    """A held-out sandbox's view is an overlay, whose opens the watch on the
+    tree beneath it need not see: an empty set there would be no answer, so
+    the spawner refuses the watch before anything runs (DESIGN §8 *A view
+    moves to the next tip when the install's inputs are unchanged*)."""
+    ran: list = []
+    monkeypatch.setattr(leerie, "_watch_reads",
+                        lambda tree: ran.append(tree))
+    monkeypatch.setattr(leerie.asyncio, "create_subprocess_exec",
+                        lambda *a, **k: ran.append(a))
+    with pytest.raises(SystemExit):
+        asyncio.run(leerie._run_streaming(
+            ["true"], grants=leerie.WorkerGrants((), ()),
+            sandbox=leerie.HeldOutSandbox(view=str(tmp_path)),
+            reads_of=str(tmp_path), reads_into={}, verbosity="quiet"))
+    assert ran == []
+
+
 @pytest.mark.parametrize("unseen", ["no_instance", "no_watch",
-                                    "overflowed", "nothing_seen"])
+                                    "overflowed", "named_overflowed"])
 def test_an_install_whose_reads_are_not_all_seen_is_not_recorded(
         leerie, env, hold, monkeypatch, unseen):
-    """No inotify instance, a watch refused, an event lost, or an install
-    seen opening nothing (as one whose tree the kernel reports by another
-    name would be): the reads are not known, so no key is recorded and the
-    next tip gets a fresh view."""
+    """No inotify instance, a watch refused, or an event lost (also with a
+    named-package entry beside the manifest's): the reads are not known, so
+    no key is recorded and the next tip gets a fresh view."""
     st, staging, caps, _count = env
     if unseen in ("no_instance", "no_watch"):
         refused = {"no_instance": "inotify_init1",
@@ -615,14 +687,9 @@ def test_an_install_whose_reads_are_not_all_seen_is_not_recorded(
         monkeypatch.setattr(
             leerie.ctypes, "CDLL",
             lambda *a, **k: _LimitedLibc(real_cdll(*a, **k), refused))
-    elif unseen == "nothing_seen":
-        real_watch = leerie._watch_reads
-
-        def _blind(tree):
-            w = real_watch(tree)
-            return w and w._replace(dirs={})    # every event unattributed
-        monkeypatch.setattr(leerie, "_watch_reads", _blind)
     else:
+        if unseen == "named_overflowed":
+            _with_named_install(st, 1)
         real = leerie._drain_reads
         monkeypatch.setattr(leerie, "_drain_reads",
                             lambda w: real(w) and False)

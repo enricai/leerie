@@ -21827,10 +21827,21 @@ measurement pool takes, `_reuse_or_rebuild_kept_tree`):
   recorded, with the reads, with the view's install only when that install
   succeeded and every read was seen: when a directory cannot be watched
   (no inotify instance or watch left for the user, whose limits every run
-  and editor share), the kernel's event queue overflowed, or an `install`
-  entry was seen opening nothing — an install opens at least its manifest,
-  so that is an install not seen, never one that read nothing — nothing is
-  recorded, and the next tip gets a fresh view;
+  and editor share) or the kernel's event queue overflowed, nothing is
+  recorded, and the next tip gets a fresh view. Whether every read was
+  seen is the watch's own answer, never inferred from what the command
+  opened: the kernel reports every open of a watched directory's entries
+  by inode, whatever name or mount reached it (a watched command's tree is
+  a bind of the same tree; no watched command runs in a held-out sandbox,
+  whose view is an overlay, and leerie refuses to watch one), so an entry
+  seen opening
+  nothing read nothing of the tree. A step whose inputs are all on its
+  command line — a named-package install — is one, and its command line is
+  already in the key. Taking an empty set for a watch gone blind (#414's
+  rule, *removed 2026-12-13*, #1167) made one such entry leave every view
+  of the repository unrecorded for the whole run: no install kept or
+  moved, and no measured tree's reads known (*A change's reach is never
+  guessed*);
 - the install's *outputs* are the ignored paths that appeared while leerie
   ran the recipe's `install` entries in the view. When the last of them is
   done, before any build runs, leerie records every entry under those paths
