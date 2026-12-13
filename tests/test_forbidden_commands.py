@@ -1210,17 +1210,22 @@ def test_final_id_diff_uses_an_empty_base_for_a_scoped_replacement(
         st, dict(leerie.DEFAULT_CAPS), str(tmp_path), post,
         log_path=tmp_path / "l.log", label="final"))
     assert seen["cand"] == ["a :: x"] and v["candidates"] == ["a :: x"]
-    # Without the replacement, unknown base IDs are no base side either:
-    # the final failure is still a candidate B* reruns on the base, and the
-    # verdict says the base's IDs were unknown (DESIGN §9 *A diff with no
-    # base side*; #518, which replaced "no final failure is a candidate").
+    # Without the replacement, unknown base IDs are measured the same way:
+    # with no base commit to measure the failure has no base side, so it is
+    # still a candidate B* reruns on the base (DESIGN §9 *A diff with no base
+    # side*; #518, which replaced "no final failure is a candidate").
     del post["tests"]["scoped_replacement"]
     seen.clear()
+    # The same candidates with the same base side on the same tree would
+    # reuse the verdict just taken: take this diff afresh.
+    st.data.pop("test_id_diff")
     v = asyncio.run(leerie._confirm_final_test_failures(
         st, dict(leerie.DEFAULT_CAPS), str(tmp_path), post,
         log_path=tmp_path / "l.log", label="final"))
     assert "ids_unknown" not in v and v["final_candidates"] == ["a :: x"]
-    assert v["base_ids_unknown"] is True and seen["cand"] == ["a :: x"]
+    # No base commit is recorded here, so the base measurement has nothing
+    # to measure: the failure has no base side (#1168).
+    assert v["no_base_side"] == ["a :: x"] and seen["cand"] == ["a :: x"]
 
 
 def test_direct_coupling_keeps_only_direct_importers(leerie, tmp_path):

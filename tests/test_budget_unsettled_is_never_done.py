@@ -78,7 +78,8 @@ def test_a_break_the_budget_crowds_out_is_never_done(leerie, tmp_path,
     for it. It is never `new`, and the run is never `done` either."""
     st, v, brk = _crowded(leerie, tmp_path, 1.0, scoped=scoped)
     assert v["budget_short_unsettled"] == brk and v["new"] == []
-    assert v["pairs_run"] == 0 and "base_ids_unknown" not in v
+    assert v["pairs_run"] == 0
+    assert v.get("no_base_side", []) == (brk if scoped else [])
     # The outcome first: on main it is `done` with no reason.
     assert _outcome(leerie, st) == "unconverged", st.data["outcome_reasons"]
     assert st.data["outcome_reasons"] == [_KNOWN_LINE]

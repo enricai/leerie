@@ -188,8 +188,9 @@ def test_the_diff_takes_the_stopped_base_as_the_base_side(leerie, tmp_path,
                                                          _slow):
     """The base side of the failing-test-ID diff: a final failure the stopped
     base run failed too is the base's, not a candidate; one it did not
-    record failing stays a candidate B*'s base reruns decide — and the
-    verdict still says the base IDs were not all known."""
+    record failing stays a candidate, its file measured on the base first
+    (DESIGN §9 *The base side is a measurement; B* never stands in for
+    one*)."""
     st, staging, run_dir = _world(leerie, tmp_path, PYTEST, BASE_FILES)
     caps = _caps(leerie)
     rec = _baseline(leerie, st, run_dir, caps)
@@ -211,7 +212,10 @@ def test_the_diff_takes_the_stopped_base_as_the_base_side(leerie, tmp_path,
         label="final-r0", tree_sha=tree, shipping=True))
     assert verdict["final_candidates"] == [C_ID]
     assert verdict["new"] == [C_ID]
-    assert verdict["base_ids_unknown"] is True
+    # The base is measured only over the file of the failure the stopped
+    # run did not record failing (#1168): test_a's and test_b's failures are
+    # already known on the base.
+    assert set(st.data["base_files"]["files"]) == {"tests/test_c.py"}
 
 
 # --- a second language: a node runner writing the jest-compatible report ---

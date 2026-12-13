@@ -31032,28 +31032,11 @@ Three layers follow, each derived from that one list:
   files, a change to two message files nearly every UI test reads; the
   replacement ran 295 test files across every test root, twice (12.5
   min), while the item was handed to a human as `external`.
-  *The base is measured with the scoped command too.* A failure reaches a
-  repair worker only once it is shown to be the run's, and the base side
-  of a scoped final result is measured the way the full suite's is: the
-  same scoped runner, on the base commit, over the test files that hold
-  the final tree's failing tests and exist on the base. It is a baseline
-  measurement, not a B\* rerun. It runs once per base and file, with the
-  measurement budget the final measurement it pairs with had, not the
-  confirm budget, and it is kept for every later round, diff and resume.
-  - A final failure the base also fails is the base's own. It is never a
-    candidate, and the conformer's BASELINE counts the test axis red on the
-    base, exactly as for a red full-suite base.
-  - A failure in a file the base does not have is a candidate whose base
-    side is known: the base has no such test.
-  - A failure in a file whose base measurement gave no verdict (it timed
-    out, wrote no report, could not install, or has no scoped runner), or
-    whose file is unknown, has no base side. B\* decides it as in *A diff
-    with no base side*, never as pre-existing.
-  The conformer's BASELINE and the round loop's clean and round-start
-  checks read one baseline with that measurement folded in. The test axis
-  counts red when the base fails any of those files' tests, and green only
-  when every failing file has a base side and the base fails none of
-  them. Measured on #510 (leerie on leerie, 0.109.0): the base list was
+  *The base is measured with the scoped command too.* The base never ran a
+  scoped replacement, so its failing IDs for that command are unknown, and
+  its base side is measured as every unknown base side is (§9 *Which
+  failures are new*, *The base side is a measurement; B\* never stands in
+  for one*). Measured on #510 (leerie on leerie, 0.109.0): the base list was
   empty, so 518 failures all shared with the base were each a candidate.
   A conformer was spawned at them within seconds of the pass ending, with
   no comparison against the base, and committed an unrelated change. Five attempts to settle those
@@ -32880,17 +32863,49 @@ a verdict differs between callers:
      is the task's change, settled or not (§8 *What an existing test pins
      on the base holds on the tree that ships*).
 
-   - *A diff with no base side.* When the base tree's own failing IDs are
-     unknown — no report on it, a timeout, a failed install, a skipped
-     baseline — every final failure is a candidate, and B\*'s base reruns
-     alone decide it. A base run leerie stopped at its budget is still
-     unknown, but not empty: a final failure its report records failing on
-     the base is the base's own, as in a full run, and only the others are
-     candidates (§9 *A stopped run is interrupted, and its finished
-     failures are kept*). The same holds for each failure of a scoped command
-     whose file the base's scoped measurement left without a verdict (§9
-     *A command the task forbids*): the diff lists those failures as having
-     no base side, and what follows applies to each of them. There the candidate
+   - *The base side is a measurement; B\* never stands in for one.*
+     **Invariant: whenever the base's failing IDs are unknown for the
+     command the final tree was measured with, the base is measured before
+     the diff is taken.** Unknown means no report on the base, a timeout, a
+     failed install, a skipped baseline, or a scoped replacement the base
+     never ran (§9 *A command the task forbids*). One rule serves every such
+     case, the whole command and a scoped one alike. The scoped runner runs
+     on the base commit over the test files that hold the final failures the
+     base is not already known to fail. It runs once per base and file, as a
+     measurement with the measurement budget (§9 *A measurement's budget is
+     its own command's recorded time*), never the confirm budget, and is kept
+     for every later round, diff and resume. A base run leerie stopped at its
+     budget is unknown but not empty: a final failure its report records
+     failing is the base's own, as in a full run, and its file needs no
+     measurement for it (§9 *A stopped run is interrupted, and its finished
+     failures are kept*). After that measurement:
+     - a final failure the base fails too is the base's, never a candidate;
+     - one in a file the base lacks is a candidate with a known base side:
+       the base has no such test;
+     - one in a measured file the base passes is a candidate B\* confirms,
+       as with a known base.
+     A failure reaches a repair worker only once it is shown to be the
+     run's: the conformer's BASELINE and the round loop's clean and
+     round-start checks read one baseline with that measurement folded in.
+     The test axis counts red on the base when the base fails any of those
+     files' tests, exactly as for a red full-suite base, and green only when
+     every failing file has a base side and the base fails none of them.
+     B\* confirms a diff; it never measures the base. Its pairs answer "does
+     this one failure reproduce", serially inside the confirm budget, which
+     cannot cover hundreds of files. Measured (#1168, leerie on leerie,
+     0.113.286 to 0.113.290): the whole-suite base run timed out at 5400 s,
+     so its IDs were unknown. 1065 final failures in 206 files all went to B\*,
+     only part of one pair fit the 1800 s budget, and the run ended
+     `unconverged` after about 19.5 h with every required item met. The
+     scoped runner over those 206 files on the base took 4370 s (on the
+     host) and found 754 of the 1065 failing there too. #510 had measured
+     the same thing for a scoped command, and its fix covered only that one.
+     *A diff with no base side* is what remains: a final failure whose file
+     the base measurement left without a verdict (it timed out, wrote no
+     report, could not install, or there is no scoped runner), or whose file
+     is unknown. The diff lists those failures as having no base side
+     (`no_base_side`), B\*'s base reruns alone decide them, and what follows
+     applies to each of them. There the candidate
      list carries no evidence at all: an unsettled candidate (sized out,
      cut short by the budget, or left with reruns that disagreed) is as
      likely the run's break as a failure the base shared, so the tree that
@@ -33013,7 +33028,7 @@ a verdict differs between callers:
    ended `done` before). The verdict records `budget_short_unsettled` (and
    `budget_short_unsettled_files`, `sized_out`, `sized_out_files`, and
    `passes` when the confirm ran in more than one, and `budget_sec` when a
-   candidate is left unsettled or the base IDs are unknown), and when a shortfall did
+   candidate is left unsettled or has no base side), and when a shortfall did
    make a candidate new, the outcome reason says how many rested on fewer
    than every pair. `confirm_budget_sec` is not an operator setting (no
    flag, environment variable or `leerie.toml` key); a budget of 0 or less
@@ -33106,8 +33121,10 @@ operator stops it, and the failures its runner finished are kept.**
   still running: interrupted under xdist, pytest's report held three of
   one file's six cases, nothing marking the other three unrun, and a
   file's missing cases recorded as its result would read as passing.
-- The base side of the failing-test-ID diff reads them (§9 *A diff with
-  no base side*). Only a run leerie stopped counts: a run something else
+- The base side of the failing-test-ID diff reads them as base failures
+  already known, and measures the base only over the files of the other
+  final failures (§9 *The base side is a measurement; B\* never stands in
+  for one*). Only a run leerie stopped counts: a run something else
   ended (a resource kill), or one measured after a failed install, may
   have had its cases disturbed, so it keeps none.
 
@@ -33769,8 +33786,11 @@ adds two steps:
    test with probability 1 − 0.895²⁰ ≈ 89% (R = 10: 67%; R = 30: 96%).
    Discovery needs only the coupled test files and the base commit, not
    the base's failing IDs: when those are unknown (no report on a red
-   base), it still runs and its findings still get B\*'s base reruns, which
-   decide alone whether the base failed them.
+   base), it still runs, and its findings get their base side as every
+   final failure does — the base measured over their files (*The base side
+   is a measurement; B\* never stands in for one*). A finding the base
+   fails there is the base's; one in a file with no base verdict has no
+   base side, so B\*'s base reruns alone decide it.
    Direct imports, not the transitive closure: on barnacle one changed
    module's closure reaches 864–956 of ~1,200 test files. That is the
    whole suite twenty times, and it couples every flaky test in the repo.
