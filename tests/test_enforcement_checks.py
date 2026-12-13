@@ -11,11 +11,6 @@ import json
 import jsonschema
 import pytest
 
-_SCHEDULE = "check:the-scheduler-does-not-trust-a-planner-s-ordering-it-computes"
-_SCHEMA = "check:every-worker-result-is-schema-validated-before-it-is-acted-on"
-_RECONCILER = "check:the-orchestrator-does-not-trust-the-reconciler-to-verify-its"
-_CONFIDENCE = "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at"
-
 
 def _subtask(sid: str, **kw) -> dict:
     return {"id": sid, "title": sid, "intent": "i",
@@ -26,7 +21,8 @@ def _subtask(sid: str, **kw) -> dict:
 
 # --- wave order --------------------------------------------------------- #
 
-@pytest.mark.covers(_SCHEDULE)
+@pytest.mark.covers(
+    "check:the-scheduler-does-not-trust-a-planner-s-ordering-it-computes")
 def test_an_order_that_already_respects_the_graph_is_kept(leerie):
     plans = [{"domain": "d", "status": "ready", "subtasks": [
         _subtask("a-001"), _subtask("a-002"),
@@ -42,6 +38,7 @@ def test_an_order_that_already_respects_the_graph_is_kept(leerie):
 _VALID = {
     "categories": ["testing"], "questions": [],
     "source_of_truth": "codebase",
+    "span_dispositions": [], "section_roles": [], "required_items": [],
     "confidence": {"classification": 9.5, "basis": "b",
                    "falsifiers_tested": [], "contradictions_reconciled": [],
                    "gap_to_close": {}},
@@ -64,23 +61,27 @@ def _call_claude_p(leerie, tmp_path, monkeypatch, payload):
 
     monkeypatch.setattr(leerie, "_invoke", fake_invoke)
     st = leerie.State(tmp_path / ".leerie", "schema-run-aaa111")
-    st.run_dir.mkdir(parents=True)
+    st.run_dir.mkdir(parents=True, exist_ok=True)
     st.data = {"worker_count": 0, "verbosity": "quiet",
                "telemetry": {"calls": 0, "cost_usd": 0.0,
                              "input_tokens": 0, "output_tokens": 0}}
     st.save()
+    # A judgment worker is refused the checkout itself as its cwd.
+    worktree = tmp_path / "planning"
+    worktree.mkdir()
 
     def call():
         return asyncio.run(leerie.claude_p(
             user_prompt="u", system_prompt="s", schema_key="classifier",
-            cwd=str(tmp_path), allowed_tools="Read", max_turns=5,
+            cwd=str(worktree), allowed_tools="Read", max_turns=5,
             autonomous=False, caps=dict(leerie.DEFAULT_CAPS), st=st,
             model="sonnet", sid="classifier"))
 
     return call, argvs
 
 
-@pytest.mark.covers(_SCHEMA)
+@pytest.mark.covers(
+    "check:every-worker-result-is-schema-validated-before-it-is-acted-on")
 def test_schema_invalid_output_is_never_returned(
         leerie, tmp_path, monkeypatch):
     invalid = {k: v for k, v in _VALID.items() if k != "categories"}
@@ -91,7 +92,8 @@ def test_schema_invalid_output_is_never_returned(
     assert len(argvs) == 2
 
 
-@pytest.mark.covers(_SCHEMA)
+@pytest.mark.covers(
+    "check:every-worker-result-is-schema-validated-before-it-is-acted-on")
 def test_schema_valid_output_is_returned_as_is(leerie, tmp_path, monkeypatch):
     call, argvs = _call_claude_p(leerie, tmp_path, monkeypatch, _VALID)
 
@@ -101,7 +103,8 @@ def test_schema_valid_output_is_returned_as_is(leerie, tmp_path, monkeypatch):
 
 # --- reconciler cycle gate ---------------------------------------------- #
 
-@pytest.mark.covers(_RECONCILER)
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-the-reconciler-to-verify-its")
 def test_an_acyclic_reconciliation_is_not_respawned(
         leerie, tmp_path, monkeypatch):
     plans = [{"domain": "d", "status": "ready", "subtasks": [
@@ -125,7 +128,7 @@ def test_an_acyclic_reconciliation_is_not_respawned(
 
     monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
     st = leerie.State(tmp_path / ".leerie", "recon-run-aaa111")
-    st.run_dir.mkdir(parents=True)
+    st.run_dir.mkdir(parents=True, exist_ok=True)
     st.data = {"task": "t", "worker_count": 0}
     st.save()
 
@@ -139,7 +142,8 @@ def test_an_acyclic_reconciliation_is_not_respawned(
 
 # --- the 9.0 confidence gate -------------------------------------------- #
 
-@pytest.mark.covers(_CONFIDENCE)
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
 @pytest.mark.xfail(
     strict=True, raises=AssertionError,
     reason="DESIGN §12 says a confidence axis under 9.0 re-invokes the "
