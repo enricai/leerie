@@ -135,8 +135,8 @@ def _disables(mark: ast.expr) -> bool:
     return False
 
 
-def _body_skips(stmt: ast.stmt) -> bool:
-    """A `pytest.skip(...)` statement directly in a test's body."""
+def _body_skips(stmt: ast.AST) -> bool:
+    """A `pytest.skip(...)` statement directly in a test's or module's body."""
     return any(
         isinstance(line, ast.Expr) and isinstance(line.value, ast.Call)
         and isinstance(line.value.func, ast.Attribute)
@@ -148,11 +148,19 @@ def _body_skips(stmt: ast.stmt) -> bool:
 
 class _FileCollector:
     def __init__(self, rel_path: str, found: dict[str, set[str]],
-                 live: dict[str, set[str]]) -> None:
+                 live: dict[str, set[str]],
+                 aliases: dict[str, ast.expr]) -> None:
+        # Module-level `name = <expr>`, so `@name` is judged as `<expr>`.
+        self.aliases = aliases
         self.rel_path = rel_path
         self.found = found
         self.live = live
         self.read: set[ast.AST] = set()
+
+    def _off(self, mark: ast.expr) -> bool:
+        if isinstance(mark, ast.Name):
+            mark = self.aliases.get(mark.id, mark)
+        return _disables(mark)
 
     def _entries(self, expr: ast.expr) -> list[str]:
         """The entries `expr` names, if it is a `covers(...)` mark."""
@@ -184,7 +192,7 @@ class _FileCollector:
                 for keyword in case.keywords:
                     if keyword.arg == "marks":
                         marks = _elements(keyword.value)
-                        off = any(_disables(mark) for mark in marks)
+                        off = any(self._off(mark) for mark in marks)
                         for mark in marks:
                             entries += [(e, off) for e in self._entries(mark)]
         return entries
@@ -201,7 +209,7 @@ class _FileCollector:
                             for t in stmt.targets)):
                 for mark in _elements(stmt.value):
                     own = own + self._entries(mark)
-                    disabled = disabled or _disables(mark)
+                    disabled = disabled or self._off(mark)
 
         for stmt in body:
             if isinstance(stmt, ast.ClassDef):
@@ -216,7 +224,7 @@ class _FileCollector:
             for decorator in stmt.decorator_list:
                 marks += self._decorator_entries(decorator)
             off = (disabled or _body_skips(stmt)
-                   or any(_disables(d) for d in stmt.decorator_list))
+                   or any(self._off(d) for d in stmt.decorator_list))
             node_id = f"{prefix}::{stmt.name}"
             if isinstance(stmt, ast.ClassDef):
                 tests += self.walk(stmt.body, node_id, inherited + own,
@@ -252,8 +260,13 @@ def collect(tests_dir: Path = TESTS_DIR,
         if "covers" not in source:
             continue
         tree = ast.parse(source, filename=str(path))
-        collector = _FileCollector(f"{tests_dir.name}/{path.name}", found, live)
-        collector.walk(tree.body, collector.rel_path, [], [])
+        aliases = {t.id: s.value for s in tree.body if isinstance(s, ast.Assign)
+                   for t in s.targets if isinstance(t, ast.Name)}
+        collector = _FileCollector(f"{tests_dir.name}/{path.name}", found, live,
+                                   aliases)
+        # A module-level `pytest.skip(...)` disables the whole file.
+        collector.walk(tree.body, collector.rel_path, [], [],
+                       _body_skips(tree))
         unread = sorted(node.lineno for node in ast.walk(tree)
                         if _is_mark(node, "covers")
                         and node not in collector.read)

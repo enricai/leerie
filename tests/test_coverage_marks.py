@@ -161,6 +161,18 @@ def test_live_only_follows_module_class_param_and_body_skips(tmp_path):
         "cap:on-case"}
 
 
+@pytest.mark.parametrize("source", [
+    "pytest.skip('x', allow_module_level=True)\n@pytest.mark.covers('cap:a')",
+    "off = pytest.mark.skip(reason='x')\n@off\n@pytest.mark.covers('cap:a')",
+    "off = pytest.mark.skip\npytestmark = [off]\n@pytest.mark.covers('cap:a')",
+])
+def test_live_only_drops_indirectly_skipped_tests(tmp_path, source):
+    (tmp_path / "test_synthetic.py").write_text(
+        f"import pytest\n{source}\ndef test_a():\n    pass\n")
+    assert set(coverage_marks.collect(tmp_path)) == {"cap:a"}
+    assert coverage_marks.collect(tmp_path, live_only=True) == {}
+
+
 def test_doc_rows_reads_only_the_map_section():
     text = ("x\n## Entry-to-test map\n\n| `cap:a` | `t::b`<br>`t::a` |\n"
             "## Later\n| `cap:z` | `t::z` |\n")
