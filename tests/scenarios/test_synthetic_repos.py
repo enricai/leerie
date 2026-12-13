@@ -12,7 +12,7 @@ from tests.conftest import run_git_cwd_first_stdout
 from tests.scenarios.synthetic_repos import LANGUAGES, build_repo
 
 
-def _env(tmp_path) -> dict[str, str]:
+def _project_env(tmp_path) -> dict[str, str]:
     env = dict(os.environ)
     # The configured commands are a fresh project's: no option of the outer
     # pytest run, and a private npm cache.
@@ -23,7 +23,7 @@ def _env(tmp_path) -> dict[str, str]:
 
 
 def _run(argv, repo, tmp_path) -> subprocess.CompletedProcess:
-    return subprocess.run(list(argv), cwd=repo.path, env=_env(tmp_path),
+    return subprocess.run(list(argv), cwd=repo.path, env=_project_env(tmp_path),
                           capture_output=True, text=True, timeout=120)
 
 
