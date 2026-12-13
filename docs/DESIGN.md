@@ -13240,7 +13240,7 @@ The fix routes those orphans to the orchestrator and reaps them there.
 `_become_subreaper()` (called once early in `main()`) issues
 `prctl(PR_SET_CHILD_SUBREAPER)` so orphaned descendants reparent to the
 orchestrator instead of climbing to PID 1; `_zombie_reaper()` — a
-background asyncio task with the same lifecycle as `_memory_sampler` —
+background asyncio task started and cancelled by `_orchestrate()` —
 reaps them roughly once a second, keeping `pids.current` flat. `prctl` is
 Linux-only and a logged no-op elsewhere.
 
@@ -36520,6 +36520,47 @@ fresh through a real hang. A run whose commands stop ending writes nothing, so
 the log's longest gap while it works is the threshold plus its longest single
 command, which that command's own timeout bounds.
 
+### A stopped event loop is recorded from outside it
+
+The orchestrator is one asyncio event loop, and everything that watched the
+run ran on it: the memory sampler, each worker's idle watchdog, the
+progress line above. A synchronous call that holds the loop — a blocking lock,
+a wait on a thread's event, a long subprocess — silences all of them at once,
+so the stop left a gap instead of a record, and its cost was charged to
+whatever the loop happened to be awaiting. Two runs' loops stopped for 21 and
+23 minutes right after a worker spawned; the worker's output went unread, the
+CLI dropped the end of it, and leerie retried the worker with a fresh session
+as if the worker had failed — and nothing said where the loop had been.
+
+So the run's clock is a thread, not a task (`_loop_watch`, started and stopped
+by `_orchestrate`). Every second it asks the loop to answer
+(`call_soon_threadsafe`); a question unanswered for `LOOP_STALL_SEC` (60 s) is
+a stall, and the thread writes, to `stalls.ndjson` in the run directory, one
+`start` record while the loop is still stopped — the phase, the live worker
+PIDs whose output goes unread, the main thread's kernel state and wait
+channel, the process's CPU time and the main thread's Python stack, which
+names the blocking call — and one `end` record when the loop answers: how long
+it was stopped, the CPU time spent meanwhile (busy on the loop, or blocked),
+and how late the thread itself woke (as late as the loop: the whole process
+was frozen from outside). Stalls are numbered across the run, not the
+invocation, so a resumed run's report counts each once. The run log gets one
+line at each end, naming the innermost frame. A stall the thread could not
+see while it lasted (the process frozen, or a call holding the interpreter
+lock) still gets both records when it ends, with no stack.
+
+The loop's answer is a callback on the loop itself, and a callback queued
+while the loop is stopped runs before any reader whose data arrived meanwhile,
+so the loop adds the stall to its own running total before any coroutine
+resumes. Each worker call's record carries the seconds the loop was stopped
+while that attempt ran (`loop_stall_sec`), so an attempt lost to an unread
+stream reads as the orchestrator's, not the worker's or the API's. The run's
+memory samples are taken by the same thread, so they go on through a stall,
+and the run report totals the stalls (below).
+
+It is a record, not a timer that keeps the log fresh: it writes only when the
+loop has actually stopped, so a live run gets none and a stopped one cannot
+look busy.
+
 ### Every run leaves one report, derived from its records
 
 The ledgers say what happened, event by event; scoring a run against the four
@@ -36540,7 +36581,8 @@ So every invocation of a run leaves
 
 **Derived, never maintained.** The report is a pure function of the run
 directory: the verdict ledger, the round ledger, the command record,
-`calls.ndjson`, the run's `run.json` and `state.json`, and the tree of the run
+`calls.ndjson`, `stalls.ndjson`, the run's `run.json` and `state.json`, and
+the tree of the run
 branch in the run's own repository. Nothing adds to it while the run goes on,
 so it cannot drift from what it summarises: deriving it again from the same
 directory gives the same report (pinned by a test), and a reader that doubts
@@ -36575,6 +36617,10 @@ It carries:
   same clean tree (and, for a held-out file, the same placed content), split
   by whether the run asked for it (a recorded re-run reason) or not;
 - the worker calls by type;
+- the orchestrator's own stopped time: how many times its event loop stopped
+  past the threshold and for how long in all (`stalls.ndjson`, *A stopped
+  event loop is recorded from outside it*), wall time no worker or command
+  spent;
 - every no-work decision — the satisfied probes, each subtask dropped before
   it ran (as already satisfied, settled by execution, or covered by an
   equivalent) and the run-level deciders — with its evidence.
@@ -36584,7 +36630,8 @@ prompt, response or credential, and nothing in it depends on the repository's
 language.
 
 Every structured stream of a run — `calls.ndjson`, `commands.ndjson`,
-`verdicts.ndjson`, `rounds.ndjson` and any stream after them — is one file in
+`verdicts.ndjson`, `rounds.ndjson`, `stalls.ndjson` and any stream after
+them — is one file in
 the run directory, append-only, one complete JSON object per line, each line
 fsynced, written through one appender (`_append_ndjson`), whose full disk is
 the same resumable pause as the state file's. No stream carries a secret or

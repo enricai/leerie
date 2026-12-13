@@ -2826,7 +2826,9 @@ Telemetry is **always on and not configurable** — there is no enable flag. Per
 DESIGN §14, the orchestrator unconditionally writes a per-run append-only
 `calls.ndjson` (one JSON record per `claude -p` call) at the run root
 `<state-root>/runs/<run-id>/calls.ndjson`, plus a `memory.ndjson` resource-usage
-sampler, a `verdicts.ndjson` verdict ledger (§10 *Verdict ledger*), the round
+sample and a `stalls.ndjson` event-loop stall record (both written by the
+`_loop_watch` thread, below), a `verdicts.ndjson` verdict ledger (§10
+*Verdict ledger*), the round
 ledger `rounds.ndjson` (§ *The round ledger*), a `run-report.json` derived
 from them at every exit (§10 *Run report*) and a `telemetry` aggregate block
 in `state.json` (`{calls, cost_usd, input_tokens, output_tokens}`). Every
@@ -2919,6 +2921,52 @@ record*): one line per confined repository command, at
 | `kept_rebuilt` | for a recipe entry (purpose `install`) in a kept tree `_reuse_or_rebuild_kept_tree` made afresh rather than moved, the `rebuilt` `_command_install` declared: `no_tree` (nothing at its path), `no_record` (no install record, in this process or persisted), `toolchain_changed` (the persisted record was made under another `_install_toolchain_identity`), `cache_set_differs` (a writer's checkout whose `_CLONE_CACHES` entry is not the writer's), `not_a_clone` (a writer's checkout that fell back to a worktree), `inputs_changed` (the install key at the tip differs, or cannot be read), `move_refused` (`_move_view` returned False: a checkout, clean, intact-outputs or clone step failed); null for every other command |
 | `placed`, `replaced`, `removed` | held-out sandbox only: `{rel: sha256}` of each placed / replacing file, the removed paths |
 | `test_files` | only on a run of the `tests` axis `_measure_axes` makes (its measurement and its failing-ID report run), declared by `_command_tests(files)`: the test files the run named (a selection's, else a scoped replacement's), or null when it ran the axis command whole; absent on every other command. Read by `_test_selection_limit_check` (DESIGN §9 *A limit the task puts on which tests run binds leerie's own runs*) |
+
+**The event-loop watch** (DESIGN §14 *A stopped event loop is recorded from
+outside it*). `_loop_watch(st, loop, loop_thread, stop, *,
+stall_sec=LOOP_STALL_SEC,
+ping_sec=LOOP_PING_SEC, sample_sec=MEMORY_SAMPLE_SEC)` is the body of a daemon
+`threading.Thread` named `leerie-loop-watch` that `_orchestrate` starts first
+thing (with `asyncio.get_running_loop()`, `threading.current_thread()` and a
+`threading.Event`) and stops in its `finally` (`stop.set()`, `join`). A record
+it cannot write is lost, never raised; `st.run_dir` is read again for every
+write.
+
+- It creates `<run-dir>/stalls.ndjson` (`LOOP_STALLS_STREAM`) empty, writes a
+  `memory.ndjson` sample (`_write_memory_sample`) at start, every
+  `MEMORY_SAMPLE_SEC` (30) and once more at stop. Once `stop` is set it makes
+  one last pass, which settles an answer already in (a stall the loop came
+  out of just before `_orchestrate`'s `finally` ran still gets its records)
+  and takes that last sample, and asks nothing more.
+- Every `LOOP_PING_SEC` (1) with no question outstanding it sends one:
+  `loop.call_soon_threadsafe(answer)`, `answer` stamping
+  `time.monotonic()` and — on the loop, so before any coroutine resumes —
+  adding the wait to `_LOOP_STALLED_SEC` when it is at least `stall_sec`.
+- A question outstanding `LOOP_STALL_SEC` (60) is a stall. A `start` record
+  (`event`, `stall`: the n-th stall of the run — numbering continues after
+  the largest `stall` already in the stream, so a resumed run's ids stay
+  unique —, `ts`, `since`: the wall time the question was sent,
+  `blocked_sec`, `phase`, `worker_count`, `worker_pids`: sorted
+  `_ASYNCIO_MANAGED_PIDS`, `main_thread`: `{state, wchan}` of the loop
+  thread (`_thread_kernel_state`, from `/proc/self/task/<tid>/`),
+  `cpu_sec`: CPU time (`time.process_time()`) since the question, `frame`:
+  `_thread_stack`'s `name (file:line)` of the innermost frame in
+  `leerie.py`, else the innermost frame, `stack`: the loop thread's frames
+  from `sys._current_frames()` as `file:line in name`, innermost last) is
+  appended through `_append_ndjson`, and one `log()` line `orchestrator
+  event loop blocked <n>s in <frame> (phase <phase>)`.
+- When the answer comes: an `end` record (`event`, `stall`, `ts`,
+  `blocked_sec`: answer minus question, `cpu_sec`: CPU time spent since the
+  question, `watcher_lag_sec`: the thread's own largest oversleep while the
+  stall lasted) and one `log()` line `orchestrator event loop resumed after
+  <n>s (blocked in <frame>)`. A stall first seen only once answered (the
+  thread could not run meanwhile) gets a `start` record with `frame`,
+  `stack` and `main_thread` null and the log line `orchestrator event loop
+  was blocked <n>s, unseen while it lasted`, then its `end`, whose line has
+  no `(blocked in …)`.
+- `_loop_stalled_sec()` reads `_LOOP_STALLED_SEC`; `claude_p`'s `_spawn`
+  reads it before and after each attempt and writes the difference as the
+  call record's `loop_stall_sec`.
 
 ### Judge output directory
 
@@ -7676,8 +7724,9 @@ away). Neither alone is sufficient.
    *Zombie reaping*). `_become_subreaper()` — called once early in
    `main()` — issues `prctl(PR_SET_CHILD_SUBREAPER, 1)` (Linux-guarded, a
    logged no-op elsewhere) so orphans reparent to the orchestrator.
-   `_zombie_reaper()` is a background asyncio task, same lifecycle as
-   `_memory_sampler`. It is an **allowlist, never a `/proc` scan**:
+   `_zombie_reaper()` is a background asyncio task `_orchestrate()`
+   starts and cancels in its `finally`. It is an **allowlist, never a
+   `/proc` scan**:
    `os.waitpid(pid, WNOHANG)`s only PIDs in `_REAPABLE_PIDS`.
 
    **`ChildProcessError` (ECHILD) does NOT discard the PID (N36).** For a
@@ -21630,7 +21679,8 @@ Two concurrent runs in the same repository share no coordination state.
         ├── pending-clarifications.json  written when an implementer hits a §11 mid-execution clarification
         ├── answers.json             written by the plugin skill when relaying clarification answers; passed back via --answers
         ├── calls.ndjson             per-run NDJSON telemetry, one line per claude_p call (DESIGN §14)
-        ├── memory.ndjson            orchestrator memory telemetry, one line per ~30s while _orchestrate() is alive (written by `_memory_sampler`)
+        ├── memory.ndjson            orchestrator memory telemetry, one line per ~30s while _orchestrate() is alive (written by the `_loop_watch` thread, so it goes on through a stalled event loop)
+        ├── stalls.ndjson            event-loop stalls, a start and an end record per stall of at least `LOOP_STALL_SEC` (`_loop_watch`; §2½ *Telemetry*)
         ├── verdicts.ndjson          verdict ledger, one line per verdict a `State.save()` persists (`_record_verdict_transitions`; §10 *Verdict ledger*)
         ├── commands.ndjson          one line per confined repository command, written by its spawner (`_record_command`; §2½ *Telemetry*)
         ├── run-report.json          the run's report, derived from the streams above at every exit of an invocation (`_write_run_report`; §10 *Run report*)
@@ -21655,7 +21705,7 @@ the start.
 — the latter also carries every subtask body and can exceed the CLI's Read
 cap on a large task. `memory.ndjson` lines carry `ts`, `rss_kb`, `phase`
 (mirrors `state.current_phase`), `worker_count`, `open_fds` (`-1` off
-Linux), `thread_count`; the final sample flushes on sampler cancellation so
+Linux), `thread_count`; the final sample is written when `_loop_watch` stops so
 the file always captures last-known state at exit, useful for
 distinguishing a natural heavy run from a real orchestrator memory leak.
 
@@ -22422,6 +22472,7 @@ post-run operation performed by the judge and heal skills.
 | `success` | bool | whether the call produced a schema-valid result |
 | `failure_kind` | str \| null | derived by `_classify_failure_kind`: `startup:auth` / `startup:<cause>` (the CLI refused to start the session — `_startup_refusal`; `auth` for a `STARTUP_LOGIN_REFUSALS` cause, else the CLI's `startup_failure_reason` or `unknown`; checked first), `api_error` (`:auth`/`:quota`/`:overload`/`:transport` suffix), `incomplete` (non-`completed` `terminal_reason`), `malformed_tool_call` (CLI tool-call-parse-failure diagnostic — `anthropics/claude-code#49747`), or `schema_parse_failed` (the dominant case). Rate-limit/out-of-credits/hard-crash failures raise `RateLimitedExit`/`WorkerError` past the capture block and get no record. |
 | `cgroup_applied` | bool | whether per-worker cgroup memory/PID containment was active for this spawn |
+| `loop_stall_sec` | float | seconds the orchestrator's event loop was stalled (each stall of at least `LOOP_STALL_SEC`) while this attempt ran — `_loop_stalled_sec()` after minus before; 0.0 for none |
 | `ts` | str (ISO-8601) | UTC timestamp when the line is written |
 
 The judge skill consumes `system_prompt`/`user_content`/`response_content`/
@@ -22489,10 +22540,11 @@ anywhere else and nothing adds to it while the run goes on.
 
 | Function | Contract |
 |---|---|
-| `_derive_run_report(run_dir) -> dict` | Pure function of the run directory: `verdicts.ndjson`, `rounds.ndjson` (`ROUNDS_STREAM`), `commands.ndjson`, `calls.ndjson` (`_RUN_REPORT_STREAMS`, read through `_iter_ndjson_records`), `run.json`, `state.json`, `orchestrator.exit_code` and the run repository's trees (`_report_trees`). No timestamp of its own: deriving twice gives the same object. |
+| `_derive_run_report(run_dir) -> dict` | Pure function of the run directory: `verdicts.ndjson`, `rounds.ndjson` (`ROUNDS_STREAM`), `commands.ndjson`, `calls.ndjson`, `stalls.ndjson` (`LOOP_STALLS_STREAM`) (`_RUN_REPORT_STREAMS`, read through `_iter_ndjson_records`), `run.json`, `state.json`, `orchestrator.exit_code` and the run repository's trees (`_report_trees`). No timestamp of its own: deriving twice gives the same object. |
 | `_report_trees(run_dir, state, commits)` | One `git cat-file --batch-check` in `<run-dir>/<state.run_repo>` (the run's recorded repository, never this process's alias): `refs/heads/leerie/runs/<id>^{tree}` (the tree that ships) and `<commit>^{tree}` of each commit a verdict event names without a tree. `(None, {})` with no repository. |
 | `_report_items(events, fold, shipped, tree_of)` | Per `item:<n>` of `_fold_verdict_ledger`. `met_read_on_shipped_tree`: for a `met`, whether any verdict event of `item:<n>`, `item:<n>:before` or `item:<n>:after` with verdict `met`/`unmet` and non-empty `checks` has `tree` (else its commit's tree) equal to the shipped tree; null for any other verdict or with no shipped tree. |
 | `_report_rounds(rounds, events)` | From `rounds.ndjson`: one attempt per `begin` (by `seq`); its outcome is its `end`'s (`end.begin` names it), `open` with none; a `rollback` with `round_open: false` turns the latest attempt of that round id that ended `kept` into `kept_then_rolled_back` with the rollback's `causes`/`reason`. `per_item`: attempts whose `begin.items` name each key. With no `rounds.ndjson`: `source` `verdicts.ndjson`, `per_item` the number of distinct `round` values on each `item:`/`subtask:` key's events, `by_outcome`/`not_kept` null. |
+| `_report_loop_stalls(records)` | Pure. `{stalls, blocked_sec}`: the number of distinct `stall` values over `start`/`end` records, and the sum over them of each stall's largest `blocked_sec` (so a stall the run died in still counts), rounded to 0.1 s. |
 | `_report_is_no_work(body)` | Pure. Whether a folded verdict is a no-work decision: kind `task` or `satisfied`, or kind `subtask` with a check other than `operator` (its `dropped_subtasks` reason: a subtask dropped before it ran). |
 | `_report_commands(records)` | `count`, `seconds`, `by_purpose` `{purpose: {count, seconds}}`, `by_outcome`; `redundant`: records grouped by (`identity` — `argv` for a record written before it existed —, `tree`, `placed`, `replaced`) when `tree` is set and `dirty` is `false`; every record after the first by `start` is redundant — `count`, `seconds`, split `asked` (non-empty `rerun_reasons`) / `unasked`, and `commands` `[{argv, tree, purposes, runs, redundant_seconds}]` (`argv` the group's identity), most redundant time first. |
 
@@ -22501,7 +22553,7 @@ Report fields:
 | Field | Value |
 |---|---|
 | `run_id` | the run directory's name |
-| `streams` | `{verdicts, rounds, commands, calls}`: the line count, or `"absent"` |
+| `streams` | `{verdicts, rounds, commands, calls, loop_stalls}`: the line count, or `"absent"` |
 | `status` | `_derive_run_status(run.json, state.json)` — the `leerie list` status |
 | `outcome`, `outcome_reasons` | `state.json`'s decided outcome (`done` / `unconverged` / `no_work`) and its reasons; null / `[]` when none was decided |
 | `exit_code` | `orchestrator.exit_code`, null when absent |
@@ -22511,6 +22563,7 @@ Report fields:
 | `rounds` | `{source, per_item, by_outcome, not_kept}` (`_report_rounds`; `not_kept` lists `{begin, round, kind, items, outcome, causes, reason}`) |
 | `commands` | `_report_commands`, or `"absent"` |
 | `calls` | `_aggregate_calls(calls.ndjson)`, or `"absent"` |
+| `loop_stalls` | `_report_loop_stalls(stalls.ndjson)`, or `"absent"` (a run made before the stream) |
 | `no_work` | every folded verdict `_report_is_no_work` keeps — each `task:*` and `satisfied:*`, and each `subtask:*` dropped before it ran (a check other than `operator`: its `dropped_subtasks` reason) — as `{verdict, checks, commit, evidence, reason}` |
 
 Pinned by `tests/test_run_report.py`.

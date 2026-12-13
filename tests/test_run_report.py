@@ -84,7 +84,8 @@ def _seed(leerie, monkeypatch, then):
 
 def _common(report):
     assert report["streams"] == {"verdicts": 3, "rounds": "absent",
-                                 "commands": 2, "calls": 1}
+                                 "commands": 2, "calls": 1,
+                                 "loop_stalls": "absent"}
     items = report["items"]
     assert (items["item:0"]["verdict"], items["item:0"]["checks"],
             items["item:0"]["commit"], items["item:0"]["tree"]) == (
@@ -375,7 +376,9 @@ def test_an_absent_stream_is_absent_not_zero(leerie, tmp_path):
     run_dir.mkdir()
     report = leerie._derive_run_report(run_dir)
     assert report["streams"] == {"verdicts": "absent", "rounds": "absent",
-                                 "commands": "absent", "calls": "absent"}
+                                 "commands": "absent", "calls": "absent",
+                                 "loop_stalls": "absent"}
+    assert report["loop_stalls"] == "absent"
     assert (report["commands"], report["calls"]) == ("absent", "absent")
     assert (report["status"], report["exit_code"], report["items"]) == (
         "in-progress", None, {})

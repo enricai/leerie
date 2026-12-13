@@ -762,11 +762,12 @@ calls `_mark_reapable` (the fix is inert without the wiring), and
 guards that `main()` calls `_become_subreaper()` and `_orchestrate()`
 spawns+cancels `_zombie_reaper`.
 
-`_orchestrate()`'s own `finally` block (leerie:32599-32660 — cancels
-`sampler_task`/`reaper_task` and, when `force_strict_output` is set, stops
+`_orchestrate()`'s own `finally` block (stops the `_loop_watch` thread,
+cancels `reaper_task` and, when `force_strict_output` is set, stops
 `_StrictOutputProxy`) is bounded end-to-end in
-`tests/test_orchestrate_cleanup_bound.py`: `_memory_sampler`/`_zombie_reaper`
-are replaced with a `while True: await asyncio.sleep(9999)` double so only
+`tests/test_orchestrate_cleanup_bound.py`, which also asserts no
+`leerie-loop-watch` thread outlives `_orchestrate()`: `_zombie_reaper`
+is replaced with a `while True: await asyncio.sleep(9999)` double so only
 prompt cancellation (not a short default `interval_sec`) lets
 `asyncio.run(_orchestrate(...))` return, across all 4 combinations of
 `_run_phases` returning normally vs. raising `WorkerError`, and plain vs.
@@ -778,6 +779,27 @@ regression class already defeats and would hang right along with it. An
 `entered` list asserts each double actually reached its sleep before being
 cancelled, so a double cancelled pre-schedule can't pass the test
 vacuously.
+
+**A stopped event loop is recorded from outside it** (DESIGN §14, #1153).
+`tests/test_loop_watch.py` stops a real event loop in a real `flock` another
+process holds and reads what the `_loop_watch` thread wrote: one `start`
+record while the loop is stopped (the blocking frame, the loop thread's
+kernel state `S`, the phase) and one `end` record with its length, the CPU
+time and the watcher's own lag; a run log line at each end; memory samples
+taken during the stall; `_loop_stalled_sec()` equal to the recorded length.
+A loop held only in stretches under the threshold writes nothing. A stall
+the watch sleeps through (its ping interval far past the stall) and the run
+stops right after still gets an unseen `start` (null frame, stack and kernel
+state) and its `end`, from the stopping pass. Driving
+`claude_p` twice with a stub `_invoke` that holds the loop 2 s the first time,
+the call records' `loop_stall_sec` sum to the recorded stalls and only the
+first carries the hold — not `== 0.0` for the second: leerie's own
+synchronous preparation (`_reads_outside` → `realpath`) was measured holding
+the loop 0.4–0.8 s per call at the test queue's priority, which the watch
+rightly records. The report test pins `loop_stalls` `absent` / zero / a
+total that counts a stall with only its `start`.
+`tests/test_memory_sampler.py` drives the same thread for the memory samples
+(at start, per interval, at stop, through a run-dir rename).
 
 ## PENDING_ISSUES.md follow-up surfaces
 

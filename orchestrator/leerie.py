@@ -63,6 +63,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
 import unicodedata
 import urllib.error
@@ -1023,7 +1024,7 @@ STATE_FIELDS = (
     # declared any external requirement — the common case.
     "external_preconditions",
     # current_phase carries the orchestrator's active phase string so the
-    # `_memory_sampler` (telemetry sidecar at memory.ndjson) can correlate
+    # memory sample (`_loop_watch`, telemetry sidecar at memory.ndjson) can correlate
     # RSS growth with the code path that produced it. Updated at each
     # phase_* entry. Empty string before phase 1.
     "current_phase",
@@ -35378,10 +35379,14 @@ RUN_REPORT_NAME = "run-report.json"
 # The round ledger's stream (#716): a `begin` and an `end` event per round,
 # a `rollback` event per rollback.
 ROUNDS_STREAM = "rounds.ndjson"
+# The event-loop watch's stream (DESIGN §14 *A stopped event loop is recorded
+# from outside it*): a `start` and an `end` record per stall.
+LOOP_STALLS_STREAM = "stalls.ndjson"
 # The streams a report is derived from, by the name it reports them under.
 _RUN_REPORT_STREAMS = {"verdicts": VERDICT_LEDGER, "rounds": ROUNDS_STREAM,
                        "commands": COMMANDS_RECORD_NAME,
-                       "calls": "calls.ndjson"}
+                       "calls": "calls.ndjson",
+                       "loop_stalls": LOOP_STALLS_STREAM}
 
 
 def _report_json_file(path: Path) -> dict | None:
@@ -35623,11 +35628,27 @@ def _derive_run_report(run_dir: Path) -> dict:
                      else _report_commands(streams["commands"])),
         "calls": ("absent" if streams["calls"] is None
                   else _aggregate_calls(run_dir / "calls.ndjson")),
+        "loop_stalls": ("absent" if streams["loop_stalls"] is None
+                        else _report_loop_stalls(streams["loop_stalls"])),
         "no_work": {k: {f: v.get(f) for f in
                         ("verdict", "checks", "commit", "evidence", "reason")}
                     for k, v in sorted(fold.items())
                     if _report_is_no_work(v)},
     }
+
+
+def _report_loop_stalls(records: list[dict]) -> dict:
+    """How often the orchestrator's event loop stopped and for how long in
+    all: per stall, its largest `blocked_sec`, so a stall the run died in
+    still counts (DESIGN §14 *A stopped event loop is recorded from outside
+    it*)."""
+    longest: dict = {}
+    for r in records:
+        if r.get("stall") is not None:
+            longest[r["stall"]] = max(longest.get(r["stall"], 0.0),
+                                      float(r.get("blocked_sec") or 0.0))
+    return {"stalls": len(longest),
+            "blocked_sec": round(sum(longest.values()), 1)}
 
 
 def _write_run_report(run_dir: Path) -> None:
@@ -35893,7 +35914,7 @@ async def _zombie_reaper(interval_sec: float = 1.0) -> None:
     `OSError` is unambiguous and still discards.
 
     Spawned as a background task by `_orchestrate()` and cancelled in its
-    `finally`, mirroring `_memory_sampler`."""
+    `finally`."""
     while True:
         try:
             for pid in list(_REAPABLE_PIDS):
@@ -35946,37 +35967,143 @@ def _write_memory_sample(st: "State") -> None:
         pass
 
 
-async def _memory_sampler(st: "State",
-                          interval_sec: float = 30.0) -> None:
-    """Periodic orchestrator-memory sample for leak detection.
+# DESIGN §14 *A stopped event loop is recorded from outside it*.
+LOOP_STALL_SEC = 60.0
+LOOP_PING_SEC = 1.0
+MEMORY_SAMPLE_SEC = 30.0
+# Seconds this process's event loop has been stalled, each stall of at least
+# the watch's threshold. Written only on the loop, by the watch's answer,
+# which runs before any coroutine the stall held up resumes.
+_LOOP_STALLED_SEC = 0.0
 
-    Writes one ndjson line per `interval_sec` to `memory.ndjson` alongside
-    `state.json`. Each line records RSS, current phase, worker count, open
-    FDs, and thread count — enough to correlate growth with the phase and
-    the worker concurrency in flight at that moment.
 
-    Lifecycle: spawned as a fire-and-forget task by `_orchestrate()`, cancelled
-    in the `finally` block. On cancellation, one final sample is written
-    before re-raising so the on-disk trail captures the orchestrator's
-    end-of-run state.
+def _loop_stalled_sec() -> float:
+    return _LOOP_STALLED_SEC
 
-    Never crashes the orchestrator: every probe is exception-guarded, the
-    sample-write is exception-guarded, and an exception thrown anywhere
-    inside the loop body is swallowed (telemetry that crashes the
-    orchestrator is worse than no telemetry)."""
-    # Re-resolve `st.run_dir` every tick — defensive against any future
-    # mutation of st.run_dir.
-    while True:
-        _write_memory_sample(st)
+
+def _thread_kernel_state(thread: threading.Thread) -> dict:
+    """The thread's scheduler state and wait channel from /proc: `S` with
+    `locks_lock_inode_wait` is a lock wait, `R` a busy loop."""
+    out: dict = {"state": None, "wchan": None}
+    task = Path(f"/proc/self/task/{thread.native_id}")
+    with contextlib.suppress(OSError, IndexError):
+        out["state"] = (task / "stat").read_text().rsplit(")", 1)[1].split()[0]
+        out["wchan"] = (task / "wchan").read_text().strip() or None
+    return out
+
+
+def _thread_stack(thread: threading.Thread) -> tuple[str | None, list[str]]:
+    """The thread's Python stack, innermost last, and its innermost frame in
+    this module (else its innermost frame) as `name (file:line)`."""
+    frame = sys._current_frames().get(thread.ident)
+    if frame is None:
+        return None, []
+    frames = traceback.extract_stack(frame)
+    own = [f for f in frames if f.filename == __file__] or frames
+    return (f"{own[-1].name} ({Path(own[-1].filename).name}:"
+            f"{own[-1].lineno})",
+            [f"{f.filename}:{f.lineno} in {f.name}" for f in frames])
+
+
+def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
+                loop_thread: threading.Thread, stop: threading.Event, *,
+                stall_sec: float = LOOP_STALL_SEC,
+                ping_sec: float = LOOP_PING_SEC,
+                sample_sec: float = MEMORY_SAMPLE_SEC) -> None:
+    """The run's clock: a thread beside the event loop, not a task on it, so
+    a stopped loop cannot silence it (DESIGN §14 *A stopped event loop is
+    recorded from outside it*). It asks the loop to answer every `ping_sec`;
+    a question unanswered for `stall_sec` is a stall, recorded in
+    `stalls.ndjson` with the loop thread's stack while it lasts and again
+    when the loop answers. It also takes the run's memory samples. Runs until
+    `stop` is set; a record it cannot write is lost, never raised."""
+    answered: list[float] = []
+
+    def answer(sent: float) -> None:
+        global _LOOP_STALLED_SEC
+        t = time.monotonic()
+        if t - sent >= stall_sec:
+            _LOOP_STALLED_SEC += t - sent
+        answered.append(t)
+
+    def note(rec: dict, line: str) -> None:
+        log(line)
         try:
-            await asyncio.sleep(interval_sec)
-        except asyncio.CancelledError:
-            # Final sample before exit so the trail captures the
-            # last-moment state. Best-effort: if the write fails (disk
-            # full, run_dir gone), the existing samples on disk are
-            # still useful; don't mask the CancelledError.
+            _append_ndjson(st.run_dir / LOOP_STALLS_STREAM, rec)
+        except (Exception, DiskLowSpace):
+            pass
+
+    def start(sent: float, sent_wall: str, blocked: float, cpu0: float,
+              seen: bool) -> dict:
+        nonlocal n
+        n += 1
+        frame, stack = _thread_stack(loop_thread) if seen else (None, None)
+        phase = st.data.get("current_phase")
+        note({"event": "start", "stall": n, "ts": now(), "since": sent_wall,
+              "blocked_sec": round(blocked, 1), "phase": phase,
+              "worker_count": st.data.get("worker_count", 0),
+              "worker_pids": sorted(_ASYNCIO_MANAGED_PIDS),
+              "main_thread": (_thread_kernel_state(loop_thread) if seen
+                              else None),
+              "cpu_sec": round(time.process_time() - cpu0, 2),
+              "frame": frame, "stack": stack},
+             f"orchestrator event loop blocked {int(blocked)}s in {frame} "
+             f"(phase {phase})" if seen else
+             f"orchestrator event loop was blocked {int(blocked)}s, unseen "
+             "while it lasted")
+        return {"stall": n, "frame": frame, "lag": 0.0}
+
+    # A stall's id is its place in the run, not in this invocation: a resumed
+    # run appends to the same stream, and the report counts stalls by id.
+    n = 0
+    with contextlib.suppress(OSError):
+        (st.run_dir / LOOP_STALLS_STREAM).touch()
+        n = max((r["stall"] for r in _iter_ndjson_records(
+            st.run_dir / LOOP_STALLS_STREAM)
+            if isinstance(r.get("stall"), int)), default=0)
+    sent: float | None = None
+    sent_wall, cpu0 = "", 0.0
+    open_stall: dict | None = None
+    next_sample = time.monotonic()
+    oversleep = 0.0
+    stopping = False
+    while True:
+        t = time.monotonic()
+        # The stopping pass settles an answer already in (the loop answered
+        # before `_orchestrate`'s finally could stop us) and takes the last
+        # sample, but asks nothing more.
+        if t >= next_sample or stopping:
             _write_memory_sample(st)
-            raise
+            next_sample = t + sample_sec
+        if sent is not None and answered:
+            took = answered[0] - sent
+            if open_stall is None and took >= stall_sec:
+                open_stall = start(sent, sent_wall, took, cpu0, seen=False)
+            if open_stall is not None:
+                lag = max(open_stall["lag"], oversleep)
+                note({"event": "end", "stall": open_stall["stall"],
+                      "ts": now(), "blocked_sec": round(took, 1),
+                      "cpu_sec": round(time.process_time() - cpu0, 2),
+                      "watcher_lag_sec": round(max(lag, 0.0), 1)},
+                     f"orchestrator event loop resumed after {int(took)}s"
+                     + (f" (blocked in {open_stall['frame']})"
+                        if open_stall["frame"] else ""))
+                open_stall = None
+            sent = None
+        elif sent is not None and open_stall is None and t - sent >= stall_sec:
+            open_stall = start(sent, sent_wall, t - sent, cpu0, seen=True)
+        elif open_stall is not None:
+            open_stall["lag"] = max(open_stall["lag"], oversleep)
+        if stopping:
+            break
+        if sent is None:
+            answered.clear()
+            sent, sent_wall, cpu0 = (time.monotonic(), now(),
+                                     time.process_time())
+            loop.call_soon_threadsafe(answer, sent)
+        before = time.monotonic()
+        stopping = stop.wait(ping_sec)
+        oversleep = time.monotonic() - before - ping_sec
 
 
 _APPEND_SYSTEM_PROMPT_FILE_SUPPORTED: bool | None = None
@@ -41450,7 +41577,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
             re-invoke the worker without duplicating the capture/telemetry
             bookkeeping — every retry, success or failure, still produces
             one calls.ndjson row so the audit trail is complete."""
-            _t0 = time.monotonic()
+            _t0, _stalled0 = time.monotonic(), _loop_stalled_sec()
             # Read active_oauth_token fresh on every spawn (not captured
             # once at claude_p entry) so a mid-run rotation (below) takes
             # effect on the very next _invoke call, including a retry
@@ -41482,6 +41609,10 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                                             if schema_key in HELD_OUT_LOG_WORKERS
                                             else {}))
             _latency_ms = int((time.monotonic() - _t0) * 1000)
+            # The time the loop stood still while this attempt ran: an
+            # attempt lost to its unread stream is the orchestrator's
+            # (DESIGN §14 *A stopped event loop is recorded from outside it*).
+            _loop_stall = round(_loop_stalled_sec() - _stalled0, 1)
 
             # record run-weight telemetry
             st.add_telemetry(envelope)
@@ -41530,6 +41661,7 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
                     "success": _success,
                     "failure_kind": _failure_kind,
                     "cgroup_applied": _cgroup_applied,
+                    "loop_stall_sec": _loop_stall,
                     "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
                 })
 
@@ -122203,17 +122335,20 @@ async def _orchestrate(args, caps: dict, leerie_dir: Path, st: State,
                       efforts: dict[str, str | None]) -> None:
     """The async portion of a run: every phase that spawns a `claude -p`
     worker. main() handles sync setup, then drives this with `asyncio.run`."""
-    # Memory telemetry: a long-running coroutine that snapshots RSS / phase /
-    # worker count / open FDs / thread count into memory.ndjson every 30s
-    # so we can distinguish "natural heavy run" from "real orchestrator leak"
-    # after the fact. Lifecycle is bounded by this function — cancelled in
-    # the finally so it never outlives the run.
-    sampler_task = asyncio.create_task(_memory_sampler(st))
+    # The run's clock — loop stalls and memory samples — is a thread, so a
+    # stopped loop is recorded rather than silencing it (DESIGN §14 *A stopped
+    # event loop is recorded from outside it*). Stopped in the finally so it
+    # never outlives the run.
+    watch_stop = threading.Event()
+    watch = threading.Thread(
+        target=_loop_watch, name="leerie-loop-watch", daemon=True,
+        args=(st, asyncio.get_running_loop(), threading.current_thread(),
+              watch_stop))
+    watch.start()
     # Zombie reaper: `_become_subreaper()` (called in main()) routes orphaned
     # worker descendants to us; this task `wait()`s them so they don't rot as
     # zombies against the worker cgroup's pids.max (DESIGN §6 *Zombie reaping*).
-    # Same lifecycle as the sampler — cancelled in the finally so it never
-    # outlives the run.
+    # Cancelled in the finally so it never outlives the run.
     reaper_task = asyncio.create_task(_zombie_reaper())
     # Forced constrained decoding (DESIGN §7 *Forcing constrained decoding*).
     # Started before the first worker so `_STRICT_PROXY` is already listening
@@ -122241,10 +122376,9 @@ async def _orchestrate(args, caps: dict, leerie_dir: Path, st: State,
         await _run_phases(args, caps, leerie_dir, st, sot_pref, verbosity,
                           models, efforts)
     finally:
-        sampler_task.cancel()
+        watch_stop.set()
+        watch.join()
         reaper_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await sampler_task
         with contextlib.suppress(asyncio.CancelledError):
             await reaper_task
         if _STRICT_PROXY is not None:
