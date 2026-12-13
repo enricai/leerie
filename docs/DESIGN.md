@@ -32490,6 +32490,25 @@ rather than re-deriving "pre-existing" from scratch each pass, and feeds a
 one-line PR-body advisory. None of this gates — the confidence gate (§8)
 remains the only load-bearing signal.
 
+**Every record of the base's health is one three-valued verdict.** The
+base's health is read in several places: the phase-4 log line, the
+conformer's `BASELINE:` section, `run.json.health.base_suite`, the PR
+writer's base health and the retry after a failed install. Each once
+re-derived it from the axes, and each as two values, red or not red, so an
+axis with no verdict (timed out, install failed, runner missing, killed,
+forbidden, not started, no test ran) read green in one record while the log
+beside it named it unmeasured: a run whose whole test suite timed out was
+recorded as starting from a passing suite (#1152), the false-done direction
+for anything that scores a run from its record. So the verdict is computed
+once, and every record renders it: the base is **red** when an axis was
+measured and failed, else **unmeasured** when an axis with a command gave no
+verdict, else **green** — green only when every axis with a command was
+measured and passed. The record names each unmeasured axis with its typed
+reason (a timeout with its budget), and an axis with no command apart, which
+never decides the status. It is rewritten whenever the baseline is (the
+retry after a failed install measures the base again), so the record is the
+baseline's, not the first measurement's.
+
 The baseline runs the full suite once (tens of seconds to a few minutes on
 real repos), so it is **skippable**, and each BLT command is bounded by the
 same per-command timeout the provision recipe uses.

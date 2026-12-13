@@ -15,6 +15,7 @@ section."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import sys
@@ -342,7 +343,7 @@ def test_a_build_failing_for_want_of_its_deps_is_not_base_red(
             "not measured: the dependency install failed")
     assert leerie._baseline_red_axes(base) == set()
     assert st.data["baseline_failing_ids"] is None
-    assert leerie._base_health_payload(st)["base_red_axes"] == []
+    assert leerie._base_health_payload(st)["red_axes"] == []
     section = leerie._format_baseline_section(base)
     assert "dependency install failed" in section
     assert "runner was not available" not in section
@@ -430,7 +431,7 @@ def test_a_saved_baseline_from_before_the_rule_counts_nothing_red(
     base = st.data["conformance"]["_baseline"]
     assert base["red_axes"] == ["build", "tests"]          # reused as saved
     assert leerie._baseline_red_axes(base) == set()
-    assert leerie._base_health_payload(st)["base_red_axes"] == []
+    assert leerie._base_health_payload(st)["red_axes"] == []
     section = leerie._format_baseline_section(base)
     assert "already RED" not in section
     assert "dependency install failed" in section
@@ -439,3 +440,34 @@ def test_a_saved_baseline_from_before_the_rule_counts_nothing_red(
     final = {"build": {"ran": True, "measured": True, "passed": False,
                        "command": BUILD}}
     assert leerie._conformance_clean(final, base) is False
+
+
+def test_run_json_reads_the_baseline_a_retry_measured(
+        leerie, tmp_path, monkeypatch):
+    """Every record of the base is the baseline's (DESIGN §9 *Every record of
+    the base's health is one three-valued verdict*, #1152): a base measured
+    after a failed install is recorded `unmeasured` in run.json, never
+    `green`, and the retry that measures it with its dependencies rewrites
+    that record from the new axes rather than leaving the first one."""
+    run, flag = _setup(leerie, tmp_path, monkeypatch)
+    st = run["st"]
+    flag.write_text("")
+    _fresh_baseline(leerie, run, monkeypatch, {"build": BUILD})
+
+    def base_suite() -> dict:
+        return json.loads(
+            (run["run_dir"] / "run.json").read_text())["health"]["base_suite"]
+
+    first = base_suite()
+    assert first["status"] == "unmeasured"
+    assert first["red_axes"] == [] and first["green_axes"] == []
+    assert [(e["axis"], e["reason"]) for e in first["unmeasured_axes"]] == [
+        ("build", "the dependency install failed")]
+    flag.unlink()
+    assert asyncio.run(leerie._retry_failed_baseline(
+        st, run["caps"], log_path=tmp_path / "b.log")) is True
+    again = base_suite()
+    assert again["status"] == "green"
+    assert again["green_axes"] == ["build"]
+    assert again["unmeasured_axes"] == []
+    assert again == leerie._base_health_payload(st)

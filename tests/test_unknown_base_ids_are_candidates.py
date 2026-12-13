@@ -267,7 +267,7 @@ _OK = {"ran": True, "measured": True, "passed": True, "command": "c"}
 ])
 def test_phase4_names_each_reason_and_runner_only_when_missing(
         leerie, ax, why):
-    msg = leerie._format_baseline_green_message(
+    msg = leerie._format_baseline_message(
         {"axes": {"build": _OK, "tests": ax}})
     assert f"tests could not be measured — {why};" in msg
     if "runner" not in why:
@@ -275,7 +275,7 @@ def test_phase4_names_each_reason_and_runner_only_when_missing(
 
 
 def test_phase4_mixed_reasons_name_each_axis(leerie):
-    msg = leerie._format_baseline_green_message({"axes": {
+    msg = leerie._format_baseline_message({"axes": {
         "build": _ax(unmeasured_reason="timed_out", timeout_sec=9),
         "lint": _ax(unmeasured_reason="resource_killed"),
         "tests": {"ran": False, "measured": False, "passed": None,
@@ -431,7 +431,7 @@ def _base_axes(leerie, tmp_path, cmds):
         log_path=st.run_dir / "logs" / "m.log",
         verbosity=leerie.VERBOSITY_DEFAULT))
     bl = {"axes": axes, "red_axes": []}
-    return (axes, leerie._format_baseline_green_message(bl),
+    return (axes, leerie._format_baseline_message(bl),
             leerie._format_baseline_section(bl))
 
 

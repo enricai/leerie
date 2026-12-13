@@ -2490,6 +2490,28 @@ PATH additions (mise's shims dir) — a source pin, an argv-capture pin,
 and a regression control reproducing the PATH-loss mechanism against
 real subprocesses.
 
+### Every record of the base's health is one three-valued verdict (#1152)
+
+`tests/test_base_health_baseline.py::test_a_base_whose_tests_timed_out_is_never_recorded_green`
+drives the real `_capture_conformance_baseline` over a real git repository
+with a tests command (`sleep 30`) that hits a 2–4 s budget, and asserts the
+whole `run.json.health.base_suite` value — `status: "unmeasured"`, the
+tests axis with its reason and `timeout_sec`, lint green, build
+unconfigured — that `_base_health_payload` equals it, and that the phase-4
+line still names the timeout. On origin/main it reads `status: "green"`.
+`tests/test_failed_install_is_never_pre_existing.py::test_run_json_reads_the_baseline_a_retry_measured`
+drives a real failed install, then `_retry_failed_baseline`: run.json is
+`unmeasured` (the dependency install failed) first and is rewritten
+`green` from the retry's axes, which it never was before (`_save_baseline`).
+`test_a_resume_rerenders_the_record_from_the_saved_baseline` seeds a
+stale `green` record beside a saved timed-out baseline: a resume measures
+nothing, rewrites `base_suite` from the baseline and keeps the rest of
+`health` (`_write_run_json` merges it per key). Mutations: folding `unmeasured` into `green` in `_base_suite_record` fails
+four tests (the two above, the resume test and
+`test_base_health_payload_unmeasurable_axis_not_red`); a retry that saves
+state without `_save_baseline` fails the retry test; a resume that does not
+re-render the record fails the resume test.
+
 ### A red test result reaches the conformer by its cases (#675)
 
 `tests/test_blt_results_no_verdict_cases.py` pins DESIGN §9 *A red test
