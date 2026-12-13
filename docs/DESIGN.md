@@ -31374,7 +31374,8 @@ very tree. A worker's report that a defect is fixed is never its verdict;
 the tree is. It is **the pass's own derivation, re-run on the tree that ships**:
 the same final conformer runs one round, with the same model, effort and
 tools and the shipped tree's measured axes, and the same inputs the pass's
-rounds get — the confirmed-unmet items and the verified review findings —
+rounds get — the unmet required items, as the latest delivery verdict reads
+them (below), and the verified review findings —
 followed by the same set-aside adjudication, so a task-required finding the
 conformer sets aside is a defect here as it is in the pass. A set-aside an
 intent verdict the run already settled answers reuses that verdict (below);
@@ -31413,6 +31414,32 @@ the re-drive has since met is not re-raised: were it shown, the conformer,
 unable to confirm a live-site finding is now satisfied, would set it aside
 and the pass's settled "the task requires it" would refuse it — a stale veto
 of exactly the kind this removes.
+
+*A finding is evidence about the tree it was measured on, whatever check
+produced it.* A review finding's tree is the one its quote is on (below); a
+required item's verdict is of the tree its delivery judge read. So the
+unmet required items the re-decision is shown are the latest delivery
+verdict's (`_delivery_latest_verdict`: final detection's, else the
+recheck's, else the pre-pass's) — its set of items and its evidence, both
+from that one verdict, never an earlier verdict's evidence once a later read
+of the item exists — and the prompt names the tree that verdict read: the
+tree the round reads, or an earlier one. Nor is an unmet item ever a row of
+the re-decision. The outcome reads the delivery verdict itself, on the tree
+it was read on: unmet there is "N required item(s) still unmet", and a
+verdict of an earlier tree is "the required items were not read on the tree
+that ships" (§8 *Delivery detection*). A row built from an item's verdict
+would state that verdict a second time — as a fact of the tree that ships,
+whichever tree it was read on. So the items reach the round's prompt only:
+they are no finding it sets aside or leaves unanswered, and no candidate row.
+Measured on one broad deletion run (#1143): the re-decision showed the
+pre-pass verdict, made on the run's base before any subtask changed it
+("the git diff against the run base is empty"), as three findings of a tree
+177 files and 9,426 lines from that base; the latest read's own evidence,
+and the two items only it found unmet, were never shown; and the three
+counted as unfixed defects of the tree that ships whenever the fixer's draw
+left them unanswered — set aside at one re-decision, unanswered and counted
+at the next — so part of that run's rise from 5 to 9 defects was one draw,
+not the change.
 
 *A review finding is evidence about the tree it quotes.* On any tree after
 the one it was made on, a finding is shown, can be set aside, and can make or
@@ -31603,8 +31630,9 @@ judges one: reported, it is a defect; set aside on a required item, the
 adjudication below; set aside on no item, the conformer's call.
 
 Silence never decides a finding (#968). Every finding the round is shown on
-a required item — a review finding (`pr-<k>`, `prs-<k>`), a confirmed-unmet
-item (`unmet-<i>`) or the unmet defect contract (`unmet-contract`) — is
+a required item — a review finding (`pr-<k>`, `prs-<k>`) or the unmet
+defect contract (`unmet-contract`); an unmet item is no finding here
+(*A finding is evidence about the tree it was measured on*) — is
 answered by its id, in `set_aside`; one the round leaves unanswered is an
 unfixed solution defect of the tree that ships, built from the finding
 itself, exactly as an unanswered standing defect stays. In the pass a

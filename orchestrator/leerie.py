@@ -69277,12 +69277,30 @@ def _merge_checks_of(mc: object, pre_sha: str, post_sha: str) -> dict | None:
     return None
 
 
+def _unmet_read_on(verdict_tree: "str | dict[str, str]",
+                   tree: "str | dict[str, str]") -> str:
+    """The tree a delivery verdict read, as the final conformer is told it:
+    the tree it reads (`tree`), or an earlier one (DESIGN §9 *A finding is
+    evidence about the tree it was measured on, whatever check produced
+    it*; #1143)."""
+    name = (f"tree {_epoch_text(verdict_tree)}" if verdict_tree
+            else "an unrecorded tree")
+    return (f"{name}, the tree you are reading"
+            if _of_shipping(verdict_tree, tree)
+            else f"{name}, an earlier tree than the one you are reading")
+
+
 def _format_unmet_required_items_section(
-        unmet: list[dict], contract_unmet: dict | None = None) -> str:
+        unmet: list[dict], contract_unmet: dict | None = None,
+        read_on: str | None = None) -> str:
     """The final-conformer prompt section that routes confirmed-unmet
     required items into the existing fix loop (DESIGN §8 *The delivery
-    gate*). Pure, so the exact text the conformer receives is testable —
-    the value delivered, not just a key present."""
+    gate*). `read_on` (the re-decision on the tree that ships,
+    `_unmet_read_on`) names the tree the delivery judge read, and the items
+    are then no finding to set aside: that judge reads them again (DESIGN §9
+    *A finding is evidence about the tree it was measured on, whatever check
+    produced it*; #1143). Pure, so the exact text the conformer receives is
+    testable — the value delivered, not just a key present."""
     header = (
         "UNMET REQUIRED ITEMS (delivery gate): an independent read-only "
         "judge verified this integrated tree against the task's explicit "
@@ -69290,6 +69308,13 @@ def _format_unmet_required_items_section(
         "Remedy each one in this worktree and commit the fixes alongside "
         "your conformance work — these are task requirements, not style "
         "rules, and a post-pass recheck verifies them again:"
+        if unmet and read_on is None else
+        "UNMET REQUIRED ITEMS (delivery gate): an independent read-only "
+        "judge checked the task's explicit required items on "
+        f"{read_on}, and found the following NOT met there, with evidence. "
+        "Remedy in this worktree each one that still holds here. These are "
+        "task requirements, not findings to set aside: the delivery judge "
+        "reads them again on the tree that ships:"
         if unmet else
         "DELIVERY GATE (no unmet required items, but see below): an "
         "independent read-only judge verified this integrated tree and "
@@ -69298,8 +69323,9 @@ def _format_unmet_required_items_section(
         "conformance work — a post-pass recheck verifies it again:")
     lines = [header]
     for u in unmet:
-        lines.append(f"  - [{u.get('item_index')}] (finding_id "
-                     f"unmet-{u.get('item_index')}) {u.get('item', '')}")
+        fid = (f" (finding_id unmet-{u.get('item_index')})"
+               if read_on is None else "")
+        lines.append(f"  - [{u.get('item_index')}]{fid} {u.get('item', '')}")
         ev = (u.get("evidence") or "").strip()
         if ev:
             lines.append(f"    evidence: {ev}")
@@ -69313,9 +69339,16 @@ def _format_unmet_required_items_section(
         cev = (contract_unmet.get("evidence") or "").strip()
         if cev:
             lines.append(f"    evidence: {cev}")
-    lines.append("  One you do not remedy goes in `set_aside` with its "
-                 "`finding_id`; a set-aside stands only if an independent "
-                 "reading of the task agrees the task does not require it.")
+    if read_on is None:
+        lines.append("  One you do not remedy goes in `set_aside` with its "
+                     "`finding_id`; a set-aside stands only if an "
+                     "independent reading of the task agrees the task does "
+                     "not require it.")
+    elif contract_unmet is not None:
+        lines.append("  If you do not remedy the defect contract, put it in "
+                     "`set_aside` with its `finding_id`; a set-aside stands "
+                     "only if an independent reading of the task agrees the "
+                     "task does not require it.")
     return "\n".join(lines)
 
 
@@ -111230,7 +111263,8 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
                             = None,
                             tree_sha: str | None = None,
                             ci_unmet: list[dict] | None = None,
-                            base_form: list[dict] | None = None
+                            base_form: list[dict] | None = None,
+                            unmet_read_on: str | None = None
                             ) -> list[str]:
     """The user prompt of one final-conformer round (DESIGN §9, final-tree
     pass), as lines: `_run_final_conformance`'s rounds and its re-decision
@@ -111256,7 +111290,8 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
     ]
     if unmet_required_items or contract_unmet is not None:
         up.append(_format_unmet_required_items_section(
-            unmet_required_items, contract_unmet))
+            unmet_required_items or [], contract_unmet,
+            read_on=unmet_read_on))
     # The advisory whole-PR review (DESIGN §9): verified findings only. The
     # re-decision on the shipped tree passes `keep_pr_ids` to show only
     # findings on an item still unmet there, and `extra_findings`, the
@@ -113084,8 +113119,11 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
 
     One final-conformer round — the SAME derivation as the pass, differing
     only in the tree it reads: the same prompt (`_final_conformer_prompt`)
-    built with the pass's own inputs (the confirmed-unmet items and verified
-    review findings, `_set_aside_findings`), plus the shipped review's new
+    built with the pass's own inputs (the unmet items, as the latest
+    delivery verdict reads them, with the tree it read named — prompt only,
+    never a finding or a row, since the outcome reads that verdict itself
+    (#1143) — and the verified review findings, `_set_aside_findings`),
+    plus the shipped review's new
     findings (`prs-<k>`) and every standing defect as a typed note
     (`_format_standing_defects_note`) — the first review's findings scoped
     to the items still unmet on the shipped tree (`_delivery_latest_verdict`,
@@ -113259,15 +113297,26 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # that ships, a met item says nothing against them. The standing
         # defects are never scoped: a defect on a met item is still a defect.
         latest = _delivery_latest_verdict(gate)
+        # An item verdict is of the whole change: at several repositories
+        # its stamp is `{alias: tree}`, compared with every repository's
+        # tree that ships, as the outcome compares it.
+        ships = _shipping_trees(st)
         still_unmet: set[int] | None = None
-        if latest is not None and _of_shipping(latest[1], tree):
+        if latest is not None and _of_shipping(latest[1], ships):
             still_unmet = {u.get("item_index") for u in latest[0]
                            if isinstance(u, dict)
                            and isinstance(u.get("item_index"), int)}
-        unmet = list(gate.get("unmet_before") or [])
-        if still_unmet is not None:
-            unmet = [u for u in unmet
-                     if u.get("item_index") in still_unmet]
+        # The unmet items are the latest delivery verdict's, items and
+        # evidence both, with the tree it read named — never an earlier
+        # verdict's evidence once a later read exists. They reach the prompt
+        # only: the outcome reads that verdict itself, on its own tree, so
+        # an unmet item is no finding this round sets aside or leaves
+        # unanswered, and no row (DESIGN §9 *A finding is evidence about the
+        # tree it was measured on, whatever check produced it*; #1143).
+        unmet = ([u for u in latest[0] if isinstance(u, dict)]
+                 if latest is not None else [])
+        unmet_read_on = (_unmet_read_on(latest[1], ships)
+                         if latest is not None else None)
         # The defect-contract finding is scoped the same way, by the latest
         # contract verdict (`_latest_contract_verdict`: the recheck's when it
         # reached one). It is the pass's own finding, with the pass's own
@@ -113304,7 +113353,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # display cap, so first-review findings they drop never take a slot
         # from the shipped review's.
         shown_findings = _set_aside_findings(
-            st, unmet, contract_unmet,
+            st, None, contract_unmet,
             lambda p: _blob_at(st, commit, p), new_findings,
             scope_items=still_unmet)
         keep_pr_ids = {fid for fid in shown_findings
@@ -113316,7 +113365,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             pre, unmet, contract_unmet, None,
             _format_standing_defects_note(standing) if standing else None,
             keep_pr_ids=keep_pr_ids,
-            extra_findings=new_findings, tree_sha=tree if pre else None)
+            extra_findings=new_findings, tree_sha=tree if pre else None,
+            unmet_read_on=unmet_read_on)
         st.bump_workers(caps)
         res = await claude_p(
             user_prompt="\n".join(up),

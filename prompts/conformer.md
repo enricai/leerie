@@ -412,7 +412,8 @@ when the fix is behavioural, recorded like any other repair). Do not
 change code only to make a finding go away.
 
 Every finding you were shown and do not fix — a review finding, or an
-item in the `UNMET REQUIRED ITEMS` section — goes in `set_aside`, one
+item in the `UNMET REQUIRED ITEMS` section shown with a `finding_id` —
+goes in `set_aside`, one
 entry each: `finding_id` (as shown), `reason_kind` (`deliberate`: the
 code does this on purpose; `out_of_scope`: the task does not ask for it;
 `larger_change`: it needs more than this pass should make; `incorrect`:
@@ -421,7 +422,9 @@ on, from the code, the task or a report). A set-aside of a finding on a
 required item stands only if an independent reading of the task agrees
 that the task does not require the change; otherwise the finding comes
 back to you as an unfixed defect. Say why in `set_aside`, not only in
-your summary or confidence: prose there is not read. A standing defect
+your summary or confidence: prose there is not read. An unmet item
+listed without a `finding_id` is not set aside: remedy it if it still
+holds here; the delivery judge reads it again. A standing defect
 shown in an `UNFIXED SOLUTION DEFECTS` note with a `defect_id` is answered
 in `set_aside` by that id as the note says — `holds` when it still holds,
 quoting the code on the defect's own lines (a name or signature found
