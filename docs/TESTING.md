@@ -16204,17 +16204,6 @@ passed, recording `verify_unmeasured` in place of `executed`. All five fail
 on the pre-fix code; undoing the first-run timeout handling fails three,
 counting a timed-out rerun as a verdict fails one.
 
-## DESIGN §12 confidence gate
-
-DESIGN §12 says the orchestrator gates on every schema-defined confidence
-axis at 9.0 and re-invokes the worker below it. No check function reads an
-axis: the planner's and implementer's self-scores were demoted to advisory in
-favour of independent judges. `test_low_confidence_on_an_otherwise_clean_plan_is_an_issue`
-in `tests/test_enforcement_checks.py` states the §12 text and is a strict
-`xfail`, so it starts failing if the gate returns as a
-`check_planner_output` issue; a gate added anywhere else would not trip it.
-The §12 bullet's other half, the structural checks, is enforced and tested.
-
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
@@ -16293,7 +16282,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:d1_pack_items` | `tests/test_cap_behaviour_delivery.py::test_no_judge_call_asks_more_items_than_the_pack_cap` |
 | `cap:sweep_max_instances` | `tests/test_sweep_instances.py::test_the_classifier_check_sends_back_empty_broad_and_unknown_sweeps` |
 | `cap:sweep_max_files` | `tests/test_cap_behaviour_delivery.py::test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed` |
-| `cap:delivery_set_members` | `tests/test_cap_behaviour_delivery.py::test_a_set_past_the_member_cap_reaches_the_judge_unlisted_and_never_met` |
+| `cap:delivery_set_members` | `tests/test_cap_behaviour_delivery.py::test_a_set_past_the_member_cap_is_judged_in_runs_within_it` |
 | `cap:falsifier_samples` | `tests/test_delivery_detection.py::TestRunDeliveryDetection::test_falsifier_confirms_and_unmet_final_is_written`<br>`tests/test_delivery_detection.py::TestRunDeliveryDetection::test_nothing_confirmed_means_met` |
 | `cap:integration_repair_rounds` | `tests/test_integration_repair_loop.py::test_exhausted_rounds_back_out` |
 | `cap:integrator_crash_retries` | `tests/test_integrate_wave_judge_gate.py::test_integrator_crash_every_time_backs_out_and_the_wave_continues` |
@@ -16385,7 +16374,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched` | `tests/test_filter_offtree_subtasks.py::test_every_check_reports_every_escape`<br>`tests/test_filter_offtree_subtasks.py::test_happy_path_no_drop`<br>`tests/test_filter_offtree_subtasks.py::test_inside_and_inspect_paths_are_not_hard_issues`<br>`tests/test_filter_offtree_subtasks.py::test_inspect_dir_leak_drops_subtask` |
 | `check:the-orchestrator-does-not-trust-the-reconciler-to-verify-its` | `tests/test_enforcement_checks.py::test_an_acyclic_reconciliation_is_not_respawned`<br>`tests/test_reconciler_cycle_gate.py::test_cycle_retry_loop_integration_with_stubbed_reconciler` |
 | `check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach` | `tests/test_compose_pr_body.py::test_end_state_section_renders_details_verbatim`<br>`tests/test_compose_pr_body.py::test_no_risk_section_when_register_empty`<br>`tests/test_risk_register.py::test_no_risks_means_empty_register_entry`<br>`tests/test_risk_register.py::test_settle_success_path_populates_and_pops_the_register` |
-| `check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at` | `tests/test_check_functions.py::TestCheckPlannerOutput::test_clean_plan`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_intra_domain_cycle`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_no_cycle_when_linear`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_phantom_path`<br>`tests/test_enforcement_checks.py::test_low_confidence_on_an_otherwise_clean_plan_is_an_issue`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_a_clean_result_passes_plans_through`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_findings_are_still_recorded` |
+| `check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at` | `tests/test_check_functions.py::TestCheckPlannerOutput::test_clean_plan`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_intra_domain_cycle`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_no_cycle_when_linear`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_phantom_path`<br>`tests/test_enforcement_checks.py::test_a_self_score_neither_raises_nor_clears_a_structural_issue`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_a_clean_result_passes_plans_through`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_findings_are_still_recorded` |
 | `check:the-orchestrator-does-not-trust-the-dep-capture-worker-to-self-select` | `tests/test_capture_deps.py::TestCaptureRepoDeps::test_never_clobber_existing_setup_packages`<br>`tests/test_capture_deps.py::TestCaptureRepoDeps::test_writes_setup_packages_on_new_repo`<br>`tests/test_capture_validation.py::test_a_hostile_capture_is_never_recorded`<br>`tests/test_capture_validation.py::test_a_recorded_capture_holds_packages_only`<br>`tests/test_capture_validation.py::test_merge_refuses_a_hostile_capture` |
 | `check:judgment-worker-isolation` | `tests/test_judgment_worker_isolation.py::TestCwdGuard::test_judgment_worker_in_the_real_checkout_is_refused`<br>`tests/test_judgment_worker_isolation.py::TestCwdGuard::test_the_same_worker_elsewhere_reaches_invoke` |
 | `check:l1-the-flag-never-reaches-a-judgment-worker` | `tests/test_judgment_worker_isolation.py::TestL1PermissionFlag::test_acting_worker_still_gets_the_flag`<br>`tests/test_judgment_worker_isolation.py::TestL1PermissionFlag::test_flag_state_does_not_change_the_acting_worker_argv`<br>`tests/test_judgment_worker_isolation.py::TestL1PermissionFlag::test_judgment_worker_never_gets_the_flag_even_when_set` |
@@ -16398,12 +16387,3 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `check:an-independent-semantic-judge-is-the-secondary-layer-for-the` | `tests/test_enforcement_checks_isolation.py::test_judge_alone_rejects_a_plan_the_floor_passes`<br>`tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_short_circuits_when_not_prescribed_returns_plans_unchanged` |
 | `check:on-violation-the-plan-is-not-silently-accepted-or-silently` | `tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_exhaustion_dies`<br>`tests/test_phase_adherence_gate.py::test_low_adherence_triggers_replan_then_converges` |
 | `check:language-to-json-natural-language-interpretation-is-never-regex` | `tests/test_protocol_markup_guard.py::test_claude_p_reprompts_a_leaked_answer_and_returns_the_clean_retry`<br>`tests/test_protocol_markup_guard.py::test_claude_p_returns_a_clean_answer_on_the_first_attempt` |
-
-### Xfails added by this work
-
-One.
-
-- `tests/test_enforcement_checks.py::test_low_confidence_on_an_otherwise_clean_plan_is_an_issue`
-  (strict): DESIGN §12 says a confidence axis under 9.0 re-invokes the worker;
-  no check function reads an axis. See [DESIGN §12 confidence
-  gate](#design-12-confidence-gate).

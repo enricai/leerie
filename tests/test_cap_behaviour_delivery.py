@@ -38,18 +38,16 @@ def test_no_judge_call_asks_more_items_than_the_pack_cap(leerie, tmp_path,
     }
 
 
-@pytest.mark.covers("cap:delivery_set_members")
-def test_a_set_past_the_member_cap_reaches_the_judge_unlisted_and_never_met(
-        leerie, tmp_path, monkeypatch):
-    """Three files match the search; under a cap of 2 the set is one
-    `unlisted` entry, and a judge answering met leaves the item
-    uninspected."""
+def _member_parts(leerie, tmp_path, monkeypatch, cap: int) -> list[str]:
+    """The set-member entries of the one judge call on an item whose search
+    finds three files, under `delivery_set_members=cap`; asserts on the way
+    that the item was judged and met, none of it left uninspected."""
     staging = checklist._sender_tree(tmp_path)
     st = leerie.State(tmp_path / ".leerie", "cap-members")
     st.data = {"task": "route every sender through the shared client",
                "worker_count": 0, "required_items": [checklist.ITEM]}
     st.save()
-    prompts: list[str] = []
+    asked: list[list[dict]] = []
 
     async def fake(**kw):
         if kw["schema_key"] == "delivery_enumerator":
@@ -57,23 +55,45 @@ def test_a_set_past_the_member_cap_reaches_the_judge_unlisted_and_never_met(
                               "set": "senders", "members": [],
                               "searches": [{"regex": r"send\(",
                                             "pathspec": ""}]}]}
-        prompts.append(kw["user_prompt"])
+        prompt = kw["user_prompt"]
+        # The REQUIRED ITEMS section is the JSON the judge is handed.
+        items, _ = json.JSONDecoder().raw_decode(
+            prompt, prompt.index("[", prompt.index("REQUIRED ITEMS")))
+        entries = items[0]["checklist"]
+        asked.append(entries)
         return {"verdicts": [{"item_index": 0, "met": True, "evidence": "e",
-                              "parts": [checklist._part(0),
-                                        checklist._part(1),
-                                        checklist._part(2)]}]}
+                              "parts": [checklist._part(e["checklist_index"])
+                                        for e in entries]}]}
     monkeypatch.setattr(leerie, "claude_p", fake)
     details: dict = {}
     routing: dict = {}
     unmet, _, _ = asyncio.run(leerie._delivery_judge_unmet(
         st.data["task"], st.data["required_items"], staging, st,
-        {**leerie.DEFAULT_CAPS, "delivery_set_members": 2}, checklist.MODELS,
-        checklist.EFFORTS, "pre", routing=routing, item_details=details))
-    assert '"unlisted": true' in prompts[0]
-    assert "src/a.py:2" not in prompts[0]
+        {**leerie.DEFAULT_CAPS, "delivery_set_members": cap},
+        checklist.MODELS, checklist.EFFORTS, "pre", routing=routing,
+        item_details=details))
+    assert len(asked) == 1
     assert unmet == []
-    assert routing.get("not_inspected") == [0]
-    assert details[0].get("not_inspected") is True
+    assert "not_inspected" not in routing
+    assert not details.get(0, {}).get("not_inspected")
+    return [e["part"] for e in asked[0] if "member_of" in e]
+
+
+@pytest.mark.covers("cap:delivery_set_members")
+def test_a_set_past_the_member_cap_is_judged_in_runs_within_it(
+        leerie, tmp_path, monkeypatch):
+    """DESIGN §8 *An item's judgment is bounded and its unit stable,
+    whatever its sets hold*: three members fit a cap of 3 one entry each;
+    under a cap of 2 they are cut into runs of one size, two entries, and
+    the item is still judged and met."""
+    found = "matches the search /send\\(/"
+    assert _member_parts(leerie, tmp_path / "at", monkeypatch, 3) == [
+        f"docs/d.md:1 — {found}", f"src/a.py:2 — {found}",
+        f"src/b.py:2 — {found}"]
+    assert _member_parts(leerie, tmp_path / "past", monkeypatch, 2) == [
+        "2 places of entry 0's set, every one in path order from "
+        "docs/d.md:1 to src/a.py:2",
+        f"src/b.py:2 — {found}"]
 
 
 @sweeps.needs_ts

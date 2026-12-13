@@ -28687,12 +28687,12 @@ tool-verified feedback works (the CRITIC framework, ICLR 2024).
 Leerie applies this: every worker (except the PR writer) runs inside a
 code-enforced loop (`_run_checked_loop`) where the orchestrator computes
 **deterministic structural checks** on the worker's output — file-existence,
-dependency-graph cycles, lockfile consistency, protected-path violations,
-**confidence-axis gates** — and re-invokes the worker with the check results
-as external feedback if issues are found. The feedback is mechanically
-derived (no LLM). Confidence gating (threshold 9.0 on every worker's
-schema-defined axes) is code-enforced for all workers, not just the
-implementer.
+dependency-graph cycles, lockfile consistency, protected-path violations —
+and re-invokes the worker with the check results as external feedback if
+issues are found. The feedback is mechanically derived (no LLM). A worker's
+self-reported confidence is not one of these checks: it is advisory, and
+an independent verifier gates what it claims (§8 *Self-graded confidence is
+advisory; an independent verifier gates*).
 
 The conformer loop (`_run_conformance_phase`) is the original instance of
 this pattern — it loops on observable build/lint/test signals. The generic
@@ -35078,13 +35078,15 @@ recurs everywhere in the design:
   the defect into the gating channel; it does not clear the risk).
 - The orchestrator does not trust a worker's confidence score at face
   value; it runs deterministic structural checks (file existence, graph
-  cycles, lockfile consistency) on the output **and** gates on the
-  confidence axes themselves (threshold 9.0 on every schema-defined axis).
-  Both are code-enforced: a worker that hallucinates a file path and a
-  worker that self-reports low confidence both trigger re-invocation with
-  structured feedback. The confidence gate completes the "code enforces"
-  principle — a number the model produces is still externally verified by
-  the orchestrator rather than trusted at face value. Task-file coverage is
+  cycles, lockfile consistency) on the output, and a worker that
+  hallucinates a file path or a cycle is re-invoked with structured
+  feedback. The self-score itself gates nothing, high or low: a number the
+  model produces about its own work is advisory, and the gate for what it
+  claims is an independent verifier that did not produce the artifact (§8
+  *Self-graded confidence is advisory; an independent verifier gates*). A
+  plan that passes every structural check is not re-asked for scoring
+  itself low, and one that fails a check is re-asked however high it
+  scores itself. Task-file coverage is
   the one axis this pattern doesn't fit: judging whether a task's
   referenced files are substantively addressed needs judgment, not a
   deterministic check, so it is verified by an independent LLM judge

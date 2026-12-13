@@ -140,23 +140,36 @@ def test_an_acyclic_reconciliation_is_not_respawned(
     assert leerie._schedule(result)[1] == [["a-002"], ["a-001"]]
 
 
-# --- the 9.0 confidence gate -------------------------------------------- #
+# --- a self-score gates nothing ---------------------------------------- #
 
-@pytest.mark.covers(
-    "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="DESIGN §12 says a confidence axis under 9.0 re-invokes the "
-           "worker; no check function reads an axis (see docs/TESTING.md, "
-           "'DESIGN §12 confidence gate')")
-def test_low_confidence_on_an_otherwise_clean_plan_is_an_issue(
-        leerie, tmp_path):
-    plan = {"domain": "testing", "status": "ready",
-            "subtasks": [_subtask("test-001")],
-            "confidence": {"task_understanding": 2.0,
-                           "decomposition_quality": 2.0, "basis": "b",
+def _scored_plan(score: float, files: list[str]) -> dict:
+    return {"domain": "testing", "status": "ready",
+            "subtasks": [_subtask("test-001", files_likely_touched=files)],
+            "confidence": {"task_understanding": score,
+                           "decomposition_quality": score, "basis": "b",
                            "falsifiers_tested": [],
                            "contradictions_reconciled": [],
                            "gap_to_close": {}}}
 
-    assert leerie.check_planner_output(plan, tmp_path, "testing")
+
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at")
+def test_a_self_score_neither_raises_nor_clears_a_structural_issue(
+        leerie, tmp_path):
+    """DESIGN §12 (with §8 *Self-graded confidence is advisory*): the
+    structural checks decide, and the plan's own score changes nothing. A
+    clean plan scored 2.0 is not re-asked; a plan naming a path that does
+    not exist gets the same issue whether it scores itself 2.0 or 10.0."""
+    (tmp_path / "src").mkdir()
+    clean, phantom = ["src/new.py"], ["nowhere/new.py"]
+
+    for score in (2.0, 10.0):
+        assert leerie.check_planner_output(
+            _scored_plan(score, clean), tmp_path, "testing") == []
+    low, high = (leerie.check_planner_output(
+        _scored_plan(score, phantom), tmp_path, "testing")
+        for score in (2.0, 10.0))
+    assert low == high == [
+        "PHANTOM_PATH: test-001 lists 'nowhere/new.py' in "
+        "files_likely_touched but no ancestor directory exists under the "
+        "repo root"]
