@@ -17,3 +17,14 @@ def _synthetic_runner_is_the_suites(monkeypatch):
     monkeypatch.setenv("PYTHONPATH",
                        str(Path(pytest.__file__).resolve().parents[1]),
                        prepend=os.pathsep)
+
+
+@pytest.fixture(autouse=True)
+def _no_outer_worker_git(monkeypatch):
+    """Run inside a leerie worker, PATH leads with that worker's `git`
+    wrapper (`scripts/cli-bin`). A scenario's own workers would take it for
+    the real git (`LEERIE_REAL_GIT`), and the two wrappers then exec each
+    other for ever."""
+    monkeypatch.setenv("PATH", os.pathsep.join(
+        d for d in os.environ["PATH"].split(os.pathsep)
+        if Path(d).parts[-2:] != ("scripts", "cli-bin")))

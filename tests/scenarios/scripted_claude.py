@@ -82,7 +82,7 @@ def calls(run_dir: Path) -> list[dict]:
     """Every call the stand-in answered in run `run_dir`, oldest first:
     `key`, `n` (0-based, per key), `cwd`, `prompt`, `argv`, `error`."""
     found = []
-    for log in Path(run_dir).glob(f"worktrees/.stores/*/{STATE_DIRNAME}/"
+    for log in Path(run_dir).glob(f"worktrees*/.stores/*/{STATE_DIRNAME}/"
                                   f"{LOG_NAME}"):
         found += [json.loads(line) for line in log.read_text().splitlines()]
     return sorted(found, key=lambda c: c["at"])
@@ -117,7 +117,8 @@ def git(*args):
     # As the CLI runs a Bash-tool command: through the shell prefix.
     prefix = os.environ.get("CLAUDE_CODE_SHELL_PREFIX")
     argv = [prefix, cmd] if prefix else ["bash", "-c", cmd]
-    r = subprocess.run(argv, capture_output=True, text=True)
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL)
     if r.returncode:
         raise RuntimeError(f"{cmd}: {r.stdout}{r.stderr}")
 
@@ -174,7 +175,7 @@ def main(argv):
         try:
             act(script[n])
             output = script[n]["output"]
-        except (OSError, RuntimeError) as e:
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             error = f"scripted claude: {key!r} could not act: {e}"
     with open(state / LOG_NAME, "a") as log:
         log.write(json.dumps({"at": time.time(), "key": key, "n": n,

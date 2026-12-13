@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
+from pathlib import Path
 
 import jsonschema
 import pytest
@@ -34,11 +36,12 @@ def stub(tmp_path, monkeypatch):
 
 @pytest.fixture
 def run(leerie, tmp_path, monkeypatch):
-    """A run with its own repository and a worktree of it on a branch."""
+    """A run with its own repository and a subtask tree made by leerie's
+    own `new-worktree.sh`."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     user = tmp_path / "user"
     user.mkdir()
-    init_git_repo(user, branch="main")
+    init_git_repo(user)
     st = leerie.State(tmp_path / "state", "scripted000", repo_root=user)
     st.data = {"verbosity": "quiet", "worker_count": 0,
                "repos": {os.environ["LEERIE_REPO_ALIAS"]: {
@@ -46,9 +49,12 @@ def run(leerie, tmp_path, monkeypatch):
     st.save()
     (st.run_dir / "logs").mkdir(parents=True, exist_ok=True)
     repo = leerie._ensure_run_repo(st)
-    tree = leerie._run_worktrees(st.run_dir) / "acting"
-    subprocess.run(["git", "--git-dir", str(repo), "worktree", "add", "-q",
-                    "-b", "work", str(tree), "main"], check=True)
+    subprocess.run(["git", "--git-dir", str(repo), "branch",
+                    "leerie/runs/scripted000", "main"], check=True)
+    made = asyncio.run(leerie._run_script("new-worktree.sh", "feat-001",
+                                          "scripted000", st=st))
+    assert made.returncode == 0, made.stderr
+    tree = Path(made.stdout.strip().splitlines()[-1])
     return st, tree
 
 
@@ -119,3 +125,16 @@ def test_install_refuses_an_invalid_payload_or_type(leerie, stub):
         scripted_claude.install(stub, leerie, {"pr_writer": [{"title": "t"}]})
     with pytest.raises(KeyError):
         scripted_claude.install(stub, leerie, {"no_such_worker": []})
+
+
+def test_preflights_smoke_call_is_answered_without_a_script(leerie, stub):
+    """The smoke test passes its prompt on argv and is no worker's call."""
+    scripted_claude.install(stub, leerie, {})
+    argv = leerie._contained_claude_argv(
+        schema=leerie.SMOKE_SCHEMA, allowed_tools=leerie.SMOKE_TOOLS,
+        max_turns=leerie.SMOKE_MAX_TURNS, model="haiku",
+        prompt=leerie.SMOKE_PROMPT)
+    out = subprocess.run(argv, capture_output=True, text=True, check=True,
+                         stdin=subprocess.DEVNULL).stdout
+    result = json.loads(out.splitlines()[-1])
+    assert (result["type"], result["is_error"]) == ("result", False)
