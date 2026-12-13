@@ -1428,6 +1428,7 @@ def test_the_as_written_retry_gets_only_what_is_left(leerie, e3_repo,
     async def run(argv, *, timeout, **kw):
         seen.append(timeout)
         await asyncio.sleep(0.3)
+        return 0, ""  # exits clean, writes no report
     monkeypatch.setattr(leerie, "_run_streaming", run)
     got = asyncio.run(leerie._capture_failing_test_ids(
         str(e3_repo["staging"]), CMD, st, _caps(leerie), label="t",
@@ -1467,6 +1468,7 @@ def test_the_serial_rerun_never_contradicts_the_commands_flags(
 
     async def run(argv, *, timeout, **kw):
         seen.append(list(argv))
+        return 0, ""  # exits clean, writes no report
     monkeypatch.setattr(leerie, "_run_streaming", run)
     asyncio.run(leerie._capture_failing_test_ids(
         str(e3_repo["staging"]), cmd, st, _caps(leerie), label="t",

@@ -16065,3 +16065,28 @@ re-check stub reads nothing for an empty request, as the real one does.
 still has no watch, but its round 1, handed item 0 on the judge's reading
 beside a probe with no verdict, is now rolled back on the judge's re-read
 of item 0 (its reason asserted), where before #1104 it was kept unread.
+
+## A clean run's report is the runner's answer about what it collects (#1149)
+
+A run that exits 0 and writes a readable report recording no case was read as
+"no report", so a re-drive round that changed a test file the test command's
+runner never collects was rolled back as an unmeasured dropped-case check,
+typed `broke_existing_test`. `tests/test_uncollected_test_file_is_measured.py`
+drives the real `_capture_failing_test_ids`, `_redrive_dropped_cases` and
+`_same_cases_verdicts` over real git and a real pytest, on
+`tests/test_run_written_case_base_status.py`'s `World`, whose `conftest.py`
+deselects every case under `worker/` and turns pytest's exit 5 into 0 (its
+form of `--passWithNoTests`); only `_run_streaming` is wrapped, to list the
+commands that ran, and it runs each. Pinned: a clean report of no case is a
+result (`ids`, `cases`, `passed` empty) from one run, no as-written retry,
+and the file is recorded with no cases, so a `recorded=True` read runs
+nothing; a red run (exit 5) whose report records nothing stays None and
+records nothing (#559's converse); a round that deletes a dead module and its
+test and changes an uncollected test file drops `[]`; the commit's own form
+runs only files whose start form passed a case, and a dropped case of such a
+file is still found; both forms collecting no case agree (True); and an
+unmeasured check is `unchecked_existing_test`, never `broke_existing_test`.
+Five of the six fail on the pre-fix code; the red-run pin passes on both.
+`tests/test_bstar_confirm.py`'s two `_run_streaming` stubs now return
+`_run_streaming`'s `(rc, tail)` contract, since `_capture_failing_test_ids`
+reads the exit code.
