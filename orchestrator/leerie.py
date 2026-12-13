@@ -61025,6 +61025,16 @@ def _measurement_budget(records: Iterable[dict], files: int | None,
     return min(budget, float(ceiling))
 
 
+def _measurement_bounds(caps: dict) -> tuple[float, float]:
+    """(floor, ceiling) of every measurement budget (`_measurement_budget`):
+    the budget of a command with no record, and the most leerie allows."""
+    floor = float(caps.get("measurement_budget_floor_sec")
+                  or DEFAULT_CAPS["measurement_budget_floor_sec"])
+    ceiling = float(caps.get("measurement_budget_max_sec")
+                    or DEFAULT_CAPS["measurement_budget_max_sec"])
+    return floor, max(floor, ceiling)
+
+
 def _measurement_need(records: Iterable[dict], files: int | None,
                       spent: float) -> int:
     """What a run that timed out at the ceiling would need: the headroom
@@ -63219,10 +63229,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     store = st.data.setdefault("blt_results", {}) if memo else {}
     timeouts = st.data.setdefault("blt_timeouts", {}) if memo else {}
     durations = st.data.setdefault("blt_durations", {})
-    floor = float(caps.get("measurement_budget_floor_sec")
-                  or DEFAULT_CAPS["measurement_budget_floor_sec"])
-    ceiling = max(floor, float(caps.get("measurement_budget_max_sec")
-                               or DEFAULT_CAPS["measurement_budget_max_sec"]))
+    floor, ceiling = _measurement_bounds(caps)
     installed = False
     deps_ok = True
     dirty = False
@@ -63390,10 +63397,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # Keyed without the budget: the record keeps the one it spent, and
         # serves every budget no larger (DESIGN §9 *A timeout is no
         # verdict*).
-        to_key = hashlib.sha256((
-            f"{axis}\x00{run_cmd}\x00{tree_sha}"
-            + (f"\x00{json.dumps(sorted(ci_env.items()))}" if ci_env else "")
-        ).encode()).hexdigest()[:32]
+        to_key = _blt_memo_key(axis, run_cmd, tree_sha or "", ci_env)
         spent = (timeouts.get(to_key) or {}).get("timeout_sec")
         if (memo and tree_sha and deps_ok and spent is not None
                 and int(spent) >= int(budget)):
@@ -116197,8 +116201,13 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
 
     Returns and persists (`settled_by_execution[sid]`) `{verdict, why,
     commands, dirty}`; `verdict` is `pass` (every command passed and the
-    tracked tree is unchanged), `fail`, `environment_limit`, or `none`
-    (nothing to run, or the worktree was dirty before it ran). Output is
+    tracked tree is unchanged), `fail`, `environment_limit`, `unmeasured`
+    (a command hit its budget, or timed out on this commit under a budget
+    no smaller, so no command failed and one has no verdict), or `none`
+    (nothing to run, or the worktree was dirty before it ran). Each
+    command's budget is its own recorded time (`_measurement_budget`, axis
+    `verify`), and a B* rerun that times out is no verdict (DESIGN §8 *A
+    verify command that hits its time budget is no verdict*). Output is
     logged, never interpreted."""
     record: dict = {"verdict": "none", "why": "", "commands": [],
                     "dirty": []}
@@ -116253,8 +116262,9 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         blt = resolve_blt(st.repo_root)
     except Exception:
         blt = {}
-    timeout = float(caps.get("worker_timeout_sec")
-                    or DEFAULT_CAPS["worker_timeout_sec"])
+    floor, ceiling = _measurement_bounds(caps)
+    durations = st.data.setdefault("blt_durations", {})
+    timeouts = st.data.setdefault("blt_timeouts", {})
     mem = int(caps.get("worker_memory_max_bytes") or 0)
     pids = int(caps.get("worker_pids_max") or 0)
     name_sid = _CGROUP_NAME_UNSAFE_RE.sub("_", sid)
@@ -116367,6 +116377,24 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                             f"{runs_red} run(s) — read, not run")
                         verdict = "fail"
                         break
+                    # Its budget is its own recorded time, and a commit it
+                    # timed out on under a budget no smaller is not run
+                    # again (DESIGN §8 *A verify command that hits its time
+                    # budget is no verdict*).
+                    family = durations.setdefault(
+                        _duration_family("verify", shlex.join(argv), env), [])
+                    budget = _measurement_budget(family, None, floor, ceiling)
+                    to_key = (_blt_memo_key("verify", shlex.join(argv), sha,
+                                            env) if sha else "")
+                    spent = (timeouts.get(to_key) or {}).get("timeout_sec")
+                    if spent is not None and int(spent) >= int(budget):
+                        cmd["unmeasured"] = {"reason": "timed_out",
+                                             "budget_sec": int(spent)}
+                        log(f"  {sid}: `{shlex.join(argv)[:120]}` timed out "
+                            f"on {sha[:12]} under a {int(spent)}s budget, at "
+                            f"least the {int(budget)}s its recorded runs "
+                            "give — not re-running")
+                        break
                     check = _axis_ci_check(st, shlex.join(argv), env)
                     if check is not None:
                         # As the gate's CI job runs it: its own
@@ -116376,9 +116404,26 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                                           f"settle-exec-{sid}")
                     runs: list[dict] = []
                     t_first = time.monotonic()
-                    runs.append(await _once(argv, timeout))
+                    runs.append(await _once(argv, budget))
                     first_sec = round(time.monotonic() - t_first, 3)
                     _take(cmd, runs[-1])
+                    timed_out = (bool(runs[-1].get("timed_out"))
+                                 and not cmd["passed"]
+                                 and not cmd["environment_limit"])
+                    if timed_out or isinstance(runs[-1].get("rc"), int):
+                        family.append({"sec": first_sec, "files": None,
+                                       "timed_out": timed_out})
+                        st.save()
+                    if timed_out:
+                        # No verdict, so nothing for B* to confirm: the
+                        # same command on this commit under this budget
+                        # would time out again.
+                        cmd["unmeasured"] = {"reason": "timed_out",
+                                             "budget_sec": int(budget)}
+                        if to_key:
+                            timeouts[to_key] = {"timeout_sec": int(budget)}
+                            st.save()
+                        break
                     if cmd["passed"] and sha:
                         # Green on its first run, on a committed tree it
                         # left unchanged: the command's result on this
@@ -116410,7 +116455,11 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                                          _runs=runs) -> set[str] | None:
                             try:
                                 _runs.append(
-                                    await _once(_a, min(timeout, left)))
+                                    await _once(_a, min(budget, left)))
+                                if _runs[-1].get("timed_out"):
+                                    # No verdict: it never confirms a red.
+                                    _c["attempts"] += 1
+                                    return None
                                 _take(_c, _runs[-1])
                             except Exception as e:
                                 # Never a rerun's verdict: it ends the
@@ -116465,6 +116514,9 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                 if not cmd["passed"]:
                     verdict = "fail"
                     break
+            if record["commands"] and record["commands"][-1].get(
+                    "unmeasured") and verdict == "pass":
+                verdict = "unmeasured"
         except ForbiddenByTask as e:
             verdict = "none"
             record["why"] = f"a verify command was not run — {e}"
@@ -116488,6 +116540,9 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
             f"`{shlex.join(last['argv'])}` "
             + ("was killed by its cgroup at the measured ceiling"
                if verdict == "environment_limit" else
+               "timed out under its "
+               f"{last['unmeasured']['budget_sec']}s budget — not measured"
+               if verdict == "unmeasured" else
                f"exited {last['rc']} on {last['attempts']} run(s)"))
     log(f"  {sid}: settle by execution — {verdict}: {record['why']}")
     return _done()
@@ -116759,9 +116814,10 @@ async def _settle_nothing_to_change(
 
     (a) Its `verify` argvs run on HEAD (`_settle_by_execution`; `executed`
     reuses a pass this settle already made). An `environment_limit` settles
-    `unconverged`. A failure re-drives with the command and its output tail
-    — once: a no-op its commands refute again after that re-drive settles
-    `unconverged` (`no_op_refuted`).
+    `unconverged`; an `unmeasured` one failed nothing, so (b) decides. A
+    failure re-drives with the command and its output tail — once: a no-op
+    its commands refute again after that re-drive settles `unconverged`
+    (`no_op_refuted`).
     (b) Nothing failed: the base-tree-only `satisfied_probe` judges its
     criteria on HEAD, shown the implementer's per-criterion evidence
     (`_no_op_claim_evidence`) as a claim to check. `satisfied` settles
@@ -116793,7 +116849,7 @@ async def _settle_nothing_to_change(
             return _settle_unconverged(
                 st, sid, "environment_limit: " + ex["why"],
                 previous_status="blocked", kind="environment_limit"), ""
-        if ex["verdict"] != "pass":
+        if ex["verdict"] not in ("pass", "unmeasured"):
             if ex["verdict"] == "fail" and _no_op_verify_failed_before(
                     prev, st, sid):
                 return _settle_unconverged(
@@ -116803,6 +116859,10 @@ async def _settle_nothing_to_change(
                     previous_status="blocked", kind="no_op_refuted"), ""
             return None, ("not settled on evidence: "
                           + _execution_blocker(ex))
+    # An `unmeasured` execution failed nothing and decided nothing: the
+    # claim rests on the probe, as with no verify argv (DESIGN §8 *A verify
+    # command that hits its time budget is no verdict*).
+    passed = ex is not None and ex["verdict"] == "pass"
     out: dict = {}
     claimed = _no_op_claim_evidence(res, worktree)
     drop = await _probe_criteria_satisfied_on_head(
@@ -116836,7 +116896,7 @@ async def _settle_nothing_to_change(
     log(f"  {sid}: nothing to change"
         + (f", and the run shows why — {by} changed its surface" if landed
            else ", and the base already carries it")
-        + (", its verify commands pass," if ex is not None else ",")
+        + (", its verify commands pass," if passed else ",")
         + (" and they decide every criterion the satisfied-probe could not "
            "check (it found no gap)" if by_execution else
            " and the satisfied-probe finds its criteria met on HEAD")
@@ -116853,8 +116913,10 @@ async def _settle_nothing_to_change(
                                           for c in claimed)
     if by_execution:
         record["decided_by"] = "execution"
-    if ex is not None:
+    if passed:
         record["executed"] = [shlex.join(c["argv"]) for c in ex["commands"]]
+    elif ex is not None:
+        record["verify_unmeasured"] = ex["why"]
     return _settle_already_satisfied(
         sid, record, st,
         summary=(f"nothing to change: {by} already delivered this "

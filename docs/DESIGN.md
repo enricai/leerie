@@ -24176,6 +24176,37 @@ unrun declared command with no `verify` argv — is re-driven from the
 shared budget (§13) and settles `unconverged` when the budget is spent. A command killed by its cgroup at the measured ceiling is
 `environment_limit` and settles `unconverged` without a re-drive (§6).
 
+**A verify command that hits its time budget is no verdict.** *Built
+2026-12-13 (#1156; found by a live run's telemetry audit).* A settle's run
+of a `verify` command is a measurement of a repository command like any
+axis run, so it follows §9 *A timeout is no verdict* and *A measurement's
+budget is its own command's recorded time*. Before this, a run that timed
+out was "not passed", so it was a `fail`; its B\* reruns ran under what was
+left of the confirm budget, shorter than the run that had already timed
+out, and their timeouts "confirmed" the red. Measured (0.113.286, a
+TypeScript repository): a test subtask's `verify` command was the
+repository's whole test run with coverage. It timed out four times on one
+unchanged commit (90-minute runs, 30-minute confirms), each pair recorded
+as a confirmed fail. The subtask was blocked and re-driven, and about 5 h
+of runs measured nothing, while the eight modules' own tests passed.
+**Invariant: a settle's run of a verify command that hits its time budget
+is unmeasured, never a fail.** The command's record says `unmeasured:
+{reason: timed_out, budget_sec}`, and no B\* rerun starts from it. A B\*
+rerun of a measured red that times out gives no verdict. The settle's
+verdict is `unmeasured` when no command failed and one was unmeasured. Each
+command's budget is the one its own recorded runs give, under the `verify`
+axis, never the worker ceiling. A timed-out run is recorded beside the
+axes' (`blt_timeouts`), keyed by the command, its environment and the
+commit, so the same command is never run again on that commit under a
+budget no larger than the one it timed out under. An `unmeasured` settle is
+no evidence either way. In a no-op settle nothing failed, so the
+satisfied-probe decides (*A no-op the base already carries*, step b), as it
+does for a subtask with no `verify` argv. Anywhere else the claim is
+unbacked and re-driven, and the re-drive's settle on the same commit is
+served from the timeout record. A command that could not be started, or
+that its cgroup killed below the measured ceiling, is still a failure:
+this rule is about the time budget.
+
 Benched (E4/d4, the same 22 cases): execution with the verification-only
 or own-commits rule made 0 false settles; its 4 misses (`e163`, `e165`,
 `e78`, `e90`) were all re-drives of work that was in fact met, which
@@ -32958,8 +32989,12 @@ time budget has not failed and has not passed: the tree was never judged.
 The result is recorded unmeasured — `measured: False`, `passed: None`, a
 typed `timed_out` reason carrying the budget that was spent — and is never
 encoded as a verdict (`measured: True`, `passed: False`). No reader infers
-a timeout from summary text; every reader judges by the typed field. Four
-consequences hold for every axis, in every tree and for every project:
+a timeout from summary text; every reader judges by the typed field. The
+rule is the same for every measurement leerie makes of a repository's
+command: an axis, and a settle's `verify` command (§8 *Settled by
+execution*), whose B\* rerun that times out is no verdict either and
+confirms nothing. Four consequences hold for every axis, in every tree and
+for every project:
 
 - the same command is never re-run unchanged on the same tree under a
   budget it already timed out under (it would spend the budget again and
