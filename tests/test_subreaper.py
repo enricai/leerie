@@ -114,7 +114,7 @@ def test_zombie_reaper_reaps_an_orphaned_child(leerie):
 
 def test_reaper_is_wired_into_orchestrate(leerie):
     """The reaper only helps if `_orchestrate()` actually spawns AND cancels it
-    (mirroring `_memory_sampler`'s lifecycle). Source-pin the wiring so a
+    in its `finally`. Source-pin the wiring so a
     refactor can't silently drop it — the fix is inert without this."""
     import inspect
 
@@ -122,7 +122,7 @@ def test_reaper_is_wired_into_orchestrate(leerie):
     assert "_zombie_reaper()" in src, (
         "_orchestrate() must spawn _zombie_reaper() as a background task")
     assert "reaper_task = asyncio.create_task" in src, (
-        "reaper task must be created like sampler_task")
+        "reaper task must be created as a background task")
     assert "reaper_task.cancel()" in src, (
         "reaper task must be cancelled in _orchestrate()'s finally")
 

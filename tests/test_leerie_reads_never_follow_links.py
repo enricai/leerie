@@ -530,6 +530,10 @@ _SYSTEM = {
     # A worker descendant's start time, from `/proc/<pid>/stat` (DESIGN §6
     # *A reaped descendant is the process that was observed*).
     "_proc_start_time",
+    # The event loop's thread's scheduler state and wait channel, from
+    # `/proc/self/task/<tid>/` (DESIGN §14 *A stopped event loop is recorded
+    # from outside it*).
+    "_thread_kernel_state",
 }
 _OPERATOR = {
     # A file the operator named: `--answers`, host settings, a task file

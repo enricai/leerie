@@ -1,11 +1,11 @@
 """Bounded wall-clock regression test for `_orchestrate()`'s `finally` block
 (leerie:32599-32660).
 
-`_orchestrate()` starts `sampler_task` (`_memory_sampler`) and `reaper_task`
+`_orchestrate()` starts the `_loop_watch` thread and `reaper_task`
 (`_zombie_reaper`) before `_run_phases`, and — when
 `--dangerously-force-strict-output` is active — a `_StrictOutputProxy`. All
-three are torn down in the `finally`: the two tasks are cancelled and
-awaited, and the proxy's `stop()` is called (`_pool.shutdown(wait=False,
+three are torn down in the `finally`: the thread is stopped and joined, the
+task is cancelled and awaited, and the proxy's `stop()` is called (`_pool.shutdown(wait=False,
 cancel_futures=True)`). Nothing previously exercised this under an
 adversarial slow-coroutine condition with a wall-clock assertion — a `while
 True: await asyncio.sleep(interval)` background task that swallowed
@@ -13,7 +13,7 @@ True: await asyncio.sleep(interval)` background task that swallowed
 BaseException:`) would hang `_orchestrate()` forever on every run, and no
 test would catch it.
 
-Both real background coroutines are replaced with test doubles that sleep
+The real background coroutine is replaced with a test double that sleeps
 far longer than the wall-clock ceiling below, so a hang shows up as an
 actual timeout rather than being masked by a short default `interval_sec`.
 """
@@ -22,15 +22,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
 # `_orchestrate()`'s finally must always return well inside this many seconds
-# whether `_run_phases` completes normally or raises -- the sampler/reaper
-# tasks sleep for far longer than this, so only prompt cancellation makes
-# the ceiling achievable.
+# whether `_run_phases` completes normally or raises -- the reaper double
+# sleeps for far longer than this, so only prompt cancellation (and a
+# prompt stop of the loop-watch thread) makes the ceiling achievable.
 _CEILING_SEC = 5.0
 
 # A hard multiple of the ceiling used as a SIGALRM backstop (see
@@ -62,7 +63,7 @@ def _hard_timeout(seconds: int):
 
 
 def _make_slow_forever(entered: list):
-    """Builds a stand-in for `_memory_sampler` / `_zombie_reaper`: sleeps far
+    """Builds a stand-in for `_zombie_reaper`: sleeps far
     past the ceiling, so only a real `.cancel()` + await lets `_orchestrate()`
     return in time. Appends to `entered` right before the first sleep so the
     caller can assert the double actually started running (and was caught
@@ -99,24 +100,33 @@ def _reset_strict_proxy(leerie):
 
 
 def _patched(leerie, monkeypatch) -> list:
-    """Installs the sampler/reaper doubles and returns the shared `entered`
-    list so callers can assert both doubles actually ran before being
-    cancelled."""
+    """Installs the reaper double and returns the shared `entered` list so
+    callers can assert the double actually ran before being cancelled."""
     entered: list = []
-    monkeypatch.setattr(leerie, "_memory_sampler", _make_slow_forever(entered))
     monkeypatch.setattr(leerie, "_zombie_reaper", _make_slow_forever(entered))
     return entered
 
 
 async def _yield_to_background_tasks() -> None:
     """Stand-in body for a stubbed `_run_phases`: gives the event loop a few
-    turns so `sampler_task`/`reaper_task` (scheduled but not yet run at the
+    turns so `reaper_task` (scheduled but not yet run at the
     point `_run_phases` is awaited) actually enter their loop and reach
     `asyncio.sleep(9999)` before `_orchestrate()`'s `finally` cancels them.
     Real `_run_phases` awaits many things internally, so this mirrors that
     rather than special-casing the test."""
     for _ in range(5):
         await asyncio.sleep(0)
+
+
+def _st(tmp_path) -> SimpleNamespace:
+    """What `_loop_watch` reads of the run: its directory and state."""
+    return SimpleNamespace(run_dir=tmp_path, data={})
+
+
+def _assert_watch_stopped() -> None:
+    assert not [t for t in threading.enumerate()
+                if t.name == "leerie-loop-watch"], (
+        "_orchestrate() returned with its loop-watch thread still running")
 
 
 def _run_bounded(coro) -> float:
@@ -130,7 +140,8 @@ def _run_bounded(coro) -> float:
     except TimeoutError:
         pytest.fail(
             f"_orchestrate() did not return within {_HARD_TIMEOUT_SEC}s -- "
-            f"sampler/reaper/proxy cancellation is hanging")
+            f"loop-watch/reaper/proxy teardown is hanging")
+    _assert_watch_stopped()
     return time.monotonic() - start
 
 
@@ -144,9 +155,10 @@ def _run_bounded_expect_raise(coro, exc_type) -> float:
     except TimeoutError:
         pytest.fail(
             f"_orchestrate() did not propagate {exc_type.__name__} within "
-            f"{_HARD_TIMEOUT_SEC}s -- sampler/reaper/proxy cancellation is "
+            f"{_HARD_TIMEOUT_SEC}s -- loop-watch/reaper/proxy teardown is "
             f"hanging")
     except exc_type:
+        _assert_watch_stopped()
         return time.monotonic() - start
     else:
         pytest.fail(f"expected {exc_type.__name__} to propagate")
@@ -162,16 +174,16 @@ def test_orchestrate_returns_promptly_when_run_phases_succeeds(
     monkeypatch.setattr(leerie, "_run_phases", _ok)
 
     elapsed = _run_bounded(leerie._orchestrate(
-        _args(), _caps(leerie), tmp_path, SimpleNamespace(),
+        _args(), _caps(leerie), tmp_path, _st(tmp_path),
         "both", "quiet", {}, {}))
 
-    assert entered, ("sampler/reaper doubles never entered their sleep -- "
+    assert entered, ("reaper double never entered its sleep -- "
                      "cancelled before the event loop scheduled them, so "
                      "this run proves nothing about their cancellation "
                      "handling")
     assert elapsed < _CEILING_SEC, (
         f"_orchestrate() took {elapsed:.2f}s to return after a normal "
-        f"_run_phases completion -- sampler/reaper cancellation is hanging")
+        f"_run_phases completion -- loop-watch/reaper teardown is hanging")
 
 
 def test_orchestrate_returns_promptly_when_run_phases_raises(
@@ -185,16 +197,16 @@ def test_orchestrate_returns_promptly_when_run_phases_raises(
     monkeypatch.setattr(leerie, "_run_phases", _boom)
 
     elapsed = _run_bounded_expect_raise(leerie._orchestrate(
-        _args(), _caps(leerie), tmp_path, SimpleNamespace(),
+        _args(), _caps(leerie), tmp_path, _st(tmp_path),
         "both", "quiet", {}, {}), leerie.WorkerError)
 
-    assert entered, ("sampler/reaper doubles never entered their sleep -- "
+    assert entered, ("reaper double never entered its sleep -- "
                      "cancelled before the event loop scheduled them, so "
                      "this run proves nothing about their cancellation "
                      "handling")
     assert elapsed < _CEILING_SEC, (
         f"_orchestrate() took {elapsed:.2f}s to propagate a _run_phases "
-        f"exception -- sampler/reaper cancellation is hanging")
+        f"exception -- loop-watch/reaper teardown is hanging")
 
 
 def test_orchestrate_stops_strict_proxy_promptly_on_success(
@@ -212,9 +224,9 @@ def test_orchestrate_stops_strict_proxy_promptly_on_success(
     elapsed = _run_bounded(leerie._orchestrate(
         _args(dangerously_force_strict_output=True),
         _caps(leerie, force_strict_output=True, max_parallel=2), tmp_path,
-        SimpleNamespace(), "both", "quiet", {}, {}))
+        _st(tmp_path), "both", "quiet", {}, {}))
 
-    assert entered, "sampler/reaper doubles never entered their sleep"
+    assert entered, "reaper double never entered its sleep"
     assert elapsed < _CEILING_SEC, (
         f"_orchestrate() took {elapsed:.2f}s to return with "
         f"force_strict_output=True -- _StrictOutputProxy.stop() is hanging")
@@ -235,10 +247,10 @@ def test_orchestrate_stops_strict_proxy_promptly_on_raise(
     elapsed = _run_bounded_expect_raise(leerie._orchestrate(
         _args(dangerously_force_strict_output=True),
         _caps(leerie, force_strict_output=True, max_parallel=2),
-        tmp_path, SimpleNamespace(), "both", "quiet", {}, {}),
+        tmp_path, _st(tmp_path), "both", "quiet", {}, {}),
         leerie.WorkerError)
 
-    assert entered, "sampler/reaper doubles never entered their sleep"
+    assert entered, "reaper double never entered its sleep"
     assert elapsed < _CEILING_SEC, (
         f"_orchestrate() took {elapsed:.2f}s to propagate a _run_phases "
         f"exception with force_strict_output=True -- proxy teardown is "
