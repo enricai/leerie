@@ -99,6 +99,7 @@ def test_the_marker_keeps_the_real_reader(leerie):
 
 # --- the gate --------------------------------------------------------------
 
+@pytest.mark.covers("cap:confirm_psi_cpu_max")
 def test_gate_waits_until_pressure_drops(leerie):
     clock = _Clock()
     readings = iter([90.0, 70.0, 39.9])
@@ -109,6 +110,7 @@ def test_gate_waits_until_pressure_drops(leerie):
                  "readable": True}
 
 
+@pytest.mark.covers("cap:confirm_gate_wait_sec")
 def test_gate_times_out_after_max_wait(leerie):
     clock = _Clock()
     g = asyncio.run(leerie._confirm_gate(
@@ -146,6 +148,7 @@ def _runners(base_sets, final_sets, calls, clock=None, cost=0.0):
     return run_base, run_final
 
 
+@pytest.mark.covers("cap:confirm_pairs")
 def test_deterministic_regression_is_new_with_interleaved_pairs(leerie):
     calls = []
     b, f = _runners([set()] * 3, [{"t::x"}] * 3, calls)
@@ -258,6 +261,7 @@ def test_mixed_candidates_split_per_id(leerie):
     assert v["new"] == ["a"] and v["resource_affected"] == ["b"]
 
 
+@pytest.mark.covers("cap:confirm_pairs_escalated")
 def test_gate_timeout_escalates_to_five_pairs(leerie):
     clock = _Clock()
     calls = []
@@ -359,6 +363,7 @@ def test_a_capture_timeout_never_logs_the_argv(leerie, e3_repo, capsys):
     assert secret not in said, "the argv reached the log"
 
 
+@pytest.mark.covers("cap:confirm_budget_sec")
 def test_budget_bounds_the_confirm(leerie):
     """Each rerun costs 400 s of a 1800 s budget: pairs are cut short, and
     each rerun gets the budget left. Without `seen_failing` a shortfall is

@@ -192,6 +192,8 @@ def _unconfined_runner(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_run_streaming", run)
 
 
+@pytest.mark.covers("cap:measurement_budget_max_sec")
+@pytest.mark.covers("cap:measurement_budget_floor_sec")
 @pytest.mark.usefixtures("_unconfined_runner")
 def test_a_timeout_is_followed_by_one_run_that_can_finish(leerie, repo, st,
                                                           monkeypatch):

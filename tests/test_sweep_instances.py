@@ -226,6 +226,7 @@ def test_each_file_with_instances_is_a_derived_item(leerie, tmp_path):
     assert again == items
 
 
+@pytest.mark.covers("cap:sweep_max_instances")
 @needs_ts
 def test_the_classifier_check_sends_back_empty_broad_and_unknown_sweeps(
         leerie, tmp_path):

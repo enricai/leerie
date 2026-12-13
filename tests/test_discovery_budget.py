@@ -169,6 +169,7 @@ def _discover(leerie, hub, **caps):
         log_path=hub["st"].run_dir / "t.log", label="t", clock=hub["clock"]))
 
 
+@pytest.mark.covers("cap:confirm_intermittent_repeats")
 def test_hub_file_gets_every_repeat_on_fewer_files(leerie, hub):
     """Durations already measured (the final run's report), the rerun cost
     not yet: discovery calibrates two chunks (1 and 2 files, 19 s) to fit

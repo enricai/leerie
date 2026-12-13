@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import json
 
-import jsonschema
 import pytest
 
 
@@ -48,6 +47,7 @@ _VALID = {
 def _call_claude_p(leerie, tmp_path, monkeypatch, payload):
     """Run the real `claude_p` over a stand-in CLI that, like the real one,
     emits `structured_output` only for output matching `--json-schema`."""
+    jsonschema = pytest.importorskip("jsonschema")
     argvs: list[list[str]] = []
 
     async def fake_invoke(cmd, *args, **kwargs):

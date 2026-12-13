@@ -3,7 +3,8 @@
 The caps an existing test already drives to the limit carry their
 `covers("cap:...")` mark there (`acceptance_repair_rounds`,
 `acceptance_rewrite_rounds`, `set_audit_samples`, `falsifier_samples`,
-`tree_build_backoff_sec`); this file holds the rest. Each sets the cap to a
+`tree_build_backoff_sec`, `acceptance_intermittent_repeats`,
+`sweep_max_instances`); this file holds the rest. Each sets the cap to a
 non-default value, so a hardcoded default fails it."""
 from __future__ import annotations
 
@@ -13,32 +14,9 @@ import json
 import pytest
 
 from tests import test_acceptance_gate as gate
-from tests import test_acceptance_held_case_intermittent as held
 from tests import test_delivery_checklist as checklist
 from tests import test_delivery_judge_uninspected as packs
 from tests import test_sweep_instances as sweeps
-
-
-@pytest.mark.covers("cap:acceptance_intermittent_repeats")
-def test_a_passing_held_case_is_rerun_exactly_the_capped_number_of_times(
-        leerie, tmp_path, monkeypatch):
-    async def no_wait(caps, **_kw):
-        return {"waited_sec": 0.0, "timed_out": False, "psi": 0.0,
-                "readable": True}
-    monkeypatch.setattr(leerie, "_confirm_gate", no_wait)
-    repo, own = held._repo(tmp_path)
-    st = held._st(leerie, tmp_path, repo, own)
-    marker = held._Counter(st.run_dir, "runs")
-    # Would first fail on run 6: beyond the first run plus 3 reruns.
-    s_, _cid = held._set(leerie, st, repo, marker, held._base_for("PPPPPF"))
-    res = held._evaluate(
-        leerie, st, repo, [s_],
-        held._caps(leerie, acceptance_intermittent_repeats=3))
-    assert marker.read_text() == "4"
-    assert res["passed"] is True
-    assert res["discovery"]["repeats_required"] == 3
-    assert res["discovery"]["repeats_run"] == 3
-    assert res["discovery"]["found"] == []
 
 
 @pytest.mark.covers("cap:acceptance_sets")
@@ -119,10 +97,9 @@ def test_a_set_past_the_member_cap_reaches_the_judge_unlisted_and_never_met(
 
 
 @sweeps.needs_ts
-@pytest.mark.covers("cap:sweep_max_instances", "cap:sweep_max_files")
-@pytest.mark.parametrize("cap", ["sweep_max_instances", "sweep_max_files"])
+@pytest.mark.covers("cap:sweep_max_files")
 def test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed(
-        leerie, tmp_path, monkeypatch, cap):
+        leerie, tmp_path, monkeypatch):
     from tests.test_phase_classify_satisfied_or_preserve import (
         EFFORTS, MODELS, _caps, _minimal_state)
     st = _minimal_state(leerie, tmp_path)
@@ -130,8 +107,7 @@ def test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed(
     st.data["planning_worktree"] = str(tree)
     spec = sweeps.UI_SWEEP
     got = leerie._sweep_enumerate_cached(tree, spec, None)
-    sizes = {"sweep_max_instances": len(got["instances"]),
-             "sweep_max_files": len(got["files"])}
+    instances, files = len(got["instances"]), len(got["files"])
     base = sweeps._d1_covered()
     item = {**base["required_items"][0], "parts": [spec["part"]]}
     wide = {**item, "sweeps": [spec]}
@@ -148,20 +124,16 @@ def test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed(
     monkeypatch.setattr(leerie, "claude_p", fake)
 
     # Exactly at the limit the sweep is accepted; one under, it is not.
-    assert sizes[cap] > 0
+    assert files > 0
     result = {"required_items": [wide]}
-    assert leerie._sweep_issues(result, tree, {cap: sizes[cap]}) == []
-    limit = sizes[cap] - 1
+    assert leerie._sweep_issues(result, tree, {"sweep_max_files": files}) == []
+    limit = files - 1
     asyncio.run(leerie.phase_classify(
-        "translate the UI", st, {**_caps(leerie), cap: limit}, False,
+        "translate the UI", st, {**_caps(leerie), "sweep_max_files": limit}, False,
         MODELS, EFFORTS))
     assert len(prompts) == 2
     assert "SWEEP_TOO_BROAD: required_items[0].sweeps[0]" in prompts[1]
-    limits = {"sweep_max_instances": leerie.DEFAULT_CAPS["sweep_max_instances"],
-              "sweep_max_files": leerie.DEFAULT_CAPS["sweep_max_files"],
-              cap: limit}
-    assert (f"{sizes['sweep_max_instances']} instance(s) in "
-            f"{sizes['sweep_max_files']} file(s) (limits "
-            f"{limits['sweep_max_instances']} / "
-            f"{limits['sweep_max_files']})") in prompts[1]
+    assert (f"{instances} instance(s) in {files} file(s) (limits "
+            f"{leerie.DEFAULT_CAPS['sweep_max_instances']} / {limit})"
+            ) in prompts[1]
     assert st.data["required_items"] == [narrowed]

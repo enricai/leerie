@@ -16251,7 +16251,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 
 | Entry | Tests |
 | --- | --- |
-| `cap:max_total_workers` | `tests/test_cap_behaviour_budget.py::test_the_call_past_the_ceiling_aborts_through_worker_error_handlers` |
+| `cap:max_total_workers` | `tests/test_acceptance_gate.py::test_budget_exhaustion_cancels_the_other_writers`<br>`tests/test_acceptance_gate.py::test_writer_budget_exhaustion_propagates` |
 | `cap:decompose_budget_share` | `tests/test_decompose_budget_share.py::test_decomposition_stops_before_starving_execution_budget` |
 | `cap:delivery_judge_budget_share` | `tests/test_delivery_judge_budget_share.py::test_the_judge_stops_at_its_share_and_the_fixing_rounds_keep_the_rest` |
 | `cap:max_parallel` | `tests/test_recursive_decompose_parallel.py::TestConcurrentDecomposition::test_concurrency_bounded_by_max_parallel` |
@@ -16262,28 +16262,28 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:completeness_retry_rounds` | `tests/test_cap_behaviour_redrive.py::test_completeness_redrives_stop_at_their_cap_and_block` |
 | `cap:subtask_redrive_rounds` | `tests/test_redrive_budget.py::test_exhausted_subtask_is_unconverged_after_exactly_the_cap` |
 | `cap:redrive_budget_sec` | `tests/test_redrive_budget.py::test_spent_run_budget_stops_every_redrive` |
-| `cap:clean_tree_reasks` | `tests/test_cap_behaviour_reasks.py::test_clean_tree_reasks_follow_the_cap`<br>`tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
+| `cap:clean_tree_reasks` | `tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
 | `cap:merge_check_reasks` | `tests/test_cap_behaviour_reasks.py::test_merge_check_reasks_follow_the_cap_then_roll_back`<br>`tests/test_round_worker_fixes_its_merge_checks.py::test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back` |
 | `cap:commit_breach_reasks` | `tests/test_cap_behaviour_reasks.py::test_commit_breach_reasks_follow_the_cap_then_roll_back`<br>`tests/test_redrive_commit_decided_breach.py::test_a_leak_kept_is_rolled_back_with_nothing_measured` |
 | `cap:withheld_probe_reasks` | `tests/test_cap_behaviour_reasks.py::test_withheld_probe_reasks_follow_the_cap_then_end_no_change`<br>`tests/test_withheld_defect_reasked.py::test_a_reask_that_still_withholds_ends_on_the_bound` |
 | `cap:untried_target_reasks` | `tests/test_cap_behaviour_reasks.py::test_untried_target_reasks_follow_the_cap_then_hand_the_target_back`<br>`tests/test_redrive_untried_targets.py::test_an_untried_defect_is_reasked_then_handed_to_the_next_group` |
-| `cap:delivery_judge_crash_retries` | `tests/test_cap_behaviour_reasks.py::test_delivery_judge_crash_retries_follow_the_cap_then_unknown`<br>`tests/test_round14_delivery_verdicts.py::test_a_final_judge_that_fails_any_way_reads_nothing` |
-| `cap:confirm_psi_cpu_max` | `tests/test_cap_behaviour_measurement.py::test_pressure_at_the_limit_waits_and_just_below_it_does_not` |
-| `cap:confirm_gate_wait_sec` | `tests/test_cap_behaviour_measurement.py::test_the_gate_gives_up_at_its_wait_ceiling` |
-| `cap:confirm_pairs` | `tests/test_cap_behaviour_measurement.py::test_a_quiet_host_runs_exactly_confirm_pairs` |
-| `cap:confirm_pairs_escalated` | `tests/test_cap_behaviour_measurement.py::test_a_gate_that_times_out_runs_the_escalated_pairs` |
-| `cap:confirm_budget_sec` | `tests/test_cap_behaviour_measurement.py::test_the_confirm_stops_where_its_budget_is_spent` |
-| `cap:confirm_intermittent_repeats` | `tests/test_cap_behaviour_measurement.py::test_discovery_reruns_the_coupled_file_that_many_times`<br>`tests/test_cap_behaviour_measurement.py::test_zero_repeats_turns_discovery_off` |
-| `cap:acceptance_intermittent_repeats` | `tests/test_cap_behaviour_delivery.py::test_a_passing_held_case_is_rerun_exactly_the_capped_number_of_times` |
-| `cap:deps_install_retries` | `tests/test_cap_behaviour_measurement.py::test_a_broken_install_is_attempted_once_plus_its_retries`<br>`tests/test_ensure_worktree_deps.py::test_a_failing_install_is_retried_a_bounded_number_of_times` |
+| `cap:delivery_judge_crash_retries` | `tests/test_round14_delivery_verdicts.py::test_a_final_judge_that_fails_any_way_reads_nothing` |
+| `cap:confirm_psi_cpu_max` | `tests/test_bstar_confirm.py::test_gate_waits_until_pressure_drops` |
+| `cap:confirm_gate_wait_sec` | `tests/test_bstar_confirm.py::test_gate_times_out_after_max_wait` |
+| `cap:confirm_pairs` | `tests/test_bstar_confirm.py::test_deterministic_regression_is_new_with_interleaved_pairs` |
+| `cap:confirm_pairs_escalated` | `tests/test_bstar_confirm.py::test_gate_timeout_escalates_to_five_pairs` |
+| `cap:confirm_budget_sec` | `tests/test_bstar_confirm.py::test_budget_bounds_the_confirm` |
+| `cap:confirm_intermittent_repeats` | `tests/test_discovery_budget.py::test_hub_file_gets_every_repeat_on_fewer_files` |
+| `cap:acceptance_intermittent_repeats` | `tests/test_redundant_command_identity.py::test_held_out_discovery_repeats_are_asked_for` |
+| `cap:deps_install_retries` | `tests/test_ensure_worktree_deps.py::test_a_failing_install_is_retried_a_bounded_number_of_times` |
 | `cap:tree_build_backoff_sec` | `tests/test_acceptance_unmeasured_resume.py::test_the_backoff_doubles_between_attempts` |
 | `cap:judgment_check_rounds` | `tests/test_cap_behaviour_planning.py::test_classification_still_wrong_after_the_rounds_dies` |
 | `cap:planner_check_rounds` | `tests/test_cap_behaviour_planning.py::test_planner_rounds_are_spent_then_it_proceeds_with_warnings` |
 | `cap:implementer_confidence_retries` | `tests/test_declared_commands_executed.py::test_unexecuted_declared_command_blocks_after_redrive` |
 | `cap:planner_samples` | `tests/test_cap_behaviour_planning.py::test_planner_draws_that_many_samples_per_domain` |
 | `cap:worker_timeout_sec` | `tests/test_cap_behaviour_worker.py::test_a_worker_past_the_timeout_is_stopped`<br>`tests/test_cap_behaviour_worker.py::test_the_worker_is_started_with_the_resolved_timeout` |
-| `cap:measurement_budget_floor_sec` | `tests/test_cap_behaviour_measurement.py::test_a_quick_run_never_lowers_the_budget_below_the_floor` |
-| `cap:measurement_budget_max_sec` | `tests/test_cap_behaviour_measurement.py::test_a_slow_run_never_raises_the_budget_past_the_ceiling` |
+| `cap:measurement_budget_floor_sec` | `tests/test_measurement_budget_from_durations.py::test_a_timeout_is_followed_by_one_run_that_can_finish` |
+| `cap:measurement_budget_max_sec` | `tests/test_measurement_budget_from_durations.py::test_a_timeout_is_followed_by_one_run_that_can_finish` |
 | `cap:acceptance_sets` | `tests/test_cap_behaviour_delivery.py::test_the_phase_writes_the_capped_number_of_sets` |
 | `cap:acceptance_repair_rounds` | `tests/test_acceptance_gate.py::test_repair_rounds_follow_the_cap` |
 | `cap:acceptance_rewrite_rounds` | `tests/test_acceptance_set_audit.py::test_a_set_at_the_rewrite_cap_is_left_alone`<br>`tests/test_acceptance_set_audit.py::test_a_still_passing_retry_discards_the_set`<br>`tests/test_acceptance_set_audit.py::test_the_retry_is_bounded_by_the_rewrite_cap` |
@@ -16291,12 +16291,12 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:applicability_samples` | `tests/test_cap_behaviour_planning.py::test_not_applicable_needs_that_many_agreeing_samples`<br>`tests/test_cap_behaviour_planning.py::test_the_last_sample_inside_the_count_can_overrule` |
 | `cap:forbidden_command_samples` | `tests/test_forbidden_commands.py::test_a_forbid_one_sample_types_is_kept_and_an_invented_one_dropped`<br>`tests/test_forbidden_commands.py::test_zero_samples_leaves_the_classifier_draw_alone` |
 | `cap:d1_pack_items` | `tests/test_cap_behaviour_delivery.py::test_no_judge_call_asks_more_items_than_the_pack_cap` |
-| `cap:sweep_max_instances` | `tests/test_cap_behaviour_delivery.py::test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed` |
+| `cap:sweep_max_instances` | `tests/test_sweep_instances.py::test_the_classifier_check_sends_back_empty_broad_and_unknown_sweeps` |
 | `cap:sweep_max_files` | `tests/test_cap_behaviour_delivery.py::test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed` |
 | `cap:delivery_set_members` | `tests/test_cap_behaviour_delivery.py::test_a_set_past_the_member_cap_reaches_the_judge_unlisted_and_never_met` |
 | `cap:falsifier_samples` | `tests/test_delivery_detection.py::TestRunDeliveryDetection::test_falsifier_confirms_and_unmet_final_is_written`<br>`tests/test_delivery_detection.py::TestRunDeliveryDetection::test_nothing_confirmed_means_met` |
-| `cap:integration_repair_rounds` | `tests/test_cap_behaviour_reasks.py::test_integration_repair_rounds_follow_the_cap_then_back_out`<br>`tests/test_integration_repair_loop.py::test_exhausted_rounds_back_out` |
-| `cap:integrator_crash_retries` | `tests/test_cap_behaviour_reasks.py::test_integrator_crash_retries_follow_the_cap_then_back_out`<br>`tests/test_integrate_wave_judge_gate.py::test_integrator_crash_every_time_backs_out_and_the_wave_continues` |
+| `cap:integration_repair_rounds` | `tests/test_integration_repair_loop.py::test_exhausted_rounds_back_out` |
+| `cap:integrator_crash_retries` | `tests/test_integrate_wave_judge_gate.py::test_integrator_crash_every_time_backs_out_and_the_wave_continues` |
 | `cap:overlap_extra_waves` | `tests/test_schedule_overlap.py::test_cap_bounds_extra_waves_largest_overlap_first` |
 | `cap:ci_coverage_epsilon_pct` | `tests/test_cap_behaviour_measurement.py::test_the_coverage_ratchet_fires_only_past_epsilon` |
 | `cap:coverage_uncovered_share` | `tests/test_coverage_redrive.py::test_below_threshold_is_not_redriven`<br>`tests/test_coverage_redrive.py::test_spent_budget_lists_untested_and_never_unconverges` |
@@ -16317,7 +16317,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:decompose_max_depth` | `tests/test_recursive_decompose.py::test_recursive_decompose_depth_cap` |
 | `cap:decompose_fit_threshold` | `tests/test_cap_behaviour_planning.py::test_a_score_under_the_threshold_is_split` |
 | `cap:decompose_noprogress_rounds` | `tests/test_recursive_decompose.py::test_recursive_decompose_noprogress_guard` |
-| `cap:subfile_split_max_span` | `tests/test_cap_behaviour_planning.py::test_a_file_over_the_span_cap_is_tiled_within_it` |
+| `cap:subfile_split_max_span` | `tests/test_recursive_decompose.py::test_peel_end_to_end_dense_file_tiles` |
 | `cap:token_probe_cache_sec` | `tests/test_cap_behaviour_worker.py::test_a_token_probe_is_reused_within_the_cache_window` |
 
 ### Schemas

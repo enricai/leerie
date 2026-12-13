@@ -3,7 +3,8 @@
 Each test drives the path that reads the cap, reaches it, and asserts the
 outcome. Caps already executed by an older test are marked there instead:
 `decompose_max_depth` and `decompose_noprogress_rounds` in
-test_recursive_decompose.py, `forbidden_command_samples` in
+test_recursive_decompose.py (as is `subfile_split_max_span`),
+`forbidden_command_samples` in
 test_forbidden_commands.py.
 """
 from __future__ import annotations
@@ -251,29 +252,3 @@ def test_a_score_under_the_threshold_is_split(
         _caps(leerie, decompose_fit_threshold=threshold), parent, score)
     assert n == splits
     assert [x["id"] for x in leaves] == (["p-1"] if splits else ["p"])
-
-
-@pytest.mark.covers("cap:subfile_split_max_span")
-@pytest.mark.parametrize("span", [300, 700])
-def test_a_file_over_the_span_cap_is_tiled_within_it(leerie, tmp_path, span):
-    (tmp_path / "big.txt").write_text("line\n" * 1500)
-    subtask = {"id": "feat-001", "title": "t", "success_criteria_seed": "c",
-               "files_likely_touched": ["big.txt"], "change_shape": "sweep",
-               "independent_sites": True, "sweep_sites": ["line"]}
-    st = _decompose_state(leerie, tmp_path)
-
-    async def run():
-        return await leerie._recursive_decompose(
-            {**subtask, "owned_region": {"file": "big.txt", "start": 1,
-                                         "end": 1500}},
-            0, st, _caps(leerie, subfile_split_max_span=span), {}, {},
-            tmp_path)
-
-    leaves = asyncio.run(run())
-    spans = sorted((x["owned_region"]["start"], x["owned_region"]["end"])
-                   for x in leaves)
-    assert all(end - start + 1 <= span for start, end in spans)
-    assert [n for s, e in spans for n in range(s, e + 1)] == list(
-        range(1, 1501))
-    assert len(leaves) == -(-1500 // span)
-    assert st.data["worker_count"] == 0

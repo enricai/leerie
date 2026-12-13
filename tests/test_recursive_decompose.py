@@ -974,6 +974,7 @@ def test_peel_unit_single_file_declines(leerie, tmp_path):
     assert leerie._peel_oversized_file(parent, tmp_path, 700, 8) == []
 
 
+@pytest.mark.covers("cap:subfile_split_max_span")
 def test_peel_end_to_end_dense_file_tiles(leerie, tmp_path):
     """Full _recursive_decompose on the impl+test shape: the dense file peels
     then tiles into region leaves; the test file survives as its own leaf.
