@@ -13461,6 +13461,39 @@ refused item is an unknown row listed under `delivery_judge_unknown`, and
 waiting in `_slot` (2 tests fail), the contract pack's refusal raised again
 (1), the pre-judge dropping `partial` (1), final detection dropping it (1).
 
+## An item's checklist is bounded and its members fixed per commit
+
+`tests/test_delivery_checklist_bounded.py` (4 tests) pins DESIGN §8 *An
+item's judgment is bounded and its unit stable, whatever its sets hold* and
+*An item's members are fixed once per commit* (#1141, #1139). It drives the
+real `_delivery_enumeration` and the real `_delivery_judge_unmet` over a real
+git tree whose diff adds 200 one-line hunks, far past `delivery_set_members`
+(54). Only `claude_p` is scripted.
+- `test_an_items_entries_are_bounded_whatever_its_hunks`: the item has at
+  most 54 member entries, every one of the 200 hunks is in exactly one
+  entry's places (`_delivery_entry_places`), and a second enumeration of the
+  same tree is equal. On main it listed 200 entries.
+- `test_a_large_item_is_judged_in_bounded_calls_and_met`: the gate's first
+  sample asks at most ceil(55 / 20) = 3 judge calls and the item is met in
+  one sample. On main it asked 10, one per 20 hunks.
+- `test_a_reread_of_the_same_commit_lists_the_kept_members`: the first read
+  keeps the enumerator's sets under the commit in `delivery_enumerations`; a
+  second read of that commit makes no enumerator call, so the stub's
+  different second reading never reaches the item, and it carries every
+  group entry's answer (asking the declared entry alone, in one call); a new
+  commit asks again.
+- `test_a_decision_in_a_groups_later_hunk_is_the_groups`: a decision whose
+  `at` is the group's last hunk breaks it (`_delivery_breaks`), and one on a
+  base line no hunk holds is set aside.
+Mutation: grouping disabled (`_delivery_bounded_members` returning its input)
+fails all 4; the per-commit reuse disabled fails the re-read test; a group's
+places cut to its first in `_delivery_breaks` fails the decision test; the
+group left out of `_delivery_entry_key` fails the re-read test.
+`tests/test_delivery_checklist.py` and
+`tests/test_member_entry_answered_by_its_own_file.py` pin the group entry's
+shape and its answering by a citation in any of its places, in place of the
+retired "too many to list; left to a person" entry.
+
 ## A read costs what changed, and a refused read keeps what it reached
 
 `tests/test_delivery_entry_answers_carried.py` (10 tests) pins DESIGN §8
@@ -13854,9 +13887,11 @@ the guard from what the real `_delivery_enumeration` emits: every entry with
 a place in the test file (an added hunk, a search hit, a listed member with
 and without a line) is answered `ok` by a citation of its own lines that as
 evidence verifies nothing, a fabricated quote there stays `absent`, and the
-declared parts, the other file's hunk and an `unlisted` set's entries keep
-`test_outside_case` / `test_passes_on_base`. All three fail on origin/main
-and with `_delivery_entry_place`'s member branch returning None.
+declared parts and the other file's hunk keep `test_outside_case` /
+`test_passes_on_base`, and with the sets past the cap (`cap=0`) a group entry
+is answered `ok` exactly when one of its places is the test file (#1141).
+All three fail on origin/main and with `_delivery_entry_places`'s member
+branch returning no place.
 `test_a_member_is_answered_only_in_its_own_repository` pins the place's
 repository at several repositories (IMPLEMENTATION *Stage 3* *The `repo`
 field*): two repositories of a workspace hold the same run-written test file,

@@ -220,53 +220,56 @@ def test_the_judge_is_handed_the_checklist_and_its_members(
     assert details[0].get("not_inspected") is True
 
 
-def test_a_set_past_the_cap_is_one_entry_no_verdict_answers(leerie,
-                                                            tmp_path):
+def test_a_set_past_the_cap_is_grouped_into_entries_a_verdict_answers(
+        leerie, tmp_path):
     """An item whose sets hold more than `delivery_set_members` members is
-    not listed whole (it could not be answered in one sample, and could
-    outgrow the prompt): its set is one `unlisted` entry, a met answering
-    every index is still not met, a part on that entry is dropped, and the
-    item is uninspected (ends `unknown`) — never an unmet vote."""
+    listed in groups (DESIGN §8 *An item's judgment is bounded and its unit
+    stable, whatever its sets hold*): consecutive members, in path order,
+    are one entry, so the item fits the cap and can still be met — a part
+    citing one of the group's places answers it."""
     tree = _sender_tree(tmp_path)
     lists = {4: leerie._delivery_checklist(ITEM)}
     raw = {"sets": [{"item_index": 4, "checklist_index": 0, "set": "senders",
                      "members": [], "searches": [{"regex": r"send\(",
                                                   "pathspec": ""}]}]}
-    # Three files match (src/a.py, src/b.py, docs/d.md): under a cap of 3
-    # they are listed, past a cap of 2 they are not.
+    # Three files match (docs/d.md, src/a.py, src/b.py): under a cap of 3
+    # they are a member each; under 2, runs of two in path order.
     assert len(leerie._delivery_enumeration(raw, tree, lists, cap=3)[4]) == 3
     got = leerie._delivery_enumeration(raw, tree, lists, cap=2)
-    assert got == {4: [{"member_of": 0, "unlisted": 3}]}
+    assert got == {4: [
+        {"member_of": 0, "group": [{"path": "docs/d.md", "line": 1},
+                                   {"path": "src/a.py", "line": 2}],
+         "place": ""},
+        {"member_of": 0, "path": "src/b.py", "line": 2,
+         "place": "matches the search /send\\(/"}]}, got
     checklist = leerie._delivery_checklist(ITEM, got[4])
-    assert checklist[2]["unlisted"] is True and checklist[2]["member_of"] == 0
+    assert [e.get("group") is not None for e in checklist] == [
+        False, False, True, False]
+    assert checklist[2]["part"] == ("2 places of entry 0's set, every one in "
+                                    "path order from docs/d.md:1 to "
+                                    "src/a.py:2")
     entry = leerie._delivery_item_entry({**ITEM, "item": ITEM["item"]}, 4,
                                         checklist)
-    assert entry["checklist"][2]["unlisted"] is True
+    # The prompt names the group, never its places one by one.
+    assert "group" not in entry["checklist"][2]
+    # A citation in the group's second place answers the group.
+    a_cite = {"path": "src/a.py", "line_start": 2, "line_end": 2,
+              "quote": "send(url)"}
+    assert leerie._delivery_entry_places(checklist[2]) == [
+        (None, "docs/d.md", 1, sys.maxsize),
+        (None, "src/a.py", 1, sys.maxsize)]
+    assert leerie._delivery_entry_cite_status(
+        a_cite, checklist[2], tree, "", {}) == "ok"
     every = {"item_index": 4, "met": True, "evidence": "e",
-             "parts": [_part(0), _part(1), _part(2)]}
-    assert leerie._delivery_verdict_check(every, tree, "", {}, checklist) == (
-        "unverified", "checklist_unanswered")
-    lists = {4: checklist}
+             "parts": [_part(0), _part(1),
+                       {**_part(2), "cites": [a_cite]},
+                       {**_part(3), "cites": [
+                           {"path": "src/b.py", "line_start": 2,
+                            "line_end": 2, "quote": "return send(other)"}]}]}
     smp = leerie._delivery_screen_sample({"verdicts": [every]}, tree, "", {},
-                                         lists)
-    assert smp["verdicts"][0]["met"] is False
-    assert smp["verdicts"][0]["rejected"] == "checklist_unanswered"
-    assert leerie._delivery_uninspected(smp, [4], lists) == [4]
-    # A part shown unmet on a declared entry is still a finding, kept on
-    # the verdict; the entries it does not answer leave the item
-    # uninspected.
-    found = {**every, "met": False, "parts": [_part(0, "unmet")]}
-    smp = leerie._delivery_screen_sample({"verdicts": [found]}, tree, "", {},
-                                         lists)
-    assert leerie._delivery_uninspected(smp, [4], lists) == [4]
-    assert leerie._delivery_has_unmet_part(smp["verdicts"][0]) is True
-    # One answering the unlisted entry is dropped: none of its members was
-    # shown, so it is no unmet vote; the item is uninspected.
-    on_unlisted = {**every, "met": False, "parts": [_part(2, "unmet")]}
-    smp = leerie._delivery_screen_sample({"verdicts": [on_unlisted]}, tree,
-                                         "", {}, lists)
-    assert smp["verdicts"][0]["parts"] == []
-    assert leerie._delivery_uninspected(smp, [4], lists) == [4]
+                                         {4: checklist})
+    assert smp["verdicts"][0]["met"] is True, smp
+    assert leerie._delivery_uninspected(smp, [4], {4: checklist}) == []
 
 
 def test_a_search_lists_each_file_once(leerie, tmp_path):
@@ -281,8 +284,11 @@ def test_a_search_lists_each_file_once(leerie, tmp_path):
         ("src/a.py", 2), ("src/b.py", 2), ("src/many.py", 1)]
 
 
-def test_the_cap_counts_an_items_sets_together_largest_unlisted_first(
+def test_the_cap_counts_an_items_sets_together_in_one_run_size(
         leerie, tmp_path):
+    """Every set of an item shares the cap, cut by one run size: the
+    smallest that brings the item within it. A set no larger than that
+    size stays a member per entry."""
     tree = _sender_tree(tmp_path)
     lists = {4: leerie._delivery_checklist(ITEM)}
     raw = {"sets": [
@@ -291,13 +297,14 @@ def test_the_cap_counts_an_items_sets_together_largest_unlisted_first(
         {"item_index": 4, "checklist_index": 1, "set": "copies",
          "members": [{"path": "src/c.py", "line": 1, "place": "c"}],
          "searches": []}]}
-    # 3 + 1 members fit a cap of 4; under 3 the larger set (3) goes, and
-    # its one entry plus the other's member fit.
+    # 3 + 1 members fit a cap of 4; under 3, runs of 2: the senders are a
+    # group and a member, the copy stays a member.
     assert len(leerie._delivery_enumeration(raw, tree, lists, cap=4)[4]) == 4
     got = leerie._delivery_enumeration(raw, tree, lists, cap=3)[4]
-    assert got == [{"member_of": 1, "path": "src/c.py", "line": 1,
-                    "place": "c"},
-                   {"member_of": 0, "unlisted": 3}]
+    assert [(m["member_of"], len(m.get("group") or [m])) for m in got] == [
+        (0, 2), (0, 1), (1, 1)], got
+    assert got[2] == {"member_of": 1, "path": "src/c.py", "line": 1,
+                      "place": "c"}
 
 
 def test_malformed_enumerator_fields_are_skipped(leerie, tmp_path):
@@ -507,7 +514,7 @@ def test_a_cut_set_costs_one_member_toward_the_cap(leerie, tmp_path,
                                                    monkeypatch):
     """A set whose search the bound cut is one entry, and costs one toward
     `delivery_set_members`: with it, a second set that alone fits the cap
-    no longer does, and is not listed either."""
+    no longer does, and is grouped to fit beside it."""
     tree = _sender_tree(tmp_path)
     item = {"item": "two sets", "parts": ["first set", "second set"]}
     lists = {4: leerie._delivery_checklist(item)}
@@ -521,9 +528,9 @@ def test_a_cut_set_costs_one_member_toward_the_cap(leerie, tmp_path,
          "searches": [{"regex": "cut_me", "pathspec": "src/"}]},
         {"item_index": 4, "checklist_index": 1, "set": "senders",
          "members": [], "searches": [{"regex": r"send\(", "pathspec": ""}]}]}
-    got = leerie._delivery_enumeration(raw, tree, lists, cap=3)
-    assert got == {4: [{"member_of": 0, "unlisted": 0, "unmeasured": True},
-                       {"member_of": 1, "unlisted": 3}]}, got
+    got = leerie._delivery_enumeration(raw, tree, lists, cap=3)[4]
+    assert got[-1] == {"member_of": 0, "unlisted": 0, "unmeasured": True}
+    assert [len(m.get("group") or [m]) for m in got[:-1]] == [2, 1], got
     alone = leerie._delivery_enumeration({"sets": raw["sets"][1:]}, tree,
                                          lists, cap=3)
     assert len(alone[4]) == 3 and all("path" in m for m in alone[4]), alone

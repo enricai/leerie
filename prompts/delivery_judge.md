@@ -145,9 +145,15 @@ judged.
   `unmet` one does not end the others, and the item's verdict is decided
   from every call's answers together, so say `met: true` when every
   entry shown is met.
-- An entry marked `unlisted` is a set too large to list here. Do not
-  answer it or search it out: no answer to it counts, so the item cannot
-  be `met`. Still answer the item's other entries; an `unmet` one counts.
+- An entry marked `unlisted` is a set whose members could not be found
+  here (a search that did not finish). Do not answer it or search it out:
+  no answer to it counts, so the item cannot be `met`. Still answer the
+  item's other entries; an `unmet` one counts.
+- An entry may name a run of places ("N places of entry J's set, every
+  one in path order from A to B"): the set is large, so its places are
+  asked together. Answer the entry for every place in that run — `unmet`
+  when any one of them is not handled — and cite the places you rely on;
+  for a run of added lines, list the decisions of every hunk in it.
 - An entry this tree cannot decide — the wording of a pull request,
   how the run was carried out, what someone will do later — is
   `not_inspected`, never `met`: say in `requirement` what it would take.

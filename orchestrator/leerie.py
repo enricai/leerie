@@ -480,15 +480,15 @@ DEFAULT_CAPS = {
     # file with hits becomes one derived required item.
     "sweep_max_instances": 500,
     "sweep_max_files": 80,
-    # Members one item's enumerated sets may list into its delivery-judge
-    # checklist, all its sets together (DESIGN §8 *An item with a listed
-    # set is judged alone, and a set too large to list is left to a
-    # person*). An item with members is judged alone, and a
-    # judge spends at least a turn per member within a budget of 30 + 6 per
-    # item, stopped at 90: 90 - 30 - 6 = 54 is what one item alone can be
-    # answered on. Unbounded, a list can also outgrow the prompt, which
-    # fails the call. Past this the item's largest sets are not listed: each
-    # is one entry no verdict answers, so the item is never met.
+    # Member entries one item's enumerated sets make in its delivery-judge
+    # checklist, all its sets together, run additions included (DESIGN §8
+    # *An item with a listed set is judged alone, on a checklist whose size
+    # code bounds*, *An item's judgment is bounded and its unit stable*).
+    # An item with members is judged alone, and a judge spends at least a
+    # turn per entry within a budget of 30 + 6 per item, stopped at 90:
+    # 90 - 30 - 6 = 54 is what one item alone can be answered on. Past this
+    # each set is cut into runs of one common size, each run one entry
+    # (`_delivery_bounded_members`), so the entries never outgrow it.
     "delivery_set_members": 54,
     # Independent `falsifier` samples per judged required item on the final
     # tree (DESIGN §8 *Delivery detection*): the item is unmet when any one
@@ -905,6 +905,11 @@ STATE_FIELDS = (
     # entry's answer is carried to a read whose lines it rests on did not
     # change*).
     "delivery_entry_answers",
+    # delivery_enumerations: {commit (`_epoch_key`): {item index: {item,
+    # sets}}} — the `delivery_enumerator`'s sets for an item, kept per
+    # commit so every later read of that commit lists the same members
+    # (DESIGN §8 *An item's members are fixed once per commit*).
+    "delivery_enumerations",
     # declared_unrun_warnings: per-sid record of declared runs_commands an
     # empty_handoff-rescued subtask never executed. The rescue settles
     # complete (blocking would strand the kept commits — see the rescue
@@ -70608,41 +70613,47 @@ def _delivery_entry_cite_status(cite: dict, entry: dict | None,
     """One citation's status as a part's answer to its checklist `entry`
     (DESIGN §8 *A part's citation of the hunk its own entry lists locates
     code too*, *So does a part's citation of the file its own member entry
-    lists*): a citation inside the place its entry lists
-    (`_delivery_entry_place`), in the entry's repository, shows the very code the entry asks about, so
-    it is checked for its file, lines and content only — `ok` when
+    lists*): a citation inside one of the places its entry lists
+    (`_delivery_entry_places`), in that place's repository, shows the very
+    code the entry asks about, so it is checked for its file, lines and content only — `ok` when
     `_delivery_cite_located` says so. Every other citation is
     `_verify_delivery_cite`'s, the base-status rule included (#612, #891:
     a hunk, or a member, in a run-written test file outside a base-failing
     case was otherwise unanswerable, asked again every round)."""
-    place = _delivery_entry_place(entry)
-    if place is not None:
-        s = _delivery_cite_span(cite, tree)
-        if (s is not None and s[0] == place[0]
-                and cite.get("repo") == entry.get("repo")
-                and s[1] <= place[2] and s[2] >= place[1]
-                and _delivery_cite_located(cite, tree, record, cache)[0]
-                == "ok"):
-            return "ok"
+    places = _delivery_entry_places(entry)
+    s = _delivery_cite_span(cite, tree) if places else None
+    if (s is not None and any(
+            s[0] == path and cite.get("repo") == repo
+            and s[1] <= hi and s[2] >= lo for repo, path, lo, hi in places)
+            and _delivery_cite_located(cite, tree, record, cache)[0]
+            == "ok"):
+        return "ok"
     return _verify_delivery_cite(cite, tree, record, cache)
 
 
-def _delivery_entry_place(entry: dict | None) -> tuple[str, int, int] | None:
-    """`(path, lo, hi)`, the lines checklist `entry` lists (DESIGN §8 *So
-    does a part's citation of the file its own member entry lists*): an
-    `addition` hunk's `line`–`end`, a set member's whole file — a member is
-    a place in it, and the line that shows it handled need not be the one
-    a search first matched. None for an entry with no place: a declared
-    part, an `unlisted` set's entry, an empty `path`."""
-    if not isinstance(entry, dict) or entry.get("unlisted"):
-        return None
-    path = str(entry.get("path") or "")
-    if not path:
-        return None
-    if entry.get("addition"):
-        lo = entry.get("line") or 0
-        return path, lo, entry.get("end") or lo
-    return (path, 1, sys.maxsize) if "member_of" in entry else None
+def _delivery_entry_places(entry: dict | None
+                           ) -> list[tuple[str | None, str, int, int]]:
+    """`(repo, path, lo, hi)` of each place checklist `entry` lists (DESIGN
+    §8 *So does a part's citation of the file its own member entry lists*,
+    *An item's judgment is bounded and its unit stable*): an `addition`
+    hunk's `line`–`end`, a set member's whole file — a member is a place in
+    it, and the line that shows it handled need not be the one a search
+    first matched — one per member of a `group` entry, else the entry's
+    own. Empty for an entry with no place: a declared part, an `unlisted`
+    set's entry, an empty `path`."""
+    if (not isinstance(entry, dict) or entry.get("unlisted")
+            or "member_of" not in entry):
+        return []
+    out: list[tuple[str | None, str, int, int]] = []
+    for m in entry.get("group") or [entry]:
+        path = str(m.get("path") or "")
+        if not path:
+            continue
+        lo = m.get("line") or 0
+        out.append((m.get("repo"), path, lo, m.get("end") or lo)
+                   if entry.get("addition") else
+                   (m.get("repo"), path, 1, sys.maxsize))
+    return out
 
 
 def _delivery_part_entry(p: object, entries: object) -> dict | None:
@@ -70929,8 +70940,8 @@ def _checklist_unanswered(v: dict, entries: int | list[dict]) -> list[int]:
     """The entries of a verdict's item checklist that no part of `v`
     answers by `checklist_index` (DESIGN §8 *An item is judged on its
     declared parts*). `entries` is the checklist (`_delivery_checklist`)
-    or its length. An `unlisted` entry — a set too large to list — is
-    never answered. Typed integers only."""
+    or its length. An `unlisted` entry — a set whose search did not
+    finish — is never answered. Typed integers only."""
     answered = {p.get("checklist_index") for p in v.get("parts") or []
                 if isinstance(p, dict)
                 and isinstance(p.get("checklist_index"), int)
@@ -71185,10 +71196,9 @@ def _delivery_screen_sample(sample: dict, tree: str | Path, record: str,
         unlisted = {j for j, e in enumerate(entries)
                     if isinstance(e, dict) and e.get("unlisted")}
         if unlisted and isinstance(v.get("parts"), list):
-            # No verdict answers a set too large to list, met or unmet: its
-            # members were never shown (DESIGN §8 *An item with a listed
-            # set is judged alone, and a set too large to list is left to a
-            # person*).
+            # No verdict answers a set whose search did not finish, met or
+            # unmet: its members are unknown and were never shown (DESIGN §8
+            # *… a set it quantifies over is listed before it is judged*).
             v = {**v, "parts": [
                 p for p in v["parts"] if not (
                     isinstance(p, dict)
@@ -71472,9 +71482,10 @@ def _delivery_breaks(part: dict, entry: dict, tree: str | Path,
     `entry` (DESIGN §8 *A decision the fix adds is decided by code from
     typed facts*), before any is confirmed. None (the part answers
     nothing) without a `decisions` list, or when a decision's `at` does
-    not verify `ok`. A decision is the hunk's when its `at` shares a line
-    with `entry`'s `line`–`end` on its path; one whose `at` shares none is
-    set aside. One break `{rule, path, at, excluded}` per kept decision and
+    not verify `ok`. A decision is the entry's when its `at` shares a line
+    with one of its hunks (`_delivery_entry_places`: a group entry holds
+    several) on its path; one whose `at` shares none is set aside. One
+    break `{rule, path, at, excluded}` per kept decision and
     rule it breaks, on a violation a citation shows: `defensive` when an
     `excluded_by` cite verifies `ok` at lines outside the decision's own
     `at` lines (code that rules the case out; `excluded` lists those
@@ -71489,12 +71500,10 @@ def _delivery_breaks(part: dict, entry: dict, tree: str | Path,
     decisions = part.get("decisions")
     if not isinstance(decisions, list):
         return None
-    path = str(entry.get("path") or "")
-    lo = entry.get("line") or 0
-    hi = entry.get("end") or lo
-    hunks = [(str(e.get("path") or ""), e.get("line") or 0,
-              e.get("end") or e.get("line") or 0)
-             for e in added if isinstance(e, dict) and e.get("addition")]
+    places = [(p, lo, hi) for _, p, lo, hi in _delivery_entry_places(entry)]
+    hunks = [(p, lo, hi) for e in added
+             if isinstance(e, dict) and e.get("addition")
+             for _, p, lo, hi in _delivery_entry_places(e)]
     task = _delivery_cite_norm(texts)
 
     # These citations locate code; whether a run-written case is evidence
@@ -71523,9 +71532,10 @@ def _delivery_breaks(part: dict, entry: dict, tree: str | Path,
         span = _delivery_cite_span(at, tree)
         if span is None or not ok(at):
             return None
-        if span[0] != path or span[1] > hi or span[2] < lo:
+        if not any(span[0] == p and span[1] <= hi and span[2] >= lo
+                   for p, lo, hi in places):
             continue
-        _, a0, a1 = span
+        path, a0, a1 = span
         excluded = []
         for c in d.get("excluded_by") or []:
             s = _delivery_cite_span(c, tree)
@@ -71691,8 +71701,9 @@ def _delivery_break_prompt(brk: dict, entry: dict, tree: str | Path,
 
     rel = brk["path"]
     a0, a1 = brk["at"]
-    lo = entry.get("line") or a0
-    hi = entry.get("end") or lo
+    # The hunk the decision is in: of a group, the one its lines overlap.
+    lo, hi = next(((lo, hi) for _, p, lo, hi in _delivery_entry_places(entry)
+                   if p == rel and lo <= a1 and hi >= a0), (a0, a1))
     out = ["RULE\n" + DELIVERY_BREAK_RULES[brk["rule"]],
            "HUNK (lines this change added)\n"
            + block(rel, lo, hi, DELIVERY_BREAK_HUNK_LINES, (a0, a1)),
@@ -71828,11 +71839,13 @@ def _delivery_merge_entries(prev: dict | None, new: dict | None,
 def _delivery_entry_key(entry: dict) -> str:
     """A hunk entry's identity across reads (DESIGN §8 *An entry's answer
     is carried to a read whose lines it rests on did not change*): its
-    repository, path and added lines, the declared entry its set belongs
-    to and whether code decides it. Typed fields only."""
+    repository, path and added lines — a group's, each of its hunks' — the
+    declared entry its set belongs to and whether code decides it. Typed
+    fields only."""
     return json.dumps([entry.get("repo"), entry.get("path"),
                        entry.get("line"), entry.get("end"),
-                       entry.get("member_of"), bool(entry.get("decisions"))])
+                       entry.get("member_of"), bool(entry.get("decisions"))]
+                      + ([entry["group"]] if entry.get("group") else []))
 
 
 def _delivery_part_spans(node: object) -> Iterator[dict]:
@@ -71856,8 +71869,8 @@ def _delivery_entry_basis(parts: list[dict], entry: dict, tree: str | Path,
     """What a hunk entry's answer `parts` rests on, on `tree`'s HEAD, as
     one digest (DESIGN §8 *An entry's answer is carried to a read whose
     lines it rests on did not change*): the entry's identity and the text
-    of its added lines; for every citation any part holds
-    (`_delivery_part_spans`), its status as an answer to the entry
+    of its added lines (every hunk's, for a group); for every citation any
+    part holds (`_delivery_part_spans`), its status as an answer to the entry
     (`_delivery_entry_cite_status`: the record, a run-written case's base
     status, a TASK quote) and, when it names file lines, their path, range
     and text. None when the entry's lines or a cited range cannot be read
@@ -71865,14 +71878,14 @@ def _delivery_entry_basis(parts: list[dict], entry: dict, tree: str | Path,
     item's or the judge's wording."""
     if not entry.get("addition"):
         return None
-    scope, memo = _cite_scope({"repo": entry.get("repo")}, tree, cache)
-    text = _delivery_head_text(scope, str(entry.get("path") or ""), memo)
-    lo = entry.get("line") or 0
-    hi = entry.get("end") or lo
-    lines = text.split("\n") if text is not None else []
-    if not 1 <= lo <= hi <= len(lines):
-        return None
-    got: list = [_delivery_entry_key(entry), lines[lo - 1:hi]]
+    got: list = [_delivery_entry_key(entry)]
+    for repo, path, lo, hi in _delivery_entry_places(entry):
+        scope, memo = _cite_scope({"repo": repo}, tree, cache)
+        text = _delivery_head_text(scope, path, memo)
+        lines = text.split("\n") if text is not None else []
+        if not 1 <= lo <= hi <= len(lines):
+            return None
+        got.append(lines[lo - 1:hi])
     for c in _delivery_part_spans(parts):
         row: list = [c.get("repo"), c.get("path"),
                      _delivery_entry_cite_status(c, entry, tree, record,
@@ -72974,7 +72987,10 @@ def _delivery_checklist(item: dict, members: list[dict] | None = None
     member's with `member_of` (the entry its set belongs to) and `path`,
     `line` — a hunk of the run's own diff also `addition: true` and `end`,
     and `decisions: true` when code decides it from the judge's listed
-    decisions (`_delivery_enumeration`, `_delivery_decide_hunk`)."""
+    decisions (`_delivery_enumeration`, `_delivery_decide_hunk`). A group
+    of members (DESIGN §8 *An item's judgment is bounded and its unit
+    stable*) is one entry with `group`, its members' places, and a part
+    naming its count and its first and last place, never every place."""
     declared = [p for p in item.get("parts") or []
                 if isinstance(p, str) and p.strip()]
     outcome = set(_test_outcome_parts(item))
@@ -72983,31 +72999,88 @@ def _delivery_checklist(item: dict, members: list[dict] | None = None
         return []
     out = [{"checklist_index": j, "part": p}
            for j, p in enumerate(own or [str(item.get("item") or "")])]
+
+    def label(m: dict) -> str:
+        return (_repo_path_label(m.get("repo"), m["path"])
+                + (f":{m['line']}" if m.get("line") else "")
+                + (f"–{m['end']}" if m.get("end", 0) > m.get("line", 0)
+                   else ""))
+
     for m in members or []:
-        if m.get("unlisted") or m.get("unmeasured"):
-            # A set too large to list (`delivery_set_members`), or one whose
-            # search did not finish (`_delivery_grep`): one entry no verdict
-            # can answer, so the item cannot be met on it.
+        flags = {**({"addition": True} if m.get("addition") else {}),
+                 **({"decisions": True} if m.get("decisions") else {})}
+        if m.get("unmeasured"):
+            # A set whose search did not finish (`_delivery_grep`): its
+            # members are unknown, so one entry no verdict can answer, and
+            # the item cannot be met on it.
             out.append({"checklist_index": len(out),
                         "part": (f"entry {m['member_of']}'s set — a search "
                                  "for its members did not finish; left to "
-                                 "a person" if m.get("unmeasured") else
-                                 f"{m['unlisted']} members of entry "
-                                 f"{m['member_of']}'s set — too many to "
-                                 "list and judge here; left to a person"),
+                                 "a person"),
                         "member_of": m["member_of"], "unlisted": True,
                         "path": "", "line": 0})
+        elif m.get("group"):
+            g = m["group"]
+            out.append({"checklist_index": len(out),
+                        "part": (f"{len(g)} places of entry "
+                                 f"{m['member_of']}'s set, every one in path "
+                                 f"order from {label(g[0])} to "
+                                 f"{label(g[-1])} — {m.get('place') or ''}"
+                                 ).strip(" —"),
+                        "member_of": m["member_of"], "group": g, **flags})
+        else:
+            out.append({"checklist_index": len(out),
+                        "part": (label({**m, "end": 0})
+                                 + f" — {m.get('place') or ''}").strip(" —"),
+                        "member_of": m["member_of"], "path": m["path"],
+                        **({"repo": m["repo"]} if "repo" in m else {}),
+                        "line": m.get("line") or 0,
+                        **({"end": m.get("end") or 0}
+                           if m.get("addition") else {}), **flags})
+    return out
+
+
+def _delivery_bounded_members(members: list[dict], cap: int) -> list[dict]:
+    """One item's set `members` (`_delivery_enumeration`) with the entries
+    they make bounded by `cap` (DESIGN §8 *An item's judgment is bounded
+    and its unit stable, whatever its sets hold*): unchanged when every
+    member fits; otherwise each set's members, in (repo, path, line) order,
+    cut into consecutive runs of one common size — the smallest that brings
+    the item within `cap` entries, an `unmeasured` set counting one — and
+    each run of more than one is one `{member_of, group, place[, addition,
+    decisions]}` member, `group` its members' `{path, line[, end, repo]}`;
+    a run of one stays the member it is. Pure: the same members give the
+    same groups."""
+    sets: dict[int, list[dict]] = {}
+    for m in members:
+        sets.setdefault(m["member_of"], []).append(m)
+    listed = [v for v in sets.values() if not v[0].get("unmeasured")]
+    biggest = max((len(v) for v in listed), default=1)
+    size = 1
+    while size < biggest and (len(sets) - len(listed) + sum(
+            -(-len(v) // size) for v in listed)) > cap:
+        size += 1
+    if size == 1:
+        return members
+    out: list[dict] = []
+    for j, v in sets.items():
+        if v[0].get("unmeasured"):
+            out += v
             continue
-        out.append({"checklist_index": len(out),
-                    "part": (_repo_path_label(m.get("repo"), m["path"])
-                             + (f":{m['line']}" if m.get("line") else "")
-                             + f" — {m.get('place') or ''}").strip(" —"),
-                    "member_of": m["member_of"], "path": m["path"],
-                    **({"repo": m["repo"]} if "repo" in m else {}),
-                    "line": m.get("line") or 0,
-                    **({"addition": True, "end": m.get("end") or 0}
-                       if m.get("addition") else {}),
-                    **({"decisions": True} if m.get("decisions") else {})})
+        v = sorted(v, key=lambda m: (m.get("repo") or "", m["path"],
+                                     m.get("line") or 0))
+        for n in range(0, len(v), size):
+            run = v[n:n + size]
+            out.append(run[0] if len(run) == 1 else {
+                "member_of": j,
+                "group": [{k: m[k] for k in ("repo", "path", "line", "end")
+                           if k in m} for m in run],
+                **{k: True for k in ("addition", "decisions")
+                   if run[0].get(k)},
+                "place": ("lines this run added"
+                          + ("; list every decision they add"
+                             if run[0].get("decisions") else "")
+                          if run[0].get("addition") else "")})
     return out
 
 
@@ -73152,19 +73225,17 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
     entries; a search git rejects adds nothing. A member's path is made
     relative to `cwd` (the checkout the worker read, default `tree`).
     Members are `{member_of, path, line, place}`. When an item's sets
-    together hold more than `cap` members, its largest sets are not listed
-    until the rest fit: each becomes one `{member_of, unlisted: n}` member,
-    n the members found, which `_delivery_checklist` makes an entry no
-    verdict can answer. A set one of whose searches the bound cut
-    (`_delivery_grep`) is one `{member_of, unlisted: 0, unmeasured: true}`
+    together hold more than `cap` members, they are grouped until the item
+    fits (`_delivery_bounded_members`). A set one of whose searches the
+    bound cut (`_delivery_grep`) is one `{member_of, unlisted: 0, unmeasured: true}`
     member, made that entry too, and its remaining searches do not run.
     A set typed `over: "run_additions"` or `"run_decisions"` is the code
     this run adds: its members are the hunks `_run_addition_hunks` reads
     from `base`..HEAD, one each (`addition: true`, `end` its last added
     line, and `decisions: true` for a `run_decisions` set), never the
-    worker's members or searches. Every hunk is listed — `cap` counts the
-    other sets only — and one the diff cannot be read for is the
-    `unmeasured` member. Malformed fields are skipped, never raised on.
+    worker's members or searches, counted toward `cap` as any set's are;
+    a diff that cannot be read is the `unmeasured` member. Malformed fields
+    are skipped, never raised on.
 
     At several repositories `tree` and `cwd` are workspace trees and `base`
     an epoch: each member and search names its repository, is read in that
@@ -73296,21 +73367,8 @@ def _delivery_enumeration(raw: dict, tree: str | Path,
     for i, j in sorted(unmeasured):
         out[i] = ([m for m in out[i] if m["member_of"] != j]
                   + [{"member_of": j, "unlisted": 0, "unmeasured": True}])
-    for i, ms in out.items():
-        sizes = Counter(m["member_of"] for m in ms
-                        if not m.get("unmeasured") and not m.get("addition"))
-        over: set[int] = set()
-        # Largest first: an unlisted set still costs its one entry.
-        for j in sorted(sizes, key=lambda j: (-sizes[j], j)):
-            if (sum(1 if k in over else n for k, n in sizes.items())
-                    + sum(1 for m in ms if m.get("unmeasured"))) <= cap:
-                break
-            over.add(j)
-        if over:
-            out[i] = ([m for m in ms if m["member_of"] not in over]
-                      + [{"member_of": j, "unlisted": sizes[j]}
-                         for j in sorted(over)])
-    return {i: ms for i, ms in out.items() if ms}
+    return {i: _delivery_bounded_members(ms, cap)
+            for i, ms in out.items() if ms}
 
 
 def _delivery_repack(packs: list[list[int]],
@@ -73318,9 +73376,8 @@ def _delivery_repack(packs: list[list[int]],
                      with_contract: bool) -> list[list[int]]:
     """`packs` with every item whose checklist lists set members moved to a
     pack of its own, after what is left of the pack it came from (DESIGN
-    §8 *An item with a listed set is judged alone, and a set too large to
-    list is left to a person*): its members are sized to one item's
-    budget. When the contract
+    §8 *An item with a listed set is judged alone, on a checklist whose
+    size code bounds*): its members are sized to one item's budget. When the contract
     is asked and nothing is left of the first pack, an empty first pack
     keeps it (the contract rides pack 0). Packs without members are
     unchanged. An item listing hunks of the run's own diff is alone too,
@@ -73998,16 +74055,61 @@ async def _delivery_judge_unmet(
               for w in ("delivery_judge", "delivery_break_check")]],
             sort_keys=True, default=str).encode()).hexdigest()
 
+    # The commit this read lists members on, and what earlier reads of it
+    # kept (DESIGN §8 *An item's members are fixed once per commit*).
+    enum_at: list[str] = [""]
+
     async def _enumerate(p: int, pack: list[int]) -> None:
         # The sets the pack's checklist entries quantify over, listed once
         # per pack before its first sample (DESIGN §8 *… a set it
         # quantifies over is listed before it is judged*). A failed call
         # lists nothing: the pack is judged on its declared parts. A sweep's
         # derived item is not asked: its entries already are its instances.
+        # An item whose sets an earlier read of this commit kept is listed
+        # from them, with no call.
         declared = {i: checklists[i] for i in pack
                     if checklists.get(i) and not normalized[i].get("sweep_of")}
         if not declared:
             return
+        kept = (st.data.setdefault("delivery_enumerations", {})
+                .setdefault(enum_at[0], {}) if enum_at[0] else {})
+        sets: list = []
+        ask: list[int] = []
+        for i in declared:
+            rec = kept.get(str(i))
+            if (isinstance(rec, dict) and isinstance(rec.get("sets"), list)
+                    and rec.get("item") == normalized[i]["item"]):
+                sets += rec["sets"]
+            else:
+                ask.append(i)
+        if ask:
+            got = await _enumerator_sets(p, {i: declared[i] for i in ask})
+            if got is not None:
+                for i in ask:
+                    mine = [x for x in got if x.get("item_index") == i]
+                    sets += mine
+                    if enum_at[0]:
+                        kept[str(i)] = {"item": normalized[i]["item"],
+                                        "sets": mine}
+                st.save()
+        members = _delivery_enumeration(
+            {"sets": sets}, staging, declared, cwd=judge_cwd[0],
+            cap=int(caps.get("delivery_set_members",
+                             DEFAULT_CAPS["delivery_set_members"])),
+            base=run_base)
+        for i, ms in members.items():
+            checklists[i] = _delivery_checklist(normalized[i], ms)
+        if members:
+            log(f"  delivery_enumerator ({phase_label}): "
+                + "; ".join(f"item {i}: {len(ms)} member entr"
+                            + ("y" if len(ms) == 1 else "ies")
+                            for i, ms in sorted(members.items())))
+
+    async def _enumerator_sets(p: int, declared: dict[int, list[dict]]
+                               ) -> list[dict] | None:
+        # One `delivery_enumerator` call's sets, each member's path made
+        # relative to the checkout it read so a later read's checkout
+        # lists the same file; None when the call failed.
         _bump_delivery_judge_workers(st, caps, read)
         try:
             raw = await claude_p(
@@ -74029,18 +74131,19 @@ async def _delivery_judge_unmet(
             log(f"  delivery_enumerator ({phase_label}) failed "
                 f"({_brief_worker_exc(e)}) — the pack is judged on its "
                 "declared parts")
-            return
-        members = _delivery_enumeration(
-            raw, staging, declared, cwd=judge_cwd[0],
-            cap=int(caps.get("delivery_set_members",
-                             DEFAULT_CAPS["delivery_set_members"])),
-            base=run_base)
-        for i, ms in members.items():
-            checklists[i] = _delivery_checklist(normalized[i], ms)
-        if members:
-            log(f"  delivery_enumerator ({phase_label}): "
-                + "; ".join(f"item {i}: {len(ms)} member(s)"
-                            for i, ms in sorted(members.items())))
+            return None
+        out = [x for x in raw.get("sets") or [] if isinstance(x, dict)]
+        for x in out:
+            for m in (x.get("members") if isinstance(x.get("members"), list)
+                      else []):
+                multi = _multi_repo()
+                if isinstance(m, dict) and (
+                        not multi or m.get("repo") in _repo_aliases()):
+                    m["path"] = _delivery_cite_rel(
+                        str(m.get("path") or ""),
+                        _repo_tree(judge_cwd[0], m.get("repo")) if multi
+                        else judge_cwd[0])
+        return out
 
     async def _judge_pack_samples(p: int, pack: list[int]) -> list[dict]:
         with_contract = contract_ctx is not None and p == 0
@@ -74141,14 +74244,13 @@ async def _delivery_judge_unmet(
                         continue
                     for f in p.get("fails") or []:
                         for e in entries:
-                            place = _delivery_entry_place(e)
-                            if (e.get("addition") and place is not None
-                                    and isinstance(f, dict)
-                                    and f.get("path") == place[0]
-                                    and (f.get("line_start") or 0)
-                                    <= place[2]
-                                    and (f.get("line_end") or 0)
-                                    >= place[1]):
+                            if (e.get("addition") and isinstance(f, dict)
+                                    and any(
+                                        f.get("path") == path
+                                        and (f.get("line_start") or 0) <= hi
+                                        and (f.get("line_end") or 0) >= lo
+                                        for _, path, lo, hi in
+                                        _delivery_entry_places(e))):
                                 own.setdefault(e["checklist_index"],
                                                []).append(p)
                 for ci, ps in own.items():
@@ -74444,6 +74546,7 @@ async def _delivery_judge_unmet(
     async with _judge_workspace_checkout(st, "delivery-judge",
                                          staging=staging) as cwd:
         judge_cwd[0] = cwd
+        enum_at[0] = _epoch_key(await _whole_change_head(st, staging) or "")
         await _gather([_enumerate_limited(p, pack)
                        for p, pack in enumerate(packs)])
         # An item a set was listed for is judged alone
