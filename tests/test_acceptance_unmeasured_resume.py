@@ -571,6 +571,7 @@ def test_back_to_back_retries_would_spend_every_attempt_inside_the_event(
     assert failed[-1][0] - failed[0][0] < 10
 
 
+@pytest.mark.covers("cap:tree_build_backoff_sec")
 @pytest.mark.real_tree_build_backoff
 def test_the_backoff_doubles_between_attempts(leerie, monkeypatch):
     waits: list = []

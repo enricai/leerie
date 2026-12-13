@@ -2418,6 +2418,7 @@ def test_resume_mid_repair_still_rolls_back_a_red_repair(
     assert _git(staging, "rev-parse", "HEAD") == before
 
 
+@pytest.mark.covers("cap:acceptance_repair_rounds")
 @needs_landlock
 @skip_without_landlock
 def test_repair_rounds_follow_the_cap(leerie, tmp_path, monkeypatch):

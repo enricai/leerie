@@ -2249,6 +2249,7 @@ def _demonstrate(kw, n, src=PROBE_SRC, log_dir=None):
 
 
 class TestRunDeliveryDetection:
+    @pytest.mark.covers("cap:falsifier_samples")
     def test_falsifier_confirms_and_unmet_final_is_written(
             self, leerie, tmp_path, monkeypatch):
         repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch)
