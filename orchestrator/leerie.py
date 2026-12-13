@@ -86961,6 +86961,13 @@ def _pr_finding_path(f: dict) -> str:
     return path[2:] if path.startswith("./") else path
 
 
+def _pr_quote_forms(q: str) -> tuple[str, str]:
+    """A review finding's quote as it is matched: raw, and with each line's
+    leading `+`/space diff marker stripped (a reviewer may quote the diff)."""
+    return q, "\n".join(ln[1:] if ln[:1] in "+ " else ln
+                        for ln in q.split("\n"))
+
+
 def _pr_quote_check(f: dict, content: str | None) -> tuple[bool, bool | None]:
     """`(quote_ok, line_ok)` of a finding against its file's `content`
     (None: no such file): the quote, whitespace-normalised, raw or with
@@ -86970,12 +86977,10 @@ def _pr_quote_check(f: dict, content: str | None) -> tuple[bool, bool | None]:
     written (DESIGN §9 *The review the PR shows is of the tree that
     ships*)."""
     q = str(f.get("quote") or "")
-    stripped = "\n".join(ln[1:] if ln[:1] in "+ " else ln
-                         for ln in q.split("\n"))
     quote_ok, line_ok, used = False, None, q
     if content is not None and _ws_norm(q):
         nc = _ws_norm(content)
-        for cand in (q, stripped):
+        for cand in _pr_quote_forms(q):
             if _ws_norm(cand) and _ws_norm(cand) in nc:
                 quote_ok, used = True, cand
                 break
@@ -87610,22 +87615,43 @@ def _own_repo_finding(f: dict) -> bool:
     return not _multi_repo() or f.get("repo") == _repo_alias()
 
 
-def _review_finding_content(f: dict) -> tuple[str, ...]:
-    """A review finding's identity by content: kind, location, quote and
-    explanation. Each review numbers its findings afresh, so `pr-<k>` names
-    different findings in two reviews (DESIGN §9 *The final conformance's
-    verdict is of the tree that ships*)."""
-    return tuple(str(f.get(k) or "") for k in (
-        "kind", "path", "line_start", "line_end", "quote", "explanation"))
+def _review_lines_unchanged(st: "State", f: dict, old: str,
+                            new: str) -> bool:
+    """Whether review finding `f`, made on commit `new`, cites lines that
+    are byte for byte the same at commit `old`: the whole lines its quote
+    spans in its file at `new`, carried to `old` through the diff between
+    them (`_lines_carried`). Lines whose place cannot be followed — a file
+    absent at either commit, a quote not located, a diff not read — are not
+    shown unchanged (DESIGN §9 *A review made again on a later tree judges
+    only code that changed*; #1148)."""
+    path = _pr_finding_path(f)
+    text, before = _blob_at(st, new, path), _blob_at(st, old, path)
+    if text is None or before is None:
+        return False
+    lines = text.split("\n")
+    lo = max(int(f.get("line_start") or 1) - 1, 0)
+    hi = max(int(f.get("line_end") or 0), lo + 1)
+    span = next((sp for cand in _pr_quote_forms(str(f.get("quote") or ""))
+                 if (q := _delivery_cite_norm(cand))
+                 and (sp := _quote_span(lines, q, lo, hi)) is not None),
+                None)
+    if span is None:
+        return False
+    at = _lines_carried(st, new, old, path, span[0] + 1, span[1])
+    return (at is not None and
+            before.split("\n")[at[0] - 1:at[1]] == lines[span[0]:span[1]])
 
 
 def _shipped_review_new_findings(st: "State") -> list[tuple[str, dict]]:
     """The verified findings of the review of the tree that ships
-    (`pr_review_shipped`, when it did not crash and is of that tree) that the
-    first review (`pr_review`) did not make, by content, as
-    `(prs-<k>, finding)`. Read only by the final conformance's re-decision
-    on that tree (`_redecide_final_defects`); the pass's own rounds never see
-    them (DESIGN §9)."""
+    (`pr_review_shipped`, when it did not crash and is of that tree) on
+    code that changed since every earlier finished review of the run read
+    it, as `(prs-<k>, finding)`: one whose lines are unchanged at an earlier
+    review's commit (`_review_lines_unchanged`) was judged by that review,
+    whose finding and decisions, or whose silence, stand (DESIGN §9 *A
+    review made again on a later tree judges only code that changed*;
+    #1148). Read only by the final conformance's re-decision on that tree
+    (`_redecide_final_defects`); the pass's own rounds never see them."""
     rec = st.data.get("pr_review_shipped")
     # The review is of the whole change: its head is the epoch it read, of
     # every repository's tree that ships (`_shipping_trees`).
@@ -87636,12 +87662,25 @@ def _shipped_review_new_findings(st: "State") -> list[tuple[str, dict]]:
             else _commit_tree(st, rec.get("head")))
     if not _of_shipping(head, tree):
         return []
-    first = {_review_finding_content(f)
-             for f in (st.data.get("pr_review") or {}).get("findings") or []
-             if isinstance(f, dict) and f.get("verified")}
+    earlier = [r for r in [st.data.get("pr_review"),
+                           *(st.data.get("pr_review_shipped_earlier")
+                             or {}).values()]
+               if isinstance(r, dict) and "error" not in r
+               and str(r.get("at") or "") < str(rec.get("at") or "")]
+
+    def judged_before(f: dict) -> bool:
+        alias = f.get("repo") if _multi_repo() else _repo_alias()
+        new = _epoch_load(rec.get("head")).get(alias)
+        olds = [o for r in earlier
+                if (o := _epoch_load(r.get("head")).get(alias))]
+        if not new or not olds:
+            return False
+        with (_bound_repo(alias) if _multi_repo()
+              else contextlib.nullcontext()):
+            return any(_review_lines_unchanged(st, f, o, new) for o in olds)
     return [(f"prs-{k}", f) for k, f in enumerate(rec.get("findings") or [])
             if isinstance(f, dict) and f.get("verified")
-            and _review_finding_content(f) not in first]
+            and not judged_before(f)]
 
 
 def _format_pr_review_section(st: "State",
@@ -113114,8 +113153,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     a kept re-drive group attempted one of them since it was made (still in
     `delivery_redrive.defects_driven`, which an untried defect never joins,
     #1088), whatever that round committed; or
-    when the review of the tree that ships has a verified finding the first
-    review did not make (`_shipped_review_new_findings`).
+    when the review of the tree that ships has a verified finding on code
+    no earlier review read as it is now (`_shipped_review_new_findings`).
 
     One final-conformer round — the SAME derivation as the pass, differing
     only in the tree it reads: the same prompt (`_final_conformer_prompt`)

@@ -24,7 +24,7 @@ import asyncio
 from pathlib import Path
 
 from tests.test_defect_standing_from_shipped_tree import (
-    EMPTY, FIXED_BOTH, _commit, _restamp, _run)
+    EMPTY, FIXED_BOTH, _commit, _restamp, _rewrite_empty_line, _run)
 from tests.test_run_final_conformance import _clean_result
 
 ITEM = "make b handle an empty list"
@@ -217,8 +217,9 @@ def test_885_shape_the_same_finding_later_is_one_row_not_a_new_one(
     wk.resolve = "yes"
     rec = _redecide(leerie, w, m, e)
     assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
-    _commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
-    _restamp(w)
+    # The line is rewritten, its defect kept, so the next review's finding
+    # on it is read afresh, not the first one's re-read (#1148).
+    _rewrite_empty_line(w)
     wk.reviews.append([dict(SHIPPED)])
     wk.rejudge = lambda cwd, prompt: _clean_result(set_aside=[
         {"finding_id": "prs-0", "reason_kind": "incorrect",

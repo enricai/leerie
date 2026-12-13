@@ -148,11 +148,16 @@ def test_a_yes_keeps_it_as_the_findings_one_row(
     assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
 
 
-def test_a_later_re_decision_reuses_the_operators_no(
+def test_a_later_reread_of_the_decided_finding_reopens_nothing(
         leerie, tmp_path, monkeypatch):
-    """The issue's step 3: the operator answered no after a round that did
-    not link the defect, so it stayed; the next re-decision, on a moved tree,
-    links it and the settled answer decides it — it leaves then."""
+    """The operator answered no after a round that did not link the defect,
+    so the defect stayed as its one row. A commit that leaves the finding's
+    lines as they were moves the tree, and the next review reads those lines
+    again: the review that raised them already judged them, so the re-read
+    is no new finding (DESIGN §9 *A review made again on a later tree judges
+    only code that changed*; #1148). It is not shown, nothing is asked
+    again, and the defect set stays its one row. Before #1148 the re-read
+    came back as a new `prs-0`, a fresh draw of a finding already decided."""
     w, wk, m, e, standing = _world(leerie, tmp_path, monkeypatch)
     wk.rejudge = _round()
     wk.resolve = None
@@ -167,14 +172,19 @@ def test_a_later_re_decision_reuses_the_operators_no(
     _commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
     _restamp(w)
     wk.reviews.append([dict(SHIPPED)])
-    # The standing set is now the last record's: EMPTY alone, `defect-0`.
-    wk.rejudge = _round(("defect-0", leerie.STANDING_DEFECT_RESTATED,
-                         "prs-0"))
+    shown: list[str] = []
+
+    def rejudge(cwd: Path, prompt: str) -> dict:
+        shown.append(prompt)
+        return _clean_result()
+    wk.rejudge = rejudge
     n = _asked(wk)
     rec = _redecide(leerie, w, m, e)
-    assert rec["residual_defects"] == []
-    # Decided by the operator's settled answer, not asked again.
+    assert leerie._shipped_review_new_findings(w.st) == []
+    [prompt] = shown
+    assert "prs-0" not in prompt
     assert _asked(wk) == n
+    assert rec["residual_defects"] == [leerie._residual_defect_row(standing)]
 
 
 def test_the_link_is_checked_on_typed_fields(leerie):
