@@ -135,6 +135,7 @@ class TestConcurrentDecomposition:
             f"strictly-sequential sum-of-latencies ({2 * SLEEP_S:.3f}s)"
         )
 
+    @pytest.mark.covers("cap:max_parallel")
     def test_concurrency_bounded_by_max_parallel(self, leerie):
         """No more than caps['max_parallel'] _recursive_decompose calls may
         be in flight at once, even with many more top-level subtasks

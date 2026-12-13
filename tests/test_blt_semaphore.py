@@ -109,6 +109,7 @@ def _peak_under(leerie, monkeypatch, tmp_path, cap, n=6, tag=""):
     return state["peak"]
 
 
+@pytest.mark.covers("cap:blt_parallel")
 def test_peak_concurrency_is_bounded_by_the_cap(leerie, monkeypatch, tmp_path):
     assert _peak_under(leerie, monkeypatch, tmp_path, cap=2) <= 2
 

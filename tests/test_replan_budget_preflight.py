@@ -111,6 +111,7 @@ def test_affordable_replan_is_silent(leerie):
     leerie.check_replan_affordable(st, _caps(), "adherence gate", _plans(10))
 
 
+@pytest.mark.covers("cap:replan_decompose_estimate")
 def test_decomposition_cost_dominates_the_estimate(leerie):
     """Subtask count, not domain count, drives the estimate — a
     small-domain/large-plan run must still be refused."""

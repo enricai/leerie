@@ -104,6 +104,7 @@ def _gate(leerie, tmp_path, monkeypatch, caps: dict,
     return st, calls, again("pre"), again
 
 
+@pytest.mark.covers("cap:delivery_judge_budget_share")
 def test_the_judge_stops_at_its_share_and_the_fixing_rounds_keep_the_rest(
         leerie, tmp_path, monkeypatch):
     """A 50-call run: the gate is charged exactly its 40% (20 calls), the

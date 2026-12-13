@@ -160,6 +160,7 @@ def test_just_under_boundary_passes(leerie):
     leerie.check_budget_feasibility(st, caps, _make_subtasks(19), _make_waves(1))
 
 
+@pytest.mark.covers("cap:subtask_call_estimate", "cap:budget_safety_margin")
 def test_just_over_boundary_dies(leerie, capsys):
     """An estimate that crosses the cap (after safety multiplier) must
     die. Adjacent to test_just_under_boundary_passes by one subtask."""

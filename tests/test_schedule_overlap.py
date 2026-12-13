@@ -7,6 +7,8 @@ import ast
 import inspect
 import pathlib
 
+import pytest
+
 
 def _st(id_, files, depends_on=()) -> dict:
     return {"id": id_, "title": id_, "intent": id_,
@@ -33,6 +35,7 @@ def test_cap_zero_is_plain_kahn(leerie):
     assert waves == [["a-1", "b-1"]]
 
 
+@pytest.mark.covers("cap:overlap_extra_waves")
 def test_cap_bounds_extra_waves_largest_overlap_first(leerie):
     # Four subtasks all sharing one file would need 3 extra waves. At cap 1
     # the larger overlap (a/b) is kept first; later pairs are kept only
