@@ -143,6 +143,7 @@ def test_die_message_names_the_per_subtask_upstream_phases(leerie, capsys):
 # Edge: at the boundary, just below the boundary
 # ---------------------------------------------------------------------------
 
+@pytest.mark.covers("cap:subtask_call_estimate")
 def test_just_under_boundary_passes(leerie):
     """An estimate that lands just under the cap (within the safety
     margin) must pass without dying."""

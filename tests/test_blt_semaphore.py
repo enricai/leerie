@@ -122,6 +122,7 @@ def test_peak_concurrency_is_bounded_by_the_cap(leerie, monkeypatch, tmp_path):
     assert _peak_under(leerie, monkeypatch, tmp_path, cap=2) <= 2
 
 
+@pytest.mark.covers("cap:blt_parallel")
 def test_raising_the_cap_raises_the_peak(leerie, monkeypatch, tmp_path):
     """ANTI-VACUITY PARTNER. Without it, the bound test passes against an
     implementation that serialises everything — which is not the fix, it is a
