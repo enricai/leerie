@@ -16214,3 +16214,189 @@ in `tests/test_enforcement_checks.py` states the §12 text and is a strict
 `xfail`, so it starts failing if the gate returns as a
 `check_planner_output` issue; a gate added anywhere else would not trip it.
 The §12 bullet's other half, the structural checks, is enforced and tested.
+
+## Entry-to-test map
+
+Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
+check, with the tests that execute it. The rows are the output of `collect()`
+in `tests/coverage_marks.py`, so they change only when the marks do.
+
+### Adding an entry
+
+A test declares what it executes with
+`@pytest.mark.covers("cap:<name>" | "schema:<name>" | "check:<key>")`.
+The marker is registered in `pytest.ini`. Write string literals, on a test
+function, a `Test*` class, `pytestmark`, or a `pytest.param` inside
+`parametrize`; a mark written anywhere else, or built from a variable, makes
+`collect()` raise. Only `test_*.py` files directly under `tests/` are read.
+A node id names the test function without a parameter suffix.
+
+A `check:<key>` is cut from the text of DESIGN §12: the slug of the first ten
+words of a top-level bullet, the slug of a `###`/`####` heading, or the slug
+of a `**L<n> — ...**` lead-in. Rewording those words renames the key. A key
+that names no check goes in `CHECK_EXEMPTIONS` with its reason.
+
+After adding a cap, schema or check, write the behaviour test, mark it, and
+add its row here.
+
+
+### Caps
+
+| Entry | Tests |
+| --- | --- |
+| `cap:max_total_workers` | `tests/test_cap_behaviour_budget.py::test_the_call_past_the_ceiling_aborts_through_worker_error_handlers` |
+| `cap:decompose_budget_share` | `tests/test_decompose_budget_share.py::test_decomposition_stops_before_starving_execution_budget` |
+| `cap:delivery_judge_budget_share` | `tests/test_delivery_judge_budget_share.py::test_the_judge_stops_at_its_share_and_the_fixing_rounds_keep_the_rest` |
+| `cap:max_parallel` | `tests/test_recursive_decompose_parallel.py::TestConcurrentDecomposition::test_concurrency_bounded_by_max_parallel` |
+| `cap:subtask_continuations` | `tests/test_settle_subtask_branch_coverage.py::test_incomplete_handoff_exceeding_continuation_cap_is_blocked` |
+| `cap:failed_retries` | `tests/test_settle_subtask_branch_coverage.py::test_pid_exhausted_retries_in_place_then_terminates` |
+| `cap:conformance_rounds` | `tests/test_run_conformance_phase.py::test_rounds_cap_respected_with_residuals` |
+| `cap:blt_parallel` | `tests/test_blt_semaphore.py::test_peak_concurrency_is_bounded_by_the_cap`<br>`tests/test_blt_semaphore.py::test_raising_the_cap_raises_the_peak` |
+| `cap:completeness_retry_rounds` | `tests/test_cap_behaviour_redrive.py::test_completeness_redrives_stop_at_their_cap_and_block` |
+| `cap:subtask_redrive_rounds` | `tests/test_redrive_budget.py::test_exhausted_subtask_is_unconverged_after_exactly_the_cap` |
+| `cap:redrive_budget_sec` | `tests/test_redrive_budget.py::test_spent_run_budget_stops_every_redrive` |
+| `cap:clean_tree_reasks` | `tests/test_cap_behaviour_reasks.py::test_clean_tree_reasks_follow_the_cap`<br>`tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
+| `cap:merge_check_reasks` | `tests/test_cap_behaviour_reasks.py::test_merge_check_reasks_follow_the_cap_then_roll_back`<br>`tests/test_round_worker_fixes_its_merge_checks.py::test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back` |
+| `cap:commit_breach_reasks` | `tests/test_cap_behaviour_reasks.py::test_commit_breach_reasks_follow_the_cap_then_roll_back`<br>`tests/test_redrive_commit_decided_breach.py::test_a_leak_kept_is_rolled_back_with_nothing_measured` |
+| `cap:withheld_probe_reasks` | `tests/test_cap_behaviour_reasks.py::test_withheld_probe_reasks_follow_the_cap_then_end_no_change`<br>`tests/test_withheld_defect_reasked.py::test_a_reask_that_still_withholds_ends_on_the_bound` |
+| `cap:untried_target_reasks` | `tests/test_cap_behaviour_reasks.py::test_untried_target_reasks_follow_the_cap_then_hand_the_target_back`<br>`tests/test_redrive_untried_targets.py::test_an_untried_defect_is_reasked_then_handed_to_the_next_group` |
+| `cap:delivery_judge_crash_retries` | `tests/test_cap_behaviour_reasks.py::test_delivery_judge_crash_retries_follow_the_cap_then_unknown`<br>`tests/test_round14_delivery_verdicts.py::test_a_final_judge_that_fails_any_way_reads_nothing` |
+| `cap:confirm_psi_cpu_max` | `tests/test_cap_behaviour_measurement.py::test_pressure_at_the_limit_waits_and_just_below_it_does_not` |
+| `cap:confirm_gate_wait_sec` | `tests/test_cap_behaviour_measurement.py::test_the_gate_gives_up_at_its_wait_ceiling` |
+| `cap:confirm_pairs` | `tests/test_cap_behaviour_measurement.py::test_a_quiet_host_runs_exactly_confirm_pairs` |
+| `cap:confirm_pairs_escalated` | `tests/test_cap_behaviour_measurement.py::test_a_gate_that_times_out_runs_the_escalated_pairs` |
+| `cap:confirm_budget_sec` | `tests/test_cap_behaviour_measurement.py::test_the_confirm_stops_where_its_budget_is_spent` |
+| `cap:confirm_intermittent_repeats` | `tests/test_cap_behaviour_measurement.py::test_discovery_reruns_the_coupled_file_that_many_times`<br>`tests/test_cap_behaviour_measurement.py::test_zero_repeats_turns_discovery_off` |
+| `cap:acceptance_intermittent_repeats` | `tests/test_cap_behaviour_delivery.py::test_a_passing_held_case_is_rerun_exactly_the_capped_number_of_times` |
+| `cap:deps_install_retries` | `tests/test_cap_behaviour_measurement.py::test_a_broken_install_is_attempted_once_plus_its_retries`<br>`tests/test_ensure_worktree_deps.py::test_a_failing_install_is_retried_a_bounded_number_of_times` |
+| `cap:tree_build_backoff_sec` | `tests/test_acceptance_unmeasured_resume.py::test_the_backoff_doubles_between_attempts` |
+| `cap:judgment_check_rounds` | `tests/test_cap_behaviour_planning.py::test_classification_still_wrong_after_the_rounds_dies` |
+| `cap:planner_check_rounds` | `tests/test_cap_behaviour_planning.py::test_planner_rounds_are_spent_then_it_proceeds_with_warnings` |
+| `cap:implementer_confidence_retries` | `tests/test_declared_commands_executed.py::test_unexecuted_declared_command_blocks_after_redrive` |
+| `cap:planner_samples` | `tests/test_cap_behaviour_planning.py::test_planner_draws_that_many_samples_per_domain` |
+| `cap:worker_timeout_sec` | `tests/test_cap_behaviour_worker.py::test_a_worker_past_the_timeout_is_stopped`<br>`tests/test_cap_behaviour_worker.py::test_the_worker_is_started_with_the_resolved_timeout` |
+| `cap:measurement_budget_floor_sec` | `tests/test_cap_behaviour_measurement.py::test_a_quick_run_never_lowers_the_budget_below_the_floor` |
+| `cap:measurement_budget_max_sec` | `tests/test_cap_behaviour_measurement.py::test_a_slow_run_never_raises_the_budget_past_the_ceiling` |
+| `cap:acceptance_sets` | `tests/test_cap_behaviour_delivery.py::test_the_phase_writes_the_capped_number_of_sets` |
+| `cap:acceptance_repair_rounds` | `tests/test_acceptance_gate.py::test_repair_rounds_follow_the_cap` |
+| `cap:acceptance_rewrite_rounds` | `tests/test_acceptance_set_audit.py::test_a_set_at_the_rewrite_cap_is_left_alone`<br>`tests/test_acceptance_set_audit.py::test_a_still_passing_retry_discards_the_set`<br>`tests/test_acceptance_set_audit.py::test_the_retry_is_bounded_by_the_rewrite_cap` |
+| `cap:set_audit_samples` | `tests/test_acceptance_set_audit.py::test_the_sample_count_follows_the_cap` |
+| `cap:applicability_samples` | `tests/test_cap_behaviour_planning.py::test_not_applicable_needs_that_many_agreeing_samples`<br>`tests/test_cap_behaviour_planning.py::test_the_last_sample_inside_the_count_can_overrule` |
+| `cap:forbidden_command_samples` | `tests/test_forbidden_commands.py::test_a_forbid_one_sample_types_is_kept_and_an_invented_one_dropped`<br>`tests/test_forbidden_commands.py::test_zero_samples_leaves_the_classifier_draw_alone` |
+| `cap:d1_pack_items` | `tests/test_cap_behaviour_delivery.py::test_no_judge_call_asks_more_items_than_the_pack_cap` |
+| `cap:sweep_max_instances` | `tests/test_cap_behaviour_delivery.py::test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed` |
+| `cap:sweep_max_files` | `tests/test_cap_behaviour_delivery.py::test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed` |
+| `cap:delivery_set_members` | `tests/test_cap_behaviour_delivery.py::test_a_set_past_the_member_cap_reaches_the_judge_unlisted_and_never_met` |
+| `cap:falsifier_samples` | `tests/test_delivery_detection.py::TestRunDeliveryDetection::test_falsifier_confirms_and_unmet_final_is_written`<br>`tests/test_delivery_detection.py::TestRunDeliveryDetection::test_nothing_confirmed_means_met` |
+| `cap:integration_repair_rounds` | `tests/test_cap_behaviour_reasks.py::test_integration_repair_rounds_follow_the_cap_then_back_out`<br>`tests/test_integration_repair_loop.py::test_exhausted_rounds_back_out` |
+| `cap:integrator_crash_retries` | `tests/test_cap_behaviour_reasks.py::test_integrator_crash_retries_follow_the_cap_then_back_out`<br>`tests/test_integrate_wave_judge_gate.py::test_integrator_crash_every_time_backs_out_and_the_wave_continues` |
+| `cap:overlap_extra_waves` | `tests/test_schedule_overlap.py::test_cap_bounds_extra_waves_largest_overlap_first` |
+| `cap:ci_coverage_epsilon_pct` | `tests/test_cap_behaviour_measurement.py::test_the_coverage_ratchet_fires_only_past_epsilon` |
+| `cap:coverage_uncovered_share` | `tests/test_coverage_redrive.py::test_below_threshold_is_not_redriven`<br>`tests/test_coverage_redrive.py::test_spent_budget_lists_untested_and_never_unconverges` |
+| `cap:coverage_redrive_rounds` | `tests/test_coverage_redrive.py::test_coverage_rounds_are_bounded_by_their_own_cap` |
+| `cap:max_rate_limit_wait_sec` | `tests/test_main_exception_arms.py::TestRateLimitedExit::test_env_override_raises_the_ceiling_enough_to_sleep`<br>`tests/test_main_exception_arms.py::TestRateLimitedExit::test_wait_beyond_the_ceiling_pauses_instead_of_sleeping`<br>`tests/test_main_exception_arms.py::TestRateLimitedExit::test_wait_within_the_ceiling_still_sleeps` |
+| `cap:worker_idle_warn_sec` | `tests/test_invoke_watchdog.py::test_idle_warn_sec_threads_from_caps_through_claude_p`<br>`tests/test_invoke_watchdog.py::test_idle_watchdog_warns_on_silent_worker` |
+| `cap:confidence_rounds` | `tests/test_cap_behaviour_planning.py::test_confidence_rounds_reaches_the_planner_and_implementer_prompts` |
+| `cap:worker_memory_max_bytes` | `tests/test_cap_behaviour_worker.py::test_the_broker_is_asked_for_the_memory_and_pids_limits`<br>`tests/test_cap_behaviour_worker.py::test_the_cli_value_replaces_the_derived_ceiling` |
+| `cap:worker_demand_estimate_bytes` | `tests/test_cap_behaviour_worker.py::test_a_wave_is_sized_by_the_demand_estimate`<br>`tests/test_cap_behaviour_worker.py::test_admission_waits_for_headroom_of_the_demand_estimate` |
+| `cap:worker_memory_max_cli` | `tests/test_cap_behaviour_worker.py::test_the_cli_value_replaces_the_derived_ceiling` |
+| `cap:worker_timeout_explicit` | `tests/test_cap_behaviour_worker.py::test_the_worker_is_started_with_the_resolved_timeout` |
+| `cap:worker_pids_max` | `tests/test_cap_behaviour_worker.py::test_the_broker_is_asked_for_the_memory_and_pids_limits` |
+| `cap:auth_retry_max_sec` | `tests/test_terminal_auth_routing.py::test_gateway_status_exhaustion_still_raises_worker_error`<br>`tests/test_transient_transport_retry.py::test_drop_budget_exhaustion_raises_transport_worker_error` |
+| `cap:subtask_call_estimate` | `tests/test_budget_feasibility.py::test_just_over_boundary_dies`<br>`tests/test_budget_feasibility.py::test_just_under_boundary_passes` |
+| `cap:budget_safety_margin` | `tests/test_budget_feasibility.py::test_just_over_boundary_dies` |
+| `cap:replan_decompose_estimate` | `tests/test_replan_budget_preflight.py::test_decomposition_cost_dominates_the_estimate` |
+| `cap:repo_map_tokens` | `tests/test_cap_behaviour_planning.py::test_repo_map_is_cut_to_the_token_budget` |
+| `cap:decompose_max_depth` | `tests/test_recursive_decompose.py::test_recursive_decompose_depth_cap` |
+| `cap:decompose_fit_threshold` | `tests/test_cap_behaviour_planning.py::test_a_score_under_the_threshold_is_split` |
+| `cap:decompose_noprogress_rounds` | `tests/test_recursive_decompose.py::test_recursive_decompose_noprogress_guard` |
+| `cap:subfile_split_max_span` | `tests/test_cap_behaviour_planning.py::test_a_file_over_the_span_cap_is_tiled_within_it` |
+| `cap:token_probe_cache_sec` | `tests/test_cap_behaviour_worker.py::test_a_token_probe_is_reused_within_the_cache_window` |
+
+### Schemas
+
+| Entry | Tests |
+| --- | --- |
+| `schema:forbidden_command_extractor` | `tests/test_worker_schema_validation.py::test_forbidden_command_extractor` |
+| `schema:classifier` | `tests/test_worker_schema_validation.py::test_classifier` |
+| `schema:planner` | `tests/test_worker_schema_validation.py::test_planner` |
+| `schema:reconciler` | `tests/test_worker_schema_validation.py::test_reconciler` |
+| `schema:implementer` | `tests/test_worker_schema_validation.py::test_implementer` |
+| `schema:integrator` | `tests/test_worker_schema_validation.py::test_integrator` |
+| `schema:acceptance_writer` | `tests/test_worker_schema_validation_delivery.py::test_acceptance_writer` |
+| `schema:set_auditor` | `tests/test_worker_schema_validation_delivery.py::test_set_auditor` |
+| `schema:scope_judge` | `tests/test_worker_schema_validation_delivery.py::test_scope_judge` |
+| `schema:surrogate_fixer` | `tests/test_worker_schema_validation_delivery.py::test_surrogate_fixer` |
+| `schema:ci_checks` | `tests/test_worker_schema_validation_delivery.py::test_ci_checks` |
+| `schema:pr_reviewer` | `tests/test_worker_schema_validation_delivery.py::test_pr_reviewer` |
+| `schema:intent_resolver` | `tests/test_worker_schema_validation_delivery.py::test_intent_resolver` |
+| `schema:restatement_judge` | `tests/test_worker_schema_validation_delivery.py::test_restatement_judge` |
+| `schema:plan_item_checker` | `tests/test_worker_schema_validation_delivery.py::test_plan_item_checker` |
+| `schema:contract_extractor` | `tests/test_worker_schema_validation_delivery.py::test_contract_extractor` |
+| `schema:rebaser` | `tests/test_worker_schema_validation.py::test_rebaser` |
+| `schema:judge` | `tests/test_worker_schema_validation.py::test_judge` |
+| `schema:conformer` | `tests/test_worker_schema_validation.py::test_conformer` |
+| `schema:patch_generator` | `tests/test_worker_schema_validation.py::test_patch_generator` |
+| `schema:pr_writer` | `tests/test_worker_schema_validation.py::test_pr_writer` |
+| `schema:dep_capture` | `tests/test_worker_schema_validation.py::test_dep_capture` |
+| `schema:provision` | `tests/test_worker_schema_validation.py::test_provision` |
+| `schema:blt_discovery` | `tests/test_worker_schema_validation.py::test_blt_discovery` |
+| `schema:tool_discovery` | `tests/test_worker_schema_validation.py::test_tool_discovery` |
+| `schema:plan_overlap_judge` | `tests/test_worker_schema_validation.py::test_plan_overlap_judge` |
+| `schema:satisfied_probe` | `tests/test_worker_schema_validation.py::test_satisfied_probe` |
+| `schema:artifact_registry` | `tests/test_worker_schema_validation.py::test_artifact_registry` |
+| `schema:fit_judge` | `tests/test_worker_schema_validation.py::test_fit_judge` |
+| `schema:splitter` | `tests/test_worker_schema_validation.py::test_splitter` |
+| `schema:adherence_judge` | `tests/test_worker_schema_validation.py::test_adherence_judge` |
+| `schema:classification_judge` | `tests/test_worker_schema_validation.py::test_classification_judge` |
+| `schema:no_work_judge` | `tests/test_worker_schema_validation_delivery.py::test_no_work_judge` |
+| `schema:delivery_enumerator` | `tests/test_worker_schema_validation_delivery.py::test_delivery_enumerator` |
+| `schema:delivery_break_check` | `tests/test_worker_schema_validation_delivery.py::test_delivery_break_check` |
+| `schema:delivery_judge` | `tests/test_worker_schema_validation_delivery.py::test_delivery_judge` |
+| `schema:falsifier` | `tests/test_worker_schema_validation_delivery.py::test_falsifier` |
+| `schema:defect_scope_auditor` | `tests/test_worker_schema_validation_delivery.py::test_defect_scope_auditor` |
+| `schema:wiring_judge` | `tests/test_worker_schema_validation.py::test_wiring_judge` |
+| `schema:provision_judge` | `tests/test_worker_schema_validation.py::test_provision_judge` |
+| `schema:task_coverage_judge` | `tests/test_worker_schema_validation_delivery.py::test_task_coverage_judge` |
+| `schema:integration_judge` | `tests/test_worker_schema_validation_delivery.py::test_integration_judge` |
+| `schema:verifiability_classifier` | `tests/test_worker_schema_validation_delivery.py::test_verifiability_classifier` |
+| `schema:observability_judge` | `tests/test_worker_schema_validation_delivery.py::test_observability_judge` |
+| `schema:contradiction_judge` | `tests/test_worker_schema_validation_delivery.py::test_contradiction_judge` |
+| `schema:probe_tradeoff_judge` | `tests/test_worker_schema_validation_delivery.py::test_probe_tradeoff_judge` |
+| `schema:probe_objection_judge` | `tests/test_worker_schema_validation_delivery.py::test_probe_objection_judge` |
+| `schema:task_contradiction_judge` | `tests/test_worker_schema_validation_delivery.py::test_task_contradiction_judge` |
+| `schema:delivery_ratchet` | `tests/test_worker_schema_validation_delivery.py::test_delivery_ratchet` |
+
+### §12 checks
+
+| Entry | Tests |
+| --- | --- |
+| `check:the-scheduler-does-not-trust-a-planner-s-ordering-it-computes` | `tests/test_enforcement_checks.py::test_an_order_that_already_respects_the_graph_is_kept`<br>`tests/test_schedule_determinism.py::test_schedule_deterministic_across_json_roundtrip_and_reordering` |
+| `check:the-orchestrator-does-not-trust-an-implementer-s-complete-claim-it` | `tests/test_empty_handoff_keeps_committed_work.py::TestCheckBranchHasCommitsUnchanged::test_empty_branch_returns_no_commits`<br>`tests/test_empty_handoff_keeps_committed_work.py::TestCheckBranchHasCommitsUnchanged::test_has_commits_returns_none` |
+| `check:the-orchestrator-does-not-trust-an-integrator-s-resolved-claim-it` | `tests/test_check_merge_committed.py::test_completed_merge_returns_none`<br>`tests/test_check_merge_committed.py::test_merge_head_present_returns_mid_merge_error`<br>`tests/test_check_merge_committed.py::test_staged_uncommitted_returns_staged_error` |
+| `check:every-worker-result-is-schema-validated-before-it-is-acted-on` | `tests/test_enforcement_checks.py::test_schema_invalid_output_is_never_returned`<br>`tests/test_enforcement_checks.py::test_schema_valid_output_is_returned_as_is` |
+| `check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched` | `tests/test_filter_offtree_subtasks.py::test_every_check_reports_every_escape`<br>`tests/test_filter_offtree_subtasks.py::test_happy_path_no_drop`<br>`tests/test_filter_offtree_subtasks.py::test_inside_and_inspect_paths_are_not_hard_issues`<br>`tests/test_filter_offtree_subtasks.py::test_inspect_dir_leak_drops_subtask` |
+| `check:the-orchestrator-does-not-trust-the-reconciler-to-verify-its` | `tests/test_enforcement_checks.py::test_an_acyclic_reconciliation_is_not_respawned`<br>`tests/test_reconciler_cycle_gate.py::test_cycle_retry_loop_integration_with_stubbed_reconciler` |
+| `check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach` | `tests/test_compose_pr_body.py::test_end_state_section_renders_details_verbatim`<br>`tests/test_compose_pr_body.py::test_no_risk_section_when_register_empty`<br>`tests/test_risk_register.py::test_no_risks_means_empty_register_entry`<br>`tests/test_risk_register.py::test_settle_success_path_populates_and_pops_the_register` |
+| `check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at` | `tests/test_check_functions.py::TestCheckPlannerOutput::test_clean_plan`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_intra_domain_cycle`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_no_cycle_when_linear`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_phantom_path`<br>`tests/test_enforcement_checks.py::test_low_confidence_on_an_otherwise_clean_plan_is_an_issue`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_a_clean_result_passes_plans_through`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_findings_are_still_recorded` |
+| `check:the-orchestrator-does-not-trust-the-dep-capture-worker-to-self-select` | `tests/test_capture_deps.py::TestCaptureRepoDeps::test_never_clobber_existing_setup_packages`<br>`tests/test_capture_deps.py::TestCaptureRepoDeps::test_writes_setup_packages_on_new_repo`<br>`tests/test_capture_validation.py::test_a_hostile_capture_is_never_recorded`<br>`tests/test_capture_validation.py::test_a_recorded_capture_holds_packages_only`<br>`tests/test_capture_validation.py::test_merge_refuses_a_hostile_capture` |
+| `check:judgment-worker-isolation` | `tests/test_judgment_worker_isolation.py::TestCwdGuard::test_judgment_worker_in_the_real_checkout_is_refused`<br>`tests/test_judgment_worker_isolation.py::TestCwdGuard::test_the_same_worker_elsewhere_reaches_invoke` |
+| `check:l1-the-flag-never-reaches-a-judgment-worker` | `tests/test_judgment_worker_isolation.py::TestL1PermissionFlag::test_acting_worker_still_gets_the_flag`<br>`tests/test_judgment_worker_isolation.py::TestL1PermissionFlag::test_flag_state_does_not_change_the_acting_worker_argv`<br>`tests/test_judgment_worker_isolation.py::TestL1PermissionFlag::test_judgment_worker_never_gets_the_flag_even_when_set` |
+| `check:l2-they-run-in-a-disposable-worktree` | `tests/test_ensure_planning_worktree.py::TestEnsurePlanningWorktree::test_creates_the_worktree_and_records_the_path`<br>`tests/test_ensure_planning_worktree.py::TestEnsurePlanningWorktree::test_script_failure_dies_and_does_not_fall_back`<br>`tests/test_judgment_worker_isolation.py::TestCwdGuard::test_judgment_worker_in_the_real_checkout_is_refused`<br>`tests/test_judgment_worker_isolation.py::TestCwdGuard::test_the_same_worker_elsewhere_reaches_invoke` |
+| `check:l3-the-operator-s-escape-hatch-re-expressed` | `tests/test_judgment_worker_isolation.py::TestL3AllowlistWidening::test_flag_widens_the_allowlist_with_the_repo_build_verbs`<br>`tests/test_judgment_worker_isolation.py::TestL3AllowlistWidening::test_widening_never_adds_a_writer`<br>`tests/test_judgment_worker_isolation.py::TestL3AllowlistWidening::test_without_the_flag_the_allowlist_is_untouched` |
+| `check:l4-the-sentinel-always-reports-halts-only-on-request` | `tests/test_enforcement_checks_isolation.py::test_stop_on_repo_change_stays_quiet_on_an_untouched_checkout`<br>`tests/test_repo_change_warn_default.py::TestFlagRestoresTheHalt::test_flag_makes_a_delta_die`<br>`tests/test_repo_change_warn_default.py::TestWarnsAndContinues::test_a_clean_tree_logs_nothing`<br>`tests/test_repo_change_warn_default.py::TestWarnsAndContinues::test_a_tracked_edit_warns_with_the_escape_hint`<br>`tests/test_repo_change_warn_default.py::TestWarnsAndContinues::test_the_incident_shape_warns_with_the_operator_hint` |
+| `check:a-worker-s-tool-surface-is-its-grant` | `tests/test_invoke_streaming.py::test_a_login_tool_outside_the_grant_stops_the_worker`<br>`tests/test_invoke_streaming.py::test_a_surface_within_the_grant_runs` |
+| `check:acting-worker-isolation-the-same-deny-scoped-to-a-path` | `tests/test_claude_argv_containment.py::test_builder_places_each_value_beside_its_flag`<br>`tests/test_claude_argv_containment.py::test_no_hand_rolled_claude_p_argv_in_python`<br>`tests/test_claude_argv_containment.py::test_the_scan_can_find_a_reproduction`<br>`tests/test_repo_write_denial.py::TestReachesTheArgv::test_denial_is_present`<br>`tests/test_repo_write_denial.py::TestStateRootInsideTheCheckout::test_no_denial_when_run_state_is_inside_the_checkout`<br>`tests/test_repo_write_denial.py::TestStateRootInsideTheCheckout::test_the_normal_layout_still_gets_one` |
+| `check:a-deterministic-floor-is-the-primary-layer-when-the-user-s` | `tests/test_prescribed_cmd_coverage.py::test_all_commands_covered_is_silent`<br>`tests/test_prescribed_cmd_coverage.py::test_incident_shape_fires` |
+| `check:an-independent-semantic-judge-is-the-secondary-layer-for-the` | `tests/test_enforcement_checks_isolation.py::test_judge_alone_rejects_a_plan_the_floor_passes`<br>`tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_short_circuits_when_not_prescribed_returns_plans_unchanged` |
+| `check:on-violation-the-plan-is-not-silently-accepted-or-silently` | `tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_exhaustion_dies`<br>`tests/test_phase_adherence_gate.py::test_low_adherence_triggers_replan_then_converges` |
+| `check:language-to-json-natural-language-interpretation-is-never-regex` | `tests/test_protocol_markup_guard.py::test_claude_p_reprompts_a_leaked_answer_and_returns_the_clean_retry`<br>`tests/test_protocol_markup_guard.py::test_claude_p_returns_a_clean_answer_on_the_first_attempt` |
+
+### Xfails added by this work
+
+One.
+
+- `tests/test_enforcement_checks.py::test_low_confidence_on_an_otherwise_clean_plan_is_an_issue`
+  (strict): DESIGN §12 says a confidence axis under 9.0 re-invokes the worker;
+  no check function reads an axis. See [DESIGN §12 confidence
+  gate](#design-12-confidence-gate).
