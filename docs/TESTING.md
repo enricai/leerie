@@ -16211,5 +16211,6 @@ axis at 9.0 and re-invokes the worker below it. No check function reads an
 axis: the planner's and implementer's self-scores were demoted to advisory in
 favour of independent judges. `test_low_confidence_on_an_otherwise_clean_plan_is_an_issue`
 in `tests/test_enforcement_checks.py` states the §12 text and is a strict
-`xfail`, so it starts failing if the gate returns. The §12 bullet's other
-half, the structural checks, is enforced and tested.
+`xfail`, so it starts failing if the gate returns as a
+`check_planner_output` issue; a gate added anywhere else would not trip it.
+The §12 bullet's other half, the structural checks, is enforced and tested.

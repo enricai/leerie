@@ -10,9 +10,9 @@ Critical properties:
 """
 from __future__ import annotations
 
-import pytest
-
 import os
+
+import pytest
 
 
 def _full_state() -> dict:
