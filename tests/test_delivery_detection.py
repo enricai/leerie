@@ -2353,6 +2353,7 @@ class TestRunDeliveryDetection:
         for leaked in (sentinel, "test_add_returns_the_sum", PROBE_REL):
             assert leaked not in ev
 
+    @pytest.mark.covers("cap:falsifier_samples")
     def test_nothing_confirmed_means_met(self, leerie, tmp_path,
                                          monkeypatch):
         repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch,
