@@ -19,6 +19,7 @@ import stat
 import types
 
 from tests.conftest import register_worker_transcript, transcript_path
+from tests.test_unknown_base_ids_are_candidates import _caps, _make_repo
 
 
 def _st(tmp_path, conformance=None):
@@ -122,7 +123,7 @@ def test_baseline_section_green_only_when_an_axis_actually_passed(leerie):
     assert "GREEN" not in out2
 
 
-# --- _format_baseline_green_message (bugfix-002) -------------------------
+# --- _format_baseline_message (bugfix-002) -------------------------
 
 def test_green_message_names_only_measured_axes(leerie):
     baseline = {"axes": {
@@ -132,7 +133,7 @@ def test_green_message_names_only_measured_axes(leerie):
         "tests": {"ran": True, "measured": False, "passed": None,
                   "summary": "pytest: command not found"},
     }}
-    out = leerie._format_baseline_green_message(baseline)
+    out = leerie._format_baseline_message(baseline)
     assert "GREEN (build)" in out
     assert "lint" not in out.split("GREEN (build)")[0]
     assert "could not be measured" in out
@@ -145,7 +146,7 @@ def test_green_message_all_axes_measured(leerie):
         "lint": {"ran": True, "measured": True, "passed": True},
         "tests": {"ran": True, "measured": True, "passed": True},
     }}
-    out = leerie._format_baseline_green_message(baseline)
+    out = leerie._format_baseline_message(baseline)
     assert "GREEN (build/lint/tests)" in out
     assert "could not be measured" not in out
 
@@ -156,7 +157,7 @@ def test_green_message_no_axes_measured(leerie):
         "lint": {"ran": False, "measured": False, "passed": None},
         "tests": {"ran": False, "measured": False, "passed": None},
     }}
-    out = leerie._format_baseline_green_message(baseline)
+    out = leerie._format_baseline_message(baseline)
     assert "GREEN" not in out
     assert "could not be measured" in out
 
@@ -188,8 +189,9 @@ def test_base_health_payload_green(leerie, tmp_path):
         "tests": {"ran": True, "measured": True, "passed": True},
     }}})
     out = leerie._base_health_payload(st)
-    assert out["base_status"] == "green"
-    assert out["base_red_axes"] == []
+    assert out["status"] == "green"
+    assert out["red_axes"] == []
+    assert out["unmeasured_axes"] == []
 
 
 def test_base_health_payload_red(leerie, tmp_path):
@@ -199,16 +201,16 @@ def test_base_health_payload_red(leerie, tmp_path):
         "tests": {"ran": True, "measured": True, "passed": False},
     }}})
     out = leerie._base_health_payload(st)
-    assert out["base_status"] == "red"
-    assert out["base_red_axes"] == ["tests"]
-    assert out["axes"]["tests"]["passed"] is False
+    assert out["status"] == "red"
+    assert out["red_axes"] == ["tests"]
+    assert out["green_axes"] == ["build", "lint"]
 
 
 def test_base_health_payload_unmeasurable_axis_not_red(leerie, tmp_path):
-    """Regression: an unmeasurable axis (runner missing) must NOT colour
-    base_status red — it carries no verdict. Mirrors the same measured-aware
-    rule in _capture_conformance_baseline.red_axes and
-    _format_baseline_section, so the PR body doesn't show a false-RED base."""
+    """Regression: an unmeasurable axis (runner missing) colours the base
+    neither red nor green — it carries no verdict (DESIGN §9 *Every record
+    of the base's health is one three-valued verdict*), so the PR body shows
+    neither a false-RED nor a false-GREEN base."""
     st = _st(tmp_path, conformance={"_baseline": {"axes": {
         "build": {"ran": False, "measured": False, "passed": None},
         "lint": {"ran": False, "measured": False, "passed": None},
@@ -216,9 +218,10 @@ def test_base_health_payload_unmeasurable_axis_not_red(leerie, tmp_path):
                   "summary": "bash: line 1: pytest: command not found"},
     }}})
     out = leerie._base_health_payload(st)
-    assert out["base_status"] == "green"
-    assert out["base_red_axes"] == []
-    assert out["axes"]["tests"]["measured"] is False
+    assert out["status"] == "unmeasured"
+    assert out["red_axes"] == []
+    assert out["unmeasured_axes"] == [
+        {"axis": "tests", "reason": "runner not available"}]
 
 
 # --- _record_run_health -------------------------------------------------
@@ -618,6 +621,40 @@ def test_capture_baseline_skips_when_already_captured(leerie, tmp_path,
     assert called["n"] == 0, "resolve_blt must not run once already captured"
 
 
+def test_a_resume_rerenders_the_record_from_the_saved_baseline(
+        leerie, tmp_path, monkeypatch):
+    """#1152: run.json written before the three-valued record (or left by a
+    stop between the baseline's save and its write) says `green` beside a
+    saved baseline whose tests timed out. A resume measures nothing, yet the
+    record becomes the saved baseline's, and the rest of `health` stays."""
+    leerie_dir = tmp_path / "leerie_dir"
+    (leerie._staging_path(leerie_dir)).mkdir(parents=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
+    (run_dir / "logs").mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"health": {
+        "base_suite": {"status": "green", "red_axes": []},
+        "truncated_worker_count": 2}}))
+    st = _baseline_st(run_dir, tmp_path / "repo", conformance={"_baseline": {
+        "axes": {
+            "lint": {"ran": True, "measured": True, "passed": True,
+                     "command": "true"},
+            "tests": {"ran": True, "measured": False, "passed": None,
+                      "command": "sleep 30", "unmeasured_reason": "timed_out",
+                      "timeout_sec": 5400}},
+        "red_axes": []}})
+    monkeypatch.setattr(leerie, "resolve_blt", lambda repo_root: {})
+
+    asyncio.run(leerie._capture_conformance_baseline(leerie_dir, st, {}))
+
+    health = json.loads((run_dir / "run.json").read_text())["health"]
+    assert health["truncated_worker_count"] == 2
+    assert health["base_suite"] == {
+        "status": "unmeasured", "red_axes": [], "green_axes": ["lint"],
+        "unmeasured_axes": [{"axis": "tests", "timeout_sec": 5400,
+                             "reason": "timed out within the 5400s budget"}],
+        "unconfigured_axes": []}
+
+
 def test_capture_baseline_skips_when_staging_absent(leerie, tmp_path,
                                                       monkeypatch):
     leerie_dir = tmp_path / "leerie_dir"
@@ -695,7 +732,9 @@ def test_capture_baseline_red_axis_logs_warning_and_writes_run_json(
 
     run_json = json.loads((run_dir / "run.json").read_text())
     assert run_json["health"]["base_suite"] == {
-        "status": "red", "red_axes": ["tests"]}
+        "status": "red", "red_axes": ["tests"],
+        "green_axes": ["build", "lint"], "unmeasured_axes": [],
+        "unconfigured_axes": []}
 
 
 def test_capture_baseline_green_writes_run_json_status_green(
@@ -718,4 +757,40 @@ def test_capture_baseline_green_writes_run_json_status_green(
 
     run_json = json.loads((run_dir / "run.json").read_text())
     assert run_json["health"]["base_suite"] == {
-        "status": "green", "red_axes": []}
+        "status": "green", "red_axes": [], "green_axes": ["build"],
+        "unmeasured_axes": [], "unconfigured_axes": ["lint", "tests"]}
+
+
+def test_a_base_whose_tests_timed_out_is_never_recorded_green(
+        leerie, tmp_path, monkeypatch):
+    """#1152, through the real phase-4 baseline: the base's test command hit
+    its budget, so no test verdict exists for the base. Every record of it —
+    run.json, the pr_writer's base health and the phase-4 line — reads the
+    one verdict (DESIGN §9 *Every record of the base's health is one
+    three-valued verdict*): `unmeasured`, the timed-out axis by its reason
+    and budget, never `green`."""
+    st, _staging = _make_repo(leerie, tmp_path, {"x.txt": "1\n"},
+                              {"x.txt": "2\n"})
+    st.data["conformance"].pop("_baseline")
+    monkeypatch.setattr(leerie, "resolve_blt",
+                        lambda root: {"lint": "true", "test": "sleep 30"})
+    logged: list[str] = []
+    monkeypatch.setattr(leerie, "log", logged.append)
+    asyncio.run(leerie._capture_conformance_baseline(
+        st.run_dir, st, _caps(leerie, measurement_budget_floor_sec=2,
+                              measurement_budget_max_sec=4)))
+    tests = st.data["conformance"]["_baseline"]["axes"]["tests"]
+    assert tests["unmeasured_reason"] == "timed_out"
+    budget = tests["timeout_sec"]
+    suite = json.loads((st.run_dir / "run.json").read_text())[
+        "health"]["base_suite"]
+    assert suite == {
+        "status": "unmeasured", "red_axes": [], "green_axes": ["lint"],
+        "unmeasured_axes": [{
+            "axis": "tests", "timeout_sec": budget,
+            "reason": f"timed out within the {int(budget)}s budget"}],
+        "unconfigured_axes": ["build"]}
+    assert leerie._base_health_payload(st) == suite
+    assert any(m.startswith("phase 4: base tree is GREEN (lint)")
+               and f"tests: timed out within the {int(budget)}s budget" in m
+               for m in logged)

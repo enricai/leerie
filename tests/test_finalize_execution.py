@@ -92,7 +92,7 @@ def test_compose_pr_via_llm_happy_path(leerie, monkeypatch, st, repo, tmp_path):
         payload = json.loads(kwargs["user_prompt"])
         assert payload["subtask_titles"] == ["Add the thing"]
         assert payload["final_conformance"]["residuals"]
-        assert payload["base_health"]["base_status"] == "green"
+        assert payload["base_health"]["status"] == "green"
         assert payload["external_preconditions"] == ["deploy api first"]
         return {"title": "leerie: Add the thing", "body": "the body",
                 "used_template": None}
@@ -321,8 +321,9 @@ def test_record_run_health_tolerates_unreadable_log_file(leerie, tmp_path):
 
 
 def test_record_run_health_tolerates_unreadable_sidecar(leerie, tmp_path):
-    """A run.json that exists but isn't valid JSON must not blow up the
-    base_suite-preservation read; it degrades to an empty existing dict."""
+    """A run.json that exists but isn't valid JSON must not blow up
+    `_write_run_json`'s `health` merge; it degrades to an empty existing
+    dict."""
     run_dir = tmp_path / "run"
     logs = run_dir / "logs"
     logs.mkdir(parents=True)

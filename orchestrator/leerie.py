@@ -11338,6 +11338,12 @@ def _write_run_json(run_dir: Path, **fields) -> None:
         # Carried into the map above; the flat copies go.
         for key in _RUN_JSON_REPO_KEYS:
             data.pop(key, None)
+    # `health` merges per key: its writers (the base baseline, run-health at
+    # finalize) each own their keys, in either order on a resume.
+    if isinstance(fields.get("health"), dict):
+        old = data.get("health")
+        fields = {**fields, "health": {**(old if isinstance(old, dict)
+                                          else {}), **fields["health"]}}
     data.update(fields)
     _validate_run_json(data)
     tmp = sidecar.with_suffix(".tmp")
@@ -66498,24 +66504,18 @@ def _format_baseline_section(baseline: dict | None) -> str | None:
     if not baseline:
         return None
     axes = baseline.get("axes") or {}
-
-    def _measured(a: str) -> bool:
-        return _axis_measured(axes.get(a))
-
-    red = [a for a in ("build", "lint", "tests")
-           if _measured(a) and not (axes.get(a) or {}).get("passed")]
-    green = [a for a in ("build", "lint", "tests")
-             if _measured(a) and (axes.get(a) or {}).get("passed")]
-    unmeasured = [a for a in ("build", "lint", "tests")
-                  if _axis_attempted(axes.get(a)) and not _measured(a)
-                  and not _axis_timed_out(axes.get(a))]
+    record = _base_suite_record(baseline)
+    red = record["red_axes"]
+    green = record["green_axes"]
     # Not the conformer's to run: an axis that timed out, and one the task
     # forbids, each named with its typed reason as the phase-4 line names it
     # (the timeout with its seconds). An axis with no command is left out:
     # it has no failure to attribute and nothing to run.
-    timed_out = [a for a in ("build", "lint", "tests")
+    no_verdict = [e["axis"] for e in record["unmeasured_axes"]]
+    timed_out = [a for a in no_verdict
                  if _axis_timed_out(axes.get(a))
-                 or (not _measured(a) and _axis_forbidden(axes.get(a)))]
+                 or _axis_forbidden(axes.get(a))]
+    unmeasured = [a for a in no_verdict if a not in timed_out]
 
     lines = ["", "BASELINE:"]
     # Only claim GREEN when an axis was *actually* measured and passed —
@@ -66565,23 +66565,51 @@ def _format_baseline_section(baseline: dict | None) -> str | None:
     return "\n".join(lines)
 
 
-def _format_baseline_green_message(baseline: dict) -> str:
-    """Render the phase-4 GREEN log line naming only axes that were
-    actually measured, instead of hardcoding "(build/lint/tests)"
-    regardless of which axes' commands existed and ran (bugfix-002).
-
-    Called only when `red_axes` is empty, so every axis here is either
-    measured-and-passed or unmeasured — never measured-and-failed."""
+def _base_suite_record(baseline: dict) -> dict:
+    """The base's health verdict, the one every record of it renders (DESIGN
+    §9 *Every record of the base's health is one three-valued verdict*):
+    `{status, red_axes, green_axes, unmeasured_axes, unconfigured_axes}`.
+    `status` is `red` when an axis was measured and failed, else
+    `unmeasured` when an axis with a command gave no verdict, else `green`.
+    Each unmeasured axis carries its typed reason, and a timed-out one its
+    budget; an axis with no command is apart and never decides `status`."""
     axes = baseline.get("axes") or {}
-    measured = [a for a in ("build", "lint", "tests")
-                if _axis_measured(axes.get(a))]
-    # Every recorded axis with no verdict, by its own typed reason: one the
-    # task forbids did not run, and one with no command has nothing to run,
-    # but each is still a base axis that gave none (DESIGN §9 *Base-tree
-    # health baseline*).
-    unmeasured = [a for a in ("build", "lint", "tests")
-                  if isinstance(axes.get(a), dict)
-                  and not _axis_measured(axes.get(a))]
+    red: list[str] = []
+    green: list[str] = []
+    unmeasured: list[dict] = []
+    unconfigured: list[str] = []
+    for a in ("build", "lint", "tests"):
+        ax = axes.get(a)
+        if not isinstance(ax, dict):
+            continue
+        if _axis_measured(ax):
+            (green if ax.get("passed") else red).append(a)
+        elif _axis_attempted(ax) or _axis_forbidden(ax):
+            entry = {"axis": a, "reason": _unmeasured_reason_text(ax)}
+            if _axis_timed_out(ax) and ax.get("timeout_sec"):
+                entry["timeout_sec"] = ax["timeout_sec"]
+            unmeasured.append(entry)
+        else:
+            unconfigured.append(a)
+    return {"status": ("red" if red else "unmeasured" if unmeasured
+                       else "green"),
+            "red_axes": red, "green_axes": green,
+            "unmeasured_axes": unmeasured,
+            "unconfigured_axes": unconfigured}
+
+
+def _format_baseline_message(baseline: dict) -> str:
+    """The phase-4 log line of a base with no red axis, rendering its
+    `_base_suite_record`: the axes measured green, and every recorded axis
+    with no verdict by its own typed reason — one with no command too, since
+    it is still a base axis that gave none (DESIGN §9 *Base-tree health
+    baseline*)."""
+    axes = baseline.get("axes") or {}
+    record = _base_suite_record(baseline)
+    measured = record["green_axes"]
+    gave_none = {e["axis"] for e in record["unmeasured_axes"]} | set(
+        record["unconfigured_axes"])
+    unmeasured = [a for a in ("build", "lint", "tests") if a in gave_none]
     if not measured:
         why = _unmeasured_axes_why(axes, ["build", "lint", "tests"])
         return ("phase 4: base tree health could not be measured on any "
@@ -66594,6 +66622,30 @@ def _format_baseline_green_message(baseline: dict) -> str:
                 f"{_unmeasured_axes_why(axes, unmeasured)}; failures on "
                 "these axes will not be attributed to this run.)")
     return msg
+
+
+def _save_baseline(st: "State", baseline: dict) -> dict:
+    """Save `baseline` (`{axes, sha, ...}`) as the run's base-health
+    baseline and write its verdict to `run.json.health.base_suite`: the one
+    writer, for the first measurement and a re-measurement alike, so no
+    record of the base outlives the baseline it was read from. Sets
+    `red_axes` from `_base_suite_record`, which it returns."""
+    record = _base_suite_record(baseline)
+    baseline = {**baseline, "red_axes": record["red_axes"]}
+    _repo_record(st.data).setdefault("conformance", {})["_baseline"] = baseline
+    # The base side of the failing-test-ID diff (DESIGN §9 *Which failures
+    # are new*): None when no structured report could be read, which keeps
+    # the axis verdict in charge downstream.
+    tests = (baseline.get("axes") or {}).get("tests") or {}
+    ids = tests.get("failing_ids")
+    _repo_record(st.data)["baseline_failing_ids"] = (
+        list(ids) if isinstance(ids, list)
+        # A base measured without its dependencies fails everything: its
+        # IDs would make every final failure read as the base's own.
+        and not tests.get("deps_failed") else None)
+    st.save()
+    _write_run_json(st.run_dir, health={"base_suite": record})
+    return record
 
 
 def _unmeasured_why(axes: dict, unmeasured: list[str]) -> str:
@@ -66627,8 +66679,9 @@ async def _capture_conformance_baseline(
     the toolchains: `_ensure_toolchain_installed` has already run on this
     entry, so they are installed whether or not the baseline is captured.
 
-    A RED base is surfaced loudly (a `log()` warning + a
-    `run.json.health.base_suite` record) because it usually means leerie's
+    Every base's verdict is written to `run.json.health.base_suite`
+    (`_save_baseline`). A RED base is also surfaced loudly (a `log()`
+    warning) because it usually means leerie's
     container/provisioning could not make the repo green before starting —
     the operator's signal to suspect provisioning / memory / missing deps,
     distinct from a genuinely red base branch."""
@@ -66638,6 +66691,10 @@ async def _capture_conformance_baseline(
         # The measured peak outlives the process that measured it; the caps
         # this process resolved at startup do not know it yet.
         _apply_blt_peak(st, caps)
+        # The record is the saved baseline's: one an earlier version wrote,
+        # or a stop between the save and the write left, is re-rendered.
+        _write_run_json(st.run_dir, health={
+            "base_suite": _base_suite_record(conf["_baseline"])})
         return
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
@@ -66685,40 +66742,20 @@ async def _capture_conformance_baseline(
     # before any implementer spawns.
     _record_blt_peak(st, axes, caps)
 
-    # An axis is RED only if it actually ran AND was measurable AND failed.
-    # Unmeasurable axes (runner missing, or measured after a failed install)
-    # are neither red nor green — they carry no delta and are surfaced
-    # separately to the conformer.
-    red = [a for a in ("build", "lint", "tests")
-           if _axis_measured(axes[a]) and not axes[a].get("passed")]
-    baseline = {"axes": axes, "red_axes": red, "sha": base_sha}
-    conf = _repo_record(st.data).setdefault("conformance", {})
-    conf["_baseline"] = baseline
-    # The base side of the failing-test-ID diff (DESIGN §9 *Which failures
-    # are new*): None when no structured report could be read, which keeps
-    # the axis verdict in charge downstream.
-    _ids = (axes.get("tests") or {}).get("failing_ids")
-    _repo_record(st.data)["baseline_failing_ids"] = (
-        list(_ids) if isinstance(_ids, list)
-        # A base measured without its dependencies fails everything: its
-        # IDs would make every final failure read as the base's own.
-        and not (axes.get("tests") or {}).get("deps_failed") else None)
-    st.save()
-
+    baseline = {"axes": axes, "sha": base_sha}
+    record = _save_baseline(st, baseline)
+    red = record["red_axes"]
     if red:
+        none_ = [e["axis"] for e in record["unmeasured_axes"]]
         log(f"phase 4: ⚠ base tree is RED on {', '.join(red)} — leerie could "
             "not confirm this repo is green before starting. Suspect "
             "provisioning / missing deps / memory limits, or a genuinely "
             "red base branch. Conformer residuals for these axes will be "
-            "treated as pre-existing (delta-scoped).")
-        _write_run_json(st.run_dir,
-                        health={"base_suite": {"status": "red",
-                                               "red_axes": red}})
+            "treated as pre-existing (delta-scoped)."
+            + (f" ({'/'.join(none_)} could not be measured — "
+               f"{_unmeasured_axes_why(axes, none_)}.)" if none_ else ""))
     else:
-        log(_format_baseline_green_message(baseline))
-        _write_run_json(st.run_dir,
-                        health={"base_suite": {"status": "green",
-                                               "red_axes": []}})
+        log(_format_baseline_message(baseline))
 
 
 def _any_deps_failed(axes: dict | None) -> bool:
@@ -66784,16 +66821,13 @@ async def _retry_failed_baseline(st: "State", caps: dict, *,
         log("  base-baseline: the install failed again — the baseline stays "
             "unmeasured")
         return False
-    red = [a for a in ("build", "lint", "tests")
-           if _axis_measured(axes.get(a)) and not axes[a].get("passed")]
-    conf = _repo_record(st.data).setdefault("conformance", {})
-    conf["_baseline"] = {**base, "axes": axes, "red_axes": red}
-    ids = (axes.get("tests") or {}).get("failing_ids")
-    _repo_record(st.data)["baseline_failing_ids"] = (list(ids) if isinstance(ids, list)
-                                       else None)
-    st.save()
+    record = _save_baseline(st, {**base, "axes": axes})
+    none_ = [e["axis"] for e in record["unmeasured_axes"]]
     log("  base-baseline: the base is measured with its dependencies now"
-        + (f" (red: {', '.join(red)})" if red else " (green)"))
+        + (f" (red: {', '.join(record['red_axes'])})" if record["red_axes"]
+           else " (green)" if record["status"] == "green" else "")
+        + (f" ({'/'.join(none_)} could not be measured — "
+           f"{_unmeasured_axes_why(axes, none_)})" if none_ else ""))
     return True
 
 
@@ -121269,31 +121303,17 @@ def _base_health_payload(st: "State") -> dict | None:
     pr_writer payload. Returns None when no baseline was captured (skipped
     or a repo with no BLT commands) so the field is simply absent.
 
-    Reports which build/lint/test axes were RED on the unmodified base
-    tree, so the PR body can state whether the assembled change builds and
-    passes its tests *relative to the base* — the reviewer's signal for
-    whether a red suite is this run's fault or inherited, without having to
-    check out the branch. Advisory: informational, never a gate."""
+    The base's verdict as every record of it reads it (`_base_suite_record`:
+    red, unmeasured or green, each unmeasured axis by its typed reason), so
+    the PR body can state whether the assembled change builds and passes
+    its tests *relative to the base* — the reviewer's signal for whether a
+    red suite is this run's fault or inherited — and never calls a base
+    green whose suite gave no verdict. Advisory: informational, never a
+    gate."""
     baseline = (_repo_record(st.data).get("conformance") or {}).get("_baseline")
     if not baseline:
         return None
-    axes = baseline.get("axes") or {}
-    ran = {a: (axes.get(a) or {}) for a in ("build", "lint", "tests")}
-    # An axis is RED only if it ran, was measurable, and failed — same
-    # rule as _capture_conformance_baseline's red_axes and
-    # _format_baseline_section. An unmeasurable axis (runner missing)
-    # carries no verdict and must not colour base_status red.
-    red = [a for a in ("build", "lint", "tests")
-           if _axis_measured(ran[a]) and not ran[a].get("passed")]
-    return {
-        "base_status": "red" if red else "green",
-        "base_red_axes": red,
-        # Per-axis ran/measured/passed so the pr_writer can phrase "net of base".
-        "axes": {a: {"ran": bool(ran[a].get("ran")),
-                     "measured": _axis_measured(ran[a]),
-                     "passed": ran[a].get("passed")}
-                 for a in ("build", "lint", "tests")},
-    }
+    return _base_suite_record(baseline)
 
 
 def _record_run_health(st: "State") -> None:
@@ -121309,8 +121329,8 @@ def _record_run_health(st: "State") -> None:
         `terminal_reason":"max_turns"` — a worker cut off at the turn cap
         (a mis-sized-subtask signal; see the deferred decomposition work).
 
-    Merges into any existing `health` object (e.g. the `base_suite`
-    record the baseline wrote) rather than clobbering it. Best-effort:
+    `_write_run_json` merges it into any existing `health` object (e.g. the
+    `base_suite` record the baseline wrote). Best-effort:
     malformed log lines are skipped; a missing logs dir is a no-op."""
     if not _logs_dir(st.run_dir).is_dir():
         return
@@ -121343,16 +121363,6 @@ def _record_run_health(st: "State") -> None:
         "slowest_worker_min": round(best_ms / 60000.0, 1) if best_ms else 0.0,
         "truncated_worker_count": truncated,
     }
-    # Preserve the baseline's base_suite record if present.
-    existing = {}
-    sidecar = st.run_dir / "run.json"
-    if sidecar.exists():
-        try:
-            existing = (json.loads(sidecar.read_text()) or {}).get("health") or {}
-        except (OSError, ValueError):
-            existing = {}
-    if isinstance(existing, dict) and existing.get("base_suite") is not None:
-        health["base_suite"] = existing["base_suite"]
     _write_run_json(st.run_dir, health=health)
 
 
