@@ -214,6 +214,7 @@ def test_handler_gives_a_resume_hint(leerie):
 # case (docs/IMPLEMENTATION.md §3 "Auth/quota backoff")
 # ---------------------------------------------------------------------------
 
+@pytest.mark.covers("cap:auth_retry_max_sec")
 @pytest.mark.parametrize("status", [401, 429, 529])
 def test_gateway_status_exhaustion_still_raises_worker_error(
         leerie, monkeypatch, tmp_path, status):

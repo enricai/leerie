@@ -233,6 +233,7 @@ class TestRateLimitedExit:
 
         assert exit_code == sentinel_rc
 
+    @pytest.mark.covers("cap:max_rate_limit_wait_sec")
     def test_wait_within_the_ceiling_still_sleeps(
             self, leerie, monkeypatch, repo):
         """A five-hour session limit is bounded and legitimately sleepable —
@@ -259,6 +260,7 @@ class TestRateLimitedExit:
         assert exit_code == 130
         assert called["wait"] > 0
 
+    @pytest.mark.covers("cap:max_rate_limit_wait_sec")
     def test_wait_beyond_the_ceiling_pauses_instead_of_sleeping(
             self, leerie, monkeypatch, repo):
         """The weekly-limit case. Corpus run e6f7f8c3 computed a 43.7-HOUR
@@ -306,6 +308,7 @@ class TestRateLimitedExit:
 
         assert exit_code == leerie.EXIT_LOCKED
 
+    @pytest.mark.covers("cap:max_rate_limit_wait_sec")
     def test_env_override_raises_the_ceiling_enough_to_sleep(
             self, leerie, monkeypatch, repo):
         """The ceiling is a resolved cap, not a frozen constant: a wait that

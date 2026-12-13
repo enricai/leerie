@@ -220,6 +220,7 @@ def test_drop_does_not_fail_as_schema_error(leerie, monkeypatch, tmp_path):
     assert n >= 3
 
 
+@pytest.mark.covers("cap:auth_retry_max_sec")
 def test_drop_budget_exhaustion_raises_transport_worker_error(
         leerie, monkeypatch, tmp_path):
     """When the drop persists past the backoff budget, claude_p raises a
