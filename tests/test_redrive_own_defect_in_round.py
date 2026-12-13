@@ -29,11 +29,13 @@ from tests.test_round_worker_fixes_its_merge_checks import _resumable
 from tests.test_run_final_conformance import _clean_result, env  # noqa: F401
 
 
-def _run(leerie, tmp_path, monkeypatch, *, repairs: bool):
+def _run(leerie, tmp_path, monkeypatch, *, repairs: bool,
+         answer: str | None = None):
     """s2 owns b.ts with a cap of ONE re-drive round (its last). Round 1 is
     handed LATE; its fix writes NEW in the same commit, which the review of
     that commit finds. With `repairs`, the worker fixes NEW when it is given
-    it back; without, it leaves it."""
+    it back; without, it leaves it, answering NEW `answer` (else the stub's
+    `not_attempted` for a defect it ran no fix for)."""
     w, wk, m, e = _world(leerie, tmp_path, monkeypatch,
                          [LATE["quote"], FILLER, GOOD_N],
                          first_review=[dict(LATE)])
@@ -52,6 +54,8 @@ def _run(leerie, tmp_path, monkeypatch, *, repairs: bool):
             lines[2] = GOOD_N
             _commit(w, "src/b.ts", "\n".join(lines) + "\n", "s2: n")
         wk.fixes[NEW["explanation"]] = new_fix
+    if answer:
+        wk.answer[NEW["explanation"]] = answer
     wk.reviews += [[dict(NEW)]] + [[] for _ in range(6)]
     seen = _resumable(leerie, monkeypatch, w.st.run_dir)
     _pass_and_redrive(leerie, w, m, e)
@@ -108,17 +112,24 @@ def test_a_defect_the_last_round_wrote_is_given_back_in_that_round(
 
 def test_a_defect_the_repair_leaves_is_a_conflict_not_another_round(
         leerie, tmp_path, monkeypatch):
-    """Given NEW back once, the worker leaves it: the judgment of its commit
-    still finds NEW in the round's lines. That is a conflict between NEW and
-    what the round fixed, for a person — not handed again, not a new round,
-    and named in the outcome."""
-    w, wk, m, e, seen = _run(leerie, tmp_path, monkeypatch, repairs=False)
+    """Given NEW back once, the worker answers it `fixed` — the one answer
+    that is an attempt — and leaves it: its commit, the one already judged,
+    still carries NEW in the round's lines. That is a conflict between NEW
+    and what the round fixed, for a person — not handed again, not a new
+    round, and named in the outcome. The commit the hand-back did not move
+    is not judged a second time (#1144)."""
+    w, wk, m, e, seen = _run(leerie, tmp_path, monkeypatch, repairs=False,
+                             answer="fixed")
     rec = w.st.data["delivery_redrive"]
     late_key = leerie._solution_defect_key(_reported(LATE))
     new_key = leerie._solution_defect_key(_reported(NEW))
     [r1] = _groups(rec)
     assert not r1.get("rolled_back")
-    assert [x["keys"] for x in r1["own_defects"]] == [[new_key], [new_key]]
+    assert r1["defect_answers"][new_key] == {"answer": "fixed"}
+    assert r1["own_defect_reasks"][0]["answers"] == {
+        new_key: {"answer": "fixed"}}
+    # one judgment of the round's one commit, never a second
+    assert [x["keys"] for x in r1["own_defects"]] == [[new_key]]
     [c] = rec["conflicts"]
     assert c["own_defect"] is True and c["pairs"] == [[new_key, late_key]]
     assert (c["round"], c["group"]) == (1, 0)
@@ -172,3 +183,29 @@ def test_a_judgment_of_a_rolled_back_commit_judges_nothing_that_ships(
     assert b != a
     assert not leerie._judged_commit_left(st, a, b)
     assert leerie._judged_commit_left(st, rec["sha"], b)
+
+
+def test_a_hand_back_that_did_not_attempt_is_no_conflict(
+        leerie, tmp_path, monkeypatch):
+    """#1144's shape: given NEW back once, the worker answers it
+    `not_attempted` and commits nothing. Handing a defect back is not
+    attempting it, and the commit was already judged: no second judgment,
+    no conflict. NEW stays open — offered to the next round, which the
+    owners' spent cap skips, and a residual of the tree that ships — never a
+    person's "cannot both hold"."""
+    w, wk, m, e, seen = _run(leerie, tmp_path, monkeypatch, repairs=False)
+    rec = w.st.data["delivery_redrive"]
+    new_key = leerie._solution_defect_key(_reported(NEW))
+    r1, r2 = _groups(rec)
+    assert not r1.get("rolled_back")
+    assert r2["skipped"] and r2["notes"] == ["solution_defect"]
+    assert r1["defect_answers"][new_key] == {"answer": "not_attempted"}
+    assert [x["keys"] for x in r1["own_defects"]] == [[new_key]]
+    assert not rec.get("conflicts")
+    assert new_key not in leerie._redrive_conflicted(rec)
+    assert new_key in rec["defects_handed"]
+    out, reasons, _after = _finalize_tail(leerie, w, wk, m, e)
+    assert out == "unconverged"
+    assert not any("declared a conflict" in r for r in reasons), reasons
+    assert any(r.startswith("1 solution defect(s) on the tree that ships")
+               and NEW["explanation"] in r for r in reasons), reasons

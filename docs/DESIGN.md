@@ -19133,6 +19133,14 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    run wrote is a question about that test*, never an attempt; #1108), or
    `not_attempted`. Only an answer to a key the group was
    handed, of one of those six, is kept; its words are never read.
+   Every re-ask of the group's worker in its round — whatever gate asked
+   it (a withheld change, an untried target, I1, a decided breach, the
+   merge checks, its own defects) — is the same worker answering the same
+   record: an answer it gives there to a key it was shown, the round's own
+   defects included, replaces that key's answer, and every rule that reads
+   a group's answers reads that one record (#1144: the own-defect
+   hand-back's `in_run_test` answer was kept on its own entry, where
+   neither the run-test question nor its own settle read it).
    `withheld` is not an answer that ends the defect's turn: whether a fix
    may break such a case is the orchestrator's question, never the
    fixer's, for a defect exactly as for a probe (rule 4, *A fixer that
@@ -20307,11 +20315,13 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    round after round. A fixer handed a defect located elsewhere that finds
    its fault in a run-written test says so in a typed answer of its own,
    `in_run_test`, naming the test file and the lines (rule 1, *A fixer
-   answers every defect it is handed, typed*): it is no attempt, and when
-   those lines are in a test the run added the same question is asked of
-   them before the defect is handed again. No cap is added; the rule reads
-   paths, line numbers, the repository's test globs and a judged verdict,
-   the same for every language.
+   answers every defect it is handed, typed*), in its group's first call or
+   in any hand-back of the round (the answers are one record): it is no
+   attempt, and when those lines are in a test the run added the same
+   question is asked of them before the defect is handed again, and before
+   any rule may record it as a conflict (#1144). No cap is added; the
+   rule reads paths, line numbers, the repository's test globs and a
+   judged verdict, the same for every language.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
@@ -25522,19 +25532,37 @@ judgment cleared, and the items and probes it was handed, its self-check
 still on its PATH — and the request to answer each defect typed
 (`defect_answers`), as every handed defect is answered (rule 1). Each own
 defect's key joins `defects_handed`. Then I1 again and the decided breaches
-again; a breach still there rolls the round back as above. The repaired
-commit is judged again, and the round's verdict measures it.
+again; a breach still there rolls the round back as above. A repaired
+commit — one the hand-back moved — is judged again, and the round's verdict
+measures it.
 
-*A repeat is a conflict, not another round.* The round is given back its
-own defects once. An own defect the judgment of the repaired commit still
-reports — not fixed, written again, or written anew by the repair — shows
-that the round's fix and that defect cannot both hold with the approaches
-tried: it is recorded as a conflict (rule 5) pairing the defect with each
-note the round was handed, for a person, and is never handed again; it stays
-in the outcome as a residual defect, and the conflict's reason is one of the
-outcome's reasons. A hand-back that fails (no session to resume, a worker
-error) showed the worker nothing: no conflict is recorded, and the defect is
-open as any defect in a kept round's lines is (rule 8).
+*A repeat is a conflict, not another round — and only an attempt
+repeats.* The round is given back its own defects once. An own defect the
+judgment of the repaired commit still reports that its worker answered
+`fixed` (rule 1: the one answer that is an attempt), or that the repair's
+own commit wrote anew and no one was shown, shows that the round's fix and
+that defect cannot both hold with the approaches tried: it is recorded as a
+conflict (rule 5) pairing the defect with each note the round was handed,
+for a person, and is never handed again; it stays in the outcome as a
+residual defect, and the conflict's reason is one of the outcome's reasons.
+Any other answer is no attempt, so no repeat: `in_run_test` is the question
+of *A defect located in a test the run wrote is a question about that test*,
+asked of those lines before the defect is handed again; a claim that the
+code no longer has it goes to the re-decision's adjudication (§9 *One
+claim, one decision*); `not_attempted`, or no answer, leaves it open as any
+defect in a kept round's lines is (rule 8). A hand-back that committed
+nothing is judged no second time: the commit the round would be kept on is
+the one already judged, and judging it again reports the same rows by
+construction — that judgment stands. A hand-back that fails (no session to
+resume, a worker error) showed the worker nothing: no conflict is recorded,
+and the defect is open as above. Measured (a target repository, TypeScript,
+leerie 0.113.282, issue #1144): a round removed a mode flag a review had
+found, a run-written test still called the old form, the merge checks' re-ask
+reverted the fix, and the own-defect hand-back's worker answered
+`in_run_test`, naming the test's lines, and committed nothing. The settle
+judged the same commit again, declared a conflict for a person, and the
+question built for exactly those lines was never asked — the one fix every
+worker and review agreed on could never be kept.
 
 *The judgment in the round is the verdict on what it was handed.* When the
 round is kept on the very commit its judgment read, that judgment is also
