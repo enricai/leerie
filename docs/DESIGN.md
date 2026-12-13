@@ -20610,13 +20610,27 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    and its measurement is the delivery judge's re-read of it: a group
    handed one that fixed no case waits, kept, for that read, made right
    after it on its own commit (and tried against the groups before it as
-   the round's own re-read is, *An item already unmet is tried too*). When
-   every such item reads unmet again, every defect it waited on was
-   reported again, and it fixed no case, it fixed nothing and is rolled
-   back as above; a read that crashed or reads `unknown` decides nothing,
-   and such a group, or one whose read a resume skipped, is read again at
-   the pass's end on the tree the pass leaves, as an unjudged defect group
-   is judged there.
+   the round's own re-read is, *An item already unmet is tried too*).
+   *What a group was handed is measured part by part, never as the whole
+   item or the whole judgment.* A group that fixed no case fixed nothing
+   only when the read after it finds again every part it was handed: a
+   solution defect when the judgment reports its key again, and an item's
+   unmet part when the re-read cites the line it cited again — the same
+   path, one quote containing the other, as two reads quote the same line
+   to different lengths and a commit moves line numbers. An item part that
+   cited no line is found again by any unmet read of the item: with
+   nothing located, the verdict is the only evidence. The parts are those
+   of the item's read at the group's start, recorded then. Any handed part
+   not found again is progress, and the group keeps its commit, whatever
+   else the read finds unmet: an item that names a class of work ("remove
+   every unused X") is nearly always unmet on some other instance on a
+   fresh read, and a group measured against the whole item fixed every
+   part it was handed and was rolled back anyway, round after round
+   (#1160: four consecutive groups of one run, the last of which removed
+   every cited line it was handed). A read that crashed or reads `unknown`
+   decides nothing, and such a group, or one whose read a resume skipped,
+   is read again at the pass's end on the tree the pass leaves, as an
+   unjudged defect group is judged there.
    Before #1104 a group handed only such items had nothing measured and
    was kept unread. Measured (#784, an unattended
    run of a TypeScript repository, read after 16 re-drive rounds): groups
