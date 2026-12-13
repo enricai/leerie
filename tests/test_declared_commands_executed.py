@@ -277,6 +277,7 @@ def _settle(leerie_mod, env, **caps_overrides):  # noqa: F811
 
 
 @pytest.mark.parametrize("stop_on_blocked", [True, False])
+@pytest.mark.covers("cap:implementer_confidence_retries")
 def test_unexecuted_declared_command_blocks_after_redrive(
         env, monkeypatch, capsys, stop_on_blocked):  # noqa: F811
     """The full escalation: re-drive with feedback naming the command,
@@ -304,6 +305,7 @@ def test_unexecuted_declared_command_blocks_after_redrive(
     assert res["status"] == "blocked"
     assert "pnpm build" in res["blocker"]
     assert "DECLARED_CMD_UNRUN" in res["blocker"]
+    assert "after 1 corrective retry" in res["blocker"]
     assert env["st"].data["subtask_status"][env["sid"]] == "blocked"
     # 1 attempt + 1 corrective re-drive, whose note names the command.
     assert len(calls) == 2

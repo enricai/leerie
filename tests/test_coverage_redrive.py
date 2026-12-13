@@ -327,6 +327,7 @@ def test_redrive_closes_the_gap_and_round_two_says_why(leerie, env):
     assert results["feat-001"]["summary"] == "tests"
 
 
+@pytest.mark.covers("cap:coverage_uncovered_share")
 def test_spent_budget_lists_untested_and_never_unconverges(leerie, env):
     _commit(env["tree"], {"src/a.ts": A_NEW})
     calls = []
@@ -390,6 +391,7 @@ def test_a_spent_shared_counter_does_not_stop_the_coverage_redrive(
     assert env["st"].data["redrive_rounds"] == {"feat-001": 2}
 
 
+@pytest.mark.covers("cap:coverage_redrive_rounds")
 def test_coverage_rounds_are_bounded_by_their_own_cap(leerie, env):
     env["caps"]["coverage_redrive_rounds"] = 1
     env["caps"]["subtask_redrive_rounds"] = 5
@@ -428,6 +430,7 @@ def test_a_coverage_round_in_flight_charges_its_own_counter(leerie, env):
     assert (st.data.get("redrive_rounds") or {}).get("feat-001", 0) == 0
 
 
+@pytest.mark.covers("cap:coverage_uncovered_share")
 def test_below_threshold_is_not_redriven(leerie, env):
     env["caps"]["coverage_uncovered_share"] = 0.7    # 2/3 unexecuted < 0.7
     _commit(env["tree"], {"src/a.ts": A_NEW, "src/a.test.ts": (
