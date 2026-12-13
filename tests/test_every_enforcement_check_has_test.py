@@ -47,7 +47,7 @@ def test_every_check_mark_names_a_live_entry(expected, marked, live):
         _PREFIX, expected, set(marked), live)
     assert not stale, (
         f"covers marks naming nothing: "
-        f"{{e: marked[e] for e in stale}}")
+        f"{ {e: marked[e] for e in stale} }")
 
 
 def test_the_documented_check_map_is_the_collected_one(marked, rows):
