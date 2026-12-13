@@ -172,6 +172,8 @@ def run_together(leerie, tmp_path: Path,
     for name, kwargs in runs.items():
         home = tmp_path / name
         home.mkdir(exist_ok=True)
+        # An earlier call's record must not stand for a child that dies.
+        (home / "record.pickle").unlink(missing_ok=True)
         pid = os.fork()
         if pid == 0:
             try:
@@ -186,9 +188,11 @@ def run_together(leerie, tmp_path: Path,
             finally:
                 os._exit(0)
         children[name] = pid
+    # Every child is reaped before any failure is raised, so none is left
+    # running into the next test.
+    statuses = {name: os.waitpid(pid, 0)[1] for name, pid in children.items()}
     records = {}
-    for name, pid in children.items():
-        _, status = os.waitpid(pid, 0)
+    for name, status in statuses.items():
         path = tmp_path / name / "record.pickle"
         result = (pickle.loads(path.read_bytes()) if path.is_file()
                   else f"the child ended with status {status} and no record")

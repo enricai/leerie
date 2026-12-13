@@ -3,6 +3,11 @@
 records."""
 from __future__ import annotations
 
+import os
+import pickle
+
+import pytest
+
 from tests.scenarios import harness
 from tests.scenarios.synthetic_repos import LANGUAGES, build_repo
 
@@ -51,3 +56,32 @@ def test_delivering_and_delivering_nothing_record_opposite_values(
     events = [e["event"] for e in record.rounds]
     assert events.count("begin") >= 1
     assert events.count("begin") == events.count("end")
+
+
+def test_run_together_reports_a_child_that_raised_or_died(
+        leerie, monkeypatch, tmp_path):
+    """A child that dies leaves no record, an earlier call's included, and a
+    failed child is raised only once every child has been reaped."""
+    def fake_run(leerie, monkeypatch, home, *, dies):
+        if dies:
+            os._exit(3)
+        raise ValueError("boom")
+
+    reaped = []
+    real_waitpid = os.waitpid
+
+    def waitpid(pid, options):
+        result = real_waitpid(pid, options)
+        reaped.append(pid)
+        return result
+
+    monkeypatch.setattr(harness, "run_leerie", fake_run)
+    monkeypatch.setattr(os, "waitpid", waitpid)
+    with pytest.raises(AssertionError, match="ValueError: boom"):
+        harness.run_together(leerie, tmp_path, {
+            "raises": {"dies": False}, "dies": {"dies": True}})
+    assert len(reaped) == 2
+
+    (tmp_path / "dies" / "record.pickle").write_bytes(pickle.dumps("stale"))
+    with pytest.raises(AssertionError, match="and no record"):
+        harness.run_together(leerie, tmp_path, {"dies": {"dies": True}})
