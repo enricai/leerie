@@ -103907,16 +103907,54 @@ def _redrive_defects_refound(rec: dict, again: Iterable[str]) -> None:
             ge["defects_judged"] = True
 
 
+def _redrive_read_cites(row: object) -> list[list[str]]:
+    """The cited lines of the unmet parts of a `delivery_gate.items` row's
+    latest read — the re-check's when it has one, else detection's judge's —
+    as `[path, quote]`, the quote whitespace-collapsed, in order, deduped;
+    `[]` for a row that is not `unmet`. No line number: a commit moves lines
+    (DESIGN §8 *Delivery re-drive* rule 4)."""
+    if not isinstance(row, dict) or row.get("verdict") != "unmet":
+        return []
+    rr = row.get("redrive_recheck")
+    src = rr if isinstance(rr, dict) else row.get("judge")
+    out: list[list[str]] = []
+    for p in (src.get("unmet_parts") or []) if isinstance(src, dict) else []:
+        for c in (p.get("cites") or []) if isinstance(p, dict) else []:
+            if not isinstance(c, dict):
+                continue
+            cite = [str(c.get("path") or ""),
+                    " ".join(str(c.get("quote") or "").split())]
+            if cite[1] and cite not in out:
+                out.append(cite)
+    return out
+
+
+def _redrive_item_refound(handed: Iterable[list[str]] | None,
+                          row: object) -> bool:
+    """Whether the read in `row` found again every part of its item a group
+    was handed (DESIGN §8 *Delivery re-drive* rule 4; #1160): the row reads
+    `unmet` and each handed cited line (`_redrive_read_cites` of the read at
+    the group's start) is cited again — the same path, one quote containing
+    the other, as two reads quote one line to different lengths. A part that
+    cited no line is found again by any unmet read. Whatever else the read
+    finds unmet is no part the group was handed."""
+    now = _redrive_read_cites(row)
+    return (isinstance(row, dict) and row.get("verdict") == "unmet"
+            and all(any(p == hp and (q in hq or hq in q) for p, q in now)
+                    for hp, hq in handed or ()))
+
+
 def _redrive_unfixed_groups(rec: dict) -> list[tuple[int, int, dict]]:
     """The kept groups, in the order they landed (`_redrive_kept_groups`),
     whose zero progress waited for a judgment — of the solution defects they
     were handed (`zero_progress_deferred`; #784), of the items they were
     handed on a reading (`zero_progress_deferred_items`; #1104), or both —
-    once every such judgment found every one of them again
-    (`defects_refound`, `items_refound`): such a group fixed no case, no
-    defect and no item, so it fixed nothing it could be measured on (DESIGN
-    §8 *Delivery re-drive* rule 4). A group any of whose judgments has not
-    been made is not one: no verdict decides nothing."""
+    once every such judgment found again every part they were handed
+    (`defects_refound` by key, `items_refound` by cited line,
+    `_redrive_item_refound`; #1160): such a group fixed no case, no defect
+    and no part of an item, so it fixed nothing it could be measured on
+    (DESIGN §8 *Delivery re-drive* rule 4). A group any of whose judgments
+    has not been made is not one: no verdict decides nothing."""
     out: list[tuple[int, int, dict]] = []
     for r, g, ge in _redrive_kept_groups(rec):
         dd = ge.get("zero_progress_deferred") or []
@@ -110730,7 +110768,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         if all(got[i] in ("met", "unmet") and str(i) not in unv
                for i in idx):
             ge_["items_judged"] = True
-            refound = [i for i in idx if got[i] == "unmet"]
+            # Measured against the parts it was handed, never the whole
+            # item: what else the read finds unmet was not handed (#1160).
+            handed = ge_.get("handed_cites") or {}
+            refound = [i for i in idx if _redrive_item_refound(
+                handed.get(str(i)), rows.get(i))]
             if refound:
                 ge_["items_refound"] = refound
         _save()
@@ -110739,10 +110781,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     async def roll_back_unfixed() -> bool:
         # A group whose zero progress waited for the judgment of the
         # solution defects (#784) or the items (#1104) it was handed, which
-        # found every one of them again: it fixed nothing it could be
-        # measured on (DESIGN §8 *Delivery re-drive* rule 4). The earliest
-        # goes, and every kept group after it. True when one was rolled
-        # back.
+        # found again every part it was handed (#1160): it fixed nothing it
+        # could be measured on (DESIGN §8 *Delivery re-drive* rule 4). The
+        # earliest goes, and every kept group after it. True when one was
+        # rolled back.
         unfixed = _redrive_unfixed_groups(rec)
         if not unfixed:
             return False
@@ -110756,8 +110798,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 "it was handed: " + ", ".join(ge0["zero_progress_deferred"]))
         if ge0.get("zero_progress_deferred_items"):
             found.append(
-                "the delivery judge read every item it was handed on a "
-                "reading unmet again on its commit: item(s) " + ", ".join(
+                "the delivery judge's read on its commit found again every "
+                "part of the item(s) it was handed on a reading: item(s) "
+                + ", ".join(
                     map(str, ge0["zero_progress_deferred_items"])))
         reason = ("it fixed no failing case it could be measured on, and "
                   + "; and ".join(found))
@@ -111003,6 +111046,18 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 handed_probes = _redrive_handed_probe_keys(live)
                 if handed_probes:
                     ge["handed_probes"] = handed_probes
+                # The cited lines of the item parts it is handed on a
+                # reading, read at its start: what the judge's read after it
+                # measures it against (DESIGN §8 rule 4; #1160).
+                gate_rows = {r.get("item_index"): r for r in (
+                    st.data.get("delivery_gate") or {}).get("items") or []
+                    if isinstance(r, dict)}
+                handed_cites = {
+                    str(n["item_index"]): _redrive_read_cites(
+                        gate_rows.get(n["item_index"]))
+                    for n in live if _redrive_answer_keys(n)}
+                if handed_cites:
+                    ge["handed_cites"] = handed_cites
                 # Its defects' keep items likewise: a later flip of one of
                 # their probes by its commit is a defect-against-probe trade
                 # (DESIGN §8 rule 1; #1034).

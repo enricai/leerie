@@ -16130,6 +16130,18 @@ nothing. With origin/main's `leerie.py` (`df3a2506e`, past #1125) all 6 of
 ignoring item keys — 2 fail; the hand-back leaving item keys out — 3 fail;
 the attempted-nothing check reading no item key — 2 fail.
 
+#1160 adds 3 tests to `tests/test_judge_backed_item_answered.py` (now 9): a
+group handed an item on two cited lines (`handed_cites`, read off the row at
+its start) that removes both is kept though the re-read finds the item unmet
+on a line it was never handed (no `items_refound`, its commit stays); a group
+whose every handed line is cited again — one quote longer, one shorter,
+beside a new line — is rolled back; and `_redrive_read_cites` /
+`_redrive_item_refound` over disagreeing inputs (another path is another
+line, a part that cited nothing is found by any unmet read, a met read
+finds nothing). With origin/main's `judge_items` the first group is rolled
+back (`items_refound == [0]`); mutation — `items_refound` back to the
+item's `unmet` verdict — fails it.
+
 Every re-drive harness's stub fixer answers each `item_keys` key it is shown
 `fixed` (`_attempted_items`, in `tests/stub_helpers.py`): directly in the
 `World` of `tests/test_delivery_redrive.py` and the replay of

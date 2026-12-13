@@ -335,8 +335,8 @@ def test_a_recheck_rerun_failing_outside_its_assertion_never_joins_the_watch(
     assert g1["items_refound"] == [0]
     assert g1["rollback_reason"] == (
         "it fixed no failing case it could be measured on, and the delivery "
-        "judge read every item it was handed on a reading unmet again on its "
-        "commit: item(s) 0")
+        "judge's read on its commit found again every part of the item(s) it "
+        "was handed on a reading: item(s) 0")
     assert not g2.get("rolled_back") and "items_refound" not in g2
 
 
