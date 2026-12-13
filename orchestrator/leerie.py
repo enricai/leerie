@@ -15526,7 +15526,8 @@ async def _run_streaming(
     watched for opens from just before the spawn until the command has
     exited — after leerie's own reads for its record, which are never the
     command's (DESIGN §14 *Every repository command leaves one record*) —
-    and `reads_into` gets `whole` (every open was seen, and at least one),
+    and `reads_into` gets `whole` (every open was seen — none, for a
+    command whose inputs are all its arguments, is an answer),
     `files` and `opened` (`_ReadWatch`'s).
 
     `enroll_failure`: with `cgroup_sid`, gets `_cgroup_enroll`'s reason when
@@ -15575,6 +15576,11 @@ async def _run_streaming(
             "sandbox, where no overlay records them — leerie's own "
             "invariant is broken (DESIGN §6 *A held-out evaluation runs "
             "alone*). Report this.")
+    if reads_of is not None and sandbox is not None:
+        die("leerie was about to watch a held-out sandbox's view for opens, "
+            "which its overlay hides from the watch — leerie's own invariant "
+            "is broken (DESIGN §8 *A view moves to the next tip when the "
+            "install's inputs are unchanged*). Report this.")
     facts: dict | None = None
     rec: dict = {"start": None, "t0": 0.0, "outcome": "error", "rc": None}
     watch: _ReadWatch | None = None
@@ -15769,11 +15775,7 @@ async def _run_streaming(
         _cpu_release(cpu_claim)
         if watch is not None:
             asyncio.get_running_loop().remove_reader(watch.fd)
-            # A command opens at least its own manifest: one seen opening
-            # nothing was not seen at all (a tree reached by another name),
-            # never "read nothing".
-            whole = (_drain_reads(watch) and not watch_lost
-                     and bool(watch.files or watch.opened))
+            whole = _drain_reads(watch) and not watch_lost
             os.close(watch.fd)
             if reads_into is not None:
                 reads_into.update(whole=whole, files=set(watch.files),

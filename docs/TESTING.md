@@ -9302,7 +9302,13 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   view; a rewritten `.git` is pointed back at the view's own repository and
   the other repository is untouched; a failed install is not recorded, nor
   one whose reads were not all seen (no inotify instance, a watch refused,
-  an overflow, an install seen opening nothing); a manifest on
+  an overflow — the last with a named-package entry beside the manifest's
+  too), and a watch asked of a held-out sandbox's overlay `die()`s; an
+  `install` entry seen opening nothing read nothing (#1167): before or
+  after the manifest's entry, the install is recorded with the manifest's
+  reads alone, the next tip moves the view with neither entry run again,
+  and the view's reads (`_PREP_READS`, `_measured_reads`) are known — on
+  c581df6e2 nothing was recorded (`_KEPT_INSTALLS` had no entry); a manifest on
   no list that the install read (`deps.manifest`, an incremental install
   that never removes) makes a fresh view without the dependency it dropped
   — at 102df873 the view moved and kept it; the install key is what the
@@ -15665,8 +15671,8 @@ confirm, whose final-side reruns are one measurement: with
 take's clean resets the test's flake counter, and 2 of them fail.
 Two fakes now give the pool what a real install gives it: the fake
 installer in `tests/test_failed_install_is_never_pre_existing.py` reads its
-manifest (an install seen opening nothing is never recorded, so every take
-would install again), the fake `pnpm` in
+manifest (an install seen opening nothing was then never recorded, so every
+take would install again; #1167 removed that rule), the fake `pnpm` in
 `tests/test_own_commands_leave_tracked_files.py` writes a file into
 `node_modules` (git lists no empty directory, so an empty one is no install
 output and the next move cleans it). A test that measures a subtask now

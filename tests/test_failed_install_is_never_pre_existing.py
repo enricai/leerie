@@ -57,12 +57,10 @@ def _setup(leerie, tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     tool = bindir / "fakeinst"
-    # It reads its manifest, as every package manager does: an install seen
-    # opening nothing is no install leerie can record, so the measurement
-    # pool's next take of the tree would install it again (DESIGN §8 *A view
-    # moves to the next tip when the install's inputs are unchanged*). Its
-    # manifest is the suite, so a commit that changes it changes the
-    # install's inputs and is installed again.
+    # It reads its manifest, as a package manager does: its key is what it
+    # read (DESIGN §8 *A view moves to the next tip when the install's inputs
+    # are unchanged*). Its manifest is the suite, so a commit that changes it
+    # changes the install's inputs and is installed again.
     tool.write_text("#!/bin/sh\n"
                     f"[ -e '{flag}' ] && exit 1\n"
                     "cat tests/test_s.py > /dev/null\n"

@@ -11516,12 +11516,15 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     directory=True)`, None when git fails or the listing times out (120 s))
     lists after it and not before —
     and, around each `install` entry, what it opened (`_run_streaming(
-    reads_of=<tree>, reads_into=<dict>)`: the spawner makes the watch with
+    reads_of=<tree>, reads_into=<dict>)`, never with `sandbox=` — `die()`
+    when both are given, a held-out view being an overlay the watch cannot
+    see through: the spawner makes the watch with
     `_watch_reads` after its record's own reads (`_command_facts`) and just
     before the spawn, drains its descriptor by `loop.add_reader` while the
     entry runs and once after, and fills `whole` / `files` / `opened`; a
-    watch not made, a lost event, an `_IN_Q_OVERFLOW`, or an entry seen
-    opening nothing makes the reads unknown for the rest of the run of the recipe); and, before the
+    watch not made, a lost event or an `_IN_Q_OVERFLOW` makes the reads
+    unknown for the rest of the run of the recipe; an entry seen opening
+    nothing read nothing, its reads known and empty); and, before the
     first `build` entry after an install and after the loop, stores `_install_snapshot(tree, outputs) -> InstallSnapshot |
     None` (`(outputs, zlib(NUL-joined listing), digest)`) in
     `_INSTALL_OUTPUTS[<view>]` while every install so far succeeded — first
@@ -11542,8 +11545,8 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     set at the end of every run of the recipe there: the view's tree sha
     (`_worktree_tree_sha`) and the tracked files its `install` and `build`
     entries opened at this tip, joined, for a tree in `_DEPS_REUSED`,
-    with its kept install's recorded reads (`_KEPT_INSTALLS`); None when any entry's reads are unknown, an entry
-    opened nothing, a reused install has no record, or the view's tree sha cannot be read (a dirty tree). A tree that is no view
+    with its kept install's recorded reads (`_KEPT_INSTALLS`); None when any entry's reads are unknown, a reused
+    install has no record, or the view's tree sha cannot be read (a dirty tree). A tree that is no view
     gets no entry. The install key reads only the `install` entries' reads,
     as before. `_measured_reads(tree, head, tree_sha, run_reads) -> list[str] | None`:
     for `_measure_axes`, the sorted union of `_PREP_READS[<tree>]` (only when
