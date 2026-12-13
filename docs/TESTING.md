@@ -3239,7 +3239,7 @@ never runs).
 
 ### A defect the group's own lines introduce is judged, and given back, in the round (#1121)
 
-`tests/test_redrive_own_defect_in_round.py` (3 tests) pins DESIGN §8 *A
+`tests/test_redrive_own_defect_in_round.py` (4 tests) pins DESIGN §8 *A
 defect the group's own lines introduce is judged, and given back, in the
 round* and §9 *A judgment of a commit the run branch no longer holds judges
 nothing that ships*. Real path, on the
@@ -3250,8 +3250,12 @@ and writes NEW; the judgment inside the round reports NEW in the round's own
 lines, the same worker session (`S-delivery-redrive-r1-g0`) is resumed with
 a note naming NEW under DEFECTS and LATE under KEEP, its repair is kept, the
 run ends `done` with no residual and `redrive_rounds` at the cap. A repair
-that leaves NEW is a conflict (`own_defect`, pairs `[NEW, LATE]`), the run
-`unconverged` with its reason, never another round. The third test runs on
+answered `fixed` that leaves NEW is a conflict (`own_defect`, pairs `[NEW,
+LATE]`), read from the one judgment of the commit the hand-back did not move
+(`own_defects` has one entry), the run `unconverged` with its reason, never
+another round; the fourth test's worker answers NEW `not_attempted`: no
+conflict, NEW offered to the next round (skipped on the spent cap) and a
+residual of the tree that ships (#1144). The third test runs on
 the `env` harness of `tests/test_final_defects_of_the_shipping_tree.py`
 (the final pass, a real re-decision, a real git rollback, then
 `_decide_outcome`): a judgment of a commit the rollback took off the run
@@ -3265,6 +3269,31 @@ origin/main all 3 fail; with the gate disabled tests 1 and 2 fail; with
 judged), and with the in-flight attribution in `_redrive_defect_introduced_by`
 removed the cap-1 test of `tests/test_redrive_defect_continuation.py` fails
 (round 2 gets an `extra_swing`).
+
+### Every re-ask answers into the group's record; only an attempt repeats (#1144)
+
+`tests/test_redrive_hand_back_answers.py` (8 tests) pins DESIGN §8
+*Delivery re-drive* rule 1 (every re-ask of a group's worker answers into
+its one record) and *A repeat is a conflict, not another round — and only an
+attempt repeats*. Real git (the run's own repository: a run-added test, the
+round's commit git blame attributes the defect to), the real
+`_redrive_answering_reasker`, `_own_defect_settle`, `_redrive_own_defects`
+and `_redrive_run_test_defect_decisions`; stubbed the re-ask, the judge,
+`_final_defects_record` and the intent resolver. A hand-back answering
+`in_run_test` with the test's lines leaves no conflict, is not judged again,
+and the run-test question is asked of exactly those lines
+(`intent-run-test-defect-<key>-…`, `run_test_defects` written);
+`not_attempted` and `already_fixed` record nothing; `fixed` on the judged
+commit is a conflict paired with the round's note, with no second
+judgment; on a moved commit the handed defect is a conflict only when
+answered `fixed`, and a defect the repair wrote anew always; a merge-check
+re-ask's answers replace the group's for every key it was shown, its own
+defects included, and drop a key it was not. On origin/main all 8 fail (no
+`_redrive_answering_reasker`), and 2 of the 4 in
+`tests/test_redrive_own_defect_in_round.py`. Mutations: the settle's
+answer filter removed, 5 of these and 1 of those fail; the reasker blind to
+the round's own defects, 4 and 3; the settle judging an unmoved commit
+again, 4 and 2.
 
 ### A re-decision's own change is handed on (#964)
 

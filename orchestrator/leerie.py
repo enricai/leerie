@@ -57149,8 +57149,10 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
     (the last `session_id` in its transcript, `_worker_log_path`, then in the
     previous re-ask's log) resumed in `cwd` with the note as the next turn,
     under the worker's own system prompt, schema and model. Returns its
-    structured result, which only `_withheld_change_gate` reads (the
-    re-ask's `defect_answers`); every other gate reads only the tree.
+    structured result: a re-drive group keeps its typed answers
+    (`_redrive_answering_reasker`), and the withheld-change and
+    untried-target gates read them for their own loops; every other gate
+    reads only the tree.
     Raises WorkerError when no session is recorded (nothing to resume);
     every other failure is `claude_p`'s own. `kind` names the re-ask in its sid
     (`<log_sid>-<kind><n>`): `clean` for I1, `checks` for
@@ -96004,9 +96006,11 @@ def _redrive_run_test_site(repo: str | Path, base: str, head: str,
 def _redrive_in_run_test_answer(rec: dict, key: str
                                 ) -> tuple[str, object, object] | None:
     """The test file and lines of the latest group's `in_run_test` answer to
-    solution defect `key` (`defect_answers`, rounds then groups in order),
-    kept or rolled back alike: its fixer's typed claim that the fault is in
-    a test this run wrote (#1108). None when no group gave one."""
+    solution defect `key` (`defect_answers`, rounds then groups in order —
+    its first call's or any re-ask's of its round, one record,
+    `_redrive_answering_reasker`; #1144), kept or rolled back alike: its
+    fixer's typed claim that the fault is in a test this run wrote (#1108).
+    None when no group gave one."""
     got = None
     for rd in rec.get("rounds") or []:
         for ge in (rd.get("groups") or []) if isinstance(rd, dict) else []:
@@ -96692,6 +96696,33 @@ def _redrive_defect_answers(raw: object, live: list[dict]
                        if str(a.get(k) or "").strip()},
                     **site}
     return out
+
+
+def _redrive_answering_reasker(reask: Callable[..., Awaitable[dict | None]],
+                               ge: dict, live: list[dict]
+                               ) -> Callable[..., Awaitable[dict | None]]:
+    """A re-drive group's re-ask (`reask`, `_clean_tree_reasker`) whose typed
+    answers are the group's one record (DESIGN §8 *Delivery re-drive* rule
+    1, *A fixer answers every defect it is handed, typed*; #1144): whatever
+    gate asks, each answer the re-ask gives to a key the group was shown —
+    a `solution_defect` note of `live`, or one of its own defects
+    (`ge["own_defects"]`) — replaces that key's in `ge["defect_answers"]`
+    (`_redrive_defect_answers`), and each item answer its
+    `ge["item_answers"]` (`_redrive_item_answers`). Returns the result."""
+    async def asked(note: str, kind: str = "clean") -> dict | None:
+        res = await reask(note, kind)
+        shown = live + [{"kind": "solution_defect", "key": k}
+                        for o in ge.get("own_defects") or ()
+                        for k in o.get("keys") or ()]
+        got = _redrive_defect_answers((res or {}).get("defect_answers"),
+                                      shown)
+        if got:
+            ge.setdefault("defect_answers", {}).update(got)
+        items = _redrive_item_answers((res or {}).get("item_answers"), live)
+        if items:
+            ge.setdefault("item_answers", {}).update(items)
+        return res
+    return asked
 
 
 def _redrive_set_objections(raw: object, live: list[dict]) -> list[dict]:
@@ -101967,8 +101998,8 @@ async def _own_defect_gate(leerie_dir: Path, st: "State", caps: dict,
         + "; ".join(f"[{d.get('kind')}] {d.get('where')}" for d in own)
         + ") — given back to its worker, in the round")
     try:
-        res = await reask(_own_defect_reask_note(own, keep_fixed, keep_notes,
-                                                 pre_sha), "defect")
+        await reask(_own_defect_reask_note(own, keep_fixed, keep_notes,
+                                           pre_sha), "defect")
     except Exception as e:
         entry["error"] = _brief_worker_exc(e)
         log(f"  delivery re-drive r{rnd} g{gi}: the re-ask failed "
@@ -101977,9 +102008,10 @@ async def _own_defect_gate(leerie_dir: Path, st: "State", caps: dict,
     # Shown to its worker: handed, as any defect a group carries is (rule 8).
     dh = rec.setdefault("defects_handed", [])
     dh += [k for k in keys if k not in dh]
-    answers = _redrive_defect_answers(
-        (res or {}).get("defect_answers"),
-        [{"kind": "solution_defect", "key": k} for k in keys])
+    # Its answers are the group's (`_redrive_answering_reasker`): an own
+    # defect is new to the round, so only this re-ask answered it.
+    answers = {k: v for k, v in (ge.get("defect_answers") or {}).items()
+               if k in keys}
     if answers:
         entry["answers"] = answers
     return before
@@ -101989,20 +102021,41 @@ async def _own_defect_settle(leerie_dir: Path, st: "State", caps: dict,
                              models: dict, efforts: dict, staging: Path,
                              rec: dict, ge: dict, drive: dict,
                              before: set[str]) -> None:
-    """The repaired commit of `_own_defect_gate`'s re-ask, judged again: an
-    own defect it still carries is a conflict for a person (rule 5), paired
+    """After `_own_defect_gate`'s re-ask, the own defects HEAD still carries
+    that the re-ask attempted are a conflict for a person (rule 5), paired
     with each note the round was handed, never handed again (DESIGN §8 *A
     defect the group's own lines introduce is judged, and given back, in the
-    round*: *A repeat is a conflict, not another round*; #1121) — with the
-    group itself (`r<n>g<i>`) when it was handed no note."""
-    judged = await _own_defect_judge(leerie_dir, st, caps, models, efforts,
-                                     staging, rec, ge, drive, before)
-    if judged is None or not judged[1]:
+    round*: *A repeat is a conflict, not another round — and only an attempt
+    repeats*; #1121, #1144) — with the group itself (`r<n>g<i>`) when it was
+    handed no note. A re-ask that left HEAD where it was judged is judged no
+    second time: that judgment stands. An own defect is attempted when the
+    group's answer to it (`defect_answers`) is `fixed`, or when the re-ask
+    never handed it (the repair wrote it anew); any other answer is no
+    attempt — `in_run_test` is `_redrive_run_test_defect_decisions`'
+    question, a claim the adjudication's, `not_attempted` leaves it open."""
+    entry = ge["own_defect_reasks"][-1]
+    head = await _branch_head_sha(str(staging))
+    if head == entry["post_sha"]:
+        got = _redrive_own_defects(st, before, str(drive["pre_sha"]), head)
+        own = got[0] if got else []
+    else:
+        judged = await _own_defect_judge(leerie_dir, st, caps, models,
+                                         efforts, staging, rec, ge, drive,
+                                         before)
+        if judged is None or not judged[1]:
+            return
+        head, own, _reported = judged
+        ge.setdefault("own_defects", []).append(
+            {"sha": head, "keys": [_solution_defect_key(d) for d in own]})
+    answers = ge.get("defect_answers") or {}
+    own = [d for d in own
+           if _solution_defect_key(d) not in entry["defects"]
+           or (answers.get(_solution_defect_key(d)) or {}).get("answer")
+           == "fixed"]
+    if not own:
         return
-    head, own, _reported = judged
     rnd, gi = int(drive["round"]), int(drive["group"])
     keys = [_solution_defect_key(d) for d in own]
-    ge.setdefault("own_defects", []).append({"sha": head, "keys": keys})
     handed = sorted({str(n["key"]) for n in drive["live"] if n.get("key")})
     reason = _own_defect_conflict_reason(rnd, gi, own, handed)
     rec.setdefault("conflicts", []).append(
@@ -102131,9 +102184,10 @@ async def _withheld_change_gate(tree: Path, pre_sha: str,
     `_clean_tree_reasker`); a re-ask that raises spends its attempt.
     Returns one `{probes, defects, post_sha?, answers?, error?}` per
     re-ask, `answers` the re-ask's own typed answers
-    (`_redrive_defect_answers` over `live`), which replace the group's for
-    their keys. What the re-ask commits is measured as any group's commit
-    is: the break it names reaches the adjudication its kind has."""
+    (`_redrive_defect_answers` over `live`; the group keeps them through
+    `_redrive_answering_reasker`). What the re-ask commits is measured as
+    any group's commit is: the break it names reaches the adjudication its
+    kind has."""
     cap = int(caps.get("withheld_probe_reasks",
                        DEFAULT_CAPS["withheld_probe_reasks"]))
     asked: list[dict] = []
@@ -102255,8 +102309,9 @@ async def _untried_target_gate(tree: Path, live: list[dict],
     attempt. Returns `(asked, untried)`: one `{defects, probes, items,
     post_sha, answers?, item_answers?, error?}` per re-ask — `answers` and
     `item_answers` the re-ask's own typed answers (`_redrive_defect_answers`,
-    `_redrive_item_answers`; #1104), which replace the group's for their
-    keys — and what is still untried after the last."""
+    `_redrive_item_answers`; #1104; the group keeps them through
+    `_redrive_answering_reasker`) — and what is still untried after the
+    last."""
     cap = int(caps.get("untried_target_reasks",
                        DEFAULT_CAPS["untried_target_reasks"]))
     asked: list[dict] = []
@@ -109110,14 +109165,15 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
     # is rolled back like any other and recorded. Every re-ask is the same
     # worker with its first call's session — notes, database, the
     # self-check on its PATH — and the self-check lives until the last of
-    # them (DESIGN §8 *Bounded*, #855).
-    reask = _clean_tree_reasker(
+    # them (DESIGN §8 *Bounded*, #855). Whatever gate asks, every re-ask's
+    # typed answers are the group's one record (rule 1; #1144).
+    reask = _redrive_answering_reasker(_clean_tree_reasker(
         st, caps, log_sid=sid or label,
         cwd=str(staging), schema_key="implementer",
         system_prompt=_load_prompt("implementer"),
         model=model, effort=effort, max_turns=120,
         session_kw=_redrive_session(members, label=label, bin_dir=bin_dir,
-                                    db=db))
+                                    db=db)), ge, drive["live"])
     # A fixer that committed nothing and objected to a probe only as breaking
     # an existing test, or answered a defect it was handed `withheld`,
     # withheld the change the rules say to commit: the same session is asked
@@ -109128,10 +109184,6 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
         label=f"delivery re-drive r{rnd} g{gi}", reask=reask)
     if w_asked:
         ge["withheld_probe_reasks"] = w_asked
-        # The re-ask's own answers replace the ones it gave first.
-        for a in w_asked:
-            if a.get("answers"):
-                ge.setdefault("defect_answers", {}).update(a["answers"])
     # Handing a round a target is not attempting it (DESIGN §8 rule 1;
     # #1088, #1104): what it left untried — read from its typed answers and
     # its self-check's call log — goes back to the same session before
@@ -109153,12 +109205,6 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
             label=f"delivery re-drive r{rnd} g{gi}", reask=reask)
         if u_asked:
             ge["untried_reasks"] = u_asked
-            for a in u_asked:
-                if a.get("answers"):
-                    ge.setdefault("defect_answers", {}).update(a["answers"])
-                if a.get("item_answers"):
-                    ge.setdefault("item_answers", {}).update(
-                        a["item_answers"])
     if untried["defects"] or untried["probes"] or untried["items"]:
         ge["untried"] = untried
     branch = _compute_run_branch(st.run_id)
