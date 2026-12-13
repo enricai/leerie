@@ -56,10 +56,13 @@ def install(stub: Path, leerie, script: Mapping[str, Sequence[Answer | dict]]
     answers: dict[str, list[dict]] = {}
     for key, entries in script.items():
         schema = leerie.SCHEMAS[key]
+        # Not `jsonschema.validate`, nor `check_schema`: checking leerie's own
+        # constant schemas costs seconds of CPU in every scenario run.
+        validator = jsonschema.validators.validator_for(schema)(schema)
         answers[key] = []
         for entry in entries:
             answer = entry if isinstance(entry, Answer) else Answer(entry)
-            jsonschema.validate(answer.output, schema)
+            validator.validate(answer.output)
             answers[key].append(asdict(answer))
     config = {
         "version": VERSION,
