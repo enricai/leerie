@@ -841,10 +841,11 @@ def test_e3_a_regression_the_budget_cut_short_is_still_new(
 
 def test_e3_unknown_base_ids_leaves_the_axis_verdict_but_runs_discovery(
         leerie, e3_repo, monkeypatch):
-    """Without the base's IDs every final ID is a candidate B*'s base
-    reruns decide, and the verdict says `base_ids_unknown`: it is a diff,
-    so not `ids_unknown` (DESIGN §9 *A diff with no base side*; #518, which
-    replaced "no final ID is a candidate") — and discovery still runs: it
+    """Without the base's IDs the base side is measured per file; a final ID
+    with no known file gets none, so it is a candidate B*'s base reruns
+    decide, listed in `no_base_side`: it is a diff, so not `ids_unknown`
+    (DESIGN §9 *A diff with no base side*; #518, which replaced "no final
+    ID is a candidate"; #1168) — and discovery still runs: it
     needs only the coupled files and the base commit (DESIGN §9; barnacle
     7cc87f9a's early replay never reached it on a red base)."""
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda path=None: 0.0)
@@ -863,10 +864,10 @@ def test_e3_unknown_base_ids_leaves_the_axis_verdict_but_runs_discovery(
         st, _caps(leerie), str(e3_repo["staging"]), post,
         log_path=st.run_dir / "logs" / "t.log", label="t"))
     assert seen["base_sha"] == e3_repo["base"]
-    assert "ids_unknown" not in v and v["base_ids_unknown"] is True
+    assert "ids_unknown" not in v and v["no_base_side"] == ["x"]
     assert v["final_candidates"] == ["x"] and v["new"] == []
     assert "ids_unknown" not in st.data["test_id_diff"]
-    assert st.data["test_id_diff"]["base_ids_unknown"] is True
+    assert st.data["test_id_diff"]["no_base_side"] == ["x"]
     # Unmeasured axis: still no verdict at all.
     post["tests"]["measured"] = False
     st.data.pop("test_id_diff")
@@ -1338,6 +1339,7 @@ def test_scoped_diff_with_no_base_evidence_is_never_new(
         "1 test(s) failing on the tree that ships were not settled against "
         "the base within the B* budget, so whether the run made them fail "
         "is unknown (1 cut short by the budget; B* budget 1s)"]
+    assert v["no_base_side"] == [pre]
     gap = [e for e in st.data["needs_human_verification"]
            if e.get("source") == leerie.CONFIRM_BUDGET_GAP_SOURCE]
     assert "could not confirm within the budget: tests/test_suite.py" \
@@ -1373,7 +1375,7 @@ def test_unknown_baseline_discovery_find_is_never_new_on_a_cut(
     v = asyncio.run(leerie._confirm_final_test_failures(
         st, _caps(leerie, confirm_budget_sec=1.0), str(staging), post,
         log_path=st.run_dir / "logs" / "t.log", label="final-r0"))
-    assert "ids_unknown" not in v and v["base_ids_unknown"] is True
+    assert "ids_unknown" not in v and v["no_base_side"] == [pre]
     assert v["pairs_run"] == 0
     assert v["new"] == [] and v["budget_short_unsettled"] == [pre]
     st.data["subtask_status"] = {}

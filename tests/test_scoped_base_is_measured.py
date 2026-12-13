@@ -50,7 +50,7 @@ def _bare_runner(leerie, monkeypatch):
                         lambda g, cmd, **k: list(cmd))
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda path=None: 0.0)
     monkeypatch.setattr(leerie, "_write_run_json", lambda *a, **k: None)
-    leerie._SCOPED_BASE_MISSES.clear()
+    leerie._BASE_FILE_MISSES.clear()
 
 
 def _write(root, files):
@@ -132,7 +132,7 @@ def _final(leerie, w, files):
 
 def _spies(leerie, monkeypatch):
     """B*'s base reruns, and the scoped base measurements, by label."""
-    seen = {"bstar_base": [], "scoped_base": []}
+    seen = {"bstar_base": [], "base_files": []}
     real_capture = leerie._capture_failing_test_ids
     real_measure = leerie._measure_axes
 
@@ -142,8 +142,8 @@ def _spies(leerie, monkeypatch):
         return await real_capture(tree, cmd, st, caps, label=label, **k)
 
     async def measure(tree, axes, st, caps, **k):
-        if str(k.get("label_prefix", "")).endswith("-scoped-base"):
-            seen["scoped_base"].append(axes["tests"])
+        if str(k.get("label_prefix", "")).endswith("-base-files"):
+            seen["base_files"].append(axes["tests"])
         return await real_measure(tree, axes, st, caps, **k)
     monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
     monkeypatch.setattr(leerie, "_measure_axes", measure)
@@ -172,7 +172,7 @@ def test_a_failure_the_base_shares_is_no_candidate(leerie, tmp_path,
     assert sorted(v["candidates"]) == sorted([BREAK, NEW])
     assert not v.get("pre_existing")
     assert "no_base_side" not in v
-    rec = w["st"].data["scoped_base"]
+    rec = w["st"].data["base_files"]
     assert rec["sha"] == w["base"]
     assert rec["files"] == {
         "tests/test_a.py": {"measured": True},
@@ -193,8 +193,8 @@ def test_shared_failures_cost_no_bstar_rerun_and_the_base_runs_once(
     v = _confirm(leerie, w, post)
     assert v["final_candidates"] == [] and v["new"] == []
     assert seen["bstar_base"] == []
-    assert len(seen["scoped_base"]) == 1
-    assert "tests/test_a.py" in seen["scoped_base"][0]
+    assert len(seen["base_files"]) == 1
+    assert "tests/test_a.py" in seen["base_files"][0]
     # The same base file again: kept, not measured again. A new failing file
     # is measured on its own.
     post2 = _final(leerie, w, ["tests/test_a.py"])
@@ -202,9 +202,9 @@ def test_shared_failures_cost_no_bstar_rerun_and_the_base_runs_once(
     post2["tests"]["failing_id_files"] = {SHARED: "tests/test_a.py",
                                           BREAK: "tests/test_b.py"}
     _confirm(leerie, w, post2, label="final-r1")
-    assert len(seen["scoped_base"]) == 2
-    assert "tests/test_b.py" in seen["scoped_base"][1]
-    assert "tests/test_a.py" not in seen["scoped_base"][1]
+    assert len(seen["base_files"]) == 2
+    assert "tests/test_b.py" in seen["base_files"][1]
+    assert "tests/test_a.py" not in seen["base_files"][1]
 
 
 def test_the_prompt_reads_the_base_side_it_was_measured_with(leerie, tmp_path,
@@ -226,7 +226,7 @@ def test_the_prompt_reads_the_base_side_it_was_measured_with(leerie, tmp_path,
     red = baseline_text(shared)
     assert "already RED on the following axis/axes: tests" in red
     assert ("tests (pre-existing): 1 failing test(s) on the base, measured "
-            "with the scoped replacement over 1 of the 1 file(s) failing "
+            "with the scoped runner over 1 of the 1 file(s) failing "
             "here") in red
     assert "task forbids" not in red
     assert leerie._baseline_red_axes(
@@ -252,7 +252,7 @@ def test_a_base_with_no_verdict_is_never_pre_existing(leerie, tmp_path,
     base_runs: list[float] = []
 
     async def measure(tree, axes, st, caps, **k):
-        if str(k.get("label_prefix", "")).endswith("-scoped-base"):
+        if str(k.get("label_prefix", "")).endswith("-base-files"):
             caps = {**caps, "measurement_budget_floor_sec": budget["sec"],
                     "measurement_budget_max_sec": budget["sec"]}
             base_runs.append(budget["sec"])
@@ -262,8 +262,8 @@ def test_a_base_with_no_verdict_is_never_pre_existing(leerie, tmp_path,
     w["caps"]["confirm_budget_sec"] = 0.001
     v = _confirm(leerie, w, post)
     # A timeout is no fact about the file: kept for this process only.
-    assert "tests/test_a.py" not in w["st"].data["scoped_base"]["files"]
-    miss = leerie._SCOPED_BASE_MISSES[(w["base"], "tests/test_a.py")]
+    assert "tests/test_a.py" not in w["st"].data["base_files"]["files"]
+    miss = leerie._BASE_FILE_MISSES[(w["base"], "tests/test_a.py")]
     assert "timed out" in miss
     assert base_runs == [0.001]
     assert v["final_candidates"] == [SHARED]
@@ -295,7 +295,7 @@ def test_a_timed_out_base_is_measured_again_under_a_larger_budget(
     base_runs: list[float] = []
 
     async def measure(tree, axes, st, caps, **k):
-        if str(k.get("label_prefix", "")).endswith("-scoped-base"):
+        if str(k.get("label_prefix", "")).endswith("-base-files"):
             caps = {**caps, "measurement_budget_floor_sec": budget["sec"],
                     "measurement_budget_max_sec": budget["sec"]}
             base_runs.append(budget["sec"])
@@ -304,12 +304,12 @@ def test_a_timed_out_base_is_measured_again_under_a_larger_budget(
     post = _final(leerie, w, ["tests/test_a.py"])
     v = _confirm(leerie, w, post)
     assert v["no_base_side"] == [SHARED]
-    leerie._SCOPED_BASE_MISSES.clear()
+    leerie._BASE_FILE_MISSES.clear()
     budget["sec"] = 600.0
     v = _confirm(leerie, w, post, label="final-r1")
     assert base_runs == [0.001, 600.0]
     assert v["final_candidates"] == [] and "no_base_side" not in v
-    assert w["st"].data["scoped_base"]["files"]["tests/test_a.py"] == {
+    assert w["st"].data["base_files"]["files"]["tests/test_a.py"] == {
         "measured": True}
 
 

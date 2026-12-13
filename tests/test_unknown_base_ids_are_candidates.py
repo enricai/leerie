@@ -142,7 +142,12 @@ def test_a_break_by_no_import_is_new_with_the_base_ids_unknown(
     (fid,) = post["tests"]["failing_ids"]
     v = _confirm(leerie, st, staging, post)
     assert v["final_candidates"] == [fid] and v["new"] == [fid]
-    assert v["base_ids_unknown"] is True and "ids_unknown" not in v
+    # No scoped runner renders this repository's test files, so the base
+    # measurement gives the file no verdict: the failure has no base side
+    # and B*'s reruns decide it (#1168).
+    assert v["no_base_side"] == [fid] and "ids_unknown" not in v
+    assert st.data["base_files"]["files"] == {
+        "tests/test_r.py": {"measured": False, "reason": "no scoped runner"}}
     assert _outcome(leerie, st) == "unconverged"
     assert any("newly failing" in r for r in st.data["outcome_reasons"])
 
@@ -217,7 +222,8 @@ def test_with_the_base_ids_known_the_diff_is_as_before(leerie, tmp_path):
     st.data["baseline_failing_ids"] = [old]
     v = _confirm(leerie, st, staging, _measure(leerie, st, staging))
     assert v["candidates"] == [new] and v["new"] == [new]
-    for k in ("ids_unknown", "base_ids_unknown", "budget_sec"):
+    assert "base_files" not in st.data
+    for k in ("ids_unknown", "no_base_side", "budget_sec"):
         assert k not in v
 
 

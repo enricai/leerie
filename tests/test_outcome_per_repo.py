@@ -10,7 +10,7 @@ from tests.test_post_wave_per_repo import (  # noqa: F401  (fixture)
 
 
 def _diff(tree: str, new: list[str]) -> dict:
-    return {"tree_sha": tree, "new": new, "base_ids_unknown": False}
+    return {"tree_sha": tree, "new": new}
 
 
 def test_each_repositorys_failures_are_its_own_reasons(leerie, ws):

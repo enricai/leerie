@@ -14270,8 +14270,9 @@ whose last file is still running when the budget runs out:
   20 s of the budget. `baseline_failing_ids` stays None, and the case record
   and `test_file_durations` stay empty;
 - the final diff's candidates are only the failure the stopped base did not
-  record (`final_candidates == new == [test_c]`), with `base_ids_unknown`
-  still set;
+  record (`final_candidates == new == [test_c]`), and the base is measured
+  only over that failure's file (`base_files` records `tests/test_c.py`
+  alone);
 - the node runner: one that writes its report on SIGINT keeps its one
   failure; one that writes none (as jest and vitest do) keeps nothing, and
   is still `timed_out`;
@@ -14289,6 +14290,39 @@ fails 1. The autouse `_interruptible` fixture gives the commands the tests
 start SIGINT at its default action: a harness that runs pytest in the
 background starts it with SIGINT ignored, which `exec` hands on to every
 command, as it would outside leerie.
+
+## The base side is a measurement; B\* never stands in for one
+
+`tests/test_unknown_base_is_measured.py` (#1168) runs on the real path:
+real git, real `_attach_failing_ids`, and the real
+`_confirm_final_test_failures` with its real base measurement
+(`_measure_base_files` → `_measure_axes` in a measurement-pool tree at the
+base) and real B\* reruns. It runs in two languages, pytest and a node
+runner that writes the jest-compatible report. The confinement shim is
+swapped for the bare argv. The whole command's base run was stopped at its
+budget after finishing file 1 (`baseline_failing_ids` None, file 1's failures
+kept as `stopped_failing_ids`). Six files fail three cases each on the base.
+The run's change breaks a data case in files 2 to 6. The test checks:
+- the base is measured once, over files 2 to 6 only, each `measured` in
+  `base_files`;
+- B\* is handed only the five data cases, never a shared failure, and each
+  is `new` with a base side (no `no_base_side`, nothing unmeasured on the
+  tree that ships);
+- `_baseline_for` reads the same base side: the tests axis is red on the
+  base with the 18 shared failures;
+- a second tree adds a failure to file 3. Its diff measures nothing on the
+  base, and that failure is the only candidate.
+
+A control with no scoped runner (`_acceptance_cmd` None) leaves files 2 to 6
+`no scoped runner`, so every failure but file 1's is in `no_base_side`. A
+discovery find (stubbed `_intermittent_discovery`) in a file nothing measured
+gets its file measured on the base too: with a scoped runner it is
+`measured` and the find has a base side; with none the find is in
+`no_base_side`. On origin/main 15d42f968 (with the base-side names of that
+commit) the first three tests fail: no base measurement is made, and there
+is no `no_base_side`. Mutations: `_known_base_failures` gated back to a
+scoped replacement only fails the first 3; the discovery find's base
+measurement disabled fails the 2 discovery cases.
 
 ## A subtask's own tests that did not run are no evidence for it
 
@@ -15921,7 +15955,7 @@ are test functions; a parametrized one collects more than once.
   hook of a second repository that writes the shared layer stops the run,
   naming the repository.
 - `tests/test_scoped_base_per_repo.py` (2): two repositories keep both
-  scoped-test bases; one repository keeps the flat record.
+  measured base sides (`base_files`); one repository keeps the flat record.
 - `tests/test_acceptance_writer_repo_resend.py` (3): a held-out set naming
   another repository is asked again (`RESULT_REPO_MISMATCH`) and kept with
   the right one; a writer that keeps naming another is discarded with the
