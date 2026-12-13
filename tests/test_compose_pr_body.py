@@ -10,6 +10,8 @@ Critical properties:
 """
 from __future__ import annotations
 
+import pytest
+
 import os
 
 
@@ -275,6 +277,8 @@ def test_compose_pr_body_deploy_section_no_reasons(leerie):
 # --- residual-risk section (DESIGN §9 *Self-reported risk is routed, ------
 # not read*; DESIGN §6 *appended by code on every composition path*) -------
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach")
 def test_end_state_section_renders_details_verbatim(leerie):
     """A typed external register entry must put its own words in the body
     under "Needs human verification" — the value, not just the heading —
@@ -296,6 +300,8 @@ def test_end_state_section_renders_details_verbatim(leerie):
     assert "Residual risks" not in body
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach")
 def test_no_risk_section_when_register_empty(leerie):
     """Empty/absent register → no heading at all (assert absence, not just
     lack of entries)."""

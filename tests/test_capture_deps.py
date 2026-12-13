@@ -448,6 +448,8 @@ def _fake_claude_p_result(setup_packages=None):
 class TestCaptureRepoDeps:
     """Integration tests for capture_repo_deps (async, stubbed claude_p)."""
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-the-dep-capture-worker-to-self-select")
     def test_writes_setup_packages_on_new_repo(
             self, leerie, tmp_path, monkeypatch):
         """On a fresh repo, setup_packages is written from worker output."""
@@ -725,6 +727,8 @@ class TestCaptureRepoDeps:
         cfg = repo / ".leerie" / "config.toml"
         assert not cfg.exists()
 
+    @pytest.mark.covers(
+        "check:the-orchestrator-does-not-trust-the-dep-capture-worker-to-self-select")
     def test_never_clobber_existing_setup_packages(
             self, leerie, tmp_path, monkeypatch):
         """Existing setup_packages are preserved; only new packages appended."""

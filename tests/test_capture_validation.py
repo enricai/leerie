@@ -87,12 +87,16 @@ def test_capture_problems_name_every_bad_item():
         "setup_packages is not a list"]
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-the-dep-capture-worker-to-self-select")
 def test_a_hostile_capture_is_never_recorded(tmp_path):
     M._record_capture(tmp_path, "run-x", HOSTILE_PKGS, False)
     M._record_capture(tmp_path, "run-x", [], False)
     assert not (tmp_path / M.CAPTURED_DEPS_FILE).exists()
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-the-dep-capture-worker-to-self-select")
 def test_a_recorded_capture_holds_packages_only(tmp_path):
     M._record_capture(tmp_path, "run-x", ["libvips-dev"], False)
     (entry,) = json.loads((tmp_path / M.CAPTURED_DEPS_FILE).read_text())
@@ -119,6 +123,8 @@ def test_apply_refuses_a_hostile_file_and_keeps_it(tmp_path):
     assert (run / M.CAPTURED_DEPS_FILE).exists()
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-the-dep-capture-worker-to-self-select")
 def test_merge_refuses_a_hostile_capture(tmp_path):
     repo = _checkout(tmp_path)
     cfg = repo / ".leerie" / "config.toml"

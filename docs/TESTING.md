@@ -16203,3 +16203,13 @@ verify timed out settles `complete` on the probe, which is told no execution
 passed, recording `verify_unmeasured` in place of `executed`. All five fail
 on the pre-fix code; undoing the first-run timeout handling fails three,
 counting a timed-out rerun as a verdict fails one.
+
+## DESIGN §12 confidence gate
+
+DESIGN §12 says the orchestrator gates on every schema-defined confidence
+axis at 9.0 and re-invokes the worker below it. No check function reads an
+axis: the planner's and implementer's self-scores were demoted to advisory in
+favour of independent judges. `test_low_confidence_on_an_otherwise_clean_plan_is_an_issue`
+in `tests/test_enforcement_checks.py` states the §12 text and is a strict
+`xfail`, so it starts failing if the gate returns. The §12 bullet's other
+half, the structural checks, is enforced and tested.

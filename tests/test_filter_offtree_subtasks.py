@@ -34,6 +34,8 @@ def _make_state(leerie, tmp_path):
     return st
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched")
 def test_happy_path_no_drop(leerie, tmp_path, monkeypatch):
     """All files resolve under repo_root → no drop, st.data unchanged."""
     lines = _capture_logs(leerie, monkeypatch)
@@ -54,6 +56,8 @@ def test_happy_path_no_drop(leerie, tmp_path, monkeypatch):
     assert lines == []
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched")
 def test_inspect_dir_leak_drops_subtask(leerie, tmp_path, monkeypatch):
     """A file under an inspect-dir is read-only; drop with the specific
     'resolves under inspect-dir' reason."""
@@ -306,6 +310,8 @@ def _escapes(tmp_path):
             "../svc-b/src/x.py", "svc-b:src/x.py", "svc-a:src/x.py"]
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched")
 def test_every_check_reports_every_escape(leerie, workspace):
     roots, inspect_dirs, tmp_path = workspace
     for path in _escapes(tmp_path):
@@ -325,6 +331,8 @@ def test_every_check_reports_every_escape(leerie, workspace):
             assert leerie._partition_issues_by_severity(hits)[0] == hits
 
 
+@pytest.mark.covers(
+    "check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched")
 def test_inside_and_inspect_paths_are_not_hard_issues(leerie, workspace):
     roots, inspect_dirs, tmp_path = workspace
     paths = ["src/a.py", "new/dir/b.py", str(tmp_path / "ref" / "x.py"),
