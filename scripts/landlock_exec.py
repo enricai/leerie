@@ -97,7 +97,8 @@ The shim stays as CMD's parent: it makes itself a child subreaper
 (`PR_SET_CHILD_SUBREAPER`), so every process CMD starts that loses its
 parent — a daemon under `setsid`, a backgrounded tool — is reparented to the
 shim rather than escaping to the orchestrator or init. When CMD exits, or the
-shim is told to stop (SIGTERM, SIGINT, SIGHUP), it ends every descendant
+shim is told to stop (SIGTERM, SIGHUP; a SIGINT is the command's own, taken
+and ignored here), it ends every descendant
 (`end_descendants`: SIGTERM, a grace period, then SIGKILL) and exits only once
 `waitpid` reports it has no child left, which the kernel guarantees means no
 descendant is left either. It then exits as CMD did: CMD's exit code, or
@@ -187,7 +188,12 @@ _PR_SET_DUMPABLE = 4
 # shim's group (`_PROC_TREE_GRACE_SEC`, 2 s).
 END_GRACE_SEC = 2.0
 STOP_GRACE_SEC = 1.0
-_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+# Taken, never a stop: the orchestrator sends SIGINT to the command's whole
+# process group when its budget runs out, as an operator's Ctrl-C, so the
+# runner can write its report (DESIGN §9 *A stopped run is interrupted, and
+# its finished failures are kept*). The shim waits on for the command.
+_WATCHED_SIGNALS = frozenset({signal.SIGCHLD, signal.SIGINT, *_STOP_SIGNALS})
 
 EXECUTE = 1 << 0
 WRITE_FILE = 1 << 1
@@ -543,7 +549,7 @@ def run(cmd: list[str], relay: int | None = None,
         return _refused(
             f"leerie: the command does not run, because {why} (DESIGN §6 "
             "*A confinement failure stops the run; it is never a result*)")
-    watched = {signal.SIGCHLD, *_STOP_SIGNALS}
+    watched = set(_WATCHED_SIGNALS)
     old = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
     child = os.fork()
     if child == 0:
@@ -2280,7 +2286,7 @@ def run_as_init(cmd: list[str], report: str | None, report_fd: int | None,
     stay blocked from before this process was forked (so one forwarded
     early is pending, not lost) and are taken with `sigwaitinfo`. `cmd`
     starts with `mask`, the mask the shim was started with."""
-    watched = {signal.SIGCHLD, *_STOP_SIGNALS}
+    watched = set(_WATCHED_SIGNALS)
     for sig in watched:
         signal.signal(sig, _noop)
     signal.pthread_sigmask(signal.SIG_BLOCK, watched)
@@ -2421,7 +2427,7 @@ def run_sandbox(cmd: list[str], rw: list[str], ro: list[str], view: str,
         # Before PID 1 runs anything, after leerie's own placements.
         watch = _UpperWatch.start(_VIEW_UPPER)
     status_r, status_w = os.pipe()
-    watched = {signal.SIGCHLD, *_STOP_SIGNALS}
+    watched = set(_WATCHED_SIGNALS)
     old = signal.pthread_sigmask(signal.SIG_BLOCK, watched)
     init = os.fork()
     if init == 0:

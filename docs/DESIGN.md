@@ -7524,9 +7524,14 @@ When the command exits, the shim sends every descendant SIGTERM, then
 SIGKILL after 2 s (a test database shuts down cleanly in that time and
 removes its PID file), and exits only when `waitpid` reports it has no
 child left — which, for a subreaper, the kernel guarantees means no
-descendant is left either. Told to stop (SIGTERM, SIGINT, SIGHUP from the
+descendant is left either. Told to stop (SIGTERM or SIGHUP from the
 orchestrator's group kill) it does the same with a 1 s grace, inside the
-orchestrator's own 2 s. It then exits as the command did, the command's
+orchestrator's own 2 s. SIGINT is not a stop for the shim: it is the
+interrupt the orchestrator sends the command's whole process group when a
+budget runs out (§9 *A stopped run is interrupted, and its finished
+failures are kept*), so the shim takes and ignores it, and goes on
+waiting for the command, which gets it as an operator's Ctrl-C. It then
+exits as the command did, the command's
 exit code or its terminating signal raised on itself, so a caller reading
 `-9` as an OOM kill reads the same. The shim reads `/proc` to find its
 descendants, which it grants itself for reading. A cgroup, where there is
@@ -32797,7 +32802,11 @@ a verdict differs between callers:
    - *A diff with no base side.* When the base tree's own failing IDs are
      unknown — no report on it, a timeout, a failed install, a skipped
      baseline — every final failure is a candidate, and B\*'s base reruns
-     alone decide it. The same holds for each failure of a scoped command
+     alone decide it. A base run leerie stopped at its budget is still
+     unknown, but not empty: a final failure its report records failing on
+     the base is the base's own, as in a full run, and only the others are
+     candidates (§9 *A stopped run is interrupted, and its finished
+     failures are kept*). The same holds for each failure of a scoped command
      whose file the base's scoped measurement left without a verdict (§9
      *A command the task forbids*): the diff lists those failures as having
      no base side, and what follows applies to each of them. There the candidate
@@ -32980,6 +32989,42 @@ consequences hold for every axis, in every tree and for every project:
   from the last measurement of each axis, not from the round's briefing;
 - a baseline axis that timed out is unmeasured, so it forgives nothing on
   the final tree, as with *A failed install is no measurement* below.
+
+**A stopped run is interrupted, and its finished failures are kept.**
+*Built 2026-12-13 (#1155; found by a finished-run telemetry audit).* A
+command that hits its budget used to be ended with SIGTERM to its whole
+tree at once, and its report, read only from a run with a verdict, was
+discarded unread. Measured (#1155): a base-health run of an 18,943-case
+suite was stopped after 5400 s at 45%, with about 512 failing cases
+printed, and left no failing ID at all, so every failure of the
+integrated tree's whole-suite run became a B\* candidate rerun on the
+base. **Invariant: a run leerie stops at its budget is stopped the way an
+operator stops it, and the failures its runner finished are kept.**
+- The command's process group gets SIGINT, an operator's Ctrl-C; leerie
+  keeps reading its output for up to `_INTERRUPT_GRACE_SEC` while the
+  runner writes its report, and only then ends the tree as before. The
+  outcome is a timeout either way. Whether a report is left is the
+  runner's own behaviour, never a table of runners: measured on a
+  six-file suite, pytest wrote its JUnit report (serially and under
+  xdist) in under 2 s, while vitest 4 and jest 30 exited writing none.
+- The report is read. The axis stays unmeasured (`timed_out`), never red
+  or green, and its failing cases are kept as `stopped_failing_ids`:
+  each is a case the runner ran to a failure. A case the interrupt cut off
+  is no failure in the reports leerie reads: measured, pytest leaves a
+  nameless row with no failure; by their documented behaviour, Playwright
+  records it skipped, rspec finishes the example first, and minitest
+  passes the interrupt through without recording the case.
+- A stopped run gives **no file** a result: it enters nothing in the case
+  record (§8 *A test file's run on a tree is one measurement of its
+  cases*) or the test ledger, and records no durations. Nothing in a
+  stopped run's report tells a file the runner finished from one it was
+  still running: interrupted under xdist, pytest's report held three of
+  one file's six cases, nothing marking the other three unrun, and a
+  file's missing cases recorded as its result would read as passing.
+- The base side of the failing-test-ID diff reads them (§9 *A diff with
+  no base side*). Only a run leerie stopped counts: a run something else
+  ended (a resource kill), or one measured after a failed install, may
+  have had its cases disturbed, so it keeps none.
 
 **A measurement's budget is its own command's recorded time.** How long a
 build, lint or tests command may run is never a constant shared with
