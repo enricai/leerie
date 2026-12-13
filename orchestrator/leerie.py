@@ -88892,10 +88892,13 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
     (`_review_finding_on_tree`; DESIGN §9 *A review finding is evidence
     about the tree it quotes*; #1064). `scope_items` (the re-decision, the
     items still unmet on the shipped tree) drops a `pr-<k>` on an item index
-    not in it. Both BEFORE the `_PR_REVIEW_SHOWN` cap, so a dropped finding
-    takes no slot from an `extra` one; an `extra` finding is never
-    item-scoped (DESIGN §9)."""
-    out: dict[str, dict] = {}
+    not in it. A finding of any kind a settled decision binds on the code
+    `content_of` reads (`_finding_decided`) is shown to no round: no answer
+    or silence of a round re-samples it, and only a change to that code
+    reopens it (DESIGN §9 *A decision on a finding binds every later round
+    that reads the same code*; #1164). All BEFORE the `_PR_REVIEW_SHOWN`
+    cap, so a dropped finding takes no slot from an `extra` one; an `extra`
+    finding is never item-scoped (DESIGN §9)."""
     items = st.data.get("required_items") or []
     rec = st.data.get("pr_review") or {}
 
@@ -88918,36 +88921,40 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
              shown + [(fid, f) for fid, f in extra or []
                       if isinstance(f, dict) and f.get("verified")
                       and _own_repo_finding(f)]
-             if _review_finding_on_tree(f, content_of)][:_PR_REVIEW_SHOWN]
-    for fid, f in shown:
-        item = item_of(f)
-        out[fid] = {
-            "finding_id": fid, "kind": f.get("kind"), "item": item,
-            "where": f"{f.get('path')}:{f.get('line_start')}-"
-                     f"{f.get('line_end')}",
-            "file": _pr_finding_path(f),
-            **({"line": f["line_start"]}
-               if type(f.get("line_start")) is int else {}),
-            **({"line_end": f["line_end"]}
-               if type(f.get("line_start")) is int
-               and type(f.get("line_end")) is int else {}),
-            "quote": f.get("quote") or "",
-            "text": str(f.get("explanation") or "")}
-    for u in unmet or []:
-        i = u.get("item_index")
-        if isinstance(i, int) and 0 <= i < len(items):
-            out[f"unmet-{i}"] = {
-                "finding_id": f"unmet-{i}", "kind": "unmet_required_item",
-                "item": i, "where": f"required item {i}", "file": "",
-                "quote": "",
-                "text": str(u.get("evidence") or "")}
-    if contract_unmet is not None:
-        out["unmet-contract"] = {
-            "finding_id": "unmet-contract", "kind": "unmet_defect_contract",
+             if _review_finding_on_tree(f, content_of)]
+    # A finding a settled decision binds on this code is shown to no round
+    # (`_finding_decided`), whatever its kind; a review finding is dropped
+    # before the cap, so it takes no slot.
+    def undecided(e: dict) -> bool:
+        return _finding_decided(st, e, content_of) is None
+
+    reviewed = [e for e in (
+        {"finding_id": fid, "kind": f.get("kind"), "item": item_of(f),
+         "where": f"{f.get('path')}:{f.get('line_start')}-"
+                  f"{f.get('line_end')}",
+         "file": _pr_finding_path(f),
+         **({"line": f["line_start"]}
+            if type(f.get("line_start")) is int else {}),
+         **({"line_end": f["line_end"]}
+            if type(f.get("line_start")) is int
+            and type(f.get("line_end")) is int else {}),
+         "quote": f.get("quote") or "",
+         "text": str(f.get("explanation") or "")} for fid, f in shown)
+        if undecided(e)][:_PR_REVIEW_SHOWN]
+    verdicts = [
+        *({"finding_id": f"unmet-{i}", "kind": "unmet_required_item",
+           "item": i, "where": f"required item {i}", "file": "",
+           "quote": "", "text": str(u.get("evidence") or "")}
+          for u in unmet or []
+          if isinstance(i := u.get("item_index"), int)
+          and 0 <= i < len(items)),
+        *([{"finding_id": "unmet-contract", "kind": "unmet_defect_contract",
             "item": "contract", "where": "the defect contract", "file": "",
             "quote": "",
-            "text": str(contract_unmet.get("evidence") or "")}
-    return out
+            "text": str(contract_unmet.get("evidence") or "")}]
+          if contract_unmet is not None else [])]
+    return {e["finding_id"]: e
+            for e in [*reviewed, *filter(undecided, verdicts)]}
 
 
 def _set_aside_claims_code(entry: dict) -> bool:
@@ -88975,11 +88982,64 @@ def _set_aside_about(st: "State", finding: dict, entry: dict,
     shipped = _blob_at(st, commit, path) if path else None
     if shipped is None:
         return f"tree:{_commit_tree(st, commit)}"
-    code = _finding_code_text(finding, path, shipped)
+    return _code_about(finding, path, shipped)
+
+
+def _code_about(finding: dict, path: str, text: str) -> str:
+    """The code a claim about the code is about in file `path`, read as
+    `text` from whichever tree: `code:<sha256>` of the path and the code the
+    finding names in it (`_finding_code_text`), else `blob:<sha256>` of the
+    file (`_set_aside_about`; #962, #1032)."""
+    code = _finding_code_text(finding, path, text)
     if code is not None:
         return "code:" + hashlib.sha256(json.dumps(
             [path, code], ensure_ascii=False).encode("utf-8")).hexdigest()
-    return "blob:" + hashlib.sha256(shipped.encode("utf-8")).hexdigest()
+    return "blob:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _finding_decided(st: "State", finding: dict,
+                     content_of: Callable[[str], str | None]) -> str | None:
+    """The settled question that decided shown `finding` `no` on the code a
+    round reads (`content_of`, that tree's file at a path): for each reason
+    some `set_aside` question of the same finding was asked for, the one
+    that answers a set-aside of it for that reason there
+    (`_settled_set_aside_question`) — of the code the finding names as
+    `content_of` reads it, for a claim about the code; of the same pinned
+    cases, for one about scope — when its decision is `no`. None for a
+    `yes`, a row whatever a round answers, and for a finding nothing settled
+    answers on that code. A decision binds every later round that reads
+    that code; only a change to it reopens the finding (DESIGN §9 *A
+    decision on a finding binds every later round that reads the same
+    code*; #1164)."""
+    want = _set_aside_finding_content(finding)
+    reasons = sorted({str(ctx.get("reason_kind") or "")
+                      for q in (st.data.get("intent_questions")
+                                or {}).values()
+                      if isinstance(q, dict) and q.get("source") == "set_aside"
+                      and isinstance(ctx := q.get("context"), dict)
+                      and _set_aside_finding_content(ctx.get("finding"))
+                      == want})
+    path = str(finding.get("file") or "").strip()
+    text = content_of(path) if path and reasons else None
+    alias = _repo_alias() if _multi_repo() else None
+    for reason in reasons:
+        entry = {"reason_kind": reason}
+        claims_code = _set_aside_claims_code(entry)
+        if claims_code and text is None:
+            continue
+        qid = _settled_set_aside_question(
+            st, finding, entry,
+            _code_about(finding, path, text)
+            if claims_code and text is not None else "",
+            _set_aside_pinned(st, finding, entry))
+        # A question one repository's pass asked is of that repository's
+        # code and pass; it binds no other (`context.repo`).
+        asked_in = ((st.data["intent_questions"][qid].get("context") or {})
+                    .get("repo") if qid is not None else None)
+        if (qid is not None and _intent_decision(st, qid) == "no"
+                and asked_in in (None, alias)):
+            return qid
+    return None
 
 
 def _finding_code_text(finding: dict, path: str, text: str) -> str | None:
@@ -89436,7 +89496,9 @@ def _unanswered_findings(res: dict, findings: dict[str, dict],
     for an open set-aside there. Silence never decides a finding: nothing
     the round commits ships, so one it fixed in its checkout is still on the
     tree that ships (DESIGN §9 *What the re-decision judges, and how a
-    defect leaves it*; #968)."""
+    defect leaves it*; #968). A finding a settled decision binds on that
+    tree is never shown (`_finding_decided`; #1164): silence is no answer,
+    and no decision needs one."""
     answered = {str(e.get("finding_id") or "").strip()
                 for e in res.get("set_aside") or [] if isinstance(e, dict)}
     return [fid for fid, f in findings.items()
@@ -113510,7 +113572,10 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     `FINDING_UNANSWERED_KIND` row of the tree that ships — asked of the
     `restatement_judge` as every row is, so one it names a standing defect or
     another row for adds none, and none on an item still unmet on that tree,
-    which the outcome already vetoes.
+    which the outcome already vetoes. A finding a settled decision answers
+    `no` on the tree that ships is never shown, so never re-asked
+    (`_finding_decided`; DESIGN §9 *A decision on a finding binds every
+    later round that reads the same code*; #1164).
     Persists `conformance._shipped` `{sha, tree, result, restatements,
     residual_defects, open_set_asides, error?}` and returns it;
     `_final_defects_record` reads it for the outcome.
