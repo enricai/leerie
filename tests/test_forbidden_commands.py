@@ -246,6 +246,7 @@ def _classify_with_samples(leerie, tmp_path, monkeypatch, samples,
     return st, calls
 
 
+@pytest.mark.covers("cap:forbidden_command_samples")
 def test_a_forbid_one_sample_types_is_kept_and_an_invented_one_dropped(
         leerie, tmp_path, monkeypatch):
     """Executed through the real `phase_classify`: the classifier misses
@@ -272,6 +273,7 @@ def test_a_forbid_one_sample_types_is_kept_and_an_invented_one_dropped(
     assert pc["draws"] == {"draws": 3, "crashed": 1}
 
 
+@pytest.mark.covers("cap:forbidden_command_samples")
 def test_zero_samples_leaves_the_classifier_draw_alone(
         leerie, tmp_path, monkeypatch):
     st, calls = _classify_with_samples(
