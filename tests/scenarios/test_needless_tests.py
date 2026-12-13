@@ -105,10 +105,12 @@ _RECORDS: dict[str, harness.RunRecord] = {}
 
 
 @pytest.fixture
-def records(leerie, tmp_path_factory):
+def records(leerie, monkeypatch, tmp_path_factory):
     """The three runs, made once per test process. Function-scoped so that the
     autouse fixtures of `conftest.py` are in place when they run."""
     if not _RECORDS:
+        # One re-drive round is enough to read an unchanged tree again.
+        monkeypatch.setitem(leerie.DEFAULT_CAPS, "subtask_redrive_rounds", 1)
         root = tmp_path_factory.mktemp("needless")
         runs = {}
         for name, make in _RUNS.items():
