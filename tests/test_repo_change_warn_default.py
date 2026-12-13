@@ -81,6 +81,8 @@ def _warnings(logs: list[str]) -> list[str]:
 
 
 class TestWarnsAndContinues:
+    @pytest.mark.covers(
+        "check:l4-the-sentinel-always-reports-halts-only-on-request")
     def test_the_incident_shape_warns_with_the_operator_hint(
             self, leerie, armed):
         """The triggering run: report files copied into the checkout during
@@ -98,6 +100,8 @@ class TestWarnsAndContinues:
         assert "may have escaped" not in w
         assert "--stop-on-repo-change" in w
 
+    @pytest.mark.covers(
+        "check:l4-the-sentinel-always-reports-halts-only-on-request")
     def test_a_tracked_edit_warns_with_the_escape_hint(self, leerie, armed):
         repo, st, logs = armed
         (repo / "src.txt").write_text("TAMPERED\n")
@@ -128,6 +132,8 @@ class TestWarnsAndContinues:
         [w] = _warnings(logs)
         assert "builds on and pushes" not in w
 
+    @pytest.mark.covers(
+        "check:l4-the-sentinel-always-reports-halts-only-on-request")
     def test_a_clean_tree_logs_nothing(self, leerie, armed):
         """Anti-vacuity: a sentinel that warned unconditionally would pass
         every test above."""
@@ -350,6 +356,8 @@ class TestBaselineUntouched:
 
 
 class TestFlagRestoresTheHalt:
+    @pytest.mark.covers(
+        "check:l4-the-sentinel-always-reports-halts-only-on-request")
     def test_flag_makes_a_delta_die(self, leerie, tmp_path, monkeypatch):
         """Discriminating partner of TestWarnsAndContinues: same delta, flag
         on, must die — and must not have logged the warning first."""

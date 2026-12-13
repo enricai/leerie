@@ -13,11 +13,15 @@ task's "recon browser").
 """
 from __future__ import annotations
 
+import pytest
+
 
 def _subtask(sid: str, runs_commands: list[str] | None = None) -> dict:
     return {"id": sid, "runs_commands": runs_commands or []}
 
 
+@pytest.mark.covers(
+    "check:a-deterministic-floor-is-the-primary-layer-when-the-user-s")
 def test_incident_shape_fires(leerie):
     """The motivating incident: prescribed=[recon browser, recon generate],
     but no subtask's runs_commands covers either — both must fire."""
@@ -67,6 +71,8 @@ def test_paraphrase_coverage_is_silent(leerie):
     assert leerie.check_prescribed_command_coverage(prescribed, subtasks) == []
 
 
+@pytest.mark.covers(
+    "check:a-deterministic-floor-is-the-primary-layer-when-the-user-s")
 def test_all_commands_covered_is_silent(leerie):
     prescribed = {
         "is_prescribed": True,

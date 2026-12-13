@@ -127,6 +127,8 @@ class TestReachesTheArgv:
         ("classifier", False),     # judgment: already held by L1
         ("implementer", True),     # acting: L1 unavailable — the real target
     ])
+    @pytest.mark.covers(
+        "check:acting-worker-isolation-the-same-deny-scoped-to-a-path")
     def test_denial_is_present(self, leerie, monkeypatch,
                                schema_key, autonomous):
         argv = _argv_for(leerie, monkeypatch, schema_key=schema_key,
@@ -219,6 +221,8 @@ class TestStateRootInsideTheCheckout:
     and announced.
     """
 
+    @pytest.mark.covers(
+        "check:acting-worker-isolation-the-same-deny-scoped-to-a-path")
     def test_no_denial_when_run_state_is_inside_the_checkout(self, leerie):
         assert leerie._repo_write_denials(
             "/repo", "/repo/.leerie/runs/r1") == ""
@@ -226,6 +230,8 @@ class TestStateRootInsideTheCheckout:
     def test_no_denial_when_run_dir_equals_the_checkout(self, leerie):
         assert leerie._repo_write_denials("/repo", "/repo") == ""
 
+    @pytest.mark.covers(
+        "check:acting-worker-isolation-the-same-deny-scoped-to-a-path")
     def test_the_normal_layout_still_gets_one(self, leerie):
         """Anti-vacuity partner. Without this the skip could be implemented as
         `return ""` and every test above would still pass."""

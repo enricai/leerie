@@ -262,6 +262,8 @@ def test_short_circuits_on_skip_flag_returns_plans_unchanged(leerie, tmp_path):
     assert result is plans
 
 
+@pytest.mark.covers(
+    "check:an-independent-semantic-judge-is-the-secondary-layer-for-the")
 def test_short_circuits_when_not_prescribed_returns_plans_unchanged(
     leerie, tmp_path
 ):
@@ -287,6 +289,9 @@ def test_no_prescribed_procedure_key_at_all_short_circuits(leerie, tmp_path):
     assert result is plans
 
 
+@pytest.mark.covers(
+    "check:an-independent-semantic-judge-is-the-secondary-layer-for-the",
+    "check:on-violation-the-plan-is-not-silently-accepted-or-silently")
 def test_clean_plan_passes_without_replanning(leerie, monkeypatch, tmp_path):
     """Both the floor and the judge are clean on round 1 — no re-plan
     should occur (claude_p called exactly once, phase_plan never called)."""
@@ -322,6 +327,8 @@ def test_clean_plan_passes_without_replanning(leerie, monkeypatch, tmp_path):
     assert st.data["adherence_gate"]["floor_issues"] == []
 
 
+@pytest.mark.covers(
+    "check:on-violation-the-plan-is-not-silently-accepted-or-silently")
 def test_low_adherence_triggers_replan_then_converges(
     leerie, monkeypatch, tmp_path
 ):
@@ -430,6 +437,8 @@ def test_repair_log_is_scoped_and_replan_log_names_the_score(
     assert "instruction_adherence=2.5" in captured.out
 
 
+@pytest.mark.covers(
+    "check:on-violation-the-plan-is-not-silently-accepted-or-silently")
 def test_exhaustion_dies(leerie, monkeypatch, tmp_path, capsys):
     """Every round stays low-adherence — the loop exhausts
     judgment_check_rounds and the gate must die(), not silently proceed
