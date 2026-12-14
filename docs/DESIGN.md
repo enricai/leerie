@@ -26804,12 +26804,33 @@ red no longer discards a set whose cases all passed, and a failing
 case sitting in an otherwise-passing file still counts. The reports read
 are pytest's JUnit XML, the jest-compatible JSON, rspec's JSON formatter,
 a minitest reporter leerie supplies (a plugin found through `RUBYLIB`,
-writing one record per case), `go test -json` and libtest's JSON events
-(`cargo test`, through `RUSTC_BOOTSTRAP=1`).
+writing one record per case), `go test -json`, libtest's JSON events
+(`cargo test`, through `RUSTC_BOOTSTRAP=1`), and the JUnit reporter of
+node's built-in runner (`node --test`, or a `node:test` file run by `node`).
+Node's report names each case's file; a `describe` (or a test holding
+subtests) is a `<testsuite>` around its cases, so a case's name is the
+names of the suites around it and its own, space-joined as jest's full
+name is, never its `classname`, which node 24 and 26 fill differently; and
+a file that failed outside every case is a case named by the file's own
+path, a load failure when the report has no other case of that file.
+
+**One table says which runners leerie reads, and every other runner list
+derives from it.** A runner is read when leerie can ask it for a report
+and read that report; that table is the only list of such runners. A list
+that copied its names fell behind it: the falsifier's "ran its probe"
+words lacked `rails` and `ruby`, which leerie read, and playwright was
+added to them by hand beside its report; and node's runner, whose cases
+leerie's AST facts already read (#1205), had no report at all, so a
+falsifier probe written for it never reached a verdict (#1217). So the
+words a falsifier's command must start with to count as running its probe
+are the read runners and the launchers that start one (`npx`, `npm`,
+`pnpm`, `yarn`, `bun`, `bunx`, `bundle`), derived, never written twice.
 
 Asking means appending report flags to the test command (or, for pytest,
 setting `PYTEST_ADDOPTS`, unless the command names its own JUnit path,
-which would override it). What runs is the template as written with the
+which would override it; for node, setting `NODE_OPTIONS`, since node
+reads its options only before the script, so appended flags never reach
+it, measured on node 24 and 26). What runs is the template as written with the
 flags appended, and only when the appended words would land as the last
 arguments of the runner's own simple command. The command is split into
 words and operators by a close reading of bash's rules — quotes kept in
@@ -28029,8 +28050,10 @@ report it writes), the environment the test command runs in, and the file.**
   asks for it beside its own output, so its verdict and its output stay what
   they were. The one exception is an axis that runs as a merge gate's CI job,
   which must run that job's exact argv. A runner whose report is its own
-  output (`go test -json`, libtest's JSON) cannot write one beside it, so
-  its axis records nothing and a reader runs those files itself. The first run with a readable report
+  output (`go test -json`, libtest's JSON) cannot write one beside it, nor
+  can node's runner, whose reporter request replaces its own output (and
+  whose default output differs by node version), so such an axis records
+  nothing and a reader runs those files itself. The first run with a readable report
   records each file's cases. A report with a case that names no file records
   nothing, because a case it cannot place may belong to any file. A file the
   report lists no case of, such as one a collection error stopped, is not
@@ -28884,6 +28907,7 @@ is not seen — the command does not say pytest-cov is there, so
 `--no-cov` could be an unknown option), `rspec` (also `bundle exec rspec`, `bin/rspec`) and
 minitest's `rails test` take `{test_files}` as written; `rake test`, which
 takes one path, becomes a `ruby -Itest -Ilib` loader over `{test_files}`;
+a bare `node --test` (options only) takes `{test_files}` as written;
 `go test` takes the test files' packages (`{test_packages}`, with a
 `-run` selector naming the set's own test functions, read from the Go
 source, so a package's existing tests stay out of the set's verdict); and
@@ -32910,7 +32934,7 @@ cost a second whole run of every failing tree, 36 minutes for a 29-minute run on
 a2a825c2, and the two could disagree: a flake in one and not the other left a red
 verdict with no failing ID. Where the request cannot leave the output as it was,
 the verdict's run stays as written and the report is a second run, on failure
-only: `go test -json` and libtest's JSON replace their stdout, and a script with
+only: `go test -json`, libtest's JSON and node's reporter request replace their stdout, and a script with
 a `pre`/`post` hook, whose body is what takes the flags, would lose the hook. A final ID that did
 not fail on the base is only a *candidate*: one failing run is not evidence
 under load. Benched (Q9), "failed twice" — today's informal rule — labelled

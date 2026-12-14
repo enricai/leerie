@@ -56208,6 +56208,7 @@ _SCOPED_RUNNER_PREFIXES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("bundle", "exec", "rails", "test"), "minitest"),
     (("rake", "test"), "rake"), (("bundle", "exec", "rake", "test"), "rake"),
     (("go", "test"), "go"), (("cargo", "test"), "cargo"),
+    (("node", "--test"), "node"),
 )
 # Options of each runner that take their value as the NEXT word — that word
 # is the option's, not a positional selector. Selecting options (`-k`, `-m`,
@@ -56279,10 +56280,11 @@ _RUBY_TEST_LOADER = ("ruby -Itest -Ilib -e "
 def _infer_scoped_test_template(canonical: str) -> tuple[str | None, str]:
     """`(template, reason)`: a `{test_files}`-tier scoped test template
     derived from a canonical test command that is a bare pytest, rspec,
-    minitest, go or cargo invocation, or `(None, "no_scoped_runner:<what>")`
-    naming why none applies. Reads the command's argv (`shlex`, a mechanical
-    string — DESIGN §12): shell operators, environment assignments or a
-    wrapper of the repo's own make it not a bare invocation."""
+    minitest, go, cargo or `node --test` invocation, or
+    `(None, "no_scoped_runner:<what>")` naming why none applies. Reads the
+    command's argv (`shlex`, a mechanical string — DESIGN §12): shell
+    operators, environment assignments or a wrapper of the repo's own make
+    it not a bare invocation."""
     if not canonical:
         return None, "no_scoped_runner:no test command"
     try:
@@ -77128,10 +77130,16 @@ def _acceptance_no_verdict_exits(cmd: str, files: Iterable[str] = ()
 # (`MINITEST_REPORT_LIB`), also whatever the shape; "stdout:<flags>"
 # appends the flags and sends the runner's stdout — its JSON event stream —
 # to the report path; any other flag string is appended to the command.
+# "nodeenv" adds node's JUnit reporter to NODE_OPTIONS: node reads options
+# only before the script, so appended flags never reach it (node 24, 26).
 # Appending is only safe where `_flags_reach_runner` holds
 # (`_acceptance_report_spec`). The runners after vitest are the C9 set
 # (DESIGN §8 *Scoped runners for every runner leerie can read*): `rails` and
-# `ruby` (the `rake test` loader) are minitest.
+# `ruby` (the `rake test` loader) are minitest. `node` is last, so a runner a
+# `node` command starts by name (`node node_modules/.bin/jest`) is that
+# runner. This table is the one list of runners leerie reads; every other
+# runner list derives from it (DESIGN §8 *One table says which runners leerie
+# reads*).
 _RUNNER_REPORTS: dict[str, tuple[str, str]] = {
     "pytest": ("junit", "env"),
     "jest": ("jest-json", "--json --outputFile={path}"),
@@ -77142,6 +77150,7 @@ _RUNNER_REPORTS: dict[str, tuple[str, str]] = {
     "go": ("go-json", "stdout:-json"),
     "cargo": ("libtest-json", "stdout:-- -Z unstable-options --format json"),
     "playwright": ("playwright-json", "pwenv"),
+    "node": ("node-junit", "nodeenv"),
 }
 # Playwright's JSON reporter writes to the file these name (1.38+ reads the
 # first, earlier releases the second), not to a flag.
@@ -77230,7 +77239,9 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
         return None
     kind, how = _RUNNER_REPORTS[runner]
     if beside_output:
-        if how.startswith("stdout:"):
+        # A report that is the runner's stdout, or a reporter request that
+        # replaces its own output (node's), cannot leave that output as it was.
+        if how.startswith("stdout:") or how == "nodeenv":
             return None
         how = _RUNNER_REPORTS_BESIDE_OUTPUT.get(runner, how)
     raw = _strip_trailing_blank(cmd)
@@ -77256,6 +77267,14 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
         # The flags landed as the last words of the runner's own simple
         # command, so a redirect after them is that command's stdout.
         return f"{placed} >{shlex.quote(str(path))}", env, kind
+    if how == "nodeenv":
+        prior = base.get("NODE_OPTIONS", "")
+        # NODE_OPTIONS reads a double-quoted value with backslash escapes.
+        quoted = '"' + re.sub(r'(["\\])', r"\\\1", str(path)) + '"'
+        flags = ("--test-reporter=junit "
+                 f"--test-reporter-destination={quoted}")
+        return cmd, {**base,
+                     "NODE_OPTIONS": f"{prior} {flags}".strip()}, kind
     if how == "pwenv":
         placed = _append_runner_flags(cmd, runner, files, "--reporter=json")
         if placed is None:
@@ -77872,7 +77891,8 @@ def _runner_report_cases(kind: str, report: bytes | None,
     when there is no readable report of a known kind. Fixed machine formats
     only (DESIGN §12): pytest's JUnit XML, the jest-compatible JSON of jest
     and vitest, rspec's JSON formatter, leerie's minitest reporter
-    (`MINITEST_REPORT_LIB`), `go test -json` and libtest's JSON events.
+    (`MINITEST_REPORT_LIB`), `go test -json`, libtest's JSON events and
+    node's own JUnit reporter.
 
     `class_files=False` never looks a JUnit class's file up in `tree`: what
     is on disk there differs between trees (a held-out set is placed in a
@@ -77898,6 +77918,18 @@ def _runner_report_cases(kind: str, report: bytes | None,
             row["message"] = _case_message(message, file or frame_file)
         out.append(row)
 
+    def _junit_status(case: ElementTree.Element) -> str:
+        tags = {child.tag for child in case}
+        return ("skipped" if "skipped" in tags
+                else "failed" if ("failure" in tags or "error" in tags)
+                else "passed")
+
+    def _junit_message(case: ElementTree.Element) -> str:
+        return "\n".join(
+            " ".join(x for x in ((child.get("message") or ""),
+                                 (child.text or "").strip()) if x)
+            for child in case if child.tag in ("failure", "error"))
+
     def _json_lines() -> list[dict]:
         events = []
         for line in report.decode().splitlines():
@@ -77913,7 +77945,6 @@ def _runner_report_cases(kind: str, report: bytes | None,
         if kind == "junit":
             root = ElementTree.fromstring(report)
             for case in root.iter("testcase"):
-                tags = {child.tag for child in case}
                 classname = case.get("classname") or ""
                 name = case.get("name") or ""
                 # pytest records a file it could not collect (a syntax
@@ -77938,18 +77969,43 @@ def _runner_report_cases(kind: str, report: bytes | None,
                 if not f and classname and tree is not None and class_files:
                     f = _junit_class_file(classname, tree)
                 rel = _rel(f) if f else None
-                status = ("skipped" if "skipped" in tags
-                          else "failed" if ("failure" in tags
-                                            or "error" in tags)
-                          else "passed")
-                msg = "\n".join(
-                    " ".join(x for x in ((child.get("message") or ""),
-                                         (child.text or "").strip()) if x)
-                    for child in case if child.tag in ("failure", "error"))
+                status = _junit_status(case)
+                msg = _junit_message(case)
                 _add(f"{rel or classname} :: {classname}.{name}", rel, status,
                      msg, frame_file=(None if rel or not classname or not msg
                                       else _junit_class_frame_file(classname,
                                                                    msg)))
+        elif kind == "node-junit":
+            # Node's own JUnit reporter: each case names its file, and a
+            # `describe` (or a test with subtests) is a <testsuite> around
+            # its cases, so a case's name is theirs and its own, as jest's
+            # full name is — never `classname`, which node 24 and 26 fill
+            # differently. A file that failed outside every case is a case
+            # named by the file's own path.
+            root = ElementTree.fromstring(report)
+            parent = {c: p for p in root.iter() for c in p}
+            rows = []
+            for case in root.iter("testcase"):
+                names = [case.get("name") or ""]
+                p = parent.get(case)
+                while p is not None:
+                    if p.tag == "testsuite":
+                        names.insert(0, p.get("name") or "")
+                    p = parent.get(p)
+                f = case.get("file")
+                rows.append((case, _rel(f) if f else None, names))
+            def _is_file(rel: str | None, names: list[str]) -> bool:
+                return bool(rel) and len(names) == 1 and _rel(names[0]) == rel
+            cased = {rel for _c, rel, names in rows
+                     if rel and not _is_file(rel, names)}
+            for case, rel, names in rows:
+                status, msg = _junit_status(case), _junit_message(case)
+                if (_is_file(rel, names) and status == "failed"
+                        and rel not in cased):
+                    _add(f"{rel} :: (file failed to load)", rel, "load_error",
+                         msg)
+                    continue
+                _add(f"{rel} :: {' '.join(names)}", rel, status, msg)
         elif kind == "jest-json":
             data = json.loads(report.decode())
             for suite in data.get("testResults") or []:
@@ -90291,12 +90347,15 @@ _COUPLING_NODE_BUILTINS = frozenset({
 _COUPLING_DEEP_SEGMENTS = frozenset({"dist", "src", "lib", "internal",
                                      "build", "esm", "cjs"})
 _COUPLING_PATHY_RE = re.compile(r"\.[A-Za-z]+$")
-# Runner names whose command, naming the probe, counts as having run it
-# (the re-ask predicate), beside the repository's own BLT verbs.
-_FALSIFIER_RUNNER_VERBS = frozenset({"vitest", "jest", "pytest", "npx",
-                                     "pnpm", "npm", "yarn", "bun", "bunx",
-                                     "go", "cargo", "rspec", "bundle",
-                                     "playwright"})
+# Commands that start a runner they are given (`npx jest`, `bundle exec
+# rspec`).
+_RUNNER_LAUNCHERS = frozenset({"npx", "pnpm", "npm", "yarn", "bun", "bunx",
+                               "bundle"})
+# Words whose command, naming the probe, counts as having run it (the re-ask
+# predicate), beside the repository's own BLT verbs: every runner leerie
+# reads, derived from its one table, and the launchers (DESIGN §8 *One table
+# says which runners leerie reads*).
+_FALSIFIER_RUNNER_VERBS = frozenset(_RUNNER_REPORTS) | _RUNNER_LAUNCHERS
 # Paths at a commit, memoised per (repo, sha): the coupling check resolves
 # imports against them.
 _PATHS_AT: dict[tuple[str, str], set[str]] = {}
