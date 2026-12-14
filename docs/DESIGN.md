@@ -8400,6 +8400,39 @@ each is covered:
   subtask settled; its saved round start, the round measured and rolled
   back by verdict before it is kept.
 
+**A finished step is run state from the save after it ends.** *Built
+2026-12-14 (#1175).* **Invariant:** a stop never makes leerie run again a
+step whose result it already had. A judgment that takes several steps — a
+worker's round, then the judges, measurements and questions that read what
+it returned — records each step's result, under the commit it was taken on,
+in the save right after that step ends and before the next one starts. A
+resume on the same commit reads every recorded step and runs only the first
+one with no record. A stop inside a step (the account's pause, a crash, a
+restart onto a new release) loses only that step: it never finished. A
+record of another commit is no evidence about this one. Each step's
+record holds what it was shown too, so the continued judgment is of what the
+step actually read, not a re-derivation a decision made in between would
+change. No cap, retry or counter is involved: what carries a step across a
+stop is that it finished. Holding a finished step only in memory until the
+whole judgment is written made the timing of a stop choose the sample: a
+shipping-tree re-decision whose conformer round had finished, and whose
+round's change was already committed, was stopped by the account's rate
+limit while one of its set-aside questions was being asked, and the resume
+ran a new round from nothing on the same tree. That cost about 70 minutes,
+and the run's residual defects came from the second sample (#1175). Its
+instances are the re-drive group's verdict (below, #703) and its drive
+record (#884), the held-out acceptance repair round (§8 *A repair round's
+progress is recorded step by step*, #706), the held-out sets as they are
+written (§8 *A held-out set that is written is kept*, #916) and the
+shipping-tree re-decision (§9 *Where it runs, and what it starts from*,
+#1175). One primitive (`_recorded_step`) records the re-drive verdict's
+steps, the acceptance round's ratchet steps and the re-decision's steps;
+the re-drive's drive record, the acceptance round's worker and held-out
+verdict steps and the held-out sets' per-set record keep records of their
+own shape. The final conformance pass's own rounds are the one known loop
+of this shape that a resume still starts again from its first round
+(#1179).
+
 **A delivery re-drive group whose commit is on record is finished, never
 redone.** The rollback is for work whose state is unknown, and a group's is
 not always unknown. Once its implementer has finished and its tree is clean,
@@ -27048,9 +27081,9 @@ the whole ratchet — so every stop in between (a rate-limit pause, a restart
 onto a new release, a login expiry) threw the finished worker away and spent
 another on top of its commit: two runs resumed several times discarded six
 finished repair workers and 1.5–3 h of measurement each, and sat in the gate
-for about 15 hours on round 1. The same shape in the other loops that run a
-worker and then measure its commit (the final conformer, the delivery and
-blocked re-drives) is tracked on its own.
+for about 15 hours on round 1. This is one instance of §6 *A finished step
+is run state from the save after it ends*; its ratchet steps are recorded by
+that rule's primitive.
 
 **A repair round that fixes nothing, or makes the verdict worse, is rolled
 back.** Each round is also
@@ -31618,6 +31651,16 @@ could not be read, which is counted, never taken for no change. It still
 does not ship; the delivery re-drive hands it to the next fixer of those
 defects (§8 *Delivery re-drive* rule 8 *A re-decision's own change is
 handed on*), so the next fixer never starts from less than the run holds.
+The round, its restatement answers and its set-aside adjudication are each
+a finished step (§6 *A finished step is run state from the save after it
+ends*; #1175): each is recorded, under the commit that ships, in an
+in-progress record of the re-decision as soon as it ends. The round's record
+holds what it was shown (the standing defects, the shown findings, the
+items still unmet), so a resume that stops after the round continues the
+same judgment of that round, never a second sample of the same tree. A
+re-decision continued this way says so in its history entry. An in-progress
+record of another commit is replaced; one that held a finished round is
+logged in the history as discarded, so a round thrown away is measurable.
 The outcome reads that record,
 stamped with the shipped commit. A re-decision that crashes leaves the
 outcome on the latest finished judgment (below), else the pass's own

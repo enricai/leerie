@@ -83683,9 +83683,12 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             log("  acceptance: staging HEAD unreadable — no rollback target, "
                 "so no repair; residual recorded")
             rounds = 0
-        def _save_gate() -> None:
+        def _attach_gate(_: object = None) -> None:
             acc["gate"] = gate
             _repo_record(st.data)["acceptance"] = acc
+
+        def _save_gate() -> None:
+            _attach_gate()
             st.save()
 
         repair_log = _logs_dir(leerie_dir) / "acceptance-repair.log"
@@ -83734,9 +83737,9 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             pre, post = entry["pre_sha"], entry["sha"]
             # The round's own record: each step it holds is of `post`, the
             # commit its worker left (`_round_resume`).
-            steps = gate.get("round_pre") or {}
-            ex = steps.get("exec")
-            if ex is None:
+            steps = gate.get("round_pre") or None
+
+            async def exec_step() -> dict | None:
                 before = _ids_known((gate.get("test_ids") or {}).get(pre))
                 # Its merge checks and its read of the met items run before
                 # any of its tests that cost more (DESIGN §8 *A round's
@@ -83746,7 +83749,8 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 # result, whatever it cost (DESIGN §8 *A round's worker sees
                 # the merge checks its commit broke*).
                 held: dict = {}
-                known = _merge_checks_of(steps.get("merge_checks"), pre, post)
+                known = _merge_checks_of((steps or {}).get("merge_checks"),
+                                         pre, post)
                 if known is not None:
                     held["merge_checks"] = known
                 # Its base-form check too: an acceptance round is rolled back
@@ -83758,7 +83762,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                                             base_form=True)
                 # Its near stage, when it ran before the round's gate on
                 # this commit, is this one (`_near_before_gate`).
-                near = steps.get("near") or {}
+                near = (steps or {}).get("near") or {}
                 ex = (near.get("verdict") if near.get("post_sha") == post
                       else await _near_rejection(
                           st, caps, staging, pre, post, before, label=label,
@@ -83775,15 +83779,15 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                                                  efforts=efforts,
                                                  base_form_first=held.get(
                                                      "base_form"))
-                ex = (_first_rejection(held) if _rejected_first(held)
-                      else _with_first_checks(ex, held))
-                if steps:
-                    steps["exec"] = ex
-                    _save_gate()
+                return (_first_rejection(held) if _rejected_first(held)
+                        else _with_first_checks(ex, held))
+            ex = await _recorded_step(
+                st, steps, "exec", exec_step,
+                on_record=_attach_gate)
             return await _delivery_ratchet(st, caps, models, efforts,
                                            staging, pre, post,
                                            exec_result=ex, label=label,
-                                           steps=steps or None)
+                                           steps=steps)
 
         async def _settle_round(entry: dict, prev: list[dict],
                                 prev_sha: str) -> None:
@@ -99938,14 +99942,10 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
         # green*); a round its tests already reject pays for none, but one
         # that may be kept with its breaks is not rejected by them.
         try:
-            if steps is not None and "merge_checks" in steps:
-                mc = steps["merge_checks"]
-            else:
-                mc = await _ci_round_regressions(st, caps, staging, pre_sha,
-                                                 post_sha, label=label)
-                if steps is not None:
-                    steps["merge_checks"] = mc
-                    st.save()
+            mc = await _recorded_step(
+                st, steps, "merge_checks",
+                lambda: _ci_round_regressions(st, caps, staging, pre_sha,
+                                              post_sha, label=label))
         except Exception as e:
             mc = {"error": f"{type(e).__name__}: {e}"[:300]}
             log(f"  delivery ratchet {label}: the merge checks raised "
@@ -108585,6 +108585,32 @@ def _redrive_group_entry(rec: dict, rnd: int, gi: int) -> dict:
     return entry["groups"][gi]
 
 
+async def _recorded_step(st: "State", steps: dict | None, key: str,
+                         run: Callable[[], Awaitable[object]], *,
+                         decode: Callable[[object], object] | None = None,
+                         on_record: Callable[[object], None] | None = None
+                         ) -> object:
+    """One finished step of a judgment that takes several, part of the run's
+    state from the save after it ends (DESIGN §6 *A finished step is run
+    state from the save after it ends*; #1175): a step recorded under `key`
+    in `steps` (a dict inside `st.data`) is read, never run again — `decode`
+    puts back what JSON does not keep. Otherwise it runs; a raise records
+    nothing, since the step did not finish. `on_record` runs before the save
+    (a caller re-attaching its record, a head move). `steps` None: no
+    record, the step just runs."""
+    if steps is None:
+        return await run()
+    if key in steps:
+        val = json.loads(json.dumps(steps[key]))
+        return decode(val) if decode else val
+    got = await run()
+    steps[key] = json.loads(json.dumps(got))
+    if on_record is not None:
+        on_record(got)
+    st.save()
+    return got
+
+
 async def _redrive_step(st: "State", rec: dict, vrec: dict, name: str,
                         sha: str, run: Callable[[], Awaitable[object]], *,
                         decode: Callable[[object], object] | None = None,
@@ -108597,18 +108623,13 @@ async def _redrive_step(st: "State", rec: dict, vrec: dict, name: str,
     run again (`decode` puts back what JSON does not keep — a tuple, an int
     key). A step that commits names the commit it left (`moves_to`), which
     becomes the group's `head` in the same save."""
-    key = f"{name}@{sha}"
-    steps = vrec.setdefault("steps", {})
-    if key not in steps:
-        got = await run()
-        steps[key] = json.loads(json.dumps(got))
+    def recorded(got: object) -> None:
         if moves_to is not None:
             vrec["head"] = moves_to(got) or vrec.get("head")
         _repo_record(st.data)["delivery_redrive"] = rec
-        st.save()
-        return got
-    val = json.loads(json.dumps(steps[key]))
-    return decode(val) if decode else val
+    return await _recorded_step(st, vrec.setdefault("steps", {}),
+                                f"{name}@{sha}", run, decode=decode,
+                                on_record=recorded)
 
 
 def _redrive_probe_verdicts_decoded(v: dict) -> dict[int, str]:
@@ -114032,30 +114053,61 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                     "moved_by": (_redecision_moved_by(rd, commit) if moved
                                  else None)}
     standing_keys = {_solution_defect_key(d) for d in standing}
+    # The re-decision in progress, each finished step recorded as it ends
+    # (DESIGN §6 *A finished step is run state from the save after it
+    # ends*; #1175): a stop after the round never draws a second sample of
+    # it on the same commit.
+    conf_w = _repo_record(st.data).setdefault("conformance", {})
+    pending = conf_w.get("_shipped_pending")
+    if isinstance(pending, dict) and pending.get("sha") == commit:
+        continued = f"round@{commit}" in (pending.get("steps") or {})
+        if continued:
+            log(f"  final conformance (shipping tree): continuing the "
+                f"re-decision of {commit[:12]} from its record")
+    else:
+        if (isinstance(pending, dict) and f"round@{pending.get('sha')}"
+                in (pending.get("steps") or {})):
+            conf_w.setdefault("_redecisions", []).append({
+                **{k: pending.get(k) for k in ("sha", "tree", "of_tree",
+                                                "why", "moved_by")},
+                "discarded": "the tree that ships moved before its record "
+                             "was written"})
+            log(f"  final conformance (shipping tree): a finished round of "
+                f"{str(pending.get('sha'))[:12]} discarded — the tree that "
+                "ships moved")
+        pending = {**record, "steps": {}}
+        conf_w["_shipped_pending"] = pending
+        st.save()
+        continued = False
+    steps = pending.setdefault("steps", {})
     log_path = _logs_dir(leerie_dir) / "final-conformer-shipped-axes.log"
     verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
-    # The shipped tree's axes, as the pass's rounds get theirs: measured in
-    # staging's committed view, which is that tree (I1), and carried from the
-    # refresh that measured it last.
-    pre: dict[str, dict] = {}
-    if await _view_tree_sha(st, staging) == tree:
-        blt = resolve_blt(st.repo_root)
-        pre = await _measure_axes(
-            str(staging),
-            {axis: (blt.get(_AXIS_CMD_KEY[axis]) or "").strip()
-             for axis in ("build", "lint", "tests")},
-            st, caps, log_path=log_path, verbosity=verbosity,
-            label_prefix="final-shipped", log_prefix="final-conformer",
-            failing_ids_axes={"tests"}, carry=True)
-    # The conformer's checkout of the commit that ships: a ref-less clone,
-    # kept for the run as a falsifier lane is — moved to `commit` with its
-    # install reused when the install key there is unchanged, what the last
-    # round left undone by that move (DESIGN §8 *The falsifier's checkouts
-    # are kept too*; *Leerie's measurement trees are keyed by what they
-    # hold, not by who asks*). Only a clone: a committing worker never works
-    # in a worktree of the run repository.
-    wt = _helper_worktree_path(st, "final-shipped")
-    try:
+
+    async def round_step() -> dict:
+        """The round, with what it was shown: the standing defects left
+        after the verdicts scoped them, the shown findings and the items
+        still unmet. A raise records nothing."""
+        # The shipped tree's axes, as the pass's rounds get theirs: measured
+        # in staging's committed view, which is that tree (I1), and carried
+        # from the refresh that measured it last.
+        pre: dict[str, dict] = {}
+        if await _view_tree_sha(st, staging) == tree:
+            blt = resolve_blt(st.repo_root)
+            pre = await _measure_axes(
+                str(staging),
+                {axis: (blt.get(_AXIS_CMD_KEY[axis]) or "").strip()
+                 for axis in ("build", "lint", "tests")},
+                st, caps, log_path=log_path, verbosity=verbosity,
+                label_prefix="final-shipped", log_prefix="final-conformer",
+                failing_ids_axes={"tests"}, carry=True)
+        # The conformer's checkout of the commit that ships: a ref-less
+        # clone, kept for the run as a falsifier lane is — moved to `commit`
+        # with its install reused when the install key there is unchanged,
+        # what the last round left undone by that move (DESIGN §8 *The
+        # falsifier's checkouts are kept too*; *Leerie's measurement trees
+        # are keyed by what they hold, not by who asks*). Only a clone: a
+        # committing worker never works in a worktree of the run repository.
+        wt = _helper_worktree_path(st, "final-shipped")
         made = await _reuse_or_rebuild_kept_tree(
             st, _run_repo(st), wt, commit, writer_checkout=True, writer=None)
         if made is not None and made.stderr != "clone":
@@ -114140,7 +114192,6 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             log(f"  final conformance (shipping tree): standing "
                 f"[{d.get('kind')}] {d.get('where')} left before the round "
                 f"— {why_left}")
-        standing = kept
         # A finding is shown only while its quote is in the shipping
         # commit's file (#1064), and the scope applies; both before the
         # display cap, so first-review findings they drop never take a slot
@@ -114156,7 +114207,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             _format_rules_paths(_discover_rules_files(st.repo_root),
                                 st.repo_root),
             pre, unmet, contract_unmet, None,
-            _format_standing_defects_note(standing) if standing else None,
+            _format_standing_defects_note(kept) if kept else None,
             keep_pr_ids=keep_pr_ids,
             extra_findings=new_findings, tree_sha=tree if pre else None,
             unmet_read_on=unmet_read_on)
@@ -114204,6 +114255,17 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         if rev is None:
             log("  final conformance (shipping tree): what the round "
                 "changed could not be read — nothing is handed on")
+        return {"res": res, "rev": rev, "standing": kept,
+                "shown_findings": shown_findings,
+                "still_unmet": (None if still_unmet is None
+                                else sorted(still_unmet))}
+
+    try:
+        rnd = await _recorded_step(st, steps, f"round@{commit}", round_step)
+        res, rev = rnd["res"], rnd["rev"]
+        standing, shown_findings = rnd["standing"], rnd["shown_findings"]
+        still_unmet = (None if rnd["still_unmet"] is None
+                       else set(rnd["still_unmet"]))
         # The pass's set-aside adjudication, re-run here: a set-aside of a
         # task-required finding is an unfixed defect. A verdict already
         # settled for the same finding and reason decides it
@@ -114218,11 +114280,16 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         # linked it (DESIGN §9 *Every row a re-decision adds is asked
         # first*; #789): the round's own answers are asked for by a note,
         # and a note is advisory.
-        judged, groups = await _restatement_links(
-            st, standing, _restatement_candidates(res, standing,
-                                                  shown_findings,
-                                                  still_unmet or set()),
-            caps, models, efforts)
+        async def links() -> list:
+            return list(await _restatement_links(
+                st, standing, _restatement_candidates(res, standing,
+                                                      shown_findings,
+                                                      still_unmet or set()),
+                caps, models, efforts))
+        judged, groups = await _recorded_step(
+            st, steps, f"restatements@{commit}", links,
+            decode=lambda v: (v[0], {c: tuple(m)
+                                     for c, m in v[1].items()}))
         # A finding a standing defect is linked to is decided on that
         # defect, its one row (DESIGN §9 *One finding, one decision*; #789);
         # one in a group whose first member is a reported row is decided
@@ -114233,10 +114300,18 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         restated |= {c for c in judged if c in shown_findings}
         restated |= {c for c, g in groups.items()
                      if c in shown_findings and g[0] not in shown_findings}
-        opened = await _adjudicate_set_asides(
-            st, res, shown_findings, caps, models, efforts,
-            shipping_tree=True, vetoed_items=still_unmet or set(),
-            restated_findings=restated, same_defect=groups, commit=commit)
+        async def set_asides() -> dict:
+            # It adds a refused set-aside to `res`: the step's result is
+            # `res` as it left it.
+            got = await _adjudicate_set_asides(
+                st, res, shown_findings, caps, models, efforts,
+                shipping_tree=True, vetoed_items=still_unmet or set(),
+                restated_findings=restated, same_defect=groups,
+                commit=commit)
+            return {"res": res, "opened": got}
+        sa = await _recorded_step(st, steps, f"set_asides@{commit}",
+                                  set_asides)
+        res, opened = sa["res"], sa["opened"]
         # Silence never decides a finding (DESIGN §9 *What the re-decision
         # judges, and how a defect leaves it*; #968): nothing this round
         # commits ships, so a shown finding it neither reported nor set
@@ -114429,6 +114504,7 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     # it; a finished one of this tree supersedes it.
     _keep_displaced_judgment(conf, "_shipped", "_shipped_earlier", prev_tree)
     conf["_shipped"] = record
+    conf.pop("_shipped_pending", None)
     if "error" not in record:
         (conf.get("_shipped_earlier") or {}).pop(_epoch_key(tree), None)
     # `_shipped` is overwritten by the next re-decision; the history keeps
@@ -114443,7 +114519,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             "change": record.get("change"),
             "introduced_by": record["introduced_by"],
             **({"change_unread": True} if record.get("change_unread")
-               else {})})})
+               else {})}),
+        **({"continued": True} if continued else {})})
     st.save()
     if "error" in record:
         log(f"  final conformance (shipping tree): failed ({record['error']})"
