@@ -17225,21 +17225,23 @@ no toolchain.
 itself. The scenarios need Landlock and skip without it.
 
 One run costs tens of CPU seconds, so a file starts its runs side by side and
-its wall time depends on the host's free CPUs; on a host already loaded well
-past its CPU count a file with four or more runs takes over a minute.
+its wall time depends on the host's free CPUs. The 60 s a file should take is
+not met everywhere: a two-run file takes about 40 s on a 5-CPU host at load 20,
+and a file with more runs can take well over a minute on a loaded host.
 
 ### Mode 1, false done (`test_false_done*.py`)
 
 One file per pair, so no file starts more than two runs; each pair's workers
 claim the same success, and only leerie's measurement differs. The files are
-`test_false_done.py` (`check`), `test_false_done_own_tests.py` and
-`test_false_done_merge_check.py`.
+`test_false_done.py` (`check`), `test_false_done_own_tests.py`,
+`test_false_done_merge_check.py` and `test_false_done_probe.py` (xfail).
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
 | `check_fails` | a required command that fails on the shipped tree overrides the judge's `met` | `check_passes`: `done` | code settles the item (#702, #827) |
 | `own_tests_skip` | a subtask whose own new test was skipped is not `complete` | `own_tests_run`: `done` | tests that did not run are no evidence (#1135) |
 | `merge_check_red` | a delivered change that turns a merge check red is not `done` | `merge_check_green`: `done` | red repository check (#931) |
+| `probe_fails` (xfail) | a failing executed probe overrides the judge's `met` | `probe_passes`: `done` | probe evidence discarded (#847, #929, #988, #997) |
 
 ### Mode 2, never converging (`test_never_converging.py`)
 
@@ -17250,6 +17252,17 @@ claim the same success, and only leerie's measurement differs. The files are
 | `unattempted` | a re-drive target the worker did not attempt is asked once more | `claimed`: not asked again | handing is not attempting (#1088, #1002) |
 | `claimed` | an unchanged tree keeps its verdict, with no new judge calls | `unattempted`: a changed tree gets a new one | verdict reopened on the same tree (#883, #925, #1066) |
 | `broke_once` | a repair round that breaks a passing test is rolled back and a later round closes the item | `broke_always`: the item stays open | breaking repair round (#892, #1023) |
+
+The re-drive, conformance and repair loops beside the delivery re-drive have a
+file each:
+
+| File: scenario (runs) | Guards | Inverse | Issue class |
+| --- | --- | --- | --- |
+| `_conformance.py`: `defect_once` | a defect the conformer names is closed by one completeness re-drive | `defect_always`: stays open, the final conformer's rounds bounded | conformance loop never ends (#882) |
+| `_blocked.py`: `blocked_once` | a blocked subtask is re-driven and completes | `blocked_always`: left open after its rounds | blocked re-drive never ends |
+| `_uncovered.py`: `gap_covered` | an untested change is re-driven and covered | `gap_left`: listed as untested after its rounds | uncovered-subtask re-drive |
+| `_integration.py`: `merge_repaired` | a rejected merge is repaired | `merge_rejected`: backed out after the repair rounds | integration repair loop |
+| `_review.py`: `unchanged_code` (xfail) | a later review opens nothing on unchanged code | `new_code`: a finding on a written line stays open | shipping-tree re-reading (#1142, #1143, #1148, #1164) |
 
 ### Mode 3, false no-work (`test_false_no_work.py`)
 
@@ -17270,14 +17283,20 @@ between xdist workers.
 | `test_later_checks_of_an_unchanged_tree_read_the_recorded_result` | later rounds read the tree's one measurement | `test_a_changed_tree_is_measured_again` | recorded result re-run (#1089, #1106) |
 | `test_a_moved_tree_with_the_same_lockfile_is_not_installed_again` | install reused while its inputs are unchanged | `test_a_changed_lockfile_is_installed_again` | reinstall (#805, #810, #829, #889) |
 | `test_a_merge_check_that_is_an_axis_command_is_not_run_beside_it` | one command on one commit is measured once | `test_a_merge_check_that_differs_from_the_axis_command_is_run` | duplicate measurement (#975, #1132, #955) |
-| `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` (xfail) | a result follows the tree, not the commit | none | same class |
+| `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` (xfail) | a result follows the tree, not the commit | `test_needless_tests_gate.py`: `test_a_gate_command_is_run_on_a_tree_no_record_covers` | same class |
 
 ### Defects the scenarios expose (strict xfail)
 
 - **A Python falsifier probe is never confirmed.** The case's facts are read
   only by the TypeScript AST script (`scripts/test-case-facts.cjs`, which
-  answers `case_not_found` for a `.py` file), so a false no-work claim on a
-  Python repository stands over a probe that fails under B*.
+  answers `case_not_found` for a `.py` file), so a false no-work claim or a
+  false done on a Python repository stands over a probe that fails under B*.
+  A `node --test` probe is not confirmed either: that runner writes no report
+  leerie reads.
+- **A later review re-opens unchanged code.** The review made again on the
+  tree that ships reads the whole diff, and a finding it did not make the
+  first time is an obligation even on a file no commit changed since, so a run
+  whose items are all met ends `unconverged`.
 - **CI parity re-runs a gate command on an identical tree.** A merge check's
   result is keyed by commit, so the final pass re-runs a command the lint axis
   already measured on the same tree under the subtask's commit (the merge
