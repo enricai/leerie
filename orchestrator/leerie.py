@@ -9142,6 +9142,8 @@ def _load_kept_install(st: "State", tree_key: str) -> str | None:
         return "no_record"
     if record.get("toolchain") != ident:
         _drop_kept_install_record(tree_key)
+        log(f"kept install record of {Path(tree_key).name} dropped: made "
+            "under another toolchain")
         return "toolchain_changed"
     key, (outs, listing, digest), (files, opened), *rest = record["install"]
     reads = (frozenset(files), frozenset(opened))
@@ -15223,25 +15225,21 @@ def _command_purpose(purpose: str | None = None, *,
 
 
 # The install a recipe's own commands run with, declared where the recipe
-# starts (`_command_install`): (its key, whether a move kept it, why a kept
-# tree was made afresh instead). None outside a recipe, where a command's
-# record looks its install up by `cwd`.
+# starts (`_command_install`): (its key, whether a move kept it). None
+# outside a recipe, where a command's record looks its install up by `cwd`.
 _COMMAND_INSTALL: contextvars.ContextVar[
-    tuple[str | None, bool, str | None] | None] = (
+    tuple[str | None, bool] | None] = (
     contextvars.ContextVar("leerie_command_install", default=None))
 
 
 @contextlib.contextmanager
-def _command_install(key: str | None, reused: bool,
-                     rebuilt: str | None = None) -> Iterator[None]:
+def _command_install(key: str | None, reused: bool) -> Iterator[None]:
     """Declare, for every repository command started inside, the install it
-    runs with: `key`, whether it is one a moved view kept, and `rebuilt`, why
-    the kept tree it runs in was made afresh rather than moved
-    (`_KEPT_REBUILT`; DESIGN §14 *Every repository command leaves one
-    record*, §8 *A kept tree's install survives a resume*). The recipe drops
-    the tree's install memos before its first entry runs, so its own
-    commands cannot look theirs up by directory. Read by `_command_facts`."""
-    token = _COMMAND_INSTALL.set((key, reused, rebuilt))
+    runs with: `key`, and whether it is one a moved view kept (DESIGN §14
+    *Every repository command leaves one record*). The recipe drops the
+    tree's install memos before its first entry runs, so its own commands
+    cannot look theirs up by directory. Read by `_command_facts`."""
+    token = _COMMAND_INSTALL.set((key, reused))
     try:
         yield
     finally:
@@ -15320,14 +15318,12 @@ async def _command_facts(cwd: str | None,
     fresh-index rehash (`_tree_dirt(rehash=False)`), null when git cannot
     say; the install `cwd` holds — its key and whether
     it ran over what a moved view kept — or, for a recipe's own commands,
-    the one declared where the recipe started (`_command_install`), with
-    why a kept tree was made afresh rather than moved; and for
+    the one declared where the recipe started (`_command_install`); and for
     a held-out sandbox the
     SHA-256 of every file placed or replaced in it (DESIGN §14 *Every
     repository command leaves one record*)."""
     facts: dict = {"cwd": cwd, "tree": None, "dirty": None,
-                   "install_key": None, "install_reused": None,
-                   "kept_rebuilt": None}
+                   "install_key": None, "install_reused": None}
     if cwd is not None:
         tree = os.path.abspath(cwd)
         facts["tree"] = await _committed_tree_sha(tree)
@@ -15338,8 +15334,7 @@ async def _command_facts(cwd: str | None,
             facts["dirty"] = None if dirt is None else dirt != []
     declared = _COMMAND_INSTALL.get()
     if declared is not None:
-        (facts["install_key"], facts["install_reused"],
-         facts["kept_rebuilt"]) = declared
+        facts["install_key"], facts["install_reused"] = declared
     elif cwd is not None:
         key = os.path.realpath(cwd)
         made = _KEPT_INSTALLS.get(key)
@@ -59493,6 +59488,11 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # its commands' records say so (DESIGN §14 *Every repository command
     # leaves one record*).
     rerun: str | None = None
+    # Why `_reuse_or_rebuild_kept_tree` made this kept tree afresh rather than
+    # moved it, if it did: the one reason its install runs again, decided from
+    # what the run knows across processes, never from this process's memory
+    # of paths (DESIGN §8 *A kept tree's install survives a resume*).
+    rebuilt = _KEPT_REBUILT.pop(key, None)
     # The recipe of the repository the tree is a tree of (DESIGN §6 *The
     # workspace*: each repository is provisioned on its own).
     tree_alias = ((_tree_alias(Path(tree)) or _repo_alias())
@@ -59519,7 +59519,9 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     else:
         # A fresh checkout at a path used before starts its own count.
         _DEPS_FAILED.pop(key, None)
-        if key not in _INSTALL_PATHS:
+        if rebuilt is not None:
+            rerun = rebuilt
+        elif key not in _INSTALL_PATHS:
             # Each path installs on its own (DESIGN §8 *A view moves to the
             # next tip when the install's inputs are unchanged*), even where
             # another path holds the same tree. A tree made again at a path already installed is
@@ -59578,8 +59580,7 @@ async def _ensure_worktree_deps(tree: str, st: "State", caps: dict, *,
     # is dropped below: the kept install's key, which the move verified at
     # this tip; a fresh install has none until its reads are recorded.
     held = _KEPT_INSTALLS.get(key) if reused or kept else None
-    declared = (held[0] if held is not None else None, reused or bool(kept),
-                _KEPT_REBUILT.pop(key, None))
+    declared = (held[0] if held is not None else None, reused or bool(kept))
     if kept:
         rerun = "kept_outputs"
     if not reused:
@@ -61290,9 +61291,10 @@ _KEPT_TREES: dict[str, tuple[Path, str]] = {}
 _KEPT_INSTALLS: dict[str, tuple[str, InstallSnapshot, "InstallReads",
                                 str]] = {}
 # kept tree realpath -> why `_reuse_or_rebuild_kept_tree` made it afresh
-# rather than moving it, consumed when its install starts: read by that
-# install's commands' records (DESIGN §8 *A kept tree's install survives a
-# resume*; §14 *Every repository command leaves one record*).
+# rather than moving it, consumed when its install starts: the reason that
+# install's commands' records carry in `rerun_reasons` (DESIGN §8 *A kept
+# tree's install survives a resume*; §14 *Every repository command leaves
+# one record*).
 _KEPT_REBUILT: dict[str, str | None] = {}
 # view realpath -> the outputs of the install it was moved with, to a new
 # tip whose tracked listing differs: the recipe runs there again in full,
@@ -79832,7 +79834,7 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     snapshot in place of the install's; DESIGN §9 *What leerie's own setup
     wrote is the tree's setup state*).
     A rebuild records why the tree was not moved (`_KEPT_REBUILT`), which
-    its install's command records carry as `kept_rebuilt` (DESIGN §8 *A kept
+    its install's command records carry in `rerun_reasons` (DESIGN §8 *A kept
     tree's install survives a resume*). Either way the tree is opted into the view snapshot/key recording (`_KEPT_TREES`, read by
     `is_view` in `_ensure_worktree_deps` and by `_record_view_install`) —
     but on a failed add it is not, so nothing records an install for a tree

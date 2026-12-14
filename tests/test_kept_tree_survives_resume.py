@@ -56,6 +56,9 @@ def _new_process(leerie) -> None:
         d.clear()
     leerie._DEPS_INSTALLED.clear()
     leerie._DEPS_REUSED.clear()
+    # Every path this process installed at: a new process has none (#1214,
+    # whose rerun reason this boundary missed while it kept them).
+    leerie._INSTALL_PATHS.clear()
 
 
 def _eval(leerie, st, caps, tip: str) -> tuple[str, Path]:
@@ -205,8 +208,8 @@ def test_a_kept_move_runs_no_install_and_a_first_one_says_no_tree(
     wt = _prepare_lane(leerie, st, caps, "falsifier-lane1", a,
                        writer="falsifier")
     first = _installs(st, wt)
-    assert [(r["kept_rebuilt"], r["install_reused"]) for r in first] == [
-        ("no_tree", False)]
+    assert [(r["rerun_reasons"], r["install_reused"]) for r in first] == [
+        (["no_tree"], False)]
     b = _commit(leerie, staging, {"src/a.txt": "3"})
     _exit(leerie, st)
     _prepare_lane(leerie, st, caps, "falsifier-lane1", b, writer="falsifier")
@@ -224,8 +227,8 @@ def test_a_rebuild_after_a_resume_says_why(leerie, env, recording,
     _exit(leerie, st)
     monkeypatch.setenv("LEERIE_IMAGE_ID", "sha256:" + "b" * 64)
     _prepare_lane(leerie, st, caps, "falsifier-confirm", b, writer=None)
-    assert [r["kept_rebuilt"] for r in _installs(st, wt)] == [
-        "no_tree", "toolchain_changed"]
+    assert [r["rerun_reasons"] for r in _installs(st, wt)] == [
+        ["no_tree"], ["toolchain_changed"]]
 
 
 @pytest.mark.parametrize("change,want", [
@@ -243,9 +246,58 @@ def test_a_rebuild_within_a_process_says_why(leerie, env, recording,
     b = _commit(leerie, staging, change or {"src/a.txt": "3"})
     _prepare_lane(leerie, st, caps, "falsifier-lane2", b,
                   writer="falsifier" if change else None)
-    assert [r["kept_rebuilt"] for r in _installs(st, wt)] == [
-        "no_tree", want]
+    assert [r["rerun_reasons"] for r in _installs(st, wt)] == [
+        ["no_tree"], [want]]
 
+
+
+def _redundant_split(leerie, st) -> tuple[int, int]:
+    """The run report's asked and unasked re-run counts, read from the
+    run's own command records by the real derivation."""
+    red = leerie._report_commands(
+        [json.loads(line) for line in
+         (st.run_dir / "commands.ndjson").read_text().splitlines()])["redundant"]
+    return red["asked"]["count"], red["unasked"]["count"]
+
+
+def test_a_reinstall_after_a_resume_on_another_toolchain_is_asked_for_that(
+        leerie, env, recording, monkeypatch, capsys):  # noqa: F811
+    """A kept checkout reinstalled at the same commit after a resume on
+    another toolchain gives that as its one reason, which the run report
+    counts as asked — never `new_path`, a path never installed at, which it
+    was in the process before — and the log says the record was dropped
+    (#1214)."""
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    wt = _prepare_lane(leerie, st, caps, "falsifier-lane3", a,
+                       writer="falsifier")
+    _exit(leerie, st)
+    capsys.readouterr()
+    monkeypatch.setenv("LEERIE_IMAGE_ID", "sha256:" + "b" * 64)
+    _prepare_lane(leerie, st, caps, "falsifier-lane3", a, writer="falsifier")
+    recs = _installs(st, wt)
+    assert [r["rerun_reasons"] for r in recs] == [
+        ["no_tree"], ["toolchain_changed"]]
+    assert len({r["tree"] for r in recs}) == 1
+    assert _redundant_split(leerie, st) == (1, 0)
+    assert (f"kept install record of {wt.name} dropped: made under another "
+            "toolchain") in capsys.readouterr().out
+
+
+def test_a_kept_tree_made_afresh_at_an_installed_path_is_asked_for(
+        leerie, env, recording):  # noqa: F811
+    """Within one process, a kept checkout made afresh at the same commit
+    for another writer's cache set — a path this process already installed
+    at — gives why as its install's reason: a designed rebuild, counted as
+    asked, not as a re-run nothing asked for (#1214)."""
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    wt = _prepare_lane(leerie, st, caps, "falsifier-lane4", a,
+                       writer="falsifier")
+    _prepare_lane(leerie, st, caps, "falsifier-lane4", a, writer=None)
+    assert [r["rerun_reasons"] for r in _installs(st, wt)] == [
+        ["no_tree"], ["cache_set_differs"]]
+    assert _redundant_split(leerie, st) == (1, 0)
 
 def test_another_image_installs_afresh(pin, leerie, env,
                                        monkeypatch):  # noqa: F811

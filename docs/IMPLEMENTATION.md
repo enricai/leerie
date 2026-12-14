@@ -2887,20 +2887,22 @@ record*): one line per confined repository command, at
   call of `_run_streaming`, `_run_contained` and `_run_confined_capture`
   outside the spawners lies inside a `with _command_purpose(...)`.
 - The install a recipe's commands run with: `_command_install(key,
-  reused, rebuilt=None)`, a context manager over the `_COMMAND_INSTALL`
-  context variable (None outside one). `_ensure_worktree_deps` reads the
-  install the tree holds (`_KEPT_INSTALLS`) before it
-  drops any memo and declares it around every recipe entry, whatever its
-  `working_dir`: the held key with `True` when the install is kept
-  (`_DEPS_REUSED`) or run again over its outputs (`_DEPS_KEPT`), else
-  `(None, False)`; and `rebuilt`, the reason `_reuse_or_rebuild_kept_tree`
-  made the tree afresh (`_KEPT_REBUILT.pop(realpath(tree), None)`). It
-  declares the reason `kept_outputs` for a recipe run over `_DEPS_KEPT`
-  outputs, `install_retry` for one retried after a failed install
-  (`deps_install_retries`), and `new_path` for the first install at a path
-  the process has not installed at (`_INSTALL_PATHS`: realpaths, added
-  beside `_DEPS_INSTALLED` and never dropped, so a tree made again at a
-  path already installed — `_forget_installs`, a helper tree's teardown —
+  reused)`, a context manager over the `_COMMAND_INSTALL` context variable
+  (None outside one). `_ensure_worktree_deps` reads the install the tree
+  holds (`_KEPT_INSTALLS`) before it drops any memo and declares it around
+  every recipe entry, whatever its `working_dir`: the held key with `True`
+  when the install is kept (`_DEPS_REUSED`) or run again over its outputs
+  (`_DEPS_KEPT`), else `(None, False)`. It declares one reason for the
+  recipe's run: `kept_outputs` for a recipe run over `_DEPS_KEPT` outputs,
+  `install_retry` for one retried after a failed install
+  (`deps_install_retries`); for a kept tree `_reuse_or_rebuild_kept_tree`
+  made afresh, the reason it did (`_KEPT_REBUILT.pop(realpath(tree), None)`,
+  popped as the call starts: `no_tree`, `no_record`, `toolchain_changed`,
+  `cache_set_differs`, `not_a_clone`, `inputs_changed`, `move_refused`);
+  otherwise `new_path` for the first install at a path the process has not
+  installed at (`_INSTALL_PATHS`: realpaths, added beside `_DEPS_INSTALLED`
+  and never dropped, so a tree that is no kept tree made again at a path
+  already installed — `_forget_installs`, a helper tree's teardown —
   installs again with no reason).
 - The held-out discovery repeats (`_acceptance_discover`) run each file
   inside `_command_purpose(reason="discovery_repeat")`, as B\*'s
@@ -2918,14 +2920,13 @@ record*): one line per confined repository command, at
 | `ts` | ISO-8601 end time |
 | `run_id` | the run directory's name |
 | `purpose` | `setup_hook`, `toolchain_install`, `corepack_enable`, `toolchain_query`, `install`, `measure`, `failing_ids`, `ci_parity`, `held_out`, `held_out_parse_probe`, `coverage`, `verify`, `test_db_check`, `falsifier_facts`, `ast_script` |
-| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat` (B\*'s and the held-out sets'), `calibrate`, `unloaded_rerun`, `ratchet_watch`, `kept_outputs`, `install_retry`, `new_path`; `[]` for a command nothing asked to repeat |
+| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat` (B\*'s and the held-out sets'), `calibrate`, `unloaded_rerun`, `ratchet_watch`, `kept_outputs`, `install_retry`, a kept tree's rebuild reason (`no_tree`, `no_record`, `toolchain_changed`, `cache_set_differs`, `not_a_clone`, `inputs_changed`, `move_refused`: `_reuse_or_rebuild_kept_tree` made it afresh rather than moved — nothing at its path, no install record in this process or persisted, a persisted record made under another `_install_toolchain_identity`, a writer's checkout whose `_CLONE_CACHES` entry is not the writer's, one that fell back to a worktree, an install key at the tip that differs or cannot be read, `_move_view` returning False), `new_path`; `[]` for a command nothing asked to repeat |
 | `label`, `argv`, `cwd` | as started (argv before the shim's wrapping); no environment value |
 | `identity` | `_command_identity(argv, run_dir)`: the argv with leerie's own output locations and test-database name replaced by `"<leerie>"` |
 | `start`, `end`, `duration_sec` | wall times (ISO-8601) and monotonic seconds |
 | `outcome`, `rc` | `exited` with its status; `timeout` or `error` with `rc` null |
 | `tree`, `dirty` | `_committed_tree_sha(cwd)` and `_tree_dirt(cwd, rehash=False) != []` (I1's reading without `_fresh_status`), read inside the execution lock just before the spawn; null when git cannot say |
 | `install_key`, `install_reused` | the key of the install `cwd` holds (`_KEPT_INSTALLS`) and `_INSTALL_REUSED` (the install is one a moved view kept: not run again, `_DEPS_REUSED`, or run again over its outputs, `_DEPS_KEPT`); null for a tree with no recorded install. For a recipe entry (purpose `install`), the values `_command_install` declared instead: the held key and `true` for a kept install, `null` and `false` for a fresh one |
-| `kept_rebuilt` | for a recipe entry (purpose `install`) in a kept tree `_reuse_or_rebuild_kept_tree` made afresh rather than moved, the `rebuilt` `_command_install` declared: `no_tree` (nothing at its path), `no_record` (no install record, in this process or persisted), `toolchain_changed` (the persisted record was made under another `_install_toolchain_identity`), `cache_set_differs` (a writer's checkout whose `_CLONE_CACHES` entry is not the writer's), `not_a_clone` (a writer's checkout that fell back to a worktree), `inputs_changed` (the install key at the tip differs, or cannot be read), `move_refused` (`_move_view` returned False: a checkout, clean, intact-outputs or clone step failed); null for every other command |
 | `placed`, `replaced`, `removed` | held-out sandbox only: `{rel: sha256}` of each placed / replacing file, the removed paths |
 | `test_files` | only on a run of the `tests` axis `_measure_axes` makes (its measurement and its failing-ID report run), declared by `_command_tests(files)`: the test files the run named (a selection's, else a scoped replacement's), or null when it ran the axis command whole; absent on every other command. Read by `_test_selection_limit_check` (DESIGN §9 *A limit the task puts on which tests run binds leerie's own runs*) |
 
@@ -11836,7 +11837,9 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     `_KEYED_INPUTS[key]` (when a recipe was recorded; its provider tips
     the record's `providers`, `{}` when it has none), `_CLONE_CACHES`
     (re-rooted at this run's stores home) and `_CLONE_TIMES` — and drops it
-    when they differ; nothing when either is absent. It returns None when it
+    when they differ, logging `kept install record of <tree name> dropped:
+    made under another toolchain` as it does; nothing when either is
+    absent. It returns None when it
     restored a record, else why not: `"toolchain_changed"` when the
     identities differ, `"no_record"` otherwise (no identity, no file, an
     unreadable one).
@@ -11895,8 +11898,8 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     `_KEPT_REBUILT[realpath(wt)]` (after the teardown, which forgets the
     tree): `no_tree`, `no_record`, `toolchain_changed` (from
     `_load_kept_install`), `cache_set_differs`, `not_a_clone`,
-    `inputs_changed` or `move_refused` — the values of the command record's
-    `kept_rebuilt` (§14); a move pops it.
+    `inputs_changed` or `move_refused` — the reason the install's command
+    records carry in `rerun_reasons` (§14); a move pops it.
     **The measurement pool** (DESIGN §8 *Leerie's measurement trees are
     keyed by what they hold, not by who asks*; #1107). Every tree leerie
     measures in and no worker writes is a tree of one pool for the run,
