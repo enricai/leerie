@@ -65406,15 +65406,16 @@ def _record_kept_verdicts(st: "State", verdict_key: str, verdict: dict,
 
 
 def _record_base_rerun(st: "State", memo_key: str, cands: Iterable[str],
-                       result: "_SideResult", *,
+                       result: "_SideResult", consumed: dict[str, int], *,
                        field: str = "base_rerun_memo") -> None:
-    """Keep one base rerun that produced a report, per candidate, under
-    `memo_key` (DESIGN §9 *A base rerun's outcome is kept, and a history
-    that agrees is reused*): "f" failed, "p" passed, "a" absent from the
-    report. Callers pass only a real rerun's `_SideResult`, never a rerun
-    with no verdict or one the budget cut, so the history is measurements
-    only. With `field` "final_rerun_memo", a final rerun is kept the same
-    way, under a `_final_rerun_memo_key`."""
+    """Keep one base rerun that produced a report, per candidate it
+    measured, under `memo_key` (DESIGN §9 *A base rerun's outcome is kept,
+    and a history that agrees is reused*): "f" failed, "p" passed, "a"
+    absent from the report. Each kept rerun counts as used in `consumed`.
+    Callers pass only a real rerun's `_SideResult`, never a rerun with no
+    verdict or one the budget cut, so the history is measurements only.
+    With `field` "final_rerun_memo", a final rerun is kept the same way,
+    under a `_final_rerun_memo_key`."""
     memo = st.data.get(field)
     if not isinstance(memo, dict):
         memo = {}
@@ -65424,37 +65425,32 @@ def _record_base_rerun(st: "State", memo_key: str, cands: Iterable[str],
         mark = ("f" if c in result.failing else
                 "p" if c in result.passed else "a")
         hist[c] = str(hist.get(c) or "") + mark
+        consumed[c] = consumed.get(c, 0) + 1
     st.save()
 
 
 def _base_rerun_served(st: "State", memo_key: str, cands: Iterable[str],
                        consumed: dict[str, int], *,
-                       field: str = "base_rerun_memo"
-                       ) -> "_SideResult | None":
-    """A base rerun served from the kept history instead of run (DESIGN §9
-    *A base rerun's outcome is kept, and a history that agrees is
-    reused*), or None when one must run: every candidate needs a history
-    whose statuses all agree and a kept rerun this confirm has not used
-    (`consumed`, one count per candidate for the whole confirm). Serving
-    uses one kept rerun of each candidate. A mixed history is unsettled and
-    is never served. With `field` "final_rerun_memo", a final rerun is
-    served the same way."""
-    cs = list(cands)
+                       field: str = "base_rerun_memo") -> dict[str, str]:
+    """Each candidate of `cands` a base rerun can serve from the kept
+    history instead of measuring (DESIGN §9 *A base rerun's outcome is
+    kept, and a history that agrees is reused*), mapped to its kept status:
+    one whose kept reruns all agree and include one this confirm has not
+    used (`consumed`). The history is per candidate, so it answers per
+    candidate, whatever set the candidate is asked in. A mixed history is
+    unsettled and is never served. Consumes nothing: the caller counts a
+    served rerun as used once its side returns. With `field`
+    "final_rerun_memo", a final rerun is served the same way."""
     memo = st.data.get(field)
     hist = memo.get(memo_key) if isinstance(memo, dict) else None
-    if not cs or not isinstance(hist, dict):
-        return None
-    status: dict[str, str] = {}
-    for c in cs:
+    if not isinstance(hist, dict):
+        return {}
+    out: dict[str, str] = {}
+    for c in cands:
         h = str(hist.get(c) or "")
-        if len(set(h)) != 1 or len(h) <= consumed.get(c, 0):
-            return None
-        status[c] = h[0]
-    for c in cs:
-        consumed[c] = consumed.get(c, 0) + 1
-    return _SideResult(
-        frozenset(c for c, v in status.items() if v == "f"),
-        frozenset(c for c, v in status.items() if v == "p"))
+        if len(set(h)) == 1 and len(h) > consumed.get(c, 0):
+            out[c] = h[0]
+    return out
 
 
 def _confirm_skeleton_paired(candidates: list[str]) -> dict:
@@ -65542,11 +65538,11 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     the worktree is never built. The merged verdict's `pre_existing` set is
     written back to the memo. Each real base rerun with a report is kept
     per candidate under the same key (`_record_base_rerun`), and a later
-    base rerun is served from that history instead when every candidate's
-    kept reruns agree and one is still unused in this confirm
-    (`_base_rerun_served`; DESIGN §9 *A base rerun's outcome is kept, and a
-    history that agrees is reused*). The final side is kept and served the
-    same way, under the committed tree it measures (`_view_tree_sha`,
+    base rerun serves each candidate whose kept reruns agree and include one
+    still unused in this confirm from that history, rerunning only the
+    files of the others (`_base_rerun_served`; DESIGN §9 *A base rerun's
+    outcome is kept, and a history that agrees is reused*). The final side
+    is kept and served the same way, under the committed tree it measures (`_view_tree_sha`,
     `_final_rerun_memo_key`, field "final_rerun_memo"). A candidate whose
     whole question — base, final tree, command, substitutions, both sides'
     removals (`_bstar_verdict_memo_key`) — a complete confirm already
@@ -65636,19 +65632,41 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                 async def _run(timeout: float) -> _SideResult | None:
                     if side == "final" and final_observed is not None:
                         return final_observed
-                    if side == "final" and final_key is not None:
-                        kept = _base_rerun_served(st, final_key, cs,
-                                                  consumed_final,
-                                                  field="final_rerun_memo")
-                        if kept is not None:
-                            return kept
+                    # This side's kept reruns: (key, field, consumed).
+                    kept = ((memo_key, "base_rerun_memo", consumed)
+                            if side == "base" and memoize else
+                            (final_key, "final_rerun_memo", consumed_final)
+                            if side == "final" and final_key is not None
+                            else None)
                     files = list(units or files_default or [])
+                    served: dict[str, str] = {}
+                    if kept is not None:
+                        served = _base_rerun_served(st, kept[0], cs, kept[2],
+                                                    field=kept[1])
+                        # Only the files of the candidates it cannot serve
+                        # rerun; one with no such file reruns the whole pass
+                        # (DESIGN §9 *A base rerun's outcome is kept*).
+                        need = {id_files.get(c) for c in cs if c not in served}
+                        if need and files and need <= set(files):
+                            files = [f for f in files if f in need]
+                            served = {c: v for c, v in served.items()
+                                      if id_files.get(c) not in need}
+                        elif need:
+                            served = {}
+                    measured = [c for c in cs if c not in served]
+
+                    def _done(r: _SideResult) -> _SideResult:
+                        # `served` is empty whenever `kept` is None.
+                        for c in served:
+                            kept[2][c] = kept[2].get(c, 0) + 1
+                        return _SideResult(
+                            (r.failing - set(served))
+                            | {c for c, v in served.items() if v == "f"},
+                            (r.passed - set(served))
+                            | {c for c, v in served.items() if v == "p"})
+                    if not measured:
+                        return _done(_SideResult(frozenset(), frozenset()))
                     if side == "base":
-                        if memoize:
-                            kept = _base_rerun_served(st, memo_key, cs,
-                                                      consumed)
-                            if kept is not None:
-                                return kept
                         # Only the files the base holds: one the run added
                         # is absent there by construction, never a runner
                         # error that unsettles the pass (DESIGN §9 *Which
@@ -65663,7 +65681,8 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                                      if (f in at or f in placed)
                                      and f not in gone]
                             if not files:
-                                return _SideResult(frozenset(), frozenset())
+                                return _done(_SideResult(frozenset(),
+                                                         frozenset()))
                     n["i"] += 1
                     got = await _capture_failing_test_ids(
                         tree, cmd, st, caps,
@@ -65687,16 +65706,10 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                              dict(got.get("case_files") or {})))
                     result = _SideResult(frozenset(got["ids"]),
                                          frozenset(got.get("passed") or ()))
-                    if side == "base" and memoize:
-                        _record_base_rerun(st, memo_key, cs, result)
-                        for c in cs:
-                            consumed[c] = consumed.get(c, 0) + 1
-                    if side == "final" and final_key is not None:
-                        _record_base_rerun(st, final_key, cs, result,
-                                           field="final_rerun_memo")
-                        for c in cs:
-                            consumed_final[c] = consumed_final.get(c, 0) + 1
-                    return result
+                    if kept is not None:
+                        _record_base_rerun(st, kept[0], measured, result,
+                                           kept[2], field=kept[1])
+                    return _done(result)
                 return _run
 
             async def _pass(units: list[str] | None, cs: list[str],

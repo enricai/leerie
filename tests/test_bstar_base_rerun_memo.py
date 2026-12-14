@@ -153,6 +153,54 @@ def test_a_base_rerun_with_no_verdict_is_not_kept(leerie, memo_repo,
     assert _history(leerie, st, base, cid) is None
 
 
+@needs_landlock
+@skip_without_landlock
+def test_a_kept_rerun_answers_its_candidate_in_a_larger_set(leerie, memo_repo,
+                                                           monkeypatch):
+    """#1202: a confirm that asks a kept candidate again together with a new
+    one reruns only the new one's file, on both sides, and keeps the same
+    verdict; on origin/main every file of the pass reran."""
+    monkeypatch.setattr(leerie, "_host_cpu_psi", lambda path=None: 0.0)
+    st, staging, base = memo_repo["st"], memo_repo["staging"], memo_repo["base"]
+    got = asyncio.run(leerie._capture_failing_test_ids(
+        str(staging), CMD, st, _caps(leerie), label="seed",
+        log_path=st.run_dir / "logs" / "seed.log", timeout=120, serial=True))
+    regressed = next(c for c in got["ids"] if "test_regressed" in c)
+    broken = next(c for c in got["ids"] if "test_broken" in c)
+    id_files = {c: got["files"][c] for c in (regressed, broken)}
+    assert id_files[regressed] != id_files[broken]
+    k = leerie.DEFAULT_CAPS["confirm_pairs"]
+
+    _confirm(leerie, st, base, staging, [regressed], id_files)
+    # Only the kept reruns may answer, not the kept verdict.
+    st.data.pop("bstar_verdict_memo", None)
+    runs: list[tuple[str, list[str]]] = []
+    real = leerie._capture_failing_test_ids
+
+    async def spy(tree, cmd, st, caps, *, label, **kw):
+        runs.append(("base" if "-base" in label else "final",
+                     sorted(kw.get("files") or [])))
+        return await real(tree, cmd, st, caps, label=label, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", spy)
+
+    v = _confirm(leerie, st, base, staging, [broken, regressed], id_files)
+    only_new = [id_files[broken]]
+    assert sorted(runs) == sorted([("base", only_new)] * k
+                                  + [("final", only_new)] * k)
+    assert v["new"] == [regressed]
+    assert v["pre_existing"] == [broken]
+    assert v["per_id"][regressed] == {"final_failed": k, "base_failed": 0,
+                                      "final_runs": k, "base_runs": k}
+    # The served candidate's kept reruns are not kept a second time; the
+    # measured one's are.
+    assert _history(leerie, st, base, regressed) == "p" * k
+    assert _history(leerie, st, base, broken) == "f" * k
+    sha = asyncio.run(leerie._view_tree_sha(st, staging))
+    fin = st.data["final_rerun_memo"][
+        leerie._final_rerun_memo_key(sha, CMD, (), ())]
+    assert fin == {regressed: "f" * k, broken: "f" * k}
+
+
 # --- pure: serving accounting -----------------------------------------------
 
 
@@ -162,37 +210,44 @@ def test_served_once_per_kept_rerun_and_never_from_a_mixed_history(
     key = leerie._base_verdict_memo_key("sha", "cmd", (), ())
     other = leerie._base_verdict_memo_key("sha2", "cmd", (), ())
     side = leerie._SideResult
+    used: dict = {}
     leerie._record_base_rerun(st, key, ["a", "b", "c"],
-                              side(frozenset({"a"}), frozenset({"b"})))
+                              side(frozenset({"a"}), frozenset({"b"})), used)
     leerie._record_base_rerun(st, key, ["a", "b", "c"],
-                              side(frozenset({"a"}), frozenset({"b"})))
+                              side(frozenset({"a"}), frozenset({"b"})), used)
     assert st.data["base_rerun_memo"][key] == {"a": "ff", "b": "pp",
                                                "c": "aa"}
 
-    used: dict = {}
-    got = leerie._base_rerun_served(st, key, ["a", "b", "c"], used)
-    assert got == side(frozenset({"a"}), frozenset({"b"}))
-    assert used == {"a": 1, "b": 1, "c": 1}
-    assert leerie._base_rerun_served(st, key, ["a", "b"], used) is not None
-    # Each kept rerun serves one confirm once.
-    assert leerie._base_rerun_served(st, key, ["a"], used) is None
-    # A candidate with no history, or another key, is never served.
-    assert leerie._base_rerun_served(st, key, ["a", "z"], {}) is None
-    assert leerie._base_rerun_served(st, other, ["a"], {}) is None
+    # Recording counts each kept rerun as used by the confirm recording it.
+    assert used == {"a": 2, "b": 2, "c": 2}
+
+    used = {}
+    # Per candidate: the kept status of each one with an unused agreeing
+    # rerun; serving itself consumes nothing.
+    assert leerie._base_rerun_served(st, key, ["a", "b", "c"], used) == \
+        {"a": "f", "b": "p", "c": "a"}
+    assert used == {}
+    # Each kept rerun serves one confirm once: a candidate whose kept reruns
+    # this confirm used is left out, the others are still served.
+    used = {"a": 2, "b": 1}
+    assert leerie._base_rerun_served(st, key, ["a", "b"], used) == {"b": "p"}
+    # A candidate with no history is left out; the others in its set are
+    # still served. Another key serves nothing.
+    assert leerie._base_rerun_served(st, key, ["a", "z"], {}) == {"a": "f"}
+    assert leerie._base_rerun_served(st, other, ["a"], {}) == {}
     # A history that does not agree is unsettled.
     leerie._record_base_rerun(st, key, ["a"],
-                              side(frozenset(), frozenset({"a"})))
-    assert leerie._base_rerun_served(st, key, ["a"], {}) is None
+                              side(frozenset(), frozenset({"a"})), {})
+    assert leerie._base_rerun_served(st, key, ["a", "b"], {}) == {"b": "p"}
 
 
 def test_kept_reruns_survive_a_resume(leerie, tmp_path):
     st = _bare_state(leerie, tmp_path)
     key = leerie._base_verdict_memo_key("sha", "cmd", (), ())
     leerie._record_base_rerun(st, key, ["t::x"], leerie._SideResult(
-        frozenset(), frozenset({"t::x"})))
+        frozenset(), frozenset({"t::x"})), {})
     root, run_id = st.leerie_root, st.run_id
     st.release_lock()
     st2 = leerie.State(root, run_id)
     assert st2.load()
-    assert leerie._base_rerun_served(st2, key, ["t::x"], {}) == \
-        leerie._SideResult(frozenset(), frozenset({"t::x"}))
+    assert leerie._base_rerun_served(st2, key, ["t::x"], {}) == {"t::x": "p"}
