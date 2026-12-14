@@ -11681,7 +11681,8 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     unknown for the rest of the run of the recipe; an entry seen opening
     nothing read nothing, its reads known and empty); and, before the
     first `build` entry after an install and after the loop, stores `_install_snapshot(tree, outputs) -> InstallSnapshot |
-    None` (`(outputs, zlib(NUL-joined listing), digest)`) in
+    None` (`(outputs, zlib(<path>NUL<state>NUL per entry))`, each entry's
+    `_output_state` kept so a difference can be named) in
     `_INSTALL_OUTPUTS[<view>]` while every install so far succeeded — first
     joining (`_off_loop(join)`) the thread `_STORES_REMOVING.pop(
     <view>)` names, the removal of the tree's earlier stores that
@@ -11716,12 +11717,25 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     a regular file with `st_nlink > 1` `mode:ino:size:m<mtime_ns>`, a
     directory's `d<mode>:ino` — sorted; with `known`, an entry not in it
     is `_rmtree_owned` and left out; None on an unreadable or unremovable
-    entry. `_install_intact(tree, snap) -> bool`: `_output_entries` with
-    the snapshot's listing as `known`, its `_entries_digest` equal to the
-    snapshot's. `_snapshot_known(snap) -> set[str]` is that listing;
-    `_entries_as_recorded(entries, snap) -> bool` the same comparison over an
-    `_output_entries` read with nothing removed, restricted to it. `_move_view(repo,
-    wt, tip, snap) -> bool`: `wt/.git` replaced by `gitdir:
+    entry. `_snapshot_states(snap) -> dict[str, str]` is the snapshot's
+    entries with their states, `_snapshot_known(snap) -> set[str]` its paths.
+    `_entries_difference(entries, snap) -> str | None` (DESIGN §8 *A move
+    that refuses says what it found*): None when every entry the snapshot
+    lists is in `entries` in its recorded state (an entry it does not list
+    is not compared), else `"<path>: <_state_change(recorded, found)>"` for
+    the first such entry in path order — `gone`, or each differing fact of
+    the two states as `<fact> <recorded> -> <found>` (`kind`, `mode`,
+    `inode`, `size`, `links` one/many, `change time`, `modification time`,
+    each read from an `_output_state` string by `_state_facts(state) ->
+    dict[str, str]`) — and, for `entries` None, `"its outputs could not be read"`.
+    `_install_difference(tree, snap) -> str | None`: `_entries_difference`
+    of `_output_entries` with the snapshot's paths as `known` (removing
+    every other entry first). `_move_view(repo,
+    wt, tip, snap) -> str | None`: None when moved, else why it refused, one
+    reason per refusing step (the step; for a git step `_git_refusal(step,
+    r) -> str`, `git <step> exited <rc>` and the last line of its stderr,
+    at most 300 characters; the exception; or the `_install_difference`); every "is False" below is such
+    a reason. `wt/.git` replaced by `gitdir:
     <_admin_dir_of(repo, wt)>`, every git command through
     `_tree_git_args`, `<admin>/_MEASURE_ID_FILE` removed (so
     `_measure_dir_at` gives the view a new measurement directory and moves
@@ -11729,7 +11743,7 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     `clean -ffdqx`
     with `-e /<output>` per output, the name `_gitignore_escape`d (each
     bounded at 300 s; a timeout is
-    False), `_install_intact`, then True only when every submodule's path
+    False), `_install_difference`, then moved (None) only when every submodule's path
     is empty (`_listdir_beneath`, first: neither checkout nor clean enters
     one, and the status would read its HEAD), `HEAD` is `tip` (`rev-parse
     HEAD`, 60 s) and `status --porcelain -z --untracked-files=no
@@ -11770,7 +11784,7 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     is missing or not one (`FileNotFoundError`,
     `NotADirectoryError`, a link included: the checkout makes it), False on
     another `OSError` or an entry left. Then `_restore_write_bits(wt)` (an
-    `OSError` is False), the same checkout, clean and `_install_intact`
+    `OSError` is False), the same checkout, clean and `_install_difference`
     through it (an `OSError` from a step, like a timeout, is False), then
     `_strip_output_xattrs(wt, snap[0]) -> bool` (`_strip_dir_xattrs` on
     each directory above an output, through `_dir_beneath`, and on the
@@ -11795,7 +11809,7 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     timeout; then `_record_clone_times(repo, wt, tip) -> bool`, whose
     result it returns; no file keeps its time when a `.gitattributes` is in
     the diff), the same HEAD and status checks, and
-    then `_ref_less_clone(repo, wt, tip, keep=True)` (True only when that
+    then `_ref_less_clone(repo, wt, tip, keep=True)` (moved only when that
     returns ""); any other tree without an admin directory is False.
     `_CLONE_TIMES: dict[str, dict[str, int]]`, by realpath: each of
     `tip`'s regular files' `st_mtime_ns`, read without following a link,
@@ -11924,7 +11938,10 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     tree): `no_tree`, `no_record`, `toolchain_changed` (from
     `_load_kept_install`), `cache_set_differs`, `not_a_clone`,
     `inputs_changed` or `move_refused` — the reason the install's command
-    records carry in `rerun_reasons` (§14); a move pops it.
+    records carry in `rerun_reasons` (§14); a move pops it. A refused move
+    logs, once, `kept tree <name>: not moved to <tip[:12]> — <_move_view's
+    reason>; made afresh` (DESIGN §8 *A move that refuses says what it
+    found*).
     **The measurement pool** (DESIGN §8 *Leerie's measurement trees are
     keyed by what they hold, not by who asks*; #1107). Every tree leerie
     measures in and no worker writes is a tree of one pool for the run,
@@ -15137,7 +15154,7 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   snapshot) when its tip is the tree's, besides the caller's `done`; around a
   batch that runs any, `_setup_state_before(key, held)` (before: every entry
   under the setup snapshot's outputs, else the install's, nothing removed,
-  with `_ignored_paths`; None unless `_entries_as_recorded(entries, snap)`)
+  with `_ignored_paths`; None unless `_entries_difference(entries, snap)` is None)
   and `_retake_setup_snapshots(key, held, before) -> (<install snapshot>,
   <setup snapshot>)` (after, off the event loop: with `before`, the
   install's snapshot taken again over the entries its listing names,
@@ -15152,7 +15169,7 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   the recipe's `install` entries, and by `_reuse_or_rebuild_kept_tree`, which
   restores it only after a move to its own tip with its setup snapshot,
   passed to `_move_view` in place of the install's when
-  `_entries_as_recorded(_output_entries(wt, <its outputs>), <it>)` holds
+  `_entries_difference(_output_entries(wt, <its outputs>), <it>)` is None
   (DESIGN §9 *What leerie's own setup wrote is the tree's setup state*).
   Across trees, `_ci_prepare` keeps `_PREREQ_OUTCOMES` (`dict[tuple[str,
   str, str], tuple[int, str] | None]`, module-level, never persisted:

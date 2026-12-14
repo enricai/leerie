@@ -16766,7 +16766,20 @@ mutations are in the commit message).
   raises re-raises and leaves the scope able to ask again; `_move_view` —
   one row per refusal (13 of a worktree, 6 of a writer's clone), each
   failing once at its own step, the tree then made afresh at the new tip
-  (a new install, never the stale one); two controls keep the install.
+  (a new install, never the stale one), and the run log saying once what
+  refused it (`_REASONS`, #1221); two controls keep the install and say
+  nothing of a refusal.
+- `tests/test_move_refusal_says_why.py` (6; #1221, DESIGN §8 *A move that
+  refuses says what it found*): through the real `_prepare_eval_tree`, a
+  kept tree taken again at the commit it was installed at keeps its install
+  when nothing changed, and when a file the install made was rewritten,
+  chmod-ed or removed the log names that entry and each fact recorded then
+  found (mode, size, change time — values from `lstat`), or `gone`;
+  `_install_difference` tells a file that lost its store's link (`links
+  many -> one`) and a directory's mode, and never names an entry the
+  install did not make. Red on the parent commit 5 of 6 (the same-commit
+  keep is the control); with the log line removed 3, with `_state_change`
+  saying only "changed" 5.
 - `tests/test_tree_removal_order.py` (6): every single-tree remover of a
   run repository (`_kept_teardown`, `_remove_peer_view`,
   `_remove_acceptance_checkout`, `_finish_no_work_run`'s planning tree,
@@ -16793,7 +16806,7 @@ mutations are in the commit message).
   settings restore that raises, still restores the tree, and the setting it
   left is what `_settings_dirt` reports (DESIGN §8 *The settings are
   leerie's*: the checker catches it); `_restore_settings`, `_not_as_found`,
-  `_install_snapshot` and `_install_intact` by value.
+  `_install_snapshot` and `_install_difference` by value.
 - `tests/test_recapture_refusals.py` (3): an unknown run id stops recapture
   before any capture; a capture that raises, or a run another process
   holds, is skipped and the next run still captured.

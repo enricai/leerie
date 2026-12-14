@@ -12,7 +12,7 @@ Real git, a real run repository and its worktrees (`_ensure_run_repo`):
   the checker and the worker's exit are.
 - `_restore_settings`: an `info/` that cannot be removed raises; a changed
   `config` and `info/` are both put back and named.
-- `_not_as_found`, `_install_snapshot` and `_install_intact`, called
+- `_not_as_found`, `_install_snapshot` and `_install_difference`, called
   directly with values asserted (they ran only through callers).
 """
 from __future__ import annotations
@@ -173,7 +173,7 @@ def test_an_extra_entry_is_removed_and_the_install_is_intact(leerie,
     (staging / "node_modules" / ".cache").mkdir()
     (staging / "node_modules" / ".cache" / "x").write_text("tool cache\n")
     (staging / "node_modules" / "dep" / "report.txt").write_text("r\n")
-    assert leerie._install_intact(staging, snap) is True
+    assert leerie._install_difference(staging, snap) is None
     assert not (staging / "node_modules" / ".cache").exists()
     assert not (staging / "node_modules" / "dep" / "report.txt").exists()
     assert (staging / "node_modules" / "dep" / "index.js").read_text() == \
@@ -187,13 +187,24 @@ def test_an_entry_the_install_made_that_changed_is_not_intact(
     _install(staging)
     snap = leerie._install_snapshot(staging, ["node_modules"])
     f = staging / "node_modules" / "dep" / "index.js"
+    was = os.lstat(f)
     if change == "rewritten":
         f.write_text("dep 2\n")
     elif change == "removed":
         f.unlink()
     else:
         f.chmod(0o600)
-    assert leerie._install_intact(staging, snap) is False
+    # The entry and how it differs, each fact recorded then found (DESIGN §8
+    # *A move that refuses says what it found*; #1221).
+    said = leerie._install_difference(staging, snap)
+    if change == "removed":
+        assert said == "node_modules/dep/index.js: gone"
+        return
+    now = os.lstat(f)
+    mode = (f"mode {was.st_mode:o} -> {now.st_mode:o}, "
+            if change == "chmod" else "")
+    assert said == (f"node_modules/dep/index.js: {mode}change time "
+                    f"{was.st_ctime_ns} -> {now.st_ctime_ns}")
 
 
 def test_an_output_that_cannot_be_read_has_no_snapshot(leerie, run_trees):
@@ -208,4 +219,4 @@ def test_an_output_that_cannot_be_read_has_no_snapshot(leerie, run_trees):
     # An output that is not there is an install that made nothing.
     snap = leerie._install_snapshot(staging, ["absent"])
     assert snap is not None and leerie._snapshot_known(snap) == set()
-    assert leerie._install_intact(staging, snap) is True
+    assert leerie._install_difference(staging, snap) is None

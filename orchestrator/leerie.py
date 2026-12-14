@@ -9095,13 +9095,13 @@ def _persist_kept_install(st: "State", tree_key: str) -> None:
     if made is None or ident is None:
         _drop_kept_install_record(tree_key)
         return
-    (outs, listing, digest), (files, opened) = made[1], made[2]
+    (outs, listing), (files, opened) = made[1], made[2]
     cache = _CLONE_CACHES.get(tree_key)
     keyed = _KEYED_INPUTS.get(made[0])
     record = {
         "toolchain": ident,
         "install": [made[0],
-                    [list(outs), base64.b64encode(listing).decode(), digest],
+                    [list(outs), base64.b64encode(listing).decode()],
                     [sorted(files), sorted(opened)], *made[3:]],
         "clone_cache": (None if cache is None else
                         os.path.relpath(cache, _stores_home(st.run_dir))),
@@ -9127,7 +9127,7 @@ def _load_kept_install(st: "State", tree_key: str) -> str | None:
     toolchain (`_install_toolchain_identity`); one made with another is
     dropped. What it restores is only a claim: the install key at the next
     tip and the move's re-verification of the outputs (`_move_view`,
-    `_install_intact`) still decide whether the install is kept (DESIGN §8
+    `_install_difference`) still decide whether the install is kept (DESIGN §8
     *A kept tree's install survives a resume*). None when it restored one,
     else why not: `toolchain_changed`, or `no_record`."""
     path = _kept_install_record_path(tree_key)
@@ -9145,10 +9145,10 @@ def _load_kept_install(st: "State", tree_key: str) -> str | None:
         log(f"kept install record of {Path(tree_key).name} dropped: made "
             "under another toolchain")
         return "toolchain_changed"
-    key, (outs, listing, digest), (files, opened), *rest = record["install"]
+    key, (outs, listing), (files, opened), *rest = record["install"]
     reads = (frozenset(files), frozenset(opened))
     _KEPT_INSTALLS[tree_key] = (
-        key, (tuple(outs), base64.b64decode(listing), digest), reads, *rest)
+        key, (tuple(outs), base64.b64decode(listing)), reads, *rest)
     _TREE_INSTALL_KEYS[tree_key] = key
     if record.get("recipe") is not None:
         _KEYED_INPUTS[key] = (record["recipe"], reads,
@@ -61323,9 +61323,10 @@ _PEER_VIEWS: dict[str, tuple[tuple[str, Path], ...]] = {}
 # The workers that read their subtask's peer views.
 _PEER_VIEW_WORKERS = frozenset({"implementer", "conformer"})
 # An install's own outputs as `_install_snapshot` records them: the ignored
-# paths its `install` entries made, the listing of every entry under them
-# (zlib, NUL-separated) and a digest of each entry's state.
-InstallSnapshot = tuple[tuple[str, ...], bytes, str]
+# paths its `install` entries made and every entry under them with its state
+# (zlib, `<path>NUL<state>NUL` per entry), kept whole so a difference can be
+# named (DESIGN §8 *A move that refuses says what it found*).
+InstallSnapshot = tuple[tuple[str, ...], bytes]
 # A kept helper tree, kept across a run and moved to the next commit with its
 # install kept the way a view is: one mechanism (`_reuse_or_rebuild_kept_tree`,
 # whose docstring lists every consumer), first made for two — the held-out
@@ -62157,19 +62158,11 @@ def _output_entries(tree: str | Path, outputs: Iterable[str],
     return sorted(out)
 
 
-def _entries_digest(entries: list[tuple[str, str]]) -> str:
-    h = hashlib.sha256()
-    for rel, state in entries:
-        h.update(os.fsencode(rel) + b"\0" + state.encode() + b"\0")
-    return h.hexdigest()
-
-
 def _install_snapshot(tree: str | Path, outputs: Iterable[str]
                       ) -> InstallSnapshot | None:
     """What an install made in `tree` (DESIGN §8 *A view moves to the next
-    tip when the install's inputs are unchanged*): its `outputs`, every
-    entry under them and a digest of their states. None when they cannot be
-    read."""
+    tip when the install's inputs are unchanged*): its `outputs` and every
+    entry under them with its state. None when they cannot be read."""
     outs = tuple(sorted(outputs))
     entries = _output_entries(tree, outs)
     if entries is None:
@@ -62181,44 +62174,82 @@ def _snapshot_of_entries(outputs: Iterable[str],
                          entries: list[tuple[str, str]]) -> InstallSnapshot:
     """The `InstallSnapshot` of `outputs` whose entries are `entries`
     (`_output_entries`' sorted pairs)."""
-    listing = zlib.compress(b"\0".join(os.fsencode(r) for r, _ in entries))
-    return tuple(sorted(outputs)), listing, _entries_digest(entries)
+    return tuple(sorted(outputs)), zlib.compress(b"".join(
+        os.fsencode(r) + b"\0" + state.encode() + b"\0"
+        for r, state in entries))
+
+
+def _snapshot_states(snap: InstallSnapshot) -> dict[str, str]:
+    """The entries `snap` lists, each with its recorded state."""
+    parts = zlib.decompress(snap[1]).split(b"\0")
+    return {os.fsdecode(parts[i]): parts[i + 1].decode()
+            for i in range(0, len(parts) - 1, 2)}
 
 
 def _snapshot_known(snap: InstallSnapshot) -> set[str]:
     """The entries `snap` lists."""
-    return {os.fsdecode(r) for r in zlib.decompress(snap[1]).split(b"\0")
-            if r}
+    return set(_snapshot_states(snap))
 
 
-def _install_intact(tree: str | Path, snap: InstallSnapshot) -> bool:
-    """Remove every entry under the install's outputs it did not make (a
-    tool's cache, a report), then True when every entry it made is there in
-    the state it left it in."""
-    entries = _output_entries(tree, snap[0], _snapshot_known(snap))
-    return entries is not None and _entries_digest(entries) == snap[2]
+def _state_facts(state: str) -> dict[str, str]:
+    """The facts an `_output_state` string records, by name."""
+    if state.startswith("d"):
+        mode, ino = state[1:].split(":")
+        return {"kind": "directory", "mode": mode, "inode": ino}
+    mode, ino, size, t = state.split(":")
+    return {"kind": "file or link", "mode": mode, "inode": ino, "size": size,
+            **({"links": "many", "modification time": t[1:]}
+               if t.startswith("m") else
+               {"links": "one", "change time": t})}
 
 
-def _entries_as_recorded(entries: list[tuple[str, str]] | None,
-                         snap: InstallSnapshot) -> bool:
-    """True when `entries` (`_output_entries` of `snap`'s outputs, nothing
-    removed) hold every entry `snap` lists in the state it records — what
-    `_install_intact` would find, read without removing anything."""
+def _state_change(was: str, now: str | None) -> str:
+    """How the entry recorded as `was` is now (`now`, None when gone): each
+    fact of the two states that differs, the recorded value first."""
+    if now is None:
+        return "gone"
+    a, b = _state_facts(was), _state_facts(now)
+    return ", ".join(f"{k} {a.get(k, '-')} -> {b.get(k, '-')}"
+                     for k in ("kind", "mode", "inode", "size", "links",
+                               "change time", "modification time")
+                     if a.get(k) != b.get(k))
+
+
+def _entries_difference(entries: list[tuple[str, str]] | None,
+                        snap: InstallSnapshot) -> str | None:
+    """None when `entries` (`_output_entries` of `snap`'s outputs) hold
+    every entry `snap` lists in the state it records, an entry it does not
+    list not compared; else the first one that is not, by path, and how
+    (DESIGN §8 *A move that refuses says what it found*)."""
     if entries is None:
-        return False
-    known = _snapshot_known(snap)
-    return _entries_digest([e for e in entries if e[0] in known]) == snap[2]
+        return "its outputs could not be read"
+    found = dict(entries)
+    for rel, was in sorted(_snapshot_states(snap).items()):
+        if found.get(rel) != was:
+            return f"{rel}: {_state_change(was, found.get(rel))}"
+    return None
+
+
+def _install_difference(tree: str | Path, snap: InstallSnapshot
+                        ) -> str | None:
+    """Remove every entry under the install's outputs it did not make (a
+    tool's cache, a report), then None when every entry it made is there in
+    the state it left it in, else the first that is not and how
+    (`_entries_difference`)."""
+    return _entries_difference(
+        _output_entries(tree, snap[0], _snapshot_known(snap)), snap)
 
 
 def _move_view(repo: Path, wt: Path, tip: str,
-               snap: InstallSnapshot) -> bool:
+               snap: InstallSnapshot) -> str | None:
     """Move the view `wt` to `tip`, its install kept (DESIGN §8 *A view
     moves to the next tip when the install's inputs are unchanged*): point
     its `.git` back at its own administrative directory in `repo`, give it
     a new measurement id, check it out at `tip`, remove everything untracked
     but the install's outputs and, under them, everything the install did
-    not make. True when the view is `tip` exactly, with the install as it
-    made it.
+    not make. None when the view is `tip` exactly, with the install as it
+    made it; else what refused the move, the step and what it found (DESIGN
+    §8 *A move that refuses says what it found*).
 
     A ref-less clone of `repo` (a writer's checkout kept for the run,
     `_acceptance_writer_checkout`; DESIGN §8 *The falsifier's checkouts are
@@ -62239,29 +62270,30 @@ def _move_view(repo: Path, wt: Path, tip: str,
     clone = (isinstance(loc, tuple) and loc[0] == loc[1]
              and _alias_suffix(loc[1].parent.name, CLONE_GITS_NAME) is not None)
     if admin is None and not clone:
-        return False
+        return "no worktree or ref-less clone of the run repository"
     # Read before the `.git` goes: a move that stops with none leaves a
     # worktree git can no longer remove to remake it.
     entries = _tree_entries(repo, tip)
     if entries is None:
-        return False
+        return "the tip's tracked directories could not be listed"
     # The commit the clone was at, from leerie's own git directory for it,
     # before that is made again.
     old = _clone_head(wt) if clone else None
     if not _rmtree_owned(wt / ".git"):
-        return False
+        return "its .git could not be removed"
     if clone:
         try:
-            if not (_make_clone_git_dir(repo, wt, tip, refresh=False)
-                    and _unshape_clone(wt, entries)):
-                return False
+            if not _make_clone_git_dir(repo, wt, tip, refresh=False):
+                return "the clone's git directory could not be made"
+            if not _unshape_clone(wt, entries):
+                return "what its worker left could not be undone"
             # An untracked, not ignored directory its worker left without
             # write or search bits would stop the clean (an ignored one, or
             # one without its read bit, still does: no move, the checkout is
             # made afresh).
             _restore_write_bits(wt)
-        except OSError:
-            return False
+        except OSError as e:
+            return f"the clone could not be readied: {e}"
     else:
         # A moved view is a new tree to every measurement: with a new id,
         # `_measure_dir_at` gives it a fresh measurement directory, so
@@ -62273,13 +62305,13 @@ def _move_view(repo: Path, wt: Path, tip: str,
         try:
             (admin / _MEASURE_ID_FILE).write_text(
                 uuid.uuid4().hex[:16] + "\n")
-        except OSError:
-            return False
+        except OSError as e:
+            return f"its measurement id could not be written: {e}"
         try:
             _write_beneath(wt, wt / ".git", f"gitdir: {admin}\n".encode(),
                            mode=0o644)
-        except OSError:
-            return False
+        except OSError as e:
+            return f"its .git could not be written: {e}"
     # Literal patterns: an output named `out?` keeps only itself, not a
     # sibling it would match.
     keep = [x for o in snap[0]
@@ -62289,24 +62321,32 @@ def _move_view(repo: Path, wt: Path, tip: str,
                              "checkout", "-q", "--detach", "--force", tip],
                             capture_output=True, check=False, timeout=300)
         if co.returncode != 0:
-            return False
+            return _git_refusal("checkout", co)
         cl = subprocess.run(["git", *_tree_git_args(wt), *_NO_SUBMODULES,
                              "clean", "-ffdqx", *keep], capture_output=True,
                             check=False, timeout=300)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as e:
         # A move that could not finish is no move: the caller remakes the
         # tree (a timed-out step is a difference like any other).
-        return False
-    if cl.returncode != 0 or not _install_intact(wt, snap):
-        return False
-    if clone and not (_strip_output_xattrs(wt, snap[0])
-                      and _rewrite_clone_files(wt, tip)
-                      and _keep_unchanged_times(repo, wt, old, tip)):
-        return False
+        return f"its checkout or clean did not finish: {e}"
+    if cl.returncode != 0:
+        return _git_refusal("clean", cl)
+    differs = _install_difference(wt, snap)
+    if differs is not None:
+        return f"the install's outputs are not as it left them: {differs}"
+    if clone:
+        if not _strip_output_xattrs(wt, snap[0]):
+            return ("an extended attribute under its outputs could not be "
+                    "removed")
+        if not _rewrite_clone_files(wt, tip):
+            return "its tracked files could not be written anew"
+        if not _keep_unchanged_times(repo, wt, old, tip):
+            return "its unchanged files' times could not be given back"
     try:
         # Before the status, which would read a populated submodule's HEAD.
-        if any(_listdir_beneath(wt, wt / p) for p in entries[1]):
-            return False
+        held = [p for p in entries[1] if _listdir_beneath(wt, wt / p)]
+        if held:
+            return f"a submodule's path holds files: {held[0]}"
         head = subprocess.run(["git", *_tree_git_args(wt), "rev-parse",
                                "HEAD"], capture_output=True, text=True,
                               check=False, timeout=60)
@@ -62321,12 +62361,26 @@ def _move_view(repo: Path, wt: Path, tip: str,
                                   "--ignore-submodules=dirty"],
                                  capture_output=True, check=False,
                                  timeout=300)
-        if not (head.stdout.strip() == tip and changed.returncode == 0
-                and not changed.stdout):
-            return False
-        return not clone or not _ref_less_clone(repo, wt, tip, keep=True)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+        if head.stdout.strip() != tip:
+            return f"its HEAD is {head.stdout.strip()[:12] or 'unreadable'}"
+        if changed.returncode != 0:
+            return _git_refusal("status", changed)
+        if changed.stdout:
+            first = changed.stdout.split(b"\0", 1)[0]
+            return f"a tracked path differs: {os.fsdecode(first)}"
+        made = _ref_less_clone(repo, wt, tip, keep=True) if clone else ""
+        return f"its .git could not be made again: {made}" if made else None
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"its status could not be read: {e}"
+
+
+def _git_refusal(step: str, r: subprocess.CompletedProcess) -> str:
+    """Why a move's git `step` refused it: its exit and its stderr's last
+    line."""
+    err = r.stderr.decode(errors="replace") if isinstance(
+        r.stderr, bytes) else (r.stderr or "")
+    last = (err.strip().splitlines() or [""])[-1][:300]
+    return f"git {step} exited {r.returncode}" + (f": {last}" if last else "")
 
 
 # A move's checkout and clean never recurse into a submodule, whatever the
@@ -62426,7 +62480,7 @@ def _strip_output_xattrs(wt: Path, outputs: Iterable[str]) -> bool:
     (`_worker_xattrs`) from each directory at, above or under one of the
     install's `outputs` in the moved clone `wt` (DESIGN §8 *The falsifier's
     checkouts are kept too*): a default ACL its worker set on one moves
-    neither its mode nor its inode, all `_install_intact` compares for a
+    neither its mode nor its inode, all `_install_difference` compares for a
     directory, yet it decides the mode of everything made under it later.
     Walked without following a link; an output that is gone or not a
     directory has none to strip. False when one is left."""
@@ -68228,7 +68282,7 @@ def _setup_state_before(key: str, held: tuple | None
     """The kept tree `key`'s setup state just before a batch of its check
     prerequisites: every entry under the outputs its setup snapshot covers
     (`held`'s, else the install's), nothing removed, and its ignored paths.
-    None when it is not as leerie's setup last left it (`_entries_as_recorded`)
+    None when it is not as leerie's setup last left it (`_entries_difference`)
     or cannot be read: the batch's result is then adopted by nothing."""
     made = _KEPT_INSTALLS.get(key)
     if made is None:
@@ -68236,7 +68290,7 @@ def _setup_state_before(key: str, held: tuple | None
     ref = held[2] if held is not None and held[2] is not None else made[1]
     entries = _output_entries(key, ref[0])
     ignored = _ignored_paths(key)
-    if ignored is None or not _entries_as_recorded(entries, ref):
+    if ignored is None or _entries_difference(entries, ref) is not None:
         return None
     return entries, ignored
 
@@ -79932,8 +79986,9 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
     When `wt` holds an install this process recorded (`_KEPT_INSTALLS`) and
     the install key at `tip` is the one that install was made from, the view
     move reuses it in place (`_move_view`, which re-verifies the outputs are
-    as installed with `_install_intact` and so refuses a tree an evaluation,
-    a confirm or a crash left changed) — returns None. Any difference tears
+    as installed with `_install_difference` and so refuses a tree an
+    evaluation, a confirm or a crash left changed) — returns None. Any
+    difference tears
     the tree down (`_kept_teardown`) and adds it detached at `tip`, returning
     the add (a non-zero `returncode` is the add having failed; the caller
     maps that to its own "no evidence"/`no_verdict`); a writer's checkout is
@@ -79993,13 +80048,13 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
         setup = (held[2] if held is not None and held[0] == tip
                  and held[2] is not None
                  and await _off_loop(
-                     lambda: _entries_as_recorded(
-                         _output_entries(wt, held[2][0]), held[2]))
+                     lambda: _entries_difference(
+                         _output_entries(wt, held[2][0]), held[2]) is None)
                  else None)
         if now is None or now[0] != made[0]:
             rebuilt = "inputs_changed"
-        elif await _off_loop(_move_view, repo, wt, tip,
-                             setup or made[1]):
+        elif (refused := await _off_loop(_move_view, repo, wt, tip,
+                                         setup or made[1])) is None:
             if setup is not None:
                 _KEPT_PREREQS[key] = held
             _kept_install_moved(key, made, now)
@@ -80011,6 +80066,10 @@ async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
             return None
         else:
             rebuilt = "move_refused"
+            # Once per refusal, what refused it (DESIGN §8 *A move that
+            # refuses says what it found*).
+            log(f"  kept tree {wt.name}: not moved to {tip[:12]} — "
+                f"{refused}; made afresh")
     if writer_checkout:
         await _remove_acceptance_checkout(st, wt)
         _forget_installs(wt)

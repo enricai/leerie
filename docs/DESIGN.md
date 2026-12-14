@@ -7210,7 +7210,7 @@ layer, which no evaluation observes writing and none can mutate; each
 evaluation still gets its own fresh overlay and holds the lock exclusive.
 The install output reused is leerie's, identical at a given install key
 (§8 *A view moves to the next tip when the install's inputs are
-unchanged*), and re-verified untouched before each reuse (`_install_intact`)
+unchanged*), and re-verified untouched before each reuse (`_install_difference`)
 — so even a mutation reaching the lower (a leerie bug, a crash) refuses
 the reuse and reinstalls, never reaching the next evaluation.
 
@@ -26622,7 +26622,7 @@ the install's inputs are unchanged*): checked out `--detach --force` at the
 new commit, cleaned of everything untracked but the install's own outputs,
 and reused with its install in place when the install key there is the one
 that install was made from and the outputs are as it left them
-(`_install_intact`); any difference — a fix that changed the lockfile or a
+(`_install_difference`); any difference — a fix that changed the lockfile or a
 manifest the install read, or an output no longer as installed — remakes
 the tree and installs afresh. I3 is untouched: the kept install is the
 sandbox's read-only lower, which no evaluation observes writing and none
@@ -26689,7 +26689,7 @@ confirm checkout is: one per side for the run, moved to the side's commit
 with the install kept when the install key is unchanged, never removed when
 a call ends. A probe runs in a held-out sandbox over the checkout, never on
 its disk, so a reused one is the pristine installed checkout a fresh one
-would be; the move's `_install_intact` refuses one that is not. The confirm
+would be; the move's `_install_difference` refuses one that is not. The confirm
 checkout and the flip checkouts, leerie's alone, are taken from the run's
 measurement pool of ref-less clones (*Leerie's measurement trees are keyed by
 what they hold, not by who asks*), so a commit one of them installed is not
@@ -26718,7 +26718,7 @@ waits out its 300 s bound on one: a slower move, never a different tree.)
 The tree is then checked out `--detach
 --force` through leerie's git directory, never recursing into a submodule,
 cleaned of everything untracked but the install's outputs, and its outputs
-verified as installed (`_install_intact`, which removes what the install did
+verified as installed (`_install_difference`, which removes what the install did
 not make and refuses a tree where something it made was changed), and every
 directory at, above or under an output stripped of those attributes too
 (a default ACL there moves neither the directory's mode nor its inode, all
@@ -26777,7 +26777,7 @@ their installs: those phase 3's drop check makes stay through every wave,
 and a lane a later call with fewer items does not use stays unused. The
 saving is smaller where the install hard-links its files from a store
 another tree's install also links from (pnpm, bun, uv on Linux): each such
-link moves the change time of every copy, which `_install_intact` reads as
+link moves the change time of every copy, which `_install_difference` reads as
 a change, so the checkout reinstalls, as before. Reuse is never wrong
 there, only rarer.
 
@@ -26816,7 +26816,7 @@ through which alone leerie reads and moves a writer's checkout, and the
 run's stores. A resumed process that has no record of a kept
 tree reads the persisted one, and only then decides as it does within a
 process: the install key at the new commit, then the move, which re-verifies
-the install's outputs (`_install_intact`) and, for a writer's checkout, undoes
+the install's outputs (`_install_difference`) and, for a writer's checkout, undoes
 what its worker left.
 
 A kept tree that is made afresh instead of moved says why, and that is the
@@ -26834,6 +26834,25 @@ so a kept tree reinstalled under a new toolchain was counted as a path never
 installed at, and one made afresh within a process for another writer's
 cache set as a re-run nothing asked for (#1214). A record dropped because it
 was made under another toolchain is said in the run's log as it is dropped.
+
+*A move that refuses says what it found.* A move that refuses names the
+step that refused, in one line of the run log at the refusal: the tree,
+the commit, and what that step found — git's own message for a checkout, a
+clean or a status, the error of a write, and for the install's outputs the
+first entry the install made that is not as its record says, and which of
+its recorded facts differ (gone, kind, mode, inode, size, one link or many,
+change or modification time), each with the value recorded and the value
+found. So the install's record keeps each entry's state, not one digest of
+them all: a digest can say only that something differs. Before this every
+refusing step collapsed to one `move_refused`, and each refusal's cause was
+rebuilt by hand from the timing of the commands around it — #810's (a
+clone's git directory the release removed) and #829's (a prerequisite
+moving a file's change time) were found that way, and #1221's, a kept tree
+refused at the very commit it was installed at with no command run in it
+between, on a host whose run state was not at hand, could not be found at
+all. The record's added size is the states themselves: measured on a
+98,889-entry workspace install, 1.4 MB compressed in place of 0.5 MB, and
+comparing them adds about 0.3 s to the walk the move already makes.
 
 The record names the toolchain it was made with, and is read only by a
 process with the same one, since the image may change between sessions:
@@ -33977,7 +33996,7 @@ three are one mechanism, a kept tree moved same-path with its install): checked
 out `--detach --force` at the base, cleaned of everything untracked but the
 install's own outputs, and reused with its install in place when the install
 key there is the one that install was made from and the outputs are as it left
-them (`_install_intact`). The install key is the install's inputs — the recipe
+them (`_install_difference`). The install key is the install's inputs — the recipe
 and the files and directories the install read, at the tip — not the commit
 itself, so a lockfile or a manifest the install read that changed, or an output
 no longer as installed, is a different key and remakes the tree and installs
@@ -33995,7 +34014,7 @@ correctness constraint is instead outcome-identity — a base rerun on the kept
 install must reach the same `pre_existing`/`new` verdict a fresh install would
 — and that holds for two reasons. The reused install *is* leerie's own install
 of the same base commit, verified entry-for-entry unchanged before each reuse:
-`_install_intact` refuses a tree a prior rerun, a crash or a bug left mutated
+`_install_difference` refuses a tree a prior rerun, a crash or a bug left mutated
 and reinstalls, so no drift in the install reaches a later verdict. And the
 move checks the tree out `--detach --force` and `clean`s it (keeping only the
 install's outputs) before every confirm, so the base side always runs on a
@@ -34034,7 +34053,7 @@ committed progress, so most groups start at the same commit the first did (the
 run's re-drive start) and the rest differ only in code the install does not
 read — across the corpus every one of the 18 runs reduces to a single cold
 install (56 of 74 saved). Outcome-identity holds for the identical reason it
-holds for B\*'s base: `_install_intact` re-verifies the kept install
+holds for B\*'s base: `_install_difference` re-verifies the kept install
 entry-for-entry and the move `clean`s the tree before every confirm, so each
 base side runs on a pristine checkout of its own commit with an install a fresh
 install would reproduce. Like B\*'s base it reruns the run's own test IDs, never
@@ -34068,7 +34087,7 @@ whose lockfile or manifest changed reinstalls — the key is the inputs, not the
 commit). In the corpus the three callers' installs collapse to roughly one cold
 install per run, the same shape #441 measured for confirm-base (70 of 113) and
 #443 for redrive-base (56 of 74). Outcome-identity holds for the identical
-reason: `_install_intact` re-verifies the kept install entry-for-entry and the
+reason: `_install_difference` re-verifies the kept install entry-for-entry and the
 move `clean`s the tree before every confirm. The base-form check places each
 base form into the tree (an in-place substitution of the base's own content,
 with the base's then-absent test files removed) only during the rerun itself,
@@ -34116,7 +34135,7 @@ other kept tree.
 A merge check is not a test rerun: it builds, writes caches and reports,
 generates code, and its prerequisites run as installs. None of what a check
 leaves reaches the next use. The move checks the tree out `--detach --force` and `clean`s
-everything untracked but the install's outputs; under those, `_install_intact`
+everything untracked but the install's outputs; under those, `_install_difference`
 removes every entry the install did not make (a tool's cache under
 `node_modules`, a generated client) and refuses — tearing the tree down and
 installing afresh — a tree where an entry the install made was changed since

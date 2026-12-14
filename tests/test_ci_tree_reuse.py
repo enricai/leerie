@@ -351,7 +351,7 @@ def test_a_check_that_changed_the_install_makes_the_next_use_reinstall(
         pin, leerie, ci):
     """A check that rewrote a file the install made leaves a tree no use may
     trust: the next use of that pool tree refuses it on the move
-    (`_install_intact`) and installs afresh, with the same verdict. (The
+    (`_install_difference`) and installs afresh, with the same verdict. (The
     round after the mutating one takes the tree taken longest ago — the
     other kept tree — so a third round is the mutated tree's next use.)"""
     base = _head(ci)
