@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import re
+
+import pytest
 
 from tests.conftest import per_repo, run_git_out
 
@@ -450,3 +453,42 @@ def test_a_refused_entry_follow_up_ends_its_pack(
     assert isinstance(got, leerie.DeliveryJudgeBudgetExceeded)
     assert got.refused == [0] and got.partial == ([], 0, None)
     assert (got.calls, got.bound) == (22, 22.0)
+
+
+def test_a_failed_call_ends_the_read_at_its_calls(leerie, tmp_path,
+                                                  monkeypatch):
+    """A read ends at its calls, never inside one (DESIGN §13; #1229): a
+    chunk whose first call fails cancels none of its siblings. The chunk
+    whose call returned while the failing one was in flight keeps its
+    answers — cancelled, it lost them at an await before `_keep` — and the
+    failure spends the read, so no sibling starts a call after it."""
+    tree, base = _tree(tmp_path)
+    st = _state(leerie, tmp_path, base, [ITEM])
+    judge = Judge(tree)
+    calls: list[int] = []
+
+    async def stub(**kw):
+        if kw["schema_key"] != "delivery_judge":
+            return await judge(**kw)
+        n = len(calls)
+        calls.append(n)
+        if n == 1:
+            await asyncio.sleep(0.05)
+            raise leerie.WorkerError("the call failed")
+        got = await judge(**kw)
+        if n == 2:
+            # Admitted before the read saw the failure; returns after it.
+            await asyncio.sleep(0.2)
+        return got
+
+    monkeypatch.setattr(leerie, "claude_p", stub)
+    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": 2000,
+            "d1_pack_items": 5, "max_parallel": 1}
+    with pytest.raises(leerie.WorkerError, match="the call failed"):
+        _read(leerie, st, tree, "pre", caps=caps)
+    # Three calls: the first chunk's, the failing one, and the one admitted
+    # before the read saw the failure; none after.
+    assert len(calls) == 3
+    kept = st.data["delivery_entry_answers"]["0"]["samples"]["0"]
+    assert sorted(int(json.loads(k)[2]) for k in kept) == sorted(
+        _hunk_line(j) for j in [*range(1, 6), *range(11, 16)])

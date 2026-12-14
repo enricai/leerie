@@ -75323,16 +75323,30 @@ async def _delivery_judge_unmet(
         return samples
 
     async def _gather(coros: list) -> list:
+        # A read ends at its calls, never inside one (DESIGN §13): a part's
+        # failure spends the read, so the others' next calls are refused,
+        # while a call already admitted finishes and keeps its answer —
+        # cancelled, it would lose it at whatever await separates its
+        # return from `_keep`. Only a stop from outside cancels.
         tasks = [asyncio.ensure_future(c) for c in coros]
+        if not tasks:
+            return []
         try:
-            return await asyncio.gather(*tasks)
+            done, _ = await asyncio.wait(
+                tasks, return_when=asyncio.FIRST_EXCEPTION)
+            failed = [t for t in tasks if t in done and not t.cancelled()
+                      and t.exception() is not None]
+            if failed:
+                read["bound"] = min(read["bound"], read["calls"])
+                await asyncio.wait(tasks)
         except BaseException:
-            # One pack's failure ends the gate (the callers treat it as
-            # advisory); the others must not keep spawning workers after it.
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+        if failed:
+            raise failed[0].exception()
+        return [t.result() for t in tasks]
 
     # The worker calls each item's verdict rests on: its packs' enumerator
     # and judge calls, every sample, chunk, re-ask and break check among

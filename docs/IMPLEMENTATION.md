@@ -2073,8 +2073,14 @@ handlers re-raise a `DeliveryJudgeBudgetExceeded` (a failed follow-up
 still leaves its entries unanswered). A refused `_enumerate` ends the
 gate. Any other refusal (a sample's first call, a follow-up, `_one_check`,
 pack 0's when `contract_ctx` is given included) ends only its pack, in
-`_judge_pack`, which returns None for it. The other packs finish. A
-refused pack's items get no vote or gap update (`_set_record_worker_gap`
+`_judge_pack`, which returns None for it. The other packs finish. Every
+set of side-by-side parts of a read (the enumerations, the packs, an item's
+entry chunks, a call's break checks) runs through the read's `_gather`
+(DESIGN §13 *A read ends at its calls, never inside one*): on a part's
+exception it sets `read["bound"] = min(read["bound"], read["calls"])`,
+cancels nothing, waits for every part to end, then raises the first
+failure; only its own cancellation (a stop from outside) cancels the parts.
+A refused pack's items get no vote or gap update (`_set_record_worker_gap`
 and `_set_judge_uninspected_gap` get the judged indices less them); each
 gets the `item_details` entry `{item_index, samples: 0, unmet_votes: 0,
 rejected: 0, unmet_parts: [], met_evidence: "", call_ids, refused: true}`,
