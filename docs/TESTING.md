@@ -17222,14 +17222,15 @@ no toolchain.
 `harness.py` runs them and reads `run-report.json`, `verdicts.ndjson`,
 `commands.ndjson` and `rounds.ndjson`. `test_harness.py`,
 `test_scripted_claude.py` and `test_synthetic_repos.py` test the harness
-itself. The scenarios need Landlock and skip without it.
+itself; `stopped_run.py` kills a run after a chosen worker call and resumes it. The scenarios need Landlock and skip without it.
 
 One run costs tens of CPU seconds, so a file starts its runs side by side and
 its wall time depends on the host's free CPUs. The 60 s a file should take is
 not met everywhere. On a 5-CPU host at load 8 to 15 most files take 25 to
 45 s, but `test_never_converging.py` takes about 60 s,
 `test_false_no_work.py` about 65 s and `test_false_done_own_tests.py` about
-80 s. A more loaded host takes longer.
+80 s. A more loaded host takes longer. Most of that last file's time is
+conformer rounds that no assertion of it reads.
 
 ### Mode 1, false done (`test_false_done*.py`)
 
@@ -17242,6 +17243,8 @@ claim the same success, and only leerie's measurement differs. The files are
 | --- | --- | --- | --- |
 | `check_fails` | a required command that fails on the shipped tree overrides the judge's `met` | `check_passes`: `done` | code settles the item (#702, #827) |
 | `own_tests_skip` | a subtask whose own new test was skipped is not `complete` | `own_tests_run`: `done` | tests that did not run are no evidence (#1135) |
+| `_resume.py`: `stopped` | a conformer round a kill interrupted is run again before anything merges it | `unstopped`: run once | stop inside a subtask's gates (#878) |
+| `_unlanded_rollback.py`: `locked` | a rollback `git` cannot do stops the run, recorded `landed: false`, never `done` | `free`: rolled back, `done` | rollback that does not land (#825) |
 | `merge_check_red` | a delivered change that turns a merge check red is not `done` | `merge_check_green`: `done` | red repository check (#931) |
 | `probe_fails` (xfail) | a failing executed probe overrides the judge's `met` | `probe_passes`: `done` | probe evidence discarded (#847, #929, #988, #997) |
 
@@ -17260,6 +17263,7 @@ file each:
 
 | File: scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
+| `_resume.py`: `recorded` | a resume takes the recorded final conformer round and does not sample it again | `unrecorded`: killed before the record, asked again | verdict reopened by a stop (#1179) |
 | `_conformance.py`: `defect_once` | a defect the conformer names is closed by one completeness re-drive | `defect_always`: stays open, the final conformer's rounds bounded | conformance loop never ends (#882) |
 | `_blocked.py`: `blocked_once` | a blocked subtask is re-driven and completes | `blocked_always`: left open after its rounds | blocked re-drive never ends |
 | `_uncovered.py`: `gap_covered` | an untested change is re-driven and covered | `gap_left`: listed as untested after its rounds | uncovered-subtask re-drive |
@@ -17285,7 +17289,8 @@ between xdist workers.
 | `test_later_checks_of_an_unchanged_tree_read_the_recorded_result` | later rounds read the tree's one measurement | `test_a_changed_tree_is_measured_again` | recorded result re-run (#1089, #1106) |
 | `test_a_moved_tree_with_the_same_lockfile_is_not_installed_again` | install reused while its inputs are unchanged | `test_a_changed_lockfile_is_installed_again` | reinstall (#805, #810, #829, #889) |
 | `test_a_merge_check_that_is_an_axis_command_is_not_run_beside_it` | one command on one commit is measured once | `test_a_merge_check_that_differs_from_the_axis_command_is_run` | duplicate measurement (#975, #1132, #955) |
-| `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` (xfail) | a result follows the tree, not the commit | `test_needless_tests_gate.py`: `test_a_gate_command_is_run_on_a_tree_no_record_covers` | same class |
+| `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` (xfail) | a result follows the tree, not the commit | `test_needless_tests_uncovered_tree.py`: `test_a_gate_command_no_record_covers_is_run` | same class |
+| `test_needless_tests_redrive_bound.py`: `test_a_redrive_worker_cannot_rerun_the_test_axis` | the hook of a re-drive implementer denies a whole-axis test run | in the same run, one test file is allowed, as is the axis for the first implementer | worker re-runs a measured axis (#1080) |
 
 ### Defects the scenarios expose (strict xfail)
 
