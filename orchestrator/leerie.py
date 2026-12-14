@@ -63755,20 +63755,21 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             continue
 
         # The gate this whole command on this commit is, when it runs as the
-        # gate's CI job does: its measurement is the check's, in the commit's
-        # one record (DESIGN §8 *An axis whose command is a gate's command
-        # is that check, in the same record*).
+        # gate's CI job does: its measurement is the check's, in the one
+        # record of the commit's tree, `tree_sha` (DESIGN §8 *An axis whose
+        # command is a gate's command is that check, in the same record*,
+        # *One record per check and tree*).
         # A subtask's own tests are read off the run's report, which a
         # merge check's job, run as written, does not write.
         check = (await _off_loop(_axis_ci_check, st, cmd, ci_env)
                  if memo and tree_sha and replacement is None
                  and not own_here else None)
         commit = await _branch_head_sha(tree) if check is not None else ""
-        kept = (_ci_recorded_results(st, commit).get(check["id"])
+        kept = (_ci_recorded_results(st, tree_sha).get(check["id"])
                 if check is not None and commit else None)
         if (isinstance(kept, dict) and kept.get("passed") is True
                 and _ci_run_unmeasured(kept) is None):
-            # Green on this commit already: read, not run. A red one is
+            # Green on this tree already: read, not run. A red one is
             # measured here for its output, as the final pass measures a
             # red gate.
             res = {"ran": True, "measured": True, "passed": True,
@@ -63987,9 +63988,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         if (check is not None and commit and selection is None
                 and request is None and isinstance(res.get("rc"), int)):
             # The gate's measurement on this commit, for every reader of
-            # the commit's one record (DESIGN §8 *One record per check and
-            # commit*).
-            _ci_remember(st, commit, {check["id"]: {
+            # its tree's one record (DESIGN §8 *One record per check and
+            # tree*).
+            _ci_remember(st, tree_sha, {check["id"]: {
                 "rc": res["rc"], "passed": bool(res["passed"]),
                 "dirty": bool(left.get("put_back")), "timed_out": False,
                 "killed": None, "duration_sec": res.get("duration_sec"),
@@ -67772,13 +67773,13 @@ def _axis_ci_check(st: "State", cmd: str,
 
 def _command_record_id(st: "State", argv: list[str],
                        env: dict[str, str]) -> str:
-    """The key, in a commit's one record (`ci_parity.measured[sha].
-    results`), of a run of `argv` at the repository root in `env`: the merge
-    check it is when it runs as that gate's CI job does (`_axis_ci_check`),
-    else `command:` and a digest of the argv and the environment, both part
-    of what the result is a result of (DESIGN §8 *A command's result on a
-    commit is one record, whoever ran it*). Mechanical: argv words, typed
-    fields."""
+    """The key, in the one record of a commit's tree (`ci_parity.
+    measured[tree].results`), of a run of `argv` at the repository root in
+    `env`: the merge check it is when it runs as that gate's CI job does
+    (`_axis_ci_check`), else `command:` and a digest of the argv and the
+    environment, both part of what the result is a result of (DESIGN §8 *A
+    command's result on a commit is one record, whoever ran it*).
+    Mechanical: argv words, typed fields."""
     check = _axis_ci_check(st, shlex.join(argv), env)
     if check is not None:
         return str(check["id"])
@@ -68943,8 +68944,10 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
         prep = _ci_baseline_progress(st, base_sha).get("prepare_sec")
         if isinstance(prep, (int, float)):
             ci["prepare_sec"] = prep
-        kept = (((ci.get("measured") or {}).get(base_sha) or {})
-                .get("results") or {})
+        # What an axis measured as a check on the base's tree (DESIGN §8
+        # *One record per check and tree*).
+        kept = (((ci.get("measured") or {}).get(
+            await _ci_tree(st, base_sha)) or {}).get("results") or {})
         for r in sel:
             if r["id"] in done:
                 # Finished at this commit before a stop cut the baseline
@@ -69184,26 +69187,43 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
     return out
 
 
-# A commit's raw measurement is kept for this many commits (`ci_parity.
-# measured`): the round's start and its commit, and the commit before.
+# A tree's raw measurement is kept for this many trees (`ci_parity.
+# measured`): the round's start and its commit's, and the one before.
 _CI_MEASURED_KEEP = 4
 
 
-def _ci_remember(st: "State", sha: str, raw: dict[str, dict],
+async def _ci_tree(st: "State", sha: str,
+                   where: str | Path | None = None) -> str:
+    """The tree commit `sha` names — the key of its one record of checks
+    and commands (DESIGN §8 *One record per check and tree*) — read in the
+    repository of the tree `where` when the commit is that tree's own, else
+    in the run's own repository; "" when the commit is not there."""
+    if not sha:
+        return ""
+    if where is None:
+        return await _off_loop(_commit_tree, st, sha)
+    r = await _run_proc(["git", *_tree_git_args(str(where)), "rev-parse",
+                         "--verify", "-q", f"{sha}^{{tree}}"],
+                        cwd=str(where))
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _ci_remember(st: "State", tree: str, raw: dict[str, dict],
                  label: str, prepare_sec: float | None = None) -> None:
-    """Keep `raw` (per check id, a measurement on commit `sha`) in that
-    commit's one record, each result stamped `by: label`: every reader —
-    the next round's start, the final pass, the re-drive, a required
-    item's command — takes a check's verdict there from it, whichever path
-    measured it (DESIGN §8 *One record per check and commit*). It merges:
-    the ids `raw` names are replaced whole, the commit's other results are
-    kept. `prepare_sec` (`_ci_prepare`'s wall) is read by
-    `_ci_recorded_sec`. Saved by the caller."""
+    """Keep `raw` (per check id, a measurement on a commit whose tree is
+    `tree`, `_ci_tree`) in that tree's one record, each result stamped
+    `by: label`: every reader — the next round's start, the final pass, the
+    re-drive, a required item's command — takes a check's verdict there
+    from it, whichever path measured it and on whichever commit of that tree
+    (DESIGN §8 *One record per check and tree*). It merges: the ids `raw`
+    names are replaced whole, the tree's other results are kept.
+    `prepare_sec` (`_ci_prepare`'s wall) is read by `_ci_recorded_sec`.
+    Saved by the caller."""
     ci = _repo_record(st.data).get("ci_parity")
-    if not isinstance(ci, dict) or not sha:
+    if not isinstance(ci, dict) or not tree:
         return
     memo = dict(ci.get("measured") or {})
-    got = memo.pop(sha, None)
+    got = memo.pop(tree, None)
     entry = dict(got) if isinstance(got, dict) else {}
     results = dict(entry.get("results") or {})
     for i, r in raw.items():
@@ -69212,7 +69232,7 @@ def _ci_remember(st: "State", sha: str, raw: dict[str, dict],
     entry.update({"label": label, "results": results})
     if isinstance(prepare_sec, (int, float)):
         entry["prepare_sec"] = prepare_sec
-    memo[sha] = entry
+    memo[tree] = entry
     while len(memo) > _CI_MEASURED_KEEP:
         memo.pop(next(iter(memo)))
     ci["measured"] = memo
@@ -69236,21 +69256,21 @@ def _ci_result_holds(rec: dict, res: object) -> bool:
                 and not isinstance(res.get("coverage"), dict))
 
 
-def _ci_recorded_results(st: "State", sha: str) -> dict[str, dict]:
-    """Commit `sha`'s kept results per check id (`ci_parity.measured`), {}
-    when none."""
+def _ci_recorded_results(st: "State", tree: str) -> dict[str, dict]:
+    """Tree `tree`'s kept results per check id (`ci_parity.measured`,
+    `_ci_tree`), {} when none."""
     ci = _repo_record(st.data).get("ci_parity")
     memo = ci.get("measured") if isinstance(ci, dict) else None
-    got = memo.get(sha) if isinstance(memo, dict) and sha else None
+    got = memo.get(tree) if isinstance(memo, dict) and tree else None
     res = got.get("results") if isinstance(got, dict) else None
     return res if isinstance(res, dict) else {}
 
 
-def _ci_remembered(st: "State", sha: str,
+def _ci_remembered(st: "State", tree: str,
                    recs: list[dict]) -> dict[str, dict] | None:
-    """The kept raw measurement of commit `sha` when it holds every one of
+    """The kept raw measurement of tree `tree` when it holds every one of
     `recs` (`_ci_result_holds`), else None."""
-    res = _ci_recorded_results(st, sha)
+    res = _ci_recorded_results(st, tree)
     if not res or not all(_ci_result_holds(r, res.get(r["id"]))
                           for r in recs):
         return None
@@ -69318,12 +69338,13 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     A gate red here is confirmed under B* against the base (interleaved
     reruns, `_confirm_new_failures`); only a confirmed one, a new
     diagnostic in a file the run changed, or a fired coverage threshold is
-    `unmet`. A check the commit's one record already holds (`_ci_remember`,
+    `unmet`. A check the one record of the commit's tree already holds
+    (`_ci_remember`,
     by a kept round, an earlier pass or a required item's run of its argv),
     green when a gate, is read, not run again; the checks in recorded order
     up to the last one that must run are measured in `ci-final`, and with
     none to run no checkout is made (DESIGN §8 *One record per check and
-    commit*).
+    tree*).
     Persists `ci_parity.final` and returns the unmet list. Advisory;
     idempotent per final commit."""
     ci = _repo_record(st.data).get("ci_parity")
@@ -69345,13 +69366,14 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     final: dict = {"sha": sha, "results": {}, "unmet": [],
                    "resource_affected": [], "pre_existing": [],
                    "no_verdict": [], "unmeasured": []}
-    # The commit's one record (DESIGN §8 *One record per check and
-    # commit*): a check it holds, green when a gate, is read, whoever
-    # measured it. The rest run, with every check recorded before the last
-    # of them, in one tree — a check may read what an earlier one built —
-    # and a red gate always runs here, since B* reruns it in the tree that
-    # found it red.
-    kept = _ci_recorded_results(st, sha)
+    # The one record of the commit's tree (DESIGN §8 *One record per check
+    # and tree*): a check it holds, green when a gate, is read, whoever
+    # measured it and on whichever commit of that tree. The rest run, with
+    # every check recorded before the last of them, in one tree — a check
+    # may read what an earlier one built — and a red gate always runs
+    # here, since B* reruns it in the tree that found it red.
+    tree = await _ci_tree(st, sha)
+    kept = _ci_recorded_results(st, tree)
     must = [i for i, r in enumerate(recs)
             if not _ci_result_holds(r, kept.get(r["id"]))
             or (r.get("gate") and not kept[r["id"]]["passed"])]
@@ -69378,7 +69400,7 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
         if wt is not None:
             prep = await _ci_prepare(wt, run_recs, st, caps, "final")
             ran = await _ci_measure(st, caps, wt, run_recs, label="final")
-            _ci_remember(st, sha, ran, "the final pass", prep)
+            _ci_remember(st, tree, ran, "the final pass", prep)
             raw.update(ran)
         for r in recs:
             got = (raw or {}).get(r["id"]) or {}
@@ -69797,7 +69819,7 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                     "located": located})
         ratchets = [r for r in recs if r.get("ratchet")]
         if ratchets:
-            ref = _ci_remembered(st, pre_sha, ratchets)
+            ref = _ci_remembered(st, await _ci_tree(st, pre_sha), ratchets)
             if ref is None:
                 pre = await _ci_worktree(st, "ci-round-pre", pre_sha)
                 if pre is not None:
@@ -69862,7 +69884,8 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                           for f in fired[:_CI_ERROR_LINES]]})
     finally:
         _release_measurement_tree(lease)
-    _ci_remember(st, post_sha, raw, f"repair {label}", prep)
+    _ci_remember(st, await _ci_tree(st, post_sha), raw, f"repair {label}",
+                 prep)
     st.save()
     if out["broke"]:
         log(f"  {label}: {len(out['broke'])} merge check(s) the round turned "
@@ -73295,7 +73318,8 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
     verdict, and the item is judged. Read from `passing_command_runs` when
     that commit and command were settled before; else, for the CI-parity
     gate check whose argv and directory it is, from that check's record on
-    the commit (`ci_parity.measured`), or for a command the item's own words
+    the commit's tree (`ci_parity.measured`, `_ci_tree`), or for a command
+    the item's own words
     quote and the shell gives no meaning of its own (`_shell_free_words`),
     from its words' record in the environment its CI declares
     (`_command_record_id`) — whichever path ran it there, a settle by
@@ -73341,8 +73365,8 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
     record_id = (rec["id"] if rec is not None else
                  await _off_loop(_command_record_id, st, free, env)
                  if free is not None else None)
-    seen = (_ci_recorded_results(st, sha).get(record_id) if record_id
-            else None)
+    seen = (_ci_recorded_results(st, await _ci_tree(st, sha)).get(record_id)
+            if record_id else None)
     if isinstance(seen, dict) and _ci_run_unmeasured(seen) is None:
         verdict = {"met": seen["rc"] == 0, "rc": seen["rc"],
                    "source": "ci_parity", "tail": ""}
@@ -73404,10 +73428,10 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
         # The check's own measurement on this commit, run as its CI job
         # runs it — or, for a command no check runs, its words' run in the
         # environment its CI declares: kept where every runner of it reads
-        # one (DESIGN §8 *One record per check and commit*, *A command's
+        # one (DESIGN §8 *One record per check and tree*, *A command's
         # result on a commit is one record, whoever ran it*).
         took = round(time.monotonic() - t0, 3)
-        _ci_remember(st, sha, {record_id: {
+        _ci_remember(st, await _ci_tree(st, sha), {record_id: {
             "rc": rc, "passed": bool(run["passed"]), "dirty": run["dirty"],
             "timed_out": False, "killed": run.get("killed"),
             "duration_sec": took, "wall_sec": took}}, "item-commands")
@@ -95108,23 +95132,25 @@ def _redrive_ci_files(u: dict, files: Iterable[str]) -> list[str]:
 
 
 def _redrive_checks_read(st: "State", caps: dict, notes: list[dict],
-                         head: str, touched: list[str]) -> dict[str, dict]:
-    """What the kept measurement of commit `head` (`ci_parity.measured`,
-    `_ci_remembered`) reads of each `ci_check` note's check in `notes`, by
-    note key: `{green, diagnostics}` — green a gate that passed, a
+                         head_tree: str, touched: list[str]
+                         ) -> dict[str, dict]:
+    """What the kept measurement of `head_tree`, the tree of the group's
+    start (`ci_parity.measured`, `_ci_remembered`, `_ci_tree`), reads of
+    each `ci_check` note's check in `notes`, by note key: `{green,
+    diagnostics}` — green a gate that passed, a
     diagnostic ratchet with no key new since the base in `touched`, a
     coverage ratchet with no threshold firing; `diagnostics` every located
     key (`"file\\ttext"`, under the check's cwd) of a red gate
     (`gate_diagnostics`) or every new key of a diagnostic ratchet, sorted,
-    else []. A note with no kept measurement of `head` is absent: nothing
-    is run here. `touched` is base..`head`'s paths."""
+    else []. A note with no kept measurement of `head_tree` is absent:
+    nothing is run here. `touched` is the paths base..the start changed."""
     recs = {r["id"]: r for r in _ci_gating_recs(st)}
     eps = float(caps.get("ci_coverage_epsilon_pct",
                          DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
     out: dict[str, dict] = {}
     for n in notes:
         r = recs.get(n.get("id")) if n.get("kind") == "ci_check" else None
-        raw = _ci_remembered(st, head, [r]) if r else None
+        raw = _ci_remembered(st, head_tree, [r]) if r else None
         got = (raw or {}).get(r["id"]) if r else None
         if not isinstance(got, dict):
             continue
@@ -95152,13 +95178,14 @@ def _redrive_checks_read(st: "State", caps: dict, notes: list[dict],
 
 
 def _redrive_checks_cleared(st: "State", caps: dict, notes: list[dict],
-                            head: str, touched: list[str]) -> set[str]:
+                            head_tree: str, touched: list[str]) -> set[str]:
     """The keys of the `ci_check` notes in `notes` whose check the kept
-    measurement of commit `head` reads green (`_redrive_checks_read`), so
-    no group starting from `head` is handed them (DESIGN §8 *Delivery
-    re-drive* rule 3). No kept measurement clears nothing: nothing is run
-    here. `touched` is base..`head`'s paths."""
-    return {k for k, v in _redrive_checks_read(st, caps, notes, head,
+    measurement of `head_tree`, the tree of the group's start, reads green
+    (`_redrive_checks_read`), so no group starting there is handed them
+    (DESIGN §8 *Delivery re-drive* rule 3). No kept measurement clears
+    nothing: nothing is run here. `touched` is the paths base..the start
+    changed."""
+    return {k for k, v in _redrive_checks_read(st, caps, notes, head_tree,
                                                touched).items()
             if v["green"]}
 
@@ -112214,12 +112241,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     touched = (await _ci_touched(staging, base_ci, at)
                                if any(n.get("why") != "red" for n in gchecks)
                                else [])
+                    at_tree = await _ci_tree(st, at)
                     cleared = (_redrive_checks_cleared(
-                        st, caps, gchecks, at, touched) if at else set())
+                        st, caps, gchecks, at_tree, touched)
+                        if at_tree else set())
                     readings = (_redrive_checks_read(
                         st, caps, [n for n in gchecks
-                                   if n["key"] not in cleared], at, touched)
-                        if at else {})
+                                   if n["key"] not in cleared], at_tree,
+                        touched) if at_tree else {})
                     # A check located only in tests the run added, each of
                     # its diagnostics already handed to a group whose worker
                     # ran: no change a group may keep can close it, so it is
@@ -117708,12 +117737,13 @@ _SETTLE_COMMAND_LOCKS: ("weakref.WeakKeyDictionary[asyncio.AbstractEventLoop,"
     weakref.WeakKeyDictionary())
 
 
-def _settle_command_lock(st: "State", sha: str, key: str) -> asyncio.Lock:
+def _settle_command_lock(st: "State", tree: str, key: str) -> asyncio.Lock:
     """The lock a settle holds while it reads, runs, confirms and records
-    command `key` on commit `sha`, so a settle that waited reads what the
-    one before it recorded. Call from a coroutine."""
+    command `key` on a commit whose tree is `tree` (`_ci_tree`), so a settle
+    that waited reads what the one before it recorded. Call from a
+    coroutine."""
     table = _SETTLE_COMMAND_LOCKS.setdefault(asyncio.get_running_loop(), {})
-    return table.setdefault((str(st.run_dir), sha, key), asyncio.Lock())
+    return table.setdefault((str(st.run_dir), tree, key), asyncio.Lock())
 
 
 def _settle_run_measured(run: dict) -> bool:
@@ -117745,8 +117775,9 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     command its cgroup killed at the measured ceiling is
     `environment_limit`.
 
-    The commit's one record is read first and written after (DESIGN §8 *A
-    command's result on a commit is one record, whoever ran it*): an argv
+    The one record of the commit's tree is read first and written after
+    (DESIGN §8 *A command's result on a commit is one record, whoever ran
+    it*, *One record per check and tree*): an argv
     whose kept result there (`_command_record_id`) is green and left the
     tracked tree unchanged is not run, nor one whose red a settle's B*
     confirmed there (`confirmed_red`); one that is a merge check runs that
@@ -117902,15 +117933,18 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                 env = _ci_argv_env(st, argv, blt)
                 key = await _off_loop(_command_record_id, st, argv, env)
                 sha = str(record["sha"] or "")
-                # One settle at a time measures this command on this commit;
+                # The commit is the subtask tree's own: its tree is read
+                # there.
+                rtree = await _ci_tree(st, sha, worktree) if sha else ""
+                # One settle at a time measures this command on this tree;
                 # the record is read inside the lock, so a settle that
                 # waited reads what the one before it kept (DESIGN §8 *A
                 # settle's confirmed red is the command's result on its
-                # commit, and one settle measures it*). With no commit
+                # commit, and one settle measures it*). With no tree
                 # nothing is kept, so there is nothing to wait for.
-                async with (_settle_command_lock(st, sha, key) if sha
+                async with (_settle_command_lock(st, rtree, key) if rtree
                             else contextlib.nullcontext()):
-                    got = _ci_recorded_results(st, sha).get(key)
+                    got = _ci_recorded_results(st, rtree).get(key)
                     if (isinstance(got, dict) and got.get("passed") is True
                             and not got.get("dirty")
                             and _ci_run_unmeasured(got) is None):
@@ -118001,7 +118035,7 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                              "--porcelain", "--untracked-files=no"],
                             cwd=worktree)
                         if post.returncode == 0 and not post.stdout.strip():
-                            _ci_remember(st, sha, {key: {
+                            _ci_remember(st, rtree, {key: {
                                 "rc": 0, "passed": True, "dirty": False,
                                 "timed_out": False, "killed": None,
                                 "duration_sec": first_sec,
@@ -118059,8 +118093,8 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                                 ["git", *_tree_git_args(worktree), "status",
                                  "--porcelain", "--untracked-files=no"],
                                 cwd=worktree)
-                            had = _ci_recorded_results(st, sha).get(key)
-                            _ci_remember(st, sha, {key: {
+                            had = _ci_recorded_results(st, rtree).get(key)
+                            _ci_remember(st, rtree, {key: {
                                 **(had if isinstance(had, dict)
                                    and had.get("passed") is False else {}),
                                 "rc": cmd["rc"], "passed": False,

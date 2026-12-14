@@ -118,7 +118,8 @@ def test_a_check_an_earlier_group_turned_green_is_not_handed_on(
     assert CI_NOTE in w.calls[0]["prompt"]
     assert "lint.py src/a.ts" in w.calls[0]["prompt"]
     assert g0["ratchet"]["merge_checks"]["broke"] == []
-    memo = w.st.data["ci_parity"]["measured"][g0["post_sha"]]
+    memo = w.st.data["ci_parity"]["measured"][_git(
+        w.staging, "rev-parse", f"{g0['post_sha']}^{{tree}}")]
     assert memo["results"]["lint"]["passed"] is True
     # Group 1 is driven on its own item, without the check.
     assert g1["checks_cleared"] == ["lint"]
@@ -161,7 +162,8 @@ def test_a_check_no_group_turned_green_still_reaches_every_group(
     g0, g1 = rec["rounds"][0]["groups"]
     assert not g0.get("rolled_back")
     assert g0["ratchet"]["merge_checks"]["pre_existing"] == ["lint"]
-    memo = w.st.data["ci_parity"]["measured"][g0["post_sha"]]
+    memo = w.st.data["ci_parity"]["measured"][_git(
+        w.staging, "rev-parse", f"{g0['post_sha']}^{{tree}}")]
     assert memo["results"]["lint"]["passed"] is False
     assert "checks_cleared" not in g1
     assert g1["notes"] == ["ci_check"]
@@ -215,6 +217,6 @@ def test_a_check_is_cleared_only_by_a_measurement_reading_it_green(
     got = leerie._redrive_checks_cleared(
         st, dict(leerie.DEFAULT_CAPS), [note], "h" * 40, ["src/a.ts"])
     assert got == ({note["key"]} if cleared else set())
-    # Another commit's measurement never clears it.
+    # Another tree's measurement never clears it.
     assert leerie._redrive_checks_cleared(
         st, dict(leerie.DEFAULT_CAPS), [note], "c" * 40, ["src/a.ts"]) == set()

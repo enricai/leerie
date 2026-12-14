@@ -7,7 +7,10 @@ ratchets, and no verdict when the round's commit has no tree.
 Executed on the real function and its real readers (`_ci_coverage_fired`,
 `_ci_remembered`, `_ci_remember`, `State`); only the process boundary is
 stubbed — the pool tree (`_ci_worktree`), the install (`_ci_prepare`), the
-checks' runs (`_ci_measure`) and `git diff --name-only` (`_ci_touched`).
+checks' runs (`_ci_measure`), `git diff --name-only` (`_ci_touched`) and
+`git rev-parse <commit>^{tree}` (`_ci_tree`: each commit names a tree of its
+own, `TREE`, which is what the record is keyed by, DESIGN §8 *One record per
+check and tree*).
 """
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ import asyncio
 import pytest
 
 PRE, POST, BASE = "1" * 40, "2" * 40, "0" * 40
+TREE = {PRE: "a" * 40, POST: "b" * 40, BASE: "c" * 40}
 GLOB = "src/billing/**"
 COV = {"id": "cov", "kind": "test", "selected": True, "ratchet": "coverage",
        "argv": ["run-coverage"], "cwd": ".",
@@ -28,7 +32,7 @@ def _st(leerie, tmp_path, remembered: dict | None = None):
     st = leerie.State(tmp_path / "s", "r", repo_root=tmp_path)
     st.data["ci_parity"] = {"base_sha": BASE, "checks": [dict(COV)]}
     if remembered is not None:
-        leerie._ci_remember(st, PRE, remembered, "earlier round")
+        leerie._ci_remember(st, TREE[PRE], remembered, "earlier round")
     return st
 
 
@@ -58,11 +62,15 @@ def _boundary(leerie, monkeypatch, tmp_path, pcts: dict[str, float],
 
     def release(e):
         seen["released"].append(e["name"])
+
+    async def tree_of(_st, sha, where=None):
+        return TREE[sha]
     monkeypatch.setattr(leerie, "_ci_worktree", worktree)
     monkeypatch.setattr(leerie, "_ci_prepare", prepare)
     monkeypatch.setattr(leerie, "_ci_measure", measure)
     monkeypatch.setattr(leerie, "_ci_touched", touched)
     monkeypatch.setattr(leerie, "_release_measurement_tree", release)
+    monkeypatch.setattr(leerie, "_ci_tree", tree_of)
     return seen
 
 
@@ -111,7 +119,7 @@ def test_an_unremembered_start_is_measured_in_its_own_tree(
                                 ("ci-round-pre", "r1g1-pre")]
     assert [b["id"] for b in out["broke"]] == ["cov"]
     # The commit's measurement is kept for the next round.
-    kept = st.data["ci_parity"]["measured"][POST]["results"]["cov"]
+    kept = st.data["ci_parity"]["measured"][TREE[POST]]["results"]["cov"]
     assert kept["coverage"] == {f"{GLOB}|lines": 80.0}
 
 

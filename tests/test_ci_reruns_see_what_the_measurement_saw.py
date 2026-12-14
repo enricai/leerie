@@ -101,7 +101,9 @@ def test_every_check_red_the_dependent_one_is_the_rounds_too(
     w = _world(leerie, tmp_path, monkeypatch)
     _pre, _post, mc = _round(leerie, w, "export const a = 1; // BAD_TYPE\n")
     durs = {i: r["duration_sec"] for i, r in
-            w.st.data["ci_parity"]["measured"][_post]["results"].items()}
+            w.st.data["ci_parity"]["measured"][
+                _git(w.staging, "rev-parse", f"{_post}^{{tree}}")]
+            ["results"].items()}
     # The shape that broke: shortest first puts the smoke check ahead of the
     # build it reads.
     assert durs["smoke-load-dist"] < durs["build"]

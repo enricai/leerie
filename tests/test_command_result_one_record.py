@@ -77,7 +77,12 @@ def _spy_runs(env, monkeypatch):  # noqa: F811
 
 
 def _results(env, sha):  # noqa: F811
-    return env["leerie"]._ci_recorded_results(env["st"], sha)
+    """The record of the tree `sha` names (DESIGN §8 *One record per check
+    and tree*)."""
+    tree = subprocess.run(["git", "rev-parse", f"{sha}^{{tree}}"],
+                          cwd=env["staging"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    return env["leerie"]._ci_recorded_results(env["st"], tree)
 
 
 def test_a_settles_pass_is_read_by_the_item_commands_on_its_commit(

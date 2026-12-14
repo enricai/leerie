@@ -1652,6 +1652,16 @@ def worker_exit(tree) -> None:
     _WORKER_EXIT_MODULE._take_tree_branch(tree)
 
 
+def run_repo_copy_of(leerie, st, repo: Path) -> Path:
+    """The run's own repository (`_run_repo_path`) as a bare copy of the
+    test's `repo`, so a commit of it resolves there as a run's commits do
+    (DESIGN §6 *The run's own repository*): for a test that builds a state
+    by hand and reads what leerie keys by a commit's tree (`_ci_tree`)."""
+    dest = leerie._run_repo_path(st.run_dir)
+    run_git_out(repo, "clone", "-q", "--bare", str(repo), str(dest))
+    return dest
+
+
 def relocate_into_run_repo(leerie, st) -> Path:
     """Turn a hand-built pre-change layout into the run's own repository
     (DESIGN §6 *The run's own repository*): for a test that committed the

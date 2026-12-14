@@ -21,6 +21,7 @@ import subprocess
 
 import pytest
 
+from tests.conftest import run_repo_copy_of
 from tests.stub_helpers import (_delivery_tree, _judge_verdict,
                                 _prompt_checklists)
 from tests.test_requirement_coverage import EFFORTS, MODELS, _repo, _state
@@ -70,6 +71,9 @@ def _setup(leerie, tmp_path, monkeypatch, *, contained=None, data=None):
                 requirement_coverage={"spans": [{"id": "S1",
                                                  "parent": None}]},
                 **(data or {}))
+    # The run's own repository holds the commit, as in a run: the record
+    # is read by its tree (`_ci_tree`).
+    run_repo_copy_of(leerie, st, repo)
     prompts: list[str] = []
     runs: list[list[str]] = []
 
@@ -105,6 +109,12 @@ def _setup(leerie, tmp_path, monkeypatch, *, contained=None, data=None):
     monkeypatch.setattr(leerie, "_release_measurement_tree", _give_back)
     monkeypatch.setattr(leerie, "_ci_prepare", prepare)
     return st, repo, head, prompts, runs
+
+
+def _tree(repo, sha: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse",
+                           f"{sha}^{{tree}}"], capture_output=True, text=True,
+                          check=True).stdout.strip()
 
 
 def _judge(leerie, st, repo, items):
@@ -167,7 +177,8 @@ def test_leeries_own_measurement_of_the_same_argv_is_reused(
     st.data["ci_parity"] = {
         "checks": [{"id": "typecheck", "selected": True, "gate": "plain",
                     "argv": ["make", "typecheck"]}],
-        "measured": {head: {"label": "the final pass", "results": {
+        "measured": {_tree(repo, head): {"label": "the final pass",
+                                         "results": {
             "typecheck": {"rc": 0, "passed": True, "timed_out": False}}}}}
     st.save()
     item = {"item": "`make typecheck` passes", "span": "S1",

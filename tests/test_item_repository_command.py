@@ -213,11 +213,14 @@ def test_a_merge_check_item_is_that_checks_measurement_in_its_directory(
         leerie, tmp_path, monkeypatch):
     """#1116: the item quotes no command; the check whose argv and directory
     the typed command is settles it from its own record on the commit."""
-    def data(head):
+    def data(repo, head):
+        # The record of the commit's tree (DESIGN §8 *One record per check
+        # and tree*).
         return {"ci_parity": {
             "checks": [{**LINT, "id": "lint-root", "cwd": "."},
                        {**LINT, "id": "lint-worker", "cwd": "worker"}],
-            "measured": {head: {"label": "the final pass", "results": {
+            "measured": {_git(repo, "rev-parse", f"{head}^{{tree}}"): {
+                "label": "the final pass", "results": {
                 "lint-root": {"rc": 0, "passed": True, "timed_out": False},
                 "lint-worker": {"rc": 2, "passed": False,
                                 "timed_out": False}}}}}}
@@ -225,7 +228,7 @@ def test_a_merge_check_item_is_that_checks_measurement_in_its_directory(
                           "command": "make lint", "command_dir": "worker"}}
     st, repo, head, calls = _setup(leerie, tmp_path, monkeypatch,
                                    kinds=kinds)
-    st.data.update(data(head))
+    st.data.update(data(repo, head))
     unmet, routing, _d = _read(leerie, st, repo)
     assert routing["commands"] == [{"item_index": 0, "command": "make lint",
                                     "met": False, "rc": 2,

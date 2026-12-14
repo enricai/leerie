@@ -146,7 +146,9 @@ def test_a_round_with_an_unmeasured_side_breaks_nothing_and_says_so(
         st, env["caps"], env["staging"], pre, post, label="r1g1"))
     assert out["ratchets_unmeasured"] == ["lint"]
     assert out["broke"] == []
-    kept = st.data["ci_parity"]["measured"][post]["results"]["lint"]
+    # The record is the tree's (`_ci_tree`).
+    tree = _git(env["staging"], "rev-parse", f"{post}^{{tree}}").strip()
+    kept = st.data["ci_parity"]["measured"][tree]["results"]["lint"]
     assert kept["strict_unmeasured"] == (
         "exit 127: the command could not be found or run")
     assert "diagnostics" not in kept
