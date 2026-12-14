@@ -43,7 +43,7 @@ def test_starts_leeries_agent():
 
 @pytest.mark.skipif(shutil.which("ssh-agent") is None,
                     reason="needs OpenSSH's ssh-agent")
-def test_a_leaked_agent_fails_the_session_whatever_xdg_cache_home_held():
+def test_a_leaked_agent_fails_the_session_whatever_xdg_cache_home_held(short_dir):
     outside = Path(tempfile.mkdtemp(prefix="x"))
     work = Path(tempfile.mkdtemp(prefix="g"))
     try:
@@ -53,6 +53,10 @@ def test_a_leaked_agent_fails_the_session_whatever_xdg_cache_home_held():
                if not k.startswith(("PYTEST_", "XDG_"))}
         env["XDG_CACHE_HOME"] = str(outside)
         env["PYTHONPATH"] = str(REPO_ROOT)
+        # The child session's HOME, and so the agent's socket beneath it, is
+        # made under TMPDIR: under a long one the socket passed `sun_path`,
+        # the agent never bound and nothing leaked to catch (#1242).
+        env["TMPDIR"] = str(short_dir)
         r = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-s",
              "-p", "no:cacheprovider", "-p", "no:xdist",

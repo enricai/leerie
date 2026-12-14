@@ -12,7 +12,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from tests.conftest import run_bash
+from tests.conftest import path_without, run_bash
 from tests.fly_stub import make_fake_flyctl
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -167,14 +167,14 @@ def test_fetch_branch_fails_without_user_repo():
     assert "USER_REPO" in result.stderr
 
 
-def test_fetch_branch_fails_when_flyctl_missing():
+def test_fetch_branch_fails_when_flyctl_missing(tmp_path):
     """fetch_branch returns 1 with an actionable error when flyctl is absent."""
     result = run_bash(
         f"source {FETCH_SH}; fetch_branch",
         env={
             "LEERIE_MACHINE_ID": "test-machine-001",
             "USER_REPO": "/tmp",
-            "PATH": "/usr/bin:/bin",  # no flyctl here
+            "PATH": path_without(tmp_path / "p", "flyctl"),
         },
     )
     assert result.returncode != 0

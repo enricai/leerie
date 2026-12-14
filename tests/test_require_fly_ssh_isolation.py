@@ -15,7 +15,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import uuid
 from pathlib import Path
 
 import pytest
@@ -28,25 +27,18 @@ LIB_SH = REPO_ROOT / "scripts" / "remote" / "lib.sh"
 
 
 @pytest.fixture
-def short_home():
-    """Provide a HOME path short enough for Unix-socket sun_path on
-    macOS (104 bytes). Pytest's default tmp_path is under
-    /private/var/folders/... which often exceeds the limit when an
-    ssh-agent socket path is built underneath it; use /tmp directly.
-    """
-    home = Path("/tmp") / f"leerie-test-{uuid.uuid4().hex[:8]}"
-    home.mkdir(parents=True, exist_ok=False)
+def short_home(short_dir):
+    """A HOME the agent's socket path fits beneath (`short_dir`)."""
     try:
-        yield home
+        yield short_dir
     finally:
         # Stop, by PID, every agent this test started under this unique
-        # HOME, then remove the tree. `_leerie_fly_agent_ensure` spawns
-        # `ssh-agent -a <HOME>/.cache/leerie/agent/ssh-agent.sock`, which
-        # daemonizes and reparents away from the test, so nothing else stops
-        # it. Matched by argv under the per-test HOME, not by pattern on
+        # HOME, before `short_dir` removes the tree. `_leerie_fly_agent_ensure`
+        # spawns `ssh-agent -a <HOME>/.cache/leerie/agent/ssh-agent.sock`,
+        # which daemonizes and reparents away from the test, so nothing else
+        # stops it. Matched by argv under the per-test HOME, not by pattern on
         # every process's command line (`pkill -f`).
-        stop_ssh_agents_under(home)
-        shutil.rmtree(home, ignore_errors=True)
+        stop_ssh_agents_under(short_dir)
 
 
 def _run_bash_isolated(

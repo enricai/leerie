@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 
 import pytest
-from tests.conftest import LOG_SH_SOURCE, run_git_cwd_first_stdout
+from tests.conftest import LOG_SH_SOURCE, path_without, run_git_cwd_first_stdout
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -111,30 +111,6 @@ def _run(install, version="0.9.100", repo=None, path=None):
         env["PATH"] = path
     return subprocess.run(["bash", str(script)], capture_output=True,
                           text=True, timeout=120, env=env)
-
-
-def _path_without(tmp_path: Path, *binaries: str) -> str:
-    """A synthetic PATH dir symlinking every real PATH entry except
-    `binaries` — removing whole directories (as CLAUDE.md's PATH-stripping
-    convention does for `claude`) is unsafe here since `bash` itself often
-    shares a directory with `git` (e.g. /usr/bin), which would break the
-    harness rather than exercise the guard's missing-binary fallback."""
-    bindir = tmp_path / ("bin-without-" + "-".join(binaries))
-    bindir.mkdir(exist_ok=True)
-    for d in os.environ.get("PATH", "").split(":"):
-        p = Path(d)
-        if not p.is_dir():
-            continue
-        for entry in p.iterdir():
-            if entry.name in binaries:
-                continue
-            link = bindir / entry.name
-            if not link.exists():
-                try:
-                    link.symlink_to(entry)
-                except OSError:
-                    pass
-    return str(bindir)
 
 
 # --------------------------------------------------------------------- #
@@ -267,7 +243,7 @@ def test_guard_is_invoked_by_the_launcher():
 def test_silent_when_git_is_not_on_path(install, tmp_path):
     """The `command -v git` guard at the top must exit cleanly with no git
     binary at all, rather than crashing on the first `git -C ...` call."""
-    path = _path_without(tmp_path, "git")
+    path = path_without(tmp_path / "p", "git")
     r = _run(install, path=path)
     assert r.returncode == 0
     assert "behind" not in r.stderr
@@ -293,7 +269,7 @@ def test_falls_back_to_unknown_version_when_upstream_manifest_is_missing(install
 def test_fetch_still_runs_without_a_timeout_binary(install, tmp_path):
     """Without `timeout` on PATH (stock BSD/macOS), the guard must fall back
     to an unbounded `git fetch` rather than skipping the fetch outright."""
-    path = _path_without(tmp_path, "timeout")
+    path = path_without(tmp_path / "p", "timeout")
     r = _run(install, path=path)
     assert "behind" in r.stderr
     assert "0.9.100" in r.stderr and "0.9.102" in r.stderr

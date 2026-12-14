@@ -20,6 +20,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from tests.conftest import path_without
 from tests.ec2_stub import make_sts_only_stub_aws
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -38,14 +39,13 @@ def _stub_aws(aws_dir: Path, *, identity_succeeds: bool = True) -> Path:
 
 
 def _run_require_aws(env: dict, *, aws_dir: Path | None = None,
+                      path: str | None = None,
                       cwd: Path | None = None) -> subprocess.CompletedProcess:
+    """`aws_dir`'s stub first on PATH, or `path` (`path_without(..., "aws")`:
+    no `aws` at all) as the whole PATH."""
     base_env = {k: v for k, v in os.environ.items()}
-    if aws_dir is not None:
-        base_env["PATH"] = f"{aws_dir}:{base_env.get('PATH', '')}"
-    else:
-        # Simulate `aws` being entirely absent from PATH: strip to a
-        # minimal, aws-free bin set (bash/env/coreutils only).
-        base_env["PATH"] = "/usr/bin:/bin"
+    base_env["PATH"] = (f"{aws_dir}:{base_env.get('PATH', '')}"
+                        if aws_dir is not None else path)
     base_env.update(env)
     script = f"source {LOG_SH}; source {EC2_LIB_SH}; require_aws"
     return subprocess.run(
@@ -72,8 +72,9 @@ def test_require_aws_succeeds_when_aws_present_and_authenticated(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_require_aws_fails_with_install_hint_when_aws_absent():
-    result = _run_require_aws({"USER_REPO": "/tmp/repo"})
+def test_require_aws_fails_with_install_hint_when_aws_absent(tmp_path):
+    result = _run_require_aws({"USER_REPO": "/tmp/repo"},
+                              path=path_without(tmp_path / "p", "aws"))
 
     assert result.returncode != 0
     combined = result.stdout + result.stderr
@@ -222,7 +223,8 @@ def test_unreachable_egress_lookup_names_ssh_cidr_override(tmp_path):
 
 
 def test_missing_aws_cli_and_bad_credentials_messages_differ(tmp_path):
-    missing = _run_require_aws({"USER_REPO": "/tmp/repo"})
+    missing = _run_require_aws({"USER_REPO": "/tmp/repo"},
+                               path=path_without(tmp_path / "p", "aws"))
     aws_dir = tmp_path / "bin"
     aws_dir.mkdir()
     _stub_aws(aws_dir, identity_succeeds=False)

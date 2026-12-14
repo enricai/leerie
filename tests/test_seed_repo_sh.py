@@ -36,7 +36,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from tests.conftest import run_bash
+from tests.conftest import path_without, run_bash
 
 from tests.stub_helpers import _make_stub_ssh_agent, _make_stub_timeout
 
@@ -183,7 +183,7 @@ def test_seed_repo_fails_without_user_repo():
     assert "USER_REPO" in result.stderr
 
 
-def test_seed_repo_fails_when_flyctl_missing():
+def test_seed_repo_fails_when_flyctl_missing(tmp_path):
     """seed_repo returns 1 with an actionable error when flyctl is absent.
 
     `LEERIE_NONINTERACTIVE=1` is what keeps this test's premise true. Without
@@ -207,7 +207,7 @@ def test_seed_repo_fails_when_flyctl_missing():
         env={
             "LEERIE_MACHINE_ID": "test-machine-001",
             "USER_REPO": "/tmp",
-            "PATH": "/usr/bin:/bin",  # no flyctl here
+            "PATH": path_without(tmp_path / "p", "flyctl"),
             # Take require_flyctl's hint arm, never its installing one.
             "LEERIE_NONINTERACTIVE": "1",
         },

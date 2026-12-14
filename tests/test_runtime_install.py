@@ -26,6 +26,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests.conftest import path_without
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_INSTALL = REPO_ROOT / "scripts" / "runtime-install.sh"
 INSTALL_SH = REPO_ROOT / "scripts" / "install.sh"
@@ -133,34 +135,31 @@ def test_rootless_setup_puts_buildkitd_on_path(tmp_path) -> None:
     # ~/.local/bin so buildkitd resolves regardless of the caller's PATH.
     #
     # This runs the REAL (non-dry-run) helper with a buildkitd stub in a fake
-    # ~/.local/bin that is deliberately absent from the base PATH, and stubs the
-    # setuptool to record whether buildkitd resolved at call time.
+    # ~/.local/bin that is deliberately absent from the base PATH. Every
+    # command the helper runs goes through `_runtime_run`, so the test
+    # replaces that one function: it records, under the PATH the helper set,
+    # whether buildkitd resolves when a setuptool command would run, and runs
+    # nothing. The setuptool is never looked up on PATH: the helper prepends
+    # /usr/local/bin, so a host's real copy there was found ahead of any stub
+    # and the verdict was the host's (#1242).
     home = tmp_path
     (home / ".local" / "bin").mkdir(parents=True)
     (home / ".local" / "bin" / "buildkitd").write_text("#!/bin/sh\necho buildkitd\n")
     (home / ".local" / "bin" / "buildkitd").chmod(0o755)
-    marker = tmp_path / "resolved.txt"
-    # Stub the setuptool as a REAL executable on a dedicated stub dir (not a
-    # bash function) so the `env CONTAINERD_NAMESPACE=default …
-    # containerd-rootless-setuptool.sh` call — which does a PATH lookup and
-    # can't see shell functions — resolves it, exactly as production's
-    # /usr/local/bin copy would. It records whether buildkitd is on PATH at
-    # call time. sudo (loginctl) is stubbed the same way.
-    stub = tmp_path / "stub"
-    stub.mkdir()
-    (stub / "containerd-rootless-setuptool.sh").write_text(
-        f'#!/bin/sh\nif command -v buildkitd >/dev/null 2>&1; then\n'
-        f'  echo resolved >> "{marker}"\nelse\n  echo missing >> "{marker}"\nfi\n'
-    )
-    (stub / "containerd-rootless-setuptool.sh").chmod(0o755)
-    (stub / "sudo").write_text('#!/bin/sh\nexec "$@"\n')  # loginctl → no-op-ish
-    (stub / "sudo").chmod(0o755)
-    (stub / "loginctl").write_text("#!/bin/sh\nexit 0\n")
-    (stub / "loginctl").chmod(0o755)
     script = f"""
       set -u
       . "{RUNTIME_INSTALL}"
       DRY_RUN=false
+      _runtime_run() {{
+        case " $* " in
+          *" containerd-rootless-setuptool.sh "*)
+            if command -v buildkitd >/dev/null 2>&1; then
+              echo "resolved: $*"
+            else
+              echo "missing: $*"
+            fi ;;
+        esac
+      }}
       _runtime_linux_rootless_setup
       echo "__rc=$?"
     """
@@ -168,18 +167,19 @@ def test_rootless_setup_puts_buildkitd_on_path(tmp_path) -> None:
         ["bash", "-c", script],
         capture_output=True,
         text=True,
-        # Base PATH has the stub dir + system dirs, but deliberately EXCLUDES
-        # ~/.local/bin — the production trap the fix must overcome.
-        env={"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(home)},
+        # The base PATH deliberately EXCLUDES ~/.local/bin — the production
+        # trap the fix must overcome.
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
     )
     assert "__rc=0" in r.stdout, f"rootless_setup should succeed:\n{r.stdout}\n{r.stderr}"
-    recorded = marker.read_text() if marker.exists() else ""
-    # The setuptool ran (at least once) and saw buildkitd resolvable — never
-    # "missing", which is the exit-1 production failure.
-    assert "resolved" in recorded, f"buildkitd did not resolve on PATH: {recorded!r}"
-    assert "missing" not in recorded, (
-        f"buildkitd was missing from PATH at setuptool call — the exit-1 bug: {recorded!r}"
-    )
+    calls = [l for l in r.stdout.splitlines() if l.startswith(("resolved:", "missing:"))]
+    # Both setuptool steps ran with buildkitd resolvable — never "missing",
+    # which is the exit-1 production failure.
+    assert calls == [
+        "resolved: containerd-rootless-setuptool.sh install",
+        "resolved: env CONTAINERD_NAMESPACE=default "
+        "containerd-rootless-setuptool.sh install-buildkit-containerd",
+    ], r.stdout
 
 
 def test_fedora_falls_back_to_docs_hint_not_autoinstall() -> None:
@@ -236,26 +236,20 @@ def test_version_constants_pinned() -> None:
 # ---------------------------------------------------------------------------
 # Harness: extract the preflight section is impractical (it depends on many
 # helpers), so instead drive the real install.sh under --dry-run with git and
-# curl stubbed as present and claude stubbed as ABSENT, and observe whether
+# curl present and claude ABSENT (`path_without`), and observe whether
 # the claude installer is invoked. We stub `install_claude`'s side-effect by
 # putting a fake `claude.ai` unreachable behind --dry-run: under --dry-run the
 # `run` helper only prints the command, so we assert on that printed line.
-def _run_install_preflight(no_claude_install_env: str | None) -> subprocess.CompletedProcess:
-    # Build a PATH with stub git+curl present and claude absent. The stubs
-    # live in a temp dir created inside the bash script itself.
-    env = {"PATH": "/usr/bin:/bin", "HOME": "/home/tester"}
+def _run_install_preflight(tmp_path: Path,
+                           no_claude_install_env: str | None) -> subprocess.CompletedProcess:
+    # git + curl present (the real ones are fine); claude absent from PATH,
+    # whichever directory the host keeps it in.
+    env = {"PATH": path_without(tmp_path / "p", "claude"), "HOME": "/home/tester"}
     if no_claude_install_env is not None:
         env["LEERIE_NO_CLAUDE_INSTALL"] = no_claude_install_env
+    # Run install.sh in --dry-run so nothing is actually installed. We only
+    # care about preflight output, so capture up to the runtime phase.
     script = f"""
-      set -eu
-      stub=$(mktemp -d)
-      # git + curl present (real ones are fine); claude absent from PATH.
-      ln -s "$(command -v git)"  "$stub/git"
-      ln -s "$(command -v curl)" "$stub/curl"
-      export PATH="$stub:/usr/bin:/bin"
-      # Run install.sh in --dry-run so nothing is actually installed; it
-      # exits after preflight only if we make later steps no-op. We only care
-      # about preflight output, so capture up to the runtime phase.
       bash "{INSTALL_SH}" --dry-run 2>&1 | sed -n '1,60p' || true
     """
     return subprocess.run(
@@ -263,8 +257,8 @@ def _run_install_preflight(no_claude_install_env: str | None) -> subprocess.Comp
     )
 
 
-def test_claude_autoinstall_invoked_when_missing_and_optout_off() -> None:
-    r = _run_install_preflight(no_claude_install_env=None)
+def test_claude_autoinstall_invoked_when_missing_and_optout_off(tmp_path) -> None:
+    r = _run_install_preflight(tmp_path, no_claude_install_env=None)
     # Under --dry-run the `run` helper prints the command; the claude
     # installer line must appear (auto-install fired), not the manual hint.
     assert "https://claude.ai/install.sh" in r.stdout, (
@@ -272,8 +266,8 @@ def test_claude_autoinstall_invoked_when_missing_and_optout_off() -> None:
     )
 
 
-def test_claude_autoinstall_skipped_with_optout() -> None:
-    r = _run_install_preflight(no_claude_install_env="1")
+def test_claude_autoinstall_skipped_with_optout(tmp_path) -> None:
+    r = _run_install_preflight(tmp_path, no_claude_install_env="1")
     # With opt-out, the installer must NOT run; the manual hint must show and
     # preflight must fail (exit 1 path — surfaced as the missing hint).
     assert "https://claude.ai/install.sh" not in r.stdout, (
