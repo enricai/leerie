@@ -53824,14 +53824,13 @@ def _budget_unsettled_why(verdict: dict, unsettled: list[str]) -> str:
     """Why B* left each of `unsettled` (IDs or check ids of `verdict`)
     unsettled, and the budget in seconds, for an unmeasured reason
     (`_unmeasured_on_shipping_tree`). What happened, not a guess:
-    `sized_out` ones are "never rerun within the budget"; when the budget
-    ran out (`budget_exhausted`) or fewer pairs ran than required, every
-    other one is "cut short by the budget", whatever the finished pairs
-    said; otherwise a `resource_affected` one is "whose reruns disagreed",
-    or "rerun only under resource pressure" when the pressure gate fired
-    (timed out on a pressure it could read), and the rest are "cut short by
-    the budget", with " under resource pressure" when both the gate fired
-    and the budget cut (DESIGN §9 step 4, *A diff with no base side*)."""
+    `sized_out` ones are "never rerun within the budget"; a
+    `resource_affected` one is "whose reruns disagreed" — B* gives that
+    label only to reruns that differ, budget cut or not (#1182) — or "rerun
+    only under resource pressure" when the pressure gate fired (timed out
+    on a pressure it could read); the rest are "cut short by the budget",
+    with " under resource pressure" when both the gate fired and the budget
+    cut (DESIGN §9 step 4, *A diff with no base side*)."""
     u = set(unsettled)
     sized = len(u & {str(x) for x in verdict.get("sized_out") or []})
     cut = bool(verdict.get("budget_exhausted")) or int(
@@ -53840,8 +53839,7 @@ def _budget_unsettled_why(verdict: dict, unsettled: list[str]) -> str:
     gate = verdict.get("gate")
     gate = gate if isinstance(gate, dict) else {}
     pressure = bool(gate.get("timed_out") and gate.get("readable"))
-    res = 0 if cut else len(u & {
-        str(x) for x in verdict.get("resource_affected") or []})
+    res = len(u & {str(x) for x in verdict.get("resource_affected") or []})
     short = len(u) - sized - res
     parts = ([f"{sized} never rerun within the budget"] if sized else []) + (
         [f"{res} rerun only under resource pressure" if pressure
@@ -64354,31 +64352,31 @@ async def _confirm_new_failures(
     side A a `_SideResult`, whose absent candidates read as
     `absent_on_base` says).
 
-    Paired, an ID is new only if every required pair ran, every final rerun
-    failed it, every base rerun passed it, and every rerun produced a
-    verdict. One that failed every base rerun (each with a verdict) is
-    `pre_existing`; one no rerun produced a verdict for is `no_verdict`;
-    anything else — mixed evidence — is `resource_affected`. With no side A
-    a candidate is `confirmed` only if every required rerun ran, produced a
-    verdict and failed it; `no_verdict` when no rerun produced one;
-    otherwise `resource_affected`. None is a regression but `new` /
-    `confirmed`.
+    A verdict says what the reruns showed of a candidate — every finished
+    rerun and the finished files of a cut one — never what no other verdict
+    claimed (DESIGN §9 *Which failures are new*, step 3).
+    `resource_affected`, the flake label, only when those differ: the base
+    fails it in one and passes it in another, or the final passes it while
+    the base does not fail it every time. Paired, `pre_existing` when the
+    base fails it every time, `new` when the base passes it and the final
+    fails it every time — on all `k` pairs, each with a verdict, or decided
+    on a shortfall (below); with no side A, `confirmed` in place of `new`.
+    Agreed but undecided: `budget_short_unsettled` when the budget cut it,
+    else `no_verdict`. None is a regression but `new` / `confirmed`.
 
     A rerun the budget cut short is not a run (`_rerun_cut_by_budget`): it
     ends the confirm and is not counted. A candidate the budget alone kept
-    short of `k` — every finished rerun agreed with what the caller saw, and
-    no finished file of a cut rerun refuted it — is decided by `observed`,
-    the question the caller asks (step 4):
-    - "pair" (attribution): `new`/`confirmed` and `budget_short` only on at
-      least one finished pair (rerun, with no side A), and — paired — not a
-      discovery find (`intermittent`); else `budget_short_unsettled`;
+    short of `k` whose observations agree is decided — `new`/`confirmed`,
+    or `pre_existing`, either listed in `budget_short` — by `observed`, the
+    question the caller asks (step 4):
+    - "pair" (attribution): decided only on at least one finished pair
+      (rerun, with no side A), and — paired — not a discovery find
+      (`intermittent`); else `budget_short_unsettled`;
     - "asserted" (required behaviour): `confirmed` and `budget_short` even
       with no finished rerun, except a candidate in `needs_rerun` (its own
       observation was a resource signature), which needs one;
     - "unseen": never decided on a shortfall.
-    A budget of 0 or less runs nothing. Paired, a candidate with no
-    finished pair that only a cut rerun measured is `budget_short_unsettled`,
-    never `no_verdict` (something did run).
+    A budget of 0 or less runs nothing.
 
     `stop`: the caller's own reason to stop, checked after each finished
     pair (rerun, with no side A); the verdict is over what ran.
@@ -64436,8 +64434,8 @@ async def _confirm_new_failures(
         final_runs: list[set[str] | None] = list(
             (resume or {}).get("final") or [])
         paused = False
-        # The base side of a pair the budget cut, as far as it finished: it
-        # can only refute `new`, never make a pair.
+        # The base side of a pair the budget cut, as far as it finished: an
+        # observation of the base, never a pair.
         cut_base: set[str] = set()
         cut_final_passed: set[str] = set()
         # The cut pair's base rerun ended with no verdict before the budget
@@ -64499,85 +64497,72 @@ async def _confirm_new_failures(
         runs = base_runs + final_runs
         complete = (len(final_runs) == k
                     and all(r is not None for r in runs))
+        # The budget alone kept the reruns short of `k`: none ended with no
+        # verdict for another reason (DESIGN §9 step 4).
         budget_only = (out["budget_exhausted"] and not cut_pair_no_verdict
                        and all(r is not None for r in runs))
+        yes = "new" if paired else "confirmed"
         for cid in cand:
             final_failed = sum(1 for r in final_runs
                                if r is not None and cid in r)
             final_seen = sum(1 for r in final_runs if r is not None)
-            if not paired:
-                agreed = final_failed == final_seen
-                if complete and agreed:
-                    out["confirmed"].append(cid)
-                elif (budget_only and seen_failing and agreed
-                      and cid not in cut_final_passed
-                      and cid in weak and final_seen == 0):
-                    # Nothing finished, and the caller's own observation is
-                    # not enough on its own (DESIGN §9 *Which failures are
-                    # new*, step 4): unsettled, never confirmed and never a
-                    # pass.
-                    out["budget_short_unsettled"].append(cid)
-                elif (budget_only and seen_failing and agreed
-                      and cid not in cut_final_passed):
-                    # The budget alone stopped the reruns, and every one that
-                    # finished failed it, as the caller's own run did (DESIGN
-                    # §9 *Which failures are new*, step 4).
-                    out["confirmed"].append(cid)
-                    out["budget_short"].append(cid)
-                elif final_seen == 0 and cid not in cut_final_passed:
-                    out["no_verdict"].append(cid)
-                else:
-                    out["resource_affected"].append(cid)
-                continue
             base_failed = sum(1 for r in base_runs
                               if r is not None and cid in r)
             base_seen = sum(1 for r in base_runs if r is not None)
-            out["per_id"][cid] = {"final_failed": final_failed,
-                                  "base_failed": base_failed,
-                                  "final_runs": final_seen,
-                                  "base_runs": base_seen}
-            if complete and final_failed == k and base_failed == 0:
-                out["new"].append(cid)
-            elif (budget_only and final_failed == final_seen
-                  and base_failed == 0 and cid not in cut_base
-                  and cid not in cut_final_passed):
-                # The budget alone stopped the pairs, and every rerun that
-                # finished agreed with what the caller saw (DESIGN §9
-                # *Which failures are new*, step 4). New only on at least
-                # one finished pair: with none there is no base evidence at
-                # all (a scoped or unknown-baseline diff starts from an
-                # empty base list), and a first final observation under
-                # load is mostly a flake (Q9). A discovery find is
-                # intermittent by construction: never new on a shortfall.
-                if seen_failing and final_seen >= 1 and cid not in weak:
-                    out["new"].append(cid)
-                    out["budget_short"].append(cid)
-                else:
-                    out["budget_short_unsettled"].append(cid)
-            elif base_seen == k and base_failed == k:
-                # The base fails it every time: not a flake, and never
-                # reported as one (barnacle 45fa4253: 33 such IDs read as
-                # resource_affected).
-                out["pre_existing"].append(cid)
-            elif (base_seen == 0 and final_seen == 0
-                  and out["budget_exhausted"]
-                  and (cid in cut_base or cid in cut_final_passed)):
-                # Only a cut rerun measured it, and no pair finished: the
-                # budget left it unsettled (DESIGN §9 step 4) — something
-                # ran, so it is not `no_verdict`.
-                out["budget_short_unsettled"].append(cid)
-            elif base_seen == 0 and final_seen == 0:
-                out["no_verdict"].append(cid)
-            else:
+            if paired:
+                out["per_id"][cid] = {"final_failed": final_failed,
+                                      "base_failed": base_failed,
+                                      "final_runs": final_seen,
+                                      "base_runs": base_seen}
+            # What the reruns showed of it: every finished rerun, and the
+            # finished files of the one the budget cut (DESIGN §9 *Which
+            # failures are new*, step 3). The candidate is itself a failing
+            # observation of the final side.
+            base_fails = base_failed + (cid in cut_base)
+            base_passes = base_seen - base_failed
+            final_passes = (final_seen - final_failed
+                            + (cid in cut_final_passed))
+            base_failing = bool(base_fails) and not base_passes
+            # A shortfall is decided only on what the caller's question
+            # allows (step 4): paired, on at least one finished pair and
+            # never for a discovery find; with no side A, a finished rerun
+            # or a candidate whose own observation stands.
+            decides = seen_failing and (
+                final_seen >= 1 and cid not in weak if paired
+                else final_seen >= 1 or cid not in weak)
+            if (base_fails and base_passes) or (final_passes
+                                                and not base_failing):
+                # The reruns disagreed: the flake label, and only then.
                 out["resource_affected"].append(cid)
+            elif base_failing and (base_seen == k
+                                   or (budget_only and decides)):
+                # The base fails it on every rerun that showed it: not the
+                # run's, whatever the final side did (barnacle 45fa4253;
+                # #1182, short of `k` on the pairs the budget allowed).
+                out["pre_existing"].append(cid)
+                if base_seen < k:
+                    out["budget_short"].append(cid)
+            elif complete or (budget_only and decides and not base_fails):
+                out[yes].append(cid)
+                if not complete:
+                    out["budget_short"].append(cid)
+            elif out["budget_exhausted"] and (
+                    budget_only or base_fails or base_seen or final_seen):
+                # Every rerun agreed, but the budget left too few of them:
+                # unsettled, never a flake and never a pass.
+                out["budget_short_unsettled"].append(cid)
+            else:
+                # Agreed, but a rerun gave no verdict for another reason,
+                # or none gave one at all.
+                out["no_verdict"].append(cid)
     if paired:
         log(f"  B* {label}: {len(cand)} candidate(s), {len(out['new'])} new, "
             f"{len(out['pre_existing'])} pre_existing, "
             f"{len(out['resource_affected'])} resource_affected"
             + (f", {len(out['no_verdict'])} no_verdict" if out["no_verdict"]
                else "")
-            + (f"; {len(out['budget_short'])} new on the pairs the budget "
-               "allowed" if out["budget_short"] else "")
+            + (f"; {len(out['budget_short'])} decided on the pairs the "
+               "budget allowed" if out["budget_short"] else "")
             + (f"; {len(out['budget_short_unsettled'])} could not be "
                "confirmed within the budget"
                if out["budget_short_unsettled"] else "")

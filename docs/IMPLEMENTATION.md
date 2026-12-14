@@ -11039,33 +11039,34 @@ than re-running once.
   budget_exhausted, gate, budget_used_sec, per_id: {id: {final_failed,
   base_failed, final_runs, base_runs}}}` (`budget_used_sec` the budget
   clock's reading when the pairs end) (`*_runs`: that side's reruns that produced a
-  verdict). An ID is `new` iff every required pair ran, it is in every
-  final rerun's set and in no base rerun's set, and every rerun produced a
-  verdict (or the `budget_short` case below); `pre_existing` iff
-  `base_runs == base_failed == pairs_required` (it failed every base
-  rerun, each with a verdict); `no_verdict` iff no rerun on either side
-  produced a verdict (`base_runs == final_runs == 0`: a missing base
-  worktree, reports never written) and the ID is not
-  `budget_short_unsettled` — a candidate with no finished pair that a cut
-  rerun measured (in `cut_base` or `cut_final_passed`) is
-  `budget_short_unsettled`, never `no_verdict`; every other candidate is `resource_affected` —
-  mixed evidence only (DESIGN §9 *Which failures are new*, step 3). No
-  candidates → no gate, no reruns. A budget cut (DESIGN §9 step 4,
-  `_rerun_cut_by_budget`): a rerun that returns None (or raises) once
-  `clock() - t0 >= confirm_budget_sec`, or returns a `_RerunCut`, is not
-  appended — `budget_exhausted` is set, its pair (and `pairs_run`) is not
-  counted, and the loop ends; a base rerun that finished in that pair still
-  refutes `new` for an ID it failed (`cut_base`), and a cut final rerun's
-  finished candidates that passed refute it too (`cut_final_passed`). An
-  ID the budget alone kept short — `budget_exhausted`, no rerun recorded
-  with None and no base rerun of the cut pair ended with None before the
-  budget was spent, every final rerun that finished failed it, no base rerun that
-  finished (the cut pair's included) failed it, not in `cut_base` or
-  `cut_final_passed` — is `new` and listed in `budget_short` when
-  `observed` other than `"unseen"`, `final_runs >= 1` (at least one
-  finished pair: the only base evidence a scoped or unknown-baseline diff
-  has) and it is not in `intermittent` (a discovery find); else
-  `budget_short_unsettled`. Callers with side A: the final diff and the
+  verdict). Each ID is classified from what the reruns showed of it
+  (DESIGN §9 *Which failures are new*, step 3), nothing by elimination:
+  its base observations are the base reruns with a verdict plus `cut_base`
+  (a base rerun the budget cut, as far as it finished, failing it), its
+  final observations the final reruns with a verdict plus
+  `cut_final_passed` (a cut final rerun's finished candidates that passed);
+  the candidate itself is a failing final observation. `resource_affected`
+  iff they differ — the base both fails and passes it, or the final passes
+  it while the base does not fail it on every observation; otherwise
+  `pre_existing` iff the base fails it on every observation and either
+  `base_runs == pairs_required` or it is decided on a shortfall (below);
+  `new` iff every required pair ran with a verdict, or it is decided on a
+  shortfall with no base observation failing it; else
+  `budget_short_unsettled` when `budget_exhausted` and (the budget alone
+  cut it, or some rerun measured it), else `no_verdict` (a rerun ended
+  with no verdict for another reason, or none gave one: a missing base
+  worktree, reports never written). No candidates → no gate, no reruns. A
+  budget cut (DESIGN §9 step 4, `_rerun_cut_by_budget`): a rerun that
+  returns None (or raises) once `clock() - t0 >= confirm_budget_sec`, or
+  returns a `_RerunCut`, is not appended — `budget_exhausted` is set, its
+  pair (and `pairs_run`) is not counted, and the loop ends. The budget
+  alone kept the reruns short when `budget_exhausted`, no rerun is
+  recorded with None and no base rerun of the cut pair ended with None
+  before the budget was spent; such a candidate is decided — `new` or
+  `pre_existing`, and listed in `budget_short` — when `observed` is other
+  than `"unseen"`, `final_runs >= 1` (at least one finished pair: the only
+  base evidence a scoped or unknown-baseline diff has) and it is not in
+  `intermittent` (a discovery find); else it is `budget_short_unsettled`. Callers with side A: the final diff and the
   re-drive (`_confirm_against_base`, passing their discovery-only IDs as
   `intermittent`), the base form, CI parity, the flip
   (`absent_on_base="fail"`) and the integration gate's head confirm against
@@ -11075,16 +11076,14 @@ than re-running once.
   Iterable[str] = ()` and returns `{candidates, confirmed, budget_short,
   budget_short_unsettled, no_verdict, resource_affected, reruns_required,
   reruns_run, budget_exhausted, gate}`: the same gate and budget, `k`
-  reruns of `run_final` alone. `confirmed` iff every required rerun ran,
-  produced a verdict and failed it — or, with `observed` other than
-  `"unseen"`, `budget_exhausted` with no rerun recorded as None, every
-  finished rerun failing it, and no finished file of the cut rerun
-  (`_RerunCut.measured − _RerunCut.failing`) passing it; those are also
-  listed in `budget_short` — except, with no finished rerun, a candidate
-  in `needs_rerun` or any candidate under `"pair"`, which is
-  `budget_short_unsettled`. `no_verdict` iff no rerun produced a verdict,
-  no finished file of a cut rerun passed it, and the candidate is neither
-  confirmed nor unsettled; every other candidate `resource_affected`.
+  reruns of `run_final` alone, classified by the same rule with no base
+  observations: `resource_affected` iff a finished rerun, or a finished
+  file of the cut rerun (`_RerunCut.measured − _RerunCut.failing`), passed
+  it; `confirmed` iff every required rerun ran with a verdict, or — the
+  budget alone kept it short, `observed` other than `"unseen"` — at least
+  one rerun finished or it is in neither `needs_rerun` nor (under
+  `"pair"`) the candidates (those are also listed in `budget_short`); else
+  `budget_short_unsettled` or `no_verdict` as with side A.
   Callers: the held-out vote (`_acceptance_run_placed`, `"asserted"`, its
   resource-signature first runs in `needs_rerun`), the falsifier probe
   (`_falsifier_gates`, `"asserted"`), a verify command's re-check
@@ -11442,13 +11441,14 @@ Test-ID plumbing for the failing-test-ID diff (E3):
   settled against the base within the B* budget, so whether the run made
   them fail is unknown (<k> never rerun within the budget; <k> cut short
   by the budget; B* budget <s>s)" (DESIGN §9 step 4, #532). Each
-  count only when non-zero: the `sized_out` ones are "never rerun"; when
-  the budget ran out (`budget_exhausted`) or `pairs_run` <
-  `pairs_required`, every other one is "cut short by the budget"; else a
-  `resource_affected` one is "whose reruns disagreed", or "rerun only under
-  resource pressure" when the pressure gate fired (`gate.timed_out` on a
-  `gate.readable` pressure), which also appends " under resource pressure"
-  to "cut short by the budget" (DESIGN §9 *A diff with no base side*); with
+  count only when non-zero: the `sized_out` ones are "never rerun"; a
+  `resource_affected` one is "whose reruns disagreed" (B\* gives that label
+  only to reruns that differ, so whether the budget ran out does not change
+  it), or "rerun only under resource pressure" when the pressure gate fired
+  (`gate.timed_out` on a `gate.readable` pressure); every other one is "cut
+  short by the budget", with " under resource pressure" appended when the
+  gate fired and the budget ran out (`budget_exhausted`) or `pairs_run` <
+  `pairs_required` (DESIGN §9 *A diff with no base side*); with
   a base side every unsettled candidate that is not sized out is "cut
   short by the budget". It also lists `ci_parity.final`'s
   `budget_short_unsettled` checks, unless that record's commit is of
@@ -13410,7 +13410,7 @@ verdict of another tree*, below), never whether it vetoes.
 | # | reason | record | commit the record is of | compared | confirmation |
 |---|---|---|---|---|---|
 | V1 | `<N> subtask(s) unconverged: <ids>` | `subtask_status` values `unconverged` (`_settle_unconverged`), read only when `any_commits` is False or `_required_items_read_on_shipping_tree(st)` is False: True only when `_delivery_latest_verdict` is final detection's, `_of_shipping(final_tree, _shipping_tree(st))`, `delivery_gate.final_judge` has no `error`, `delivery_ratchet.unverified` is empty, some `delivery_gate.items` row is `met` or `unmet`, and every `unknown` row was read: `test_id_diff` is not in its `by`, its `required_items` entry is neither `_test_id_diff_item` nor has `_test_outcome_parts` unless `_test_outcome_verdict(st, _shipping_tree(st))` is `met` (a worker-only or unobservable row is written before its test-outcome part is), and with a `redrive_recheck` stamp its `not_inspected` is `False` (a stamp without the key, written before it existed, is unread), else it has `unobservable` or `judge.worker_only`; `external` rows are ignored | the subtask's tree (`settled_by_execution[sid].sha`); none for a cascade (`not run: predecessor(s) …`), a backed-out integration or an exhausted budget | no for the record; whether it is read compares final detection's `final_tree` | the subtask's verify commands, run once in its committed view (`_settle_by_execution`), or none |
-| V2 | `<N> test(s) newly failing on the final tree, confirmed against the base` — `an earlier tree (the tree that ships could not be measured)` when `stale_for_tree` is set; `(<k> on fewer than every base/final pair: the confirm budget cut the rest)` for `budget_short` | `test_id_diff.new` | `test_id_diff.tree_sha` | for the wording only (below); the veto, not by this row (V13 is) | paired B\* against the base; a `budget_short` ID counts |
+| V2 | `<N> test(s) newly failing on the final tree, confirmed against the base` — `an earlier tree (the tree that ships could not be measured)` when `stale_for_tree` is set; `(<k> on fewer than every base/final pair: the confirm budget cut the rest)` for the `budget_short` IDs among `new` (it also lists `pre_existing` ones decided on a shortfall) | `test_id_diff.new` | `test_id_diff.tree_sha` | for the wording only (below); the veto, not by this row (V13 is) | paired B\* against the base; a `budget_short` ID counts |
 | V3 | `<N> held-out acceptance set(s) still fail` | `acceptance.gate.final` (measured, failing, `_acceptance_result_has_work`), else `acceptance.gate.residual` through `_acceptance_residual_unbroken` | `acceptance.gate.final_sha` | for the wording only (below) (V13 reads `final_unremeasured`) | the unpaired B\* vote; a held case failing with no resource signature counts with no vote |
 | V4u | `<N> required item(s) not re-verified on the tree that ships` | `delivery_ratchet.unverified` (`_ratchet_mark_unverified`; cleared by a later read that settles the item, `_restamp_verdict_on_head`) | the commit a failed ratchet read or a crashed re-judge did not read (`unverified[i].sha`) | no: it is the absence of a read of the tree that ships | none: no read happened (DESIGN §6 *A re-judge that crashed read nothing*: "the outcome says it was not read on the tree that ships"); also makes V1 read |
 | V4d | `the required items were not read on the tree that ships: staging's HEAD moved after the delivery verdict and the items were not read there` | `delivery_gate.verdict_dropped`, read only with `required_items` non-empty; when it fires, V4 and V5 are not read | none: the dropped verdict's keys are gone | no | none: the re-read on the new head failed (`_restamp_verdict_on_head`) |

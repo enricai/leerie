@@ -357,13 +357,15 @@ def _unsettled_line(leerie, st):
 
 def test_a_budget_that_ran_out_on_a_quiet_host_is_said_to_cut_them_short(
         leerie, tmp_path):
-    """One pair finishes (base and final both fail), the second pair's base
-    rerun outlasts the budget: `budget_exhausted`, 1 of 3 pairs, the
-    candidate mixed (`resource_affected`) on a host whose pressure gate
-    never fired. The budget cut it short; nothing was under pressure."""
+    """The first pair's base rerun outlasts the budget: `budget_exhausted`,
+    0 of 3 pairs, the candidate `budget_short_unsettled` on a host whose
+    pressure gate never fired. The budget cut it short; nothing was under
+    pressure. (Before #1182 this test let one pair finish with both sides
+    failing and pinned that as mixed evidence: agreeing reruns are never
+    the flake label, and that pair now decides it `pre_existing`.)"""
     st, staging = _make_repo(
         leerie, tmp_path,
-        _counted_suite(tmp_path / "n.json", slow_base_from=2),
+        _counted_suite(tmp_path / "n.json", slow_base_from=1),
         {"note.txt": "b"})
     st.data["baseline_failing_ids"] = None
     post = _measure(leerie, st, staging)
@@ -374,8 +376,9 @@ def test_a_budget_that_ran_out_on_a_quiet_host_is_said_to_cut_them_short(
         log_path=st.run_dir / "logs" / "t.log", label="final-r0",
         tree_sha=tree, shipping=True))
     assert v["budget_exhausted"] is True and v["gate"]["timed_out"] is False
-    assert (v["pairs_run"], v["pairs_required"]) == (1, 3)
-    assert v["resource_affected"] == [fid] and v["new"] == []
+    assert (v["pairs_run"], v["pairs_required"]) == (0, 3)
+    assert v["budget_short_unsettled"] == [fid] and v["new"] == []
+    assert v["resource_affected"] == []
     line = _unsettled_line(leerie, st)
     assert "(1 cut short by the budget; B* budget 30s)" in line
     assert "pressure" not in line
