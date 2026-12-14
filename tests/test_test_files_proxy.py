@@ -143,11 +143,11 @@ def test_base_is_still_substituted(leerie):
 def test_declared_globs_reach_the_render(leerie):
     """Wiring guard: the globs must actually be consulted by `_render_scoped`,
     not merely accepted as a parameter."""
-    files = ["src/a/__tests__/x.ts", "src/a/x.ts"]
+    files = ["src/a/checks/x.ts", "src/a/x.ts"]
     assert leerie._render_scoped("pytest {test_files}", files, "b") is None
     out = leerie._render_scoped(
-        "pytest {test_files}", files, "b", ["src/**/__tests__/*"])
-    assert out == "pytest src/a/__tests__/x.ts"
+        "pytest {test_files}", files, "b", ["src/**/checks/*"])
+    assert out == "pytest src/a/checks/x.ts"
 
 
 # --------------------------------------------------------------------------

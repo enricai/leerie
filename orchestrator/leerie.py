@@ -55890,7 +55890,7 @@ def _warn_unknown_placeholder_once(template: str, token: str) -> None:
 # layout these miss declares `test_file_globs` in .leerie/config.toml, which
 # REPLACES this list rather than extending it (a repo that has to override is
 # saying the built-in guess is wrong, not incomplete).
-_TEST_DIR_SEGMENTS: tuple[str, ...] = ("tests", "test", "spec")
+_TEST_DIR_SEGMENTS: tuple[str, ...] = ("tests", "test", "spec", "__tests__")
 _TEST_BASENAME_GLOBS: tuple[str, ...] = (
     "test_*.py", "*_test.*", "*.test.*", "*.spec.*")
 
@@ -81796,55 +81796,22 @@ def _verify_set_audit_case(case: dict, *, set_texts: dict[str, str],
     return bad
 
 
-# A test block's opening in a set file: `it("title"`, `test.only('title'`,
-# `def test_name(` — program text, a mechanical string (DESIGN §12).
-_AUDIT_JS_BLOCK_RE = re.compile(
-    r"""\b(?:it|test)(?:\.\w+)*\(\s*(["'`])((?:\\.|(?!\1).)*)\1""")
-_AUDIT_PY_BLOCK_RE = re.compile(r"^(\s*)(?:async\s+)?def\s+(\w+)\s*\(",
-                                re.MULTILINE)
-_AUDIT_ASSERT_RE = re.compile(r"\bexpect\s*\(|\bassert\b|\.assert\w*\(")
-
-
 def _audit_case_key(set_: dict, rel: str, case_id: str,
                     graph: dict) -> dict | None:
     """The assertion key of one failing case (DESIGN §8 *Identical
     assertions get one verdict*): `{key, assertion, target}`, where
-    `assertion` is the case's own test block's assertion statements, each
-    whitespace-collapsed, and `target` the repository modules the set file
-    imports. The block is found by the case's title (the longest `it`/`test`
-    title the case ID ends with) or test function name. None when the file
-    is unreadable or no block or assertion is found."""
+    `assertion` is the assertions of the case's reachable code, each
+    whitespace-collapsed, as `_case_shape_facts` reads them in any language,
+    and `target` the repository modules the set file imports. None when the
+    file is unreadable, or the case or an assertion is not found."""
     try:
         text = (Path(set_["dir"]) / rel).read_text(errors="replace")
     except (OSError, KeyError, TypeError):
         return None
-    name = case_id.split(" :: ", 1)[-1]
-    body = ""
-    if rel.endswith(".py"):
-        fn = name.rsplit(".", 1)[-1].split("[", 1)[0]
-        ms = list(_AUDIT_PY_BLOCK_RE.finditer(text))
-        for i, m in enumerate(ms):
-            if m.group(2) != fn:
-                continue
-            ind = len(m.group(1))
-            end = next((n.start() for n in ms[i + 1:]
-                        if len(n.group(1)) <= ind), len(text))
-            body = text[m.end():end]
-            break
-    else:
-        ms = list(_AUDIT_JS_BLOCK_RE.finditer(text))
-        best = None
-        for i, m in enumerate(ms):
-            title = " ".join(m.group(2).split())
-            if title and " ".join(name.split()).endswith(title) and (
-                    best is None or len(title) > best[0]):
-                best = (len(title), i)
-        if best is not None:
-            i = best[1]
-            end = ms[i + 1].start() if i + 1 < len(ms) else len(text)
-            body = text[ms[i].end():end]
-    lines = [" ".join(ln.split()) for ln in body.splitlines()
-             if _AUDIT_ASSERT_RE.search(ln)]
+    shape = _case_shape_facts(rel, text, case_id.split(" :: ", 1)[-1])
+    rows = text.splitlines()
+    lines = [" ".join(" ".join(rows[a["start"] - 1:a["end"]]).split())
+             for a in shape.get("asserts") or ()]
     if not lines:
         return None
     target: set[str] = set()
@@ -90572,12 +90539,15 @@ def _cs_first_arg(call: object) -> object | None:
 
 
 def _cs_titled_with_body(x: object) -> bool:
-    """A case's or a suite's shape: a call given a title and a body."""
+    """A case's or a suite's shape: a call given a title and a body (a
+    function-like node, or a block: `test "…" do … end`, an empty one
+    too)."""
     if not _cs_is_call(x) or _cs_str(_cs_first_arg(x)) is None:
         return False
     args = x.child_by_field_name("arguments")
-    return any(_cs_is_fn(y) for y in [*x.named_children, *(
-        args.named_children if args is not None else ())])
+    return any(_cs_is_fn(y) or "block" in y.type for y in [
+        *x.named_children,
+        *(args.named_children if args is not None else ())])
 
 
 def _cs_title_score(title: str, full: str) -> int:
@@ -90739,13 +90709,15 @@ def _cs_callee_chain(call: object) -> tuple[object | None, int, list, bool]:
 
 
 def _cs_shadowed(ident: object) -> bool:
-    """True when a scope around `ident` binds its name before it."""
+    """True when a scope around `ident` binds its name before it (a call
+    names a method; it binds nothing)."""
     name, a = _cs_text(ident), ident.parent
     while a is not None:
         if _cs_is_fn(a) or "block" in a.type:
             for x in _cs_walk(a):
                 if (x.start_byte < ident.start_byte
                         and not _cs_contains(x, ident)
+                        and not _cs_is_call(x)
                         and _cs_name_of(x) == name):
                     return True
         a = a.parent
@@ -90837,6 +90809,24 @@ def _cs_reads(x: object) -> list[str]:
             for f in ("property", "field", "attribute", "key")))})
 
 
+def _cs_assertion_at(x: object, imports: tuple[set[str], set[str]]) -> bool:
+    """An assertion (`_cs_is_assertion`) whole: a statement, or a call chain
+    at its outermost call."""
+    return ((not _cs_is_call(x) or _cs_chain_outer(x))
+            and ("assert" in x.type or _cs_is_call(x))
+            and _cs_is_assertion(x, imports))
+
+
+def _cs_parse(path: str, text: str) -> object | None:
+    """`text`'s syntax tree in the language its path names
+    (`tslp.detect_language`); None when no grammar is known for it."""
+    import tree_sitter_language_pack as tslp  # noqa: PLC0415
+    from tree_sitter import Parser  # noqa: PLC0415
+    lang = tslp.detect_language(path)
+    return (Parser(tslp.get_language(lang)).parse(text.encode()).root_node
+            if lang else None)
+
+
 def _case_shape_facts(path: str, text: str, case: str) -> dict:
     """A test case's shape, read from its syntax in any language (DESIGN §8
     *A probe's case is read in any language*): where the case is (`start`,
@@ -90848,11 +90838,7 @@ def _case_shape_facts(path: str, text: str, case: str) -> dict:
     no case of the file is named so; `{"error": "facts_failed: …"}` when no
     parser reads the file."""
     try:
-        import tree_sitter_language_pack as tslp  # noqa: PLC0415
-        from tree_sitter import Parser  # noqa: PLC0415
-        lang = tslp.detect_language(path)
-        root = (Parser(tslp.get_language(lang)).parse(text.encode()).root_node
-                if lang else None)
+        root = _cs_parse(path, text)
     except Exception as e:  # no parser: the facts could not be read
         return {"error": f"facts_failed: {type(e).__name__}"}
     if root is None:
@@ -90869,9 +90855,7 @@ def _case_shape_facts(path: str, text: str, case: str) -> dict:
         stack = [r]
         while stack:
             x = stack.pop()
-            if ((not _cs_is_call(x) or _cs_chain_outer(x))
-                    and ("assert" in x.type or _cs_is_call(x))
-                    and _cs_is_assertion(x, imports)):
+            if _cs_assertion_at(x, imports):
                 asserts.append({"start": x.start_point[0] + 1,
                                 "end": x.end_point[0] + 1})
             stack.extend(x.children)
@@ -90906,6 +90890,139 @@ def _case_shape_facts(path: str, text: str, case: str) -> dict:
             "steps": steps,
             "literals": [dict(t) for t in dict.fromkeys(
                 tuple(sorted(x.items())) for x in literals)]}
+
+
+# Literal node kinds: read whole, never as their parts.
+_TF_LITERAL_KINDS = ("string", "template", "regex", "char")
+# A skip, focus or pending marker's name, by the conventions test frameworks
+# share: one of these whole, or a name whose words (`_TF_WORD_RE`) name a
+# skip (`skipTest`, `markTestSkipped`, `XCTSkip`, `t.Skip`).
+_TF_MARKER_RE = re.compile(
+    r"(?i)^(?:only|todo|xfail|pending|ignored?|disabled?"
+    r"|x(?:it|describe|test|context|specify))$")
+_TF_WORD_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
+
+
+def _tf_norm(n: object) -> str:
+    """A node's text by its tokens: comments dropped, a literal whole, one
+    space kept only between two word characters, a `,` before a closing
+    bracket dropped — so reformatting reads as the same text."""
+    out: list[str] = []
+    stack = [n]
+    while stack:
+        x = stack.pop()
+        if "comment" in x.type:
+            continue
+        if x.child_count and not (
+                x.is_named and any(k in x.type for k in _TF_LITERAL_KINDS)):
+            stack.extend(reversed(x.children))
+            continue
+        t = _cs_text(x)
+        if t and out and (out[-1][-1].isalnum() or out[-1][-1] == "_") and (
+                t[0].isalnum() or t[0] == "_"):
+            out.append(" ")
+        out.append(t)
+    return re.sub(r",(?=[)\]}])", "", "".join(out))
+
+
+def _tf_case_title(x: object) -> str | None:
+    """A case's title: a call given a title and a body
+    (`_cs_titled_with_body`) by its title, a definition by its declared
+    name (its `name` field; else, a declaration's or definition's first
+    identifier child). A helper counts too."""
+    if _cs_is_call(x):
+        return _cs_str(_cs_first_arg(x)) if _cs_titled_with_body(x) else None
+    if not _cs_is_fn(x):
+        return None
+    n = x.child_by_field_name("name")
+    if n is None and any(k in x.type for k in ("declaration", "definition")):
+        n = next((c for c in x.named_children if _cs_is_name(c)), None)
+    return _cs_text(n) if n is not None and _cs_is_name(n) else None
+
+
+def _tf_is_marker(x: object) -> bool:
+    """A skip, focus or pending marker (`_TF_MARKER_RE`, `_TF_WORD_RE`): a
+    name or symbol in code that is not an object's key, a name a
+    declaration or assignment binds, or a member read neither called nor
+    declared on (`button.disabled`)."""
+    if not (_cs_is_name(x) or (x.child_count == 0 and x.is_named and any(
+            k in x.type for k in ("atom", "symbol")))):
+        return False
+    t = _cs_text(x).lstrip(":@#")
+    if not (_TF_MARKER_RE.match(t) or any(
+            w.lower() in ("skip", "skipped") for w in _TF_WORD_RE.findall(t))):
+        return False
+    p = x.parent
+    if p is None:
+        return True
+    if any(p.child_by_field_name(f) == x
+           for f in ("key", "left", "pattern")) or (
+            (_cs_is_fn(p) or "declarat" in p.type)
+            and p.child_by_field_name("name") == x):
+        return False
+    if not any(p.child_by_field_name(f) == x
+               for f in ("property", "field", "attribute")):
+        return True
+    a = p
+    while a.parent is not None and not _cs_is_call(a.parent) and any(
+            a.parent.child_by_field_name(f) == a
+            for f in ("object", "operand", "value")):
+        a = a.parent
+    q = a.parent
+    return q is not None and (
+        any(k in q.type for k in ("decorator", "annotation", "attribute"))
+        or (_cs_is_call(q) and (q.child_by_field_name("function") == a or (
+            q.child_by_field_name("function") is None
+            and q.named_children[:1] == [a]))))
+
+
+def _cs_blank_comments(text: str, root: object | None) -> str:
+    """`text` with every comment node of its tree `root` blanked, line
+    breaks kept; as written when there is no tree."""
+    raw = bytearray(text.encode())
+    if root is not None:
+        for x in _cs_walk(root):
+            if "comment" in x.type:
+                raw[x.start_byte:x.end_byte] = bytes(
+                    b if b == 10 else 32 for b in raw[x.start_byte:x.end_byte])
+    return raw.decode(errors="replace")
+
+
+def _cs_code(path: str, text: str) -> str:
+    """A source file's code: its comments blanked, read in the language its
+    path names (`_cs_blank_comments`)."""
+    return _cs_blank_comments(text, _cs_parse(path, text))
+
+
+def _test_file_facts(path: str, text: str) -> dict:
+    """One test file's facts, read from its syntax in any language (DESIGN
+    §8 *Existing tests the run changed are listed in the PR*): its
+    assertions (`_cs_assertion_at`, the outermost, by `_tf_norm` text) and
+    cases (`_tf_case_title`) as multisets, its count of skip/focus/pending
+    markers (`_tf_is_marker`), and `lines`: its non-blank lines with
+    comments blanked and whitespace collapsed. A path no grammar is known
+    for has no assertions, cases or markers, and its lines as written."""
+    asserts: Counter = Counter()
+    cases: Counter = Counter()
+    skips = 0
+    root = _cs_parse(path, text)
+    if root is not None:
+        imports = _cs_imports(root)
+        end = -1
+        for x in _cs_walk(root):
+            if "comment" in x.type:
+                continue
+            if x.start_byte >= end and _cs_assertion_at(x, imports):
+                asserts[_tf_norm(x)] += 1
+                end = x.end_byte
+            if (t := _tf_case_title(x)) is not None:
+                cases[t] += 1
+            skips += _tf_is_marker(x)
+    lines = Counter(" ".join(ln.split())
+                    for ln in _cs_blank_comments(text, root).splitlines()
+                    if ln.strip())
+    return {"asserts": asserts, "cases": cases, "skips": skips,
+            "lines": lines}
 
 
 async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
@@ -100978,12 +101095,6 @@ def _redrive_ast_available(staging: Path, *, grants: WorkerGrants) -> bool:
             and _ts_resolvable(staging, grants=grants))
 
 
-_TG_EXPECT_RE = re.compile(r"\bexpect\s*\(|\bassert(?:\.\w+)?\s*\(")
-_TG_CASE_RE = re.compile(r"(?<![\w.])(?:it|test)\s*\(")
-_TG_SKIP_RE = re.compile(
-    r"\.(?:skip|only|todo)\s*\(|(?<![\w.])x(?:it|describe|test)\s*\(")
-
-
 def _redrive_git(repo: str | Path, *args: str) -> str:
     return subprocess.run(["git", *_tree_git_args(repo), *args],
                           capture_output=True, text=True, check=False).stdout
@@ -100995,27 +101106,30 @@ def _redrive_exists_at(repo: str | Path, rev: str, path: str) -> bool:
                           check=False).returncode == 0
 
 
-def _redrive_weakened_tests(repo: str | Path, base: str, head: str
-                            ) -> list[dict]:
+def _redrive_weakened_tests(repo: str | Path, base: str, head: str,
+                            globs: list[str] | None = None) -> list[dict]:
     """Gate (b) (bench final/testgate.py counts, the outside-contract clause
-    dropped): every test file present at `base` that `head` deletes, or
-    leaves with fewer expect/assert call sites, fewer it/test cases, or
-    more skip/only/todo/x-prefixed calls."""
+    dropped): every test file (`_is_test_file`) present at `base` that
+    `head` deletes, or leaves with fewer assertions, fewer cases, or more
+    skip/focus/pending markers, as `_test_file_facts` reads them in any
+    language."""
     out = []
-    for f in _redrive_git(repo, "diff", "--name-only", base, head).split():
-        if not _REDRIVE_TEST_RE.search(f) or not _redrive_exists_at(
+    for f in _redrive_git(repo, "diff", "--name-only", "-z", "--no-renames",
+                          base, head).split("\0"):
+        if not f or not _is_test_file(f, globs) or not _redrive_exists_at(
                 repo, base, f):
             continue
-        b = _redrive_git(repo, "show", f"{base}:{f}")
         if not _redrive_exists_at(repo, head, f):
             out.append({"file": f, "why": ["deleted"]})
             continue
-        h = _redrive_git(repo, "show", f"{head}:{f}")
+        b, h = (_test_file_facts(f, _redrive_git(repo, "show", f"{r}:{f}"))
+                for r in (base, head))
         why = []
-        for name, rx, worse in (("fewer_expect", _TG_EXPECT_RE, -1),
-                                ("fewer_cases", _TG_CASE_RE, -1),
-                                ("added_skip_only", _TG_SKIP_RE, 1)):
-            nb, nh = len(rx.findall(b)), len(rx.findall(h))
+        for name, key, worse in (("fewer_expect", "asserts", -1),
+                                 ("fewer_cases", "cases", -1),
+                                 ("added_skip_only", "skips", 1)):
+            nb, nh = (x[key] if key == "skips" else x[key].total()
+                      for x in (b, h))
             if (nh - nb) * worse > 0:
                 why.append(f"{name} {nb}->{nh}")
         if why:
@@ -101024,186 +101138,9 @@ def _redrive_weakened_tests(repo: str | Path, base: str, head: str
 
 
 # --- The run's changes to tests the repository already had -------------------
-# DESIGN §8 *Existing tests the run changed are listed in the PR*. Every
-# pattern here reads test source or paths — mechanical strings, never prose
-# (§12).
-
-# A test-shaped path: the escalation gate's shapes plus Python's own.
-_TRACKED_TEST_RE = re.compile(
-    r"(\.test\.|\.spec\.|/__tests__/|(^|/)tests?/|\.test-helper\."
-    r"|(^|/)test_[^/]*\.py$|_test\.py$)")
-# Where an assertion statement opens, in the code mask (`_tt_mask`).
-_TT_ASSERT_JS_RE = re.compile(r"\bexpect\s*\(|\bassert(?:\.\w+)?\s*\(")
-_TT_ASSERT_PY_RE = re.compile(
-    r"^[ \t]*assert\b|\.assert[A-Z]\w*\s*\(|\bpytest\.raises\s*\(", re.M)
-_TT_CASE_JS_RE = re.compile(r"(?<![\w.$])(?:it|test)\s*\(")
-_TT_CASE_PY_RE = re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(test\w*)",
-                            re.M)
-_TT_SKIP_PY_RE = re.compile(
-    r"@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\("
-    r"|@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b"
-    r"|\.skipTest\s*\(")
-# A JS `/` after one of these (or at the start) opens a regex literal.
-_TT_REGEX_PREV = set("(,=:[!&|?{};+-*%<>~^")
-# The longest statement read; a scan that runs on is cut there.
-_TT_STMT_MAX = 4000
-# Marks string and regex-literal content in the mask.
-_TT_STR = "\x00"
-
-
-def _tt_mask(src: str, py: bool) -> tuple[str, str]:
-    """`(code, mask)`, both as long as `src`: `code` with comments blanked;
-    `mask` with comments blanked and every string and JS regex literal's
-    content replaced by `_TT_STR`, so a pattern matched on it never matches
-    inside a string and a bracket count never counts one."""
-    code = list(src)
-    mask = list(src)
-    n = len(src)
-    i = 0
-    prev = ""
-
-    def blank(a: int, b: int) -> None:
-        for k in range(a, b):
-            if src[k] != "\n":
-                code[k] = mask[k] = " "
-
-    while i < n:
-        c = src[i]
-        if (py and c == "#") or (not py and src.startswith("//", i)):
-            j = src.find("\n", i)
-            j = n if j < 0 else j
-            blank(i, j)
-            i = j
-            continue
-        if not py and src.startswith("/*", i):
-            j = src.find("*/", i + 2)
-            j = n if j < 0 else j + 2
-            blank(i, j)
-            i = j
-            continue
-        regex = (not py and c == "/" and (prev == "" or prev in _TT_REGEX_PREV))
-        if c in "'\"" or (c == "`" and not py) or regex:
-            q = c * 3 if py and src.startswith(c * 3, i) else c
-            j = i + len(q)
-            end = n
-            in_class = False
-            while j < n:
-                d = src[j]
-                if d == "\\":
-                    j += 2
-                    continue
-                if regex:
-                    if d == "[":
-                        in_class = True
-                    elif d == "]":
-                        in_class = False
-                    elif d == "/" and not in_class:
-                        end = j
-                        j += 1
-                        break
-                    elif d == "\n":
-                        end = j
-                        break
-                    j += 1
-                    continue
-                if src.startswith(q, j):
-                    end = j
-                    j += len(q)
-                    break
-                if len(q) == 1 and c != "`" and d == "\n":
-                    end = j
-                    break
-                j += 1
-            for k in range(i + len(q), min(end, n)):
-                mask[k] = _TT_STR
-            prev = c
-            i = min(j, n)
-            continue
-        if not c.isspace():
-            prev = c
-        i += 1
-    return "".join(code), "".join(mask)
-
-
-def _tt_stmt(code: str, mask: str, i: int, py: bool, *,
-             args: bool = False) -> str:
-    """The normalised text of the statement opening at `i` — or, with
-    `args`, of the call argument starting there: read to a `;`, a top-level
-    newline (a JS line continuing with `.`/`?.` continues it; a Python
-    backslash continues it) or a closing bracket of the enclosing
-    expression; a top-level `,` ends a JS statement and every argument.
-    Whitespace outside strings is dropped — one space kept between two word
-    characters (`assert x`) — and a `,` before a closing bracket, so
-    reformatting reads as the same statement."""
-    out: list[str] = []
-    depth = 0
-    gap = False
-    end = min(len(mask), i + _TT_STMT_MAX)
-    while i < end:
-        c = mask[i]
-        if c == _TT_STR:
-            out.append(code[i])
-            i += 1
-            continue
-        if c.isspace():
-            if c == "\n" and depth == 0 and not args:
-                if py:
-                    if out and out[-1] == "\\":
-                        out.pop()
-                        i += 1
-                        continue
-                    break
-                k = i + 1
-                while k < end and mask[k].isspace():
-                    k += 1
-                if mask.startswith(".", k) or mask.startswith("?.", k):
-                    i = k
-                    continue
-                break
-            gap = True
-            i += 1
-            continue
-        if gap and out and (out[-1].isalnum() or out[-1] in "_$") and (
-                c.isalnum() or c in "_$"):
-            out.append(" ")
-        gap = False
-        if c in "([{":
-            depth += 1
-        elif c in ")]}":
-            depth -= 1
-            if depth < 0:
-                break
-        elif depth == 0 and (c == ";" or (c == "," and (args or not py))):
-            break
-        out.append(c)
-        i += 1
-    return re.sub(r",(?=[)\]}])", "", "".join(out))
-
-
-def _tt_facts(src: str, path: str) -> dict:
-    """One test file's assertions and cases (multisets of their normalised
-    text) and its count of skip/only/todo markers."""
-    py = path.endswith(".py")
-    code, mask = _tt_mask(src, py)
-    if py:
-        asserts = Counter(_tt_stmt(code, mask, m.start(), True)
-                          for m in _TT_ASSERT_PY_RE.finditer(mask))
-        cases = Counter(m.group(1) for m in _TT_CASE_PY_RE.finditer(mask))
-        skips = len(_TT_SKIP_PY_RE.findall(mask))
-    else:
-        asserts = Counter(_tt_stmt(code, mask, m.start(), False)
-                          for m in _TT_ASSERT_JS_RE.finditer(mask))
-        cases = Counter(_tt_stmt(code, mask, m.end(), False, args=True)
-                        for m in _TT_CASE_JS_RE.finditer(mask))
-        skips = len(_TG_SKIP_RE.findall(mask))
-    # Every non-blank line, comments blanked, whitespace collapsed: what the
-    # report counts for setup that no assertion or case string shows.
-    lines = Counter(" ".join(ln.split()) for ln in code.splitlines()
-                    if ln.strip())
-    return {"asserts": asserts, "cases": cases, "skips": skips,
-            "lines": lines}
-
-
+# DESIGN §8 *Existing tests the run changed are listed in the PR*. A test
+# file's facts come from `_test_file_facts` — one parse of its syntax, never
+# prose (§12).
 
 # What the report keeps of one file: at most this many items per list.
 _TRACKED_TEST_ITEMS_MAX = 20
@@ -101211,8 +101148,10 @@ _TRACKED_TEST_ITEMS_MAX = 20
 _TRACKED_TEST_FILES_MAX = 200
 
 
-def _tracked_test_report(repo: str | Path, base: str, head: str) -> dict:
-    """Every tracked test (a test-shaped file present at `base`) that `head`
+def _tracked_test_report(repo: str | Path, base: str, head: str,
+                         globs: list[str] | None = None) -> dict:
+    """Every tracked test (a test file, `_is_test_file`, present at `base`)
+    that `head`
     changed, measured once over the whole run: the assertions and cases the
     base had and `head` lacks (removed, loosened or a changed expected
     value), the assertions and cases `head` has that the base lacked, skip
@@ -101226,15 +101165,15 @@ def _tracked_test_report(repo: str | Path, base: str, head: str) -> dict:
     files: list[dict] = []
     skipped_files = 0
     for f in sorted(x for x in names if x):
-        if (not _TRACKED_TEST_RE.search(f)
+        if (not _is_test_file(f, globs)
                 or not _redrive_exists_at(repo, base, f)):
             continue
         rec: dict = {"file": f}
         if not _redrive_exists_at(repo, head, f):
             rec["deleted"] = True
         else:
-            fb = _tt_facts(_redrive_git(repo, "show", f"{base}:{f}"), f)
-            fh = _tt_facts(_redrive_git(repo, "show", f"{head}:{f}"), f)
+            fb, fh = (_test_file_facts(f, _redrive_git(
+                repo, "show", f"{r}:{f}")) for r in (base, head))
             lost = {"removed": fb["asserts"] - fh["asserts"],
                     "cases_removed": fb["cases"] - fh["cases"]}
             skips = fh["skips"] - fb["skips"]
@@ -101273,7 +101212,8 @@ async def _store_tracked_test_report(st: "State", base: str) -> None:
     try:
         st.data["tracked_test_report"] = await _off_loop(
             _tracked_test_report, _run_repo(st), base,
-            _compute_run_branch(st.run_id))
+            _compute_run_branch(st.run_id),
+            resolve_test_file_globs(st.repo_root))
     except Exception as e:
         log(f"finalize: tracked-test report skipped "
             f"({type(e).__name__}: {e})")
@@ -103151,7 +103091,8 @@ async def _redrive_escalation_gate_read(st: "State", staging: Path,
     async with _exec_lock().shared():
         return await _off_loop(
             _redrive_escalation_gate, staging, pre_sha, head,
-            grants=_measurement_grants(st, staging))
+            grants=_measurement_grants(st, staging),
+            globs=resolve_test_file_globs(st.repo_root))
 
 
 async def _commit_breaches_of_head(st: "State", tree: Path, pre_sha: str,
@@ -103799,7 +103740,7 @@ def _moved_literal_evidence(repo: str | Path, base: str, head: str,
     value at `head` — a string literal as the whole value, a plain regex
     literal (`_PLAIN_REGEX_TEXT_RE`) found in it, with its own `i` flag (a
     value that is the whole text first, for its key). (a) and (b) read the
-    file's code with its comments blanked (`_tt_mask`).
+    file's code with its comments blanked (`_cs_code`).
     `[{literal, kind, file, message_file, key}]`, one per literal."""
     names = [f for f in _redrive_git(repo, "diff", "--name-only", "-z",
                                      "--no-renames", base, head).split("\0")
@@ -103848,12 +103789,11 @@ def _moved_literal_evidence(repo: str | Path, base: str, head: str,
                 and not _MESSAGE_FILE_RE.search(f)]
 
         def holds(rev: str, f: str) -> bool:
-            # In the code, never in a comment (`_tt_mask`'s blanked
+            # In the code, never in a comment (`_cs_code`'s blanked
             # comments): a doc comment naming the old text is not the text.
             if not _redrive_exists_at(repo, rev, f):
                 return False
-            code, _mask = _tt_mask(_redrive_git(repo, "show", f"{rev}:{f}"),
-                                   False)
+            code = _cs_code(f, _redrive_git(repo, "show", f"{rev}:{f}"))
             return bool(rx.search(code))
         for f in prod:
             if not holds(base, f):
@@ -103991,11 +103931,11 @@ def _mock_missing_export_evidence(repo: str | Path, base: str, head: str,
     for f in _contradiction_code_files(g, [(rel, base_src)]):
         text = src.get(f)
         if text is None or name not in _js_named_imports(
-                _tt_mask(text, False)[0], module):
+                _cs_code(f, text), module):
             continue
         before = _git_blob_text(repo, base, f)
         if before is not None and name in _js_named_imports(
-                _tt_mask(before, False)[0], module):
+                _cs_code(f, before), module):
             continue
         files.append(f)
         lines += [ln.strip()[:200] for ln in text.splitlines()
@@ -104448,8 +104388,7 @@ def _base_form_literals_restored(st: "State", rec: dict) -> list[dict]:
             ci = kind == "regex" and len(lit) > 3 and bool(lit[3])
             if not _redrive_exists_at(repo, head, f):
                 continue
-            code, _mask = _tt_mask(_redrive_git(repo, "show", f"{head}:{f}"),
-                                   False)
+            code = _cs_code(f, _redrive_git(repo, "show", f"{head}:{f}"))
             if re.search(re.escape(text), code, re.I if ci else 0):
                 out.append({"literal": text, "file": f, "qid": qid})
     return out
@@ -106765,10 +106704,12 @@ def _redrive_ast_hits(staging: Path, base: str, head: str, *,
 
 
 def _redrive_escalation_gate(staging: Path, base: str, head: str, *,
-                             grants: WorkerGrants) -> dict:
+                             grants: WorkerGrants,
+                             globs: list[str] | None = None) -> dict:
     """Gates (b), (c), (d+) on an escalated round's diff: `void` on any
-    hit, or when the AST check could not run."""
-    weakened = _redrive_weakened_tests(staging, base, head)
+    hit, or when the AST check could not run. `globs`: the user's
+    `test_file_globs` (`_is_test_file`)."""
+    weakened = _redrive_weakened_tests(staging, base, head, globs)
     schema = _redrive_schema_hits(staging, base, head)
     ast = _redrive_ast_hits(staging, base, head, grants=grants)
     return {"void": bool(weakened or schema or ast is None or ast),

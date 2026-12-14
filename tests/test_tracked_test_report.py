@@ -15,7 +15,7 @@ import subprocess
 
 import pytest
 
-from tests.conftest import run_git_cwd_first_stdout
+from tests.conftest import HAS_TREESITTER, run_git_cwd_first_stdout
 
 JS_BASE = """\
 describe("pay", () => {
@@ -385,3 +385,169 @@ def test_a_removed_assertion_alone_does_not_add_a_line_count(leerie, repo):
         repo, base, run_git_cwd_first_stdout(repo, "rev-parse", "HEAD"))["files"][0]
     assert rec["removed"] == ["expect(r.pageAdvanced).toBe(true)"]
     assert "lines_removed" not in rec
+
+
+# --- Any language (#1216): one reader of a test file's facts ----------------
+# A test file in any language is read by `_test_file_facts` from one
+# tree-sitter parse: a test file the old JS/Python path regex never matched
+# (a Go file beside its package), or whose assertions no JS/Python regex
+# read, lists the assertion it lost, the case it dropped and the skip
+# marker it gained.
+
+
+needs_parser = pytest.mark.skipif(not HAS_TREESITTER,
+                                  reason="no working tree-sitter parser")
+
+ANY_LANGUAGE = [
+    ("pay/pay_test.go",
+     'package pay\n\nimport (\n\t"testing"\n\n'
+     '\t"github.com/stretchr/testify/assert"\n)\n\n'
+     'func TestTotal(t *testing.T) {\n'
+     '\tassert.Equal(t, 10, Total(cart))\n'
+     '\tassert.Equal(t, 2, Tax(cart))\n}\n\n'
+     'func TestRound(t *testing.T) {\n\tassert.Equal(t, 2, Round(1.5))\n}\n',
+     lambda b: b.replace("\tassert.Equal(t, 2, Tax(cart))\n", "")
+     .replace("func TestRound(t *testing.T) {\n\tassert.Equal(t, 2, "
+              "Round(1.5))\n}\n", "")
+     .replace("func TestTotal(t *testing.T) {\n",
+              "func TestTotal(t *testing.T) {\n\tt.Skip()\n"),
+     ["assert.Equal(t,2,Tax(cart))", "assert.Equal(t,2,Round(1.5))"],
+     ["TestRound"]),
+    ("tests/pay.rs",
+     '#[test]\nfn totals() {\n    assert_eq!(total(&cart), 10);\n'
+     '    assert_eq!(tax(&cart), 2);\n}\n\n'
+     '#[test]\nfn rounds() {\n    assert_eq!(round(1.5), 2);\n}\n',
+     lambda b: b.replace("    assert_eq!(tax(&cart), 2);\n", "")
+     .replace("#[test]\nfn rounds() {\n    assert_eq!(round(1.5), 2);\n}\n",
+              "")
+     .replace("#[test]\nfn totals", "#[test]\n#[ignore]\nfn totals"),
+     ["assert_eq!(tax(&cart),2)", "assert_eq!(round(1.5),2)"],
+     ["rounds"]),
+    ("spec/pay_spec.rb",
+     'describe "pay" do\n  it "totals the cart" do\n'
+     '    expect(total(cart)).to eq(10)\n    expect(tax(cart)).to eq(2)\n'
+     '  end\n\n  it "rounds" do\n    expect(round(1.5)).to eq(2)\n  end\n'
+     'end\n',
+     lambda b: b.replace("    expect(tax(cart)).to eq(2)\n", "")
+     .replace('\n  it "rounds" do\n    expect(round(1.5)).to eq(2)\n  end\n',
+              "")
+     .replace('  it "totals the cart" do\n',
+              '  it "totals the cart" do\n    pending\n'),
+     ["expect(tax(cart)).to eq(2)", "expect(round(1.5)).to eq(2)"],
+     ["rounds"]),
+    ("src/test/java/PayTest.java",
+     'class PayTest {\n  @Test\n  void totals() {\n'
+     '    assertEquals(10, total(cart));\n    assertEquals(2, tax(cart));\n'
+     '  }\n\n  @Test\n  void rounds() {\n    assertEquals(2, round(1.5));\n'
+     '  }\n}\n',
+     lambda b: b.replace("    assertEquals(2, tax(cart));\n", "")
+     .replace("\n  @Test\n  void rounds() {\n    assertEquals(2, round(1.5));"
+              "\n  }\n", "")
+     .replace("  @Test\n  void totals", "  @Test\n  @Disabled\n  void totals"),
+     ["assertEquals(2,tax(cart))", "assertEquals(2,round(1.5))"],
+     ["rounds"]),
+    ("test/pay_test.exs",
+     'defmodule PayTest do\n  use ExUnit.Case\n\n  test "totals" do\n'
+     '    assert total(cart) == 10\n    assert tax(cart) == 2\n  end\n\n'
+     '  test "rounds" do\n    assert round(1.5) == 2\n  end\nend\n',
+     lambda b: b.replace("    assert tax(cart) == 2\n", "")
+     .replace('\n  test "rounds" do\n    assert round(1.5) == 2\n  end\n', "")
+     .replace('  test "totals" do', '  @tag :skip\n  test "totals" do'),
+     ["assert tax(cart)==2", "assert round(1.5)==2"],
+     ["rounds"]),
+]
+
+
+@needs_parser
+@pytest.mark.parametrize("path,base_text,weaken,removed,cases_removed",
+                         ANY_LANGUAGE, ids=[x[0] for x in ANY_LANGUAGE])
+def test_a_weakened_test_in_any_language_is_listed(
+        leerie, repo, path, base_text, weaken, removed, cases_removed):
+    p = repo / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(base_text)
+    run_git_cwd_first_stdout(repo, "add", "-A")
+    run_git_cwd_first_stdout(repo, "commit", "-qm", "base")
+    base = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    head_text = weaken(base_text)
+    assert head_text != base_text
+    p.write_text(head_text)
+    run_git_cwd_first_stdout(repo, "commit", "-qam", "weaken")
+    head = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    rep = leerie._tracked_test_report(repo, base, head)
+    assert [r["file"] for r in rep["files"]] == [path]
+    rec = rep["files"][0]
+    assert rec["removed"] == removed
+    assert rec["cases_removed"] == cases_removed
+    assert rec["skips_added"] == 1
+    assert rec["added"] == [] and rec["cases_added"] == []
+    # Gate (b) reads the same facts: fewer assertions, fewer cases, a skip.
+    (why,) = [w["why"] for w in leerie._redrive_weakened_tests(
+        repo, base, head) if w["file"] == path]
+    # rspec's `describe "pay" do` is a titled call given a body too.
+    n = 3 if path.endswith(".rb") else 2
+    assert why == ["fewer_expect 3->1", f"fewer_cases {n}->{n - 1}",
+                   "added_skip_only 0->1"]
+
+
+@needs_parser
+def test_a_name_that_only_reads_like_a_marker_is_no_skip(leerie, repo):
+    """An object key, a bound name and a member read are not markers; the
+    called `it.skip` is, and the case it marks is still a case."""
+    base = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    (repo / "tests" / "pay.test.ts").write_text(JS_BASE.replace(
+        "    expect(tax(cart)).toBe(2);\n",
+        "    expect(tax(cart)).toBe(2);\n"
+        "    const rows = find({ skip: 10, only: true });\n"
+        "    const skip = 3;\n"
+        "    expect(button.disabled).toBe(true);\n"))
+    run_git_cwd_first_stdout(repo, "commit", "-qam", "noise")
+    mid = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    rec = leerie._tracked_test_report(repo, base, mid)["files"]
+    assert rec == []
+    (repo / "tests" / "pay.test.ts").write_text(
+        (repo / "tests" / "pay.test.ts").read_text().replace(
+            'it("rounds"', 'it.skip("rounds"'))
+    run_git_cwd_first_stdout(repo, "commit", "-qam", "skip")
+    head = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    (rec,) = leerie._tracked_test_report(repo, mid, head)["files"]
+    assert rec["skips_added"] == 1
+    assert rec["cases_removed"] == [] and rec["removed"] == []
+    assert leerie._redrive_weakened_tests(repo, mid, head) == [
+        {"file": "tests/pay.test.ts", "why": ["added_skip_only 0->1"]}]
+
+
+@needs_parser
+def test_a_reformatted_assertion_reads_the_same(leerie, repo):
+    """Tokens, not layout: a reflowed call with a trailing comma and a
+    comment inside it is the same assertion."""
+    base = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    (repo / "tests" / "test_parse.py").write_text(PY_BASE.replace(
+        'assert parse("b") == 2',
+        'assert parse(\n        "b",  # the second\n    ) == 2'))
+    run_git_cwd_first_stdout(repo, "commit", "-qam", "reflow")
+    head = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    assert leerie._test_file_facts("tests/test_parse.py", PY_BASE)[
+        "asserts"] == leerie._test_file_facts(
+            "tests/test_parse.py",
+            (repo / "tests" / "test_parse.py").read_text())["asserts"]
+    files = leerie._tracked_test_report(repo, base, head)["files"]
+    assert all(not f.get("removed") for f in files)
+
+
+def test_a_helper_under_a_tests_directory_is_a_test_file(leerie, repo):
+    """`__tests__` is a test directory like `tests`: deleting a helper there
+    is a deleted test file to gate (b) and to the report."""
+    helper = repo / "src" / "__tests__" / "fixtures.ts"
+    helper.parent.mkdir(parents=True)
+    helper.write_text("export const cart = [1, 2];\n")
+    run_git_cwd_first_stdout(repo, "add", "-A")
+    run_git_cwd_first_stdout(repo, "commit", "-qm", "helper")
+    base = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    run_git_cwd_first_stdout(repo, "rm", "-q", "src/__tests__/fixtures.ts")
+    run_git_cwd_first_stdout(repo, "commit", "-qm", "drop")
+    head = run_git_cwd_first_stdout(repo, "rev-parse", "HEAD")
+    assert leerie._redrive_weakened_tests(repo, base, head) == [
+        {"file": "src/__tests__/fixtures.ts", "why": ["deleted"]}]
+    assert leerie._tracked_test_report(repo, base, head)["files"] == [
+        {"file": "src/__tests__/fixtures.ts", "deleted": True}]

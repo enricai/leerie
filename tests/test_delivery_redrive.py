@@ -31,8 +31,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import (attempted_handed_targets, per_repo,
-                            relocate_into_run_repo)
+from tests.conftest import (HAS_TREESITTER, attempted_handed_targets,
+                            per_repo, relocate_into_run_repo)
 from tests.conftest import run_git_out  # noqa: E402
 from tests.stub_helpers import _attempted_items
 
@@ -369,6 +369,8 @@ def _commit(repo: Path, files: dict[str, str | None], msg: str) -> str:
 
 
 class TestWeakenedTests:
+    @pytest.mark.skipif(not HAS_TREESITTER,
+                        reason="no working tree-sitter parser")
     def test_counts(self, leerie, tmp_path):
         repo, base = _repo(tmp_path)
         t = ("it('a', () => { expect(1).toBe(1); expect(2).toBe(2); });\n"
@@ -383,9 +385,9 @@ class TestWeakenedTests:
             "src/new.test.ts": "it('n', () => {});\n"}, "h")
         got = {x["file"]: x["why"] for x in
                leerie._redrive_weakened_tests(repo, base, head)}
+        # `it.skip('b'` is still case `b`: a skip added, no case fewer.
         assert got == {"src/x.test.ts": ["fewer_expect 3->2"],
-                       "src/y.test.ts": ["fewer_cases 2->1",
-                                         "added_skip_only 0->1"],
+                       "src/y.test.ts": ["added_skip_only 0->1"],
                        "src/z.test.ts": ["deleted"]}
 
 
