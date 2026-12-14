@@ -1,18 +1,20 @@
-"""phase_finalize must invoke cleanup.sh with --run-id <st.run_id>.
+"""phase_finalize's scripts, by what it does rather than by its source text.
 
-Regression pin for the silent-cleanup-no-op bug:
+`cleanup.sh` takes `--run-id <st.run_id>`: its no-arg mode is the
+operator-facing interactive path (IMPLEMENTATION.md §"cleanup.sh") — it
+prompts y/N on stdin, reads EOF under the orchestrator, prints "cleanup:
+aborted" and exits 0, leaving every worktree on disk. The finalize phase is
+stamped only after `finalize.sh` succeeds, and a partial run never reaches a
+script at all.
 
-cleanup.sh's no-arg mode is the operator-facing interactive path
-(IMPLEMENTATION.md §"cleanup.sh") — it scans for the most-recent
-unfinished run, prompts y/N on stdin, and aborts on anything else. When
-the orchestrator (which runs cleanup non-interactively) invokes it with
-no args, `read -r answer` reads EOF, falls to the `*)` case, prints
-"cleanup: aborted", and exits 0. The orchestrator sees a clean exit and
-continues, while every worktree under .leerie/runs/<id>/worktrees/
-survives on disk.
-
-The fix: pass --run-id <st.run_id> from phase_finalize so cleanup.sh
-takes the explicit single-run path that does not consult stdin.
+The finalize tests drive the real `phase_finalize`, with the script and
+process calls stubbed and recorded with the state each one saw. Source-text
+pins (`inspect.getsource(phase_finalize)`) went red whenever a call moved into
+a helper or a message was reworded, while the behaviour stood (#1187). Beside
+them: `_run_script`'s own timeout and working directory, and the resume
+completion guard (`_run_has_nothing_left`) the stamp ordering relies on.
+The real-git counterpart, real `cleanup.sh` included, is
+`tests/test_run_repo.py::test_finalize_cleanup_removes_every_tree_and_deletes_no_branch`.
 """
 from __future__ import annotations
 
@@ -56,105 +58,109 @@ def test_run_script_passes_a_bounded_timeout_to_run_proc(leerie, monkeypatch):
         run_dir.resolve().parent.parent)
 
 
-def test_phase_finalize_invokes_cleanup_with_run_id(leerie):
-    """phase_finalize must invoke cleanup.sh with --run-id and the run_id.
+def _finalize(leerie, monkeypatch, tmp_path: Path, *, finalize_rc: int = 0,
+              waves: tuple[tuple[str, ...], ...] = (("feat-001",),),
+              completed: int = 1
+              ) -> tuple[list[tuple[str, tuple, dict]], "leerie.State",
+                         SystemExit | None]:
+    """Drive the real `phase_finalize` on a synthetic run. Every script
+    call is recorded with a copy of the state it saw. Returns (calls, st,
+    exit): `exit` is the SystemExit a `die()` raised, else None."""
+    calls: list[tuple[str, tuple, dict]] = []
 
-    Without the explicit --run-id, cleanup.sh falls into its interactive
-    no-arg mode, reads EOF from the orchestrator's non-tty stdin, and
-    silently aborts — leaving every subtask worktree on disk. Worktrees
-    only: every branch of the run lives in its own repository and goes
-    with it (DESIGN §6 *The run's own repository*), so no branch flag."""
-    src = inspect.getsource(leerie.phase_finalize)
-    # Every finalize-time cleanup goes through `_cleanup_run_worktrees`
-    # (DESIGN §6 *Removing a finished run's trees never holds back its
-    # outcome*).
-    assert "_cleanup_run_worktrees(st)" in src
-    helper = inspect.getsource(leerie._cleanup_run_worktrees)
-    assert '_run_script("cleanup.sh", "--run-id", st.run_id,' in helper
-    for s in (src, helper):
-        assert "--subtask-branches" not in s and "--branches" not in s
+    async def _fake_run_script(name, *args, **_kw):
+        calls.append((name, args, dict(st.data)))
+        rc = finalize_rc if name == "finalize.sh" else 0
+        return subprocess.CompletedProcess(["bash", name, *args], rc, "",
+                                           "boom" if rc else "")
 
+    async def _fake_run_proc(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, "", "")
 
-def test_phase_finalize_does_not_use_bare_cleanup(leerie):
-    """Defensive pin: the bare invocation must not reappear via refactor."""
-    src = inspect.getsource(leerie.phase_finalize)
-    assert '_run_script("cleanup.sh")' not in src, (
-        "phase_finalize must not invoke cleanup.sh with no args. "
-        "The no-arg mode is the operator-facing y/N path and aborts "
-        "non-interactively."
-    )
+    async def _noop(*a, **k):
+        return None
 
+    monkeypatch.setattr(leerie, "_run_script", _fake_run_script)
+    monkeypatch.setattr(leerie, "_run_proc", _fake_run_proc)
+    monkeypatch.setattr(leerie, "capture_repo_deps", _noop)
 
-def test_phase_finalize_has_completion_gate(leerie):
-    """Fix I / DESIGN §6: phase_finalize must refuse to finalize a run whose
-    waves are not all integrated (completed_waves < len(waves)), so a stray
-    finalize-only invocation never pushes a partial run branch or opens a
-    premature PR. The guard must precede the finalize.sh call."""
-    src = inspect.getsource(leerie.phase_finalize)
-    assert "completed_waves" in src and "refusing to finalize" in src, (
-        "phase_finalize must gate on completed_waves == len(waves) and "
-        "die() with a 'refusing to finalize' message on a partial run."
-    )
-    # The gate must come BEFORE the finalize.sh invocation (else a partial
-    # run would already have run finalize/cleanup before the check fires).
-    gate_pos = src.index("refusing to finalize")
-    finalize_pos = src.index('_run_script("finalize.sh"')
-    assert gate_pos < finalize_pos, (
-        "the completion gate must fire before _run_script('finalize.sh')"
-    )
-
-
-def test_current_phase_stamped_after_finalize_sh_succeeds(leerie):
-    """Fix (empty-run-branch finalize): phase_finalize must stamp
-    current_phase="phase 6: finalize" ONLY AFTER finalize.sh returns 0,
-    never before it.
-
-    Root cause it guards: `die()` on a finalize.sh failure sets
-    `finished_at` via main()'s `except SystemExit` handler. If
-    current_phase were stamped on phase entry (before finalize.sh), a
-    *died* finalize would leave state byte-identical to a *succeeded* one
-    (finished_at set AND current_phase == "phase 6: finalize"), and the
-    resume completion guard in _run_phases would declare the run
-    "already completed" and hand the host launcher an empty run branch to
-    push — which then fails at `gh pr create` with "No commits between …".
-
-    Stamping AFTER the finalize.sh success check keeps a died finalize
-    resumable: current_phase stays at its pre-finalize value, the resume
-    guard falls through, and resume re-runs finalize.sh's non-empty
-    check. This test pins the ordering by source position."""
-    src = inspect.getsource(leerie.phase_finalize)
-    finalize_call = src.index('_run_script("finalize.sh"')
-    stamp = src.index('st.data["current_phase"] = "phase 6: finalize"')
-    assert finalize_call < stamp, (
-        'phase_finalize must set current_phase="phase 6: finalize" AFTER '
-        'the _run_script("finalize.sh") call, not before it. Stamping before '
-        "makes a died finalize indistinguishable from a successful one to "
-        "the resume completion guard, which then pushes an empty branch."
-    )
-    # And specifically after the die-on-nonzero check, so a nonzero
-    # finalize.sh never reaches the stamp.
-    die_check = src.index('finalize failed (run branch is intact)')
-    assert die_check < stamp, (
-        "the current_phase stamp must come after the "
-        "'finalize failed (run branch is intact)' die() guard, so a "
-        "nonzero finalize.sh exits before current_phase is stamped."
-    )
+    leerie_root = tmp_path / ".leerie"
+    (leerie_root / "runs" / "r1").mkdir(parents=True)
+    st = leerie.State(leerie_root, "r1", repo_root=tmp_path)
+    st.data["current_phase"] = "phase 5: execute"
+    st.data["waves"] = [list(w) for w in waves]
+    st.data["completed_waves"] = completed
+    st.data["worker_count"] = 2
+    st.data["subtask_status"] = {"feat-001": "complete"}
+    st.repo_set("working_branch", "main")
+    caps = dict(leerie.DEFAULT_CAPS)
+    caps["max_total_workers"] = 100
+    exit_ = None
+    try:
+        asyncio.run(leerie.phase_finalize(
+            st.leerie_root, st, no_push=True, no_verify=False,
+            caps=caps, models={}, efforts={}))
+    except SystemExit as e:
+        exit_ = e
+    finally:
+        st.release_lock()
+    return calls, st, exit_
 
 
-def test_phase_finalize_catches_timeout_around_both_cleanup_calls(leerie):
-    """Both cleanup.sh call sites in phase_finalize (the no-work-run path
-    and the main finalize path) must swallow subprocess.TimeoutExpired —
-    a hung cleanup.sh is a best-effort failure, not something that should
-    crash a finalize that already confirmed the run branch is real."""
-    src = inspect.getsource(leerie.phase_finalize)
-    assert src.count("_cleanup_run_worktrees(st)") >= 2, (
-        "both phase_finalize paths (no-work-run and main finalize) must "
-        "clean up through _cleanup_run_worktrees"
-    )
-    helper = inspect.getsource(leerie._cleanup_run_worktrees)
-    assert "except subprocess.TimeoutExpired" in helper, (
-        "_cleanup_run_worktrees must catch subprocess.TimeoutExpired"
-    )
+def test_cleanup_runs_with_the_run_id_after_the_outcome_is_recorded(
+        leerie, monkeypatch, tmp_path):
+    """`cleanup.sh` runs once, with exactly `--run-id <run_id>` (never the
+    interactive no-arg mode, never a branch flag), and only after the
+    finalize phase and `finished_at` are recorded (DESIGN §6 *Removing a
+    finished run's trees never holds back its outcome*)."""
+    calls, st, exit_ = _finalize(leerie, monkeypatch, tmp_path)
+    assert exit_ is None
+    assert [(n, a) for n, a, _ in calls] == [
+        ("finalize.sh", ("r1",)), ("cleanup.sh", ("--run-id", "r1"))]
+    seen = calls[1][2]
+    assert seen["current_phase"] == "phase 6: finalize"
+    assert seen.get("finished_at")
+
+
+def test_current_phase_is_stamped_only_after_finalize_sh_succeeds(
+        leerie, monkeypatch, tmp_path):
+    """Fix (empty-run-branch finalize): `die()` on a finalize.sh failure
+    sets `finished_at` through main()'s SystemExit handler. Were
+    current_phase stamped before finalize.sh, a died finalize would look
+    like a finished one to the resume completion guard
+    (`_run_has_nothing_left`), which would hand the launcher an empty run
+    branch to push. So: finalize.sh runs under the earlier phase, and a
+    failing one leaves the phase, `finished_at` and the run's trees as they
+    were — no cleanup runs."""
+    calls, st, exit_ = _finalize(leerie, monkeypatch, tmp_path)
+    assert calls[0][0] == "finalize.sh"
+    assert calls[0][2]["current_phase"] == "phase 5: execute"
+    assert st.data["current_phase"] == "phase 6: finalize"
+
+    calls, st, exit_ = _finalize(leerie, monkeypatch, tmp_path / "died",
+                                 finalize_rc=1)
+    assert exit_ is not None and exit_.code != 0
+    assert [n for n, _a, _ in calls] == ["finalize.sh"]
+    assert st.data["current_phase"] == "phase 5: execute"
+    assert not st.data.get("finished_at")
+    assert not leerie._run_has_nothing_left(
+        {**st.data, "finished_at": "set by main()'s SystemExit handler"})
+
+
+def test_a_partial_run_is_refused_before_any_script(leerie, monkeypatch,
+                                                    tmp_path):
+    """Fix I / DESIGN §6 *`finished_at` is a discovery sentinel, not a
+    completion signal*: a run whose waves are not all integrated is refused
+    before finalize.sh or cleanup.sh runs, so no partial run branch is
+    pushed and no tree is removed."""
+    calls, st, exit_ = _finalize(leerie, monkeypatch, tmp_path,
+                                 waves=(("feat-001",), ("feat-002",)),
+                                 completed=1)
+    assert exit_ is not None and exit_.code != 0
+    assert calls == []
+    assert st.data["current_phase"] == "phase 5: execute"
+    assert not st.data.get("finished_at")
+
 
 
 def test_phase_finalize_survives_a_cleanup_sh_timeout(

@@ -419,15 +419,57 @@ def test_full_purge_leaves_the_users_repository_alone(leerie, env):
     assert _git(repo, "rev-parse", "--verify", f"leerie/runs/{RUN_ID}")
 
 
-def test_finalize_cleanup_deletes_no_branch(leerie):
-    """Finalize's cleanup removes worktrees only: no `--subtask-branches`
-    or `--branches`, and no check that the run branch survived it."""
-    import inspect
-    src = inspect.getsource(leerie.phase_finalize)
-    assert "--subtask-branches" not in src and "--branches" not in src
-    assert "disappeared" not in src
-    assert src.count('_run_script("cleanup.sh", "--run-id", st.run_id, '
-                     'st=st)') == 2
+def test_finalize_cleanup_removes_every_tree_and_deletes_no_branch(
+        leerie, env, monkeypatch):
+    """The real `phase_finalize` on a real run, through the real
+    `finalize.sh` and `cleanup.sh`: every tree of the run goes, none is left
+    on record, and every branch stays in the run's repository at the commit
+    its tree last held — the subtask branches taken in before their trees go
+    (DESIGN §6 *Branch cleanup at finalize*, *A repository per committing
+    tree (I6)*). Whichever function holds the cleanup call."""
+    repo, state, pre = env
+    staging = _setup_run(leerie, pre)
+    base = _git(staging, "rev-parse", "HEAD")
+    trees = {sid: _subtask(leerie, pre, sid) for sid in ("s1", "s2")}
+    for sid, tree in trees.items():
+        (tree / f"{sid}.txt").write_text(f"{sid}\n")
+        _git(tree, "add", "-A")
+        _git(tree, "commit", "-qm", sid)
+    (staging / "app.py").write_text("x = 3\n")
+    _git(staging, "commit", "-qam", "work")
+    leerie._take_tree_branch(staging)
+    want = {f"refs/heads/leerie/subtasks/{RUN_ID}/{sid}":
+            _git(tree, "rev-parse", "HEAD") for sid, tree in trees.items()}
+    want[f"refs/heads/leerie/runs/{RUN_ID}"] = _git(staging, "rev-parse",
+                                                    "HEAD")
+    st = leerie.State(state, RUN_ID, repo_root=repo)
+    st.data["waves"] = [["s1", "s2"]]
+    st.data["completed_waves"] = 1
+    st.data["subtask_status"] = {"s1": "complete", "s2": "complete"}
+    st.repo_set("working_branch", "main")
+    st.repo_set("base_sha", base)
+    st.save()
+
+    async def _not_under_test(*_a, **_k):
+        return None
+    monkeypatch.setattr(leerie, "capture_repo_deps", _not_under_test)
+    monkeypatch.setattr(leerie, "_store_tracked_test_report",
+                        _not_under_test)
+    try:
+        asyncio.run(leerie.phase_finalize(
+            state, st, no_push=True, no_verify=False,
+            caps=dict(leerie.DEFAULT_CAPS), models={}, efforts={}))
+    finally:
+        st.release_lock()
+
+    run_repo = leerie._run_repo_path(st.run_dir)
+    got = {r: _git(run_repo, "rev-parse", r) for r in _git(
+        run_repo, "for-each-ref", "--format=%(refname)",
+        "refs/heads/leerie").split()}
+    assert got == want
+    assert [t.exists() for t in (staging, *trees.values())] == [False] * 3
+    assert st.data["worktrees_left"] == []
+    assert st.data["current_phase"] == "phase 6: finalize"
 
 
 # ------------------------------- which run the container ran (launcher file)
