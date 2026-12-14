@@ -180,8 +180,11 @@ def _drive_to_the_gate(leerie, monkeypatch, tmp_path, *, task="a task",
 
 
 class TestTheGateActuallyRefuses:
-    """The behavioural half. `TestWiring` below pins the shape of the message
-    and the ordering; neither can see a gate that has been switched off."""
+    """Run by the real fresh `_run_phases`: the gate refuses before the first
+    worker (the driver stops at `phase_classify`, so a gate placed after it
+    never fires), and its message says what to do. The task's fingerprint on
+    run.json is pinned by
+    tests/test_run_json_identity_before_early_exit.py."""
 
     def test_a_live_duplicate_stops_the_run(self, leerie, monkeypatch, tmp_path):
         fp = leerie._task_fingerprint("a task")
@@ -227,6 +230,31 @@ class TestTheGateActuallyRefuses:
             leerie, monkeypatch, tmp_path,
             siblings=[("other", {"task_sha256": fp, "started_at": "t"})])
 
+    def test_the_refusal_says_what_to_do_about_the_other_run(
+            self, leerie, monkeypatch, tmp_path, capsys):
+        """Not only that a duplicate exists: how to pause or continue it, and
+        the hatch that runs both."""
+        fp = leerie._task_fingerprint("a task")
+        with pytest.raises(SystemExit):
+            _drive_to_the_gate(
+                leerie, monkeypatch, tmp_path,
+                siblings=[("other", {"task_sha256": fp, "started_at": "t"})])
+        out = capsys.readouterr()
+        said = out.out + out.err
+        assert "leerie stop other" in said
+        assert "leerie resume other" in said
+        assert "LEERIE_ALLOW_DUPLICATE_TASK=1" in said
+
+    def test_the_escape_hatch_still_announces_the_duplicate(
+            self, leerie, monkeypatch, tmp_path, capsys):
+        fp = leerie._task_fingerprint("a task")
+        monkeypatch.setenv("LEERIE_ALLOW_DUPLICATE_TASK", "1")
+        assert _drive_to_the_gate(
+            leerie, monkeypatch, tmp_path,
+            siblings=[("other", {"task_sha256": fp, "started_at": "t"})])
+        out = capsys.readouterr()
+        assert "duplicate task: other already working" in out.out + out.err
+
     def test_an_unset_hatch_is_not_a_bypass(self, leerie, monkeypatch,
                                             tmp_path):
         """The hatch matches an explicit truthy value; anything else refuses."""
@@ -236,40 +264,6 @@ class TestTheGateActuallyRefuses:
             _drive_to_the_gate(
                 leerie, monkeypatch, tmp_path,
                 siblings=[("other", {"task_sha256": fp, "started_at": "t"})])
-
-
-class TestWiring:
-    def test_the_hash_is_recorded_on_run_json(self, leerie):
-        src = inspect.getsource(leerie._run_phases)
-        assert "task_sha256=_task_fingerprint(task)" in src
-
-    def test_the_guard_runs_before_the_first_worker(self, leerie):
-        """Ordering is the point — after phase_classify the money is spent."""
-        src = inspect.getsource(leerie._run_phases)
-        guard = src.index("_live_duplicate_runs(")
-        first_worker = src.index("await phase_classify(")
-        assert guard < first_worker
-
-    def test_the_die_names_the_other_run_and_the_escape_hatch(self, leerie):
-        src = inspect.getsource(leerie._run_phases)
-        i = src.index("_live_duplicate_runs(")
-        # Structural: the gate ends where it writes run.json. A character
-        # window drifts silently as the message grows.
-        window = src[i:src.index("_write_run_json(", i)]
-        assert "leerie stop" in window and "leerie resume" in window, (
-            "the message must tell the operator what to do about the run it "
-            "found, not just that it found one")
-        assert "LEERIE_ALLOW_DUPLICATE_TASK" in window
-
-    def test_the_escape_hatch_downgrades_to_a_warning(self, leerie):
-        src = inspect.getsource(leerie._run_phases)
-        i = src.index("_live_duplicate_runs(")
-        # Structural: the gate ends where it writes run.json. A character
-        # window drifts silently as the message grows.
-        window = src[i:src.index("_write_run_json(", i)]
-        assert "elif _dupes:" in window, (
-            "with the hatch set the run proceeds, but the duplicate must "
-            "still be announced")
 
 
 class TestADeadRunIsNotALiveDuplicate:

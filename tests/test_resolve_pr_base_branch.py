@@ -4,9 +4,10 @@ for the final branch a run's PR merges into.
 Covers:
 - CLI > env > leerie.toml > default(None) precedence, mirroring
   test_pr_template_discovery.py's test_resolve_pr_template_* structure.
-- The run-start call-site fallback to `working_branch` when unset
-  (`resolve_pr_base_branch(...) or working_branch`) — this field is
-  distinct from `working_branch` and from the diff fork-point (`base_sha`).
+- The run start records the flag, else the manifest's base, else the
+  checkout's branch (`working_branch`), run by the real `_run_phases` — this
+  field is distinct from `working_branch` and from the diff fork-point
+  (`base_sha`).
 - `_write_run_json` round-trips a `pr_base_branch` key, mirroring
   test_write_run_json.py's pattern.
 - STATE_FIELDS carries `pr_base_branch`.
@@ -15,9 +16,13 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 from pathlib import Path
 
 import pytest
+
+from tests.test_run_json_identity_before_early_exit import (
+    CHECKOUT_BRANCH, drive_fresh_run_to_first_worker)
 
 
 @pytest.fixture
@@ -190,25 +195,26 @@ class TestArgparseFlagWired:
         assert "choices=" not in call
 
 
-# --- run-start wiring: the resolved value must reach _write_run_json ------
+# --- run start: the base the run records (DESIGN §6 *Finalization*) --------
 
-class TestRunStartWiring:
-    """The run-start block must compute pr_base_branch from
-    resolve_pr_base_branch(...) or working_branch, persist it to
-    st.data, and pass it to _write_run_json — mirroring how
-    working_branch itself is wired, but with the extra `or` fallback."""
-
-    def test_pr_base_branch_passed_to_write_run_json(self, leerie):
-        src = inspect.getsource(leerie)
-        assert "pr_base_branch=pr_base_branch" in src
-
-    def test_pr_base_branch_persisted_to_state(self, leerie):
-        src = inspect.getsource(leerie)
-        assert 'st.repo_set("pr_base_branch", pr_base_branch)' in src
-
-    def test_defaults_to_working_branch_via_or(self, leerie):
-        src = inspect.getsource(leerie)
-        assert (
-            "pr_base_branch = "
-            "getattr(args, \"pr_base_branch\", None) or working_branch"
-        ) in src
+@pytest.mark.parametrize("flag, manifest, want", [
+    (None, None, CHECKOUT_BRANCH),      # unset: the checkout's own branch
+    (None, "develop", "develop"),       # the manifest's pr_base
+    ("release", None, "release"),       # the operator's flag
+    ("release", "develop", "release"),  # the flag wins over the manifest
+])
+def test_the_run_start_records_the_resolved_base(leerie, monkeypatch, tmp_path,
+                                                 flag, manifest, want):
+    """Run by the real fresh `_run_phases` to its first worker: the base is
+    the operator's value, else the manifest's, else the checkout's branch,
+    and state and run.json carry the same one. working_branch stays the
+    checkout's branch whatever the base."""
+    if manifest:
+        monkeypatch.setenv("LEERIE_REPO_PR_BASES",
+                           f"{os.environ['LEERIE_REPO_ALIAS']}={manifest}")
+    run = drive_fresh_run_to_first_worker(
+        leerie, monkeypatch, tmp_path, pr_base_branch=flag)
+    assert run.st.repo_get("pr_base_branch") == want
+    assert run.run_json["pr_base_branch"] == want
+    assert run.st.repo_get("working_branch") == CHECKOUT_BRANCH
+    assert run.run_json["working_branch"] == CHECKOUT_BRANCH

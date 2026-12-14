@@ -1,100 +1,134 @@
-"""Source-coupling pin for a run.json identity-fidelity invariant found
-during a post-implementation audit of the classification-gate no-work
-routing fix (DESIGN §8 *Reaching the cleared-but-empty state from
-classification*).
+"""run.json carries the run's identity before the first worker runs.
 
 `_finish_no_work_run` writes only `{finished_at, no_push, no_verify}` to
-run.json (via `_write_run_json`'s merge-on-top-of-existing semantics —
-see `tests/test_no_work_finish.py`). Before this fix, the run-identity
-init block (`run_id`, `branch`, `working_branch`, `pr_base_branch`,
-`started_at`, `task`) ran strictly AFTER `phase_classification_gate` in
-`_run_phases`, so a run routed to the no-work terminal state via that
-gate's exhaustion path produced a run.json permanently missing all
-identity fields — unlike the pre-existing `_detect_no_work` post-plan
-route, whose call site always sits downstream of that init block. The
-launcher's local-runtime auto-finalize scan (`leerie:7124-7150`)
-explicitly treats a run.json missing `branch`/`working_branch` as "died
-before phase_classify completed," so a correctly-completed no-work run
-would be indistinguishable from a crash by that reading.
+run.json (merged on top of what is there — `tests/test_no_work_finish.py`),
+and a run can end that way from `phase_classify` or
+`phase_classification_gate` (DESIGN §8 *Reaching the cleared-but-empty state
+from classification*). So the identity — `run_id`, each repository's run
+`branch`, `working_branch`, `pr_base_branch`, `started_at`, `task`,
+`task_sha256` — must already be on disk when the first worker is called, or
+the launcher's auto-finalize scan reads a finished no-work run as one that
+died before classifying.
 
-Modeled directly on `tests/test_planning_checkpoint_ordering.py`'s
-`TestCheckpointFollowsItsPhaseCall`: `_run_phases` spawns real workers and
-shells out to git, so this is pure `inspect.getsource` + string-index
-comparison, not a live drive.
+Pinned by running the fresh branch of `_run_phases` to that first worker and
+reading run.json there, not by reading `_run_phases`' source: the source pins
+this file used to hold went red when the run-start wiring moved per
+repository (#735) while the behaviour stood, and would have stayed green had
+the call moved after `phase_classify` under the same text.
 """
 from __future__ import annotations
 
-import inspect
+import asyncio
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests.conftest import init_git_repo, per_repo, run_git_repo_first
+from tests.test_resume_planning_reentry import (
+    _args, _caps, _stub_common, _StopAtExecute)
+
+RUN_ID = "identity-001"
+CHECKOUT_BRANCH = "feature-x"   # not a default name: a fallback can't match it
 
 
-def _phases_src(leerie) -> str:
-    return inspect.getsource(leerie._run_phases)
+class _FirstWorker(Exception):
+    """Raised by the stubbed `phase_classify`, the run's first worker."""
 
 
-class TestRunJsonIdentityPrecedesClassificationGate:
-    """The load-bearing ordering: index(run.json identity write) <
-    index(phase_classification_gate call) — so ANY early-exit path
-    reachable from phase_classify/phase_classification_gate (including
-    the cleared-but-empty terminal-state route on gate exhaustion) sees
-    a run.json that already carries full run identity."""
+def _checkout(tmp_path: Path) -> Path:
+    repo = init_git_repo(tmp_path / "repo")
+    run_git_repo_first(repo, "checkout", "-q", "-b", CHECKOUT_BRANCH)
+    return repo
 
-    def test_write_run_json_call_precedes_classification_gate_call(self, leerie):
-        src = _phases_src(leerie)
-        i_write = src.find("_write_run_json(")
-        i_gate = src.find("await phase_classification_gate(")
-        assert i_write != -1, "_run_phases must call _write_run_json"
-        assert i_gate != -1, "_run_phases must call phase_classification_gate"
-        assert i_write < i_gate, (
-            "the run.json identity write must precede "
-            "phase_classification_gate — otherwise a run routed to the "
-            "no-work terminal state on gate exhaustion writes a run.json "
-            "missing run_id/branch/working_branch/started_at/task")
 
-    def test_write_run_json_call_precedes_phase_classify(self, leerie):
-        src = _phases_src(leerie)
-        i_write = src.find("_write_run_json(")
-        i_classify = src.find(
-            "await phase_classify(task, st, caps, args.clarify, models, "
-            "efforts)")
-        assert i_write != -1
-        assert i_classify != -1, "_run_phases must call phase_classify"
-        assert i_write < i_classify, (
-            "the run.json identity write must precede phase_classify too "
-            "(not just the gate) — it was moved here specifically so "
-            "nothing between run start and the first early-exit-capable "
-            "phase call can reach _finish_no_work_run without identity "
-            "already written")
+def drive_fresh_run_to_first_worker(leerie, monkeypatch, tmp_path: Path, *,
+                                    task: str = "a task",
+                                    **arg_overrides) -> SimpleNamespace:
+    """Run the fresh branch of `_run_phases` over a checkout on
+    `CHECKOUT_BRANCH` until `phase_classify` is called. Returns the state and
+    run.json as they stood at that call."""
+    repo = _checkout(tmp_path)
+    leerie_root = repo / ".leerie"
+    (leerie_root / "runs" / RUN_ID / "subtasks").mkdir(parents=True)
+    st = leerie.State(leerie_root, RUN_ID, repo_root=repo)
+    monkeypatch.setattr(leerie, "_enforce_and_record_cgroup_containment",
+                        lambda *a, **k: None)
+    # preflight's CLI version check shells out to a `claude` CI lacks.
+    monkeypatch.setattr(leerie, "_check_claude_cli_version",
+                        lambda *a, **k: None)
+    seen: dict = {}
 
-    def test_write_run_json_passes_full_identity_fields(self, leerie):
-        """Regression guard against a future edit silently dropping a
-        field from the call — mirrors the fields tests/test_no_work_finish.py
-        proves _finish_no_work_run does NOT write, so this call is the
-        only source of them for an early-exit run.json."""
-        src = _phases_src(leerie)
-        i_write = src.find("_write_run_json(")
-        # Slice a generous window after the call site to the closing paren
-        # region; the call spans several kwarg lines.
-        window = src[i_write:i_write + 700]
-        # The two per-repository branches are passed for a run of one
-        # repository, as keys of the mapping a run of several leaves empty
-        # (IMPLEMENTATION §0.5 *Stage 2: the boundary at N>1*).
-        for field in ("run_id=", "branch=", '"working_branch":',
-                      '"pr_base_branch":', "started_at=", "task="):
-            assert field in window, (
-                f"_write_run_json call is missing {field!r} — an "
-                "early-exit run.json would be incomplete")
+    async def _first_worker(*_a, **_k):
+        sidecar = st.run_dir / "run.json"
+        seen["run_json"] = (json.loads(sidecar.read_text())
+                            if sidecar.exists() else None)
+        seen["started_at"] = st.data.get("started_at")
+        raise _FirstWorker()
 
-    def test_write_run_json_gated_on_not_resume(self, leerie):
-        """The identity write must stay gated on `not args.resume` — a
-        resumed run already has run.json from its first invocation and
-        must not re-derive working_branch from the (possibly different)
-        current checkout."""
-        src = _phases_src(leerie)
-        i_not_resume = src.find("if not args.resume:")
-        i_write = src.find("_write_run_json(")
-        assert i_not_resume != -1
-        assert i_not_resume < i_write < src.find(
-            "await phase_classify(task, st, caps, args.clarify, models, "
-            "efforts)"), (
-            "_write_run_json must be inside the `if not args.resume:` "
-            "block, positioned before phase_classify")
+    monkeypatch.setattr(leerie, "phase_classify", _first_worker)
+    models = {w: leerie.MODEL_DEFAULT for w in leerie.WORKER_TYPES}
+    try:
+        with pytest.raises(_FirstWorker):
+            asyncio.run(leerie._run_phases(
+                _args(resume=False, task=task, **arg_overrides),
+                _caps(leerie), leerie_root, st, "both", "quiet", models, {}))
+    finally:
+        st.release_lock()
+    return SimpleNamespace(st=st, run_json=seen["run_json"],
+                           started_at=seen["started_at"])
+
+
+def test_run_json_carries_the_whole_identity_at_the_first_worker(
+        leerie, monkeypatch, tmp_path):
+    run = drive_fresh_run_to_first_worker(
+        leerie, monkeypatch, tmp_path, task="fix the timeout")
+    alias = os.environ["LEERIE_REPO_ALIAS"]
+    rj = run.run_json
+    assert rj is not None, "no run.json when the first worker was called"
+    assert rj["run_id"] == RUN_ID
+    assert rj["repos"][alias]["branch"] == f"leerie/runs/{RUN_ID}"
+    assert rj["working_branch"] == CHECKOUT_BRANCH
+    assert rj["pr_base_branch"] == CHECKOUT_BRANCH
+    assert rj["started_at"] == run.started_at and rj["started_at"]
+    assert rj["task"] == "fix the timeout"
+    assert rj["task_sha256"] == leerie._task_fingerprint("fix the timeout")
+    # Nothing delivered yet, and no terminal field written early.
+    assert rj["repos"][alias]["pushed_at"] is None
+    assert "finished_at" not in rj
+
+
+def test_a_resume_that_re_enters_classification_keeps_its_run_json(
+        leerie, monkeypatch, tmp_path):
+    """A resumed run already has run.json from its first invocation: it is not
+    rewritten, and working_branch is not re-derived from the checkout as it is
+    now."""
+    leerie_root = tmp_path / ".leerie"
+    run_dir = leerie_root / "runs" / RUN_ID
+    (run_dir / "subtasks").mkdir(parents=True)
+    calls: dict = {}
+    _stub_common(leerie, monkeypatch, calls)
+    st = leerie.State(leerie_root, RUN_ID)
+    st.data = {"task": "a task", "worker_count": 1,
+               "current_phase": "phase 1: classify",
+               "started_at": "2026-11-01T00:00:00Z",
+               **per_repo(working_branch="first-branch",
+                          pr_base_branch="first-branch")}
+    st.save()
+    (run_dir / "run.json").write_text(json.dumps(
+        {"run_id": RUN_ID, "working_branch": "first-branch",
+         "started_at": "2026-11-01T00:00:00Z", "task": "a task"}))
+    before = (run_dir / "run.json").read_text()
+    try:
+        with pytest.raises(_StopAtExecute):
+            asyncio.run(leerie._run_phases(
+                _args(), _caps(leerie), run_dir, st, "codebase", "normal",
+                {w: "sonnet" for w in leerie.WORKER_TYPES}, {}))
+    finally:
+        st.release_lock()
+    # Anti-vacuity: the resume did pass through classification.
+    assert calls.get("phase_classify") == 1
+    assert (run_dir / "run.json").read_text() == before
+    assert st.repo_get("working_branch") == "first-branch"

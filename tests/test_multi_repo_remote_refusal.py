@@ -1,8 +1,10 @@
 """A multi-repository run is local-runtime only, permanently.
 
-The launcher dies before any container, image or machine step for Fly, EC2
-and `chain` at N>1. Assertions key on the stable marker `local-runtime only`
-(the launcher's die text), not on the surrounding prose.
+The launcher dies before any container, image or machine step for Fly, EC2,
+`chain` and `re-seed` at N>1, whichever `--runtime` occurrence names the
+remote runtime. Assertions key on the stable marker `local-runtime only` (the
+launcher's die text) and on the name of what was refused, not on the rest of
+the prose, and on no container runtime call having been made.
 """
 from __future__ import annotations
 
@@ -29,13 +31,19 @@ def _two_repo_args(w: dict) -> list[str]:
     return ["--repo", f"a={w['repo']}", "--repo", f"b={_second_repo(w)}"]
 
 
+def _refused(w: dict, rc: int, out: str, says: str) -> None:
+    """Refused, naming what, before any container."""
+    assert rc == 1, out
+    assert MARKER in out and says in out, out
+    assert not (w["world"] / "nerdctl.calls").exists()
+
+
 @pytest.mark.parametrize("runtime", ["fly", "ec2"])
 def test_remote_runtime_flag_refused(tmp_path, runtime):
     w = make_world(tmp_path)
     rc, out = run_to_end(
         w, _two_repo_args(w) + ["--runtime", runtime, "--no-push", "a task"])
-    assert rc != 0
-    assert MARKER in out
+    _refused(w, rc, out, f"the {runtime} runtime")
 
 
 @pytest.mark.parametrize("runtime", ["fly", "ec2"])
@@ -43,22 +51,28 @@ def test_remote_runtime_env_refused(tmp_path, runtime):
     w = make_world(tmp_path)
     rc, out = run_to_end(w, _two_repo_args(w) + ["--no-push", "a task"],
                          env_extra={"LEERIE_RUNTIME": runtime})
-    assert rc != 0
-    assert MARKER in out
+    _refused(w, rc, out, f"the {runtime} runtime")
+
+
+def test_the_last_remote_runtime_flag_is_not_the_only_one_read(tmp_path):
+    """`--runtime=ec2` then `--runtime local`: a remote runtime named by any
+    occurrence is refused, so conflicting flags cannot slip past by order."""
+    w = make_world(tmp_path)
+    rc, out = run_to_end(w, _two_repo_args(w) + [
+        "--runtime=ec2", "--runtime", "local", "--no-push", "a task"])
+    _refused(w, rc, out, "the ec2 runtime")
 
 
 def test_chain_two_repos_refused(tmp_path):
     w = make_world(tmp_path)
     rc, out = run_to_end(w, _two_repo_args(w) + ["chain", "x"])
-    assert rc != 0
-    assert MARKER in out
+    _refused(w, rc, out, "leerie chain")
 
 
 def test_re_seed_two_repos_refused(tmp_path):
     w = make_world(tmp_path)
     rc, out = run_to_end(w, _two_repo_args(w) + ["re-seed"])
-    assert rc != 0
-    assert MARKER in out
+    _refused(w, rc, out, "leerie re-seed")
 
 
 @pytest.mark.parametrize("doc", ["docs/DESIGN.md", "docs/IMPLEMENTATION.md"])

@@ -10542,14 +10542,18 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   workspace repository is no inspect directory, while others still mount;
   relative task and `--answers` paths are passed as `<alias>/...`, and die
   from inside no repository. Several repositories are each mounted at
-  `/work/<alias>`, never pushed (a `resume --push` included), with a
-  manifest's PR bases passed unless the operator named one; `config`,
-  `chain`, `re-seed`, the Fly and EC2 runtimes and a linked worktree die;
-  each repository's configuration is checked, and no repository's
-  `leerie.toml` sets a run-level knob or is read for `no_push`. Verbs:
+  `/work/<alias>` and pushed or not as the command line says (DESIGN §6
+  *N>1 delivery*: each repository given a local `origin`; `--no-push`
+  reaches the container only when asked, a `resume --push` included), with
+  a manifest's PR bases passed unless the operator named one; `config` and
+  a linked worktree die; each repository's configuration is checked, and no
+  repository's `leerie.toml` sets a run-level knob or is read for `no_push`
+  (an unreadable value there leaves the run pushing). Verbs:
   `list`, `status <chain-id>`, `resume`, `accept-blocked`, `prune` and
   `finalize` resolve the state root of several repositories, and `prune` and
-  `finalize` act in every repository (both need `jq`).
+  `finalize` act in every repository (both need `jq`); `finalize` of a
+  no-push run brings each run branch back and adds only `brought_back` to
+  `run.json`.
 - `tests/test_repo_merge_order.py` (DESIGN §6 *The workspace*), the pure
   plan functions: the planner schema of several repositories requires
   `repo_merge_order`, a list of the aliases; a provider-first order passes
@@ -10637,8 +10641,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   has its flat fields moved under its alias.
 - `tests/test_multi_repo_remote_refusal.py` (IMPLEMENTATION §0.5 *Stage 2:
   the boundary at N>1*), the launcher at N>1: `--runtime` fly or ec2, from
-  the flag or the environment, `chain` and `re-seed` all die naming the
-  local-runtime-only limitation, and DESIGN and IMPLEMENTATION end the
+  the flag, the environment or any one of conflicting flags, `chain` and
+  `re-seed` all exit 1 naming the local-runtime-only limitation and what was
+  refused, before any container runtime call, and DESIGN and IMPLEMENTATION end the
   roadmap at stage 4 with no pending stage 5.
 - `tests/test_stage4_static_guards.py` (IMPLEMENTATION §0.5 *Stage 4:
   delivery*, **The `repos` map**): the orchestrator parses, the launcher and
