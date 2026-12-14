@@ -15183,17 +15183,26 @@ same within one process for `cache_set_differs`. The three earlier
 of the file fail; with the rebuild reason not used as the rerun reason the
 same 6 fail, and without the log line the toolchain test does.
 
-The run log says the run is working while its commands end (#834): a
-held-out discovery reran quiet commands every ~40 s for 1.1 h and the run log
-got no line. `tests/test_run_log_progress.py` (4 tests) drives the real
-`_run_streaming`, quiet, under a recording run: after five minutes of log
-silence two discovery reruns write exactly one line, naming the count since
-the log's last line (3), the silence (5.0 min) and the latest command's
-label, purpose, `discovery_repeat` reason and exit, and that line resets the
-count; a log with a recent line gets none; any `log()` line resets the clock
-and the count; nothing recording writes nothing. All 4 fail on origin/main
-`e96f674b3`; without the `_note_command_ended` call in `_record_command` 2
-fail, without `log()`'s reset 2.
+The run log says the run is working while it works (#834, #1234): a
+held-out discovery reran quiet commands every ~40 s for 1.1 h, and a resumed
+run removed and re-added a kept tree whose install record it dropped for
+22 minutes, and the run log got no line either time. The line is the run's
+clock's, written from the CPU the run spends. `tests/test_run_log_progress.py`
+(6 tests) drives the real `_loop_watch` thread beside a real loop: after five
+minutes of log silence two quiet discovery reruns through the real
+`_run_streaming` get exactly one line, naming the CPU spent, the silence
+(5.x min), the count of commands since and the latest one's label, purpose,
+`discovery_repeat` reason and exit; a log with a recent line gets none; any
+`log()` line resets the clock and the count; the real `_kept_teardown` of a
+kept tree holding 30 000 dependency files gets one line naming
+`_remove_worktree(<tree>)` running off the loop in a leerie frame, and one
+`done:` line when it ends; an `_off_loop` wait that never returns writes
+nothing; `_off_loop_label` names a call by its first `Path` argument, else
+its argv, through a `functools.partial`. On origin/main `194c090b6` 4 fail
+(the teardown test with no line at all); with the CPU gate removed the
+stopped-work test fails, without the `_OFF_LOOP_WORK` registration the
+teardown test, and without the clock's `_note_run_working` call the
+discovery and teardown tests.
 
 ## A round names every target it was handed (#1077)
 

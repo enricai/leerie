@@ -7000,12 +7000,17 @@ def _guard_terminal_streams() -> None:
             setattr(sys, name, _TerminalStream(cur))
 
 
-# DESIGN §14 *The run log says the run is working while its commands end*:
-# when `log()` last printed a line, and how many repository commands have
-# ended since (`_note_command_ended`).
+# DESIGN §14 *The run log says the run is working while it works*: when
+# `log()` last printed a line, how many repository commands have ended since
+# and the latest one (`_note_command_ended`), and leerie's own work in flight
+# off the loop (`_off_loop`), which the run's clock names when the run spends
+# CPU in a silent log (`_note_run_working`).
 RUN_LOG_PROGRESS_SEC = 120.0
+RUN_LOG_PROGRESS_CPU = 0.01
 _LOG_LAST_AT: float = time.monotonic()
 _LOG_QUIET_COMMANDS: int = 0
+_LOG_LATEST_COMMAND: str | None = None
+_OFF_LOOP_WORK: dict[int, dict] = {}
 
 
 def log(msg: str) -> None:
@@ -7049,7 +7054,7 @@ def log(msg: str) -> None:
         ts = datetime.now().astimezone().isoformat(timespec="seconds")
         print(_terminal_text(f"{ts} [leerie] [{repo}] {msg}"), flush=True)
         # Any line is the log saying the run is alive (DESIGN §14 *The run
-        # log says the run is working while its commands end*).
+        # log says the run is working while it works*).
         _LOG_LAST_AT, _LOG_QUIET_COMMANDS = time.monotonic(), 0
 
 
@@ -14867,6 +14872,21 @@ def resolve_heal_success_threshold(repo_root: Path,
 _T = TypeVar("_T")
 
 
+def _off_loop_label(fn: Callable[..., object], args: tuple) -> str:
+    """What an `_off_loop` call works on, for the run's progress line: the
+    function's name and the name of its first `Path` argument, else the
+    first two items of its first list of strings (an argv)."""
+    while isinstance(fn, functools.partial):
+        args, fn = (*fn.args, *args), fn.func
+    name = getattr(fn, "__name__", type(fn).__name__)
+    path = next((a for a in args if isinstance(a, Path)), None)
+    if path is not None:
+        return f"{name}({path.name})"
+    argv = next((a for a in args if isinstance(a, (list, tuple)) and a
+                 and all(isinstance(x, str) for x in a)), None)
+    return name if argv is None else f"{name}({' '.join(argv[:2])})"
+
+
 async def _off_loop(fn: Callable[..., _T], /, *args: object,
                     **kwargs: object) -> _T:
     """`fn(*args, **kwargs)` in the loop's executor, in a copy of the
@@ -14876,17 +14896,34 @@ async def _off_loop(fn: Callable[..., _T], /, *args: object,
     has: what the caller holds for the work (the execution lock, a tree it
     tears down) never ends before the work does."""
     loop = asyncio.get_running_loop()
-    # A future, not a task: nothing but this function waits on it, and
-    # shutting the loop down cancels every task. `asyncio.wait` never
-    # cancels what it waits on.
-    fut = loop.run_in_executor(None, functools.partial(
-        contextvars.copy_context().run, fn, *args, **kwargs))
+    # While it runs, the run's progress line can name it (DESIGN §14 *The run
+    # log says the run is working while it works*).
+    work = {"label": _off_loop_label(fn, args), "started": time.monotonic(),
+            "thread": None, "named": False}
+
+    def run() -> _T:
+        work["thread"] = threading.current_thread()
+        return fn(*args, **kwargs)
+
+    _OFF_LOOP_WORK[id(work)] = work
     cancelled: asyncio.CancelledError | None = None
-    while not fut.done():
-        try:
-            await asyncio.wait({fut})
-        except asyncio.CancelledError as e:
-            cancelled = cancelled or e
+    try:
+        # A future, not a task: nothing but this function waits on it, and
+        # shutting the loop down cancels every task. `asyncio.wait` never
+        # cancels what it waits on.
+        fut = loop.run_in_executor(None, functools.partial(
+            contextvars.copy_context().run, run))
+        while not fut.done():
+            try:
+                await asyncio.wait({fut})
+            except asyncio.CancelledError as e:
+                cancelled = cancelled or e
+    finally:
+        del _OFF_LOOP_WORK[id(work)]
+        if work["named"]:
+            log(f"  done: {work['label']} after "
+                f"{(time.monotonic() - work['started']) / 60:.1f} min off "
+                "the loop")
     if cancelled is not None:
         if not fut.cancelled():
             fut.exception()     # the cancellation is what the caller gets
@@ -15409,22 +15446,46 @@ def _record_command(argv: list[str], *, label: str | None, facts: dict,
 def _note_command_ended(label: str | None, why: "CommandPurpose",
                         outcome: str, rc: int | None,
                         duration_sec: float) -> None:
-    """The run log's progress line (DESIGN §14 *The run log says the run is
-    working while its commands end*): count one more repository command
-    ended and, when the log has had no line for `RUN_LOG_PROGRESS_SEC`,
-    say so in one line. Driven by commands ending, never a timer, so a run
-    whose commands stop ending stays silent."""
-    global _LOG_QUIET_COMMANDS
+    """Count one more repository command ended since the run log's last line
+    and keep it as the latest, for the run's progress line
+    (`_note_run_working`; DESIGN §14 *The run log says the run is working
+    while it works*)."""
+    global _LOG_QUIET_COMMANDS, _LOG_LATEST_COMMAND
     _LOG_QUIET_COMMANDS += 1
-    silent = time.monotonic() - _LOG_LAST_AT
-    if silent < RUN_LOG_PROGRESS_SEC:
-        return
     reasons = (f"; rerun: {', '.join(why.reasons)}" if why.reasons else "")
     ended = outcome if rc is None else f"{outcome} {rc}"
-    log(f"  working: {_LOG_QUIET_COMMANDS} repository command(s) ended "
-        f"since the run log's last line {silent / 60:.1f} min ago; latest "
+    _LOG_LATEST_COMMAND = (
         f"{label or '(unlabelled)'} ({why.purpose or 'no purpose'}{reasons}),"
         f" {ended} after {duration_sec:.0f} s")
+
+
+def _note_run_working(spent: float, interval: float) -> None:
+    """The run log's progress line (DESIGN §14 *The run log says the run is
+    working while it works*), called by the run's clock (`_loop_watch`) with
+    the CPU seconds the run's processes `spent` over the last `interval`
+    seconds: when the log has had no line for `RUN_LOG_PROGRESS_SEC` and the
+    run spent at least `RUN_LOG_PROGRESS_CPU` of one CPU, one line naming
+    the repository commands ended since and the oldest of leerie's own work
+    in flight off the loop. Evidence of work, never a bare timer: a run whose
+    work has stopped spends no CPU and stays silent."""
+    silent = time.monotonic() - _LOG_LAST_AT
+    if silent < RUN_LOG_PROGRESS_SEC or spent < RUN_LOG_PROGRESS_CPU * interval:
+        return
+    line = (f"  working: {spent:.1f} s of CPU in the last {interval:.0f} s, "
+            f"the run log's last line {silent / 60:.1f} min ago")
+    if _LOG_QUIET_COMMANDS:
+        line += (f"; {_LOG_QUIET_COMMANDS} repository command(s) ended "
+                 f"since, latest {_LOG_LATEST_COMMAND}")
+    work = min(list(_OFF_LOOP_WORK.values()), default=None,
+               key=lambda w: w["started"])
+    if work is not None:
+        work["named"] = True
+        frame = (_thread_stack(work["thread"])[0]
+                 if work["thread"] is not None else None)
+        line += (f"; {work['label']} running off the loop for "
+                 f"{(time.monotonic() - work['started']) / 60:.1f} min"
+                 + (f" in {frame}" if frame else ""))
+    log(line)
 
 
 async def _run_streaming(
@@ -36218,6 +36279,46 @@ def _thread_kernel_state(thread: threading.Thread) -> dict:
     return out
 
 
+def _run_cpu_sec(exclude: int) -> float | None:
+    """CPU seconds the run's processes have spent, from /proc: every thread
+    of this process but the one whose native id is `exclude` (the run's
+    clock, which reads this), the children it has reaped, and every live
+    descendant with the children they have reaped (DESIGN §14 *The run log
+    says the run is working while it works*). A thread or process that ends
+    while it is read counts nothing; None when the process's own entries
+    cannot be read, so a reading is whole or absent and never one that a
+    failure made look like work."""
+    def fields(path: str) -> list[str]:
+        with open(path) as f:
+            return f.read().rsplit(")", 1)[1].split()
+
+    try:
+        tids = os.listdir("/proc/self/task")
+        own = fields("/proc/self/stat")
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+        ticks = int(own[13]) + int(own[14])
+    except (OSError, IndexError, ValueError):
+        return None
+    for tid in tids:
+        if int(tid) != exclude:
+            with contextlib.suppress(OSError, IndexError):
+                f = fields(f"/proc/self/task/{tid}/stat")
+                ticks += int(f[11]) + int(f[12])
+    children: dict[int, list[int]] = {}
+    spent: dict[int, int] = {}
+    for pid in pids:
+        with contextlib.suppress(OSError, IndexError):
+            f = fields(f"/proc/{pid}/stat")
+            children.setdefault(int(f[1]), []).append(int(pid))
+            spent[int(pid)] = sum(int(x) for x in f[11:15])
+    todo = list(children.get(os.getpid(), ()))
+    while todo:
+        pid = todo.pop()
+        ticks += spent[pid]
+        todo += children.get(pid, ())
+    return ticks / os.sysconf("SC_CLK_TCK")
+
+
 def _thread_stack(thread: threading.Thread) -> tuple[str | None, list[str]]:
     """The thread's Python stack, innermost last, and its innermost frame in
     this module (else its innermost frame) as `name (file:line)`."""
@@ -36241,7 +36342,9 @@ def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
     recorded from outside it*). It asks the loop to answer every `ping_sec`;
     a question unanswered for `stall_sec` is a stall, recorded in
     `stalls.ndjson` with the loop thread's stack while it lasts and again
-    when the loop answers. It also takes the run's memory samples. Runs until
+    when the loop answers. It also takes the run's memory samples, and at
+    each writes the run log's progress line when it is due
+    (`_note_run_working`). Runs until
     `stop` is set; a record it cannot write is lost, never raised."""
     answered: list[float] = []
 
@@ -36251,6 +36354,11 @@ def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
         if t - sent >= stall_sec:
             _LOOP_STALLED_SEC += t - sent
         answered.append(t)
+
+    def others_cpu() -> float:
+        # The process's CPU but this thread's own (its samples and readings):
+        # what the process did while the loop was stopped.
+        return time.process_time() - time.thread_time()
 
     def note(rec: dict, line: str) -> None:
         log(line)
@@ -36271,7 +36379,7 @@ def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
               "worker_pids": sorted(_ASYNCIO_MANAGED_PIDS),
               "main_thread": (_thread_kernel_state(loop_thread) if seen
                               else None),
-              "cpu_sec": round(time.process_time() - cpu0, 2),
+              "cpu_sec": round(others_cpu() - cpu0, 2),
               "frame": frame, "stack": stack},
              f"orchestrator event loop blocked {int(blocked)}s in {frame} "
              f"(phase {phase})" if seen else
@@ -36291,6 +36399,8 @@ def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
     sent_wall, cpu0 = "", 0.0
     open_stall: dict | None = None
     next_sample = time.monotonic()
+    cpu_at: tuple[float, float] | None = None
+    progress_due = False
     oversleep = 0.0
     stopping = False
     while True:
@@ -36301,6 +36411,7 @@ def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
         if t >= next_sample or stopping:
             _write_memory_sample(st)
             next_sample = t + sample_sec
+            progress_due = not stopping
         if sent is not None and answered:
             took = answered[0] - sent
             if open_stall is None and took >= stall_sec:
@@ -36309,7 +36420,7 @@ def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
                 lag = max(open_stall["lag"], oversleep)
                 note({"event": "end", "stall": open_stall["stall"],
                       "ts": now(), "blocked_sec": round(took, 1),
-                      "cpu_sec": round(time.process_time() - cpu0, 2),
+                      "cpu_sec": round(others_cpu() - cpu0, 2),
                       "watcher_lag_sec": round(max(lag, 0.0), 1)},
                      f"orchestrator event loop resumed after {int(took)}s"
                      + (f" (blocked in {open_stall['frame']})"
@@ -36324,9 +36435,23 @@ def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
             break
         if sent is None:
             answered.clear()
-            sent, sent_wall, cpu0 = (time.monotonic(), now(),
-                                     time.process_time())
+            sent, sent_wall, cpu0 = time.monotonic(), now(), others_cpu()
             loop.call_soon_threadsafe(answer, sent)
+        # The run log's progress line, from the CPU the run spent since the
+        # previous sample (DESIGN §14 *The run log says the run is working
+        # while it works*). Read only once the log is within a sample of
+        # due, so a busy log costs no reading, and after the question is
+        # sent, so the reading never delays one.
+        if progress_due:
+            progress_due = False
+            if (time.monotonic() - _LOG_LAST_AT
+                    >= RUN_LOG_PROGRESS_SEC - sample_sec):
+                cpu = _run_cpu_sec(threading.get_native_id())
+                if cpu is not None and cpu_at is not None:
+                    _note_run_working(cpu - cpu_at[1], t - cpu_at[0])
+                cpu_at = None if cpu is None else (t, cpu)
+            else:
+                cpu_at = None
         before = time.monotonic()
         stopping = stop.wait(ping_sec)
         oversleep = time.monotonic() - before - ping_sec

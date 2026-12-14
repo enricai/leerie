@@ -37250,27 +37250,46 @@ entry*), so a resumed run appends to the same file, and it outlives the
 process that wrote it: what a run measured is a query over its records,
 never over memory a resume threw away.
 
-### The run log says the run is working while its commands end
+### The run log says the run is working while it works
 
 A run's log is how an operator, and any watchdog keyed on its freshness, tells
-a working run from a hung one. A loop that reruns quiet commands — a held-out
-discovery rerunning each passing file for flaky cases, B\*'s discovery, a
-confirm — and logs only when it finishes leaves the log silent for as long as
-it runs: one held-out discovery ran a command every ~40 s for 1.1 h with no
-log line, and its run was flagged as possibly stuck twice. A line per loop is
-one more thing a caller can only forget, as the record was.
+a working run from a hung one, so the log's silence must mean the run is not
+working. Two runs broke that, the same way. A loop that reruns quiet commands —
+a held-out discovery rerunning each passing file for flaky cases, B\*'s
+discovery, a confirm — logs only when it finishes: one held-out discovery ran
+a command every ~40 s for 1.1 h with no log line, and its run was flagged as
+possibly stuck twice. And leerie's own work ends no command at all: a resumed
+run that dropped a kept tree's install record (made under another toolchain)
+removed and re-added the tree — its `node_modules` over a slow mount — for
+22 minutes with no line, no child process and no command record, its only sign
+of life a thread's open file under `/proc`. A line per loop, or one written
+when a command ends, covers only the work that remembers to say so.
 
-So the line is written where the record is: when a repository command ends
-and the log has had no line for `RUN_LOG_PROGRESS_SEC` (two minutes), the
-spawner's record writes one, naming how many repository commands ended since
-the log's last line and the one that just ended — its label (a discovery's
-names its round), purpose, rerun reasons, how it ended and how long it took.
-Any log line resets the clock, so a busy log gets none.
+So the line is written by the run's clock (*A stopped event loop is recorded
+from outside it*), from the one fact every kind of work leaves: the CPU time
+the run's processes spend. At each of its samples, once the log has been
+silent for all but one sample of the threshold, the clock reads the CPU the
+orchestrator's threads (its own excepted), the children it has reaped and its
+live descendants have spent — after that sample's question to the loop, so
+the reading never delays it, and never while the log is busy; when the log
+has had no line for `RUN_LOG_PROGRESS_SEC` (two minutes) and the run spent at
+least `RUN_LOG_PROGRESS_CPU` (1 %) of one CPU since the clock's previous
+reading,
+it writes one line saying how long the log was silent and how much CPU the
+run spent, and naming what the run is doing: how many repository commands
+ended since the log's last line and the latest one — its label (a
+discovery's names its round), purpose, rerun reasons, how it ended and how
+long it took — and the longest of leerie's own work in flight off the loop
+(*Nothing waits on the event loop's thread*): its function, what it works on
+and how long it has run. That work, once named, says when it ends and how
+long it took. Any log line resets the clock, so a busy log gets none.
 
-It is driven by commands ending, never by a timer: a timer would keep the log
-fresh through a real hang. A run whose commands stop ending writes nothing, so
-the log's longest gap while it works is the threshold plus its longest single
-command, which that command's own timeout bounds.
+It is driven by the run spending CPU, never by a bare timer: a timer would keep
+the log fresh through a real hang. A wait that never returns — a thread
+blocked on a lock or a dead mount, a child stopped on its input — spends none,
+so a run whose work has stopped writes nothing, and an idle orchestrator's own
+housekeeping stays far below the threshold. The log's longest gap while the
+run works is the threshold plus one sample.
 
 ### A stopped event loop is recorded from outside it
 
@@ -37290,8 +37309,8 @@ by `_orchestrate`). Every second it asks the loop to answer
 a stall, and the thread writes, to `stalls.ndjson` in the run directory, one
 `start` record while the loop is still stopped — the phase, the live worker
 PIDs whose output goes unread, the main thread's kernel state and wait
-channel, the process's CPU time and the main thread's Python stack, which
-names the blocking call — and one `end` record when the loop answers: how long
+channel, the process's CPU time (the thread's own excepted) and the main
+thread's Python stack, which names the blocking call — and one `end` record when the loop answers: how long
 it was stopped, the CPU time spent meanwhile (busy on the loop, or blocked),
 and how late the thread itself woke (as late as the loop: the whole process
 was frozen from outside). Stalls are numbered across the run, not the
@@ -37307,7 +37326,9 @@ resumes. Each worker call's record carries the seconds the loop was stopped
 while that attempt ran (`loop_stall_sec`), so an attempt lost to an unread
 stream reads as the orchestrator's, not the worker's or the API's. The run's
 memory samples are taken by the same thread, so they go on through a stall,
-and the run report totals the stalls (below).
+and so is the run log's progress line, from the CPU the run spends (*The run
+log says the run is working while it works*); the run report totals the
+stalls (below).
 
 It is a record, not a timer that keeps the log fresh: it writes only when the
 loop has actually stopped, so a live run gets none and a stopped one cannot

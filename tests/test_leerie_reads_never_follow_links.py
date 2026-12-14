@@ -539,6 +539,10 @@ _SYSTEM = {
     # `/proc/self/task/<tid>/` (DESIGN §14 *A stopped event loop is recorded
     # from outside it*).
     "_thread_kernel_state",
+    # The CPU the run's processes spent, from `/proc/self/task/<tid>/stat`,
+    # `/proc/self/stat` and `/proc/<pid>/stat` (DESIGN §14 *The run log says
+    # the run is working while it works*).
+    "_run_cpu_sec",
 }
 _OPERATOR = {
     # A file the operator named: `--answers`, host settings, a task file
