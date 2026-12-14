@@ -36856,6 +36856,18 @@ reached: only the items it never answered read nothing. Measured in #1115,
 two refused re-reads of 21 met items threw away about 50 minutes of
 judging, with every item dropped together.
 
+A read ends at its calls, never inside one. When a call's failure or
+refusal ends what it is part of, nothing beside it is cancelled: the
+failure spends the read (its bound becomes what it has spent), so each
+other part's next call is refused, and every call the read already
+admitted finishes and keeps what it answered. A cancellation lands
+wherever its task waits, and a returned call's answer is recorded after
+waits of its own (its breaks are checked, its verdict decided, its entries
+kept), so cancelling the parts beside a failure throws away calls the read
+has already paid for. Measured in #1229: a read refused at its fourth call
+had three calls' answers in hand, and the next read asked all of them
+again. Only a stop from outside the read cancels its calls.
+
 **One pack cannot spend another pack's share of a read.** The packs of a
 read run side by side, and one item can cost thousands of calls where
 another costs three: an item over the run's own code is judged hunk by
