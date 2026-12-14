@@ -16,7 +16,7 @@ verdict-identity across confirms is a real test of outcome-identity.
 The re-drive's base differs from B*'s confirm base in one way: its
 base is each group's or round's start commit (`pre_sha`), which moves as groups
 commit, not the run's fixed base. So this file pins, on top of the shared
-kept-tree guarantees (install-key guard and `_install_intact` re-check in
+kept-tree guarantees (install-key guard and `_install_difference` re-check in
 `tests/test_eval_tree_reuse.py`, the confirm wiring in
 `tests/test_confirm_base_reuse.py`), the redrive-specific property: a confirm
 against a *moved* `pre_sha` whose install inputs are unchanged still reuses the

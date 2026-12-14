@@ -10,7 +10,7 @@ whose install is incremental, as a package manager's is: it writes
 counts its runs under its own output. Driving `_prepare_eval_tree` directly
 (not the full `_evaluate_acceptance_sets`, whose set files run in a Landlock
 sandbox no host test can build) exercises every line of the reuse decision:
-the install-key guard, `_move_view`'s `_install_intact` re-check, and the
+the install-key guard, `_move_view`'s `_install_difference` re-check, and the
 fresh-install fallback.
 """
 from __future__ import annotations

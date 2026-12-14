@@ -229,7 +229,7 @@ _REFUSALS = [
     ("clean_fails", "worktree", lambda lr, mp, h: _fail_git(
         lr, mp, h, ("clean",), _git_result(1))),
     ("install_not_intact", "worktree", lambda lr, mp, h: _fail_step(
-        lr, mp, "_install_intact", h, _const(False))),
+        lr, mp, "_install_difference", h, _const("node_modules/x: gone"))),
     ("submodule_path_holds_files", "worktree", _a_submodule_holds_files),
     ("head_not_tip", "worktree", lambda lr, mp, h: _fail_git(
         lr, mp, h, ("rev-parse", "HEAD"), _git_result(0, "0" * 40 + "\n"))),
@@ -252,6 +252,35 @@ _REFUSALS = [
 ]
 
 
+# What the run log says refused each row's move (DESIGN §8 *A move that
+# refuses says what it found*; #1221): the step, and what it found.
+_REASONS = {
+    "not_a_run_tree": "no worktree or ref-less clone of the run repository",
+    "tip_unlisted": "the tip's tracked directories could not be listed",
+    "dot_git_kept": "its .git could not be removed",
+    "measure_id_unwritten":
+        "its measurement id could not be written: read-only file system",
+    "git_pointer_unwritten": "its .git could not be written: no space",
+    "checkout_fails": "git checkout exited 1: error: unlink",
+    "checkout_times_out": "its checkout or clean did not finish: Command",
+    "clean_fails": "git clean exited 1",
+    "install_not_intact": "the install's outputs are not as it left them: "
+                          "node_modules/x: gone",
+    "submodule_path_holds_files": "a submodule's path holds files: src",
+    "head_not_tip": "its HEAD is 000000000000",
+    "status_not_clean": "a tracked path differs:  M x",
+    "status_unreadable": "its status could not be read: EIO",
+    "clone_git_dir_unmade": "the clone's git directory could not be made",
+    "clone_unshape_fails": "what its worker left could not be undone",
+    "clone_write_bits_fail": "the clone could not be readied: EPERM",
+    "clone_xattrs_kept":
+        "an extended attribute under its outputs could not be removed",
+    "clone_times_unkept": "its unchanged files' times could not be given back",
+    "clone_dot_git_unmade":
+        "its .git could not be made again: fatal: no space",
+}
+
+
 def _move(leerie, env, kind: str, files: dict[str, str]) -> tuple[Path, str]:
     """Put the kept tree of `kind` at a new commit of `files` (install
     inputs unchanged) and return (its path, the commit)."""
@@ -269,14 +298,22 @@ def _move(leerie, env, kind: str, files: dict[str, str]) -> tuple[Path, str]:
 @pytest.mark.parametrize("row,kind,arrange",
                          _REFUSALS, ids=[r[0] for r in _REFUSALS])
 def test_a_move_that_refuses_is_a_fresh_install_at_the_tip(
-        pin, leerie, env, monkeypatch, row, kind, arrange):
+        pin, leerie, env, monkeypatch, capsys, row, kind, arrange):
     wt, _a = _move(leerie, env, kind, {"src/a.txt": "2"})
     old = pin(_dep(wt))
     hits: list[str] = []
     arrange(leerie, monkeypatch, hits)
+    capsys.readouterr()
     wt2, b = _move(leerie, env, kind, {"src/a.txt": "3"})
     monkeypatch.undo()
     assert hits, f"{row}: the move never reached the step it refuses at"
+    # Said once, naming the tree, the commit and what refused it.
+    out = capsys.readouterr()
+    said = [ln for ln in (out.out + out.err).splitlines()
+            if f"kept tree {wt.name}: not moved to {b[:12]} — " in ln]
+    assert len(said) == 1, said
+    assert said[0].split(" — ", 1)[1].startswith(_REASONS[row]), said[0]
+    assert said[0].endswith("; made afresh"), said[0]
     assert wt2 == wt
     assert _git(wt, "rev-parse", "HEAD") == b
     assert (wt / "src" / "a.txt").read_text() == "3"
@@ -289,12 +326,17 @@ def test_a_move_that_refuses_is_a_fresh_install_at_the_tip(
 
 
 @pytest.mark.parametrize("kind", ["worktree", "clone"])
-def test_a_move_that_succeeds_keeps_the_install(pin, leerie, env, kind):
+def test_a_move_that_succeeds_keeps_the_install(pin, leerie, env, capsys,
+                                                kind):
     """The control: with no step refusing, the same move keeps the
-    install's own file — so a row's new file is its refusal's doing."""
+    install's own file — so a row's new file is its refusal's doing — and
+    says nothing of a refusal."""
     wt, _a = _move(leerie, env, kind, {"src/a.txt": "2"})
     old = pin(_dep(wt))
+    capsys.readouterr()
     wt2, b = _move(leerie, env, kind, {"src/a.txt": "3"})
+    out = capsys.readouterr()
+    assert "not moved to" not in out.out + out.err
     assert wt2 == wt
     assert _git(wt, "rev-parse", "HEAD") == b
     assert (wt / "src" / "a.txt").read_text() == "3"

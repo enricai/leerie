@@ -11,8 +11,9 @@ Landlock sandbox and no worker runs — and it is stubbed to a *function of the
 base tree's on-disk state*: a correctly reused install yields one verdict, a
 corrupt or leaked tree another, so verdict-identity across confirms is a real
 test of outcome-identity, not an assertion about it. The held-out eval tree's
-own guarantees (install-key guard, `_install_intact` re-check, failed-install
-not recorded) are pinned in `tests/test_eval_tree_reuse.py`; this file pins
+own guarantees (install-key guard, `_install_difference` re-check,
+failed-install not recorded) are pinned in `tests/test_eval_tree_reuse.py`;
+this file pins
 the confirm wiring on top: the tree is kept across confirms (not torn down),
 the base side always runs on a pristine, correctly-installed checkout, and
 every caller gives its pool tree back (no caller tears it down any more: the

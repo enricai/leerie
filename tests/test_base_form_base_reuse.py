@@ -20,7 +20,7 @@ covers: its `base_sha` is the run's fixed base for the existing-behaviour and
 base-form-fixed callers (like B*'s confirm) and a round's `pre_sha` for the
 acceptance ratchet (like the re-drive's confirm). This file pins,
 on top of the shared kept-tree guarantees (install-key guard and
-`_install_intact` re-check in `tests/test_eval_tree_reuse.py`, the confirm
+`_install_difference` re-check in `tests/test_eval_tree_reuse.py`, the confirm
 wiring in `tests/test_confirm_base_reuse.py`, the moved-base property in
 `tests/test_redrive_base_reuse.py`), that `_base_form_regressions` keeps the
 pool tree with an identical verdict across confirms, for both a fixed and a

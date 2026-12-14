@@ -102,7 +102,7 @@ def test_a_kept_trees_install_key_carries_its_provider_tips(
         monkeypatch.setattr(leerie, memo, {})
     key = os.path.realpath(wt)
     leerie._KEPT_TREES[key] = (reg, tip)
-    leerie._INSTALL_OUTPUTS[key] = ((), b"", "")
+    leerie._INSTALL_OUTPUTS[key] = ((), b"")
     if made_at is not None:
         leerie._DEPS_PROVIDER_TIPS[key] = {"alpha": made_at}
     monkeypatch.setattr(leerie, "_tips_for_tree",
@@ -118,7 +118,7 @@ def test_a_kept_trees_install_key_carries_its_provider_tips(
     moved: list[str] = []
     added: list[str] = []
     monkeypatch.setattr(leerie, "_move_view",
-                        lambda *a: moved.append(a[2]) or True)
+                        lambda *a: moved.append(a[2]))
 
     async def no_teardown(*_a):
         return None

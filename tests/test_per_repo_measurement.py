@@ -481,7 +481,7 @@ def test_a_view_whose_provider_moved_is_not_kept(leerie, two_repos, tmp_path,
     monkeypatch.setattr(leerie, "_tips_for_tree", fake_tips)
     monkeypatch.setattr(leerie, "_install_keys", install_keys)
     monkeypatch.setattr(leerie, "_move_view",
-                        lambda *_a: moved.append(_a[2]) or True)
+                        lambda *_a: moved.append(_a[2]))
     async def _no_teardown(*_a) -> None:
         return None
     monkeypatch.setattr(leerie, "_kept_teardown", _no_teardown)
@@ -490,7 +490,7 @@ def test_a_view_whose_provider_moved_is_not_kept(leerie, two_repos, tmp_path,
     _fresh_install_memos(leerie, monkeypatch)
     key = os.path.realpath(wt)
     monkeypatch.setitem(leerie._KEPT_INSTALLS, key,
-                        (f"key-{'1' * 40}", ((), b"", ""),
+                        (f"key-{'1' * 40}", ((), b""),
                          (frozenset(), frozenset()), "listing"))
 
     with leerie._bound_repo("beta"):
