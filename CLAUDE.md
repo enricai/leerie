@@ -205,7 +205,11 @@ the rest of the family stay denied.
   view*; §6 *The stores a view installs from are leerie's*.
 - **Worker outputs are JSON-schema-validated.** New worker types must
   define a schema in the `SCHEMAS` dict in `orchestrator/leerie.py` and
-  pass it via `--json-schema` in `claude_p()`.
+  pass it via `--json-schema` in `claude_p()`. Its required fields are
+  listed first in `docs/IMPLEMENTATION.md` §9 *Every required path, by
+  schema*; `tests/test_every_schema_required_field_is_enforced.py` holds
+  the schema to that row and proves the CLI contract refuses an output
+  missing any of them.
 - **All natural-language interpretation is done by an LLM worker
   returning schema-validated structured JSON — never by regex or
   hand-parsing in Python.** This is the input-side companion to the

@@ -16573,6 +16573,25 @@ to `orchestrator/leerie.py` (its tests go red) and reverting it (green).
   item's; a task-required verdict withdraws nothing. Mutations: each
   `_drop_item_reads` call removed (1 red each).
 
+## Every point of a multi-point rule
+
+A rule enforced in several places is pinned at each place, by a test that a
+one-line mutation at that place turns red (#1198):
+
+- `tests/test_every_schema_required_field_is_enforced.py` — every required
+  path of every `SCHEMAS` entry, read from IMPLEMENTATION.md §9 *Every
+  required path, by schema*, is refused when missing by the schema the real
+  `claude_p` sends, in a run of one repository and of several; the spec and
+  the code are held equal in both directions.
+- `tests/test_judgment_check_rounds_every_point.py` — every reader of
+  `judgment_check_rounds` spends exactly the configured rounds; a new reader
+  fails the table's completeness test until it has a driver.
+- `tests/test_off_repo_path_every_point.py` — every place `OFF_REPO_PATH` is
+  raised or stops the run, `_run_phases`' stop included.
+- `tests/test_acting_worker_repo_denial_every_worker.py` — every
+  `ACTING_WORKER_TYPES` worker's argv denies writes to every checkout of the
+  run and to its realpath.
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
@@ -16635,7 +16654,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:acceptance_intermittent_repeats` | `tests/test_redundant_command_identity.py::test_held_out_discovery_repeats_are_asked_for` |
 | `cap:deps_install_retries` | `tests/test_ensure_worktree_deps.py::test_a_failing_install_is_retried_a_bounded_number_of_times` |
 | `cap:tree_build_backoff_sec` | `tests/test_acceptance_unmeasured_resume.py::test_the_backoff_doubles_between_attempts` |
-| `cap:judgment_check_rounds` | `tests/test_cap_behaviour_planning.py::test_classification_still_wrong_after_the_rounds_dies` |
+| `cap:judgment_check_rounds` | `tests/test_cap_behaviour_planning.py::test_classification_still_wrong_after_the_rounds_dies`<br>`tests/test_judgment_check_rounds_every_point.py::test_the_point_spends_exactly_the_configured_rounds` |
 | `cap:planner_check_rounds` | `tests/test_cap_behaviour_planning.py::test_planner_rounds_are_spent_then_it_proceeds_with_warnings` |
 | `cap:implementer_confidence_retries` | `tests/test_declared_commands_executed.py::test_unexecuted_declared_command_blocks_after_redrive` |
 | `cap:planner_samples` | `tests/test_cap_behaviour_planning.py::test_planner_draws_that_many_samples_per_domain` |
@@ -16740,7 +16759,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `check:the-orchestrator-does-not-trust-an-implementer-s-complete-claim-it` | `tests/test_empty_handoff_keeps_committed_work.py::TestCheckBranchHasCommitsUnchanged::test_empty_branch_returns_no_commits`<br>`tests/test_empty_handoff_keeps_committed_work.py::TestCheckBranchHasCommitsUnchanged::test_has_commits_returns_none` |
 | `check:the-orchestrator-does-not-trust-an-integrator-s-resolved-claim-it` | `tests/test_check_merge_committed.py::test_completed_merge_returns_none`<br>`tests/test_check_merge_committed.py::test_merge_head_present_returns_mid_merge_error`<br>`tests/test_check_merge_committed.py::test_staged_uncommitted_returns_staged_error` |
 | `check:every-worker-result-is-schema-validated-before-it-is-acted-on` | `tests/test_enforcement_checks.py::test_schema_invalid_output_is_never_returned`<br>`tests/test_enforcement_checks.py::test_schema_valid_output_is_returned_as_is` |
-| `check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched` | `tests/test_filter_offtree_subtasks.py::test_every_check_reports_every_escape`<br>`tests/test_filter_offtree_subtasks.py::test_happy_path_no_drop`<br>`tests/test_filter_offtree_subtasks.py::test_inside_and_inspect_paths_are_not_hard_issues`<br>`tests/test_filter_offtree_subtasks.py::test_inspect_dir_leak_drops_subtask` |
+| `check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched` | `tests/test_filter_offtree_subtasks.py::test_every_check_reports_every_escape`<br>`tests/test_filter_offtree_subtasks.py::test_happy_path_no_drop`<br>`tests/test_filter_offtree_subtasks.py::test_inside_and_inspect_paths_are_not_hard_issues`<br>`tests/test_filter_offtree_subtasks.py::test_inspect_dir_leak_drops_subtask`<br>`tests/test_off_repo_path_every_point.py::test_every_off_repo_point_fires` |
 | `check:the-orchestrator-does-not-trust-the-reconciler-to-verify-its` | `tests/test_enforcement_checks.py::test_an_acyclic_reconciliation_is_not_respawned`<br>`tests/test_reconciler_cycle_gate.py::test_cycle_retry_loop_integration_with_stubbed_reconciler` |
 | `check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach` | `tests/test_compose_pr_body.py::test_end_state_section_renders_details_verbatim`<br>`tests/test_compose_pr_body.py::test_no_risk_section_when_register_empty`<br>`tests/test_risk_register.py::test_no_risks_means_empty_register_entry`<br>`tests/test_risk_register.py::test_settle_success_path_populates_and_pops_the_register` |
 | `check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at` | `tests/test_check_functions.py::TestCheckPlannerOutput::test_clean_plan`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_intra_domain_cycle`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_no_cycle_when_linear`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_phantom_path`<br>`tests/test_enforcement_checks.py::test_a_self_score_neither_raises_nor_clears_a_structural_issue`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_a_clean_result_passes_plans_through`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_findings_are_still_recorded` |
@@ -16751,7 +16770,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `check:l3-the-operator-s-escape-hatch-re-expressed` | `tests/test_judgment_worker_isolation.py::TestL3AllowlistWidening::test_flag_widens_the_allowlist_with_the_repo_build_verbs`<br>`tests/test_judgment_worker_isolation.py::TestL3AllowlistWidening::test_widening_never_adds_a_writer`<br>`tests/test_judgment_worker_isolation.py::TestL3AllowlistWidening::test_without_the_flag_the_allowlist_is_untouched` |
 | `check:l4-the-sentinel-always-reports-halts-only-on-request` | `tests/test_enforcement_checks_isolation.py::test_stop_on_repo_change_stays_quiet_on_an_untouched_checkout`<br>`tests/test_repo_change_warn_default.py::TestFlagRestoresTheHalt::test_flag_makes_a_delta_die`<br>`tests/test_repo_change_warn_default.py::TestWarnsAndContinues::test_a_clean_tree_logs_nothing`<br>`tests/test_repo_change_warn_default.py::TestWarnsAndContinues::test_a_tracked_edit_warns_with_the_escape_hint`<br>`tests/test_repo_change_warn_default.py::TestWarnsAndContinues::test_the_incident_shape_warns_with_the_operator_hint` |
 | `check:a-worker-s-tool-surface-is-its-grant` | `tests/test_invoke_streaming.py::test_a_login_tool_outside_the_grant_stops_the_worker`<br>`tests/test_invoke_streaming.py::test_a_surface_within_the_grant_runs` |
-| `check:acting-worker-isolation-the-same-deny-scoped-to-a-path` | `tests/test_claude_argv_containment.py::test_builder_places_each_value_beside_its_flag`<br>`tests/test_claude_argv_containment.py::test_no_hand_rolled_claude_p_argv_in_python`<br>`tests/test_claude_argv_containment.py::test_the_scan_can_find_a_reproduction`<br>`tests/test_repo_write_denial.py::TestReachesTheArgv::test_denial_is_present`<br>`tests/test_repo_write_denial.py::TestStateRootInsideTheCheckout::test_no_denial_when_run_state_is_inside_the_checkout`<br>`tests/test_repo_write_denial.py::TestStateRootInsideTheCheckout::test_the_normal_layout_still_gets_one` |
+| `check:acting-worker-isolation-the-same-deny-scoped-to-a-path` | `tests/test_acting_worker_repo_denial_every_worker.py::test_every_acting_worker_is_denied_every_checkout`<br>`tests/test_claude_argv_containment.py::test_builder_places_each_value_beside_its_flag`<br>`tests/test_claude_argv_containment.py::test_no_hand_rolled_claude_p_argv_in_python`<br>`tests/test_claude_argv_containment.py::test_the_scan_can_find_a_reproduction`<br>`tests/test_repo_write_denial.py::TestReachesTheArgv::test_denial_is_present`<br>`tests/test_repo_write_denial.py::TestStateRootInsideTheCheckout::test_no_denial_when_run_state_is_inside_the_checkout`<br>`tests/test_repo_write_denial.py::TestStateRootInsideTheCheckout::test_the_normal_layout_still_gets_one` |
 | `check:a-deterministic-floor-is-the-primary-layer-when-the-user-s` | `tests/test_prescribed_cmd_coverage.py::test_all_commands_covered_is_silent`<br>`tests/test_prescribed_cmd_coverage.py::test_incident_shape_fires` |
 | `check:an-independent-semantic-judge-is-the-secondary-layer-for-the` | `tests/test_enforcement_checks_isolation.py::test_judge_alone_rejects_a_plan_the_floor_passes`<br>`tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_short_circuits_when_not_prescribed_returns_plans_unchanged` |
 | `check:on-violation-the-plan-is-not-silently-accepted-or-silently` | `tests/test_phase_adherence_gate.py::test_clean_plan_passes_without_replanning`<br>`tests/test_phase_adherence_gate.py::test_exhaustion_dies`<br>`tests/test_phase_adherence_gate.py::test_low_adherence_triggers_replan_then_converges` |
