@@ -146,6 +146,18 @@ launcher adds (`--skip-repo-map`, `--no-push`, `--run-id`) goes into
 `REWRITTEN_TAIL`, on every runtime. Pinned by
 `tests/test_launcher_double_dash.py`.
 
+The launcher-only flags that take a value are one list,
+`_LAUNCHER_VALUE_FLAGS` in `leerie`, read by both walks over the arguments:
+the task extraction skips each one's value, and the `REWRITTEN_ARGS` pass
+drops the flag and its value, in either form (`--flag V`, `--flag=V`). Each
+flag's own resolver, or its verb's arm, consumes it before. A launcher-only
+flag is every flag of §2½'s flag tables that `_leerie_arg_parser()` does not
+declare; each runs through the real launcher in
+`tests/test_launcher_only_flags_never_reach_the_orchestrator.py`, which
+asserts the launch reaches the container, the flag is not in the
+orchestrator's argv, and a task file named from a subdirectory is still the
+task.
+
 `scripts/host-finalize.sh` (sourced by the launcher before its first verb)
 defines two functions.
 `_repo_git_from_root REPO ARGS...` runs `git --git-dir=<abs git dir>
@@ -2411,8 +2423,9 @@ resolves independently).
 `leerie` runs the ladder and assigns back into `LEERIE_AWS_REGION` /
 `LEERIE_AWS_PROFILE`, read by `ec2-lib.sh`'s `require_aws()`, `ec2-ssm.sh` (the `--shell` session),
 and `ec2-provision.sh`'s `_aws_region_profile_args()`. Both flags are
-**launcher-only inputs** — stripped from `REWRITTEN_ARGS`, allowlisted in
-`tests/test_launcher_value_flags_coupling.py`, and deny-listed from
+**launcher-only inputs** — in `_LAUNCHER_VALUE_FLAGS` (stripped from
+`REWRITTEN_ARGS`, skipped by the task extraction, proven by
+`tests/test_launcher_only_flags_never_reach_the_orchestrator.py`), and deny-listed from
 container env forwarding, like the `LEERIE_EC2_*` vars below.
 
 Resolved **above** the launcher's verb dispatch, since `accept-blocked`,
@@ -2615,12 +2628,11 @@ Both are `export`ed into the environment `seed-repo.sh` reads. The
 shallow path fires only when `LEERIE_SEED_DEPTH != 0`, `.git` size (via
 `du -sk`) exceeds the threshold, **and** the working branch name is
 shell-safe (`^[A-Za-z0-9/._-]+$`); otherwise `seed_repo_clone` falls
-back to the full `git bundle --all` path. The launcher **strips** both
-flags (and their values) from `REWRITTEN_ARGS` — the same way it
-handles `--fly-app` / `--state-dir` — so they never reach the
-orchestrator's strict `parse_args()` (the orchestrator declares no
-argument for either; it would otherwise error `unrecognized
-arguments`). `tests/test_launcher_value_flags_coupling.py` guards this.
+back to the full `git bundle --all` path. Both flags are in
+`_LAUNCHER_VALUE_FLAGS` (the launcher's one list of launcher-only flags that take a value):
+stripped, with their values, from `REWRITTEN_ARGS` so they never reach the
+orchestrator's strict `parse_args()` (which declares neither), and skipped
+by the task extraction.
 
 On resume, the launcher additionally probes `/work` validity with a
 **token-based** `flyctl ssh console` command that always exits 0 when
@@ -2655,11 +2667,10 @@ independence (`_warn_if_log_in_repo` detects this). The default lands
 under `LEERIE_STATE_HOST_DIR` instead, since it is never bind-mounted into
 a worker container.
 
-`--log-file` is registered in the launcher's `_value_flags` list (so the
+`--log-file` is in the launcher's `_LAUNCHER_VALUE_FLAGS` (so the
 task-argument-extraction walk doesn't mistake its value for the task
-string) and stripped (flag + value) from `REWRITTEN_ARGS` before
-forwarding to `parse_args()`, same as `--seed-depth` /
-`--seed-shallow-threshold-mb`.
+string, and the `REWRITTEN_ARGS` pass strips flag and value before
+`parse_args()`), as are `--seed-depth` / `--seed-shallow-threshold-mb`.
 
 **Teeing (local runtime).** The launcher writes its combined
 stdout+stderr to `LEERIE_LOG_FILE_RESOLVED` itself, so the operator no
@@ -4054,6 +4065,10 @@ a container.
 | `--no-runtime-install` | Skip auto-install of container runtime (Colima / nerdctl / containerd). Also `LEERIE_NO_RUNTIME_INSTALL`. |
 | `--no-auto-publish` | Skip the image-publish probe on startup. Also `LEERIE_NO_AUTO_PUBLISH`. |
 | `--local-build` | Force local `nerdctl build` instead of the Fly remote builder. Also `LEERIE_LOCAL_BUILD`. |
+| `--seed-depth N` | Clone depth of the shallow seed of a heavy repository on a remote runtime (DESIGN §6 *Shallow seeding for heavy repos*); `0` turns it off. Also `LEERIE_SEED_DEPTH`. |
+| `--seed-shallow-threshold-mb N` | `.git` size above which the shallow seed is used. Also `LEERIE_SEED_SHALLOW_THRESHOLD_MB`. |
+| `--log-file FILE` | Where the launcher tees its own output (*`--log-file` / `LEERIE_LOG_FILE` (N5b)* above). Also `LEERIE_LOG_FILE`. |
+| `--chain-id UUID` | The chain a run belongs to; `leerie chain` passes it to each wave's run, whose `run.json` it tags. |
 
 ### Environment variables and `leerie.toml` keys
 
@@ -4268,11 +4283,12 @@ orchestrator, which continues its record. No host-side reader rewrites
 | supplied answers | `--answers` | — | per-invocation | input to this invocation, absorbed into `answers` |
 | verbs and selectors | `task`, `resume`, `list`, `--run-id`, `--status`, `--report`, `--phase`, `--judge-dir`, `--heal-dir`, `--heal-max-rounds`, `--heal-success-threshold` | `LEERIE_JUDGE_DIR`, `LEERIE_HEAL_DIR`, `LEERIE_HEAL_MAX_ROUNDS` / `heal_max_rounds`, `LEERIE_HEAL_SUCCESS_THRESHOLD` / `heal_success_threshold` | per-invocation | say what this invocation does, or tune a post-run `--phase` analysis that never continues the run |
 | the workspace | `--repo` | — | per-invocation | resolved by the launcher at every invocation before anything else (§0.5 *Workspace model*); the workspace names the state root a run is found in, so a resume that names another repository does not find the run, and nothing is recorded to continue (DESIGN §6 *The workspace*) |
-| launcher and resume modifiers | `--shell`, `--auto-finalize`, `--no-re-seed`, `--state-dir`, `--no-runtime-install`, `--no-auto-publish`, `--local-build` | `LEERIE_STATE_DIR`, `LEERIE_HOST_DIR` (refused on the host), `LEERIE_NO_RUNTIME_INSTALL`, `LEERIE_NO_AUTO_PUBLISH`, `LEERIE_LOCAL_BUILD`, `LEERIE_NONINTERACTIVE`, `LEERIE_SKIP_FRESHNESS_CHECK`, `LEERIE_WORKER_DEBUG`, `LEERIE_CAPTURE_DEPS`, `LEERIE_PAUSE_NOTIFY_CMD` | per-invocation | how this invocation starts and reports, or host-wide setup |
+| launcher and resume modifiers | `--shell`, `--auto-finalize`, `--no-re-seed`, `--state-dir`, `--no-runtime-install`, `--no-auto-publish`, `--local-build`, `--log-file`, `--seed-depth`, `--seed-shallow-threshold-mb` | `LEERIE_STATE_DIR`, `LEERIE_HOST_DIR` (refused on the host), `LEERIE_NO_RUNTIME_INSTALL`, `LEERIE_NO_AUTO_PUBLISH`, `LEERIE_LOCAL_BUILD`, `LEERIE_NONINTERACTIVE`, `LEERIE_SKIP_FRESHNESS_CHECK`, `LEERIE_WORKER_DEBUG`, `LEERIE_CAPTURE_DEPS`, `LEERIE_PAUSE_NOTIFY_CMD` | per-invocation | how this invocation starts and reports, or host-wide setup |
 | the image the container runs | — | `LEERIE_IMAGE_ID` (launcher-computed) | per-invocation | named by the launcher at every invocation, never recorded: a resume on another image is another toolchain, under which no kept tree's persisted install is read (DESIGN §8 *A kept tree's install survives a resume*) |
 | the launcher's wait on a run that has ended | — | `LEERIE_RUN_END_GRACE_S` | per-invocation | how long this host's launcher waits on its container runtime (DESIGN §6 *A launch's host-side work starts when its run has ended*); nothing in the run reads it |
 | how often the launcher relays the host's login | — | `LEERIE_LOGIN_RELAY_SEC` | per-invocation | how often this host's launcher re-reads the host's Claude login while its container runs (DESIGN §6 *The host refreshes; the run follows*); nothing in the run reads it |
 | the cadence of the relay this container has | — | `LEERIE_LOGIN_RELAY_EVERY_SEC` (launcher-computed) | per-invocation | named by the launcher at every invocation that starts a relay, never recorded: whether the run has a relay, and how far its staged login can lag the host, is this invocation's (DESIGN §6 *A refused login is terminal only once the relay has had its chance*) |
+| the chain a run belongs to | `--chain-id` | — | sidecar | the wave loop records it in the run's `run.json` (`chain_id`, `wave_idx`); `leerie resume <chain-id>` finds the chain's runs there |
 | runtime and remote provisioning | `--runtime`, `--fly-app`, `--fly-disk-gb`, `--aws-region`, `--aws-profile`, `--ec2-ami`, `--ec2-instance-type`, `--ec2-key-name`, `--ec2-security-group`, `--ec2-subnet-id`, `--ec2-instance-profile` | `LEERIE_RUNTIME`, `LEERIE_FLY_APP`, `FLY_VM_DISK_GB`, `LEERIE_REGION`, `LEERIE_AWS_REGION`, `LEERIE_AWS_PROFILE`, `LEERIE_EC2_AMI`, `LEERIE_EC2_INSTANCE_TYPE`, `LEERIE_EC2_KEY_NAME`, `LEERIE_EC2_SECURITY_GROUP`, `LEERIE_EC2_SUBNET_ID`, `LEERIE_EC2_INSTANCE_PROFILE`, `LEERIE_EC2_SSH_KEY_FILE`, `LEERIE_EC2_SSH_CIDR`, `LEERIE_EC2_IAM_RETRY_S`, `LEERIE_EC2_IAM_RETRY_BUDGET_S`, `LEERIE_EC2_AMI_WAIT_S`, `LEERIE_EC2_BAKE_BASE_AMI`, `LEERIE_EC2_BAKE_SSH_RETRIES`, `LEERIE_EC2_BAKE_POLL_S`, `LEERIE_EC2_BAKE_WAIT_TRIES`, `LEERIE_SEED_TIMEOUT_S`, `LEERIE_PROGRESS_INTERVAL_S`, `LEERIE_MACHINE_START_TIMEOUT` | sidecar | a resume finds the run's runtime and machine from `fly-machine.json` / `ec2-instance.json` (`_auto_detect_run_runtime`) and provisions nothing |
 
 ### Worker types
@@ -20855,12 +20871,15 @@ argv" guards), so an explicit re-supplied task on the resume command
 line wins. `task.txt` is launcher-side; the orchestrator never reads it.
 
 The launcher's task extractor walks `$@` once at startup, skipping
-the value of any `--flag` that takes one. The list of value-taking
-flags (`_value_flags` literal in `leerie`) is source-coupled to the
-orchestrator's argparse by `tests/test_launcher_value_flags_coupling.py`
-— a value-taker added upstream that is not mirrored in the launcher
-would silently misclassify its value as the task and persist the wrong
-string. Per-worker `--model-<W>` / `--effort-<W>` overrides are matched
+the value of any `--flag` that takes one. It reads two lists in
+`leerie`: `_value_flags`, the orchestrator's value-taking flags,
+source-coupled to the orchestrator's argparse by
+`tests/test_launcher_value_flags_coupling.py` — a value-taker added
+upstream that is not mirrored in the launcher would silently misclassify
+its value as the task and persist the wrong string — and
+`_LAUNCHER_VALUE_FLAGS`, the launcher-only value-taking flags, which the
+`REWRITTEN_ARGS` pass also strips with their values
+(`tests/test_launcher_only_flags_never_reach_the_orchestrator.py`). Per-worker `--model-<W>` / `--effort-<W>` overrides are matched
 by prefix pattern (`--model-*` / `--effort-*`) rather than enumerated.
 
 Maps to `DESIGN.md` §6 (container boundary / teardown / finalization)

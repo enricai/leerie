@@ -105,52 +105,20 @@ def _extract_orchestrator_value_flags() -> set[str]:
 
 # --- the coupling assertions ------------------------------------------
 
-# Launcher-only flags consumed by the bash launcher BEFORE REWRITTEN_ARGS
-# is built — these never reach the orchestrator's argparse, so they are
-# not in the orchestrator's value-taker set, but the launcher needs to
-# know about them so its task-extractor doesn't misclassify their values.
-# All are boolean today (no value); listed here for completeness so a
-# future value-taking launcher-only flag can be added explicitly.
+# Launcher-only boolean flags consumed by the bash launcher before
+# REWRITTEN_ARGS is built. They take no value, so the task extractor needs
+# nothing from them; they are named here only so the stale check below
+# tolerates one. A launcher-only flag that TAKES a value belongs in the
+# launcher's `_LAUNCHER_VALUE_FLAGS` list (read by both the task extractor
+# and the REWRITTEN_ARGS strip), never in `_value_flags`: the derived test
+# `tests/test_launcher_only_flags_never_reach_the_orchestrator.py` proves
+# every such flag and its value stay out of the orchestrator's argv.
 _LAUNCHER_ONLY_BOOLEAN_FLAGS: frozenset[str] = frozenset({
     "--no-runtime-install",
     "--no-auto-publish",
     "--local-build",
     "--no-re-seed",
     "--force",
-    # --chain-id is value-taking but launcher-only: the wave sequencer
-    # passes it through to each per-job ./leerie invocation, which
-    # records it via update_run_json after host_finalize. The
-    # orchestrator never reads it.
-    "--chain-id",
-    # --seed-depth / --seed-shallow-threshold-mb are value-taking but
-    # launcher-only: they resolve into LEERIE_SEED_DEPTH /
-    # LEERIE_SEED_SHALLOW_THRESHOLD_MB, consumed by seed-repo.sh on the
-    # host (DESIGN §6 *Shallow seeding for heavy repos*). The launcher
-    # strips them from REWRITTEN_ARGS; the orchestrator never reads them.
-    "--seed-depth",
-    "--seed-shallow-threshold-mb",
-    # --log-file is value-taking but launcher-only (N5b): it resolves into
-    # LEERIE_LOG_FILE_RESOLVED in the launcher, settling N5's "outside the
-    # repo" default in favor of the state dir. The launcher strips it from
-    # REWRITTEN_ARGS; the orchestrator never reads it (resolution-only in
-    # this subtask — the tee/write wiring is separate work).
-    "--log-file",
-    # --aws-region / --aws-profile are value-taking but launcher-only:
-    # they resolve into LEERIE_AWS_REGION / LEERIE_AWS_PROFILE above the
-    # top-level verb dispatch (accept-blocked/stop/kill/finalize all read
-    # them inside their arms) and are consumed host-side by ec2-lib.sh,
-    # ec2-ssm.sh and ec2-provision.sh when provisioning --runtime ec2
-    # machines. The launcher strips them from REWRITTEN_ARGS.
-    #
-    # The orchestrator declared both flags until 2026-08-10 and resolved
-    # them into `args.aws_region` / `args.aws_profile` — which nothing
-    # read, because the orchestrator runs INSIDE the container where a
-    # host-side provisioning region is meaningless. The launcher, the only
-    # real consumer, honoured the env var alone, so the documented CLI and
-    # leerie.toml tiers were both silently inert. Ownership now sits where
-    # the consumers are.
-    "--aws-region",
-    "--aws-profile",
 })
 
 
@@ -203,8 +171,9 @@ def test_launcher_value_flags_has_no_stale_entries() -> None:
         f"launcher's `_value_flags` lists {sorted(stale)!r}, but the "
         f"orchestrator no longer declares them (or they were never "
         f"there). Remove from `_value_flags` in `leerie`, or — if the "
-        f"flag is launcher-only and value-taking — extend this test's "
-        f"`_LAUNCHER_ONLY_BOOLEAN_FLAGS` allowlist with an explanation."
+        f"flag is launcher-only and value-taking — move it to the "
+        f"`_LAUNCHER_VALUE_FLAGS` list in `leerie`, which both the task "
+        f"extractor and the REWRITTEN_ARGS strip read."
     )
 
 

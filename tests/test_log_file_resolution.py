@@ -44,13 +44,6 @@ def _extract_resolver() -> str:
     return m.group(1)
 
 
-def _value_flags_line() -> str:
-    src = LAUNCHER.read_text()
-    m = re.search(r"_value_flags=\"[^\"]*\"", src, re.DOTALL)
-    assert m, "could not locate _value_flags in the launcher"
-    return m.group(0)
-
-
 _HARNESS = r"""#!/usr/bin/env bash
 set -euo pipefail
 
@@ -144,11 +137,3 @@ def test_precedence_is_falsified_by_reverting_the_order(tmp_path):
     resolved = result.stdout.strip()
     assert resolved == "/tmp/from-cli.log"
     assert resolved != "/tmp/from-env.log"
-
-
-def test_log_file_registered_in_value_flags():
-    """--log-file must be in the launcher's _value_flags list so the
-    task-argument-extraction loop skips its value rather than mistaking it
-    for the task positional (leerie:3865-3872)."""
-    line = _value_flags_line()
-    assert "--log-file" in line
