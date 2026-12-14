@@ -117,8 +117,8 @@ def test_a_delivery_round_cut_off_by_pauses_every_time_is_never_charged(
     """The issue's shape: the same delivery round cut off by leerie's own
     rate-limit pause on resumes in a row. Each resume finds the round's
     count handed back and the same round continued on the commits the
-    pause left (#884; DESIGN §6 *A delivery re-drive group leerie's own
-    account pause cut off is continued*); nothing is recorded against its
+    pause left (#884; DESIGN §6 *A delivery re-drive group whose drive is
+    on record is continued*); nothing is recorded against its
     once, so a crash after still gets its refund."""
     w, log, _killed = _delivery(leerie, tmp_path, monkeypatch)
 

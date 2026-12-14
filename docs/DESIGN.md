@@ -8421,8 +8421,8 @@ the first unfinished step runs on the commit the record names. Commits past
 that one are an unfinished step's partial output: staging goes back to the
 recorded commit and only that step runs again. Only a group with no such
 record, whose staging does not descend from its record, or whose tree is
-not clean on it, is rolled back to its start, unless leerie's own account
-pause cut it off mid-drive (below). Rolling back every interrupted group measurably redid the same
+not clean on it, is rolled back to its start, unless its drive is on record
+and staging matches that (below). Rolling back every interrupted group measurably redid the same
 fix: in one run, seven of nine rounds of one group were rolled back on
 resume, six of them after the implementer had committed and, for several,
 after every measurement but the last had passed. Each resume drove a new
@@ -8433,40 +8433,59 @@ ran to round nine (#703). The group is finished where every in-flight round
 is settled: before anything judges the tree (§8 *A delivery verdict counts
 only on the tree it was measured on*). Finishing is bounded like any
 interrupted round (§13 *A round a crash interrupted hands its charge back,
-once*): a finish cut off by anything but leerie's own account pause is not
-finished again, the group is rolled back, and its charge stays spent.
+once*), by the one bound every resume of a group shares (below).
 
-**A delivery re-drive group leerie's own account pause cut off is
-continued, never redone.** A pause is the account's standing, never
-anything the group did (§13 *An account pause is not charged*), and what
-it cut off is known: the implementer leerie started, at the commit the
-group started from, with the note it was given. So that much is written
-ahead too, in the group's in-flight marker, in the save just before the
-implementer starts — everything the verdict record later holds from the
-group's start, and the note. A resume that finds a group the pause marked,
-with that record and no verdict record, and staging on its start or
-descending from it, keeps staging as it stands: whatever the pause left
-uncommitted is gone with the resume's reset, and the clean-tree gate
-judges what the continued session leaves. An implementer starts with the
-group's prompt and note on the group's commits rather than its start, and
-one note more: an account pause stopped the session before it, whose
-commits since the group's start are where it stands. The stopped session
-itself cannot be resumed: it lived in its worker's directory, which goes
-with the process that owns the run (*No copy of the credentials outlives
-its run's process*), and a pause always ends that process; its commits are
-what outlives it. Every gate after the drive, and
-the verdict, then run as they would have, against the group's start. A
-group the pause cut off before its implementer started has nothing to
-continue and is rolled back as before; so is one whose staging no longer
-descends from its start. A stop that is not leerie's own pause — a crash,
-a kill — keeps the rollback, bounded as before; and a continuation is cut
-off like any round: by a pause it is continued again, by anything else
-rolled back. Rolling a paused group back measurably redid the same fix:
-in one run, three of fourteen group verdicts were the same group cut off
-by a rate-limit or login pause after its implementer had committed (up to
-452 lines across 87 tool calls); each was rolled back and driven again
-from the same start, one replacement took a different approach, and
-another regressed three met items (#884).
+**A delivery re-drive group whose drive is on record is continued, never
+redone.** What a stop cut off mid-drive is known, whatever stopped it: the
+implementer leerie started, at the commit the group started from, with the
+note it was given. So that much is written ahead too, in the group's
+in-flight marker, in the save just before the implementer starts —
+everything the verdict record later holds from the group's start, and the
+note. Every stop ends the process that owns the run, and every resume finds
+staging rebuilt from the run branch: the group's commits are there, and
+whatever it left uncommitted is gone. A group whose step raised in the
+process that drove it is settled there too, with no reset between: it is
+continued only on a clean tree, as a finish is. A resume that finds that record and no
+verdict record, and staging on its start or descending from it and clean,
+keeps staging as it stands; the clean-tree gate judges what the continued
+session leaves. An implementer starts with the group's prompt and note on
+the group's commits rather than its start, and one note more: the session
+before it was stopped before it finished, and its commits since the group's
+start are where it stands. The stopped session itself cannot be resumed: it
+lived in its worker's directory, which goes with the process that owns the
+run (*No copy of the credentials outlives its run's process*); its commits
+are what outlives it. Every gate after the drive, and the verdict, then run
+as they would have, against the group's start. A group cut off before its
+implementer started has nothing to continue and is rolled back as before;
+so is one whose staging no longer descends from its start or is not clean
+on it.
+
+The decision reads the record and the tree, never what stopped the run: an
+account pause, an operator's stop, a host reboot, a move to a new release
+and a crash all leave the same record and the same commits. It used to be
+the pause's alone, and every other stop rolled back work its record still
+matched: in two runs an operator stopped for a host reboot, a group whose
+implementer had committed (in one, four commits across thirty files, after
+the merge checks held on them) was rolled back to its start and driven
+again; and runs moved to a new release lost groups the same way, so
+stopping a run meant first waiting, up to hours, for every group to reach
+its verdict (#1174). Rolling a paused group back had measurably redone the
+same fix before: in one run, three of fourteen group verdicts were the same
+group cut off by a rate-limit or login pause after its implementer had
+committed (up to 452 lines across 87 tool calls); each was rolled back and
+driven again from the same start, one replacement took a different
+approach, and another regressed three met items (#884).
+
+What a stop is still reads in one place: the bound. Every resume of a group
+from its record — a finish or a continuation — is cut off like any round,
+and §13 bounds a crash the group may cause every time at two sessions per
+count: a resume after a stop that was not leerie's own account pause is the
+second session of the group's count and of each key it was handed, standing
+in for the redo the rollback would have started rather than adding to it.
+One cut off again by anything but such a pause is not resumed again: the
+group is rolled back, and its count and keys stay spent. A pause is never
+the group's doing (§13 *An account pause is not charged*): a resume after
+one counts toward nothing, however often.
 
 The completeness re-drive inside a subtask's own attempt sets the status
 back to `in_progress` before it loops, so a resume re-runs the attempt and
@@ -20943,7 +20962,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    so a group a crash or a kill cut off before its verdict hands back its
    defects' keys as it hands back its items' keys: once per draw, a key
    cut off again staying spent, and uncounted, however often, when
-   leerie's own account pause cut it off. An interrupted round is no swing
+   leerie's own account pause cut it off. A group a resume continues or
+   finishes from its record (§6) keeps its keys handed instead, and that
+   resume, after a stop that was not such a pause, is each key's second
+   session: a rollback after it leaves them spent (§13). An interrupted round is no swing
    at a defect, any more than at an item. Charged apart from the group's
    in-flight record, a defect handed to a group that never reached a
    verdict stayed handed: the swing it was owed was refused, and the run
@@ -35979,16 +36001,16 @@ the same round counts it as spent.**
   same hand-back; its owner logs it once.
 - **A round finished from its record draws its count again.** A delivery
   group whose commit was on record is finished on resume rather than undone
-  (§6 *A delivery re-drive group whose commit is on record is finished*).
-  The load has already handed its draw back, so the finish draws the same
-  count again — the same round — and its verdict closes it like any other.
-  Its evidence keys are never handed back, because the group was driven
-  with them. A finish cut off again by anything but an account pause is the
-  second session of that count: the group is rolled back, and its count
-  stays spent. A group an account pause cut off mid-drive and a resume
-  continues (§6 *A delivery re-drive group leerie's own account pause cut
-  off is continued*) draws its count again the same way, and keeps its
-  keys.
+  (§6 *A delivery re-drive group whose commit is on record is finished*),
+  and one whose drive was on record is continued (§6 *A delivery re-drive
+  group whose drive is on record is continued*). The load has already
+  handed its draw back, so the resume draws the same count again — the same
+  round — and its verdict closes it like any other. Its evidence keys are
+  never handed back, because the group was driven with them. A resume after
+  a stop that was not an account pause is the second session of that count
+  and of each key, in place of the redo, so each key's once is recorded as
+  used; one cut off again by anything but an account pause is not resumed
+  again: the group is rolled back, and its count and keys stay spent.
 - **A round that reached its verdict is never handed back.** Its record
   closed with the verdict. A completeness re-drive's verdict is the status
   its attempt writes, so its record counts as undecided only while the
@@ -36956,11 +36978,11 @@ was interrupted.** Some rounds are finished from their record after a crash —
 a delivery group whose commit is on record (§6 *A delivery re-drive group
 whose commit is on record is finished, never redone*), an acceptance round
 whose worker's result is on record — and the round is marked so where that
-record is written. An account pause marks every open round, and marks a
-delivery group whose drive is on record as continued (§6 *A delivery
-re-drive group leerie's own account pause cut off is continued*); one the
-resume rolls back after all (its staging no longer descends from its start)
-ends `interrupted` naming the commit it stopped on. The one place a
+record is written, as is a delivery group whose drive is on record (§6 *A
+delivery re-drive group whose drive is on record is continued*). An account
+pause marks every open round; a marked round the resume rolls back after
+all (its staging no longer matches its record) ends `interrupted` naming
+the commit it stopped on. The one place a
 resumed run takes the run back (`_run_phases`' resume, after its last load
 and before any round can open again) ends every open round not so marked
 `interrupted` — `paused` with its reason, else `process_ended` — with the

@@ -133,8 +133,10 @@ def test_a_round_in_flight_at_the_exit_is_rewound_and_the_result_delivered(
         leerie, tmp_path, monkeypatch):
     """The issue's sequence. The exit comes while a re-drive round is in
     flight, after its implementer committed and before the save that would
-    record that commit (#703): the resume rolls that round back, so the run
-    branch is rewritten below the tip the container left. The mid-run
+    record that commit (#703). The round is already a continuation a stop
+    cut off again (`resumes`, #1174), so the resume rolls it back rather
+    than continue it: the run branch is rewritten below the tip the
+    container left. The mid-run
     bring-back published the round's start, not the round, and the final
     bring-back delivers the run's final tip: rc 0, no "does not descend"."""
     r = _setup(leerie, tmp_path, monkeypatch)
@@ -149,6 +151,9 @@ def test_a_round_in_flight_at_the_exit_is_rewound_and_the_result_delivered(
     assert left != integrated
     reg = json.loads(Path(st.path).read_text())["unsettled"]
     assert reg == {"delivery": integrated, "redrive": integrated}
+    left_state = json.loads(Path(st.path).read_text())
+    left_state["delivery_redrive"]["in_flight"]["resumes"] = 1
+    Path(st.path).write_text(json.dumps(left_state))
 
     # The container exits: the mid-run bring-back.
     mid_rc, published, mid_err = _bring_back(st.run_dir, user)

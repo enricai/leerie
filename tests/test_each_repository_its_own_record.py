@@ -435,9 +435,10 @@ def test_no_step_log_is_built_from_the_run_level_logs_directory(leerie):
 def test_a_pause_marks_every_repositorys_group_in_flight(leerie, ws,
                                                          monkeypatch):
     """Leerie's own account pause (#884) marks the group each repository's
-    re-drive has in flight — its record is that repository's — and a group
-    whose drive is on record continues its ledger round on resume; one
-    whose verdict is on record does not."""
+    re-drive has in flight — its record is that repository's. Whether its
+    ledger round continues on resume is decided where its drive or verdict
+    record is written, whatever stops the run (#1174): the pause marks
+    none."""
     continued: list[str] = []
     monkeypatch.setattr(leerie, "_round_continues",
                         lambda _st, rid: continued.append(rid))
@@ -452,7 +453,7 @@ def test_a_pause_marks_every_repositorys_group_in_flight(leerie, ws,
 
     assert {a: ws.data["repos"][a]["delivery_redrive"]["in_flight"].get(
         "paused") for a in ALIASES} == {"alpha": "login", "beta": "login"}
-    assert continued == ["delivery re-drive r1g0"]
+    assert continued == []
 
 
 

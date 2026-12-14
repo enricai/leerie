@@ -620,7 +620,9 @@ def _delivery(leerie, tmp_path, monkeypatch):
     def killed(w_):
         with log.open("a") as f:
             f.write(f"{w_.st.data['redrive_rounds']['s1']}\n")
-        w_.write("export const a = 1; // half done\n", "half")
+        # Each session's own text: a continuation commits on the last one's.
+        w_.write(f"export const a = 1; // half done {len(_lines(log))}\n",
+                 "half")
         _die()
     return w, log, killed
 
@@ -631,8 +633,12 @@ def _reload_world(leerie, w, tmp_path):
     assert w.st.load()
 
 
-def test_a_delivery_group_killed_once_is_handed_back_and_rerun(
+def test_a_delivery_group_killed_once_is_continued_and_its_count_drawn_again(
         leerie, tmp_path, monkeypatch):
+    """Its drive is on record and staging descends from its start, so the
+    resume continues it on its commit (DESIGN §6 *A delivery re-drive group
+    whose drive is on record is continued*; #1174): the load hands its
+    count back, and the continuation draws the same count again."""
     w, log, killed = _delivery(leerie, tmp_path, monkeypatch)
     pre = subprocess.run(["git", "rev-parse", "HEAD"], cwd=w.staging,
                          capture_output=True, text=True).stdout.strip()
@@ -649,13 +655,12 @@ def test_a_delivery_group_killed_once_is_handed_back_and_rerun(
     w.run()
     rec = w.st.data["delivery_redrive"]
     assert "in_flight" not in rec and rec["done"]
-    assert subprocess.run(["git", "-C", str(w.staging), "merge-base",
-                           "--is-ancestor", half, "HEAD"]).returncode == 1
-    assert subprocess.run(["git", "rev-parse", "HEAD~1"], cwd=w.staging,
-                          capture_output=True, text=True
-                          ).stdout.strip() == pre
+    assert [subprocess.run(["git", "rev-parse", f"HEAD~{k}"], cwd=w.staging,
+                           capture_output=True, text=True).stdout.strip()
+            for k in (1, 2)] == [half, pre]
     assert w.st.data["redrive_rounds"] == {"s1": 1}
-    assert len(w.calls) == 1 and "FIXED" in w.a_text("HEAD")
+    assert [c["sid"] for c in w.calls] == ["delivery-redrive-r1-g0-cont1"]
+    assert "FIXED" in w.a_text("HEAD")
     w.st.release_lock()
 
 
@@ -664,7 +669,8 @@ def test_two_interruptions_of_one_delivery_round_leave_one_round(
     """The measured run's shape (issue #505): one group, the same member
     and starting commit, cut off twice with no verdict between — the same
     round. Its second interruption counts it spent: 1 round of 2 left,
-    where keeping both charges left 0."""
+    where keeping both charges left 0. The second session is the group's
+    continuation on its own commit (#1174), so it is one group."""
     w, log, killed = _delivery(leerie, tmp_path, monkeypatch)
     cap = int(w.caps["subtask_redrive_rounds"])
     for _ in range(2):
@@ -673,9 +679,8 @@ def test_two_interruptions_of_one_delivery_round_leave_one_round(
         _reload_world(leerie, w, tmp_path)
     assert _lines(log) == ["1", "1"]   # both drew the same count
     rounds = w.st.data["delivery_redrive"]["rounds"]
-    assert [g["members"] for r in rounds for g in r["groups"]] \
-        == [["s1"], ["s1"]]
-    assert len({g["pre_sha"] for r in rounds for g in r["groups"]}) == 1
+    (g,) = [g for r in rounds for g in r["groups"]]
+    assert g["members"] == ["s1"] and g["continued"] == ["process_ended"]
     assert cap - w.st.data["redrive_rounds"]["s1"] == 1
     w.st.release_lock()
 

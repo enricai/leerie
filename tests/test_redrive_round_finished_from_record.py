@@ -265,7 +265,7 @@ def test_a_finish_cut_off_again_is_rolled_back_and_its_count_spent(
     # The count was handed back once (the first load); its second cut-off
     # leaves it spent, and the redo draws the next.
     assert w.st.data["redrive_rounds"] == {"s1": 2}
-    assert again["verdict"]["finishes"] == 1
+    assert again["resumes"] == 1
     # The group rolled back after its second cut-off keeps its draw spent,
     # and the round ceiling counts it with the redo: two rounds, as the
     # owner's counter reads (DESIGN §13).

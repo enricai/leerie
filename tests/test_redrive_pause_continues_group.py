@@ -1,6 +1,6 @@
 """A delivery re-drive group leerie's own account pause cut off mid-drive is
 continued on resume, never redone (#884; DESIGN §6 *A delivery re-drive
-group leerie's own account pause cut off is continued, never redone*).
+group whose drive is on record is continued, never redone*).
 
 The issue's run: three of fourteen group verdicts were the same group, cut
 off by a rate-limit or login pause after its implementer had committed.
@@ -107,8 +107,7 @@ def test_a_group_a_pause_cut_off_is_continued_on_its_commits(
     assert f"NOTE FROM ORCHESTRATOR: {note}" in seen[1]["prompt"]
     assert seen[1]["prompt"].endswith(
         "NOTE FROM ORCHESTRATOR: "
-        + leerie._redrive_pause_note("rate_limit", pre))
-    assert "own account pause (rate_limit)" in seen[1]["prompt"]
+        + leerie._redrive_continue_note(pre))
     assert f"git log {pre[:12]}..HEAD" in seen[1]["prompt"]
     # The cut-off commit is kept: the fix stands on it, it on the start.
     assert _head(w, "HEAD~1") == half
@@ -117,7 +116,7 @@ def test_a_group_a_pause_cut_off_is_continued_on_its_commits(
     rec = w.st.data["delivery_redrive"]
     assert "in_flight" not in rec and rec["done"]
     g = _group(w)
-    assert g["continued_after_pause"] == ["rate_limit"]
+    assert g["continued"] == ["rate_limit"]
     assert g["post_sha"] == _head(w) and not g.get("rolled_back")
     assert g["fixed"] == ["1:src/a.test.ts"]
     assert not [x for x in w.st.data.get("round_rollbacks") or []
@@ -158,10 +157,8 @@ def test_a_continuation_cut_off_by_another_pause_is_continued_again(
     assert [c["sid"] for c in seen] == [LABEL, f"{LABEL}-cont1",
                                         f"{LABEL}-cont2"]
     assert [c["start"] for c in seen] == [pre, half, nearly]
-    assert "own account pause (login)" in seen[1]["prompt"]
-    assert "own account pause (rate_limit)" in seen[2]["prompt"]
     assert [_head(w, f"HEAD~{k}") for k in (1, 2, 3)] == [nearly, half, pre]
-    assert _group(w)["continued_after_pause"] == ["login", "rate_limit"]
+    assert _group(w)["continued"] == ["login", "rate_limit"]
     assert w.st.data["redrive_rounds"] == {"s1": 1}
     assert [e["outcome"] for e in _ends(w)] == ["kept"]
     w.st.release_lock()
@@ -187,7 +184,7 @@ def test_a_paused_group_whose_staging_left_its_start_is_rolled_back(
     # Driven again from the group's start, not continued.
     assert len(seen) == 2 and not seen[1]["sid"].endswith("-cont1")
     assert seen[1]["start"] == pre
-    assert "account pause" not in seen[1]["prompt"]
+    assert "stopped before it finished" not in seen[1]["prompt"]
     rb = [x for x in w.st.data.get("round_rollbacks") or []
           if x.get("reason") == "interrupted before it reached a verdict"]
     assert len(rb) == 1 and rb[0]["pre_sha"] == pre
