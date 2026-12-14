@@ -2250,6 +2250,25 @@ one, never removing what another published. What a stopped process left
 in a scratch of the template (a copy of the credentials) is removed with
 the template, when the next process takes the run and when it exits.
 
+*A build that fails removes its scratch.* The scratch a call builds aside
+is that build's own until it is renamed into place, so a build that raises
+removes it at once, whatever it was building: a failed template build left
+`.claude-config.tmp-*` beside the template — about 39 MB each, with a copy
+of the credentials — until the process exited (#1212), and each other
+build had its own way of cleaning up, or none. The sweep at the next owner
+and at exit stays, for a process that was killed mid-build.
+
+*A copy leerie makes is of content.* Each file's bytes and mode, each link
+as a link, each directory made — never a source's times, flags or extended
+attributes, which nothing leerie runs reads. A filesystem may refuse to set
+any of them: on a macOS host through colima's virtiofs mount, setting the
+times of one directory of the operator's synced skills raised `Operation
+not permitted`, and a copy that carried them abandoned the whole
+configuration template over one directory's timestamps, so five delivery
+re-drive groups across two runs started no worker (#1212). A copy of
+content asks the destination only for what every filesystem leerie writes
+to gives its owner: files, their modes, links and directories.
+
 *`HOME` is not written.* With `CLAUDE_CONFIG_DIR`, `TMPDIR` and
 `--strict-mcp-config` set — which every worker carries — a measured
 session (haiku, one Bash call) wrote nothing under a scratch `HOME`, and
@@ -19476,6 +19495,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    every one untried (an item only when every record it has is), attempted
    nothing: its members' round draw is
    handed back too, once per draw, as a round a crash cut off is (§13).
+   The hand-back's log line says which: a group whose worker's call
+   failed — including one whose worker never started, because leerie
+   could not make its configuration — names that failure, never "attempted
+   none of the targets", which reads as the worker's choice (#1212).
    A held-out case, a merge check, a base-form file and an item with
    neither a probe nor a key handed on a reading have no typed record of an attempt, so a group handed one is
    never read as having attempted nothing. Acceptance-repair and

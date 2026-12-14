@@ -449,6 +449,9 @@ _LEERIE_ONLY = {
     "phase_provision", "_ensure_run_repo",
     "_take_run_settings", "_take_host_settings", "_make_clone_git_dir",
     "_claude_config_template", "_worker_dirs", "_record_run_id_for_launcher",
+    # A copy of content into a new directory of the run's or the run
+    # repository's settings (`_claude_config_template`, `_take_run_settings`).
+    "_copy_tree",
     "_record_capture", "apply_captured_deps", "capture_repo_deps",
     "run_recapture_deps", "_build_repo_map", "_tree_sitter_extraction_works",
     "_selfcheck_prepare", "_require_heldout_sandbox",

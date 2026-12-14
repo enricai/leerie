@@ -486,6 +486,11 @@ _LEERIE_OWN = {
     # of a tree is read.
     "_cleanup_run_worktrees", "_recorded_worktrees_left",
     "_worker_dirs", "_remove_worker_dirs", "_claude_config_template", "_run_last_activity",
+    # A copy of content (DESIGN §6 *A copy leerie makes is of content*) of
+    # the operator's CLI configuration (`_claude_config_template`) and of the
+    # run repository's `info/` as leerie made it, taken once before any
+    # worker runs (`_take_run_settings`): no confined process shaped either.
+    "_copy_tree",
     "_invoke", "_restore_settings",
     # Names only, listed beneath the run directory's `task-files/` (leerie's
     # copies of the task's references); no content is read.

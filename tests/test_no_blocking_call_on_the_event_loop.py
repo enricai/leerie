@@ -32,6 +32,9 @@ PRIMITIVES = {("subprocess", "run"), ("subprocess", "check_output"),
               ("os", "walk"), ("time", "sleep"),
               ("shutil", "rmtree"), ("shutil", "copytree"),
               ("fcntl", "flock")}
+# Leerie's own blocking primitives, called by name: `_copy_tree` is the
+# directory copy that replaced `shutil.copytree` (#1212).
+NAMED_PRIMITIVES = {"_copy_tree"}
 # What hands a callable off the loop, and what runs one on it later.
 OFF_LOOP = {"_off_loop", "run_in_executor", "Thread"}
 ON_LOOP = {"add_done_callback", "call_soon", "call_later", "call_at"}
@@ -40,6 +43,8 @@ _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 def _is_primitive(call: ast.Call) -> bool:
     f = call.func
+    if isinstance(f, ast.Name) and f.id in NAMED_PRIMITIVES:
+        return True
     if not (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
             and (f.value.id, f.attr) in PRIMITIVES):
         return False

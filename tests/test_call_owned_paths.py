@@ -123,7 +123,10 @@ def test_publish_keeps_what_another_call_published(leerie, tmp_path):
 
 def test_scratch_names_never_repeat_in_one_process(leerie, tmp_path):
     dest = tmp_path / "claude-config"
-    names = {leerie._scratch_beside(dest).name for _ in range(100)}
+    names = set()
+    for _ in range(100):
+        with leerie._scratch_beside(dest) as tmp:
+            names.add(tmp.name)
     assert len(names) == 100
     assert all(n.startswith(".claude-config.tmp-") for n in names)
 
