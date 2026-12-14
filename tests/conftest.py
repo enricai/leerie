@@ -439,6 +439,17 @@ async def in_view_leases(leerie, coro):
         return await coro
 
 
+def peaks_here(leerie, memory_bytes: int, pids: int = 0, *,
+               cmd: str = "build", capped: bool = False) -> dict:
+    """A `blt_peak` record of one command's peak measured on the host the
+    test sees now (`_host_identity`, so after any `_mem_total_bytes` stub):
+    the only record leerie sizes anything from (DESIGN §6 *A peak is its
+    command's, on the host that measured it*)."""
+    return {"host": leerie._host_identity(),
+            "commands": {cmd: {"memory_bytes": int(memory_bytes),
+                               "pids": int(pids), "capped": capped}}}
+
+
 def pool_trees_at(leerie, st, tree) -> list[Path]:
     """The trees of the run's measurement pool (detached worktrees) at
     `tree`'s HEAD commit: where a committed view of `tree` was measured,

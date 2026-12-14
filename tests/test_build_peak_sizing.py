@@ -2,11 +2,12 @@
 semaphore*, *At the measured ceiling, a resource kill is an environment
 limit*).
 
-The baseline measures each BLT command's `memory.peak` / `pids.peak` in an
-uncapped broker cgroup; the run raises its worker caps to `max(ceiling, 1.25
-x peak + 0.3 GiB)` and `max(pids cap, ceil(1.5 x pids peak))`, and claims
-that peak, whenever a build/test command runs, against one host-wide flock
-budget `MemTotal - 4 GiB` every run reads alike (`tests/
+Every measurement reads its command's `memory.peak` / `pids.peak` and
+records it under that command for this host (*A peak is its command's, on
+the host that measured it*); the run raises its worker caps to `max(ceiling,
+1.25 x peak + 0.3 GiB)` and `max(pids cap, ceil(1.5 x pids peak))` from this
+host's uncapped peaks, and each command claims its own peak against one
+host-wide flock budget `MemTotal - 4 GiB` every run reads alike (`tests/
 test_host_build_budget.py` pins the budget's own properties).
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import _run
+from tests.conftest import _run, peaks_here
 
 GIB = 1024 ** 3
 
@@ -44,8 +45,8 @@ class _St:
 
 def test_benched_funeralworks_peak_gives_the_benched_caps(leerie, tmp_path):
     """Bench F4/P4: peak 17.81 GiB / 2852 pids -> 22.56 GiB / 4278 pids."""
-    st = _St(tmp_path, {"blt_peak": {"memory_bytes": int(17.81 * GIB),
-                                     "pids": 2852}})
+    st = _St(tmp_path, {"blt_peak": peaks_here(leerie, int(17.81 * GIB),
+                                                2852)})
     caps = {"worker_memory_max_bytes": 10624 * 1024 ** 2,
             "worker_pids_max": 2048}
     leerie._apply_blt_peak(st, caps)
@@ -56,7 +57,7 @@ def test_benched_funeralworks_peak_gives_the_benched_caps(leerie, tmp_path):
 
 
 def test_caps_are_only_ever_raised(leerie, tmp_path):
-    st = _St(tmp_path, {"blt_peak": {"memory_bytes": 2 * GIB, "pids": 100}})
+    st = _St(tmp_path, {"blt_peak": peaks_here(leerie, 2 * GIB, 100)})
     caps = {"worker_memory_max_bytes": 12 * GIB, "worker_pids_max": 2048}
     leerie._apply_blt_peak(st, caps)
     assert caps == {"worker_memory_max_bytes": 12 * GIB,
@@ -66,40 +67,139 @@ def test_caps_are_only_ever_raised(leerie, tmp_path):
 def test_uncapped_runs_stay_uncapped(leerie, tmp_path):
     """No memory cap resolved (no containment): the peak does not invent
     one."""
-    st = _St(tmp_path, {"blt_peak": {"memory_bytes": 9 * GIB, "pids": 10}})
+    st = _St(tmp_path, {"blt_peak": peaks_here(leerie, 9 * GIB, 10)})
     caps = {"worker_memory_max_bytes": None, "worker_pids_max": 2048}
     leerie._apply_blt_peak(st, caps)
     assert caps["worker_memory_max_bytes"] is None
 
 
-def test_record_takes_the_largest_axis_peak(leerie, tmp_path, monkeypatch):
+def test_each_command_keeps_its_largest_peak_and_caps_take_the_largest(
+        leerie, tmp_path):
     st = _St(tmp_path)
     caps = {"worker_memory_max_bytes": 8 * GIB, "worker_pids_max": 2048}
-    axes = {
-        "build": {"ran": True, "peak": {"memory_bytes": 6 * GIB,
-                                        "pids": 3000}},
-        "lint": {"ran": True, "peak": {"memory_bytes": 1 * GIB, "pids": 50}},
-        "tests": {"ran": True, "peak": {"memory_bytes": 10 * GIB,
-                                        "pids": 900}},
-        "none": {"ran": False},
-    }
-    leerie._record_blt_peak(st, axes, caps)
-    peak = st.data["blt_peak"]
-    assert peak["memory_bytes"] == 10 * GIB and peak["axis"] == "tests"
-    # pids peak is the largest over every axis, not the memory winner's
-    assert peak["pids"] == 3000
-    # The peak is the claim's size; no per-run slot count is kept (#504).
-    assert "slots" not in peak
+    leerie._note_peak(st, "make build", {"memory_bytes": 6 * GIB,
+                                         "pids": 3000}, caps)
+    leerie._note_peak(st, "make lint", {"memory_bytes": 1 * GIB,
+                                        "pids": 50}, caps)
+    leerie._note_peak(st, "pytest", {"memory_bytes": 10 * GIB,
+                                     "pids": 900}, caps)
+    leerie._note_peak(st, "pytest", {"memory_bytes": 4 * GIB,
+                                     "pids": 100}, caps)
+    rec = st.data["blt_peak"]
+    assert rec["host"] == leerie._host_identity()
+    assert {c: p["memory_bytes"] for c, p in rec["commands"].items()} == {
+        "make build": 6 * GIB, "make lint": 1 * GIB, "pytest": 10 * GIB}
+    # Caps from the largest memory peak and the largest pids peak.
     assert caps["worker_memory_max_bytes"] == int(12.5 * GIB) + int(0.3 * GIB)
     assert caps["worker_pids_max"] == 4500
+    assert "slots" not in rec and "axis" not in rec
 
 
-def test_record_without_any_peak_writes_nothing(leerie, tmp_path):
+def test_a_missing_peak_writes_nothing(leerie, tmp_path):
     st = _St(tmp_path)
     caps = {"worker_memory_max_bytes": 8 * GIB, "worker_pids_max": 2048}
-    leerie._record_blt_peak(st, {"build": {"ran": True}}, caps)
+    leerie._note_peak(st, "make build", None, caps)
+    leerie._note_peak(st, "make build", {"memory_bytes": 0, "pids": 3}, caps)
     assert "blt_peak" not in st.data
     assert caps["worker_memory_max_bytes"] == 8 * GIB
+
+
+# ---- a peak is its command's, on the host that measured it (#1213) --------
+
+# Run A of #1213 as its state recorded it on its first host (16 vCPUs): one
+# figure, the baseline's build axis, with the caps it raised there.
+_RUN_A = {"memory_bytes": 12729454592, "pids": 703, "axis": "build",
+          "worker_memory_max_bytes": 16233940787, "worker_pids_max": 2048}
+
+
+def _second_host(leerie, monkeypatch):
+    """The 6-vCPU, 15.6 GiB host run A resumed on: an 11.6 GiB budget."""
+    monkeypatch.setattr(leerie, "_mem_total_bytes",
+                        lambda *a: int(15.6 * GIB))
+    monkeypatch.setattr(leerie, "_host_cpu_list", lambda: list(range(6)))
+
+
+def test_a_peak_another_host_measured_sizes_no_claim_and_no_cap(
+        leerie, tmp_path, monkeypatch):
+    """#1213 as saved: on the second host every claim was 11.9 GiB of an
+    11.6 GiB budget and the ceiling 16.2 GB. A peak this host never measured
+    sizes nothing: the claim is the measured-constant one, the caps stay as
+    this host resolved them, and a kill is no environment limit."""
+    _second_host(leerie, monkeypatch)
+    for rec in (dict(_RUN_A),
+                {"host": [64 * GIB, 16],
+                 "commands": {"pnpm run build": {"memory_bytes": 12729454592,
+                                                 "pids": 703}}}):
+        st = _St(tmp_path / str(len(rec)), {"blt_peak": rec})
+        assert leerie._host_build_budget() < 12 * GIB
+        assert leerie._build_claim_peak(st, "pnpm knip") == \
+            leerie._WORKER_BUILD_PEAK_BYTES
+        assert leerie._build_claim_peak(st, "pnpm run build") == \
+            leerie._WORKER_BUILD_PEAK_BYTES
+        caps = {"worker_memory_max_bytes": 6 * GIB, "worker_pids_max": 2048}
+        leerie._apply_blt_peak(st, caps)
+        assert caps == {"worker_memory_max_bytes": 6 * GIB,
+                        "worker_pids_max": 2048}
+        assert leerie._at_measured_ceiling(st) is False
+
+
+def test_this_hosts_measurement_replaces_another_hosts_record(
+        leerie, tmp_path, monkeypatch):
+    _second_host(leerie, monkeypatch)
+    st = _St(tmp_path, {"blt_peak": dict(_RUN_A)})
+    caps = {"worker_memory_max_bytes": 6 * GIB, "worker_pids_max": 2048}
+    leerie._note_peak(st, "pnpm run build",
+                      {"memory_bytes": int(7.5 * GIB), "pids": 400}, caps)
+    assert st.data["blt_peak"]["host"] == [int(15.6 * GIB), 6]
+    assert list(st.data["blt_peak"]["commands"]) == ["pnpm run build"]
+    assert leerie._build_claim_peak(st, "pnpm run build") == int(7.5 * GIB)
+    assert caps["worker_memory_max_bytes"] == \
+        int(1.25 * 7.5 * GIB) + int(0.3 * GIB)
+    assert leerie._at_measured_ceiling(st) is True
+
+
+def test_each_command_claims_its_own_peak(leerie, tmp_path, monkeypatch):
+    """A lint claims what the lint took, not the build's peak; a command
+    never measured here claims the largest this host recorded. Through the
+    real claim: the claim file says the peak."""
+    host = tmp_path / "host"
+    host.mkdir()
+    monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
+    monkeypatch.setattr(leerie, "_mem_total_bytes", lambda *a: 16 * GIB)
+    st = _St(tmp_path)
+    caps = {"worker_memory_max_bytes": 20 * GIB, "worker_pids_max": 2048}
+    leerie._note_peak(st, "pnpm run build",
+                      {"memory_bytes": 11 * GIB, "pids": 900}, caps)
+    leerie._note_peak(st, "pnpm knip", {"memory_bytes": 2 * GIB, "pids": 40},
+                      caps, capped=True)
+    got = {}
+    for cmd in ("pnpm knip", "pnpm run build", "pnpm lint", None):
+        claim = _run(leerie._acquire_build_slot(st, label="x", cmd=cmd))
+        try:
+            got[cmd] = claim.peak
+        finally:
+            leerie._release_build_claim(claim)
+    assert got == {"pnpm knip": 2 * GIB, "pnpm run build": 11 * GIB,
+                   "pnpm lint": 11 * GIB, None: 11 * GIB}
+
+
+def test_a_capped_peak_sizes_its_claim_and_raises_no_cap(leerie, tmp_path):
+    """A command run under the worker ceiling records its peak for its own
+    claims only: a command pressed against the ceiling would otherwise raise
+    it by 1.25x every time it ran."""
+    st = _St(tmp_path)
+    caps = {"worker_memory_max_bytes": 8 * GIB, "worker_pids_max": 2048}
+    for _ in range(3):
+        leerie._note_peak(st, "ci check", {"memory_bytes": 8 * GIB,
+                                           "pids": 5000}, caps, capped=True)
+    assert caps == {"worker_memory_max_bytes": 8 * GIB,
+                    "worker_pids_max": 2048}
+    assert leerie._build_claim_peak(st, "ci check") == 8 * GIB
+    assert leerie._at_measured_ceiling(st) is False
+    # The same command measured uncapped is no longer capped-only.
+    leerie._note_peak(st, "ci check", {"memory_bytes": GIB, "pids": 10}, caps)
+    assert st.data["blt_peak"]["commands"]["ci check"]["capped"] is False
+    assert caps["worker_memory_max_bytes"] == 10 * GIB + int(0.3 * GIB)
 
 
 @pytest.mark.parametrize("total,budget", [
@@ -129,7 +229,7 @@ def test_slots_are_shared_through_the_host_dir(leerie, tmp_path, monkeypatch):
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
     # Two 1 GiB builds on a 16 GiB host (a 12 GiB budget) both fit.
     monkeypatch.setattr(leerie, "_mem_total_bytes", lambda *a: 16 * GIB)
-    st = _St(tmp_path, {"blt_peak": {"memory_bytes": GIB}})
+    st = _St(tmp_path, {"blt_peak": peaks_here(leerie, GIB)})
     assert leerie._build_sem_dir(st) == host / "build-slots"
 
     # Two holders, each in its own task, both holding the run's lock
@@ -167,7 +267,7 @@ def test_a_full_semaphore_waits_and_a_dead_holder_frees_its_slot(
     host = tmp_path / "host"
     (host / "build-slots").mkdir(parents=True)
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
-    st = _St(tmp_path, {"blt_peak": {"memory_bytes": GIB}})
+    st = _St(tmp_path, {"blt_peak": peaks_here(leerie, GIB)})
     holder = subprocess.Popen(
         [sys.executable, "-c",
          "import fcntl, os, sys, time; "
@@ -209,7 +309,7 @@ def test_a_slot_file_another_identity_made_still_locks(leerie, tmp_path,
     slot.write_text("")
     slot.chmod(0o444)
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
-    st = _St(tmp_path, {"blt_peak": {"memory_bytes": GIB}})
+    st = _St(tmp_path, {"blt_peak": peaks_here(leerie, GIB)})
     claim = _run(leerie._acquire_build_slot(st, label="x"))
     try:
         assert claim is not None and claim.fence
@@ -236,8 +336,8 @@ def test_only_build_and_test_axes_take_a_slot(leerie, tmp_path, monkeypatch):
     taken: list = []
 
     @contextlib.asynccontextmanager
-    async def _slot(st, *, label):
-        taken.append(label)
+    async def _slot(st, *, label, cmd=None):
+        taken.append((label, cmd))
         yield 0
     monkeypatch.setattr(leerie, "_build_class_slot", _slot)
 
@@ -258,10 +358,11 @@ def test_only_build_and_test_axes_take_a_slot(leerie, tmp_path, monkeypatch):
         str(tree), {"build": "b", "lint": "l", "tests": "t"}, st,
         dict(leerie.DEFAULT_CAPS), log_path=tmp_path / "log",
         verbosity="quiet", memo=False))
-    assert taken == ["baseline-build", "baseline-tests"]
+    # Each claims its own whole command's peak.
+    assert taken == [("baseline-build", "b"), ("baseline-tests", "t")]
 
 
-def test_measure_peak_reaches_the_contained_run(leerie, tmp_path, monkeypatch):
+def test_every_measurement_reads_its_peak(leerie, tmp_path, monkeypatch):
     seen: dict = {}
 
     async def _contained(argv, **kw):
@@ -273,7 +374,7 @@ def test_measure_peak_reaches_the_contained_run(leerie, tmp_path, monkeypatch):
     res = _run(leerie._measure_blt(
         "build", "pnpm run build", str(tmp_path),
         grants=leerie.WorkerGrants((), ()), timeout=10,
-        log_path=tmp_path / "log", verbosity="quiet", measure_peak=True,
+        log_path=tmp_path / "log", verbosity="quiet",
         run_id="abc", forbidden=[]))
     assert res["passed"] is True
     assert res["peak"] == {"memory_bytes": 5 * GIB, "pids": 321}
@@ -286,7 +387,7 @@ def test_measure_peak_reaches_the_contained_run(leerie, tmp_path, monkeypatch):
 
 def test_worker_kill_at_the_measured_ceiling_retries_once_then_unconverges(
         leerie, tmp_path):
-    st = _St(tmp_path, {"blt_peak": {"memory_bytes": GIB, "pids": 1}})
+    st = _St(tmp_path, {"blt_peak": peaks_here(leerie, GIB, 1)})
     st.data["subtask_status"] = {}
     assert leerie._environment_limit_hit(st, "s1", "oom", 1) is None
     assert st.data["subtask_status"]["s1"] == "in_progress"
@@ -299,7 +400,7 @@ def test_worker_kill_at_the_measured_ceiling_retries_once_then_unconverges(
 def test_unsized_runs_keep_the_ordinary_oom_retry(leerie, tmp_path):
     assert leerie._at_measured_ceiling(_St(tmp_path)) is False
     assert leerie._at_measured_ceiling(
-        _St(tmp_path / "b", {"blt_peak": {"memory_bytes": 1}})) is True
+        _St(tmp_path / "b", {"blt_peak": peaks_here(leerie, 1)})) is True
 
 
 def test_unshared_host_user_can_use_its_own_dir(leerie, tmp_path,
@@ -368,9 +469,10 @@ def test_baseline_measures_every_axis_and_raises_the_caps(
     assert sorted(m[0] for m in measured) == ["make build", "make lint",
                                               "pytest"]
     assert all(m[1] is True and m[2] == 0 for m in measured)
-    assert st.data["blt_peak"]["axis"] == "build"
-    assert st.data["blt_peak"]["memory_bytes"] == 9 * GIB
-    assert "slots" not in st.data["blt_peak"]
+    rec = st.data["blt_peak"]
+    assert rec["host"] == [40 * GIB, len(leerie._host_cpu_list())]
+    assert {c: p["memory_bytes"] for c, p in rec["commands"].items()} == {
+        "make build": 9 * GIB, "make lint": GIB, "pytest": 3 * GIB}
     assert caps["worker_memory_max_bytes"] == int(1.25 * 9 * GIB) + \
         int(0.3 * GIB)
     assert caps["worker_pids_max"] == 3750
@@ -378,8 +480,8 @@ def test_baseline_measures_every_axis_and_raises_the_caps(
 
 def test_resume_reapplies_the_recorded_peak(leerie, tmp_path, monkeypatch):
     leerie_dir, st = _baseline_harness(leerie, tmp_path, monkeypatch, {
-        "conformance": {"_baseline": {"axes": {}, "red_axes": []}},
-        "blt_peak": {"memory_bytes": 9 * GIB, "pids": 2500}})
+        "conformance": {"_baseline": {"axes": {}, "red_axes": []}}})
+    st.data["blt_peak"] = peaks_here(leerie, 9 * GIB, 2500)
 
     async def _never(*a, **k):
         raise AssertionError("a resumed baseline must not re-measure")
@@ -399,3 +501,57 @@ def test_peak_client_degrades_to_none(leerie, monkeypatch):
         raise OSError("no broker")
     monkeypatch.setattr(leerie, "_cgroup_request", _down)
     assert leerie._cgroup_peak("x") is None
+
+
+# ---- a capped command's claim is its own recorded peak ---------------------
+
+def test_a_merge_check_claims_its_own_peak_across_labels_and_db_wrappers(
+        leerie, tmp_path, monkeypatch):
+    """A merge check that needs a database runs behind a wrapper named for
+    the call's label, which differs every round. The real `_ci_run` claims
+    and records under the check's own words, so its second run, under
+    another label, claims what its first took — capped, so no cap rises."""
+    import contextlib
+    import types
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    run_dir = tmp_path / "state" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    st = types.SimpleNamespace(run_dir=run_dir, run_id="r1",
+                               repo_root=tmp_path / "repo", data={},
+                               save=lambda: None)
+    monkeypatch.setattr(leerie, "_db_reset_rule_patterns", lambda root: [])
+    monkeypatch.setattr(leerie, "_measurement_grants",
+                        lambda *a, **k: leerie.WorkerGrants((), ()))
+    monkeypatch.setattr(leerie, "_test_db_argv",
+                        lambda st_, tree_, name: ["db-wrap", name, "--"])
+    claims: list = []
+
+    @contextlib.asynccontextmanager
+    async def _slot(st_, *, label, cmd=None):
+        claims.append((cmd, leerie._build_claim_peak(st_, cmd)))
+        yield 0
+    monkeypatch.setattr(leerie, "_build_class_slot", _slot)
+    ran: list = []
+
+    async def _contained(argv, **kw):
+        ran.append((argv, kw["measure"]))
+        return {"rc": 0, "tail": "", "timed_out": False, "contained": True,
+                "oom_kill": 0, "pids_denied": 0, "killed": False,
+                "peak": {"memory_bytes": 2 * GIB, "pids": 40}}
+    monkeypatch.setattr(leerie, "_run_contained", _contained)
+    caps = {"worker_memory_max_bytes": 8 * GIB, "worker_pids_max": 2048}
+    rec = {"requires": ["database"]}
+    for label in ("redrive-r1-post-knip", "redrive-r2-post-knip"):
+        _run(leerie._ci_run(["pnpm", "knip"], tree=tree, rec=rec, st=st,
+                            caps=caps, label=label))
+    assert [a[0][:2] for a in ran] == [["db-wrap", "ci-redrive-r1-post-knip"],
+                                       ["db-wrap", "ci-redrive-r2-post-knip"]]
+    assert all(m is True for _, m in ran)
+    assert claims == [("pnpm knip", leerie._WORKER_BUILD_PEAK_BYTES),
+                      ("pnpm knip", 2 * GIB)]
+    assert list(leerie._host_peaks(st)) == ["pnpm knip"]
+    assert leerie._host_peaks(st)["pnpm knip"]["capped"] is True
+    assert caps == {"worker_memory_max_bytes": 8 * GIB,
+                    "worker_pids_max": 2048}

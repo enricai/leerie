@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import REPO_ROOT
+from tests.conftest import REPO_ROOT, peaks_here
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, pytestmark, run)
 
@@ -644,8 +644,8 @@ def test_the_section_rule_catches_a_worker_or_a_slot_inside():
         async def _confirm_hold():
             async with _confirm_lock():
                 pass
-        async def _build_class_slot(st, *, label):
-            await _acquire_build_slot(st, label=label)
+        async def _build_class_slot(st, *, label, cmd=None):
+            await _acquire_build_slot(st, label=label, cmd=cmd)
         """))
     got = {(f, tuple(p)) for f, p in _section_violations(planted)}
     assert ("a", ("helper", "claude_p")) in got
@@ -682,7 +682,7 @@ def test_every_gate_passes_through_inside_an_evaluation(leerie, run,
     st = _st(run)
     # A build larger than any host's budget runs alone: one holder of it
     # holds the host's whole build semaphore.
-    st.data = {"blt_peak": {"memory_bytes": 1 << 50}}
+    st.data = {"blt_peak": peaks_here(leerie, 1 << 50)}
     caps, holder = _exhausted(leerie)
 
     async def main() -> bool:
@@ -745,7 +745,7 @@ def test_an_evaluation_takes_a_host_slot_once_it_holds_the_lock(
     disagree. Its own commands pass through the slot it holds."""
     monkeypatch.delenv(leerie._HOST_DIR_ENV, raising=False)
     st = _st(run)
-    st.data = {"blt_peak": {"memory_bytes": 1 << 50}}
+    st.data = {"blt_peak": peaks_here(leerie, 1 << 50)}
 
     async def main() -> tuple[bool, bool]:
         started, release = asyncio.Event(), asyncio.Event()
@@ -793,7 +793,7 @@ def test_a_command_takes_its_slot_under_the_shared_lock(leerie, run,
     Round 30's order stopped the run here."""
     monkeypatch.delenv(leerie._HOST_DIR_ENV, raising=False)
     st = _st(run)
-    st.data = {"blt_peak": {"memory_bytes": 1 << 50}}
+    st.data = {"blt_peak": peaks_here(leerie, 1 << 50)}
 
     async def main() -> tuple:
         lock = leerie._exec_lock()
@@ -817,7 +817,7 @@ def test_an_evaluation_waiting_for_its_runs_workers_holds_no_slot(
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(tmp_path / "host"))
     (tmp_path / "host").mkdir()
     st = _st(run)
-    st.data = {"blt_peak": {"memory_bytes": 1 << 50}}
+    st.data = {"blt_peak": peaks_here(leerie, 1 << 50)}
     waiting, release = threading.Event(), threading.Event()
     took: dict = {}
 

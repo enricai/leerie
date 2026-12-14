@@ -20,7 +20,7 @@ import types
 
 import pytest
 
-from tests.conftest import measure_run_dir, measure_state_root
+from tests.conftest import measure_run_dir, measure_state_root, peaks_here
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +102,7 @@ def _peak_under(leerie, monkeypatch, tmp_path, cap, n=6, tag=""):
     async def _go():
         trees = [_tree(tmp_path, f"wt{tag}{i}") for i in range(n)]
         sts = [types.SimpleNamespace(data={"provision": {"recipe": []},
-                                           "blt_peak": {"memory_bytes": 1}},
+                                           "blt_peak": peaks_here(leerie, 1)},
                                      save=lambda: None,
                                      run_dir=measure_run_dir(tmp_path),
                                state_root=measure_state_root(tmp_path))

@@ -86,7 +86,7 @@ def _later(leerie, tmp_path, cmd):
     return asyncio.run(leerie._measure_axes(
         str(tree), {"tests": cmd}, st, {"measurement_budget_floor_sec": 60, "measurement_budget_max_sec": 60},
         log_path=st.run_dir / "logs" / "m.log", verbosity="quiet",
-        memo=False, measure_peak=False))["tests"]
+        memo=False))["tests"]
 
 
 def _verdict(ax: dict) -> tuple:

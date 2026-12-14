@@ -8397,6 +8397,24 @@ the caps, and a resumed baseline re-applies without re-measuring; and the
 environment-limit retry-then-unconverged. Its rootless-shape test (an
 `unshare --user --map-user` child locking a slot in the outer user's
 directory) skips where unprivileged user namespaces are disabled.
+For #1213 (DESIGN §6 *A peak is its command's, on the host that measured
+it*) it also pins: each command keeps its largest peak under its own command
+and the caps take the largest; run A's saved record (12.73 GB, measured on a
+16-vCPU host, no `host`) and a record naming another host size neither a
+claim nor a cap on a 6-vCPU / 15.6 GiB host, and make no kill an environment
+limit; this host's first measurement replaces such a record; through the
+real `_acquire_build_slot`, a lint's claim file carries the lint's peak, the
+build's the build's, and an unmeasured command the largest here; a capped
+command's peak sizes its claim and, recorded three times at the cap, raises
+no cap. Each of the three parts of the rule, undone alone (no host check, no
+per-command claim, capped peaks raising caps), fails exactly its own test;
+dropping the recording in `_measure_axes` fails the baseline test. Through
+the real `_ci_run`, a merge check that needs a database, run twice under two
+labels behind a wrapper named for each, claims its own recorded peak on the
+second run, recorded capped, with no cap raised; and
+`tests/test_settle_by_execution.py::test_a_verify_build_claims_and_records_its_own_peak`
+pins the same for a verify build. Naming either command after its wrapper
+fails its test.
 `tests/test_host_build_budget.py` (21 test functions, 25 cases; DESIGN §6 *A
 host-wide build semaphore*, #504) drives real processes and real `flock`s:
 twelve runs of peaks 48 … 3 of a 48-unit budget, two holders SIGKILLed, never
@@ -13538,7 +13556,7 @@ pins the EC2 bake making it leerie-owned, beside the `/opt/leerie-image` copy.
 real confinement through the real `_run_streaming`, whose tail is the last 40
 lines. A command prints the container's kill signature (`bash: fork: retry:
 Resource temporarily unavailable`) and then 200 more lines. It pins: the
-baseline (`_capture_conformance_baseline`, the `measure_peak` path through
+baseline (`_capture_conformance_baseline`, through
 `_run_contained`) and a later `_measure_axes` (the `_run_streaming` path) record
 the axis `measured: False`, `resource_killed`, not in `red_axes`; a held-out
 file (`_run_acceptance_file`) is no verdict (`None`); the parse probe
