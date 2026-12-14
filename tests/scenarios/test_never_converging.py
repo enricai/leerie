@@ -8,17 +8,18 @@ scripted judge reads it `unmet` on that tree and `met` every time it is asked
 afterwards, so a second reading of an unchanged tree would show as a flipped
 verdict.
 
-One test starts the four runs side by side (a run costs tens of CPU seconds,
-and a shared fixture would be rebuilt by every xdist worker); each scenario and
-its inverse is a check of its own over their records:
+Each pair of runs is started side by side (a run costs tens of CPU seconds),
+one pair per file so no file starts more than two; each scenario and its
+inverse is a check of its own over their records:
 
 - `unattempted` / `claimed`: a re-drive worker that says it did not attempt
   its target is asked once more (#1088, #1002); one that says `fixed` is not.
 - `claimed` / `unattempted`: a round that leaves the tree as it was does not
   have the verdict asked again (#883, #925, #1066); a changed tree does.
-- `broke_once` / `broke_always`: a repair round that breaks a passing test is
-  rolled back and the item is still closed by a later round (#892, #1023);
-  when every round breaks it, the item legitimately stays open.
+- `broke_once` / `broke_always` (`test_never_converging_breaking.py`): a
+  repair round that breaks a passing test is rolled back and the item is
+  still closed by a later round (#892, #1023); when every round breaks it,
+  the item legitimately stays open.
 """
 from __future__ import annotations
 
@@ -73,16 +74,18 @@ def _script(repo: SyntheticRepo, *redrives: Answer) -> dict:
     return script
 
 
-def _run_all(leerie, root):
+_LANGUAGE = {"unattempted": "javascript", "claimed": "javascript",
+             "broke_once": "python", "broke_always": "python"}
+
+
+def run_scenarios(leerie, root, names):
+    """The runs `names` (of `_LANGUAGE`), side by side."""
     repos = {}
-    for name, language in (("unattempted", "javascript"),
-                           ("claimed", "javascript"),
-                           ("broke_once", "python"),
-                           ("broke_always", "python")):
+    for name in names:
         (root / name).mkdir()
-        repos[name] = build_repo(root / name / "repo", language)
-    for name in ("broke_once", "broke_always"):
-        repos[name] = _with_passing_test(repos[name])
+        repos[name] = build_repo(root / name / "repo", _LANGUAGE[name])
+        if name.startswith("broke_"):
+            repos[name] = _with_passing_test(repos[name])
 
     def fix(repo):
         return {repo.source_path: repo.fixed_source}
@@ -90,21 +93,23 @@ def _run_all(leerie, root):
     def breaking(repo):
         return {**fix(repo), "label.py": _BROKEN_LABEL}
 
-    r = repos["unattempted"]
-    unattempted = _script(r, _redrive(r, "not_attempted"),
-                          _redrive(r, "fixed", fix(r)))
-    r = repos["claimed"]
-    claimed = _script(r, *[_redrive(r, "fixed")] * 8)
-    r = repos["broke_once"]
-    broke_once = _script(r, _redrive(r, "fixed", breaking(r)),
-                         _redrive(r, "fixed", fix(r)))
-    r = repos["broke_always"]
-    broke_always = _script(r, *[_redrive(r, "fixed", breaking(r))] * 8)
-    scripts = {"unattempted": unattempted, "claimed": claimed,
-               "broke_once": broke_once, "broke_always": broke_always}
-    return harness.run_together(leerie, root, {
-        name: {"repo": repos[name], "script": script}
-        for name, script in scripts.items()})
+    def script(name, r):
+        if name == "unattempted":
+            return _script(r, _redrive(r, "not_attempted"),
+                           _redrive(r, "fixed", fix(r)))
+        if name == "claimed":
+            return _script(r, *[_redrive(r, "fixed")] * 8)
+        if name == "broke_once":
+            return _script(r, _redrive(r, "fixed", breaking(r)),
+                           _redrive(r, "fixed", fix(r)))
+        return _script(r, *[_redrive(r, "fixed", breaking(r))] * 8)
+
+    records = harness.run_together(leerie, root, {
+        name: {"repo": repos[name], "script": script(name, repos[name])}
+        for name in names})
+    for name, record in records.items():
+        assert record.unanswered == [], name
+    return records
 
 
 def _redrive_rounds(record, event):
@@ -152,35 +157,10 @@ def _a_changed_tree_gets_a_new_verdict(record):
     assert record.transitions(_ITEM) == [(None, "unmet"), ("unmet", "met")]
 
 
-def _a_breaking_round_is_rolled_back_and_the_item_closed(record):
-    ends = _redrive_rounds(record, "end")
-    assert [e["outcome"] for e in ends] == ["rolled_back", "kept"], ends
-    [rollback] = [e for e in record.rounds if e["event"] == "rollback"]
-    assert rollback["begin"] == _redrive_rounds(record, "begin")[0]["seq"]
-    assert record.outcome == "done", record.report["outcome_reasons"]
-    assert record.items == {_ITEM: "met"}
-    assert record.transitions(_ITEM)[-1] == ("unmet", "met")
-
-
-def _an_item_only_a_breaking_change_delivers_stays_open(record):
-    ends = _redrive_rounds(record, "end")
-    assert ends
-    assert all(e["outcome"] == "rolled_back" for e in ends), ends
-    assert len(_redrive_rounds(record, "begin")) == len(ends)
-    assert record.outcome == "unconverged", record.report["outcome_reasons"]
-    assert record.items == {_ITEM: "unmet"}
-    assert record.transitions(_ITEM) == [(None, "unmet")]
-
-
-def test_repair_loops_close_what_they_can_and_keep_settled_verdicts(
+def test_a_redrive_asks_again_only_what_was_not_attempted_or_changed(
         leerie, tmp_path):
-    records = _run_all(leerie, tmp_path)
-    for record in records.values():
-        assert record.unanswered == []
+    records = run_scenarios(leerie, tmp_path, ("unattempted", "claimed"))
     _an_unattempted_target_is_asked_again_and_closed(records["unattempted"])
     _a_claimed_target_is_not_asked_again(records["claimed"])
     _an_unchanged_tree_keeps_its_verdict(records["claimed"])
     _a_changed_tree_gets_a_new_verdict(records["unattempted"])
-    _a_breaking_round_is_rolled_back_and_the_item_closed(records["broke_once"])
-    _an_item_only_a_breaking_change_delivers_stays_open(
-        records["broke_always"])

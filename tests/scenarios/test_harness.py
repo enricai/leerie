@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import pickle
+from pathlib import Path
 
 import pytest
 
@@ -85,3 +86,52 @@ def test_run_together_reports_a_child_that_raised_or_died(
     (tmp_path / "dies" / "record.pickle").write_bytes(pickle.dumps("stale"))
     with pytest.raises(AssertionError, match="and no record"):
         harness.run_together(leerie, tmp_path, {"dies": {"dies": True}})
+
+
+def _record(rounds: list[dict], calls: list[dict] = ()) -> harness.RunRecord:
+    return harness.RunRecord(exit_code=None, run_dir=Path("."),
+                             report={}, verdicts=[], commands=[],
+                             rounds=rounds, calls=list(calls))
+
+
+_CLOSED = [{"event": "begin"}, {"event": "end"}]
+_UNANSWERED = [{"key": "planner", "error": "no scripted answer"}]
+
+
+@pytest.mark.parametrize("bad, rounds, calls", [
+    (None, _CLOSED, []),
+    ("unanswered", _CLOSED, _UNANSWERED),
+    ("a round left open", [{"event": "begin"}], []),
+    ("no round", [], []),
+])
+def test_run_pair_takes_only_runs_it_can_read(leerie, monkeypatch, tmp_path,
+                                              bad, rounds, calls):
+    """`run_pair` builds one repository per run, bounds the re-drive caps the
+    pairs never read past one round, and refuses a run the script did not
+    fully answer or that left a round open or opened none."""
+    made, caps_seen = {}, []
+
+    def make(repo, flag):
+        made[flag] = repo.path
+        return {"flag": flag}
+
+    def run_together(leerie_, root, runs):
+        caps_seen.append({c: leerie_.DEFAULT_CAPS[c] for c in (
+            "subtask_continuations", "subtask_redrive_rounds")})
+        return {name: _record(rounds if run["flag"] else _CLOSED,
+                              calls if run["flag"] else [])
+                for name, run in runs.items()}
+
+    monkeypatch.setattr(harness, "run_together", run_together)
+    if bad is None:
+        records = harness.run_pair(leerie, monkeypatch, tmp_path, make,
+                                   "python", {"one": True, "other": False})
+        assert set(records) == {"one", "other"}
+    else:
+        with pytest.raises(AssertionError):
+            harness.run_pair(leerie, monkeypatch, tmp_path, make, "python",
+                             {"one": True, "other": False})
+    assert caps_seen == [{"subtask_continuations": 1,
+                          "subtask_redrive_rounds": 1}]
+    assert made[True] != made[False]
+    assert made[True].parent.name == "one"

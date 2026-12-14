@@ -16765,7 +16765,7 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   (`passing_command_runs`): every pass that reads the item on that commit
   reads the same exit code. A run of a CI check's argv is that check's
   measurement on that commit, and is kept where every CI pass reads one
-  (`ci_parity.measured`, *One record per check and commit*, §8 *A kept
+  (`ci_parity.measured`, *One record per check and tree*, §8 *A kept
   repair keeps the repository's merge checks green*): the check's own job
   runs it the same way, from a fresh checkout with its own prerequisites.
   **An item code settled unmet is no finding to set aside.** The final
@@ -27975,15 +27975,32 @@ last kept round's measurement, 1,680 s are added, in 3 runs: 87580f62
 extra. B\* runs only on a red gate, which is when the round is rolled
 back.
 
-**One record per check and commit.** *Built 2026-12-08 (#828; found by a
-finished run's telemetry audit).* **Invariant:** a gating check's
-measurement on a commit is kept in the commit's one record
-(`ci_parity.measured[sha].results[id]`), whichever path measured it, and
+**One record per check and tree.** *Built 2026-12-08 (#828; found by a
+finished run's telemetry audit); keyed by the tree 2026-12-14 (#1194).*
+**Invariant:** a gating check's measurement on a commit is kept in the one
+record of that commit's tree (`ci_parity.measured[tree].results[id]`, the
+tree object `<commit>^{tree}` names), whichever path measured it, and
 each result names that path (`by`); every reader — the final pass, a
 round's start, the delivery re-drive, a required item whose command is the
 check's argv — takes it from there. A check kept green on a commit is never
 run again there for its own verdict: only as set-up before a later check
 that must run, or, red, for B\*.
+
+*Why the tree, not the commit.* A check's CI job is a fresh checkout of the
+commit, installed: what it reads is the commit's tree, and two commits with
+one tree are one checkout, one install (keyed by the lockfile the tree holds)
+and one measurement. Keyed by commit, the record told them apart: a subtask's
+commit and the merge commit integration makes of it on staging hold the same
+tree, so the final pass re-ran on the merge commit a gate the lint axis had
+just measured green on the subtask's commit (the failure-mode scenario
+`test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again`, mode 4).
+**Every reader and writer of the record therefore names the tree**, read from
+the commit where the commit is before the record is touched: the run's own
+repository, or, for a settle by execution reading its subtask tree's own
+commit, that tree's repository; a commit neither holds has no tree and no
+record. A
+record written by an older leerie, keyed by commit, is simply not found, and
+the check is measured again.
 
 *Root cause.* The record was shared in one direction only. A required item
 "`<build>` passes" read the record before running, but its own run of the
@@ -32708,7 +32725,7 @@ each round leaves. A red check is handed to the round with the check's
 own command and what it found (its new diagnostics, its fired coverage
 thresholds), as a red axis is, and keeps the loop going: the loop ends
 early only when no merge check is red either. The measurement is the
-commit's one record (§8 *One record per check and commit*): a round's end
+commit's one record (§8 *One record per check and tree*): a round's end
 is the next round's start and is measured once, and the post-detection
 pass on a tree nothing moved since reads it and runs nothing. Detection
 and the shipping-tree review then read a tree the merge checks hold on.

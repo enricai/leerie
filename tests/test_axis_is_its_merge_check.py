@@ -53,6 +53,11 @@ def _commit_work(staging) -> str:
     return run_git_out(staging, "rev-parse", "HEAD").strip()
 
 
+def _tree(staging, sha: str) -> str:
+    """The tree commit `sha` names: the key of its record (`_ci_tree`)."""
+    return run_git_out(staging, "rev-parse", f"{sha}^{{tree}}").strip()
+
+
 def _axes(leerie, env, build: str, label: str) -> dict:
     return _run(leerie._measure_axes(
         str(env["staging"]), {"build": build}, env["st"], env["caps"],
@@ -108,7 +113,8 @@ def test_the_base_build_runs_once_for_the_axis_and_the_check(
     ci = st.data["ci_parity"]
     build = {c["id"]: c for c in ci["checks"]}["build"]
     assert (build.get("gate"), build["base"]["rc"]) == ("plain", 0)
-    base = ci["measured"][ci["base_sha"]]["results"]["build"]
+    base = ci["measured"][_tree(env["staging"], ci["base_sha"])][
+        "results"]["build"]
     assert (base["by"], base["passed"], base["rc"]) == (
         "baseline-build", True, 0)
     axis = st.data["conformance"]["_baseline"]["axes"]["build"]
@@ -166,8 +172,8 @@ def test_the_final_pass_reads_the_axis_result_on_the_commit(
     res = _axes(leerie, env, INLINE_SAME, "final-post")["build"]
     assert (res["passed"], "ci_check" in res) == (True, False)
     assert seen == [f"final-post-build: {INLINE_SAME}"]
-    assert st.data["ci_parity"]["measured"][sha]["results"]["build"]["by"] \
-        == "final-post-build"
+    assert st.data["ci_parity"]["measured"][_tree(env["staging"], sha)][
+        "results"]["build"]["by"] == "final-post-build"
     unmet = _run(leerie._run_ci_parity_final(env["run_dir"], st, env["caps"]))
     assert unmet == []
     assert seen == [f"final-post-build: {INLINE_SAME}"]

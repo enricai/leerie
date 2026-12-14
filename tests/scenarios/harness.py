@@ -12,7 +12,11 @@ One run costs tens of CPU seconds, so a test with several runs starts them
 side by side with `run_together`.
 
 A test that calls either is marked `needs_landlock`,
-`skip_without_landlock` and `real_planning_worktree` (`MARKS`).
+`skip_without_landlock` and `real_planning_worktree` (`MARKS`), and skips
+where no `typescript` with the compiler API is found (`_ts_dir`, which CI's
+`LEERIE_TEST_TYPESCRIPT_DIR` makes required): the image ships one for the AST
+scripts (`BUNDLED_TYPESCRIPT`), and without it leerie never runs the
+falsifier, so a run here would not be the run a user gets.
 """
 from __future__ import annotations
 
@@ -33,9 +37,15 @@ from tests.conftest import (fake_claude_on_path, needs_landlock,
 from tests.scenarios import scripted_claude
 from tests.scenarios.scripted_claude import Answer
 from tests.scenarios.synthetic_repos import SyntheticRepo, build_repo
+from tests.test_delivery_redrive import _ts_dir
+
+_TYPESCRIPT = _ts_dir()
 
 MARKS = [needs_landlock, skip_without_landlock,
-         pytest.mark.real_planning_worktree]
+         pytest.mark.real_planning_worktree,
+         pytest.mark.skipif(_TYPESCRIPT is None, reason=(
+             "no typescript with the compiler API: the image's bundled copy "
+             "is what lets leerie run the falsifier"))]
 
 TASK = "Make the crate count include a partly filled crate."
 SUBTASK = "bugfix-001"
@@ -135,6 +145,8 @@ def run_leerie(leerie, monkeypatch, tmp_path: Path, repo: SyntheticRepo,
             if name.startswith("LEERIE_") and name not in _KEPT_ENV:
                 m.delenv(name)
         m.setenv("LEERIE_STATE_DIR", str(state_root))
+        # The copy the image ships at `BUNDLED_TYPESCRIPT`.
+        m.setattr(leerie, "BUNDLED_TYPESCRIPT", Path(_TYPESCRIPT))
         m.setattr(leerie, "_CURRENT_RUN_ID", None)
         if one_sample:
             for cap in [c for c in leerie.DEFAULT_CAPS

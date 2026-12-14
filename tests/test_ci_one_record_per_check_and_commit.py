@@ -1,7 +1,7 @@
-"""A gating check's measurement on a commit is kept in the commit's one
-record (`ci_parity.measured`), whichever path measured it, and every reader
-takes its verdict from there; a check kept green is not run again for its own
-verdict (DESIGN §8 *One record per check and commit*; #828).
+"""A gating check's measurement on a commit is kept in the one record of the
+commit's tree (`ci_parity.measured`), whichever path measured it, and every
+reader takes its verdict from there; a check kept green is not run again for
+its own verdict (DESIGN §8 *One record per check and tree*; #828).
 
 Measured on 0.113.139: required items "`<typecheck>` passes" and
 "`<build>` passes" ran their commands, each a gating merge check's argv, on
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 
+from tests.conftest import run_git_out, run_repo_copy_of
 from tests.test_requirement_coverage import _repo, _state
 
 IDS = ("lint", "typecheck", "build")
@@ -33,8 +34,12 @@ def _world(leerie, tmp_path, monkeypatch, *, red=(), checks=None):
         "checks": checks or [{"id": i, "selected": True, "gate": "plain",
                               "argv": ["ci", i]} for i in IDS]}
     st.save()
+    run_repo_copy_of(leerie, st, repo)
+    # The record is the commit's tree's (DESIGN §8 *One record per check
+    # and tree*).
     w = {"st": st, "head": head, "runs": [], "trees": [], "released": [],
-         "red": set(red)}
+         "red": set(red),
+         "tree": run_git_out(repo, "rev-parse", f"{head}^{{tree}}")}
 
     async def contained(argv, **kw):
         w["runs"].append(list(argv))
@@ -97,7 +102,7 @@ def _final(leerie, w, tmp_path):
 
 
 def _record(leerie, w, cid, *, passed=True, by="repair r1g0"):
-    leerie._ci_remember(w["st"], w["head"], {cid: {
+    leerie._ci_remember(w["st"], w["tree"], {cid: {
         "rc": 0 if passed else 1, "passed": passed, "dirty": False,
         "timed_out": False, "duration_sec": 1.0, "wall_sec": 1.0}}, by)
 
@@ -108,7 +113,7 @@ def test_an_items_run_of_a_checks_argv_is_that_checks_record(
     v = _item(leerie, w, "ci build")
     assert v["met"] is True and v["source"] == "run"
     assert w["runs"] == [["ci", "build"]] and w["trees"] == ["item-commands"]
-    got = w["st"].data["ci_parity"]["measured"][w["head"]]["results"]
+    got = w["st"].data["ci_parity"]["measured"][w["tree"]]["results"]
     assert set(got) == {"build"}
     assert got["build"]["rc"] == 0 and got["build"]["passed"] is True
     assert got["build"]["by"] == "item-commands"
@@ -143,7 +148,7 @@ def test_a_missing_first_check_runs_alone_and_the_rest_are_read(
     assert w["runs"] == [["ci", "lint"]] and w["trees"] == ["ci-final"]
     assert fin["read"] == {"typecheck": "item-commands",
                            "build": "item-commands"}
-    got = w["st"].data["ci_parity"]["measured"][w["head"]]["results"]
+    got = w["st"].data["ci_parity"]["measured"][w["tree"]]["results"]
     assert {i: got[i]["by"] for i in IDS} == {
         "lint": "the final pass", "typecheck": "item-commands",
         "build": "item-commands"}
@@ -185,12 +190,12 @@ def test_a_gate_only_result_never_stands_for_a_checks_ratchet_half(
     assert _item(leerie, w, "ci lint")["met"] is True
     rec = checks[0]
     # The repair round's ratchet reference reads nothing from it...
-    assert leerie._ci_remembered(w["st"], w["head"], [rec]) is None
+    assert leerie._ci_remembered(w["st"], w["tree"], [rec]) is None
     # ...and the final pass measures the check whole.
     _unmet, fin = _final(leerie, w, tmp_path)
     assert w["runs"] == [["ci", "lint"], ["ci", "lint", "--strict"]]
     assert fin["read"] == {}
-    got = w["st"].data["ci_parity"]["measured"][w["head"]]["results"]["lint"]
+    got = w["st"].data["ci_parity"]["measured"][w["tree"]]["results"]["lint"]
     assert got["by"] == "the final pass" and got["diagnostics"] == {}
 
 
@@ -199,7 +204,7 @@ def test_a_later_measurement_keeps_the_commits_other_results(
     w = _world(leerie, tmp_path, monkeypatch)
     _record(leerie, w, "lint", by="repair r1g0")
     _record(leerie, w, "build", by="repair r2g0")
-    entry = w["st"].data["ci_parity"]["measured"][w["head"]]
+    entry = w["st"].data["ci_parity"]["measured"][w["tree"]]
     assert {i: r["by"] for i, r in entry["results"].items()} == {
         "lint": "repair r1g0", "build": "repair r2g0"}
     assert entry["label"] == "repair r2g0"
@@ -214,11 +219,11 @@ def test_a_ratchets_recorded_no_measurement_is_read_never_run_again(
                "ratchet": "diagnostic", "argv": ["ci", "lint"],
                "strict_argv": ["ci", "lint", "--strict"]}]
     w = _world(leerie, tmp_path, monkeypatch, checks=checks)
-    leerie._ci_remember(w["st"], w["head"], {"lint": {
+    leerie._ci_remember(w["st"], w["tree"], {"lint": {
         "rc": 0, "passed": True, "dirty": False, "timed_out": False,
         "strict_rc": None, "strict_unmeasured": "timed out",
         "wall_sec": 1.0}}, "repair r1g0")
-    assert leerie._ci_remembered(w["st"], w["head"], checks) is not None
+    assert leerie._ci_remembered(w["st"], w["tree"], checks) is not None
     _unmet, fin = _final(leerie, w, tmp_path)
     assert w["runs"] == [] and w["trees"] == []
     assert fin["read"] == {"lint": "repair r1g0"}

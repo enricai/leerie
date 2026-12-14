@@ -3,7 +3,7 @@ delivery judge reads the item `met`, but an executed probe of it fails on the
 shipped tree (#847, #929, #988, #997). Its inverse is the same probe over a
 delivered fix, where it passes.
 
-A strict xfail: a Python probe is never confirmed (docs/TESTING.md). A
+A strict xfail: a Python probe is never confirmed (#1205, docs/TESTING.md). A
 `node --test` probe is not either, since that runner writes no report leerie
 reads, so no synthetic project can show the guard holding.
 """
@@ -52,8 +52,8 @@ def _probe_run(repo: SyntheticRepo, delivers: bool) -> dict:
 
 @pytest.mark.xfail(strict=True, raises=_ProbeIgnored, reason=(
     "defect: a falsifier probe written in Python is never confirmed, so a "
-    "false done stands over a probe that fails on the shipped tree. See "
-    "docs/TESTING.md."))
+    "false done stands over a probe that fails on the shipped tree "
+    "(#1205). See docs/TESTING.md."))
 def test_a_failing_probe_is_not_done(leerie, monkeypatch, tmp_path):
     records = harness.run_pair(
         leerie, monkeypatch, tmp_path, _probe_run, "python",

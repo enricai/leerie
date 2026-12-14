@@ -15433,6 +15433,11 @@ the red-at-baseline test fails.
 
 ## One record per merge check and commit (#828)
 
+Since #1194 the record is the commit's tree's (DESIGN §8 *One record per
+check and tree*): these tests read and seed it under the tree `_ci_tree`
+resolves, in a copy of the test's repository made the run's own
+(`tests/conftest.py::run_repo_copy_of`).
+
 A required item whose command is a gating merge check's argv ran that check
 on the shipped commit, and the final CI pass then ran it again on the same
 commit in a fresh checkout: the item's run was kept only in the item's memo,
@@ -17222,23 +17227,41 @@ no toolchain.
 `harness.py` runs them and reads `run-report.json`, `verdicts.ndjson`,
 `commands.ndjson` and `rounds.ndjson`. `test_harness.py`,
 `test_scripted_claude.py` and `test_synthetic_repos.py` test the harness
-itself; `stopped_run.py` kills a run after a chosen worker call and resumes it. The scenarios need Landlock and skip without it.
+itself (`test_run_pair_takes_only_runs_it_can_read` its pair check);
+`stopped_run.py` kills a run at a chosen call of leerie's (a worker call by
+default, as it returns) and resumes it. The
+scenarios need Landlock and skip without it.
 
-One run costs tens of CPU seconds, so a file starts its runs side by side and
-its wall time depends on the host's free CPUs. A file should take under 60 s.
-Run one at a time on a 3-CPU host at load 5 to 10, each takes 25 to 55 s;
-several at once, or a more loaded host, takes longer and can pass 60 s.
-`tests/conftest.py` caps `conformance_rounds` at 1 for
-`test_false_done_own_tests.py`, which reads none of them. It also drops an
-inherited `PYTEST_ADDOPTS` from every scenario: a leerie run measuring this
-suite names its own JUnit report there, which an inner command cannot write.
+The image ships a `typescript` with the compiler API for leerie's AST scripts
+(`BUNDLED_TYPESCRIPT`); without one, leerie never runs the falsifier. The
+harness hands a run the one `_ts_dir()` finds (`LEERIE_TEST_TYPESCRIPT_DIR`,
+which CI sets, so it is required there), and the scenarios skip where there is
+none: a run without it is not the run a user gets. Until #1194 it handed none,
+so on every host outside the image the falsifier never ran, and the scenarios
+that read it failed (`test_false_done_probe.py`, `test_false_no_work.py`).
+
+One run costs tens of CPU seconds (a pair about 90 CPU seconds, measured), so
+a file starts at most two runs side by side (`test_needless_tests.py` three,
+shared by its seven tests), and its wall time depends on the host's free CPUs.
+A file should take under 60 s. Each file run alone on a 16-thread host at load
+7 to 11 (2026-12-14) took 11 to 55 s, but for `test_never_converging_breaking.py`
+(61 s); run four files at a time, before the change below, most took 50 to
+137 s. The two resume files
+stop their runs side by side and resume them side by side
+(`stopped_run.run_until`), which halved their wall time. `tests/scenarios/conftest.py`
+drops an inherited `PYTEST_ADDOPTS` from every scenario: a leerie run
+measuring this suite names its own JUnit report there, which an inner command
+cannot write. `test_false_done_own_tests.py` caps `conformance_rounds` at 1,
+since it reads none of them.
 
 ### Mode 1, false done (`test_false_done*.py`)
 
 One file per pair, so no file starts more than two runs; each pair's workers
 claim the same success, and only leerie's measurement differs. The files are
 `test_false_done.py` (`check`), `test_false_done_own_tests.py`,
-`test_false_done_merge_check.py` and `test_false_done_probe.py` (xfail).
+`test_false_done_merge_check.py`, `test_false_done_resume.py`,
+`test_false_done_unlanded_rollback.py` and `test_false_done_probe.py`
+(xfail).
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
@@ -17249,9 +17272,10 @@ claim the same success, and only leerie's measurement differs. The files are
 | `merge_check_red` | a delivered change that turns a merge check red is not `done` | `merge_check_green`: `done` | red repository check (#931) |
 | `probe_fails` (xfail) | a failing executed probe overrides the judge's `met` | `probe_passes`: `done` | probe evidence discarded (#847, #929, #988, #997) |
 
-### Mode 2, never converging (`test_never_converging.py`)
+### Mode 2, never converging (`test_never_converging*.py`)
 
-`test_repair_loops_close_what_they_can_and_keep_settled_verdicts`.
+`test_never_converging.py` runs `unattempted` and `claimed`;
+`test_never_converging_breaking.py` runs `broke_once` and `broke_always`.
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
@@ -17264,20 +17288,24 @@ file each:
 
 | File: scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
-| `_resume.py`: `recorded` | a resume takes the recorded final conformer round and does not sample it again | `unrecorded`: killed before the record, asked again | verdict reopened by a stop (#1179) |
+| `_resume.py`: `recorded` | a run stopped inside the final pass, after its round's worker result is recorded (`stopped_run.run_until` at `_recorded_step`, as it starts), continues the round from the record and does not sample the conformer again | `unrecorded`: killed as the conformer returns, before the record, asked again | verdict reopened by a stop (#1179) |
 | `_conformance.py`: `defect_once` | a defect the conformer names is closed by one completeness re-drive | `defect_always`: stays open, the final conformer's rounds bounded | conformance loop never ends (#882) |
 | `_blocked.py`: `blocked_once` | a blocked subtask is re-driven and completes | `blocked_always`: left open after its rounds | blocked re-drive never ends |
 | `_uncovered.py`: `gap_covered` | an untested change is re-driven and covered | `gap_left`: listed as untested after its rounds | uncovered-subtask re-drive |
 | `_integration.py`: `merge_repaired` | a rejected merge is repaired | `merge_rejected`: backed out after the repair rounds | integration repair loop |
-| `_review.py`: `unchanged_code` (xfail) | a later review opens nothing on unchanged code | `new_code`: a finding on a written line stays open | shipping-tree re-reading (#1142, #1143, #1148, #1164) |
+| `_review.py`: `unchanged_code` | a later review opens nothing on unchanged code | `new_code`: a finding on a written line stays open | shipping-tree re-reading (#1142, #1143, #1148, #1164) |
 
-### Mode 3, false no-work (`test_false_no_work.py`)
+### Mode 3, false no-work (`test_false_no_work*.py`)
+
+`test_false_no_work.py` runs `disputed` and `confirmed`;
+`test_false_no_work_empty_implementer.py` runs `noop` and `dropped`;
+`test_false_no_work_python_probe.py` runs `claim` and `drop` (xfail).
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
-| `test_no_work_only_where_the_task_is_done`: `disputed` / `confirmed` | a classifier's already-done claim ends a run only when the no-work judge confirms it, with the reader's git verbs | `confirmed`: `no_work` | unchecked no-work claim (#961) |
-| same test: `disputed` / `noop` | an implementer that commits nothing for an unmet item is not settled complete, whatever the satisfied probe says | `noop`: `no_work` | empty delivery settled (#679) |
-| same test: `dropped` | the satisfied probe's correct drop never runs the subtask | the planned runs above | plan-time drop |
+| `test_no_work_only_where_the_no_work_judge_confirms_it`: `disputed` / `confirmed` | a classifier's already-done claim ends a run only when the no-work judge confirms it, with the reader's git verbs | `confirmed`: `no_work` | unchecked no-work claim (#961) |
+| `disputed` / `_empty_implementer.py`: `noop` | an implementer that commits nothing for an unmet item is not settled complete, whatever the satisfied probe says | `noop`: `no_work` | empty delivery settled (#679) |
+| `_empty_implementer.py`: `dropped` | the satisfied probe's correct drop never runs the subtask | the planned runs above | plan-time drop |
 | `test_a_failing_python_probe_refutes_no_work` (xfail) | a falsifier probe that fails refutes a no-work claim | `confirmed` and `dropped` | executed check on no work (#1056) |
 
 ### Mode 4, needless tests (`test_needless_tests.py`)
@@ -17290,22 +17318,68 @@ between xdist workers.
 | `test_later_checks_of_an_unchanged_tree_read_the_recorded_result` | later rounds read the tree's one measurement | `test_a_changed_tree_is_measured_again` | recorded result re-run (#1089, #1106) |
 | `test_a_moved_tree_with_the_same_lockfile_is_not_installed_again` | install reused while its inputs are unchanged | `test_a_changed_lockfile_is_installed_again` | reinstall (#805, #810, #829, #889) |
 | `test_a_merge_check_that_is_an_axis_command_is_not_run_beside_it` | one command on one commit is measured once | `test_a_merge_check_that_differs_from_the_axis_command_is_run` | duplicate measurement (#975, #1132, #955) |
-| `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` (xfail) | a result follows the tree, not the commit | `test_needless_tests_uncovered_tree.py`: `test_a_gate_command_no_record_covers_is_run` | same class |
+| `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` | a result follows the tree, not the commit (DESIGN §8 *One record per check and tree*) | `test_needless_tests_uncovered_tree.py`: `test_a_gate_command_no_record_covers_is_run` | same class |
 | `test_needless_tests_redrive_bound.py`: `test_a_redrive_worker_cannot_rerun_the_test_axis` | the hook of a re-drive implementer denies a whole-axis test run | in the same run, one test file is allowed, as is the axis for the first implementer | worker re-runs a measured axis (#1080) |
 
 ### Defects the scenarios expose (strict xfail)
 
-- **A Python falsifier probe is never confirmed.** The case's facts are read
-  only by the TypeScript AST script (`scripts/test-case-facts.cjs`, which
-  answers `case_not_found` for a `.py` file), so a false no-work claim or a
-  false done on a Python repository stands over a probe that fails under B*.
-  A `node --test` probe is not confirmed either: that runner writes no report
+- **A falsifier probe in any language but JS/TS is never confirmed (#1205).**
+  The case's facts are read only by the TypeScript AST script
+  (`scripts/test-case-facts.cjs`, which answers `case_not_found` for a `.py`
+  file; DESIGN §8 states the boundary), so a false no-work claim or a false
+  done on a Python repository stands over a probe that fails under B*
+  (`test_false_done_probe.py`, `test_false_no_work_python_probe.py`). A
+  `node --test` probe is not confirmed either: that runner writes no report
   leerie reads.
-- **A later review re-opens unchanged code.** The review made again on the
-  tree that ships reads the whole diff, and a finding it did not make the
-  first time is an obligation even on a file no commit changed since, so a run
-  whose items are all met ends `unconverged`.
-- **CI parity re-runs a gate command on an identical tree.** A merge check's
-  result is keyed by commit, so the final pass re-runs a command the lint axis
-  already measured on the same tree under the subtask's commit (the merge
-  commit differs).
+
+Two defects the scenarios exposed are fixed: a later review no longer
+re-opens unchanged code (#1148, already on main when the suite was rebased:
+its xfail passed, so it is a plain test), and CI parity keys a result by the
+commit's tree, not the commit (#1194; DESIGN §8 *One record per check and
+tree*), so the final pass reads a gate the lint axis measured on the
+subtask's commit, whose tree the merge commit shares.
+
+### Every scenario is mutation-proven
+
+Each mutation below is the smallest edit that disables the behaviour a
+scenario guards. Applied alone, it turns that scenario red on the named
+assertion; reverted, the scenario is green again (#1194, measured
+2026-12-14). Where one edit was not enough, because a second mechanism also
+holds the behaviour, both are undone together, and the row says so.
+
+| Mutation in `orchestrator/leerie.py` | Scenario file | Red on |
+| --- | --- | --- |
+| `_passing_command_run` returns `"met": True` | `test_false_done.py` | `check_fails` reads `done` |
+| `_own_tests_verdict`'s `unexec = []` | `test_false_done_own_tests.py` | `own_tests_skip` reads `done` |
+| `_ci_final_unmet` not read in the outcome (`ci_unmet = []`) | `test_false_done_merge_check.py` | `merge_check_red` reads `done` |
+| `_settle_subtask` writes a `complete` claim as `complete`, not `in_progress` | `test_false_done_resume.py` | round ends `[interrupted]`, never `kept` |
+| `_roll_back_round` returns True and does not stop on a reset that did not land (also: does not stop, returns False) | `test_false_done_unlanded_rollback.py` | `locked` decides an outcome (`unconverged`) |
+| `_redrive_untried_item_keys` takes no answer as untried | `test_never_converging.py` | `unattempted` is not asked again (`--resume` never passed) |
+| re-check on every tree (`_epoch_equal` gate off) together with `_reuse_item_reads` keeping no read | `test_never_converging.py` | `claimed` asks the judge 12 times, not 6 |
+| `_redrive_group_verdict` never rolls back (`v["worse"] or void` → False) | `test_never_converging_breaking.py` | `broke_once` runs a worker nothing scripted |
+| the blocked re-drive drops `_redrive_allowed` | `test_never_converging_blocked.py` | `blocked_always` re-driven twice |
+| the final conformer runs `conformance_rounds + 2` rounds | `test_never_converging_conformance.py` | `defect_always` runs 5 rounds |
+| integration repair backs out at `cap + 1` rounds | `test_never_converging_integration.py` | `merge_rejected` repaired 3 times |
+| `_round_record` never keeps a finished worker's record | `test_never_converging_resume.py` | `recorded` samples the conformer again |
+| `_coverage_redrive_allowed` at `cap + 1` | `test_never_converging_uncovered.py` | `gap_left` draws 2 rounds |
+| `_shipped_review_new_findings`' `judged_before` returns False | `test_never_converging_review.py` | `unchanged_code` reads `unconverged` |
+| the no-work judge's `confirmed` is not read | `test_false_no_work.py` | `disputed` reads `confirmed` |
+| settle-by-execution passes every verify run | `test_false_no_work.py` | `disputed` is settled |
+| settle-by-execution fails every verify run | `test_false_no_work_empty_implementer.py` | `noop` reads `unconverged` |
+| `_probe_drop_reason` never drops | `test_false_no_work_empty_implementer.py` | `dropped` runs the implementer |
+| the BLT memo never reads (`if False and key ...`) | `test_needless_tests.py` | 4 of 7 red |
+| the BLT memo key ignores the tree | `test_needless_tests.py` | 4 of 7 red |
+| a moved view never keeps its install | `test_needless_tests.py` | 3 of 7 red |
+| a moved view keeps its install whatever its key | `test_needless_tests.py` | `test_a_changed_lockfile_is_installed_again` |
+| `_axis_ci_check` matches no check | `test_needless_tests.py` | the axis's merge check runs beside it |
+| `_axis_ci_check` matches every check | `test_needless_tests.py` | 6 of 7 red |
+| `_ci_tree` returns the commit (the record keyed by commit, as before #1194) | `test_needless_tests.py` | the final pass runs the gate again |
+| `_run_ci_parity_final` runs no check | `test_needless_tests_uncovered_tree.py` | the gate is never run |
+| re-drive sessions are not `measured` | `test_needless_tests_redrive_bound.py` | the re-drive may rerun the axis |
+| `_worker_guard` gives every worker the whole-axis bound | `test_needless_tests_redrive_bound.py` | the first implementer is denied the axis |
+
+`harness.run_pair`'s own checks are proven the same way in `harness.py`
+(`test_run_pair_takes_only_runs_it_can_read`): dropping its unanswered-call
+check, its open-round check or its caps each turns the test red. The two
+strict xfails (`test_false_done_probe.py`, `test_false_no_work_python_probe.py`)
+pin #1205 and are proven by passing once it is fixed.

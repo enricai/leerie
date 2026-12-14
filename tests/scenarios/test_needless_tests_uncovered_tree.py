@@ -1,5 +1,6 @@
-"""Mode 4, needless tests (see `test_needless_tests.py`): the inverse of its
-gate-command xfail on a tree no record covers. The merge check's command is no
+"""Mode 4, needless tests (see `test_needless_tests.py`): the inverse of
+`test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again`, on a tree no
+record covers. The merge check's command is no
 axis command here, so nothing but CI parity ever measures it, and it is run on
 the delivered tree.
 """

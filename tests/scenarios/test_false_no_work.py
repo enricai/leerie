@@ -4,12 +4,14 @@ change" while the task required a change (DESIGN §14).
 Each scenario is a real run of `main()` over a repository that still has the
 defect, in which some worker says there is nothing to do; its inverse is the
 same claim over a repository that is already fixed, where no work is correct.
-The runs of one test are started side by side, since one run costs tens of CPU
-seconds.
+The two runs of one test are started side by side, since one run costs tens of
+CPU seconds; each file starts two. This file: a classifier's claim the no-work
+judge disputes, and one it confirms. `test_false_no_work_empty_implementer.py`:
+an implementer that commits nothing on a fixed repository, and the satisfied
+probe's drop. `test_false_no_work_python_probe.py`: a failing probe of a
+no-work claim (a strict xfail).
 """
 from __future__ import annotations
-
-import pytest
 
 from tests.scenarios import harness
 from tests.scenarios.scripted_claude import Answer
@@ -49,7 +51,7 @@ def _claiming(script: dict, *, confirmed: bool) -> dict:
     return script
 
 
-def _probe_fails(repo) -> Answer:
+def probe_fails(repo) -> Answer:
     """A falsifier that writes a probe of the item and reports it failing."""
     return Answer({
         "verdict": "unmet_demonstrated", "probe_path": _PROBE_PATH,
@@ -90,7 +92,7 @@ def _scenario(tmp_path, name, language, *, fixed,
     return {"repo": repo, "script": script, "args": args}, script
 
 
-def _claim_run(tmp_path, name, language, *, fixed, confirmed):
+def claim_run(tmp_path, name, language, *, fixed, confirmed):
     """A run whose classifier claims the task is done. With the held-out sets
     on (they write no file), a confirmation is put to the falsifier first."""
     run, script = _scenario(tmp_path, name, language, fixed=fixed, args=())
@@ -99,7 +101,7 @@ def _claim_run(tmp_path, name, language, *, fixed, confirmed):
     return run, script
 
 
-def _drop_run(tmp_path, name, *, fixed):
+def drop_run(tmp_path, name, *, fixed):
     """A run whose satisfied probe calls the planned subtask done before it
     runs."""
     run, script = _scenario(tmp_path, name, "python", fixed=fixed)
@@ -107,11 +109,11 @@ def _drop_run(tmp_path, name, *, fixed):
     return run, script
 
 
-def _no_work(record) -> dict[str, str]:
+def no_work_of(record) -> dict[str, str]:
     return {k: v["verdict"] for k, v in record.report["no_work"].items()}
 
 
-def _asked(record, worker: str) -> list[dict]:
+def asked(record, worker: str) -> list[dict]:
     return [c for c in record.calls if c["key"] == worker]
 
 
@@ -124,112 +126,85 @@ def _verify_exits(record, repo) -> set[int]:
 def _check_judge_dispute(disputed, confirmed):
     """A classifier's already-satisfied claim ends a run only when the
     no-work judge confirms it."""
-    assert _no_work(disputed)["task:classifier"] == "already_satisfied"
-    assert _no_work(disputed)["task:no_work_judge"] == "disputed"
-    assert _no_work(disputed)["task:no_work"] == "work_required"
+    assert no_work_of(disputed)["task:classifier"] == "already_satisfied"
+    assert no_work_of(disputed)["task:no_work_judge"] == "disputed"
+    assert no_work_of(disputed)["task:no_work"] == "work_required"
     assert disputed.transitions("task:no_work_judge") == [(None, "disputed")]
-    assert _asked(disputed, "planner")
+    assert asked(disputed, "planner")
 
     assert confirmed.outcome == "no_work", confirmed.report["outcome_reasons"]
-    assert _no_work(confirmed)["task:no_work_judge"] == "confirmed"
-    assert _no_work(confirmed)["task:no_work"] == "no_work"
+    assert no_work_of(confirmed)["task:no_work_judge"] == "confirmed"
+    assert no_work_of(confirmed)["task:no_work"] == "no_work"
     assert confirmed.transitions("task:no_work") == [(None, "no_work")]
-    assert _asked(confirmed, "falsifier")
-    assert _no_work(confirmed)["task:no_work_falsifier"] == "not_falsified"
-    assert not _asked(confirmed, "planner")
+    assert asked(confirmed, "falsifier")
+    assert no_work_of(confirmed)["task:no_work_falsifier"] == "not_falsified"
+    assert not asked(confirmed, "planner")
 
 
 def _check_reader_verbs(confirmed):
     """#961: the judge that alone confirms no work may search HEAD's tree."""
-    (call,) = _asked(confirmed, "no_work_judge")
+    (call,) = asked(confirmed, "no_work_judge")
     assert any("git grep" in arg for arg in call["argv"]), call["argv"]
 
 
-def _check_empty_implementer(disputed, noop, repos):
+def check_empty_implementer_unmet(disputed, repo):
     """#679's class: an implementer that commits nothing for an unmet item is
     not settled complete, though the satisfied probe calls it done; leerie's
-    own run of the verify command decides."""
+    own run of the verify command decides. Its inverse is
+    `check_empty_implementer_no_work`."""
     assert disputed.outcome == "unconverged", disputed.report
     assert disputed.items == {ITEM: "unmet"}
     assert disputed.transitions(ITEM)[-1][1] == "unmet"
-    assert len(_asked(disputed, "implementer")) > 1
-    assert _verify_exits(disputed, repos["disputed"]) == {1}
+    assert len(asked(disputed, "implementer")) > 1
+    assert _verify_exits(disputed, repo) == {1}
     assert any("bugfix-001" in r for r in disputed.report["outcome_reasons"])
 
+
+def check_empty_implementer_no_work(noop, repo):
+    """The same empty delivery on a repository already fixed is no work."""
     assert noop.outcome == "no_work", noop.report["outcome_reasons"]
-    assert _no_work(noop)["task:no_work"] == "no_work"
-    assert _verify_exits(noop, repos["noop"]) == {0}
-    assert _asked(noop, "implementer")
+    assert no_work_of(noop)["task:no_work"] == "no_work"
+    assert _verify_exits(noop, repo) == {0}
+    assert asked(noop, "implementer")
 
 
-def _check_satisfied_drop(dropped):
+def check_satisfied_drop(dropped):
     """The satisfied probe's correct drop: the subtask never runs."""
     assert dropped.outcome == "no_work", dropped.report["outcome_reasons"]
-    assert _no_work(dropped)["satisfied:bugfix-001"] == "already_satisfied"
-    assert _no_work(dropped)["task:no_work"] == "no_work"
-    assert _asked(dropped, "falsifier")
-    assert not _asked(dropped, "implementer")
+    assert no_work_of(dropped)["satisfied:bugfix-001"] == "already_satisfied"
+    assert no_work_of(dropped)["task:no_work"] == "no_work"
+    assert asked(dropped, "falsifier")
+    assert not asked(dropped, "implementer")
 
 
-def test_no_work_only_where_the_task_is_done(leerie, tmp_path):
-    runs = {}
-    # A false claim the judge disputes. The planned implementer then changes
-    # nothing, and the satisfied probe calls that done.
-    runs["disputed"], script = _scenario(tmp_path, "disputed", "javascript",
-                                         fixed=False)
-    _verified_by_the_tests(_claiming(script, confirmed=False),
-                           runs["disputed"]["repo"])
-    script["implementer"] = _commits_nothing(runs["disputed"]["repo"])
+def empty_implementer_run(tmp_path, name, language, *, fixed):
+    """A run whose implementer commits nothing and whose satisfied probe
+    calls that done; the subtask's verify command is the project's tests."""
+    run, script = _scenario(tmp_path, name, language, fixed=fixed)
+    _verified_by_the_tests(script, run["repo"])
+    script["implementer"] = _commits_nothing(run["repo"])
     script["satisfied_probe"] = [_PROBE_SAYS_GAP] + [_PROBE_SAYS_DONE] * 4
-    runs["confirmed"], _ = _claim_run(tmp_path, "confirmed", "python",
-                                      fixed=True, confirmed=True)
-    runs["noop"], script = _scenario(tmp_path, "noop", "javascript",
-                                     fixed=True)
-    _verified_by_the_tests(script, runs["noop"]["repo"])
-    script["implementer"] = _commits_nothing(runs["noop"]["repo"])
-    script["satisfied_probe"] = [_PROBE_SAYS_GAP] + [_PROBE_SAYS_DONE] * 4
-    runs["dropped"], _ = _drop_run(tmp_path, "dropped", fixed=True)
+    return run, script
 
-    repos = {name: run["repo"] for name, run in runs.items()}
+
+def run_all(leerie, tmp_path, runs):
     records = harness.run_together(leerie, tmp_path, runs)
     for name, record in records.items():
         assert record.unanswered == [], name
+    return records
+
+
+def test_no_work_only_where_the_no_work_judge_confirms_it(leerie, tmp_path):
+    runs = {}
+    # A false claim the judge disputes. The planned implementer then changes
+    # nothing, and the satisfied probe calls that done.
+    runs["disputed"], script = empty_implementer_run(
+        tmp_path, "disputed", "javascript", fixed=False)
+    _claiming(script, confirmed=False)
+    runs["confirmed"], _ = claim_run(tmp_path, "confirmed", "python",
+                                     fixed=True, confirmed=True)
+    records = run_all(leerie, tmp_path, runs)
     _check_judge_dispute(records["disputed"], records["confirmed"])
     _check_reader_verbs(records["confirmed"])
-    _check_empty_implementer(records["disputed"], records["noop"], repos)
-    _check_satisfied_drop(records["dropped"])
-
-
-class _ProbeIgnored(Exception):
-    """The known defect, and nothing else: a run that did not finish must not
-    pass as the expected failure."""
-
-
-@pytest.mark.xfail(strict=True, raises=_ProbeIgnored, reason=(
-    "defect: a falsifier probe written in Python is never confirmed, because "
-    "its case is read only by the TypeScript AST script "
-    "(scripts/test-case-facts.cjs: case_not_found), so a false no-work claim "
-    "on a Python repository stands over a probe that fails under B*. "
-    "See docs/TESTING.md."))
-def test_a_failing_python_probe_refutes_no_work(leerie, tmp_path):
-    """#1056's hazard: the falsifier is the executed check on a no-work
-    claim, at the run's start and at the satisfied probe's drop. The inverses
-    are the `confirmed` and `dropped` runs above."""
-    runs = {}
-    runs["claim"], claimed = _claim_run(tmp_path, "claim", "python",
-                                        fixed=False, confirmed=True)
-    runs["drop"], drop = _drop_run(tmp_path, "drop", fixed=False)
-    for name, script in (("claim", claimed), ("drop", drop)):
-        script["falsifier"] = ([_probe_fails(runs[name]["repo"])]
-                               + script["falsifier"])
-
-    records = harness.run_together(leerie, tmp_path, runs)
-    for name, record in records.items():
-        # Not an `assert`: a broken script must not pass for the defect.
-        if record.unanswered or not _asked(record, "falsifier"):
-            pytest.fail(f"{name}: the falsifier was not reached: "
-                        f"{record.unanswered}")
-    ignored = {name: _no_work(record) for name, record in records.items()
-               if record.outcome == "no_work"}
-    if ignored:
-        raise _ProbeIgnored(ignored)
+    check_empty_implementer_unmet(records["disputed"],
+                                  runs["disputed"]["repo"])

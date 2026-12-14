@@ -1351,28 +1351,6 @@ def fake_state_root() -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _no_outer_pytest_addopts_in_scenarios(request, monkeypatch):
-    """A scenario run's commands are a synthetic project's own: they must not
-    inherit the `PYTEST_ADDOPTS` of whoever runs this suite. A leerie run that
-    measures it names its JUnit report there, which the inner command cannot
-    write, so a passing run read as `unconverged`."""
-    if request.node.path.parent.name == "scenarios":
-        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
-
-
-@pytest.fixture(autouse=True)
-def _one_conformance_round_where_none_is_read(request, monkeypatch):
-    """`scenarios/test_false_done_own_tests.py` asserts nothing about
-    conformer rounds, and each further one measures its unchanged subtask
-    tree again: three rounds took that file past the 60 s a scenario file
-    may take."""
-    if (request.node.path.parent.name == "scenarios"
-            and request.node.path.name == "test_false_done_own_tests.py"):
-        monkeypatch.setitem(request.getfixturevalue("leerie").DEFAULT_CAPS,
-                            "conformance_rounds", 1)
-
-
-@pytest.fixture(autouse=True)
 def _own_temp_dir_restored():
     """Put the process's temp directory back after a test that ran
     `_run_phases`, which makes the run directory's `tmp/` leerie's own
@@ -1672,6 +1650,16 @@ def worker_exit(tree) -> None:
         spec.loader.exec_module(mod)
         _WORKER_EXIT_MODULE = mod
     _WORKER_EXIT_MODULE._take_tree_branch(tree)
+
+
+def run_repo_copy_of(leerie, st, repo: Path) -> Path:
+    """The run's own repository (`_run_repo_path`) as a bare copy of the
+    test's `repo`, so a commit of it resolves there as a run's commits do
+    (DESIGN §6 *The run's own repository*): for a test that builds a state
+    by hand and reads what leerie keys by a commit's tree (`_ci_tree`)."""
+    dest = leerie._run_repo_path(st.run_dir)
+    run_git_out(repo, "clone", "-q", "--bare", str(repo), str(dest))
+    return dest
 
 
 def relocate_into_run_repo(leerie, st) -> Path:

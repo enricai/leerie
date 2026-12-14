@@ -36,8 +36,9 @@ def _nothing_more(run: dict) -> dict:
     return {**run, "script": script}
 
 
-def _subtask_conformer(key: str, sid: str, cwd: str) -> bool:
-    return key == "conformer" and cwd.endswith("-bugfix-001")
+def _subtask_conformer(call: dict) -> bool:
+    return (call["schema_key"] == "conformer"
+            and call["cwd"].endswith("-bugfix-001"))
 
 
 def _round_ends(record) -> list[str]:
@@ -48,13 +49,13 @@ def _round_ends(record) -> list[str]:
 def test_an_interrupted_conformer_round_is_run_again_before_the_merge(
         leerie, tmp_path):
     stopped = _run(tmp_path, "stopped")
-    stopped_run.run_until(leerie, tmp_path / "stopped", _subtask_conformer,
-                          **stopped)
-    after = stopped_run.resumed(leerie, tmp_path / "stopped",
-                                **_nothing_more(stopped))
-    through = harness.run_together(
-        leerie, tmp_path, {"unstopped": _run(tmp_path, "unstopped")}
-    )["unstopped"]
+    stopped_run.run_until(leerie, tmp_path, {
+        "stopped": {**stopped, "stop": _subtask_conformer}})
+    # The resume, and the run nothing stops, side by side.
+    records = harness.run_together(leerie, tmp_path, {
+        "stopped": {**_nothing_more(stopped), "task": "resume"},
+        "unstopped": _run(tmp_path, "unstopped")})
+    after, through = records["stopped"], records["unstopped"]
 
     for name, record in (("stopped", after), ("unstopped", through)):
         assert record.unanswered == [], name

@@ -28,3 +28,12 @@ def _no_outer_worker_git(monkeypatch):
     monkeypatch.setenv("PATH", os.pathsep.join(
         d for d in os.environ["PATH"].split(os.pathsep)
         if Path(d).parts[-2:] != ("scripts", "cli-bin")))
+
+
+@pytest.fixture(autouse=True)
+def _no_outer_pytest_addopts(monkeypatch):
+    """A scenario run's commands are a synthetic project's own: they must not
+    inherit the `PYTEST_ADDOPTS` of whoever runs this suite. A leerie run that
+    measures it names its JUnit report there, which the inner command cannot
+    write, so a passing run read as `unconverged`."""
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)

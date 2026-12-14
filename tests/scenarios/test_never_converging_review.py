@@ -5,11 +5,10 @@ is left to fix (#1142, #1143, #1148, #1164).
 
 A finding on a line that commit wrote is a fair new obligation. A finding on a
 file the run never changed, which the first review already read, is the same
-code judged twice: a strict xfail (docs/TESTING.md).
+code judged twice, and opens nothing (DESIGN §9 *A review made again on a
+later tree judges only code that changed*).
 """
 from __future__ import annotations
-
-import pytest
 
 from tests.scenarios import harness
 from tests.scenarios.scripted_claude import Answer
@@ -45,18 +44,9 @@ def _review_run(repo: SyntheticRepo, on_new_code: bool) -> dict:
 
 def _assert_reached(name: str, record) -> None:
     """The second review was made, and its finding read by a re-decision."""
-    if sum(c["key"] == "pr_reviewer" for c in record.calls) < 2:
-        pytest.fail(f"{name}: the shipped tree was not reviewed again")
+    assert sum(c["key"] == "pr_reviewer" for c in record.calls) >= 2, name
 
 
-class _Rejudged(Exception):
-    """The known defect, and nothing else: a run that failed some other way
-    must not pass as the expected failure."""
-
-
-@pytest.mark.xfail(strict=True, raises=_Rejudged, reason=(
-    "defect: a later review's finding on code no commit changed since the "
-    "first review becomes a new open obligation. See docs/TESTING.md."))
 def test_a_later_review_of_unchanged_code_opens_nothing(
         leerie, monkeypatch, tmp_path):
     records = harness.run_pair(
@@ -65,9 +55,7 @@ def test_a_later_review_of_unchanged_code_opens_nothing(
     for name, record in records.items():
         _assert_reached(name, record)
     new, unchanged = records["new_code"], records["unchanged_code"]
-    # Not `assert`s: a broken script must not pass for the defect.
-    if new.outcome != "unconverged":
-        pytest.fail(f"new_code: {new.outcome}")
-    if unchanged.outcome != "done":
-        raise _Rejudged(unchanged.report["outcome_reasons"])
+    assert new.outcome == "unconverged", new.report["outcome_reasons"]
+    assert any("prs-0" in r for r in new.report["outcome_reasons"])
+    assert unchanged.outcome == "done", unchanged.report["outcome_reasons"]
     assert unchanged.items == {"item:0": "met"}

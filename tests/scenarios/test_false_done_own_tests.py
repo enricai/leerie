@@ -54,6 +54,9 @@ def _assert_own_tests(records) -> None:
 
 def test_a_skipped_new_test_is_not_done(
         leerie, monkeypatch, tmp_path):
+    # Nothing here reads a conformer round, and each further one measures the
+    # unchanged subtask tree again.
+    monkeypatch.setitem(leerie.DEFAULT_CAPS, "conformance_rounds", 1)
     records = harness.run_pair(
         leerie, monkeypatch, tmp_path, _own_tests_run, "python",
         {"own_tests_skip": False, "own_tests_run": True})
