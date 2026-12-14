@@ -307,11 +307,8 @@ def test_the_entry_stops_a_run_whose_commands_miss_the_worker_root(
 
 # --- isolation, for real ---------------------------------------------------
 
-_WHY = LL.isolation_error()
-iso = pytest.mark.skipif(
-    _WHY is not None,
-    reason=f"this host cannot build the isolation ({_WHY}); run in the "
-           "container under the leerie-container profile")
+# Its subject is the isolation: conftest runs it where that can be built.
+iso = pytest.mark.needs_isolation
 
 _MARK = "only-the-worker-root-has-this"
 

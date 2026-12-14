@@ -240,16 +240,13 @@ def test_a_held_out_report_is_parsed_from_its_descriptor_never_from_disk(
 
 @_landlock_mark
 @pytest.mark.real_heldout_sandbox
+@pytest.mark.needs_isolation
 def test_the_set_never_reaches_a_worker_tree_through_the_report(
         leerie, run, monkeypatch):
     """Review round 21 R1's proof, inverted: in a real sandbox, a held-out
     run's report (the set's text, copied in by the evaluated code) does not
     land in the implementer's tree through the link an ordinary measurement
     planted in `reports/`."""
-    lk = leerie._landlock()
-    why = lk.isolation_error() if hasattr(lk, "isolation_error") else "old"
-    if why is not None:
-        pytest.skip(f"this host cannot build a sandbox: {why}")
     monkeypatch.setenv(leerie.ISOLATE_ENV, "1")
     st = _St(run["user"], run["run_dir"])
     view, worker_tree = _view(run), run["wts"]["wt-a"]

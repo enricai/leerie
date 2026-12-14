@@ -1233,3 +1233,39 @@ def test_invoke_seven_day_rejected_without_overage_raises_ratelimited(
 ])
 def test_rate_limit_refuses_request(leerie, info, refuses):
     assert leerie._rate_limit_refuses_request(info) is refuses
+
+
+def test_a_real_line_over_the_stream_limit_stops_the_worker(
+        leerie, leerie_dir, monkeypatch):
+    """#1199: the line limit on the REAL reader, not an injected ValueError.
+    `_invoke`'s spawn is kept as it is (its `limit`, its pipes); only the
+    program is a child that writes a 9 MiB stream event and then an 11 MiB
+    line. The first is a line the CLI can emit (a large tool result) and is
+    read and recorded; the second stops the worker with a WorkerError naming
+    the 10 MiB limit, never a ValueError out of the stream."""
+    import sys as _sys
+    real = asyncio.create_subprocess_exec
+    script = (
+        "import json, sys\n"
+        "sys.stdout.write(json.dumps({'type': 'system', 'subtype': 'init',"
+        " 'model': 'm', 'pad': 'x' * (9 << 20)}) + '\\n')\n"
+        "sys.stdout.write('y' * (11 << 20) + '\\n')\n"
+        "sys.stdout.flush()\n")
+    seen: dict = {}
+
+    async def spawn(*cmd, **kw):
+        seen.update(kw)
+        keep = {k: v for k, v in kw.items()
+                if k in ("stdout", "stderr", "limit", "start_new_session")}
+        return await real(_sys.executable, "-I", "-c", script, **keep)
+    monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
+    with pytest.raises(leerie.WorkerError) as ei:
+        asyncio.run(leerie._invoke(
+            ["claude", "-p", "x"], cwd=str(leerie_dir.parent), timeout=60,
+            sid="t-real-limit", leerie_dir=leerie_dir, verbosity="quiet",
+            grants=leerie.WorkerGrants(("/",), ())))
+    assert not isinstance(ei.value, ValueError)
+    assert "10 MiB" in str(ei.value)
+    assert seen["limit"] == 10 * 1024 * 1024
+    log = next(leerie_dir.rglob("t-real-limit.log")).read_text()
+    assert "system/init" in log and "x" * (9 << 20) in log

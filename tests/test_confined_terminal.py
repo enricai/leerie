@@ -36,7 +36,6 @@ def _shim_module():
 
 
 LL = _shim_module()
-_ISOLATION = LL.isolation_error()
 
 pytestmark = pytest.mark.skipif(
     LL.abi() < LL.MIN_ABI, reason="the host kernel has no Landlock ABI 3")
@@ -112,9 +111,8 @@ def term():
 
 def _modes():
     return [pytest.param(False, id="plain"),
-            pytest.param(True, id="isolate", marks=pytest.mark.skipif(
-                _ISOLATION is not None,
-                reason=f"this host cannot isolate ({_ISOLATION})"))]
+            pytest.param(True, id="isolate",
+                         marks=pytest.mark.needs_isolation)]
 
 
 @pytest.mark.parametrize("isolate", _modes())
@@ -388,8 +386,7 @@ def test_a_console_the_confined_shim_can_open_is_refused(leerie, tmp_path,
         assert marker.exists()
 
 
-@pytest.mark.skipif(_ISOLATION is not None,
-                    reason=f"this host cannot isolate ({_ISOLATION})")
+@pytest.mark.needs_isolation
 def test_an_isolated_dev_holds_only_leeries_devices(tmp_path):
     """Even a grant that reads everything finds, in an isolated process's
     `/dev`, only the nodes leerie grants, its own `devpts` (empty but its
