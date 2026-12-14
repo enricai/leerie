@@ -16314,6 +16314,35 @@ now pins that `axis`, rule `status` and file-update `kind` are code's values
 (`_expand_conformer_output` drops any other), their wire enums having paid
 for `cause_paths` (`tests/test_conformer_schema_size.py`: 3,154 hardened).
 
+## A finished step is run state from the save after it ends (#1175)
+
+`tests/test_redecision_round_kept_across_stop.py` (6 tests) pins DESIGN §6
+*A finished step is run state from the save after it ends*. Five drive the
+real final conformance, a re-drive commit and the real
+`_redecide_final_defects` on a real run repository
+(`tests/test_final_defects_of_the_shipping_tree.py`'s harness; only
+`claude_p` is stubbed, and for one test `_adjudicate_set_asides`' entry
+raises once), with the real `RateLimitedExit` as the stop and `State`
+re-opened from disk before the resume:
+- a stop in the restatement judge after the round finished: the resume runs
+  no second conformer round, the residual is the first round's sample, and
+  the `_redecisions` entry carries `continued: true`;
+- a stop in the set-aside step: neither the round nor the restatement judge
+  runs again;
+- a stop inside the conformer call: the round runs again (it never
+  finished) and nothing claims a continuation;
+- a finished round whose commit no longer ships when the resume comes: a new
+  round runs, and the replaced one is a `discarded` `_redecisions` entry;
+  one whose round never finished is replaced with no such entry.
+
+One drives `_recorded_step` itself: a recorded step is read through
+`decode`, a raise records nothing, `steps=None` records nothing, and the
+record is on disk. All six fail on `origin/main`. With `_recorded_step`'s
+read branch disabled (mutation), the three that read a recorded step fail
+(two conformer calls instead of one; the round and restatement judge asked
+again; the helper's step run again); the stop-inside-the-round and
+two moved-tree tests pass on both, as they read no record.
+
 ## A verify command that hits its time budget is no verdict (#1156)
 
 A settle's verify command that timed out was "not passed", so it was a
