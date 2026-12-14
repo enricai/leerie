@@ -1327,7 +1327,8 @@ _OTHER_NS = {
     '"$_kill_cns"': "kill, from _container_ns",
     '"$_ns"': ("leerie_reap_old_images: $LEERIE_IMAGE_NS, or, with `worker`, "
                "a namespace BuildKit's worker reads other than it; "
-               "leerie_image_archive_bytes: the namespace its caller names; "
+               "leerie_image_archive_bytes and _leerie_image_descriptor: "
+               "the namespace its caller names; "
                "_image_is_on: the namespace of the image it checks"),
     "$_w": "the refusal's instruction to the operator",
     '"$_from"': ("_copy_image_into_ns's source: $LEERIE_IMAGE_NS for the "

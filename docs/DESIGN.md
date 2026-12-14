@@ -3621,27 +3621,28 @@ they are confined.
   builds and never edits the repository's Dockerfile (`build_repo_image`).
   The first builds `.leerie/Dockerfile` as the repository wrote it, byte for
   byte, from the build context below; what it produces is BuildKit's own
-  default target, the file's final stage, saved as an OCI image layout
-  into the launcher's build directory (BuildKit records it as an image
-  under a short-lived export name, and the layout is unpacked from that
-  image's `nerdctl save`: *A build's result is an image the moment BuildKit
-  writes it*, below). The second builds leerie's own
+  default target, the file's final stage, which BuildKit records as an
+  image under a short-lived export name where its worker writes (*A
+  build's result is an image the moment BuildKit writes it*, below). The
+  second builds leerie's own
   Dockerfile (`_repo_image_wrap`), which holds no repository text: two
   stages that record the base image's environment and the worker stage's
   (`env -0`, at `/.leerie-base-env` and `/.leerie-worker-env`), the worker
   stage being the first build's image, handed to BuildKit as a named build
-  context (`--build-context leerie-worker=oci-layout://<layout>`, the
-  layout holding exactly that one image, whose manifest digest nerdctl reads
-  from the layout's `index.json` and hands BuildKit pinned); and the final
+  context read where BuildKit wrote it
+  (`--build-context leerie-worker=docker-image://<export name>@<digest>`,
+  the digest the one manifest the export name holds, so the context is
+  that image or the build fails); and the final
   stage, the file's default target, `FROM <the worker-root base>` and one
   `RUN` of leerie's `rsync` (`-aHAX --numeric-ids --checksum --delete`)
   from the worker stage, bind-mounted read-only, onto
   `/opt/leerie-worker-root/` (*A repository image costs its own
-  additions*, below). The layout is read from the launcher's directory, not
-  from an image store, so between the two builds no containerd namespace
-  holds it (BuildKit reads its worker's, `ensure_base_in_worker_ns`; the
-  export name is removed once the layout is unpacked), no lasting tag names
-  it, and it is removed with the build directory.
+  additions*, below). Between the two builds the first one's image never
+  leaves containerd's content store: no archive of it, no unpacked copy,
+  nothing the client uploads back (*An image the store holds is read where
+  it is*, below). Only its export name, which derives from nothing the
+  repository controls, names it, and only until the second build's result
+  is moved out (`leerie_export_end`); no lasting tag names it.
   After a local build the image is checked to be the worker-root base's
   layers plus exactly one, the worker-root base to be the base's layers
   plus exactly one, and both to have the base's configuration
@@ -3655,7 +3656,9 @@ they are confined.
   first is leerie's alone: the *worker-root base*,
   `leerie-worker-root:<the base's tag>`, is `FROM <base>` and one
   `COPY --from=<base> / /opt/leerie-worker-root/`, holding no repository
-  content, built once per base (`ensure_worker_root_base`) and kept where
+  content, built once per base (`ensure_worker_root_base`, before a
+  repository's first build, so its export ends before that build's
+  begins) and kept where
   BuildKit reads it, like the base (*The base a repository's build reads is
   where BuildKit reads it…*, below); it is rebuilt whenever it is not the
   base's layers plus exactly one, with the base's configuration, so a
@@ -4307,10 +4310,9 @@ they are confined.
   *Rootless, rootful, Fly and EC2.* On rootless containerd nerdctl runs as
   the host user and writes the file as that user. On Colima the launcher's
   `nerdctl` is a shim that runs nerdctl as root in the VM, where `-o` and
-  `-i` name the same path through Colima's mount of the home directory:
-  the directory the repository image's first build already writes its OCI
-  layout to, and the free-space check on the macOS host reads the disk that
-  mount writes to. Fly and EC2 machines never run the copy; a launcher of
+  `-i` name the same path through Colima's mount of the home directory,
+  and the free-space check on the macOS host reads the disk that mount
+  writes to. Fly and EC2 machines never run the copy; a launcher of
   those runtimes that reaches it runs it against its own host's containerd,
   one of the two above.
   *Designed 2026-11-09 (the operator's launches of 0.55.2, twice):* the
@@ -4356,24 +4358,23 @@ they are confined.
   result as an image in the namespace BuildKit's worker writes. An image
   record is a root that never expires, so from that moment the result is
   protected however long the rest takes. Leerie then moves the result out
-  with no time limit (`leerie_export_take`). A repository image's first
-  build leaves containerd: it is saved to a file in the launch's build
-  directory (through a file, never a stream: *The base a repository's build
-  reads…*, above), after checking that the disk has room for it twice over
-  (the file and the layout share the disk until the file is removed), and
-  unpacked from that file as the OCI layout its second build reads (*One
-  image, two roots*). The second build, and leerie's base, stay in
-  containerd: each is pulled into `leerie` by its digest and tagged there
-  (*Moving an image between namespaces costs the layers that namespace
-  lacks*, below), which writes no file.
+  with no time limit (`leerie_export_take`). No build's result leaves
+  containerd. A repository image's first build is read in place by the
+  second, by its export name and digest (*One image, two roots*), so its
+  export is held until the second build's result is moved out: a launch
+  holds every export it began until `leerie_export_end`, which removes them
+  all. The second build, and leerie's base, are each pulled into `leerie`
+  by their digest and tagged there (*Moving an image between namespaces
+  costs the layers that namespace lacks*, below), which writes no file.
   Leerie's base is also tagged, under its own tag, where BuildKit wrote it
   (`leerie_export_keep`): that record is the base, with the base's id, in
   the namespace a repository's build reads it from, so it is kept rather
   than copied back there (*The base a repository's build reads…*, above).
   A repository image never is: one left named where BuildKit reads could
   be read by another repository's build (*The image store*). Then
-  the export name is removed. The archive, the pull and the unpack all run
-  outside BuildKit's lease. Inside it remains only BuildKit's own work of
+  the export name is removed. The pull, and the second build's read of the
+  first's image, run outside the lease that wrote it: the image record
+  holds what they read. Inside it remains only BuildKit's own work of
   writing the layers. If that work alone runs past an hour, containerd
   refuses to write the manifest under a lease its collection has already
   removed ("lease does not exist"), and the build stops with that error.
@@ -4418,6 +4419,36 @@ they are confined.
   `nerdctl save` of that record, unpacked, is an OCI layout whose
   `index.json` names exactly one manifest, and a second build reads it as
   `oci-layout://`.
+  *Revised 2026-12-14 (#1233).* The first build's image was saved to a
+  file in the build directory and unpacked there as an OCI layout, which
+  the second build's client then uploaded back to BuildKit: about 1 GB
+  written twice and read once, for an image the content store already
+  held. On Colima the build directory is the host's home directory, which
+  the VM reaches through its virtiofs mount, so the save alone took about
+  15 minutes at 0.75 MB/s of a new version's first launch. Measured on
+  rootless nerdctl 2.3.5 and BuildKit 0.31.2 with the pinned frontend: a
+  second build given `--build-context w=docker-image://docker.io/leerie-export/<hex>:build@<digest>`
+  loads that context from the worker's namespace (`[context w] load
+  metadata for …`) and builds on it; the same name with a digest it does
+  not hold fails ("pull access denied"), never reads another image. On
+  this host the launcher's real per-repo block wrote
+  `.image-build/b.*/export.tar` and `worker/index.json` before the change
+  and neither after.
+- *An image the store holds is read where it is.* containerd's content
+  store already holds every image a build writes, so the launcher never
+  copies one out of it as an archive only to bring it back: an archive
+  writes every blob and reads every blob again, in the launch's build
+  directory, which on Colima is the host's home directory behind the VM's
+  virtiofs mount. A build reads an image where BuildKit wrote it, by name:
+  leerie's base under its own tag, kept by the base build (*The base a
+  repository's build reads…*, above; #874), and a repository image's first
+  build under its export name pinned to its digest (*One image, two
+  roots*; #1233). An image that must be named in another namespace is
+  pulled there by its digest, which writes no file (below; #928). The one
+  archive left is the copy of leerie's base out of `leerie` into a worker's
+  namespace that lacks it, because `leerie` lends nothing by digest (*The
+  content store*), and no launch on a host whose base build kept the base
+  makes it.
 - *Moving an image between namespaces costs the layers that namespace
   lacks.* containerd keeps one content store for every namespace; a
   namespace only names what it may read. A writer opened in a namespace for
@@ -4664,7 +4695,7 @@ binds of it are read-only, so no ownership question arises. *Rootful:* the
 same files are root's and the worker reads them through their mode bits,
 as it reads leerie's root today; `container-entry.sh`'s ownership fixes
 touch only leerie's root. Both run the same two `nerdctl build`s; the
-named OCI-layout context and the OCI export are BuildKit features nerdctl
+named `docker-image://` context and the image export are BuildKit features nerdctl
 passes through (measured on rootless nerdctl 2.3.5 with BuildKit 0.31.2).
 *Fly:* `ensure_image` runs the same two builds through `build-push.sh`:
 the repository's file as committed, from the committed tree, pushed under
@@ -4694,10 +4725,12 @@ already holds (*Moving an image between namespaces costs the layers that
 namespace lacks*): it costs unpacking the layers `leerie` has no snapshot
 of, its last layer and, for the first repository image on a base, the
 worker-root base's. It was a 2,118,440,960-byte archive, loaded in about
-14 minutes at host load about 56 (measured 2026-12-09; #928). Locally the first build's image is also
-written out once as an OCI layout in the build directory, about 1 GB and
-49 s for an image on leerie's base (measured 2026-11-03), removed with the
-directory; on Fly it is pushed under its own tag. A rebuild happens only when the
+14 minutes at host load about 56 (measured 2026-12-09; #928). Locally the
+first build's image is read by the second where BuildKit wrote it, at no
+copy (*An image the store holds is read where it is*); it was written out
+as an OCI layout in the build directory, about 1 GB and 49 s for an image
+on leerie's base (measured 2026-11-03), and about 15 minutes on Colima's
+virtiofs mount (#1233). On Fly it is pushed under its own tag. A rebuild happens only when the
 Dockerfile, what it reads from the committed tree, leerie's version or the
 base image change (the image's reuse record on the host, `<host dir>/image-records/<input-digest>`, records them and
 `REPO_IMAGE_LAYOUT`). A Dockerfile that copies the whole tree (`COPY .`)
@@ -12253,8 +12286,8 @@ day it documented) had not reached yet.
 
 **A repository image's build directory lives only as long as its launch.**
 `.image-build/b.<launcher pid>.<random>` under the state root holds the
-exported context and, between a repository image's two builds, the first
-build's image as an OCI layout of about 1 GB. Every exit path that runs
+exported context, the Dockerfiles leerie's builds read and, while a copy
+of leerie's base out of `leerie` runs, its archive. Every exit path that runs
 any code removes it. The launcher sets an EXIT trap before it makes the
 first build directory, and every EXIT trap it sets later removes the
 directory too. bash runs the EXIT trap on TERM and HUP as well, at once. A

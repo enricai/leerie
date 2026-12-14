@@ -555,41 +555,46 @@ leerie_cache_mount_ns() {
 #
 # One build's export: LEERIE_EXPORT_NAME, docker.io/leerie-export/<32 hex
 # from a CSPRNG>:build (fully qualified: BuildKit's exporter stores a name as
-# given, nerdctl's save and rmi add docker.io/), and LEERIE_EXPORT_HOLDER,
-# the holder of its lock, <host dir>/image-exports/<hex>.lock, held from
-# before the build until the name is removed (leerie_export_end), so the
-# sweep (leerie_sweep_worker_images) removes a name only when its launch is
-# gone. LEERIE_EXPORT_LOCK is that file.
+# given, nerdctl's save and rmi add docker.io/), the last one this shell
+# began. Every export the shell holds is a line of LEERIE_EXPORTS_HELD,
+# "<lock holder> <name> <lock file>" ("-" for no lock; the file last, as a
+# host directory may hold a space): the lock, <host dir>/image-exports/<hex>.lock,
+# is held from before the build until the name is removed
+# (leerie_export_end), so the sweep (leerie_sweep_worker_images) removes a
+# name only when its launch is gone. A repository image's first export is
+# held through its second build, which reads it in place (DESIGN §6 *An
+# image the store holds is read where it is*).
 LEERIE_EXPORT_NAME=""
-LEERIE_EXPORT_HOLDER=""
-LEERIE_EXPORT_LOCK=""
+LEERIE_EXPORT_REF=""
+LEERIE_EXPORTS_HELD=""
 LEERIE_EXPORT_ERROR=""
 # The bytes an archive holds besides its blobs: its headers, index and
 # manifests.
 IMAGE_ARCHIVE_SLACK_BYTES=1048576
 
 # leerie_export_begin [<host dir>] — draws the export name and, given a host
-# directory, takes its lock. Returns 1, with the reason in
-# LEERIE_EXPORT_ERROR, when either fails. Ends any export this shell still
-# holds first. With no host directory it takes no lock, as the per-repo block
-# takes no build lock and keeps no record then: a caller that defines none
-# runs no export sweep either.
+# directory, takes its lock, adding it to the exports this shell holds.
+# Returns 1, with the reason in LEERIE_EXPORT_ERROR, when either fails. With
+# no host directory it takes no lock, as the per-repo block takes no build
+# lock and keeps no record then: a caller that defines none runs no export
+# sweep either.
 leerie_export_begin() {
   local _r
-  leerie_export_end
   LEERIE_EXPORT_ERROR=""
   _r="$(leerie_cache_mount_ns)" \
     || { LEERIE_EXPORT_ERROR="could not draw a name for the build's export"; return 1; }
   _r="${_r#leerie-}"
   if [ -z "${1:-}" ]; then
     LEERIE_EXPORT_NAME="docker.io/leerie-export/$_r:build"
+    LEERIE_EXPORTS_HELD="$LEERIE_EXPORTS_HELD- $LEERIE_EXPORT_NAME -
+"
     return 0
   fi
   leerie_lock "$1/image-exports/$_r.lock" "" \
     || { LEERIE_EXPORT_ERROR="could not take the build's export lock ($1/image-exports/$_r.lock)"; return 1; }
-  LEERIE_EXPORT_HOLDER="$LEERIE_LOCK_HOLDER"
-  LEERIE_EXPORT_LOCK="$1/image-exports/$_r.lock"
   LEERIE_EXPORT_NAME="docker.io/leerie-export/$_r:build"
+  LEERIE_EXPORTS_HELD="$LEERIE_EXPORTS_HELD$LEERIE_LOCK_HOLDER $LEERIE_EXPORT_NAME $1/image-exports/$_r.lock
+"
 }
 
 # _leerie_export_ns <name> — the namespace in LEERIE_BUILDKIT_WORKER_NS that
@@ -689,6 +694,40 @@ _leerie_move_rootless() {
     && [ -f "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containerd-rootless/child_pid" ]
 }
 
+# _leerie_image_descriptor <ns> <ref> — sets LEERIE_DESC_MEDIA,
+# LEERIE_DESC_DIGEST and LEERIE_DESC_SIZE to the descriptor of the one
+# manifest <ref> names in <ns> (`nerdctl image inspect --mode native`,
+# stdout only: nerdctl warns on stderr about an image it never unpacked,
+# BuildKit's export being `unpack=false`; one line per name the image has,
+# and the same descriptor repeated is the same image). Returns 1, with the
+# reason in LEERIE_DESC_ERROR, when it cannot be read or is not exactly one
+# manifest with a sha256 digest, a size in digits and a media type of a
+# media type's characters: this is nerdctl's output, and it goes into a URL,
+# an HTTP header and a build's context.
+LEERIE_DESC_ERROR=""
+LEERIE_DESC_MEDIA=""
+LEERIE_DESC_DIGEST=""
+LEERIE_DESC_SIZE=""
+_leerie_image_descriptor() {
+  local _ns="$1" _ref="$2" _desc _media _digest _size _rest
+  LEERIE_DESC_ERROR="" LEERIE_DESC_MEDIA="" LEERIE_DESC_DIGEST="" LEERIE_DESC_SIZE=""
+  _desc="$(nerdctl --namespace "$_ns" image inspect --mode native \
+             -f '{{.Image.Target.MediaType}} {{.Image.Target.Digest}} {{.Image.Target.Size}}' \
+             "$_ref" 2>/dev/null)" \
+    || { LEERIE_DESC_ERROR="could not read $_ref's descriptor in $_ns"; return 1; }
+  _desc="$(printf '%s\n' "$_desc" | sort -u)"
+  read -r _media _digest _size _rest <<EOF_DESC
+$_desc
+EOF_DESC
+  if [ "$(printf '%s\n' "$_desc" | wc -l)" -ne 1 ] || [ -n "$_rest" ] \
+     || ! [[ "$_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || ! [[ "$_size" =~ ^[0-9]+$ ]] \
+     || ! [[ "$_media" =~ ^[A-Za-z0-9][A-Za-z0-9.+_/-]*$ ]]; then
+    LEERIE_DESC_ERROR="$_ref in $_ns is not one image with one manifest (nerdctl said: $_desc)"
+    return 1
+  fi
+  LEERIE_DESC_MEDIA="$_media" LEERIE_DESC_DIGEST="$_digest" LEERIE_DESC_SIZE="$_size"
+}
+
 # leerie_image_move <from ns> <ref> <to ns> <tag> <dir> — makes <ref> in
 # <from ns>, a namespace BuildKit's workers write (labeled shareable here;
 # never $LEERIE_IMAGE_NS), the image <tag> in <to ns>, by a pull of its digest
@@ -702,7 +741,7 @@ _leerie_move_rootless() {
 # pull returns. The name the pull gave is removed once <tag> is made.
 # Returns 1, with the reason in LEERIE_MOVE_ERROR, when any step fails.
 leerie_image_move() {
-  local _from="$1" _ref="$2" _to="$3" _tag="$4" _dir="$5" _desc _media _digest _size
+  local _from="$1" _ref="$2" _to="$3" _tag="$4" _dir="$5" _media _digest _size
   local _addr=127.0.0.1 _port_file _hosts _pid _port _pulled _err _rc=0
   LEERIE_MOVE_ERROR=""
   # The source's content must be shareable to <to ns>: under containerd's
@@ -719,26 +758,9 @@ leerie_image_move() {
     LEERIE_MOVE_ERROR="could not label $_from shareable to move $_ref out of it: $_err"
     return 1
   fi
-  # stdout only: nerdctl warns on stderr about an image it never unpacked
-  # (BuildKit's export is `unpack=false`). One line per name the image has
-  # in <from ns>; the same descriptor repeated is the same image.
-  _desc="$(nerdctl --namespace "$_from" image inspect --mode native \
-             -f '{{.Image.Target.MediaType}} {{.Image.Target.Digest}} {{.Image.Target.Size}}' \
-             "$_ref" 2>/dev/null)" \
-    || { LEERIE_MOVE_ERROR="could not read $_ref's descriptor in $_from"; return 1; }
-  _desc="$(printf '%s\n' "$_desc" | sort -u)"
-  read -r _media _digest _size _err <<EOF_DESC
-$_desc
-EOF_DESC
-  # One manifest, a digest and a size in digits, a media type of a media
-  # type's characters: this is nerdctl's output, and it goes into a URL and
-  # an HTTP header.
-  if [ "$(printf '%s\n' "$_desc" | wc -l)" -ne 1 ] || [ -n "$_err" ] \
-     || ! [[ "$_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || ! [[ "$_size" =~ ^[0-9]+$ ]] \
-     || ! [[ "$_media" =~ ^[A-Za-z0-9][A-Za-z0-9.+_/-]*$ ]]; then
-    LEERIE_MOVE_ERROR="$_ref in $_from is not one image with one manifest (nerdctl said: $_desc)"
-    return 1
-  fi
+  _leerie_image_descriptor "$_from" "$_ref" \
+    || { LEERIE_MOVE_ERROR="$LEERIE_DESC_ERROR"; return 1; }
+  _media="$LEERIE_DESC_MEDIA" _digest="$LEERIE_DESC_DIGEST" _size="$LEERIE_DESC_SIZE"
   [ "$(uname -s)" != Darwin ] || _addr=host.lima.internal
   _port_file="$_dir/move-registry.port"
   _hosts="$_dir/move-registry.hosts"
@@ -786,59 +808,38 @@ EOF_DESC
   nerdctl --namespace "$_to" image rm "$_pulled" >/dev/null 2>&1 || true
 }
 
-# leerie_export_take <dir> layout <layout dir>
-# leerie_export_take <dir> load <tag>
-# Moves the build's result (LEERIE_EXPORT_NAME, in whichever worker
-# namespace holds it) out, after the build returned. `layout` leaves
-# containerd: the result is saved to a file in <dir>, never a stream (`save`
-# exits before a slow reader has the tail: DESIGN §6 *The base a
-# repository's build reads is where BuildKit reads it…*), after checking the
-# disk has room for it twice over, and unpacked as the OCI layout <layout
-# dir> (made anew); the file is removed whatever happens. `load` makes it
-# <tag> in $LEERIE_IMAGE_NS with leerie_image_move, which writes no archive.
-# Returns 1, with the reason in LEERIE_EXPORT_ERROR, when any step fails.
-# The export name itself stays where BuildKit wrote it until
-# leerie_export_end.
+# leerie_export_take <dir> <tag> — moves the build's result
+# (LEERIE_EXPORT_NAME, in whichever worker namespace holds it) out, after the
+# build returned: makes it <tag> in $LEERIE_IMAGE_NS with leerie_image_move
+# (its stand-in's files in <dir>), which writes no archive. Returns 1, with
+# the reason in LEERIE_EXPORT_ERROR, when any step fails. The export name
+# itself stays where BuildKit wrote it until leerie_export_end.
 leerie_export_take() {
-  local _dir="$1" _mode="$2" _w _tar _need _free _err
+  local _w
   LEERIE_EXPORT_ERROR=""
   [ -n "$LEERIE_EXPORT_NAME" ] || { LEERIE_EXPORT_ERROR="no build export to take"; return 1; }
   _w="$(_leerie_export_ns "$LEERIE_EXPORT_NAME")" \
     || { LEERIE_EXPORT_ERROR="the build's result ($LEERIE_EXPORT_NAME) is in none of the namespaces BuildKit's workers write ($LEERIE_BUILDKIT_WORKER_NS)"; return 1; }
-  case "$_mode" in
-    load)
-      leerie_image_move "$_w" "$LEERIE_EXPORT_NAME" "$LEERIE_IMAGE_NS" "$3" "$_dir" \
-        || { LEERIE_EXPORT_ERROR="could not move the build's result into $LEERIE_IMAGE_NS: $LEERIE_MOVE_ERROR"; return 1; }
-      return 0 ;;
-    layout) ;;
-    *)
-      LEERIE_EXPORT_ERROR="leerie_export_take: no mode $_mode"
-      return 1 ;;
-  esac
-  _tar="$_dir/export.tar"
-  _need="$(leerie_image_archive_bytes "$_w" "$LEERIE_EXPORT_NAME")" \
-    || { LEERIE_EXPORT_ERROR="could not read the size of the build's result ($LEERIE_EXPORT_NAME in $_w)"; return 1; }
-  # A layout is unpacked beside its archive, on the same disk: both are
-  # there until the archive is removed.
-  _need=$((_need * 2))
-  _free="$(leerie_free_bytes "$_dir")" \
-    || { LEERIE_EXPORT_ERROR="could not read the free disk space of $_dir"; return 1; }
-  [ "$_free" -ge "$_need" ] \
-    || { LEERIE_EXPORT_ERROR="moving the build's result out needs $_need bytes in $_dir; its disk has $_free free"; return 1; }
-  rm -f "$_tar"
-  if ! _err="$(nerdctl --namespace "$_w" save -o "$_tar" "$LEERIE_EXPORT_NAME" 2>&1 >/dev/null)"; then
-    rm -f "$_tar"
-    LEERIE_EXPORT_ERROR="could not save the build's result ($LEERIE_EXPORT_NAME in $_w): $_err"
-    return 1
-  fi
-  rm -rf "$3"
-  if ! { mkdir -p "$3" && _err="$(tar -x -C "$3" -f "$_tar" 2>&1)"; }; then
-    rm -f "$_tar"
-    LEERIE_EXPORT_ERROR="could not unpack the build's result into $3: $_err"
-    return 1
-  fi
-  rm -f "$_tar"
-  return 0
+  leerie_image_move "$_w" "$LEERIE_EXPORT_NAME" "$LEERIE_IMAGE_NS" "$2" "$1" \
+    || { LEERIE_EXPORT_ERROR="could not move the build's result into $LEERIE_IMAGE_NS: $LEERIE_MOVE_ERROR"; return 1; }
+}
+
+# leerie_export_ref — sets LEERIE_EXPORT_REF to <export name>@<digest>, the build's result
+# (LEERIE_EXPORT_NAME) pinned to the one manifest it names where BuildKit
+# wrote it: what a later build reads it by, in place (DESIGN §6 *An image the
+# store holds is read where it is*), so that build reads that image or fails,
+# never another under the name. Returns 1, with the reason in
+# LEERIE_EXPORT_ERROR, when no worker namespace holds it or it is not one
+# image with one manifest.
+leerie_export_ref() {
+  local _w
+  LEERIE_EXPORT_ERROR=""
+  [ -n "$LEERIE_EXPORT_NAME" ] || { LEERIE_EXPORT_ERROR="no build export to read"; return 1; }
+  _w="$(_leerie_export_ns "$LEERIE_EXPORT_NAME")" \
+    || { LEERIE_EXPORT_ERROR="the build's result ($LEERIE_EXPORT_NAME) is in none of the namespaces BuildKit's workers write ($LEERIE_BUILDKIT_WORKER_NS)"; return 1; }
+  _leerie_image_descriptor "$_w" "$LEERIE_EXPORT_NAME" \
+    || { LEERIE_EXPORT_ERROR="the build's result: $LEERIE_DESC_ERROR"; return 1; }
+  LEERIE_EXPORT_REF="$LEERIE_EXPORT_NAME@$LEERIE_DESC_DIGEST"
 }
 
 # leerie_export_keep <tag> — tags the build's result <tag> where BuildKit
@@ -864,20 +865,24 @@ leerie_export_keep() {
     || { LEERIE_EXPORT_ERROR="could not tag the build's result $1 in $_w, where BuildKit wrote it: $_err"; return 1; }
 }
 
-# leerie_export_end — removes this shell's export name from every worker
-# namespace (`nerdctl image rm`, an absent one passed over), then lets its
-# lock go and removes the lock's file. Idempotent; called after the move and
-# on every exit the launcher traps.
+# leerie_export_end — removes every export name this shell holds
+# (LEERIE_EXPORTS_HELD) from every worker namespace (`nerdctl image rm`, an
+# absent one passed over), then lets each one's lock go and removes the
+# lock's file. Idempotent; called after the last move and on every exit the
+# launcher traps.
 leerie_export_end() {
-  local _w
-  if [ -n "$LEERIE_EXPORT_NAME" ]; then
+  local _h _n _l _w
+  while read -r _h _n _l; do
+    [ -n "$_n" ] || continue
     for _w in $LEERIE_BUILDKIT_WORKER_NS; do
-      nerdctl --namespace "$_w" image rm "$LEERIE_EXPORT_NAME" >/dev/null 2>&1 || true
+      nerdctl --namespace "$_w" image rm "$_n" >/dev/null 2>&1 || true
     done
-  fi
-  leerie_unlock "$LEERIE_EXPORT_HOLDER"
-  [ -z "$LEERIE_EXPORT_LOCK" ] || rm -f "$LEERIE_EXPORT_LOCK"
-  LEERIE_EXPORT_NAME="" LEERIE_EXPORT_HOLDER="" LEERIE_EXPORT_LOCK=""
+    [ "$_h" = - ] || leerie_unlock "$_h"
+    [ "$_l" = - ] || rm -f "$_l"
+  done <<EOF_HELD
+$LEERIE_EXPORTS_HELD
+EOF_HELD
+  LEERIE_EXPORT_NAME="" LEERIE_EXPORTS_HELD=""
 }
 
 # _leerie_sweep_exports <host dir> <ns> — removes from <ns> each

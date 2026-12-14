@@ -106,25 +106,10 @@ nerdctl() {
       echo pull >> "$STUB_DIR/steps"; /usr/bin/sleep 0.5
       : > "$STUB_DIR/frontend" ;;
     save:leerie) [ "${1:-}" = -o ] || return 1; echo image-bytes > "$2" ;;
-    # A build's export, saved from the worker's namespace: an OCI layout of
-    # one image, which names the export.
-    save:default)
-      [ "${1:-}" = -o ] || return 1
-      /usr/bin/grep -qxF "$3" "$STUB_DIR/exports" 2>/dev/null || return 1
-      /usr/bin/mkdir -p "$2.d"
-      printf '{"manifests":[{"digest":"sha256:%s"}]}' \
-        cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc \
-        > "$2.d/index.json"
-      printf '%s' "$3" > "$2.d/stub-export-name"
-      /usr/bin/tar -c -f "$2" -C "$2.d" index.json stub-export-name
-      /usr/bin/rm -rf "$2.d" ;;
     load:default)
       [ "${1:-}" = -i ] && [ -f "$2" ] || return 1
       echo load >> "$STUB_DIR/steps"; /usr/bin/sleep 0.5
       : > "$STUB_DIR/worker-base" ;;
-    load:leerie)
-      [ "${1:-}" = -i ] && [ -f "$2" ] || return 1
-      /usr/bin/tar -xOf "$2" stub-export-name >/dev/null 2>&1 || return 1 ;;
     # The worker-root base's export kept where BuildKit wrote it.
     tag:default)
       case "${2:-}" in

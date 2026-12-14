@@ -10823,7 +10823,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   view, leerie's hook does not, and no trap complaint reaches the shim.
   Falsified: without the `import warnings` at the shim's top, `os.execvp`
   imported it in the child after it entered the view (two failures).
-- `tests/test_repo_image_dockerfile.py` (17 functions, 74 cases, 2 of
+- `tests/test_repo_image_dockerfile.py` (16 functions, 73 cases, 2 of
   them opt-in) — the repository image's two builds (DESIGN §6 *One image,
   two roots*), from the launcher's own helpers, verbatim. `_repo_image_wrap` writes leerie's Dockerfile with no
   repository text, its final stage `FROM <worker-root base>` and one
@@ -10831,15 +10831,15 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   (`_check_repo_image`'s rule moved to `tests/test_worker_root_additions.py`
   with the layout.) `build_repo_image`, with a builtins-only `nerdctl`,
   gives the first build the repository's bytes unchanged, no `--target`,
-  the committed context and an OCI-layout destination, and the second only
-  leerie's file with the layout as the `leerie-worker` named context, for
+  the committed context and an image export, and the second only
+  leerie's file with the first export, by name and digest, as the
+  `leerie-worker` named context, for
   each shape review rounds 32 and 33 found the rewrite diverging on (13
   cases: `$((1<<N))`, `<<<`, `${X//a/b}`, `${X:1:2}` and `${X:?m}` before a
   heredoc whose body holds a `FROM`, lower-case instructions under
   `# check=error=true`, a BOM before a directive and before a `FROM`,
   `` # escape=` ``, a `\x1c` before `<<EOF`, `# syntax=`, an open heredoc,
-  an open continuation); `_repo_layout_digest` takes a layout holding
-  exactly one image and nothing else. The build context and the image key
+  an open continuation). The build context and the image key
   (review round 30 isolation R1, DESIGN §6 *A repository image is the one
   built from what it reads*): the context is exactly what the instructions
   read (COPY/ADD sources, ONBUILD's, a RUN bind mount's, `.dockerignore`)
@@ -10868,8 +10868,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   line (13 of 13 bytes cases fail), a `--target` on the first build (14
   fail across this file and `test_build_repo_image.py`), Python's
   `isspace` in `shell_words` (the `\x1c` case), no BOM strip (2), the old
-  `${...}` modifier refusals (4), a layout of more than one image accepted
-  (1), a line added to leerie's file (1). Opt-in
+  `${...}` modifier refusals (4), a line added to leerie's file (1). Opt-in
   (`LEERIE_TEST_REPO_IMAGE=<base>`, real `nerdctl build`s through
   `build_repo_image`): a two-stage repository file, lower case under
   `# check=error=true` with a decoy `FROM` in a heredoc, passes
@@ -11158,7 +11157,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   origin/main `efabe7d50`: the stub's `image rm` read an unset `found` under
   `set -u` when `leerie_export_end` removed the export, and two tests
   counted that export removal as the reaper's (`_reaper_rms`).
-- `tests/test_build_export_outlives_lease.py` (6 functions) — a build's
+- `tests/test_build_export_outlives_lease.py` (4 functions) — a build's
   result is an image the moment BuildKit writes it, so its export outlives
   BuildKit's hour (DESIGN §6, same name; #728: a resume's repository build
   died at "sending tarball" 3,799 s in, on its own manifest). Against a
@@ -11169,14 +11168,35 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   in `default`, where BuildKit wrote it: #874) and every export name
   removed; the
   sweep removes a dead launch's `leerie-export/…` and keeps one whose lock
-  a live holder has, and with no host directory removes none;
-  `leerie_export_take` refuses a layout larger than the disk, naming both
-  sizes, and a layout that fits once but not twice (archive and layout
-  share the disk). On origin/main 4 of the first 5 fail (the converse
+  a live holder has, and with no host directory removes none. (Two cases
+  of the layout's disk check went with the layout itself, #1233.) Before
+  #728, 4 of the file's first 5 functions failed (the converse
   no-host-directory case passes). Falsified (2026-12-05), each restored:
   the builds' `-o type=image,unpack=false` made `type=docker` (both lease
   cases fail with #728's error); the sweep's `try` lock ignored (the live
   export is removed).
+- `tests/test_image_read_where_it_is.py` (5 functions) — an image the store
+  holds is read where it is (DESIGN §6, same name; #1233: on Colima a new
+  version's first launch spent about 15 minutes saving a repository image's
+  first build to `export.tar` on the virtiofs-mounted state root, to unpack
+  it as the layout its second build read). Against the BuildKit stub of
+  `test_build_export_outlives_lease.py`, with every nerdctl call listing the
+  build directories' files: the real per-repo block gives the second build
+  `--build-context leerie-worker=docker-image://<first export>@<digest>`,
+  its digest read in the worker's namespace before that build, and no
+  `save`, `load`, archive or layout happens; the first export's name is
+  removed only after the second build ran and its result was tagged; a
+  failed second build removes both exports and their locks; two
+  `leerie_export_begin`s hold both names and locks until one
+  `leerie_export_end`; `leerie_export_ref` refuses a name with two
+  descriptors. On origin/main 4 of 5 fail (the failed-second-build case
+  passes: it guards the held set's cleanup). Falsified (2026-12-14):
+  `leerie_export_begin` ending the shell's earlier export again (2 fail:
+  the held-until and held-set cases). Spot-tested on rootless nerdctl 2.3.5
+  / BuildKit 0.31.2 with the launcher's real per-repo block and leerie's
+  0.113.312 base: before, `export.tar` and `worker/index.json` appeared in
+  the build directory (109 s); after, neither did (83 s), and the image's
+  worker root held the repository stage's file.
 - `tests/test_image_move_costs_missing_layers.py` (8 functions) — moving an
   image between namespaces costs the layers that namespace lacks (DESIGN §6
   *Moving an image between namespaces costs the layers that namespace
