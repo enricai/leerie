@@ -16533,57 +16533,73 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   tree (`_d1_untouched_verdict`): empty output is met, a listed file is
   unmet with that file as evidence; an unsafe path, an unknown own
   start or a git error sends the item to the judge. An item whose whole
-  content is that a command it names succeeds (`passing_command`) is
-  settled by that command's exit code on the commit judged
-  (`_passing_command_verdict`), never by the judge reading a record of
-  it: whether a command exits 0 is a mechanical fact, and a read-only
-  judge handed a record that does not happen to hold that command calls
-  the item unmet for want of a record. Measured (0.113.76): three items
-  "`<lint-fix>` passes", "`<typecheck>` passes", "`<build>` passes" were
-  unmet 3 of 3 samples on "the record has no … run" while every falsifier
-  sample ran the command, got exit 0 and conceded, and CI parity then ran
-  the same typecheck and build on the same commit green — the run ended
-  unconverged on a correct tree, the items reaching no worker. Leerie's
-  own measurement of the same argv on that commit (a CI-parity gate
-  check, `ci_parity.measured`) is reused; otherwise the command runs once,
-  confined, in a kept checkout of the commit installed from the run's
-  stores (`item-commands`), with the environment, working directory,
-  prerequisites and database of the CI check whose argv it is, when one
-  is — the repository's definition of how that command runs. Exit 0 is
+  content is that one of the repository's commands succeeds on the tree
+  (`passing_command`) is settled by that command's exit code on the
+  commit judged (`_passing_command_verdict`), never by the judge reading
+  a record of it: whether a command exits 0 is a mechanical fact, and a
+  read-only judge handed a record that does not happen to hold that
+  command calls the item unmet for want of a record. Measured (0.113.76):
+  three items "`<lint-fix>` passes", "`<typecheck>` passes", "`<build>`
+  passes" were unmet 3 of 3 samples on "the record has no … run" while
+  every falsifier sample ran the command, got exit 0 and conceded, and CI
+  parity then ran the same typecheck and build on the same commit green —
+  the run ended unconverged on a correct tree, the items reaching no
+  worker. **The command an item needs is the repository's, however the
+  item names it.** One worker types it, the verifiability classifier,
+  reading the tree the delivery read judges (its working directory is
+  that tree, and it types again when the commit read changes): on an item
+  it types `execution` whose whole content one command's success decides
+  there — a check passes, or a measurement meets the level the item
+  requires where the repository's own configuration, as it stands on
+  that tree, checks that level — the command, copied character for
+  character from the item's own words or from a file of the repository
+  that runs or documents it (a CI step, a README, a task-runner target as
+  the repository invokes it), and the directory it runs from. Code takes
+  it only when that whitespace-normalised string occurs in the item's
+  words or in a file of the commit it runs on (`_quote_in_tree`) — a
+  check on a mechanical string, never on meaning; otherwise the run gives
+  no verdict, recorded so that commit never checks it again, and the item
+  is judged. The level is read on the tree because it lives there: on the
+  base of a coverage task whose configuration still checked 80%, the
+  classifier gave a "at least 90% project-wide" item no command (2 of 2
+  samples), and on the run's tree, where the configuration checked 90%,
+  the repository's own coverage command (3 of 3). Measured (0.113.261–
+  267, 0.113.303): the two narrower rules this replaces each left an
+  item no reader could settle. Taking the command only when the item
+  quoted it, and linking an unquoted item only to a *gating* merge check,
+  sent "<the module> passes <the syntax parse>" to the read-only judge on
+  every read — 12 calls a read, every sample `not_inspected` — and the PR
+  asked a human to verify what leerie had measured green; and it gave
+  "project-wide coverage is at least 90%" no command at all, the
+  repository's coverage checks being test-kind and never gates, so every
+  worker, denied the whole-suite run, answered from the configured
+  thresholds, the judges answered "unverified", and the run asked the
+  operator whether the code still had the defect — a measurable fact.
+  The command runs once per commit, confined, in a kept checkout of the
+  commit installed from the run's stores (`item-commands`): as the CI
+  check whose argv and directory it is, when one is — that check's
+  environment, prerequisites and database, and leerie's own measurement
+  of that check on the commit (`ci_parity.measured`) is reused; otherwise
+  as every other run of a repository command runs (§9 *A command runs in
+  the environment its merge check declares, whoever runs it*, *A verify
+  command gets the database a test needs*), from its directory. Exit 0 is
   met; any other exit is unmet, the command, its exit code and its
   output's tail the evidence. A run that gives no exit code on the tree —
   a timeout, a command the task forbids or one that resets a database,
   a launch error, exit 126 or 127 (the command was not found or could
   not run, which says nothing about the tree) — is no verdict, never a
-  failure, and the item goes to the judge. The command is taken only
-  when it appears verbatim (whitespace-normalised) in the item's own
-  words — a mechanical string check; otherwise the field is ignored and
-  the item is judged. **An item that names one of the repository's merge
-  checks without quoting its command is that check's to settle.** The
-  classifier reads the task before CI parity has found any check, so it
-  cannot link "<the module> passes <the syntax parse>" to the gating
-  check whose argv is that parse; the verifiability classifier, which
-  types the items once per run after the baseline has chosen its gating
-  checks, is handed those checks (id, kind, argv) and types the link: on
-  an item it types `execution`, the `check_id` of the gating check whose
-  passing is the item's whole content. Code keeps the link only when that
-  id is one of the run's gating checks, and writes the check's id and
-  argv onto the item (`passing_check`); the item is then a
-  `passing_command` item with that argv as its command, settled as above
-  — the check's own measurement on the commit judged
-  (`ci_parity.measured`) is that settlement. The link is made against the
-  set of checks it was offered, and asked again when that set changes.
-  Measured (0.113.261–267): an item "<the module> passes <the syntax
-  parse>" whose parse was a gating check measured rc 0 on every tree went
-  to the read-only judge on every read — 12 calls a read, every sample
-  `not_inspected` — and the PR asked a human to verify by hand what
-  leerie had measured green on that commit. One run per commit and command
+  failure, and the item goes to the judge. One run per commit and command
   (`passing_command_runs`): every pass that reads the item on that commit
   reads the same exit code. A run of a CI check's argv is that check's
   measurement on that commit, and is kept where every CI pass reads one
   (`ci_parity.measured`, *One record per check and commit*, §8 *A kept
   repair keeps the repository's merge checks green*): the check's own job
   runs it the same way, from a fresh checkout with its own prerequisites.
+  **An item code settled unmet is no finding to set aside.** The final
+  conformer is shown it to remedy, but a set-aside of it is no claim
+  anyone decides: what decides it is the command, again, on the next
+  commit — never an intent question to the operator about a fact the run
+  measures.
   **A settlement in code is a check, and it is
   recorded where the verdict is.** Whichever way code settles an item —
   a command's exit code, a path-unchanged diff — the settlement writes
@@ -27281,8 +27297,9 @@ route:
 - An item the coverage classifier typed `execution` / `check:
   test_id_diff` is `execution` here without asking; a judge part typed
   `test_outcome` is dropped from the ratchet judge's verdict, as at final.
-- A verifiability classifier types every other item, once per run, by its
-  own text: `in_tree` (a reader of the repository can cite whether it holds)
+- A verifiability classifier types every other item, reading the tree of
+  the commit read and again when that commit changes, by its own text:
+  `in_tree` (a reader of the repository can cite whether it holds)
   or `execution` (only running something shows it: "no regressions", "the
   suite passes"). An `execution` item is never judged by reading. It is
   flagged when the repair's failing-test-ID diff confirms a new failure

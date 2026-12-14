@@ -4013,11 +4013,6 @@ SCHEMAS: dict[str, dict] = {
                         # its row carries leerie's own test runs compared
                         # with that limit (`_test_selection_limit_check`).
                         "test_selection_limit": {"type": "boolean"},
-                        # Set only when the item's whole content is that
-                        # this command, copied from the item, succeeds;
-                        # settled by its exit code in code at the delivery
-                        # gate (DESIGN §8 *Code settles what code can*).
-                        "passing_command": {"type": "string"},
                         # A part that holds at EVERY place a pattern occurs
                         # (DESIGN §8 *A sweep's instances are items*): the
                         # classifier says which part and what pattern; code
@@ -6400,12 +6395,14 @@ SCHEMAS: dict[str, dict] = {
                             "type": "string",
                             "enum": ["in_tree", "execution"]},
                         "reason": {"type": "string"},
-                        # On an `execution` item whose whole content is
-                        # that one of the listed CI checks passes: that
-                        # check's id (DESIGN §8 *An item that names one of
-                        # the repository's merge checks without quoting
-                        # its command is that check's to settle*).
-                        "check_id": {"type": "string"},
+                        # On an `execution` item whose whole content one
+                        # repository command's success decides on the tree
+                        # read: that command, copied from the item or a
+                        # file of the repository, and the directory it runs
+                        # from (DESIGN §8 *The command an item needs is the
+                        # repository's, however the item names it*).
+                        "command": {"type": "string"},
+                        "command_dir": {"type": "string"},
                     },
                 },
             },
@@ -69665,6 +69662,19 @@ def _unmet_read_on(verdict_tree: "str | dict[str, str]",
             else f"{name}, an earlier tree than the one you are reading")
 
 
+# The settlements code makes by itself, never a reading: an item's command's
+# exit code, and its paths' diff (DESIGN §8 *Code settles what code can*).
+CODE_SETTLEMENT_KINDS = ("passing_command", "untouched_paths")
+
+
+def _code_settled_kind(u: dict) -> str | None:
+    """The code settlement an unmet item entry rests on — its `settled_by`
+    (a delivery read's confirmed entry) or one of its `by` (a re-decision's
+    row) in `CODE_SETTLEMENT_KINDS` — else None."""
+    kinds = [u.get("settled_by"), *(u.get("by") or [])]
+    return next((k for k in kinds if k in CODE_SETTLEMENT_KINDS), None)
+
+
 def _format_unmet_required_items_section(
         unmet: list[dict], contract_unmet: dict | None = None,
         read_on: str | None = None) -> str:
@@ -69698,8 +69708,11 @@ def _format_unmet_required_items_section(
         "conformance work — a post-pass recheck verifies it again:")
     lines = [header]
     for u in unmet:
-        fid = (f" (finding_id unmet-{u.get('item_index')})"
-               if read_on is None else "")
+        code = _code_settled_kind(u)
+        fid = ("" if read_on is not None else
+               f" (settled by `{code}` in code, which decides it again on "
+               "your commit: no finding to set aside)" if code is not None
+               else f" (finding_id unmet-{u.get('item_index')})")
         lines.append(f"  - [{u.get('item_index')}]{fid} {u.get('item', '')}")
         ev = (u.get("evidence") or "").strip()
         if ev:
@@ -72459,12 +72472,13 @@ async def _record_judge_unreadable(st: "State", caps: dict, models: dict,
     one, so no later read asks it (DESIGN §8 *An item that needs execution
     the judge is not granted is asked of it once*). Each keeps the commit
     first so read."""
-    kinds = await _ratchet_verifiability(st, caps, models, efforts)
+    sha = (_epoch_store(await _workspace_epoch(st)) if _multi_repo()
+           else await _branch_head_sha(str(staging)) or "")
+    kinds = await _ratchet_verifiability(st, caps, models, efforts, staging,
+                                         sha)
     new = [i for i in sorted(unread) if (kinds or {}).get(i) == "execution"]
     if not new:
         return
-    sha = (_epoch_store(await _workspace_epoch(st)) if _multi_repo()
-           else await _branch_head_sha(str(staging)) or "")
     rec = dict(st.data.get("judge_unreadable") or {})
     for i in new:
         rec.setdefault(str(i), {"sha": sha})
@@ -72914,23 +72928,17 @@ def _falsifier_item(it: object) -> bool:
 
 
 def _item_passing_command(it: object) -> str | None:
-    """The command a required item's whole content says succeeds (the
-    classifier's `passing_command`), whitespace-normalised, when it appears
-    verbatim in the item's own words (`_falsifier_item_text`) — a check on
-    a mechanical string; else the argv of the gating CI check code linked
-    it to (`passing_check`, `_link_item_checks`), shell-joined; else None
-    and the item is judged (DESIGN §8 *Code settles what code can*, *An
-    item that names one of the repository's merge checks without quoting
-    its command is that check's to settle*)."""
-    if not isinstance(it, dict):
+    """The repository command whose success the verifiability classifier
+    typed as the item's whole content on the tree read
+    (`_ratchet_verifiability`: `passing_command`), whitespace-normalised;
+    else None and the item is judged (DESIGN §8 *Code settles what code
+    can*, *The command an item needs is the repository's, however the item
+    names it*). Whether it is the repository's is checked where it runs
+    (`_passing_command_verdict`)."""
+    if not isinstance(it, dict) or not isinstance(it.get("passing_command"),
+                                                  str):
         return None
-    if isinstance(it.get("passing_command"), str):
-        cmd = " ".join(it["passing_command"].split())
-        words = " ".join(_falsifier_item_text(it).split())
-        if cmd and cmd in words:
-            return cmd
-    link = it.get("passing_check")
-    return shlex.join(link["argv"]) if link else None
+    return " ".join(it["passing_command"].split()) or None
 
 
 # Commits whose `passing_command_runs` are kept: the commit judged, the one
@@ -72939,28 +72947,33 @@ _PASSING_COMMAND_RUNS_KEEP = 4
 
 
 async def _passing_command_verdict(st: "State", caps: dict, sha: str,
-                                   command: str) -> dict | None:
-    """Settle "`command` succeeds" on commit `sha` by its exit code (DESIGN
-    §8 *Code settles what code can*): `{met, rc, source, tail}`, or None —
-    no verdict, and the item is judged. Read from `passing_command_runs`
-    when that commit and command were settled before; else from the
-    commit's one record (`ci_parity.measured`) under the command's key —
-    the CI-parity gate check it is, else, for a command the shell gives no
-    meaning of its own (`_shell_free_words`), its words in no declared
-    environment (`_command_record_id`) — whichever path ran it there, a
-    settle by execution among them (DESIGN §8 *A command's result on a
-    commit is one record, whoever ran it*); else run once, confined, in a
-    tree of the run's measurement pool at `sha` (`_ci_worktree`), installed
-    from the run's stores, as the CI check whose argv it is runs (its env, cwd, prerequisites and database)
-    when there is one. A run that gives no exit code on the tree — no
-    checkout, a refusal, an error, a timeout, exit 126/127 (the command
-    could not be found or run) — is no verdict, never a failure, and is
-    recorded so that commit never runs it again unchanged."""
+                                   it: dict) -> dict | None:
+    """Settle "item `it`'s command succeeds" (`_item_passing_command`, run
+    from its `passing_command_dir`) on commit `sha` by its exit code
+    (DESIGN §8 *Code settles what code can*): `{met, rc, source, tail}`,
+    or None — no
+    verdict, and the item is judged. Read from `passing_command_runs` when
+    that commit and command were settled before; else, for the CI-parity
+    gate check whose argv and directory it is, from that check's record on
+    the commit (`ci_parity.measured`), or for a command the item's own words
+    quote and the shell gives no meaning of its own (`_shell_free_words`),
+    from its words' record in the environment its CI declares
+    (`_command_record_id`) — whichever path ran it there, a settle by
+    execution among them (DESIGN §8 *A command's result on a commit is one
+    record, whoever ran it*); else run once (`_passing_command_run`). A run
+    that gives no exit code — no checkout, a command neither the item's
+    words nor a file of the commit hold, a refusal, an error, a timeout,
+    exit 126/127 — is no verdict, never a failure, and is recorded so that
+    commit never runs it again unchanged."""
+    command = _item_passing_command(it)
     if not sha or not command:
         return None
+    cwd = os.path.normpath(str(it.get("passing_command_dir") or "").strip()
+                           or ".")
+    key = command if cwd == "." else f"{command} @ {cwd}"
     memo = st.data.get("passing_command_runs")
     memo = dict(memo) if isinstance(memo, dict) else {}
-    got = (memo.get(sha) or {}).get(command)
+    got = (memo.get(sha) or {}).get(key)
     if isinstance(got, dict):
         return got if isinstance(got.get("met"), bool) else None
     try:
@@ -72969,25 +72982,36 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
         words = None
     rec = next((r for r in _ci_gating_recs(st)
                 if r.get("gate") and words is not None
-                and _ci_gate_argv(r) == words), None)
-    verdict: dict
-    # The commit's one record, whichever path ran the command there — a
-    # settle by execution among them (DESIGN §8 *A command's result on a
-    # commit is one record, whoever ran it*): under the check it is, else,
-    # for a command the shell gives no meaning of its own, under its words
-    # in the environment `_passing_command_run` gives it (none).
-    free = _shell_free_words(command) if rec is None else None
-    key = (rec["id"] if rec is not None else
-           await _off_loop(_command_record_id,
-                           st, free, {}) if free is not None else None)
-    seen = _ci_recorded_results(st, sha).get(key) if key else None
+                and _ci_gate_argv(r) == words
+                and os.path.normpath((r.get("cwd") or ".").strip() or ".")
+                == cwd), None)
+    quoted = command in _ws_norm(_falsifier_item_text(it))
+    env: dict[str, str] = {}
+    if rec is None and words:
+        # The environment its CI declares for it, whoever runs it (DESIGN
+        # §9 *A command runs in the environment its merge check declares,
+        # whoever runs it*), as a settle by execution reads it.
+        try:
+            blt = resolve_blt(st.repo_root)
+        except Exception:
+            blt = {}
+        env = _ci_argv_env(st, words, blt)
+    free = (_shell_free_words(command)
+            if rec is None and quoted and cwd == "." else None)
+    record_id = (rec["id"] if rec is not None else
+                 await _off_loop(_command_record_id, st, free, env)
+                 if free is not None else None)
+    seen = (_ci_recorded_results(st, sha).get(record_id) if record_id
+            else None)
     if isinstance(seen, dict) and _ci_run_unmeasured(seen) is None:
         verdict = {"met": seen["rc"] == 0, "rc": seen["rc"],
                    "source": "ci_parity", "tail": ""}
     else:
-        verdict = await _passing_command_run(st, caps, sha, command, rec)
+        verdict = await _passing_command_run(
+            st, caps, sha, command, rec, cwd=cwd, env=env,
+            quoted=quoted, record_id=record_id)
     by_sha = dict(memo.pop(sha, None) or {})
-    by_sha[command] = verdict
+    by_sha[key] = verdict
     memo[sha] = by_sha
     while len(memo) > _PASSING_COMMAND_RUNS_KEEP:
         memo.pop(next(iter(memo)))
@@ -73001,38 +73025,49 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
 
 
 async def _passing_command_run(st: "State", caps: dict, sha: str,
-                               command: str, rec: dict | None) -> dict:
+                               command: str, rec: dict | None, *,
+                               cwd: str, env: dict[str, str], quoted: bool,
+                               record_id: str | None) -> dict:
     """`_passing_command_verdict`'s run of `command` on `sha`: `{met, rc,
-    source: "run", tail}`, or `{met: None, why}`."""
+    source: "run", tail}`, or `{met: None, why}`. A command the item does
+    not quote runs only when a tracked file of the commit holds it
+    (`_quote_in_tree`). Run as the gate check `rec` runs; else from
+    `cwd` in `env` with the run's test database, as every other run of a
+    repository command (DESIGN §9 *A verify command gets the database a
+    test needs*)."""
+    if (rec is None and not quoted
+            and not await _off_loop(_quote_in_tree, st, sha, command)):
+        return {"met": None, "why": "neither the item's words nor a file of "
+                "the commit hold the command"}
     lease = await _ci_worktree(st, "item-commands", sha)
     if lease is None:
         return {"met": None, "why": "no checkout of the commit"}
     wt = lease["path"]
     label = _passing_command_label(sha, command)
     try:
+        run_rec = rec if rec is not None else {
+            "cwd": cwd, "requires": ["database"],
+            "env": [{"name": k, "value": v} for k, v in env.items()]}
         await _ci_prepare(wt, [rec] if rec is not None else [], st, caps,
                           "item-commands")
         t0 = time.monotonic()
         run = await _ci_run(
             _ci_gate_argv(rec) if rec is not None else command, tree=wt,
-            rec=rec or {}, st=st, caps=caps, label=label)
+            rec=run_rec, st=st, caps=caps, label=label)
     finally:
         _release_measurement_tree(lease)
     rc = run.get("rc")
     why = _ci_run_unmeasured(run)
     if why:
         return {"met": None, "why": str(why)[:300]}
-    free = _shell_free_words(command) if rec is None else None
-    if rec is not None or free is not None:
+    if record_id is not None:
         # The check's own measurement on this commit, run as its CI job
-        # runs it — or, for a command no check runs, its words' run in no
-        # declared environment: kept where every runner of it reads one
-        # (DESIGN §8 *One record per check and commit*, *A command's result
-        # on a commit is one record, whoever ran it*).
+        # runs it — or, for a command no check runs, its words' run in the
+        # environment its CI declares: kept where every runner of it reads
+        # one (DESIGN §8 *One record per check and commit*, *A command's
+        # result on a commit is one record, whoever ran it*).
         took = round(time.monotonic() - t0, 3)
-        key = (rec["id"] if rec is not None
-               else await _off_loop(_command_record_id, st, free, {}))
-        _ci_remember(st, sha, {key: {
+        _ci_remember(st, sha, {record_id: {
             "rc": rc, "passed": bool(run["passed"]), "dirty": run["dirty"],
             "timed_out": False, "killed": run.get("killed"),
             "duration_sec": took, "wall_sec": took}}, "item-commands")
@@ -74091,6 +74126,24 @@ async def _settle_reading_splits(
     return [by_idx[i] for i in sorted(by_idx)]
 
 
+async def _type_item_commands(st: "State", caps: dict, models: dict,
+                              efforts: dict, staging: Path,
+                              normalized: list[dict]) -> str | None:
+    """Type, on the tree a delivery read judges and before it routes, the
+    repository command each item needs (`_ratchet_verifiability`), so code
+    settles the item from this read on (DESIGN §8 *The command an item
+    needs is the repository's, however the item names it*). The commit
+    typed on (staging's HEAD), or None when nothing is typed: at several
+    repositories (a command names no repository) or with every item
+    `external`."""
+    if _multi_repo() or all(it.get("verifiability") == "external"
+                            for it in normalized):
+        return None
+    sha = await _branch_head_sha(str(staging)) or ""
+    await _ratchet_verifiability(st, caps, models, efforts, staging, sha)
+    return sha
+
+
 async def _delivery_judge_unmet(
         task: str, items: list[dict], staging: Path, st: "State",
         caps: dict, models: dict[str, str],
@@ -74196,16 +74249,9 @@ async def _delivery_judge_unmet(
     # nested non-string value there raised TypeError into the advisory
     # wrapper, losing the residual line (round 2).
     normalized = [_delivery_norm_item(item) for item in items]
-    gating = [] if _multi_repo() else [r["id"] for r in _ci_gating_recs(st)]
-    if (gating != list(_ratchet_record(st).get("checks_offered") or [])
-            and any(it.get("verifiability") != "external"
-                    for it in normalized)):
-        # An item that names a gating check without quoting its command is
-        # linked to it before routing, so code settles it from the first
-        # read; a link made against other checks is made again (DESIGN §8
-        # *An item that names one of the repository's merge checks without
-        # quoting its command is that check's to settle*).
-        await _ratchet_verifiability(st, caps, models, efforts)
+    typed_on = await _type_item_commands(st, caps, models, efforts, staging,
+                                         normalized)
+    if typed_on is not None:
         normalized = [_delivery_norm_item(item) for item in items]
     # Items no judge can read, as an earlier read found (DESIGN §8 *An item
     # that needs execution the judge is not granted is asked of it once*).
@@ -74228,7 +74274,7 @@ async def _delivery_judge_unmet(
     test_outcome: list[dict] = []
     commands: list[dict] = []
     settlements: list[dict] = []
-    head_sha: str | None = None
+    head_sha: str | None = typed_on
     confirmed: list[dict] = []
     judge_idx: list[int] = []
     tid = (_test_outcome_verdict(st, await _committed_trees(staging))
@@ -74277,7 +74323,7 @@ async def _delivery_judge_unmet(
         if cmd is not None:
             if head_sha is None:
                 head_sha = await _branch_head_sha(str(staging)) or ""
-            v = await _passing_command_verdict(st, caps, head_sha, cmd)
+            v = await _passing_command_verdict(st, caps, head_sha, it)
             if v is not None:
                 commands.append({"item_index": i, "command": cmd,
                                  "met": v["met"], "rc": v["rc"],
@@ -89196,13 +89242,16 @@ def _set_aside_findings(st: "State", unmet: list[dict] | None,
          "quote": f.get("quote") or "",
          "text": str(f.get("explanation") or "")} for fid, f in shown)
         if undecided(e)][:_PR_REVIEW_SHOWN]
+    # An item code settled unmet is no finding to set aside: its check
+    # decides it again on the next commit, never an intent question (DESIGN
+    # §8 *An item code settled unmet is no finding to set aside*).
     verdicts = [
         *({"finding_id": f"unmet-{i}", "kind": "unmet_required_item",
            "item": i, "where": f"required item {i}", "file": "",
            "quote": "", "text": str(u.get("evidence") or "")}
           for u in unmet or []
           if isinstance(i := u.get("item_index"), int)
-          and 0 <= i < len(items)),
+          and 0 <= i < len(items) and _code_settled_kind(u) is None),
         *([{"finding_id": "unmet-contract", "kind": "unmet_defect_contract",
             "item": "contract", "where": "the defect contract", "file": "",
             "quote": "",
@@ -93522,6 +93571,10 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     details_by_idx = {d.get("item_index"): d
                       for d in (judged.get("details") or [])
                       if isinstance(d, dict)}
+    # The judge typed each item's command on this commit
+    # (`_type_item_commands`): read the items as it left them, so neither
+    # the falsifier nor a crashed judge's settlement misses one.
+    normalized = [_delivery_norm_item(it) for it in items]
     f_idx = [i for i, it in enumerate(normalized)
              if _falsifier_item(it) and i not in reused]
     # The typing runs first: it says which items are only the files' own
@@ -93689,7 +93742,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
         if crashed and not by and settled is None and cmd is not None:
             # Its exit code on this commit, as the crashed judge's routing
             # read it (`passing_command_runs`) or run now.
-            cv = await _passing_command_verdict(st, caps, cur_epoch, cmd)
+            cv = await _passing_command_verdict(st, caps, cur_epoch, it)
             settled = cv
             if cv is not None:
                 code = {"item_index": i,
@@ -98661,10 +98714,11 @@ async def _redrive_new_failures(st: "State", caps: dict, staging: Path,
 # classifier) are settled by the failing-test-ID diff under B*; the others by
 # the delivery judge with their prior evidence and the repair's diff.
 
-# The repair diff the ratchet judge reads, and the verifiability
-# classifier's turn cap, as benched.
+# The repair diff the ratchet judge reads, as benched, and the verifiability
+# classifier's turn cap: it reads the tree for an item's command (3-7 turns
+# measured on a TypeScript repository's CI files, scripts and docs, #1177).
 RATCHET_DIFF_MAX_BYTES = 80_000
-RATCHET_CLASSIFIER_MAX_TURNS = 6
+RATCHET_CLASSIFIER_MAX_TURNS = 20
 RATCHET_VERIFIABILITY = ("in_tree", "execution")
 
 
@@ -98727,46 +98781,39 @@ def _ratchet_prior_met_all(st: "State", items: list) -> dict[int, str]:
 
 
 async def _ratchet_verifiability(st: "State", caps: dict, models: dict,
-                                 efforts: dict) -> dict[int, str] | None:
+                                 efforts: dict, tree: Path, sha: object
+                                 ) -> dict[int, str] | None:
     """item_index -> `in_tree` | `execution` from the verifiability
-    classifier (bench n3b v2): once per run, cached in
-    `delivery_ratchet.verifiability`. An item it leaves out is `in_tree`
-    (judged). None when the worker fails — not cached, so the next ratchet
-    asks again.
+    classifier (bench n3b v2), reading `tree`, the tree of the commit read
+    (`sha`): cached in `delivery_ratchet.verifiability` for that commit,
+    asked again when the commit read changes. An item it leaves out is
+    `in_tree` (judged). None when the worker fails — not cached, so the
+    next read asks again.
 
-    At one repository it is also handed the run's CI-parity gating checks,
-    and links each `execution` item to the one its `check_id` names
-    (`_link_item_checks`, DESIGN §8 *An item that names one of the
-    repository's merge checks without quoting its command is that check's
-    to settle*). The cache holds the check ids it was offered
-    (`checks_offered`); a different set is asked again."""
-    recs = [] if _multi_repo() else _ci_gating_recs(st)
-    offered = [r["id"] for r in recs]
+    On an `execution` item it also types the repository command whose
+    success decides it on that tree, copied from the item or from a file
+    of the repository, and the directory it runs from: written onto the
+    item as `passing_command` / `passing_command_dir`, and removed from
+    every other item (DESIGN §8 *The command an item needs is the
+    repository's, however the item names it*). Code takes the command only
+    where its words are (`_passing_command_verdict`)."""
     rec = _ratchet_record(st)
     cached = rec.get("verifiability")
-    if (isinstance(cached, dict)
-            and list(rec.get("checks_offered") or []) == offered):
+    if isinstance(cached, dict) and rec.get("verifiability_sha") == sha:
         return {int(k): v for k, v in cached.items()
                 if str(k).isdigit() and v in RATCHET_VERIFIABILITY}
     normalized = [_delivery_norm_item(it)
                   for it in st.data.get("required_items") or []]
     payload = [{"item_index": i, "item": it["item"]}
                for i, it in enumerate(normalized)]
-    checks = [{"id": r["id"], "kind": r.get("kind") or "",
-               "command": shlex.join(_ci_gate_argv(r))} for r in recs]
-    # As benched: classified by the item's own text, from an empty directory.
-    cwd = st.run_dir / "verifiability-classifier"
-    cwd.mkdir(parents=True, exist_ok=True)
     try:
         st.bump_workers(caps)
         out = await claude_p(
             user_prompt=("REQUIRED ITEMS:\n" + json.dumps(payload, indent=2)
-                         + ("\n\nCI CHECKS:\n" + json.dumps(checks, indent=2)
-                            if checks else "")
                          + "\n\nReturn one verdict per item_index per your "
                          "schema."),
             system_prompt=_load_prompt("verifiability_classifier"),
-            schema_key="verifiability_classifier", cwd=str(cwd),
+            schema_key="verifiability_classifier", cwd=str(tree),
             allowed_tools=TREE_READER_TOOLS,
             max_turns=RATCHET_CLASSIFIER_MAX_TURNS, autonomous=False,
             caps=caps, st=st,
@@ -98779,45 +98826,29 @@ async def _ratchet_verifiability(st: "State", caps: dict, models: dict,
             "time")
         return None
     got: dict[int, str] = {}
-    linked: dict[int, str] = {}
+    commands: dict[int, dict] = {}
     for v in (out or {}).get("items") or []:
         i = v.get("item_index") if isinstance(v, dict) else None
         if (isinstance(i, int) and 0 <= i < len(normalized)
                 and v.get("verifiability") in RATCHET_VERIFIABILITY):
             got[i] = v["verifiability"]
-            if v["verifiability"] == "execution" and v.get("check_id"):
-                linked[i] = v["check_id"]
-    links = _link_item_checks(st, recs, linked)
+            cmd = " ".join(str(v.get("command") or "").split())
+            # At several repositories a command names no repository.
+            if (v["verifiability"] == "execution" and cmd
+                    and not _multi_repo()):
+                commands[i] = {"passing_command": cmd, "passing_command_dir":
+                               str(v.get("command_dir") or "").strip()}
+    for i, it in enumerate(st.data.get("required_items") or []):
+        if isinstance(it, dict):
+            it.pop("passing_command", None)
+            it.pop("passing_command_dir", None)
+            it.update({k: v for k, v in commands.get(i, {}).items() if v})
     rec = _ratchet_record(st)
     rec["verifiability"] = {str(i): got[i] for i in sorted(got)}
-    rec["checks_offered"] = offered
-    rec["check_links"] = {str(i): links[i] for i in sorted(links)}
+    rec["verifiability_sha"] = sha
     st.data["delivery_ratchet"] = rec
     st.save()
     return got
-
-
-def _link_item_checks(st: "State", recs: list[dict],
-                      linked: dict[int, str]) -> dict[int, str]:
-    """Write each `linked` item's gating check onto its `required_items`
-    entry as `passing_check: {id, argv}` — kept only when the id is one of
-    `recs` (the run's gating checks), its argv that record's — and remove
-    the field from every other item; the kept links, item_index -> id.
-    A re-ask that fails leaves the links it would have replaced, and
-    `checks_offered` unchanged, so the next read asks again (DESIGN §8 *An item that names one of the repository's merge checks
-    without quoting its command is that check's to settle*)."""
-    by_id = {r["id"]: r for r in recs}
-    kept: dict[int, str] = {}
-    for i, it in enumerate(st.data.get("required_items") or []):
-        if not isinstance(it, dict):
-            continue
-        r = by_id.get(linked.get(i))
-        if r is None:
-            it.pop("passing_check", None)
-            continue
-        it["passing_check"] = {"id": r["id"], "argv": list(_ci_gate_argv(r))}
-        kept[i] = r["id"]
-    return kept
 
 
 def _ratchet_evidence_keys(verdict: dict, cwd: str | Path) -> set:
@@ -98991,7 +99022,8 @@ async def _ratchet_read(st: "State", caps: dict, models: dict,
     cands = _ratchet_judge_candidates(normalized, prior)
     if not cands:
         return out
-    kinds = await _ratchet_verifiability(st, caps, models, efforts)
+    kinds = await _ratchet_verifiability(st, caps, models, efforts, staging,
+                                         post_sha)
     if kinds is None:
         out["skipped"] = "verifiability classifier failed"
         return out
@@ -99981,7 +100013,8 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
         v = (await _off_loop(_d1_untouched_verdict, staging, own, paths)
              if isinstance(paths, list) and paths else None)
         cmd = _item_passing_command(normalized[i]) if v is None else None
-        cv = (await _passing_command_verdict(st, caps, post_sha, cmd)
+        cv = (await _passing_command_verdict(st, caps, post_sha,
+                                             normalized[i])
               if cmd is not None else None)
         if cv is not None:
             out["commands"].append(
@@ -99997,7 +100030,8 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
             regressed.add(i)
     typed = {i for i in rest if _test_id_diff_item(normalized[i])
              or _test_outcome_only_item(normalized[i])}
-    kinds = (await _ratchet_verifiability(st, caps, models, efforts)
+    kinds = (await _ratchet_verifiability(st, caps, models, efforts,
+                                          staging, post_sha)
              if set(rest) - typed else {})
     if kinds is not None:
         kinds = {**kinds, **{i: "execution" for i in typed}}
@@ -113067,7 +113101,9 @@ def _quote_in_tree(st: "State", rev: str, quote: str) -> bool:
     the run's own repository: the check of a `STANDING_DEFECT_HOLDS` answer
     to a standing defect with no `file`, whose only location is the tree
     (`_standing_defect_holds_verified`; DESIGN §9 *One claim, one decision*;
-    #803, #979). Every file is read (`("",)` is every suffix), with no
+    #803, #979), and of a required item's command its words do not quote
+    (`_passing_command_run`; DESIGN §8 *The command an item needs is the
+    repository's, however the item names it*). Every file is read (`("",)` is every suffix), with no
     checkout."""
     q = _ws_norm(quote)
     if not q:

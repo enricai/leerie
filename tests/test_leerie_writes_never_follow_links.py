@@ -494,7 +494,7 @@ _LEERIE_ONLY = {
     # A grant root itself, whose entry lies in a directory no grant names:
     # making it follows no link a confined process could have planted.
     "_payload_only_cwd", "_acceptance_scope_judge_sets",
-    "_ratchet_verifiability", "_worker_grants", "_measurement_grants",
+    "_worker_grants", "_measurement_grants",
     "preflight",
 }
 _CONFINED = {

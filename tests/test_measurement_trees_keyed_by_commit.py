@@ -64,8 +64,10 @@ def _pool_trees(leerie, env) -> list[str]:
 
 
 def _item(leerie, env, sha: str) -> dict:
+    # A command the item quotes, run in no declared environment.
     return _run(leerie._passing_command_run(
-        env["st"], env["caps"], sha, f"{PY} build.py", None))
+        env["st"], env["caps"], sha, f"{PY} build.py", None, cwd=".",
+        env={}, quoted=True, record_id=None))
 
 
 @pytest.fixture

@@ -40,6 +40,11 @@ FLAKY = ("import os, sys; n = os.path.exists('.flaky'); "
 RUNS = 4
 
 
+
+def _quoting(command: str) -> dict:
+    """A required item whose whole content quotes `command` succeeding."""
+    return {"item": f"`{command}` succeeds", "passing_command": command}
+
 def _commit(env, name, text):  # noqa: F811
     stg = env["staging"]
     (stg / name).write_text(text)
@@ -96,7 +101,8 @@ def test_a_settles_pass_is_read_by_the_item_commands_on_its_commit(
         raise AssertionError("the item command ran again on its commit")
     monkeypatch.setattr(lr, "_passing_command_run", no_run)
     for command in (BUILD_CMD, "python3 show.py"):
-        v = _run(lr._passing_command_verdict(st, env["caps"], head, command))
+        v = _run(lr._passing_command_verdict(st, env["caps"], head,
+                                             _quoting(command)))
         assert (v["met"], v["rc"], v["source"]) == (True, 0, "ci_parity")
 
 
@@ -108,7 +114,8 @@ def test_an_item_commands_run_is_read_by_a_settle_on_its_commit(
     _phase4(env)
     head = _commit(env, "show.py", SHOW)
     for command in (BUILD_CMD, "python3 show.py"):
-        v = _run(lr._passing_command_verdict(st, env["caps"], head, command))
+        v = _run(lr._passing_command_verdict(st, env["caps"], head,
+                                             _quoting(command)))
         assert (v["met"], v["source"]) == (True, "run")
     labels = _spy_runs(env, monkeypatch)
     rec = _settle(env, [BUILD_CMD.split(), ["python3", "show.py"]])
@@ -143,9 +150,10 @@ def test_a_failed_settle_keeps_its_green_and_its_confirmed_red(
         raise AssertionError("the item command ran again on its commit")
     monkeypatch.setattr(lr, "_passing_command_run", no_run)
     v = _run(lr._passing_command_verdict(st, env["caps"], head,
-                                         "python3 fail.py"))
+                                         _quoting("python3 fail.py")))
     assert (v["met"], v["rc"], v["source"]) == (False, 3, "ci_parity")
-    v = _run(lr._passing_command_verdict(st, env["caps"], head, BUILD_CMD))
+    v = _run(lr._passing_command_verdict(st, env["caps"], head,
+                                         _quoting(BUILD_CMD)))
     assert (v["met"], v["rc"], v["source"]) == (True, 0, "ci_parity")
 
 
@@ -244,7 +252,7 @@ def test_a_kept_pass_that_rewrote_tracked_files_is_run_by_the_settle(
     _phase4(env)
     head = _commit(env, "fix.py", REWRITE)
     v = _run(lr._passing_command_verdict(st, env["caps"], head,
-                                         "python3 fix.py"))
+                                         _quoting("python3 fix.py")))
     assert (v["met"], v["source"]) == (True, "run")
     key = lr._command_record_id(st, ["python3", "fix.py"], {})
     got = _results(env, head)[key]

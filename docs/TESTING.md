@@ -8261,16 +8261,29 @@ empty-branch `_finish_no_work_run` exit, and an execution of
 `tests/test_delivery_judge_uninspected.py` and
 `tests/test_record_worker_only.py` pin the re-drive's re-check marking an
 item no sample read `not_inspected`, and a worker-only met not.
-`tests/test_item_check_link.py` covers DESIGN §8 *An item that names one of
-the repository's merge checks without quoting its command is that check's to
-settle* and *An item that needs execution the judge is not granted is asked
-of it once* (#1116) on the real `_delivery_judge_unmet`: an item the
-verifiability classifier links to a gating check is settled from that check's
-`ci_parity.measured` result (met and unmet) and never shown to the judge; an
-unknown check id or one on an `in_tree` item is not linked; a changed set of
-gating checks re-asks the link; an `execution` item the judge left
-uninspected is not asked again on the next read but stays unknown, listed for
-a human with the commit, while an `in_tree` one is asked again.
+`tests/test_item_repository_command.py` covers DESIGN §8 *The command an item
+needs is the repository's, however the item names it*, *An item code settled
+unmet is no finding to set aside* (#1177, subsuming #677's verbatim-only rule
+and #1116's gating-check link) and *An item that needs execution the judge is
+not granted is asked of it once* (#1116) on the real `_delivery_judge_unmet`
+(opting out of conftest's `_no_real_item_command_typing`): a command the
+verifiability classifier types on the tree read, found in a file of the commit
+though the item names none, is run once in its CI environment with the run's
+test database and settles the item by its exit code (met and unmet), never
+shown to the judge, and an unmet one is no set-aside finding; a command
+neither the item nor the commit holds runs nothing and is no verdict; a typed
+merge-check command with its directory is that check's record on the commit;
+the command is typed again when the commit read changes and dropped when the
+new typing gives none; an `execution` item the judge left uninspected is not
+asked again on the next read but stays unknown, listed for a human with the
+commit, while an `in_tree` one is asked again.
+`tests/test_passing_command_item.py`'s
+`test_detection_reads_the_commands_its_judge_typed_on_the_commit` drives the
+real `_run_delivery_detection` on a commit's first read, items carrying no
+command until its judge types them: the falsifier is not asked about a typed
+item, and with every judge attempt crashed the typed items are settled by
+their exit codes (met, and unmet `by == ["passing_command"]`), never unknown;
+with the re-read after the judge removed it fails (#1177).
 `tests/test_unconverged_subtask_reports.py` covers DESIGN §6 *A subtask that
 did not converge is reported, not a veto*: the real `_decide_outcome` on a
 real State and run repository — `done` with commits and a delivery verdict,
