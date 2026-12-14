@@ -9250,11 +9250,8 @@ def _peer_view_path(run_dir: Path, alias: str, sid: str) -> Path:
 def _remove_peer_view(run_dir: Path, alias: str, view: Path) -> None:
     """Remove a peer view and its registration in the run repository of
     `alias`. An absent one is the idempotent case."""
-    subprocess.run(["git", "--git-dir", str(_run_repo_path(run_dir, alias)),
-                    "worktree", "remove", "--force", str(view)],
-                   capture_output=True, check=False)
-    if view.exists() or view.is_symlink():
-        _rmtree_owned(view)
+    _remove_worktree(["--git-dir", str(_run_repo_path(run_dir, alias))],
+                     view)
 
 
 async def _make_peer_views(st: "State", leerie_dir: Path, sid: str,
@@ -54501,12 +54498,9 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
         if not (_wt and os.path.isdir(_wt)):
             continue
         try:
-            subprocess.run(["git", "--git-dir",
-                            str(_run_repo_path(st.run_dir, alias)), "worktree",
-                            "remove", "--force", str(_wt)],
-                           capture_output=True, check=False, timeout=120)
-            if os.path.isdir(_wt):
-                _rmtree_owned(_wt)
+            _remove_worktree(["--git-dir",
+                              str(_run_repo_path(st.run_dir, alias))],
+                             Path(_wt))
         except Exception as e:                     # never block the exit
             log(f"could not remove the judgment worktree (non-fatal): {e}")
     _record_run_push_choice(
@@ -72664,13 +72658,7 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
     reg = await _off_loop(_run_repo_for_tree, staging) or staging
 
     def _remove() -> None:
-        # The directory first, write bits restored (a read-only directory,
-        # a nested repository a test made), then the registration, which
-        # `worktree remove --force` drops for a removed directory too.
-        _rmtree_owned(wt)
-        subprocess.run(["git", *_git_at(reg), "worktree", "remove",
-                        "--force", str(wt)], capture_output=True,
-                       check=False)
+        _remove_worktree(_git_at(reg), wt)
         # What leerie's install made outside the tree goes with it, and no
         # record of it outlives the tree (as a view's, `_committed_view`).
         # The stores are the tree's repository's, named from the tree as the
@@ -79470,10 +79458,7 @@ async def _remove_acceptance_checkout(st: "State", wt: Path) -> None:
     records, on the loop (DESIGN §14 *Nothing waits on the event loop's
     thread*)."""
     def remove() -> None:
-        subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree",
-                        "remove", "--force", str(wt)], capture_output=True,
-                       check=False)
-        _rmtree_owned(wt)
+        _remove_worktree(["--git-dir", str(_run_repo(st))], wt)
         _rmtree_owned(_clone_git_dir(wt))
     try:
         await _off_loop(remove)
@@ -79784,14 +79769,26 @@ async def _kept_teardown(repo: Path, wt: Path) -> None:
     thread*): a tree remade at the path installs afresh (`_forget_installs`,
     which drops its `_KEPT_TREES`/`_KEPT_INSTALLS` entries too). Absent ones
     are the idempotent case."""
-    def remove() -> None:
-        subprocess.run(["git", "--git-dir", str(repo), "worktree", "remove",
-                        "--force", str(wt)], capture_output=True, check=False)
-        _rmtree_owned(wt)
     try:
-        await _off_loop(remove)
+        await _off_loop(_remove_worktree, ["--git-dir", str(repo)], wt)
     finally:
         _forget_installs(wt)    # after the removal, cancelled or not
+
+
+def _remove_worktree(at: list[str], wt: Path) -> None:
+    """Remove the tree `wt` of the run repository `git <at>` names: its
+    directory first (`_rmtree_owned`, write bits restored, so a read-only
+    directory or a nested repository goes too), then its registration (`git
+    worktree remove --force`, which drops a directory that is gone without
+    reading anything of it). The other order reads the tree's `.git`, and
+    one that is gone (a move that stopped after removing it, a worker that
+    deleted it) is refused, leaving the registration that stops the next
+    `git worktree add` at the path (DESIGN §6 *A tree is removed by its
+    directory first, then its registration*). An absent tree is the
+    idempotent case."""
+    _rmtree_owned(wt)
+    subprocess.run(["git", *at, "worktree", "remove", "--force", str(wt)],
+                   capture_output=True, check=False)
 
 
 async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,
@@ -82059,9 +82056,7 @@ async def _acceptance_tree(st: "State", caps: dict, rev: str, name: str,
     log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
 
     def _remove() -> None:
-        subprocess.run(["git", "--git-dir", str(_run_repo(st)), "worktree", "remove",
-                        "--force", str(wt)], capture_output=True, check=False)
-        _rmtree_owned(wt)
+        _remove_worktree(["--git-dir", str(_run_repo(st))], wt)
 
     async def _teardown() -> None:
         # Removed off the loop, its records dropped on it (DESIGN §14

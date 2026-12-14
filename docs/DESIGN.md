@@ -9323,6 +9323,23 @@ The rule generalises: any git verb that acts on the whole repository rather
 than on this run's own refs and worktrees is out of bounds from inside a
 container.
 
+**A tree is removed by its directory first, then its registration.** `git
+worktree remove` reads the tree it removes: one whose `.git` is gone (a
+view move that stopped after removing it to remake it, a worker that
+deleted it) is refused ("validation failed"), and the directory leerie then
+deletes leaves the registration behind, so the next `git worktree add` at
+that path fails as "a missing but already registered worktree" — a kept
+tree that can never be made again (#1200: a refused move of a measurement
+pool tree stopped the run; of the evaluation tree, it left the held-out
+sets with no evidence). Removed the other way round, git drops the
+registration of a directory that is gone without reading anything of it,
+whatever the tree held. Every removal of one tree of a run's repository
+goes through that one order. The removals that sweep a run's trees — a
+subtask tree's reset and prune, the abnormal-exit cleanup, `cleanup.sh` —
+remove the registration first but then prune the run's own stale
+registrations (scoped, as above), and `new-worktree.sh` prunes them before
+it makes a tree; either reaches the same end.
+
 **Ignores are per checkout.** A file is part of that shared state too:
 `info/exclude` lives in the common dir, so `git rev-parse --git-path
 info/exclude` in a linked worktree names the common exclude file — the
