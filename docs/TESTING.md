@@ -16803,6 +16803,58 @@ test at all.
   gone fails, and every named test must exist and not only read leerie's
   source. A new §6 heading needs its row here.
 
+## Measurement reuse and test-selection guards break red (#1197)
+
+Regression coverage for mode 4 (needless tests): guards whose deliberate
+break left every executing test green, or that no test ran in-process. One
+file, `tests/test_mode4_reuse_guards.py` (44 tests), executes each and
+asserts values; each guard was broken on purpose in
+`orchestrator/leerie.py` and the file went red, and green again with the
+break reverted (the mutations are in the commit message).
+
+- `_ci_round_regressions`: a round whose commit is its start runs no merge
+  check (`{}`, `_ci_measure` never called); one that moved measures once.
+  Real git and real checks (`tests/test_ci_parity.py`'s `env`).
+- `_install_provider_tips` / `_record_view_install`: in a run of several
+  repositories a kept tree's install key carries the provider tips its
+  install was made at, read now only without a record, and its
+  `_KEYED_INPUTS` entry holds them — so a provider that moved after the
+  install rebuilds the tree (`inputs_changed`) and one that did not moves it.
+  Real git and the real `_install_keys`.
+- `_derive_test_files_scoped`: every runner of `_RUNNER_DIRECT_SELECTORS`
+  derives its direct form with only two words changed; two runners named, a
+  selector hit inside another quoted word, and a selector named twice derive
+  nothing. The last is refused both by `after.count(affected) != 1` and by
+  the rescan: breaking either alone leaves it refused, so it is red only
+  with both broken.
+- `_measurement_budget`: a finished run's scaled time, or a floor, over the
+  ceiling gives the ceiling.
+- `_whole_axis_breadth`, in-process (its callers run in the hook process): a
+  table over a fed or shell-built selection, the bound
+  (`WHOLE_AXIS_SELECTION_MAX` and one over), the test-axis filter, a glob, a
+  directory, the root, an absolute path under the directory, no directory,
+  and a real git listing.
+- `_render_scoped` / `_acceptance_cmd` / `resolve_test_files_scoped`: the
+  `{test_packages}` and `{test_targets}` forms over synthetic paths, the
+  `-run` selection of a Go file's own test functions (none: no command), a
+  non-test or non-integration file refused, an unknown placeholder refused,
+  a declared `test_files_scoped` used as written and a declared
+  `test_scoped` through its derived direct form.
+- `_process_constraints`: a kept test-selection limit forbids every
+  repository's canonical test command whole, and exempts one the task
+  prescribes.
+
+Already guarded, measured rather than duplicated: `_ci_run_unmeasured`'s
+"timed out", "no exit code" and "killed by the container's limits" each turn
+`tests/test_ci_unmeasured_is_no_verdict.py::test_what_gives_no_measurement`
+red; and of the kept installs (`_persist_kept_install`, `_load_kept_install`,
+`_drop_kept_install_record`, `_kept_tree_names`, `_kept_teardown`,
+`_kept_install_moved`, `_record_view_install`) twelve one-line breaks each
+turn `tests/test_kept_tree_survives_resume.py`, `tests/test_view_moves.py`,
+`tests/test_eval_tree_reuse.py`, `tests/test_per_repo_measurement.py` or
+`tests/test_falsifier_checkout_reuse.py` red — an unchanged install reused, a
+changed install input and a changed toolchain not.
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
