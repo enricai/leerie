@@ -8272,6 +8272,14 @@ branch or a run whose required items final detection did not read on the
 tree that ships, an AST pin that it is the only writer of `outcome`, the
 empty-branch `_finish_no_work_run` exit, and an execution of
 `phase_finalize` recording the outcome in `run.json`).
+Its `test_a_recorded_held_out_residual_keeps_the_run_from_done` (#1204) drives
+`_decide_outcome` with a residual built by `_acceptance_residual_of` and a
+fully measured final verdict, so the residual is the only blocker: it alone
+keeps the run from `done`/`no_work`, the outcome states the final verdict's
+own failing count over the residual's, and a set typed broken is left out
+of the residual's count. Mutations: the residual fallback removed (4 of 8
+rows red), the residual always overriding the final count (2 red), the
+residual read without `_acceptance_residual_unbroken` (4 red).
 `tests/test_delivery_judge_uninspected.py` and
 `tests/test_record_worker_only.py` pin the re-drive's re-check marking an
 item no sample read `not_inspected`, and a worker-only met not.

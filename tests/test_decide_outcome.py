@@ -233,3 +233,55 @@ def test_residual_solution_defects_are_unconverged(leerie, st):
         "1 solution defect(s) the final conformance left unfixed after its "
         "last round (0 of them driven by the delivery re-drive, none "
         "re-verified): [unhandled_path] src/x.ts:8: late results"]
+
+
+def _heldout_sets(broken: tuple[int, ...]) -> list[dict]:
+    return [{"index": i, "files": [f"t{i}.py"],
+             "cases": {f"t{i}.py": [f"c{i}"]},
+             **({"broken": True} if i in broken else {})} for i in range(4)]
+
+
+def _heldout_results(failing: tuple[int, ...]) -> list[dict]:
+    return [{"index": i, "passed": i not in failing,
+             "failing_files": [f"t{i}.py"] if i in failing else []}
+            for i in range(4)]
+
+
+# (final verdict's failing sets, residual's failing sets, broken sets, the
+# count the outcome must state — 0 for none).
+@pytest.mark.parametrize("final_fails,residual_fails,broken,count", [
+    # The residual is the only failure: sets a later remeasure did not
+    # re-run still fail, and alone they keep the run from `done`.
+    ((), (0, 1), (), 2),
+    # A fresh failing count on the final verdict is what is stated, not the
+    # older residual's.
+    ((3,), (0, 1, 2), (), 1),
+    # A set the audit typed broken is not unfinished work (DESIGN §8 *A set
+    # typed broken is not handed on*): left out of the residual when it is
+    # read.
+    ((), (0, 1), (0, 1), 0),
+    ((), (0, 1), (0,), 1),
+], ids=["residual_only", "final_count_wins", "residual_all_broken",
+        "residual_partly_broken"])
+@pytest.mark.parametrize("any_commits", [True, False])
+def test_a_recorded_held_out_residual_keeps_the_run_from_done(
+        leerie, st, final_fails, residual_fails, broken, count, any_commits):
+    """A held-out residual — failing sets the final verdict holds no fresh
+    failure for — is unfinished work: the run is never `done` (or
+    `no_work`) while one is recorded (DESIGN §6 *The run outcome is decided
+    once*; #1204). The residual is the real producer's
+    (`_acceptance_residual_of`), and the final verdict is fully measured, so
+    no unmeasured set blocks `done` in its place."""
+    sets = _heldout_sets(broken)
+    residual = leerie._acceptance_residual_of(
+        _heldout_results(residual_fails), sets)
+    assert residual["failing_sets"] == len(residual_fails)
+    st.data["acceptance"] = {"sets": sets, "gate": {
+        "final": _heldout_results(final_fails), "residual": residual}}
+    outcome = leerie._decide_outcome(st, any_commits=any_commits)
+    want = [f"{count} held-out acceptance set(s) still fail"] if count else []
+    assert st.data["outcome_reasons"] == want
+    expected = ("unconverged" if count
+                else "done" if any_commits else "no_work")
+    assert outcome == expected
+    assert _run_json(st)["outcome"] == expected
