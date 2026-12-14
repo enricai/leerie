@@ -60,6 +60,9 @@ profile leerie-container flags=(attach_disconnected,mediate_deleted) {
   # The run layer over the host's toolchains (layer_mounts): read-only for
   # every confined process of a run, the setup hook's writable.
   mount fstype=overlay overlay -> /leerie-toolchains/mise/,
+  # The toolchain's programs on the system path (DESIGN §6 *Every confined
+  # process has its own home*, 5): a read-only layer of links.
+  mount fstype=overlay overlay -> /usr/bin/,
   mount fstype=tmpfs options=(rw, nosuid, nodev) tmpfs -> /tmp/.leerie-home/,
   # Every other mount made read-only.
   remount /,

@@ -124,10 +124,19 @@ def test_every_later_kind_reads_the_published_layer(leerie, run, homes,
     rl = _publish(run["run_dir"])
     g = leerie._measurement_grants(_st(run), _view(run),
                                    getattr(leerie, kind))
-    assert _layers(g) == ((str(mise.resolve()), str(rl / "mise")),)
     # Beneath any tree home layer, above the toolchain home layer.
     assert _home(g).lowers[-2:] == (str(rl / "home"), str(layer.resolve()))
-    assert _uppers(g) == ()
+    toolchain = [o for o in g.overlays if o.target == str(mise.resolve())]
+    assert [o.lowers for o in toolchain] == [(str(rl / "mise"),)]
+    if kind == "MEASURE_KIND":
+        assert _layers(g) == ((str(mise.resolve()), str(rl / "mise")),)
+        assert _uppers(g) == ()
+    else:
+        # The install writes the tree layer above the run layer (DESIGN §6
+        # *Every confined process has its own home*, 4).
+        tree = leerie._tree_layer(_view(run))
+        assert _uppers(g) == ((str(mise.resolve()),
+                               str(tree / leerie.RUN_LAYER_MISE)),)
 
 
 def test_a_worker_reads_the_published_layer(leerie, run, homes):

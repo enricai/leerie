@@ -8301,7 +8301,7 @@ def _git_hooks_on(env: Mapping[str, str]) -> dict[str, str]:
 # (classic and berry), bun, corepack, pip, uv, poetry, go, bundler,
 # composer, dotnet. What an install keeps beneath `~` (pip's `--user`
 # packages, cargo's crates, pipenv's environments, the .NET CLI and bundler
-# homes) is no store: it is the tree home layer's (`_tree_home_layer`; DESIGN
+# homes) is no store: it is the tree layer's (`_tree_layer`; DESIGN
 # §6 *Every confined process has its own home*).
 _STORE_VARS: dict[str, str] = {
     "npm_config_store_dir": "pnpm-store",
@@ -8352,15 +8352,15 @@ def _with_pnpm_spellings(env: MutableMapping[str, str]) -> None:
 
 
 # The stores of one tree, one set per tree (DESIGN §6 *Every confined
-# process has its own home*, 5): what the tree's builds and tests write as
+# process has its own home*, 6): what the tree's builds and tests write as
 # they run and the next command reads (uv's install of the project, Go's
-# build cache, NuGet's restore, pnpm's metadata cache), bundler's path
-# (whose default is the toolchain's gem directory) and the browsers a
+# build cache, NuGet's restore, pnpm's metadata cache) and the browsers a
 # browser suite downloads. Two trees no worker writes never share them, and
 # a view whose tip moves starts them empty. What an install keeps beneath `~`
-# is the tree home layer's (`_tree_home_layer`), not a store's. Set, for every command leerie
-# runs in a tree under `<run-dir>/worktrees/` that no worker writes, to
-# `<run-dir>/worktrees/.stores/tree-stores/<tree>/<name>` (`_tree_store_env`);
+# is the tree layer's (`_tree_layer`), not a store's. Set, for every
+# command leerie runs in a tree under `<run-dir>/worktrees/` that no worker
+# writes, to `<run-dir>/worktrees/.stores/tree-stores/<tree>/<name>`
+# (`_tree_store_env`);
 # in a tree a worker writes, to that side's worker cache set, as every other
 # store is there (DESIGN §6 *A tree's stores are the tree's, whoever writes
 # it*).
@@ -8689,7 +8689,6 @@ def _visible_keyed_stores(cwd: str | Path | None) -> dict[str, Path]:
     return {}
 
 
-TREE_HOME_NAME = "home"
 # Where a linked tree's out-of-tree link files lie, in its own stores
 # (`_apply_links`).
 LINK_SCRATCH_NAME = "link"
@@ -8706,15 +8705,15 @@ def _home_work(upper: Path) -> Path:
     return upper.with_name(upper.name + ".work")
 
 
-def _tree_home_layer(cwd: str | Path | None) -> Path | None:
-    """The tree home layer of the run tree `cwd` lies in (DESIGN §6 *Every
-    confined process has its own home*, 4): `<run-dir>/worktrees/.stores/
-    tree-stores/<tree>/home`, beside that tree's stores and discarded with
-    them; None outside every run tree. The install kind writes it as its
-    home's upper; every other command in the tree reads it beneath its own
-    home."""
+def _tree_layer(cwd: str | Path | None) -> Path | None:
+    """The tree layer of the run tree `cwd` lies in (DESIGN §6 *Every
+    confined process has its own home*, 4): that tree's stores directory,
+    `<run-dir>/worktrees/.stores/tree-stores/<tree>`, which holds the run
+    layer's two parts one level down, `RUN_LAYER_HOME` and `RUN_LAYER_MISE`,
+    and is discarded with the stores; None outside every run tree. The
+    install kind writes both; every other command in the tree reads them."""
     found = _tree_stores_dir(cwd)
-    return None if found is None else found[1] / TREE_HOME_NAME
+    return None if found is None else found[1]
 
 
 def _granted_tree_stores(grants: "WorkerGrants | None",
@@ -31459,19 +31458,113 @@ def _mise_data_dir() -> Path:
                                  / "mise"))
 
 
-def _run_layer_reads(run_dir: str | Path, own_home: str
-                     ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]]:
-    """What a confined process of the run reads of the run layer: its home
-    part as a home layer (with a home of its own), and its `MISE_DATA_DIR`
-    part as a read-only overlay on that directory. Empty until the hook's
-    layer is published."""
-    layer = Path(run_dir) / RUN_LAYER_NAME
-    if not layer.is_dir():
+def _layer_reads(layer: Path | None, own_home: str
+                 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What a reader takes of a layer — the run layer, or a tree layer
+    (`_tree_layer`), the same shape one level down: its `RUN_LAYER_HOME`
+    part as a home layer (with a home of its own), and its `RUN_LAYER_MISE`
+    part as a layer of the read-only overlay on `MISE_DATA_DIR`; each only
+    where it is a directory (DESIGN §6 *The setup hook writes the run
+    layer*, 2; *Every confined process has its own home*, 4)."""
+    if layer is None:
         return (), ()
     home = layer / RUN_LAYER_HOME
     mise = layer / RUN_LAYER_MISE
     return ((str(home),) if own_home and home.is_dir() else (),
-            ((str(_mise_data_dir()), str(mise)),) if mise.is_dir() else ())
+            (str(mise),) if mise.is_dir() else ())
+
+
+def _layer_upper(upper: Path, run_dir: Path) -> str:
+    """`upper` made, with its overlay work directory beside it, each 0700
+    (`_mkdir_private`): a layer's part a writer's overlay writes."""
+    _mkdir_private(upper, run_dir)
+    _mkdir_private(_home_work(upper), run_dir)
+    return str(upper)
+
+
+# DESIGN §6 *Every confined process has its own home*, 5: the system
+# directory a command's toolchain programs are linked into, the one every
+# system `PATH` names; the system directories a program already on one of
+# them is found in, and so is never linked; and where, beneath the run
+# directory (no grant names it), the links are.
+SYSTEM_BIN_DIR = "/usr/bin"
+SYSTEM_PATH_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin",
+                    "/usr/bin", "/sbin", "/bin")
+PATH_LINKS_NAME = "path-links"
+
+
+def _bin_paths(st: "State", tree: Path) -> list[str]:
+    """The directories mise puts the resolved versions' programs in, as the
+    provision of `tree`'s repository recorded them (`mise bin-paths`)."""
+    prov = ((((st.data.get("repos") or {}).get(_tree_alias(tree)) or {})
+             .get("provision")) if _multi_repo()
+            else st.data.get("provision")) or {}
+    return [d for d in prov.get("bin_paths") or [] if os.path.isabs(d)]
+
+
+def _system_path_links(run_dir: Path, bin_paths: Sequence[str],
+                       mise_layers: Sequence[str], root: Path) -> str:
+    """A directory of links, one per program in `bin_paths` as a command
+    sees it — each directory beneath `MISE_DATA_DIR` read through
+    `mise_layers` (the first on top; a whiteout hides a name beneath it),
+    then itself — the first directory naming a program winning, as on
+    `PATH`, and none for a program the command's `root` already has on a
+    system directory (`SYSTEM_PATH_DIRS`); each link the program's absolute
+    path, never a copy, so an interpreter finds its own prefix (DESIGN §6
+    *Every confined process has its own home*, 5). "" when there is none.
+    Named by its links beneath `<run-dir>/path-links/` and published whole,
+    so a directory a command holds as a layer is never rewritten."""
+    mise = _mise_data_dir()
+    links: dict[str, str] = {}
+    for d in bin_paths:
+        p = Path(d)
+        views = [Path(m) / p.relative_to(mise) for m in mise_layers
+                 if p.is_relative_to(mise)] + [p]
+        here: dict[str, str | None] = {}
+        for v in views:
+            try:
+                entries = list(os.scandir(v))
+            except OSError:
+                continue
+            for e in entries:
+                if e.name in here:
+                    continue
+                with contextlib.suppress(OSError):
+                    whiteout = stat.S_ISCHR(
+                        e.stat(follow_symlinks=False).st_mode)
+                    here[e.name] = (
+                        None if whiteout or e.is_dir(follow_symlinks=False)
+                        else f"{d}/{e.name}")
+        for name, target in here.items():
+            if target is not None and not any(
+                    os.path.lexists(root / d.lstrip("/") / name)
+                    for d in SYSTEM_PATH_DIRS):
+                links.setdefault(name, target)
+    if not links:
+        return ""
+    top = run_dir / PATH_LINKS_NAME
+    final = top / hashlib.sha256(json.dumps(
+        sorted(links.items())).encode()).hexdigest()[:16]
+    if final.is_dir():
+        return str(final)
+    _mkdir_private(top, run_dir)
+    made = Path(tempfile.mkdtemp(prefix=f".{final.name}.", dir=top))
+    for name, target in links.items():
+        os.symlink(target, made / name)
+    try:
+        os.rename(made, final)
+    except OSError:
+        # Another grant published the same links first.
+        shutil.rmtree(made)
+    return str(final)
+
+
+def _run_layer_reads(run_dir: str | Path, own_home: str
+                     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """`_layer_reads` of the run layer: empty until the hook's layer is
+    published."""
+    layer = Path(run_dir) / RUN_LAYER_NAME
+    return _layer_reads(layer if layer.is_dir() else None, own_home)
 
 
 _OVERLAY_OPAQUE_XATTR = "user.overlay.opaque"
@@ -32542,15 +32635,15 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
     own_home = _confined_home(env)
     layer = _toolchain_home()
     layers = (layer,) if own_home and layer else ()
-    # What the run's setup hook wrote, beneath the home and `MISE_DATA_DIR`
-    # (DESIGN §6 *The setup hook writes the run layer*, 2).
+    # What the run's setup hook wrote, and in a tree leerie installed for
+    # what that install wrote, beneath the home and `MISE_DATA_DIR`, the
+    # tree's above the run's (DESIGN §6 *The setup hook writes the run
+    # layer*, 2; *Every confined process has its own home*, 4).
     run_home, run_mise = _run_layer_reads(run_dir, own_home)
-    layers = (*run_home, *layers)
-    # A tree leerie installed for: the worker reads what that install kept
-    # beneath `~` (DESIGN §6 *Every confined process has its own home*, 4).
-    tree_home = _tree_home_layer(cwd_r) if tree_stores is not None else None
-    if own_home and tree_home is not None and tree_home.is_dir():
-        layers = (str(tree_home), *layers)
+    tree_home, tree_mise = _layer_reads(
+        _tree_layer(cwd_r) if tree_stores is not None else None, own_home)
+    layers = (*tree_home, *run_home, *layers)
+    others = [Overlay(str(_mise_data_dir()), (*tree_mise, *run_mise))]
     outside = _reads_outside(state_root, tmp=False)
     ro_paths = _apart(ro, state_root)
     git_dir = ""
@@ -32565,13 +32658,13 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
             ro_paths = _without(ro_paths, d)
         if reader_repo is not None:
             rr = Path(reader_repo).resolve()
-            run_mise = (*run_mise, (str(cwd_r), str(rr / "view")))
+            others.append(Overlay(str(cwd_r), (str(rr / "view"),)))
             git_dir = str(rr / "repo")
     return WorkerGrants(
         tuple(dict.fromkeys(_apart(rw, state_root))),
         tuple(dict.fromkeys(outside + ro_paths)),
         egress=True, link=str(_run_worktrees(run_dir)),
-        overlays=_grant_overlays(own_home, layers, layers=run_mise),
+        overlays=_grant_overlays(own_home, layers, others=tuple(others)),
         git_dir=git_dir)
 
 
@@ -32661,16 +32754,14 @@ def _shim_refusals(what: str) -> Iterator[int]:
 
 
 def _grant_overlays(home: str, lowers: tuple[str, ...], upper: str = "",
-                    layers: tuple[tuple[str, str], ...] = (),
-                    layer_uppers: tuple[tuple[str, str], ...] = (),
+                    others: tuple[Overlay, ...] = (),
                     base: str = "") -> tuple[Overlay, ...]:
     """A grant's overlays: the home first (none when `home` is empty; its
-    bottom layer `base` when given), then each read-only `(DIR, LAYER)` and
-    each writable `(DIR, UPPER)`."""
+    bottom layer `base` when given), then `others`, each skipped when it
+    has neither a lower nor an upper (an overlay of nothing)."""
     return (((Overlay(home, lowers, upper, home=True, base=base),)
              if home else ())
-            + tuple(Overlay(d, (layer,)) for d, layer in layers)
-            + tuple(Overlay(d, upper=u) for d, u in layer_uppers))
+            + tuple(o for o in others if o.lowers or o.upper))
 
 
 def _overlay_argv(grants: WorkerGrants) -> list[str]:
@@ -32803,15 +32894,11 @@ TOOLCHAIN_KIND = "toolchain"
 MISE_CACHE_NAME = "cache"
 # Every install leerie runs on a repository's code (a recipe's `install`
 # entries, CI parity's prerequisites, `_install_settles`): a measurement's
-# grant, whose home keeps what the install writes beneath it
-# (`TREE_HOME_WRITERS`; DESIGN §6 *An install reaches its inputs*).
+# grant that writes the tree layer, its home and the toolchain's directory
+# (`_tree_layer`; DESIGN §6 *Every confined process has its own home*, 4).
 INSTALL_KIND = "install"
 MEASUREMENT_KINDS = (MEASURE_KIND, INSTALL_KIND, SETUP_HOOK_KIND,
                      TOOLCHAIN_KIND)
-# The kind that writes a run tree's home layer (DESIGN §6 *Every confined
-# process has its own home*, 4): an install's writes beneath `~` are kept for
-# the tree's later commands; every other kind only reads the layer.
-TREE_HOME_WRITERS = frozenset({INSTALL_KIND})
 MEASURE_DIRNAME = "measure"
 # Where `_tree_store_env` puts a run tree's own installer stores.
 TREE_STORES_DIRNAME = "tree-stores"
@@ -32869,7 +32956,8 @@ def _measure_private() -> tuple[str, ...]:
     logs = [LOGS_DIRNAME, *(f"{LOGS_DIRNAME}.{a}" for a in _repo_aliases()
                             if _multi_repo())]
     return ("state.json", *acceptance, *logs, WORKERS_DIR, "tmp",
-            *per_repo, MEASURE_DIRNAME, RUN_LAYER_NAME, RUN_LAYER_NEW_NAME)
+            *per_repo, MEASURE_DIRNAME, RUN_LAYER_NAME, RUN_LAYER_NEW_NAME,
+            PATH_LINKS_NAME)
 
 
 def _use_run_tmp(st: "State") -> Path:
@@ -33589,7 +33677,12 @@ def _measurement_grants(st: "State", tree: str | Path,
     overrides and everything outside the state root. `extra_reads`, planning
     trees and peer views of this run, are read, never written
     (`_extra_view_reads`).
-    `INSTALL_KIND` is `MEASURE_KIND` whose home keeps what it writes.
+    `INSTALL_KIND` is `MEASURE_KIND` that writes the tree layer
+    (`_tree_layer`): its home and `MISE_DATA_DIR`, each through an overlay
+    whose upper is that layer's part; every other kind but the toolchain
+    kind reads both parts above the run layer's (DESIGN §6 *Every confined
+    process has its own home*, 4), and has the toolchain's programs linked
+    into `SYSTEM_BIN_DIR` (`_system_path_links`, 5).
     Every kind reaches the outside through the egress proxy (DESIGN §6
     *A measurement reaches its inputs too*).
     `SETUP_HOOK_KIND` also writes `MISE_DATA_DIR` and its home, each
@@ -33635,7 +33728,7 @@ def _measurement_grants(st: "State", tree: str | Path,
     stores = _tree_cache(t) or _stores_home(run_dir) / RUN_STORES_DIRNAME
     _mkdir_private(stores, run_dir)
     rw: list[str] = list(_WORKER_DEVICES) + [str(t), str(own), str(stores)]
-    tree_home: Path | None = None
+    tree_layer: Path | None = None
     if t.parent == (_run_worktrees(run_dir, _tree_alias(t))).resolve():
         # The tree's own stores (`_tree_store_env`), which no other tree
         # reads.
@@ -33643,7 +33736,7 @@ def _measurement_grants(st: "State", tree: str | Path,
                        / TREE_STORES_DIRNAME / t.name)
         _mkdir_private(tree_stores, run_dir)
         rw.append(str(tree_stores))
-        tree_home = tree_stores / TREE_HOME_NAME
+        tree_layer = tree_stores
     # Leerie's install (the AST scripts) and the home, named as a worker's
     # are: `/tmp` is not in the reads outside the state root, and either
     # may lie beneath it.
@@ -33654,7 +33747,8 @@ def _measurement_grants(st: "State", tree: str | Path,
         ro.append(home)
     mise_cache: Path | None = None
     layer = _toolchain_home()
-    layer_uppers: tuple[tuple[str, str], ...] = ()
+    mise_dir = _mise_data_dir()
+    mise_upper = ""
     new_layer = run_dir / RUN_LAYER_NEW_NAME
     if kind in (SETUP_HOOK_KIND, TOOLCHAIN_KIND):
         tools = [_mise_data_dir()]
@@ -33679,10 +33773,8 @@ def _measurement_grants(st: "State", tree: str | Path,
                 # The hook writes the host's toolchains never: its writes
                 # there land in the run layer it makes, an overlay the
                 # shim mounts and grants (`--overlay ... --upper`).
-                upper = new_layer / RUN_LAYER_MISE
-                _mkdir_private(upper, run_dir)
-                _mkdir_private(_home_work(upper), run_dir)
-                layer_uppers = ((str(d), str(upper)),)
+                mise_upper = _layer_upper(new_layer / RUN_LAYER_MISE,
+                                          run_dir)
     mise_state = own / "mise-state"
     if kind == TOOLCHAIN_KIND:
         # mise keeps its trust records here: emptied, it trusts no
@@ -33712,25 +33804,38 @@ def _measurement_grants(st: "State", tree: str | Path,
     run_home, run_mise = ((), ()) if kind in (
         SETUP_HOOK_KIND, TOOLCHAIN_KIND) else _run_layer_reads(run_dir,
                                                                own_home)
-    layers = (*run_home, *layers)
     if kind == SETUP_HOOK_KIND and own_home:
         # What the hook writes beneath `~` is its run's (DESIGN §6 *The
         # setup hook writes the run layer*): its home's upper is the run
         # layer being made, kept after it.
-        hook_home = new_layer / RUN_LAYER_HOME
-        _mkdir_private(hook_home, run_dir)
-        _mkdir_private(_home_work(hook_home), run_dir)
-        upper = str(hook_home)
-    if own_home and tree_home is not None and kind != TOOLCHAIN_KIND:
-        # The tree home layer (DESIGN §6 *Every confined process has its own
-        # home*, 4): the install keeps what it writes beneath `~` there;
-        # every other command in the tree reads it beneath its own home.
-        if kind in TREE_HOME_WRITERS:
-            _mkdir_private(tree_home, run_dir)
-            _mkdir_private(_home_work(tree_home), run_dir)
-            upper = str(tree_home)
-        elif tree_home.is_dir():
-            layers = (str(tree_home), *layers)
+        upper = _layer_upper(new_layer / RUN_LAYER_HOME, run_dir)
+    # The tree layer, the run layer one level down (DESIGN §6 *Every
+    # confined process has its own home*, 4): the install writes its home
+    # and the toolchain's own directory through it, so a package manager
+    # installs where the interpreter looks, whatever `HOME` a later process
+    # sets; every other command in the tree reads both, above the run's.
+    tree_home: tuple[str, ...] = ()
+    tree_mise: tuple[str, ...] = ()
+    if tree_layer is not None and kind != TOOLCHAIN_KIND:
+        if kind == INSTALL_KIND:
+            if own_home:
+                upper = _layer_upper(tree_layer / RUN_LAYER_HOME, run_dir)
+            if not mise_dir.is_relative_to(state_root):
+                mise_upper = _layer_upper(tree_layer / RUN_LAYER_MISE,
+                                          run_dir)
+        else:
+            tree_home, tree_mise = _layer_reads(tree_layer, own_home)
+    layers = (*tree_home, *run_home, *layers)
+    others = [Overlay(str(mise_dir), (*tree_mise, *run_mise), mise_upper)]
+    if kind != TOOLCHAIN_KIND:
+        # The toolchain's programs on the system path too (DESIGN §6 *Every
+        # confined process has its own home*, 5), as the command sees them.
+        links = _system_path_links(
+            run_dir, _bin_paths(st, t),
+            ((mise_upper,) if mise_upper else ()) + tree_mise + run_mise,
+            Path(_worker_root() or "/"))
+        if links:
+            others.append(Overlay(SYSTEM_BIN_DIR, (links,)))
     if kind == TOOLCHAIN_KIND:
         # A toolchain is the host's, a store one run's: the install sees no
         # store, and reads no layer it writes.
@@ -33754,8 +33859,8 @@ def _measurement_grants(st: "State", tree: str | Path,
                             + _apart(ro, state_root))),
         tuple(env.items()), egress=True,
         link=str(_run_worktrees(run_dir.resolve())), drop=drop,
-        overlays=_grant_overlays(own_home, layers, upper, run_mise,
-                                 layer_uppers, base=_command_home()))
+        overlays=_grant_overlays(own_home, layers, upper, tuple(others),
+                                 base=_command_home()))
 
 
 def _heldout_grants(st: "State", tree: str | Path) -> WorkerGrants:
@@ -61797,15 +61902,16 @@ async def _apply_cargo_patches(
         reads: list[Path], unlinked: set[str], *, log_path: Path,
         verbosity: str) -> int:
     """Write `patches` (each link with its rendered patch) as the Cargo
-    config of the tree `root`'s home layer (`_tree_home_layer`: every
-    command in the tree reads it beneath its home, and it lies outside the
-    tree) — an empty config when there are none — then read from `cargo
+    config of the home part (`RUN_LAYER_HOME`) of the tree `root`'s tree
+    layer (`_tree_layer`: every command in the tree reads it beneath its
+    home, and it lies outside the tree) — an empty config when there are
+    none — then read from `cargo
     metadata`, in each link's own consumer directory, whether its crate
     resolves to its provider: a consumer lock pinning another version keeps
     the registry's, and that provider is added to `unlinked`
     (`_note_unlinked`). Returns how many patches were not taken."""
     run_dir = _run_dir_of(st)
-    home = _tree_home_layer(root)
+    home = _tree_layer(root) / RUN_LAYER_HOME
     ls = _link_step()
     _write_beneath(run_dir, home / ".cargo" / "config.toml",
                    ls.cargo_config([p for _l, p in patches]).encode(),

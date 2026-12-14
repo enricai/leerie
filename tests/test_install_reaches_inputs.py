@@ -248,8 +248,10 @@ def test_nothing_but_an_install_uses_the_install_kind():
     users = {fn.name for fn in _functions(tree)
              if _names(fn, "INSTALL_KIND")}
     # `_measurement_grants` accepts it through `MEASUREMENT_KINDS`, a
-    # module constant; no function names it but an install's.
-    assert users == set(_install_runners(tree))
+    # module constant, and is the grant builder that decides what the kind
+    # writes (the tree layer, DESIGN §6 *Every confined process has its own
+    # home*, 4); no other function names it but an install's.
+    assert users - {"_measurement_grants"} == set(_install_runners(tree))
 
 
 def test_the_rule_flags_an_install_without_the_kind():

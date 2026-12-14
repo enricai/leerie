@@ -12954,6 +12954,24 @@ never in the real home, and is absent from another tree.
 `tests/test_worker_sees_tree_install.py` runs, where isolation works, a script
 leerie's install put in `~/.local/bin` from the falsifier's confined process.
 `tests/test_user_scripts_on_path.py` is removed with `_with_user_scripts`.
+The tree layer has the run layer's shape, and the toolchain's programs are on
+the system path (DESIGN §6 *Every confined process has its own home*, 4 and
+5; #1183): `tests/test_install_reaches_every_process.py` pins the install
+kind's overlay on `MISE_DATA_DIR` (lower the run layer's `mise`, upper the
+tree layer's), every other kind's read of it above the run layer's, a
+worker's in an installed tree, none for the toolchain kind or another tree;
+`_system_path_links` (the tree layer's program above the directory, the first
+bin path winning, nothing the command's root has on a system directory, a
+whiteout hiding its name, the same links the same directory) and the profile's
+`/usr/bin/` overlay rule; and in the container (LEERIE_TEST_CONTAINER_IMAGE,
+LEERIE_TEST_APPARMOR_PROFILE naming a profile with that rule until the host's
+is reloaded) a real `pip install` of a hand-made wheel into an interpreter in
+`MISE_DATA_DIR` with no user-site fallback, its package and console script in
+the tree layer and the host's toolchains unchanged, imported by a process with
+another `HOME`, and run, with a toolchain program, from `PATH=/usr/bin:/bin`
+while that path's `python3` stays the image's. On origin/main the same
+container test logs "Defaulting to user installation", `No module named
+reachpkg` and `reachtool: not found`.
 
 ## A prompt names only the tools its worker can call
 

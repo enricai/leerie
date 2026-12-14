@@ -5052,11 +5052,10 @@ confinement failure stops the run; it is never a result*).
 | its own home | `$HOME`, as a worker's (*Every confined process has its own home*) | write |
 | the tree's git metadata | for a worktree of the run repository (a view, a helper checkout): `<run-dir>/repo/`; for a worktree of a tree repository: that repository and `<run-dir>/repo/objects/`; for a clone: `<run-dir>/repo/objects/` (its alternates) | read |
 | the run's stores | `<run-dir>/worktrees/.stores/stores/` (`_leerie_stores`): every store variable's run-wide directory (*The stores a view installs from are leerie's*); in a tree a worker writes, that side's worker cache set in its place (`_tree_cache`; *A tree's stores are the tree's, whoever writes it*) | write |
-| the tree's own stores | `<run-dir>/worktrees/.stores/tree-stores/<tree>/` (`_tree_store_env`: uv, bundler's path, NuGet, Go's build cache, pnpm's metadata cache, the Playwright browsers), for a tree under `<run-dir>/worktrees/` (in a tree a worker writes, only
-its `home/`, every store variable there naming the side's cache); its
-`home/` is the tree home layer, the install kind's home upper and every other kind's top lower layer (*Every confined process has its own home*) | write |
+| the tree's own stores | `<run-dir>/worktrees/.stores/tree-stores/<tree>/` (`_tree_store_env`: uv, bundler's path, NuGet, Go's build cache, pnpm's metadata cache, the Playwright browsers), for a tree under `<run-dir>/worktrees/` (in a tree a worker writes, only its `home/` and `mise/`, every store variable there naming the side's cache); its `home/` and `mise/` are the tree layer: the install kind's home upper and its `MISE_DATA_DIR` overlay's upper, every other kind's top lower layer of each (*Every confined process has its own home*, 4) | write |
 | the run's tools file | `<run-dir>/mise-tools.toml` (§6½ *The tools a repository needs are read from it*) | read |
 | outside the state root | everything but `/tmp` and `/dev`, as a worker's | read |
+| the system path's links | `<run-dir>/path-links/<digest>/`, a read-only layer over `/usr/bin`: one link per program of the provision's `bin_paths` the command's root has on no system directory, every kind but the toolchain kind (*Every confined process has its own home*, 5) | read |
 | the run layer | `<run-dir>/run-layer/` once the setup hook has published it: `home/` a lower layer of the home, `mise/` a read-only layer over `MISE_DATA_DIR`, every kind but the toolchain and setup-hook kinds (*The setup hook writes the run layer, never the host's toolchains*) | read |
 | *setup-hook kind* | also `MISE_DATA_DIR` and its home, each an overlay whose upper is `<run-dir>/run-layer.new/` (`mise/`, `home/`); no host directory | write |
 | *toolchain kind* (`mise install`, `mise ls`) | also `MISE_DATA_DIR` and the toolchain home layer `/leerie-toolchains/home`, which is its `HOME`; no store variable in its environment; `mise-state/` emptied first | write |
@@ -5159,23 +5158,23 @@ grant to widen. A fixed `/tmp/<name>` path is not: every command writes
 its own `/tmp` as it would outside leerie.
 
 **The run's stores and the tree's.** The run's stores
-(`<run-dir>/worktrees/.stores/stores/`) are written by every command
-leerie runs in a tree no worker writes, read by no other run (*The stores
-a view installs from are leerie's*), and granted to no worker. In a tree
-a worker writes, leerie's commands write that side's worker cache instead,
-which that side's workers are granted too (*A tree's stores are the
-tree's, whoever writes it*). A tree's own stores
-(`<run-dir>/worktrees/.stores/tree-stores/<tree>/`) are written by that
-tree's commands and read by no other tree; in a tree a worker writes
-leerie puts only the tree home layer and its work directory there. They follow the measurement directory's
-lifetime: a tree made again at the same path starts with them empty
-(`_measure_dir`). A worker is granted its tree's own stores only when
-leerie installed in that tree in this process (`_installed_tree_stores`;
-*A worker started in a tree leerie installed for runs on that tree's
-stores*). A held-out evaluation's grant names the run's stores too, but inside its
-sandbox every write grant is an overlay whose writes vanish with it (*A
-held-out evaluation runs alone*), so nothing it writes there reaches a
-later command.
+(`<run-dir>/worktrees/.stores/stores/`) are written by every command leerie
+runs in a tree no worker writes, read by no other run (*The stores a view
+installs from are leerie's*), and granted to no worker. In a tree a worker
+writes, leerie's commands write that side's worker cache instead, which that
+side's workers are granted too (*A tree's stores are the tree's, whoever
+writes it*). A tree's own stores
+(`<run-dir>/worktrees/.stores/tree-stores/<tree>/`) are written by that tree's
+commands and read by no other tree; in a tree a worker writes leerie puts only
+the tree layer (`home/`, `mise/`) and their work directories there. They
+follow the measurement directory's lifetime: a tree made again at the same
+path starts with them empty (`_measure_dir`). A worker is granted its tree's
+own stores only when leerie installed in that tree in this process
+(`_installed_tree_stores`; *A worker started in a tree leerie installed for
+runs on that tree's stores*). A held-out evaluation's grant names the run's
+stores too, but inside its sandbox every write grant is an overlay whose
+writes vanish with it (*A held-out evaluation runs alone*), so nothing it
+writes there reaches a later command.
 
 **The setup hook is the user's code, run once before any worker.**
 `.leerie-setup.sh` runs in phase 1½, in a throwaway checkout of the
@@ -6433,7 +6432,7 @@ install its tree's.**
    (measured on a real Rust run once its toolchain installed). The shape
    that ends the list is the toolchain layer one level down. Each run tree
    (`<run-dir>/worktrees/<tree>`) has a tree home layer,
-   `<run-dir>/worktrees/.stores/tree-stores/<tree>/home` (`_tree_home_layer`):
+   `<run-dir>/worktrees/.stores/tree-stores/<tree>/home` (`_tree_layer`):
    - the install kind run in that tree has it as its home's upper, on disk
      (`--home-upper`), so whatever the install writes beneath `~` is kept;
    - every other command leerie runs in that tree, and a worker started in
@@ -6452,7 +6451,72 @@ install its tree's.**
    Rust's `cargo` then resolves: mise finds it in `~/.cargo/bin`, the
    toolchain layer's, and the crates a tree's install fetches are in that
    tree's layer.
-5. *What stays redirected, and why.* Each variable that stays moves a write
+
+   *Revised 2026-12-14 (#1183): the tree layer is the run layer one level
+   down.* A home layer reaches only a process whose `HOME` is the
+   command's own. A repository's own suite is free to set another — a test
+   that points `HOME` at a temp directory, a child it runs under a fresh
+   home, leerie's own nested measurement — and every such process read
+   none of what the install kept. With the toolchain's own directory
+   read-only to the install, a language's package manager fell back to its
+   per-user location beneath `~` (pip: "Defaulting to user installation
+   because normal site-packages is not writeable"), so the runner and the
+   project's requirements a CI runner has in its interpreter were, for
+   leerie, only in that home: measured on a Python repository, 100 of one
+   whole-suite pass's 908 failures were a child interpreter's `No module
+   named pytest`, and every one failed alike on the base, so none could
+   settle (#1183). The tree layer therefore has the run layer's shape
+   (*The setup hook writes the run layer*, 1–2), `home/` and `mise/` in the
+   tree's stores (`_tree_layer`):
+   - the install kind writes both: its home's upper is `home/`, and an
+     overlay on `MISE_DATA_DIR` whose upper is `mise/` (beneath it the run
+     layer's `mise/`, then the host's toolchains) makes the toolchain's own
+     directory writable to it, so a package manager installs where the
+     interpreter or runtime itself looks — the interpreter's
+     `site-packages`, the runtime's global prefix — and every process that
+     runs that interpreter finds it, whatever its `HOME`;
+   - every other command leerie runs in that tree, and a worker started in
+     a tree leerie installed for, reads `home/` beneath its home (as above)
+     and `mise/` as the top layer of its read-only overlay on
+     `MISE_DATA_DIR`, above the run layer's.
+   The host's toolchains are never written: what the install puts into the
+   toolchain lands in the tree's layer, discarded with its stores.
+   What a CI runner keeps beneath `~` (cargo's registry, a pipenv
+   environment) stays in `home/`: a CI process that resets `HOME` loses
+   that too, so leerie matches it rather than moving it.
+5. *A toolchain's programs are on the system path too.* *Designed
+   2026-12-14 (#1183).* A toolchain's programs reach a process through
+   mise's shims on the `PATH` leerie hands the command; a repository's
+   test that runs a shell with `PATH=<stub>:/usr/bin:/bin` — the system
+   path, where a CI runner has the tools its image installs — found none,
+   though its own `shutil.which` gate, run on the inherited `PATH`, said
+   the program was there (124 `jq: command not found` failures of that
+   same pass). So every repository command leerie runs but the toolchain
+   install (`_measurement_grants`), when the provision recorded the
+   directories mise puts the resolved versions' programs in (`mise
+   bin-paths`), has a read-only overlay on `/usr/bin` — the one directory
+   every system path names — whose layer is a directory of links, one per
+   program in those directories as the command sees them (the tree
+   layer's, then the run layer's, then the directory itself; the first
+   directory that names a program wins, as on `PATH`), each to its
+   absolute path (`_system_path_links`). A program the command's root
+   already has on a system directory (`/usr/local/sbin`, `/usr/local/bin`,
+   `/usr/sbin`, `/usr/bin`, `/sbin`, `/bin`, in the worker root where the
+   command runs in one) is not linked: the layer only fills what a system
+   path would not find, so no program a system path found before resolves
+   differently — the image's `python3` stays the system one, as a CI
+   runner's does. A link, never a copy: an interpreter finds its own
+   prefix through it. No program is named: whatever the resolved
+   toolchain and the tree's install put in those directories, a pip
+   console script among them, is on the system path. The inherited `PATH`
+   is unchanged (mise's shims come first). The links' directory lies
+   beneath the run directory, which no grant names, and is named by its
+   links, never rewritten while a command holds it as a layer. The
+   overlay needs its rule in the container's AppArmor profile (§6 *What
+   the runtime must allow*). A worker's own shell is not given it: its CLI
+   runs in leerie's root, whose `/usr/bin` is leerie's, and what a worker
+   measures is measured again by leerie's commands, which have it.
+6. *What stays redirected, and why.* Each variable that stays moves a write
    for a reason the tree layer does not cover:
    - the run's package stores and download caches (`_STORE_VARS`), shared by
      every command leerie runs in a tree no worker writes, and each side's
@@ -6466,8 +6530,10 @@ install its tree's.**
      caches results, `dotnet build` restores), and the next command reads
      them; the tree layer is written only by the install, so a build's
      writes there would end with the build;
-   - `BUNDLE_PATH`: bundler's default is the gem directory of the Ruby it
-     runs under, which is the toolchain cache's, never a tree's to write;
+   - `BUNDLE_PATH`: an install's output shared by every tree whose install
+     inputs are the same (§8 *An install's output outside the tree is a
+     store keyed by the install inputs*), which a tree layer, one tree's,
+     cannot be;
    - `PLAYWRIGHT_BROWSERS_PATH`: its default lies beneath `XDG_CACHE_HOME`,
      the tree's private temp directory, which a worker started in the tree
      does not share (DESIGN §8 *A repository's browser suite is a channel
@@ -6483,23 +6549,23 @@ install its tree's.**
    one is added only when a command other than the install writes it and a
    later one reads it, or when it is shared beyond one tree.
 
-**Invariant: no upper outlives its process tree, on any exit path.** The
-upper is a `tmpfs` mounted inside the confined process's own mount
-namespace, and nothing else holds that namespace: the kernel frees it when
-the namespace's last process exits — a normal exit, an error, a timeout's
-kill, `SIGKILL` of the shim, the orchestrator's crash (its children die
-with the container's PID 1) or the container's kill — with no removal
-leerie runs and nothing for a sweep to find. Nothing is kept for debugging
-and no later process reuses one: a re-ask or a resume starts from the
-pristine home again, as it starts with an empty `/tmp`. Tested on the real
-path: leftover mounts and bytes counted after each exit path. The one upper on
-disk is a tree's install's, and that is the tree home layer (4), kept for
-the tree's later commands by design: it lies in the tree's own stores, so it
-goes when the view's tip moves and when the run's process releases the run
-directory (`_release_run_dir` removes `worktrees/.stores`, unless a kept
-tree with a persisted install record is there, §8 *A kept tree's install
-survives a resume*); a crashed
-process's goes when the run directory is next released or pruned.
+**Invariant: no upper outlives its process tree, on any exit path.** The upper
+is a `tmpfs` mounted inside the confined process's own mount namespace, and
+nothing else holds that namespace: the kernel frees it when the namespace's
+last process exits — a normal exit, an error, a timeout's kill, `SIGKILL` of
+the shim, the orchestrator's crash (its children die with the container's PID
+1) or the container's kill — with no removal leerie runs and nothing for a
+sweep to find. Nothing is kept for debugging and no later process reuses one:
+a re-ask or a resume starts from the pristine home again, as it starts with an
+empty `/tmp`. Tested on the real path: leftover mounts and bytes counted after
+each exit path. The one upper on disk is a tree's install's, and that is the
+tree layer's `home/` (4) — beside it its `mise/`, the upper of the install's
+`MISE_DATA_DIR` overlay — kept for the tree's later commands by design: it
+lies in the tree's own stores, so it goes when the view's tip moves and when
+the run's process releases the run directory (`_release_run_dir` removes
+`worktrees/.stores`, unless a kept tree with a persisted install record is
+there, §8 *A kept tree's install survives a resume*); a crashed process's goes
+when the run directory is next released or pruned.
 
 **Invariant: an upper is bounded, and running out is a finding that names
 the process.** The upper's `tmpfs` is mounted with a size
@@ -6632,16 +6698,16 @@ no other run's, reads what it wrote at the path it wrote it.**
    alone holds; it names no host directory and no `~/.local/bin`. A hook's
    `mise install` reuses a toolchain the host already has, and installs
    what it lacks into the run layer.
-2. *Every later confined process of the run reads it.* Every worker and
-   every repository command leerie runs in the run, but the toolchain
-   install, has `run-layer/home` as a lower layer of its own home (beneath
-   a tree home layer, above the toolchain home layer) and a read-only
-   overlay on `MISE_DATA_DIR` whose top layer is `run-layer/mise`
-   (`--layer`): a tool the hook put in `~/.local/bin`, a package `pip
-   install --user` put in the user base, a runtime `mise install` put in
-   `installs/`, each at the path the hook wrote it. Nothing but the hook
-   writes the layer: a reader's `MISE_DATA_DIR` has no upper, and its home's
-   upper is its own.
+2. *Every later confined process of the run reads it.* Every worker and every
+   repository command leerie runs in the run, but the toolchain install, has
+   `run-layer/home` as a lower layer of its own home (beneath a tree home
+   layer, above the toolchain home layer) and a read-only overlay on
+   `MISE_DATA_DIR` with `run-layer/mise` as a layer (beneath a tree layer's
+   `mise/`, *Every confined process has its own home*, 4): a tool the hook put
+   in `~/.local/bin`, a package `pip install --user` put in the user base, a
+   runtime `mise install` put in `installs/`, each at the path the hook wrote
+   it. Nothing but the hook writes the layer: a reader's `MISE_DATA_DIR` has
+   no upper, and its home's upper is its own.
 3. *The toolchain install reads none of it.* A toolchain is the host's
    (§6 *Every confined process has its own home*, 3): `mise install` and
    `mise ls` see the host's `MISE_DATA_DIR` alone and write it, so nothing
