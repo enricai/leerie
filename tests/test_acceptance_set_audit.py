@@ -26,6 +26,7 @@ from tests.test_acceptance_gate import (BUGGY, CONTROL_TEST, DEFECT_TEST,
                                         FIXED, NONDISCRIMINATING, _caps,
                                         _commit_fix, _repo, _st, _staging)
 from tests.conftest import fake_run_dir, fake_state_root
+from tests.conftest import HAS_TREESITTER
 
 MODELS = {"acceptance_writer": "sonnet", "conformer": "sonnet",
           "set_auditor": "sonnet", "surrogate_fixer": "sonnet"}
@@ -1265,3 +1266,29 @@ def test_the_writer_is_promised_a_database_only_when_one_came_up(
     assert checked and checked[0][0] == first["cwd"]
     assert ("REAL DATABASE" in first["user_prompt"]) is present
     assert first["db"] is present and first["db_required"] is present
+
+
+@pytest.mark.skipif(not HAS_TREESITTER, reason="no working tree-sitter parser")
+@pytest.mark.parametrize("rel,text,case,want", [
+    ("pay/pay_test.go",
+     'package pay\n\nfunc TestRounds(t *testing.T) {\n'
+     '\tassert.Equal(t, 2, Round(1.5))\n}\n\n'
+     'func TestTotals(t *testing.T) {\n\tassert.Equal(t,  10, Total(c))\n}\n',
+     "pay/pay_test.go :: TestTotals", "assert.Equal(t, 10, Total(c))"),
+    ("tests/test_pay.py",
+     'def test_rounds():\n    assert round(1.5) == 2\n\n'
+     'def test_totals():\n    assert total(c) ==  10\n',
+     "tests/test_pay.py :: test_totals", "assert total(c) == 10"),
+])
+def test_the_assertion_key_reads_a_case_in_any_language(
+        leerie, tmp_path, rel, text, case, want):
+    """The case is located and its assertions read by the same reader a
+    probe's case is (#1216): a Go case's key is its own assertion, never a
+    sibling's."""
+    p = tmp_path / "s" / rel
+    p.parent.mkdir(parents=True)
+    p.write_text(text)
+    k = leerie._audit_case_key({"dir": str(tmp_path / "s"),
+                                "defect_files": [rel]}, rel, case,
+                               {"files": set(), "aliases": {}})
+    assert k["assertion"] == want

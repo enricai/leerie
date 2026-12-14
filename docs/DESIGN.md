@@ -25026,9 +25026,10 @@ on every PR, a draft (`unconverged`) one included, and from the same
 rollback, and a worker is not asked about it. What does change the outcome is
 measured, not read: the existing tests' base forms (*What an existing test
 pins on the base holds on the tree that ships*, below). Escalation gate (b) of the
-delivery re-drive (`_redrive_weakened_tests`: fewer expect/assert call sites,
-fewer cases, more skips, on the escalated round only) is a separate check
-and is unchanged.
+delivery re-drive (`_redrive_weakened_tests`: fewer assertions, fewer cases,
+more skip markers, on the escalated round only) is a separate check that
+reads the same facts of each file (`_test_file_facts`, below) and voids the
+round.
 
 A rewritten setup lists too. A test can stop testing what it did without one
 assertion string changing: the call that drives the code under test is
@@ -25036,7 +25037,7 @@ replaced, a fixture is reshaped, a `settle:` option dropped. So a file also
 gets a count line, `setup or other lines changed: N removed, M added`, when
 the final tree removes more non-blank, non-comment lines than the removed
 assertions and cases account for (each counted as one line). The count is
-over the file's lines with comments blanked (`_tt_mask`) and each line's
+over the file's lines with comments blanked (`_cs_code`) and each line's
 whitespace collapsed, blank lines dropped, compared as multisets against
 the base: a deleted or added blank line or comment, a reindented or
 reflowed-in-place line and a moved line count nothing, a changed line counts
@@ -25054,19 +25055,40 @@ rounds and passes dishonest ones is worse than a list. The detector itself
 held up: replayed over recorded runs it found real weakenings in 3 of 17
 hand-classified flagged rounds, one of which (run 73751002) had shipped.
 
-What it measures (mechanical, on test source with strings, comments and JS
-regex literals masked): an assertion statement (`expect(`, `assert(`,
-`assert.<m>(`, Python `assert`, `.assert<X>(`, `pytest.raises(`), compared
-whitespace- and trailing-comma-free; a case (`it(`/`test(` by title,
-`def test_*` by name); skip/only/todo/xfail markers; the file. Only a file
-present at the base counts, and only a change that survives to the final
-tree: a change a later commit reverted is not listed.
+What it measures, in any language (`_test_file_facts`): one tree-sitter
+parse of the file in the language its path names, read by node kinds every
+grammar shares, never by a table of languages, frameworks or runners — the
+same reader a probe's case is read with (*A probe's case is read in any
+language*). Which files: a test file by the conventional shapes
+(`_is_test_file`: a `tests`, `test`, `spec` or `__tests__` directory, a
+`test_*.py`, `*_test.*`, `*.test.*` or `*.spec.*` name; a repository's
+`test_file_globs` replaces them). An
+assertion: what *The quoted assertion is one the test framework makes*
+counts as one (`_cs_is_assertion`; `assert x`, `expect(x).toBe(1)`,
+`assert_eq!`, `assertEquals`, `t.Errorf` is not one), its outermost node,
+compared by its tokens — comments dropped, one space only between two word
+characters, a trailing comma dropped — so reformatting reads as the same
+assertion. A case: a call given a title and a body (`it("…", …)`,
+`test "…" do`, `t.Run("…", func …)`) by its title, a definition by its
+declared name (`def test_x`, `func TestX`, a method); a helper definition
+counts too, and is listed when removed. A skip, focus or pending marker: a
+name in code that is `only`, `todo`, `xfail`, `pending`, `ignore(d)`,
+`disabled`, `x`+`it`/`describe`/`test`/`context`/`specify`, or whose words
+name a skip (`it.skip`, `@pytest.mark.skip`, `t.Skip()`, `#[ignore]`,
+`@Disabled`, `markTestSkipped`) — never an object key, a bound name or a
+member read neither called nor declared on (`{skip: 10}`, `button.disabled`).
+A file no grammar is known for has no assertions, cases or markers; its
+lines are still counted. Only a file present at the base counts, and only a
+change that survives to the final tree: a change a later commit reverted is
+not listed.
 
 What it does not do. It does not say which commit or round made a change
 (one comparison, base to final tree). It does not judge: a legitimate update
 and a weakening are listed alike, and so is a known false-positive shape,
 an assertion whose subject moved into a local variable, which reads as one
-removed and one added assertion. It sees only test-shaped paths. It lists at
+removed and one added assertion. An expectation a framework spells as a
+context (`with pytest.raises(…)`) is not an assertion by the shared rule;
+its removal shows in the line count. It sees only test files. It lists at
 most `_TRACKED_TEST_ITEMS_MAX` items per list and `_TRACKED_TEST_FILES_MAX`
 files in state, and `_PR_TRACKED_TEST_SHOWN` entries in the PR, counting
 the rest.
@@ -26128,7 +26150,7 @@ Known limits: a moved text inside a larger literal (a CSS selector) or with
 its case changed (`includes("transferir")`) is not classified, so such a case
 still gets its rounds. JS/TS only: the case's literals and assertions are
 read in any language, but presence in production code is read from JS/TS
-files (`_JS_SRC_EXT`, comments blanked by `_tt_mask`); elsewhere no case
+files (`_JS_SRC_EXT`, comments blanked by `_cs_code`); elsewhere no case
 has a cause.
 
 **Every broken pinned case is judged against the task before anything
@@ -28229,9 +28251,10 @@ classified before a fixing round is spent on it*, below):
   *Identical assertions get one verdict.* Every still-failing set is
   audited before any audit is acted on. Code then reconciles the verdicts
   across sets. It matches failing cases mechanically by their **assertion
-  key**: the normalised `expect(...)` / `assert` statements of the case's
-  own test block in the set file (located by its title or function name),
-  plus its **target**, the repository modules that set file imports. When
+  key**: the normalised assertions of the case's reachable code in the set
+  file, located and read in any language as a probe's case is (*A probe's
+  case is read in any language*), plus its **target**, the repository
+  modules that set file imports. When
   one key is typed `set_defect` in one place and `implementation_gap` in
   another, the verdict that keeps the case wins (`implementation_gap`).
   The `set_defect` finding is withdrawn from its set, so it no longer

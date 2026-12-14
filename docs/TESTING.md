@@ -12200,6 +12200,26 @@ a setup call. Its tmp directory must be outside the checkout: the confined
 pytest run walks up from it, and Landlock refuses the checkout. Benched
 against the TypeScript AST it replaces: on every JS/TS case the suite's
 fixtures held before it (101), the same assertions, statements and literals.
+**A test file's facts are read in any language**
+(`tests/test_tracked_test_report.py`, `tests/test_acceptance_set_audit.py`,
+#1216; DESIGN §8 *Existing tests the run changed are listed in the PR*).
+Over real git, the tracked-test report and escalation gate (b) both read
+`_test_file_facts`: a Go file beside its package, a Rust integration test,
+an RSpec spec, a JUnit class and an ExUnit test each list the exact
+assertion text removed, the case removed and the skip marker added, and
+gate (b) gives `fewer_expect`/`fewer_cases`/`added_skip_only` with their
+counts — on main the report listed nothing for any of them. An object key,
+a bound name and a member read that only look like markers (`{skip: 10}`,
+`const skip`, `button.disabled`) count no skip, while `it.skip` does and
+keeps its case; a reflowed assertion with a comment and a trailing comma
+reads as the same one; a deleted helper under `__tests__/` is a deleted
+test file. The set audit's assertion key reads a Go and a Python case's own
+assertion, never a sibling's. Mutations checked: undoing `_cs_shadowed`'s
+"a call binds nothing" fails the JUnit case (a second `assertEquals` read
+as shadowed), and dropping `_tf_is_marker`'s exclusions fails the marker
+test. Spot-checked on spf13/cobra `40b5bc1` (a Go test deleted): the report
+lists `TestNoOSArgsWhenTesting`, gate (b) `fewer_cases 135->134`; main
+lists nothing.
 The `removed_module` cause (`tests/test_base_form_removed_module.py`, #1137;
 DESIGN §8 *A broken base-form case whose cause is a change the run made is a
 question first*) runs over real git and the real `_base_form_classify`,

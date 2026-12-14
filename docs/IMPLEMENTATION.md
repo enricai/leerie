@@ -8888,6 +8888,8 @@ caller of the guard.
 | `_changed_definition_names(repo, base, rev, path) -> set[str] \| None` | `git --literal-pathspecs diff -U0 --no-renames base rev -- path`; both sides' line numbers from each hunk header (`_DIFF_HUNK_BOTH_RE`); each side with changed lines read with `git cat-file -p <ref>:<path>` and named by `_line_names(_code_units(path, text), lines)`. None when the diff fails, a side cannot be read, or `_code_units` is None. |
 | `_code_units(path, text) -> tuple \| None` | `(defs, stmts, root)` from tree-sitter (`tree_sitter_language_pack.detect_language(path)`, `tslp.process(structure=True, imports=True)` and a raw `Parser` parse): `defs` every structure item with a name and span, nested included, as `(name, first, last)` 1-based; `stmts` every child of the root as `(first, last, _first_identifier(node, first, last), [defs inside it], is_import)`, `is_import` when the child overlaps one of `process`'s import spans. None, unlogged, when tree-sitter cannot be imported or no language is detected; None, logged, when anything else raises. Cached by `(path, sha1(text))` in `_CODE_UNITS` (cleared past 256). |
 | `_case_shape_facts(path, text, case) -> dict` | A test case's shape from one tree-sitter parse for `tslp.detect_language(path)`, by grammar-wide node kinds and fields (no language table): `{title, start, end, case_src, reach_src, asserts, steps, literals}`, or `{"error": "case_not_found", titles}`, or `{"error": "facts_failed: …"}` when no parser reads the file. The rules (case, reach, assertions, statements, literals) are under the falsifier's `_probe_case_facts_placed` (DESIGN §8 *A probe's case is read in any language*). |
+| `_test_file_facts(path, text) -> dict` | One test file's facts from the same parse (`_cs_parse`), in any language: `{asserts, cases, skips, lines}` — the rules under *Existing tests the run changed (DESIGN §8)*. Read by `_tracked_test_report` and `_redrive_weakened_tests`. |
+| `_cs_code(path, text) -> str` | `text` with its comment nodes blanked (`_cs_blank_comments`), line breaks kept; as written when no grammar is known for the path. Read by the moved-literal and missing-export checks. |
 | `_line_names(units, lines) -> set[str]` | Per line: the outermost def enclosing it (the widest span); else, in the root statement holding it, `_outermost` of its defs when it has any, else its first identifier unless the statement is an import. A line with no identifier adds nothing. |
 | `_outermost(defs) -> set[str]` | The names of `defs` (`(name, first, last)`) whose span no other of them encloses. |
 | `_product_definitions(graphs, globs) -> set[str]` | The names of every `_code_units` def of every graph file that is not a test case and has `src` (production code and test support alike). |
@@ -8989,15 +8991,33 @@ together.
 ### Existing tests the run changed (DESIGN §8)
 
 Report-only. `phase_finalize` calls `_tracked_test_report(_run_repo(st),
-base, run_branch)` once, after `_decide_outcome`, in a thread and
-fail-open, and stores it as `tracked_test_report`. It compares each
-test-shaped file (`_TRACKED_TEST_RE`) present at the run's own start with the
-final tree through `_tt_facts` (`_tt_mask` blanks comments and masks strings
-and JS regex literals; `_tt_stmt` reads an assertion statement or a case's
-title to its end, whitespace- and trailing-comma-free). `_tt_facts` also returns `lines`, a
-Counter of the file's non-blank lines with comments blanked and whitespace
-collapsed; `lines_removed` / `lines_added` are the multiset differences
-against the base (uncounted: blank, comment-only, moved or reindented lines)
+base, run_branch, resolve_test_file_globs(st.repo_root))` once, after
+`_decide_outcome`, in a thread and fail-open, and stores it as
+`tracked_test_report`. It compares each test file (`_is_test_file(f,
+globs)`: under a `_TEST_DIR_SEGMENTS` directory — `tests`, `test`, `spec`,
+`__tests__` — or a basename in `_TEST_BASENAME_GLOBS`, unless `globs`
+replaces them) present at the run's own start with the final tree through
+`_test_file_facts(path, text)`, which reads the file in any language from
+one tree-sitter parse (`_cs_parse`: `tslp.detect_language(path)`; None, so
+no assertions, cases or markers, when no grammar is known for the path):
+`asserts`, a Counter of each outermost assertion (`_cs_assertion_at`:
+`_cs_is_assertion` at a statement or a chain's outermost call) by
+`_tf_norm` text (leaf tokens, comment nodes dropped, a node whose kind
+names `string`/`template`/`regex`/`char` whole, a space only between two
+word characters, a `,` before a closing bracket dropped); `cases`, a
+Counter of `_tf_case_title` (a call `_cs_titled_with_body` — given a title
+and a function-like or block-kind body — by its title; a function-like
+node by its `name` field, else, when its kind names `declaration` or
+`definition`, its first identifier child); `skips`, the count of
+`_tf_is_marker` leaves (an identifier, atom or symbol whose text, a leading
+`:`/`@`/`#` dropped, matches `_TF_MARKER_RE` or whose `_TF_WORD_RE` words
+include `skip`/`skipped`; not a `key`/`left`/`pattern` field, not a
+function's or declaration's `name`, and as a `property`/`field`/`attribute`
+only when its member chain is a call's callee or sits under a decorator,
+annotation or attribute). It also returns `lines`, a Counter of the
+file's non-blank lines with comments blanked (`_cs_blank_comments`) and
+whitespace collapsed; `lines_removed` / `lines_added` are the multiset
+differences against the base (uncounted: blank, comment-only, moved or reindented lines)
 and are stored, and rendered as `setup or other lines changed: N removed,
 M added`, only when `lines_removed` exceeds the removed assertions plus
 removed cases (`_tracked_test_report`); a file with that alone is listed.
@@ -9007,8 +9027,8 @@ renders as `## Existing tests changed by this run` (listed in
 `_PR_END_STATE_HEADINGS`, so a worker-written copy is stripped), and which
 therefore reaches the launcher's fallback through `pr_end_state` and draft
 PRs alike. It changes no `outcome`, gate or retry; `_redrive_weakened_tests`
-(escalation gate (b)) is separate and untouched. The one thing it shows that
-is measured is `existing_behaviour.changed` (below): a file's cases that fail
+(escalation gate (b)) is separate and counts the same `_test_file_facts`.
+The one thing it shows that is measured is `existing_behaviour.changed` (below): a file's cases that fail
 in their base form are its first entries, `- fails in its base form on this
 tree: <id>`; for a case in `existing_behaviour.cause_unkept`, `- the task
 changes what this existing test pins, but <why>: <id>`; for one in
@@ -9064,11 +9084,11 @@ against the task before anything restores it*; rows below).
 | `_redrive_base_form_measure(st, caps, staging, files, *, label, log_path)` | One `_base_form_regressions(staging, before=_diff_base(st), also=files)` of staging's commit: `{sha, files, failing, passed, unknown, changed}` — `files` its `files` less `unmeasured`, `failing` the `changed` IDs, `changed` those rows (`{id, file, message, line}`), `passed` its `passed`, `unknown` its `unsettled`; no `files` when it raises or measured nothing. |
 | `_redrive_base_form_remember(rec, measured)` / `_redrive_base_form_recall(rec, sha, files)` | `delivery_redrive.base_form_measured`, the last `_REDRIVE_BASE_FORM_MEASURED_MAX` (4) measurements: the existing-behaviour record of the tree each pass starts from (written when that pass merges it into `base_form_open`), each group's start and commit, and a round's `base_form_pre` measurement; `recall` the latest of commit `sha` whose `files` hold every one of `files`, else None. |
 | `_redrive_base_form_fixed(st, caps, staging, notes, *, label, log_path, start=None, measured_out=None)` | `_redrive_base_form_measure` of the group's commit over the notes' files (into `measured_out` when given): the notes' cases (each once) of a measured file, in its `passed`, not `failing` or `unknown` — a case merely absent from the failures (a file that no longer loads, a case B\* typed `resource_affected` or `pre_existing`) is not fixed — and measured failing on the group's start: in `start`'s `failing` for a file of its `files`, not `unknown` (`_redrive_base_form_failing_at`); `start` None takes the notes' cases as the start's failures. In `_run_delivery_redrive`, a group with `base_form_case` notes reads `start` from `_redrive_base_form_recall(rec, pre_sha, <their files>)`, else measures it with `_redrive_base_form_measure` on `pre_sha` before its worker runs (`-base-form-start`); both measurements are remembered. `[]` when the check raises or measured nothing. |
-| `_moved_literal_evidence(repo, base, head, literals, globs=None)` | The message files `git diff --name-only base head` names that match `_MESSAGE_FILE_RE` (`(^|/)(messages|locales?|i18n|translations|langs?)/[^/]+\.json$`, case-insensitive) and exist at `head`, parsed, every string value with its dotted key (`_message_values`). For each literal of `literals` (`{kind: string|regex, text, flags?}`; at least 2 non-blank characters; a regex only when `_PLAIN_REGEX_TEXT_RE` fullmatches its text): (c) a value equal to it (string), or for a regex the first value that is the whole text (case-insensitive only with its own `i` flag), else the first that contains it — that value's file and key are the row's; (a) the production files `git grep -l -F [-i] -e <text> <base>` names that have a `_JS_SRC_EXT` suffix, are not `_is_test_file`, are not message files, and whose base content with comments blanked (`_tt_mask`) holds the text; (b) the first such file that is gone at `head` or whose head content, comments blanked, no longer holds it. Returns `[{literal, kind, ci, file, message_file, key}]` (`ci`: a regex read case-insensitively), at most one row per literal. |
+| `_moved_literal_evidence(repo, base, head, literals, globs=None)` | The message files `git diff --name-only base head` names that match `_MESSAGE_FILE_RE` (`(^|/)(messages|locales?|i18n|translations|langs?)/[^/]+\.json$`, case-insensitive) and exist at `head`, parsed, every string value with its dotted key (`_message_values`). For each literal of `literals` (`{kind: string|regex, text, flags?}`; at least 2 non-blank characters; a regex only when `_PLAIN_REGEX_TEXT_RE` fullmatches its text): (c) a value equal to it (string), or for a regex the first value that is the whole text (case-insensitive only with its own `i` flag), else the first that contains it — that value's file and key are the row's; (a) the production files `git grep -l -F [-i] -e <text> <base>` names that have a `_JS_SRC_EXT` suffix, are not `_is_test_file`, are not message files, and whose base content with comments blanked (`_cs_code`) holds the text; (b) the first such file that is gone at `head` or whose head content, comments blanked, no longer holds it. Returns `[{literal, kind, ci, file, message_file, key}]` (`ci`: a regex read case-insensitively), at most one row per literal. |
 | `_base_form_moved_literals(st, caps, staging, rec, facts_out=None)` | For each `rec["changed"]` row whose file has a `_JS_SRC_EXT` suffix: the file's base blob written once to `<run-dir>/base-form-facts/<base[:12]>/<file>`, the case's facts from `_probe_case_facts_placed(st, _measured_tree(staging), <that copy>, <dir>/`_BASE_FORM_FACTS_PREFIX` (`.leerie-base-form.`)`<basename>, <case title>)` — a sibling path, because a held-out sandbox places a file and refuses one the view already holds, and `_moved_literal_evidence` over its `literals`. `{case_id: evidence}` for the cases with evidence; each case's facts are also put in `facts_out[case_id]` when given. A raise is logged and the cases it did not reach stay unclassified. |
 | `_MOCK_MISSING_EXPORT_RE` | `No "([\w$]+)" export is defined on the "([^"]+)" mock`: vitest's fixed message (export, module). |
 | `_js_named_imports(code, module)` | The names a `import [type] [default,] { a, b as c } from "<module>"` in `code` imports by name. |
-| `_mock_missing_export_evidence(repo, base, head, rel, base_src, message)` | The `mock_missing_export` cause: `_MOCK_MISSING_EXPORT_RE` in `message`, and the production modules `_contradiction_code_files(_js_source_graph(repo, head), [(rel, base_src)])` returns whose head text (comments blanked, `_tt_mask`) imports the export from the module by name (`_js_named_imports`) while their base text, when the base has them, does not. `{kind: "mock_missing_export", module, export, files[], lines[]}` (`lines`: up to 2 head lines per file calling `<export>(`, at most `_BASE_FORM_QUESTION_SHOWN` = 8), or None. |
+| `_mock_missing_export_evidence(repo, base, head, rel, base_src, message)` | The `mock_missing_export` cause: `_MOCK_MISSING_EXPORT_RE` in `message`, and the production modules `_contradiction_code_files(_js_source_graph(repo, head), [(rel, base_src)])` returns whose head text (comments blanked, `_cs_code`) imports the export from the module by name (`_js_named_imports`) while their base text, when the base has them, does not. `{kind: "mock_missing_export", module, export, files[], lines[]}` (`lines`: up to 2 head lines per file calling `<export>(`, at most `_BASE_FORM_QUESTION_SHOWN` = 8), or None. |
 | `_base_form_row_message(id, message)` | A base-form row's `message`: its first `_BASE_FORM_MESSAGE_MAX` (400) characters; when `id` ends `_LOAD_FAILURE_CASE` (`"(file failed to load)"`) and the message is longer, its first and last `_BASE_FORM_LOAD_MESSAGE_HALF` (200) joined by `\n…\n` (a runner may name the module it could not load last; DESIGN §8 `removed_module`). |
 | `_base_form_deleted_sources(repo, base, head, globs=None)` | The paths `git diff --name-status -M -z base head` reads `D` (a rename's `R`/`C` row, two paths, is not one) that are not `_is_test_file`, sorted. |
 | `_removed_module_names(repo, head, deleted)` | `{removed path: name}`, from `_git_paths_at(repo, head)`: per path of `deleted`, the path by its stem (basename less its last extension) unless a path at `head` has the same basename; then each directory holding it, inner first, while `head` has no path under it, by its basename unless a directory at `head` has that basename (a directory once). Empty names dropped. |
@@ -14655,8 +14675,9 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
     an import (`_cs_imports`: the import statement's `name`/`alias`
     fields, a default or namespace import's identifier) under a name, or
     from a module path, naming `assert`/`expect` — any other import binds
-    no assertion; or an unbound, unshadowed (`_cs_shadowed`) root naming
-    `assert`, or naming `expect` and called itself or followed by a
+    no assertion; or an unbound, unshadowed (`_cs_shadowed`: a scope
+    binds the name before it — a call, which names a method, binds
+    nothing) root naming `assert`, or naming `expect` and called itself or followed by a
     matcher call; or a chain calling a member naming either
     (`_CS_ASSERT_RE`). A call whose value a declarator or assignment binds
     is not one. A facts dict without `asserts` has no assertion: the gate
@@ -18373,11 +18394,14 @@ and saved as it finishes:
   `_commit_breach_gate`; DESIGN §8 *A breach the group's own commit made is
   decided, and given back, at once*, #1092), and at the verdict for a
   commit that moved after it,
-  `_redrive_escalation_gate(staging, pre_sha, head)` voids it on any of:
-  `_redrive_weakened_tests` — a test-shaped file (`_REDRIVE_TEST_RE`)
-  present at `pre_sha` deleted, or with fewer `expect(`/`assert(` call
-  sites, fewer `it(`/`test(` cases, or more `.skip(`/`.only(`/`.todo(`/
-  `xit(`/`xdescribe(`/`xtest(`; `_redrive_schema_hits` — the Q3 schema
+  `_redrive_escalation_gate(staging, pre_sha, head, globs=…)` (`globs`:
+  `resolve_test_file_globs(st.repo_root)`, the user's checkout, never
+  staging) voids it on any of:
+  `_redrive_weakened_tests(repo, base, head, globs)` — a test file
+  (`_is_test_file(f, globs)`) present at `pre_sha` deleted, or, by
+  `_test_file_facts` in any language, with fewer assertions
+  (`fewer_expect`), fewer cases (`fewer_cases`) or more skip markers
+  (`added_skip_only`); `_redrive_schema_hits` — the Q3 schema
   gate v2 over added lines of changed JS/TS production files: required
   fields from `schema.prisma` models the file names, base `z.object` keys
   without `.optional/.nullable/.nullish/.default/.catch`, and base
@@ -22584,17 +22608,13 @@ Required fields, current shape:
     counted finding stands, except that a `harness_failure` replaces a
     finding of another kind (and is never replaced). It also returns
     `case_keys` from `_audit_case_key(set_, file, case, graph)`.
-  - `_audit_case_key` finds the case's own block. In JS/TS
-    (`_AUDIT_JS_BLOCK_RE`), that is the longest `it`/`test` title the
-    case ID ends with, the block running to the next opening. In Python
-    (`_AUDIT_PY_BLOCK_RE`), it is the `def` named by the case ID's last
-    dotted part (parameters stripped), running to the next `def` at the
-    same or lesser indent. It keeps the block's lines matching
-    `_AUDIT_ASSERT_RE` (`expect(`, `assert`, `.assert…(`), each
-    whitespace-collapsed. The target is the repository modules the set
+  - `_audit_case_key` reads the case with `_case_shape_facts(file, text,
+    <case ID after " :: ">)`, in any language: the assertion is each of
+    its `asserts`' lines joined and whitespace-collapsed, one per line of
+    the key. The target is the repository modules the set
     file imports: resolved non-test JS/TS imports, or Python module names.
     The key is the first 16 hex digits of the SHA-256 of `[assertion,
-    target]`. It is None when no block or assertion is found.
+    target]`. It is None when the case or an assertion is not found.
   - `_acceptance_audit_and_rewrite` audits every set in `todo` first, then
     calls `_reconcile_audit_verdicts(audits)`, then acts on the triggers
     per set. A set's re-audit after its rewrite is reconciled against deep
