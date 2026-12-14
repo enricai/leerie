@@ -16382,6 +16382,43 @@ read branch disabled (mutation), the three that read a recorded step fail
 again; the helper's step run again); the stop-inside-the-round and
 two moved-tree tests pass on both, as they read no record.
 
+## A round that commits to a shared tree is one such judgment (#1179)
+
+`tests/test_final_pass_round_kept_across_stop.py` (6 tests) pins DESIGN §6
+*A round that commits to a shared tree is one such judgment* for the final
+conformance pass. Five drive the real `_run_final_conformance` on real git
+staging (`tests/test_run_final_conformance.py`'s harness; only `claude_p`
+and `_measure_axes` are stubbed, and for one test `_pass_round_restatements`
+or `_roll_back_round` raises once), with the real `RateLimitedExit` as the
+stop and `state.json` re-read from disk before the resume:
+- a stop in round 0's post measurement, after its worker committed: the pass
+  record holds the round's start and its worker's commit; the resume asks no
+  second `final-conformer-r0`, takes no second r0 start measurement, keeps
+  round 0's one commit, writes `_final` and drops `_final_pass`;
+- a stop in round 1's worker after round 0 ended: the resume starts at
+  round 1 (`next`), and each of round 0's carried warnings is in `_final`
+  exactly once;
+- a stop in round 0's restatement step: its worker and both measurements are
+  read from the record, not run again;
+- a stop after a protected-path rollback was recorded but before its reset:
+  the resume takes the same reset again (HEAD back at the round's start), asks
+  no new conformer round, and warns once.
+- a worker that leaves its tree unclean through its re-asks, stopped before
+  the reset: its rollback is in the worker's own save, so the resume takes
+  the reset on the dirty tree (the untracked file gone, HEAD at the start),
+  asks nothing again, and warns once.
+
+One drives `_round_record` itself: a record whose worker commit is not HEAD
+keeps only its start; one whose worker commit is HEAD on a clean tree keeps
+its steps; another round's record is replaced by this round's start. All
+six fail on the base (`origin/main` with #1175's `_recorded_step`). With the
+pass record not kept (mutation: `pass_rec = {}`) the five pass tests fail; with
+the recorded rollback's reset not taken again on resume, only the
+protected-path rollback test fails; with `_round_record` requiring a clean
+tree even under a recorded rollback, only the unclean-worker test fails. The acceptance loop's pins
+(`tests/test_acceptance_round_resume.py`, its record shape and its
+moved-HEAD redo) pass unchanged on the shared `_round_record`.
+
 ## A verify command that hits its time budget is no verdict (#1156)
 
 A settle's verify command that timed out was "not passed", so it was a

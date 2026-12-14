@@ -10462,7 +10462,7 @@ mechanical check already requires it to descend from):
 | implementer (`_settle_subtask`'s `_implementer_gate(previous_status)`: right after `status` is read, for `complete` / `blocked` / `failed` and before the declared-command check, the mechanical check, settle by execution or `_route_blocker_kind`; and before an in-place retry of a `PidExhaustedError` / `OomKilledError` attempt, with `previous_status="in_progress"`) | subtask worktree | `<sid>` | `_settle_unconverged(st, sid, _unclean_reason("its implementer", lines), previous_status=<status>, kind="unclean_tree")` — not integrated. A result rescued from `empty_handoff` is not gated (a reaped worker has no session): when `_tree_dirt` is not `[]`, `_restore_tree(worktree, <its subtask branch's tip>, branch=<subtask branch>)` (*One restore*) |
 | per-subtask conformer (`_run_conformance_phase`, each round, after the worker returned, crashed (`None`) or raised `PidExhaustedError` — the crash records its warning, runs the gate, then breaks — and before the result is validated) | subtask worktree | `<sid>-conformer` | `_restore_tree(worktree, before_sha, where=...)`; warning `"conformer round <n>: " + _unclean_reason(...)`; `_record_unclean_tree(st, "conformer", "<sid> round <n>", lines)`; `conformer_repair_rolled_back = True`; break |
 | final conformer (`_run_final_conformance`, each round, after the worker returned or raised — a `WorkerError` / timeout records its warning, runs the gate, then breaks — and before `_expand_conformer_output`) | staging | `final-conformer-r<n>` | `_restore_tree(staging, before_sha, where=...)`; warning; `_record_unclean_tree(st, "final conformer", "round <n>", lines)`; break |
-| acceptance-repair conformer (`_run_acceptance_gate_inner`'s `_round_unclean`, after the worker returned or raised, before the round is measured; a resume continuing a round whose worker end is recorded runs no worker and no gate — `_round_resume` requires `_tree_dirt(staging, branch=, base=round_pre) == []` instead) | staging | `acceptance-repair-r<n>` | `_record_unclean_tree(st, "acceptance repair", "round <n>", lines)`; `_settle_round({round, pre_sha, unclean_tree, rollback_reason: "left its tree unclean"}, prev, prev_sha)` (its `_undo_round` → `_restore_tree`); the repair loop stops |
+| acceptance-repair conformer (`_run_acceptance_gate_inner`'s `_round_unclean`, after the worker returned or raised, before the round is measured; a resume continuing a round whose worker end is recorded runs no worker and no gate — `_round_record` requires `_tree_dirt(staging, branch=, base=round_pre) == []` instead) | staging | `acceptance-repair-r<n>` | `_record_unclean_tree(st, "acceptance repair", "round <n>", lines)`; `_settle_round({round, pre_sha, unclean_tree, rollback_reason: "left its tree unclean"}, prev, prev_sha)` (its `_undo_round` → `_restore_tree`); the repair loop stops |
 | delivery re-drive implementer (`_run_delivery_redrive`, after `_redrive_drive`) | staging | `delivery-redrive-r<round>-g<group>` | the group's `unclean_tree`; `_record_unclean_tree(st, "delivery re-drive implementer", "r<round> g<group>", lines)`; `_roll_back_round(staging, pre_sha, where=...)` → `rolled_back` (a reset that does not land stops the run, *What the bring-back may publish*); next group |
 | integrator, conflict resolution (`integrate_wave`, after `check_merge_committed`) | staging | `integrator-<sid>` | `_back_out_unmerged(st, staging, sid, pre_sha, _unclean_reason("the integrator", lines))` — `sid` settles `unconverged` |
 | integrator, repair round (`_integration_repair_round`, a status other than `design-conflict`/`failed`) | staging | `integrator-repair-<sid>` | the round entry's `unclean_tree`; `mech.clean` false → `mech_fail`, `_reset` |
@@ -10846,8 +10846,8 @@ stand-in with no `data` (`_ledgered`).
 - `_resume_round(st, rid) -> bool`: the code that finishes a marked round
   takes the open attempt over (`_ROUND` set to its `commands`); False when
   none is open. Called by `_resolve_in_flight_redrive` before
-  `_redrive_finish_in_flight`, and by the acceptance gate when
-  `_round_resume` returns a result.
+  `_redrive_finish_in_flight`, and by the acceptance gate and the final
+  conformance pass when the round's `_round_record` holds a `worker`.
 - `_end_interrupted_round(st, rid, *, end_sha="")`: pops the open attempt and queues its
   `end` `{begin, outcome: interrupted, causes: ["interrupted"], reason:
   "paused: <reason>" | "process_ended", end_sha, refund, commands (discarded),
@@ -10863,8 +10863,8 @@ Where each round opens and settles:
 | round (`worker`) | `label` | opens | settles | `items` |
 |---|---|---|---|---|
 | `conformer` | `<sid> round <n>` | after its start is measured and the round is needed | the next round's start or the loop's end (`_settle_round`) | `_axis_verdicts`: `axis:<name>` → `pass` \| `fail` \| `unmeasured`, pre then post |
-| `final conformer` | `round <n>` | same | same | `_final_round_targets`: `_axis_verdicts` plus each target its prompt is handed at `fail` — `item:<i>` (`unmet_required_items`), `defect:<key>` (the previous round's `_actionable_solution_defects`, `handed_defects`), `check:<id>` (`ci_unmet`), `base-form:<file>` (`base_form`, `_final_base_form_notes`); at the end (`after`, `round_after`: what the round's own commit still shows, by kind), axes post, a defect `fail` while the round's own result still names it actionable, a check while `ci_unmet` measured after its post still names it, a base form while that measurement's `base_form` still holds it, else `pass` — `unknown` for a kind its commit was not read for (a crashed or rolled-back round) — and an item `unknown` (nothing reads it on the round's commit before the next round's start) |
-| `acceptance repair` | `round <n>` | after `gate.round_pre` and `_round_resume` (taken over by `_resume_round` when that returns a result) | `_settle_round`, after its rollback, if any | `_acceptance_set_verdicts`: `set:<index>` → verdict, before and on its commit; plus `_acceptance_case_verdicts(results, keys)`: `case:<index>:<file>` per failing file and `case:<index>:<file>::<case>` per failing case of its start's results, `fail`; at the end the same keys (the open record's, `_open_round_items`) → `fail` still failing, `pass` its set measured and it no longer failing, `unknown` its set unmeasured |
+| `final conformer` | `round <n>` | same (taken over by `_resume_round` when its `_round_record` holds a `worker`) | `_end_round`, as the round ends, before its record is dropped | `_final_round_targets`: `_axis_verdicts` plus each target its prompt is handed at `fail` — `item:<i>` (`unmet_required_items`), `defect:<key>` (the previous round's `_actionable_solution_defects`, `handed_defects`), `check:<id>` (`ci_unmet`), `base-form:<file>` (`base_form`, `_final_base_form_notes`); at the end (`after`, `round_after`: what the round's own commit still shows, by kind), axes post, a defect `fail` while the round's own result still names it actionable, a check while `ci_unmet` measured after its post still names it, a base form while that measurement's `base_form` still holds it, else `pass` — `unknown` for a kind its commit was not read for (a crashed or rolled-back round) — and an item `unknown` (nothing reads it on the round's commit before the next round's start) |
+| `acceptance repair` | `round <n>` | after `gate.round_pre` (`_round_record`; taken over by `_resume_round` when it holds a `worker`) | `_settle_round`, after its rollback, if any | `_acceptance_set_verdicts`: `set:<index>` → verdict, before and on its commit; plus `_acceptance_case_verdicts(results, keys)`: `case:<index>:<file>` per failing file and `case:<index>:<file>::<case>` per failing case of its start's results, `fail`; at the end the same keys (the open record's, `_open_round_items`) → `fail` still failing, `pass` its set measured and it no longer failing, `unknown` its set unmeasured |
 | `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `refund=True` hands a kept group's charge back, `_refund_round_charge(reason=…)`, when it attempted nothing it was handed — `_redrive_untried_hand_back`, #1088) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has answer keys, `_redrive_answer_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(ge)`, a defect or check `unknown` (read only after the round) |
 | `blocked` / `coverage` / `completeness re-drive` | `<sid> round <n>` | `_mark_redrive_in_flight` | `_clear_redrive_in_flight` (`_close_redrive_round`), or the next completeness draw of the same attempt | `subtask:<sid>` → status |
 | `integration repair` | `<sid> round <n>` | after `in_round` | after `in_round` is popped | `subtask:<sid>` → `defects`, then `accepted` \| `defects` \| the verdict |
@@ -15900,14 +15900,13 @@ it, on either path; `exec` once `_round_ratchet`'s `_near_rejection` /
 `ratchet_read` when they ran first (`_with_first_checks`); `merge_checks` once `_delivery_ratchet(…,
 steps=round_pre)` measured them, unless the gate already saved them. `exec`
 and `merge_checks` are `_recorded_step`s of `round_pre` (below), keyed by
-their bare names since the round's record is of one commit. At the round's top, a `round_pre` for this
-round with a `worker` whose `sha` is staging's HEAD and
-`_tree_dirt(staging, branch=<run branch>, base=round_pre.sha) == []` is
+their bare names since the round's record is of one commit. At the round's top,
+`_round_record(st, gate, "round_pre", rnd, staging, save=_save_gate,
+what="acceptance repair")` gives the record; one that holds a `worker` is
 continued: no `bump_workers`, no `claude_p`, no `_round_unclean`; the
 round goes on from `worker.error` (the errored path) or the success path,
-and every recorded step is reused instead of run. Otherwise every step key
-is dropped (`round`, `sha` kept, saved) and the worker runs as on a first
-attempt. `_settle_round` drops `round_pre` in the save that appends the
+and every recorded step is reused instead of run. Otherwise the worker runs
+as on a first attempt. `_settle_round` drops `round_pre` in the save that appends the
 entry, as before.
 
 A moved round that fixed a case and has a readable `sha` then goes through
@@ -15966,6 +15965,52 @@ run), appends a `final conformer round <n>: rolled back — broke
 the next round with the round's `pre` measurement reused as the next
 round's (same tree) and no feedback changed. The round consumes its place
 in `caps["conformance_rounds"]`.
+
+### The final pass's record — `conformance._final_pass`
+
+DESIGN §6 *A round that commits to a shared tree is one such judgment*
+(#1179). Until `_final` is written, `_run_final_conformance` keeps
+`conformance._final_pass = {start, next?, carry?, round?}`, popped in the
+save that writes `_final`. `start` is staging's HEAD when the pass first
+starts (the clobber check's `impl_head` and the strict rollback's target),
+read from the record on a resume. `round` is the round in flight
+(`_round_record(st, pass_rec, "round", c_round, staging, save=st.save,
+what="final conformer")`), whose `sha` is the round's `before_sha` and
+whose steps are `_recorded_step`s: `pre` — `{shown, pre, pre_tree,
+ci_unmet, base_form}`, the round's `_set_aside_findings`, its start
+measurement (or the `near_rejected`/`restored_pre` it reuses), the base
+files it measured, its tree, merge checks and base-form notes; `worker` —
+`{sha, res, error, unclean}`, `bump_workers`, the `conformer` call (a
+`WorkerError` or timeout is `error`), `_clean_tree_gate` with its re-asks,
+and staging's HEAD; on record `_round_continues` keeps the ledger round open
+across a stop, and a resume takes it over (`_resume_round`), and a
+non-empty `unclean` records `_record_unclean_tree` and the round's
+`rollback` (below; `warnings` the round's so far, the worker's error and
+the unclean reason) in the same save; `post` —
+`{post, id_diff, near, stamp, ci_unmet, base_form, commit}`, the post
+measurement with its near stage and `_confirm_final_test_failures`, the
+merge checks and base-form notes after, and the commit brought into the run
+repository; `restatements` — `[res, restated, groups]`
+(`_pass_round_restatements`, `res` as it left it); `set_asides` — `res` as
+`_adjudicate_set_asides` left it. The checks between `worker` and `post`
+(`_expand_conformer_output`, `_validate_conformance_result`,
+`check_production_evidence`, the protected-path, clobber and held-out
+checks, unprefixed subjects, bash-axis warnings) are reads of the recorded
+commit and run again on a continuation. A rollback (unclean tree,
+protected path, strict clobber, broken held-out case) is recorded first as
+`round.rollback = {rev, reason, causes, where, warnings, stop, last_res,
+clobbered}` (`warnings` the round's so far, its own included) and saved,
+then `_roll_back_round` resets; a continued round holding it takes the same
+reset again, puts back those warnings, `last_res` and clobbered files, and
+ends the same way (`stop` false: the next round reuses `pre`). Every round
+ends in `_end_round(c_round, stop)`: the ledger round settles
+(`_settle_round`), `carry` becomes `{warnings, last_res, settled_res,
+blt_feedback, defect_feedback, handed_defects, pre, post_taken, pre_tree,
+post_stamp, near_rejected, restored_pre, heldout_start, clobbered_files,
+skipped_round, clean_red, c_round, stop}` (`clean_red`: the clean check's
+baseline is the red-tests refinement), `next` is `c_round + 1`, and `round`
+is popped, in one save. A resume starts those variables from `carry` and the
+loop at `next`, or skips it when `stop`.
 
 `_acceptance_sets_on(st, caps, tree, sets, sha, label) -> list[dict]` is
 a commit's held-out verdict, sorted by index:
@@ -16472,8 +16517,26 @@ caller's re-attach of its record into `st.data`, a head move), then
 `st.save()`, and `got` is returned. Callers: `_redrive_step` (the re-drive
 verdict, key `<name>@<sha>`, `on_record` moving `vrec.head` and re-attaching
 `delivery_redrive`), `_delivery_ratchet` (`merge_checks`), the acceptance
-round's `_round_ratchet` (`exec`), and `_redecide_final_defects`
-(`round@<commit>`, `restatements@<commit>`, `set_asides@<commit>`).
+round's `_round_ratchet` (`exec`), `_redecide_final_defects`
+(`round@<commit>`, `restatements@<commit>`, `set_asides@<commit>`) and
+`_run_final_conformance` (`pre`, `worker`, `post`, `restatements`,
+`set_asides` of its round's record).
+
+**`_round_record(st, holder, key, rnd, tree, *, save, what) -> dict`** is
+the record of round `rnd` of a loop whose rounds commit to `tree` (DESIGN §6
+*A round that commits to a shared tree is one such judgment*; #706, #1179):
+`holder[key]`. When it is not a dict of this `round` with a `sha`, it is
+made `{round: rnd, sha: <tree's HEAD>}` and `save()`d before the round's
+worker runs — the round's start, which its rollbacks reset to. A record of
+this round with a `worker` dict is kept when `tree`'s HEAD is `worker.sha`
+or `rollback.rev` (an empty sha never matches) and, unless it holds a
+`rollback`, `_tree_dirt(tree, branch=<run branch>, base=<its sha>) == []`,
+logging `<what> round <n>: its worker already
+finished on <sha12> — continuing the round from its record`; otherwise
+every key but `round` and `sha` is dropped and saved. A record with no
+`worker` is returned as it is (its steps are of its start). Callers: the
+acceptance repair loop (`gate.round_pre`) and `_run_final_conformance`
+(`conformance._final_pass.round`).
 
 `_redrive_group_verdict(leerie_dir, st, caps, models, efforts, staging,
 rec, vrec, basis)` is the group's whole verdict. `basis` comes from
@@ -22084,7 +22147,7 @@ command line overrides it.
 | `integrator_warnings` | dict[str, str] | non-fatal commit warnings from `integrate_wave` (non-fatal signal log) |
 | `scope_warnings` | dict[str, dict] | oversized-diff warnings from `check_diff_scope` (non-fatal signal log) |
 | `under_scope_warnings` | dict[str, dict] | `{touched, declared, reason}` per subtask that committed work but touched **none** of its `files_likely_touched`, from `check_diff_scope` (non-fatal signal log; DESIGN §9 *Scope is checked in both directions*). Comparison via `_declared_path_covers` — component-wise, absorbs a repo-root prefix on either side, and a directory-shaped declaration covers files beneath it. |
-| `conformance` | dict[str, dict] | per-subtask conformer output and `conformance_warnings` (non-fatal signal log). `conformance["_final"] = {result, warnings, blocked, tree_sha, residual_defects?[]}`; `conformance["_shipped"] = {sha, tree, result?, residual_defects?[], open_set_asides?[{qid, finding, row}], error?}` is that verdict decided again on the tree that ships (`_redecide_final_defects`; its `tree` being `_shipping_tree(st)` is its resume sentinel; read by `_final_defects_record`); `conformance["_shipped_earlier"] = {tree: <a finished `_shipped` record>}` holds the finished re-decisions another tree's replaced, oldest first, put back when the run branch returns to their tree (#856); `conformance["_shipped_pending"] = {sha, tree, steps{round@<sha>, restatements@<sha>, set_asides@<sha>}}` is a re-decision in progress, each finished step recorded as it ends and the whole popped when `_shipped` is written (`_recorded_step`; DESIGN §6 *A finished step is run state from the save after it ends*; #1175); `conformance["_redecisions"]` entries may carry `continued: true` (finished from that record) or be `{sha, tree, of_tree, why, moved_by, discarded}` (a pending record of a commit no longer shipping, replaced) is the final-tree pass's record (`residual_defects`: the actionable solution defects still unfixed after the last round — re-drive notes and an `unconverged` reason, never a stop) and its resume sentinel: `_run_final_conformance` skips on resume only when `_final` is present with `blocked` false (or absent — an orchestrator-exception record), and runs again when `blocked` is true (DESIGN §9, final-tree pass). |
+| `conformance` | dict[str, dict] | per-subtask conformer output and `conformance_warnings` (non-fatal signal log). `conformance["_final"] = {result, warnings, blocked, tree_sha, residual_defects?[]}`; `conformance["_final_pass"] = {start, next?, carry?, round?}` is the final pass in progress, popped when `_final` is written (*The final pass's record*, #1179); `conformance["_shipped"] = {sha, tree, result?, residual_defects?[], open_set_asides?[{qid, finding, row}], error?}` is that verdict decided again on the tree that ships (`_redecide_final_defects`; its `tree` being `_shipping_tree(st)` is its resume sentinel; read by `_final_defects_record`); `conformance["_shipped_earlier"] = {tree: <a finished `_shipped` record>}` holds the finished re-decisions another tree's replaced, oldest first, put back when the run branch returns to their tree (#856); `conformance["_shipped_pending"] = {sha, tree, steps{round@<sha>, restatements@<sha>, set_asides@<sha>}}` is a re-decision in progress, each finished step recorded as it ends and the whole popped when `_shipped` is written (`_recorded_step`; DESIGN §6 *A finished step is run state from the save after it ends*; #1175); `conformance["_redecisions"]` entries may carry `continued: true` (finished from that record) or be `{sha, tree, of_tree, why, moved_by, discarded}` (a pending record of a commit no longer shipping, replaced) is the final-tree pass's record (`residual_defects`: the actionable solution defects still unfixed after the last round — re-drive notes and an `unconverged` reason, never a stop) and its resume sentinel: `_run_final_conformance` skips on resume only when `_final` is present with `blocked` false (or absent — an orchestrator-exception record), and runs again when `blocked` is true (DESIGN §9, final-tree pass). |
 | `blt_results` | dict[str, dict] | Per-run memo of orchestrator-measured build/lint/test verdicts (DESIGN §9). |
 | `blt_durations` | dict[str, list[dict]] | Per-run wall time of each axis command's runs, and of each settle `verify` command's first runs (axis `verify`), `_duration_family` → `[{sec, files, timed_out}]`, from which `_measurement_budget` derives the next run's budget (DESIGN §9 *A measurement's budget is its own command's recorded time*). |
 | `blt_timeouts` | dict[str, dict] | Per-run record of axes whose measurement timed out (unmeasured, never a verdict; keyed without the budget, the record's `timeout_sec` saying what it spent), kept beside `blt_results` (DESIGN §9), of settle `verify` commands that timed out on a commit (axis `verify`, keyed by `_blt_memo_key` over the commit, DESIGN §8 *A verify command that hits its time budget is no verdict*), and of saved-probe runs `_redrive_probe_flips` saw time out (axis `flip-probe`, keyed by `_flip_probe_timeout_key`). |

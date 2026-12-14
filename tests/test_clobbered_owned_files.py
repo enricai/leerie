@@ -199,10 +199,13 @@ def test_per_subtask_loop_snapshots_before_loop_and_checks(leerie):
 
 def test_final_conformer_loop_checks_clobber(leerie):
     src = inspect.getsource(leerie._run_final_conformance)
-    assert "staging_before_sha = await _branch_head_sha" in src
+    # The snapshot is the pass's start, fixed once in its record (#1179), so
+    # a resume never takes it from a tree the pass already committed to.
+    assert 'pass_rec["start"] = await _branch_head_sha' in src
+    assert 'staging_before_sha = pass_rec["start"]' in src
     assert "_clobbered_owned_files(" in src
-    snap_pos = src.index("staging_before_sha = await _branch_head_sha")
-    loop_pos = src.index('for c_round in range(caps["conformance_rounds"])')
+    snap_pos = src.index('staging_before_sha = pass_rec["start"]')
+    loop_pos = src.index('for c_round in range(first, caps["conformance_rounds"])')
     assert snap_pos < loop_pos
 
 

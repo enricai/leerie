@@ -83782,7 +83782,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             label = f"acceptance-r{entry['round']}"
             pre, post = entry["pre_sha"], entry["sha"]
             # The round's own record: each step it holds is of `post`, the
-            # commit its worker left (`_round_resume`).
+            # commit its worker left (`_round_record`).
             steps = gate.get("round_pre") or None
 
             async def exec_step() -> dict | None:
@@ -83966,32 +83966,6 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 prev, prev_sha)
             return True
 
-        async def _round_resume(flight: dict, rnd: int,
-                                round_pre: str | None) -> dict | None:
-            """The worker end `flight` (round `rnd`'s record) holds, when
-            staging is still what that worker left: HEAD the recorded commit
-            and a clean tree. The round then continues from there and its
-            recorded steps are reused (DESIGN §8 *A repair round's progress
-            is recorded step by step, and a resume continues it*). Else
-            None, with every step dropped: they describe a tree that is not
-            staging's."""
-            done = flight.get("worker")
-            if (isinstance(done, dict) and done.get("sha")
-                    and await _branch_head_sha(str(staging)) == done["sha"]
-                    and await _tree_dirt(
-                        staging, branch=_compute_run_branch(st.run_id),
-                        base=round_pre) == []):
-                log(f"  acceptance repair round {rnd}: its worker already "
-                    f"finished on {done['sha'][:12]} — continuing the round "
-                    "from its record")
-                return done
-            stale = [k for k in flight if k not in ("round", "sha")]
-            if stale:
-                for k in stale:
-                    flight.pop(k)
-                _save_gate()
-            return None
-
         async def _round_worker(rnd: int, round_pre: str | None,
                                 prev: list[dict], prev_sha: str
                                 ) -> tuple[bool, str | None, dict,
@@ -84082,16 +84056,12 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     or not _acceptance_repair_fails(final, sets)):
                 break
             # Each round's own start, on disk before its worker runs: the
-            # round is rolled back to it, never to the gate's start.
-            flight = gate.get("round_pre")
-            if (isinstance(flight, dict) and flight.get("round") == rnd
-                    and flight.get("sha")):
-                round_pre = flight["sha"]
-            else:
-                round_pre = await _branch_head_sha(str(staging))
-                gate["round_pre"] = {"round": rnd, "sha": round_pre}
-                _save_gate()
-            flight = gate["round_pre"]
+            # round is rolled back to it, never to the gate's start. Its
+            # recorded steps are reused while staging is what they describe.
+            flight = await _round_record(st, gate, "round_pre", rnd, staging,
+                                         save=_save_gate,
+                                         what="acceptance repair")
+            round_pre = flight["sha"]
             # The ratchet's ID diff needs the round's start measured before
             # its worker changes the tree.
             if round_pre:
@@ -84101,7 +84071,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     log(f"  acceptance repair round {rnd}: test IDs at its "
                         f"start not measured ({type(e).__name__}: {e})")
             prev, prev_sha = final, final_sha
-            done = await _round_resume(flight, rnd, round_pre)
+            done = flight.get("worker")
             # The round in the ledger, settled by `_settle_round` every way
             # it ends: continued from its record when a resume finishes it,
             # else begun (DESIGN §14 *The round ledger*).
@@ -108645,6 +108615,46 @@ async def _recorded_step(st: "State", steps: dict | None, key: str,
     return got
 
 
+async def _round_record(st: "State", holder: dict, key: str, rnd: int,
+                        tree: Path, *, save: Callable[[], None],
+                        what: str) -> dict:
+    """The record of round `rnd` of a loop whose rounds commit to `tree`,
+    `holder[key]` (DESIGN §6 *A round that commits to a shared tree is one
+    such judgment*; #706, #1179): `{round, sha}`, its start, written and
+    saved before its worker runs. A record of this round that holds its
+    worker's end is kept only while `tree` is where its steps left it — the
+    worker's commit (`worker.sha`) or its recorded rollback's target
+    (`rollback.rev`) — and clean, unless a rollback is recorded, whose reset
+    restores the tree; otherwise it describes another tree and every step
+    but the start is dropped (`save`d)."""
+    rec = holder.get(key)
+    if not (isinstance(rec, dict) and rec.get("round") == rnd
+            and rec.get("sha")):
+        rec = holder[key] = {"round": rnd,
+                             "sha": await _branch_head_sha(str(tree))}
+        save()
+        return rec
+    done = rec.get("worker")
+    if not isinstance(done, dict):
+        return rec
+    rollback = rec.get("rollback")
+    heads = {done.get("sha"), (rollback or {}).get("rev")} - {None, ""}
+    # A recorded rollback is taken again whatever the tree holds: its reset
+    # restores the tree.
+    if (await _branch_head_sha(str(tree)) in heads
+            and (rollback or await _tree_dirt(
+                tree, branch=_compute_run_branch(st.run_id),
+                base=rec["sha"]) == [])):
+        log(f"  {what} round {rnd}: its worker already finished on "
+            f"{str(done.get('sha'))[:12]} — continuing the round from its "
+            "record")
+        return rec
+    for k in [k for k in rec if k not in ("round", "sha")]:
+        rec.pop(k)
+    save()
+    return rec
+
+
 async def _redrive_step(st: "State", rec: dict, vrec: dict, name: str,
                         sha: str, run: Callable[[], Awaitable[object]], *,
                         decode: Callable[[object], object] | None = None,
@@ -112260,15 +112270,22 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     rules_files = _discover_rules_files(repo_root)
     blt = resolve_blt(repo_root)
 
-    warnings: list[str] = []
-    last_res: dict | None = None
-    blt_feedback: str | None = None
+    # The pass's own record until `_final` is written (DESIGN §6 *A round
+    # that commits to a shared tree is one such judgment*; #1179): its start,
+    # the round in flight (`_round_record`) and, as each round ends, what it
+    # hands the next (`carry`) and the round a resume continues at (`next`).
+    conf = _repo_record(st.data).setdefault("conformance", {})
+    pass_rec = conf.setdefault("_final_pass", {})
+    cv = pass_rec.get("carry") or {}
+    warnings: list[str] = list(cv.get("warnings") or [])
+    last_res: dict | None = cv.get("last_res")
+    blt_feedback: str | None = cv.get("blt_feedback")
     # The previous round's unfixed solution defects, handed to the next
     # round (DESIGN §9, final-tree pass).
-    defect_feedback: str | None = None
+    defect_feedback: str | None = cv.get("defect_feedback")
     # The defects that note names, so the round handed it names them in the
     # round ledger (DESIGN §14 *A round names every target it was handed*).
-    handed_defects: list[dict] = []
+    handed_defects: list[dict] = list(cv.get("handed_defects") or [])
     skip_completeness = bool(st.data.get("skip_completeness_check"))
     # Same delta-scoping as the per-subtask loop (DESIGN §9). The final pass
     # reviews the integrated tree, but a base-tree failure is no more this
@@ -112300,10 +112317,13 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # `fork_point..staging_before` is what the owned-set docstring actually
     # means here: the union of all integrated implementer work. `git merge-base`
     # yields it as a stable SHA even if `working_branch` has since moved.
-    staging_before_sha = await _branch_head_sha(str(staging))
+    if not pass_rec.get("start"):
+        pass_rec["start"] = await _branch_head_sha(str(staging))
+        st.save()
+    staging_before_sha = pass_rec["start"]
     clobber_base_sha = await _merge_base_sha(
         str(staging), working_branch, staging_before_sha)
-    clobbered_files: list[str] = []
+    clobbered_files: list[str] = list(cv.get("clobbered_files") or [])
 
     # The final pass's first measurement of the integrated tree runs the
     # CANONICAL commands, never a delta proxy (DESIGN §6). Its whole purpose
@@ -112329,22 +112349,23 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     # The baseline `_conformance_clean` judges against. The failing-test-ID
     # diff (DESIGN §9 *Which failures are new*) refines it per round: when B*
     # confirms no new failing ID, a red `tests` axis is not this run's.
-    clean_baseline = baseline
+    clean_baseline = (_baseline_with_red_tests(baseline)
+                      if cv.get("clean_red") else baseline)
     # A round that breaks before its post-measurement took no diff: its pre
     # measurement is confirmed instead when the tree has not moved since
     # (DESIGN §8 *The final diff describes the tree that ships*).
-    pre: dict[str, dict] | None = None
-    post_taken = False
+    pre: dict[str, dict] | None = cv.get("pre")
+    post_taken = bool(cv.get("post_taken"))
     # The committed tree each measurement describes — staging asserted
     # clean (I1 + I2), so its HEAD's tree: stamped on `_final` so the
     # executed-commands record cites its axes only on that tree (DESIGN §8
     # *Every post-execution verdict is of the committed tree*).
-    pre_tree: str | None = None
-    post_stamp: str | None = None
+    pre_tree: str | None = cv.get("pre_tree")
+    post_stamp: str | None = cv.get("post_stamp")
     # The tree a near stage rejected, as measured: the next round starts from
     # it and is not to pay for its closure (DESIGN §8 *A round's near tests
     # are measured first*).
-    near_rejected: dict[str, dict] | None = None
+    near_rejected: dict[str, dict] | None = cv.get("near_rejected")
     # The held-out sets, checked on each committing round's commit against
     # its start before anything else builds on it (DESIGN §8 *A
     # final-conformer round that turns a passing held-out case failing is
@@ -112354,17 +112375,18 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     heldout_sets = [s_ for s_ in (_repo_record(st.data).get("acceptance")
                                   or {}).get("sets") or []
                     if isinstance(s_, dict)]
-    heldout_start: tuple[str, list[dict]] | None = None
+    heldout_start: tuple[str, list[dict]] | None = (
+        tuple(cv["heldout_start"]) if cv.get("heldout_start") else None)
     # The measurement of the tree a held-out rollback restored: the round
     # that rolled back measured it as its `pre`, and the next round starts
     # from it.
-    restored_pre: dict[str, dict] | None = None
-    skipped_round = False
+    restored_pre: dict[str, dict] | None = cv.get("restored_pre")
+    skipped_round = bool(cv.get("skipped_round"))
     # The last round's result that reached the end of its round: valid, its
     # set-asides adjudicated. A later round that breaks first (malformed, or
     # rolled back) does not discard its open defects (DESIGN §9 *An unfixed
     # solution defect keeps the final loop going*).
-    settled_res: dict | None = None
+    settled_res: dict | None = cv.get("settled_res")
     _contract_gate = (st.data.get("delivery_gate") or {}).get(
         "contract_before") or {}
     # The round open in the ledger and its latest measured axes: a round
@@ -112395,49 +112417,89 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                              round_axes, *round_handed, after=round_after))
             open_label = None
 
-    for c_round in range(caps["conformance_rounds"]):
+    async def _end_round(c_round: int, stop: bool) -> None:
+        """The round ends: its ledger round settles, and what it hands the
+        next round (or the pass's end, `stop`) is the pass record's, in one
+        save, with the round's own record dropped."""
         await _settle_round()
-        before_sha = await _branch_head_sha(str(staging))
-        # The findings this round is shown, by the id its `set_aside` names
-        # (DESIGN §11 *Intent conflicts are settled with evidence, else
-        # asked*): a review finding only while its quote is on the commit the
-        # round starts from, read in staging's own repository, which has a
-        # round's commit before the run repository does (DESIGN §9 *A review
-        # finding is evidence about the tree it quotes*; #1064).
-        shown_findings = await _off_loop(_set_aside_findings,
-            st, unmet_required_items,
-            _contract_gate if _contract_gate.get("verdict") == "unmet"
-            else None,
-            lambda p, at=before_sha: _tree_blob(staging, at, p))
+        pass_rec["carry"] = json.loads(json.dumps({
+            "warnings": warnings, "last_res": last_res,
+            "settled_res": settled_res, "blt_feedback": blt_feedback,
+            "defect_feedback": defect_feedback,
+            "handed_defects": handed_defects, "pre": pre,
+            "post_taken": post_taken, "pre_tree": pre_tree,
+            "post_stamp": post_stamp, "near_rejected": near_rejected,
+            "restored_pre": restored_pre, "heldout_start": heldout_start,
+            "clobbered_files": clobbered_files,
+            "skipped_round": skipped_round,
+            "clean_red": clean_baseline is not baseline,
+            "c_round": c_round, "stop": stop}))
+        pass_rec["next"] = c_round + 1
+        pass_rec.pop("round", None)
+        st.save()
+
+    c_round = int(cv.get("c_round") or 0)
+    first = (caps["conformance_rounds"] if cv.get("stop")
+             else int(pass_rec.get("next") or 0))
+    for c_round in range(first, caps["conformance_rounds"]):
+        # The round's record: its start on disk before its worker runs, and
+        # each step as it ends, reused by a resume while staging is where
+        # its steps left it (`_round_record`).
+        flight = await _round_record(st, pass_rec, "round", c_round, staging,
+                                     save=st.save, what="final conformer")
+        before_sha = flight["sha"]
+        label = f"round {c_round}"
+
+        async def start_step() -> dict:
+            # The findings this round is shown, by the id its `set_aside`
+            # names (DESIGN §11 *Intent conflicts are settled with evidence,
+            # else asked*): a review finding only while its quote is on the
+            # commit the round starts from, read in staging's own
+            # repository, which has a round's commit before the run
+            # repository does (DESIGN §9 *A review finding is evidence about
+            # the tree it quotes*; #1064).
+            shown = await _off_loop(_set_aside_findings,
+                st, unmet_required_items,
+                _contract_gate if _contract_gate.get("verdict") == "unmet"
+                else None,
+                lambda p, at=before_sha: _tree_blob(staging, at, p))
+            got = (near_rejected if near_rejected is not None
+                   else restored_pre if restored_pre is not None
+                   else await _measure_final(c_round, "pre"))
+            # Failures whose base IDs are unknown get their base side before
+            # any conformer sees them (DESIGN §9 *The base side is a
+            # measurement; B* never stands in for one*).
+            base_files = _base_files_to_measure(st, (got or {}).get("tests")
+                                                or {})
+            if base_files:
+                await _measure_base_files(
+                    st, caps, base_files,
+                    log_path=_final_axes_log(leerie_dir, c_round),
+                    label=f"final-r{c_round}")
+            # The commit's one record: the previous round's end is this
+            # round's start, measured once.
+            return {"shown": shown, "pre": got,
+                    "pre_tree": await _view_tree_sha(st, staging),
+                    "ci_unmet": await _run_ci_parity_final(leerie_dir, st,
+                                                           caps),
+                    "base_form": await _final_base_form_notes(
+                        leerie_dir, st, caps, models, efforts, staging)}
+        got = await _recorded_step(st, flight, "pre", start_step)
+        shown_findings, pre, pre_tree = (got["shown"], got["pre"],
+                                         got["pre_tree"])
+        ci_unmet, base_form = got["ci_unmet"], got["base_form"]
         post_taken = False
-        pre = (near_rejected if near_rejected is not None
-               else restored_pre if restored_pre is not None
-               else await _measure_final(c_round, "pre"))
         near_rejected = None
         restored_pre = None
-        pre_tree = await _view_tree_sha(st, staging)
-        # Failures whose base IDs are unknown get their base side before any
-        # conformer sees them (DESIGN §9 *The base side is a measurement;
-        # B* never stands in for one*): the round-start check, the prompt's
-        # BASELINE and the clean check read the same baseline, keeping the
-        # previous round's tests-red refinement.
-        pre_tests = (pre or {}).get("tests") or {}
-        base_files = _base_files_to_measure(st, pre_tests)
-        if base_files:
-            await _measure_base_files(
-                st, caps, base_files,
-                log_path=_final_axes_log(leerie_dir, c_round),
-                label=f"final-r{c_round}")
-        view = _baseline_for(st, pre_tests)
+        # The round-start check, the prompt's BASELINE and the clean check
+        # read the same baseline, keeping the previous round's tests-red
+        # refinement.
+        view = _baseline_for(st, (pre or {}).get("tests") or {})
         if view is not baseline:
             clean_baseline = (view if clean_baseline is baseline
                               else _baseline_with_red_tests(view))
             baseline = view
-        # The commit's one record: the previous round's end is this round's
-        # start, measured once.
-        ci_unmet = await _run_ci_parity_final(leerie_dir, st, caps)
-        base_form = await _final_base_form_notes(
-            leerie_dir, st, caps, models, efforts, staging)
+        n0 = len(warnings)
 
         # An unmeasured (timed-out) axis is no work for a conformer: with
         # nothing else asking for a round, none starts (the shared
@@ -112454,92 +112516,140 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 f"final conformer round {c_round}: skipped — "
                 f"{', '.join(_timed_out_axes(pre))} unmeasured (timed out) "
                 "and nothing else needs a round")
+            await _end_round(c_round, True)
             break
-        open_label = f"round {c_round}"
+        open_label = label
         round_axes = pre
         round_handed = (list(unmet_required_items or []),
                         list(handed_defects), list(ci_unmet),
                         list(base_form))
         round_after.clear()
-        _open_round(st, "final conformer", open_label, start_sha=before_sha,
-                    items=_final_round_targets(pre, *round_handed))
+        rid = _round_id("final conformer", label)
+        if not ("worker" in flight and _resume_round(st, rid)):
+            _open_round(st, "final conformer", label, start_sha=before_sha,
+                        items=_final_round_targets(pre, *round_handed))
 
-        # Delivery-gate routing (DESIGN §8 *The delivery gate*): the
-        # confirmed-unmet required items ride the existing fix loop
-        # rather than getting one of their own; the gate's recheck is
-        # the mechanical verification that they were actually remedied.
-        _gate_contract = (st.data.get("delivery_gate")
-                          or {}).get("contract_before") or {}
-        up = _final_conformer_prompt(
-            st, leerie_dir, working_branch, rules_paths_str, pre,
-            unmet_required_items,
-            _gate_contract if _gate_contract.get("verdict") == "unmet"
-            else None, blt_feedback, defect_feedback,
-            keep_pr_ids={fid for fid in shown_findings
-                         if fid.startswith("pr-")},
-            tree_sha=pre_tree, ci_unmet=ci_unmet, base_form=base_form)
+        async def worker_step() -> dict:
+            # Delivery-gate routing (DESIGN §8 *The delivery gate*): the
+            # confirmed-unmet required items ride the existing fix loop
+            # rather than getting one of their own; the gate's recheck is
+            # the mechanical verification that they were actually remedied.
+            gate_contract = (st.data.get("delivery_gate")
+                             or {}).get("contract_before") or {}
+            up = _final_conformer_prompt(
+                st, leerie_dir, working_branch, rules_paths_str, pre,
+                unmet_required_items,
+                gate_contract if gate_contract.get("verdict") == "unmet"
+                else None, blt_feedback, defect_feedback,
+                keep_pr_ids={fid for fid in shown_findings
+                             if fid.startswith("pr-")},
+                tree_sha=pre_tree, ci_unmet=ci_unmet, base_form=base_form)
+            res = crashed = None
+            try:
+                st.bump_workers(caps)
+                res = await claude_p(
+                    user_prompt="\n".join(up),
+                    system_prompt=sys_prompt,
+                    schema_key="conformer", cwd=str(staging),
+                    allowed_tools=ACT_TOOLS, max_turns=60,
+                    autonomous=True, caps=caps, st=st,
+                    model=models["conformer"],
+                    effort=efforts["conformer"],
+                    sid=f"final-conformer-r{c_round}")
+            except WorkerError as e:
+                crashed = f"WorkerError: {e}"
+            except subprocess.TimeoutExpired:
+                timeout = resolve_worker_timeout("conformer", caps)
+                crashed = f"timed out after {timeout}s"
+            # I1 (DESIGN §8 *A worker leaves its tree clean*): before the
+            # round's post-measurement or any later stage reads staging, and
+            # after a crashed or timed-out worker too — it may have edited
+            # the tree before it stopped. Still dirty after the re-asks, the
+            # round is rolled back to its start (`_restore_tree`: its
+            # commits, and untracked files with ignored ones kept) and
+            # recorded, which makes the run unconverged.
+            unclean = await _clean_tree_gate(
+                staging, caps=caps, label=f"final conformer {label}",
+                reask=_clean_tree_reasker(
+                    st, caps, log_sid=f"final-conformer-r{c_round}",
+                    cwd=str(staging), schema_key="conformer",
+                    system_prompt=sys_prompt,
+                    model=models.get("conformer", MODEL_DEFAULT),
+                    effort=efforts.get("conformer"), max_turns=60),
+                branch=_compute_run_branch(st.run_id), base=before_sha)
+            return {"sha": await _branch_head_sha(str(staging)), "res": res,
+                    "error": crashed, "unclean": unclean or []}
+        def rollback_rec(rev: str, reason: str, cause: str, where: str,
+                         said: list[str], *, stop: bool = True) -> dict:
+            # The decision is on disk before the reset: a resume takes the
+            # same reset again and ends the round the same way, never judging
+            # the restored tree as the round's (`_round_record`). `said`: the
+            # round's warnings, its own included.
+            rb = flight["rollback"] = json.loads(json.dumps({
+                "rev": rev, "reason": reason, "causes": [cause],
+                "where": where, "warnings": said, "stop": stop,
+                "last_res": last_res, "clobbered": clobbered_files}))
+            return rb
 
-        try:
-            st.bump_workers(caps)
-            res = await claude_p(
-                user_prompt="\n".join(up),
-                system_prompt=sys_prompt,
-                schema_key="conformer", cwd=str(staging),
-                allowed_tools=ACT_TOOLS, max_turns=60,
-                autonomous=True, caps=caps, st=st,
-                model=models["conformer"],
-                effort=efforts["conformer"],
-                sid=f"final-conformer-r{c_round}")
-        except WorkerError as e:
-            crashed = f"WorkerError: {e}"
-            res = None
-        except subprocess.TimeoutExpired:
-            timeout = resolve_worker_timeout("conformer", caps)
-            crashed = f"timed out after {timeout}s"
-            res = None
-        else:
-            crashed = None
+        def worker_ended(got: dict) -> None:
+            # A resume continues the round from this record: the same attempt
+            # (DESIGN §14 *The round ledger*). A tree still unclean after the
+            # re-asks is rolled back to the round's start, decided in the
+            # same save as the worker's end, so no stop between the two
+            # leaves a dirty tree its record cannot be matched to.
+            _round_continues(st, rid)
+            if got["unclean"]:
+                why = _unclean_reason("the final conformer", got["unclean"])
+                _record_unclean_tree(st, "final conformer", label,
+                                     got["unclean"])
+                rollback_rec(before_sha, why, "unclean_tree",
+                             "final conformer rollback",
+                             [*warnings[n0:], *(
+                                 [f"final conformer round {c_round}: "
+                                  f"{got['error']}"]
+                                 if got["error"] is not None else []),
+                              f"final conformer round {c_round}: {why}"])
+        w = await _recorded_step(st, flight, "worker", worker_step,
+                                 on_record=worker_ended)
+        res, crashed = w["res"], w["error"]
+
+        async def _rollback(rb: dict) -> None:
+            await _roll_back_round(
+                st, staging, rb["rev"], worker="final conformer",
+                label=label, reason=rb["reason"], causes=tuple(rb["causes"]),
+                where=rb["where"], branch=_compute_run_branch(st.run_id))
+
+        async def roll_back(rev: str, reason: str, cause: str, where: str,
+                            warning: str, *, stop: bool = True) -> None:
+            warnings.append(f"final conformer round {c_round}: {warning}")
+            rb = rollback_rec(rev, reason, cause, where, warnings[n0:],
+                              stop=stop)
+            st.save()
+            await _rollback(rb)
+
+        rb = flight.get("rollback")
+        if rb:
+            await _rollback(rb)
+            warnings[n0:] = rb["warnings"]
+            last_res, clobbered_files = rb["last_res"], rb["clobbered"]
+            if not rb["stop"]:
+                restored_pre = pre
+            await _end_round(c_round, rb["stop"])
+            if rb["stop"]:
+                break
+            continue
         if crashed is not None:
             warnings.append(f"final conformer round {c_round}: {crashed}")
-
-        # I1 (DESIGN §8 *A worker leaves its tree clean*): before the
-        # round's post-measurement or any later stage reads staging, and
-        # after a crashed or timed-out worker too — it may have edited the
-        # tree before it stopped. Still dirty after the re-asks, the round
-        # is rolled back to its start (`_restore_tree`: its commits, and
-        # untracked files with ignored ones kept) and recorded, which makes
-        # the run unconverged.
-        unclean = await _clean_tree_gate(
-            staging, caps=caps, label=f"final conformer round {c_round}",
-            reask=_clean_tree_reasker(
-                st, caps, log_sid=f"final-conformer-r{c_round}",
-                cwd=str(staging), schema_key="conformer",
-                system_prompt=sys_prompt,
-                model=models.get("conformer", MODEL_DEFAULT),
-                effort=efforts.get("conformer"), max_turns=60),
-            branch=_compute_run_branch(st.run_id), base=before_sha)
-        if unclean:
-            why = _unclean_reason("the final conformer", unclean)
-            await _roll_back_round(
-                st, staging, before_sha, worker="final conformer",
-                label=f"round {c_round}", reason=why,
-                causes=("unclean_tree",),
-                where="final conformer rollback",
-                branch=_compute_run_branch(st.run_id))
-            warnings.append(f"final conformer round {c_round}: {why}")
-            _record_unclean_tree(st, "final conformer", f"round {c_round}",
-                                 unclean)
-            break
-        if crashed is not None:
+            await _end_round(c_round, True)
             break
 
         res = _expand_conformer_output(res)
         # Same reason as the per-subtask phase: overwrite the worker's
-        # self-reported axes before the gates below, each of which can `break`
-        # past the tail apply and leave claimed build/lint/tests in
-        # `_summarize_residuals`, the persisted `_final` entry, and the strict
-        # `final_blocked` check. `pre` describes the tree the rollback paths
-        # leave behind; the tail re-applies `post` on completed rounds.
+        # self-reported axes before the gates below, each of which can end
+        # the round past the tail apply and leave claimed build/lint/tests in
+        # `_summarize_residuals`, the persisted `_final` entry, and the
+        # strict `final_blocked` check. `pre` describes the tree the rollback
+        # paths leave behind; the tail re-applies `post` on completed rounds.
         res = _apply_measured_axes(res, pre)
         last_res = res
         # _validate_conformance_result enforces shape rules
@@ -112554,6 +112664,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         if err:
             warnings.append(f"final conformer round {c_round}: "
                             f"malformed result: {err}")
+            await _end_round(c_round, True)
             break
 
         # DESIGN §9 *Evidence must be production-grounded*. The whole-tree
@@ -112564,8 +112675,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # `solution_defects` is deliberately the only gating conformer axis,
         # and this phase must not acquire a second way to stop a run.
         warnings.extend(
-            f"final conformer round {c_round}: {w}"
-            for w in check_production_evidence(res))
+            f"final conformer round {c_round}: {w_}"
+            for w_ in check_production_evidence(res))
 
         # Protected-path rollback: same discipline as the per-subtask
         # loop, but using `_protected_paths_since(before_sha)` instead
@@ -112579,16 +112690,11 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # (those were caught by the per-subtask gates).
         protected = await _protected_paths_since(str(staging), before_sha)
         if protected:
-            await _roll_back_round(
-                st, staging, before_sha, worker="final conformer",
-                label=f"round {c_round}",
-                reason=f"protected-path violation (touched {protected})",
-                causes=("protected_path",),
-                where="final conformer rollback",
-                branch=_compute_run_branch(st.run_id))
-            warnings.append(f"final conformer round {c_round}: "
-                            f"protected-path violation reverted "
-                            f"(touched {protected})")
+            await roll_back(
+                before_sha, f"protected-path violation (touched {protected})",
+                "protected_path", "final conformer rollback",
+                f"protected-path violation reverted (touched {protected})")
+            await _end_round(c_round, True)
             break
 
         # Clobber-survival check (DESIGN §9 *No clobbering the
@@ -112605,24 +112711,21 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 f"final conformer round {c_round}: reverted/deleted "
                 f"{len(clobbered)} integrated file(s): {clobbered}")
             if caps.get("strict_conformer"):
-                await _roll_back_round(
-                    st, staging, staging_before_sha,
-                    worker="final conformer", label=f"round {c_round}",
-                    reason=("strict mode: it reverted or deleted integrated "
-                            f"files {clobbered}"),
-                    causes=("clobbered_work",),
-                    where="final conformer rollback",
-                    branch=_compute_run_branch(st.run_id))
-                warnings.append(
-                    f"final conformer round {c_round}: strict mode — "
-                    "rolled conformer commits back to restore clobbered work")
+                await roll_back(
+                    staging_before_sha,
+                    ("strict mode: it reverted or deleted integrated "
+                     f"files {clobbered}"), "clobbered_work",
+                    "final conformer rollback",
+                    "strict mode — rolled conformer commits back to restore "
+                    "clobbered work")
+                await _end_round(c_round, True)
                 break
 
         # The held-out sets on the round's commit, against its start, before
         # its post-measurement and before the next round builds on it (DESIGN
         # §8 *A final-conformer round that turns a passing held-out case
         # failing is rolled back before the next round builds on it*). A
-        # break rolls this round back alone; the next round starts from the
+        # rollback ends this round alone; the next round starts from the
         # restored tree, which `pre` measured, with nothing of the evaluation
         # (I3).
         round_head = await _branch_head_sha(str(staging))
@@ -112637,17 +112740,13 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 f"conformer-r{c_round}")
             broken = _acceptance_broken_cases(heldout_start[1], after)
             if broken:
-                await _roll_back_round(
-                    st, staging, before_sha, worker="final conformer",
-                    label=f"round {c_round}",
-                    reason="broke previously passing held-out case(s)",
-                    causes=("broke_heldout_case",),
-                    where="final conformer held-out rollback",
-                    branch=_compute_run_branch(st.run_id))
-                warnings.append(
-                    f"final conformer round {c_round}: rolled back — broke "
-                    f"{len(broken)} previously passing held-out case(s)")
+                await roll_back(
+                    before_sha, "broke previously passing held-out case(s)",
+                    "broke_heldout_case", "final conformer held-out rollback",
+                    f"rolled back — broke {len(broken)} previously passing "
+                    "held-out case(s)", stop=False)
                 restored_pre = pre
+                await _end_round(c_round, False)
                 continue
             heldout_start = (round_head, after)
 
@@ -112666,35 +112765,54 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                              "conformer"),
             f"final conformer round {c_round}", warnings)
 
-        # Same measure-after-and-overwrite as the per-subtask phase: the
-        # worker's self-reported axes stop being load-bearing here too.
-        post = await _measure_final(c_round, "post", near_of=before_sha)
-        id_diff = None
-        if (post.get("tests") or {}).get("near_stage"):
-            id_diff = await _confirm_final_test_failures(
-                st, caps, str(staging), post,
-                log_path=_final_axes_log(leerie_dir, c_round),
-                label=f"final-r{c_round}-near")
-            if id_diff is not None and id_diff.get("new"):
-                near_rejected = post
-            else:
-                id_diff = None
-                post = await _measure_final(c_round, "post")
+        async def post_step() -> dict:
+            # Same measure-after-and-overwrite as the per-subtask phase: the
+            # worker's self-reported axes stop being load-bearing here too.
+            post = await _measure_final(c_round, "post", near_of=before_sha)
+            id_diff = near = None
+            if (post.get("tests") or {}).get("near_stage"):
+                id_diff = await _confirm_final_test_failures(
+                    st, caps, str(staging), post,
+                    log_path=_final_axes_log(leerie_dir, c_round),
+                    label=f"final-r{c_round}-near")
+                if id_diff is not None and id_diff.get("new"):
+                    near = post
+                else:
+                    id_diff = None
+                    post = await _measure_final(c_round, "post")
+            stamp = await _view_tree_sha(st, staging)
+            ci = await _run_ci_parity_final(leerie_dir, st, caps)
+            bf = await _final_base_form_notes(leerie_dir, st, caps, models,
+                                              efforts, staging)
+            if id_diff is None:
+                id_diff = await _confirm_final_test_failures(
+                    st, caps, str(staging), post,
+                    log_path=_final_axes_log(leerie_dir, c_round),
+                    label=f"final-r{c_round}")
+            # A set-aside's claim about the code is of the tree this round
+            # leaves, which the resolver reads from the run repository
+            # (#962).
+            commit = await _branch_head_sha(str(staging))
+            try:
+                await _off_loop(_bring_commit, staging, commit)
+            except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
+                log(f"  final conformer round {c_round}: {commit[:12]} not "
+                    f"brought into the run repository: {e}")
+            return {"post": post, "id_diff": id_diff, "near": near,
+                    "stamp": stamp, "ci_unmet": ci, "base_form": bf,
+                    "commit": commit}
+        got = await _recorded_step(st, flight, "post", post_step)
+        post, id_diff, round_commit = got["post"], got["id_diff"], got["commit"]
+        if got["near"] is not None:
+            near_rejected = got["near"]
         post_taken = True
         round_axes = post
-        post_stamp = await _view_tree_sha(st, staging)
-        ci_unmet = await _run_ci_parity_final(leerie_dir, st, caps)
-        base_form = await _final_base_form_notes(
-            leerie_dir, st, caps, models, efforts, staging)
+        post_stamp = got["stamp"]
+        ci_unmet, base_form = got["ci_unmet"], got["base_form"]
         round_after.update(checks=ci_unmet, base_forms=base_form)
         res = _apply_measured_axes(res, post)
         last_res = res
         regressions = _round_axis_regressions(pre, post)
-        if id_diff is None:
-            id_diff = await _confirm_final_test_failures(
-                st, caps, str(staging), post,
-                log_path=_final_axes_log(leerie_dir, c_round),
-                label=f"final-r{c_round}")
         # The diff may have measured the base again (`_retry_failed_baseline`:
         # its install had failed), replacing `_baseline` in state; the old
         # copy's `red_axes` may count an axis red only for want of
@@ -112723,27 +112841,31 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             warnings, regressions, f"final conformer round {c_round}:",
             c_round, caps)
 
+        # Every row this round would add is asked first, as the
+        # re-decision's are (DESIGN §9 *Every row the pass adds is asked
+        # too*; #1007). Each answer is a finished step: `res` as it left it.
+        async def restate_step() -> list:
+            restated, groups = await _pass_round_restatements(
+                st, res, shown_findings, caps, models, efforts, c_round)
+            return [res, sorted(restated), groups]
+        res, restated, groups = await _recorded_step(
+            st, flight, "restatements", restate_step)
+        restated = set(restated)
+        groups = {k: tuple(g) for k, g in groups.items()}
+
         # A set-aside of a finding on a required item stands only on a
         # settled intent verdict; a refused one is an unfixed defect here
         # (DESIGN §11 *Intent conflicts are settled with evidence, else
-        # asked*).
-        # A set-aside's claim about the code is of the tree this round
-        # leaves, which the resolver reads from the run repository (#962).
-        round_commit = await _branch_head_sha(str(staging))
-        try:
-            await _off_loop(_bring_commit, staging, round_commit)
-        except (RunRepoError, OSError, subprocess.TimeoutExpired) as e:
-            log(f"  final conformer round {c_round}: {round_commit[:12]} not "
-                f"brought into the run repository: {e}")
-        # Every row this round would add is asked first, as the
-        # re-decision's are (DESIGN §9 *Every row the pass adds is asked
-        # too*; #1007).
-        restated, groups = await _pass_round_restatements(
-            st, res, shown_findings, caps, models, efforts, c_round)
-        await _adjudicate_set_asides(st, res, shown_findings, caps, models,
-                                     efforts, restated_findings=restated,
-                                     same_defect=groups, commit=round_commit)
-        settled_res = res
+        # asked*). Its claim about the code is of the tree this round leaves.
+        async def set_aside_step() -> dict:
+            await _adjudicate_set_asides(st, res, shown_findings, caps,
+                                         models, efforts,
+                                         restated_findings=restated,
+                                         same_defect=groups,
+                                         commit=round_commit)
+            return res
+        res = await _recorded_step(st, flight, "set_asides", set_aside_step)
+        last_res = settled_res = res
         # The one gating axis is part of "clean" here (DESIGN §9, final-tree
         # pass): an unfixed defect is what the remaining rounds are for.
         # `_conformance_clean` alone read a round with an unfixed defect on a
@@ -112754,11 +112876,12 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         round_after["defects"] = open_defects
         if (_conformance_clean(res, clean_baseline) and not regressions
                 and not open_defects and not ci_unmet and not base_form):
+            await _end_round(c_round, True)
             break
         defect_feedback = (_format_final_defects_note(open_defects)
                            if open_defects else None)
         handed_defects = open_defects
-    await _settle_round()
+        await _end_round(c_round, False)
 
     if (pre is not None and not post_taken and pre_tree
             and await _view_tree_sha(st, staging) == pre_tree):
@@ -112829,7 +112952,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     if final_defects:
         final_rec["residual_defects"] = [
             _residual_defect_row(d) for d in final_defects]
-    _repo_record(st.data).setdefault("conformance", {})["_final"] = final_rec
+    conf.pop("_final_pass", None)
+    conf["_final"] = final_rec
     st.save()
     for w in warnings:
         log(f"  final conformance: {w}")

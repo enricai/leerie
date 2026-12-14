@@ -8425,13 +8425,35 @@ record (#884), the held-out acceptance repair round (§8 *A repair round's
 progress is recorded step by step*, #706), the held-out sets as they are
 written (§8 *A held-out set that is written is kept*, #916) and the
 shipping-tree re-decision (§9 *Where it runs, and what it starts from*,
-#1175). One primitive (`_recorded_step`) records the re-drive verdict's
-steps, the acceptance round's ratchet steps and the re-decision's steps;
-the re-drive's drive record, the acceptance round's worker and held-out
-verdict steps and the held-out sets' per-set record keep records of their
-own shape. The final conformance pass's own rounds are the one known loop
-of this shape that a resume still starts again from its first round
-(#1179).
+#1175) and the final conformance pass's rounds (§9, final-tree pass,
+#1179). One primitive (`_recorded_step`) records the re-drive verdict's
+steps, the acceptance round's ratchet steps, the re-decision's steps and
+the final pass's round steps; the re-drive's drive record, the acceptance
+round's worker end and held-out verdict steps and the held-out sets'
+per-set record keep records of their own shape.
+
+*A round that commits to a shared tree is one such judgment.* Both loops
+whose rounds commit to staging — the held-out acceptance repair and the
+final conformance pass — keep one record per round, by one rule: the
+round's start is on disk before its worker runs, so the round is rolled
+back to its own start whatever a resume finds; its worker's end is recorded
+with the commit it left and the tree clean; every later step is recorded as
+it ends; and a decision to roll the round back is on disk before the reset,
+so the resume takes the same reset again rather than re-judging the restored
+tree. A resume reuses the record only while staging is where its steps left
+it — the worker's commit, or the recorded rollback's target — and clean, or
+holds a rollback, whose reset restores the tree; otherwise the record
+describes another tree, and every step but the start is dropped. A worker
+that leaves its tree unclean has its rollback decided in the same save as
+its end, so no stop between the two leaves a dirty tree no record matches. A loop's rounds that ended are part of its record too: what
+each round hands the next (its feedback, its measured axes, its warnings,
+the result it settled) is written in the save that ends it, and a resume
+continues at the first round that did not end. Without this the final pass
+kept only its finished verdict (`_final`): a stop anywhere inside it — the
+account's pause during a round's measurement, restatement or set-aside
+questions — ran it again from round 0, sampling every finished round's
+conformer again on a tree its rounds had already committed to, and taking
+the round's start from that moved tree (#1179).
 
 **A delivery re-drive group whose commit is on record is finished, never
 redone.** The rollback is for work whose state is unknown, and a group's is
@@ -31467,7 +31489,11 @@ again when `blocked` is true. A blocked final pass (`--strict-conformer`
 only, below) stops the run with "fix and resume"; skipping it on that
 resume would let the very run the operator resumed to finish the gap ship
 without the pass ever looking at the gap again (in the attribution of 32
-traced chains, one needed exactly this fix).
+traced chains, one needed exactly this fix). Until `_final` is written, the
+pass's rounds are recorded as they go, and a resume continues the pass at
+its first unrecorded step (§6 *A finished step is run state from the save
+after it ends*, *A round that commits to a shared tree is one such
+judgment*; #1179).
 
 **Every test outcome the PR states was measured on the tree that ships.**
 *Built 2026-11-11 (lane FC, barnacle 39c4c5ad).* The final pass is not the
