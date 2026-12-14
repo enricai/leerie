@@ -26746,14 +26746,21 @@ process: the install key at the new commit, then the move, which re-verifies
 the install's outputs (`_install_intact`) and, for a writer's checkout, undoes
 what its worker left.
 
-A kept tree that is made afresh instead of moved says why, on the record
-of every command its install then runs (§14 *Every repository command
-leaves one record*): no tree there, no record of its install, a record made
-under another toolchain, a writer's checkout on another cache set or one
-that is no clone, install inputs that differ at the new commit, or a move
-that refused it. Without the reason a rebuild after a resume read the same
-as a first install, and the cause of #810 could not be told from the run's
-records.
+A kept tree that is made afresh instead of moved says why, and that is the
+reason its install runs again, on the record of every command the install
+then runs (§14 *Every repository command leaves one record*): no tree there,
+no record of its install, a record made under another toolchain, a writer's
+checkout on another cache set or one that is no clone, install inputs that
+differ at the new commit, or a move that refused it. Without the reason a
+rebuild after a resume read the same as a first install, and the cause of
+#810 could not be told from the run's records. It is the install's one
+reason, not a second beside it: told separately (#810's own field beside
+#816's reasons), the reason the run's accounting reads was decided from the
+process's memory of the paths it had installed at, which a resume empties,
+so a kept tree reinstalled under a new toolchain was counted as a path never
+installed at, and one made afresh within a process for another writer's
+cache set as a re-run nothing asked for (#1214). A record dropped because it
+was made under another toolchain is said in the run's log as it is dropped.
 
 The record names the toolchain it was made with, and is read only by a
 process with the same one, since the image may change between sessions:
@@ -36967,25 +36974,24 @@ fsynced like every telemetry line, and carries:
   install names that install's key and says it is kept; a fresh install's
   key is read from what it opens, so its own commands have none, and it is
   not kept;
-- for the install's own commands in a kept tree that was made afresh rather
-  than moved (§8 *A kept tree's install survives a resume*), why it was not
-  moved, declared with the install: no tree there yet, no record of its
-  install, a record made under another toolchain, a writer's checkout on
-  another cache set or one that is no clone, install inputs that differ, or
-  a move that refused it;
 - for a held-out file, the SHA-256 of every file placed or replaced in its
   sandbox, so a held-out rerun is told from a new evaluation by content;
 - for a deliberate re-run, every reason it is one, outermost first (a B\*
   confirm, a discovery repeat — B\*'s and the held-out sets' alike — or
   calibration, an unloaded file measured again, a ratchet watch, an
   install's recipe run again over a moved view's kept install or retried
-  after the install failed, and an install at a path the run's process has
-  not installed at before, which §8 *A view moves to the next tip when the
+  after the install failed, a kept tree's install run in a tree made afresh
+  rather than moved, with why it was not moved (§8 *A kept tree's install
+  survives a resume*: no tree there yet, no record of its install, a record
+  made under another toolchain, a writer's checkout on another cache set or
+  one that is no clone, install inputs that differ, or a move that refused
+  it), and any other tree's install at a path the run's process has not
+  installed at before, which §8 *A view moves to the next tip when the
   install's inputs are unchanged* requires — a tree at another path
   installs on its own — even when another path holds the same tree). A
-  re-run with none is one nothing asked for: a tree made again at a path
-  already installed, on the same commit, installs again with no reason,
-  and is counted.
+  re-run with none is one nothing asked for: a tree that is no kept tree,
+  made again at a path already installed, on the same commit, installs
+  again with no reason, and is counted.
 
 What leerie reads for a record is leerie's, never the command's: it is read
 before an install's opens are watched (*A view moves to the next tip when

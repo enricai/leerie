@@ -222,7 +222,8 @@ def test_an_install_run_again_over_a_kept_install_records_it(
     names the kept install's key, the one the measurement after it names,
     with `install_reused` true and the reason `kept_outputs`. A fresh
     install's records name no key, are not kept, and give the one reason a
-    first install at a path has: `new_path` (#816)."""
+    view's first install has: no tree was there to move (`no_tree`, #1214;
+    a kept tree's rebuild reason is its install's reason)."""
     st, staging, caps, count = env
     # A second install entry in its own directory, which a lookup by the
     # command's directory could never match to the view.
@@ -252,7 +253,7 @@ def test_an_install_run_again_over_a_kept_install_records_it(
 
     assert [r["purpose"] for r in first] == ["install"] * 3
     assert [(r["install_key"], r["install_reused"], r["rerun_reasons"])
-            for r in first] == [(None, False, ["new_path"])] * 3
+            for r in first] == [(None, False, ["no_tree"])] * 3
     assert [r["cwd"] for r in again] == [str(v2), str(v2 / "pkg"), str(v2)]
     assert measured["install_key"] == \
         leerie._KEPT_INSTALLS[os.path.realpath(v2)][0]

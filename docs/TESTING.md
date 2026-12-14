@@ -15018,7 +15018,8 @@ drives the real `_measured_tree` to a tip whose tracked listing differs
 second install entry in `pkg/`: every recipe record at the second tip names
 the key the following measurement names, `install_reused` true and
 `rerun_reasons` `["kept_outputs"]`; the first tip's say `null`, false and
-`["new_path"]` (#816: a first install at a path is one the design asks for).
+`["no_tree"]` (a view's first install: no tree was there to move; `new_path`
+before #1214, which made a kept tree's rebuild reason its install's reason).
 `test_a_retried_install_says_why` runs a failing install twice under
 `deps_install_retries`: the retry's records carry `install_retry`, the first
 run's `new_path`.
@@ -15046,6 +15047,26 @@ commit installs with no reason and is the one unasked repeat. All 4 fail on the
 parent commit; without the path masking, the database-name masking, the
 discovery reason, the `new_path` reason or the never-dropped `_INSTALL_PATHS`,
 one test each fails.
+
+A kept tree made afresh gives why as its install's one reason (#1214). The
+rebuild reason was a second field (`kept_rebuilt`, #810) beside the reasons
+the report reads, which came from the process's memory of paths
+(`_INSTALL_PATHS`, #816): after a resume on another toolchain a falsifier
+lane's reinstall read `new_path`, and within a process a lane made afresh for
+another writer's cache set read no reason and was scored unasked. The test
+process boundary (`_new_process` in `tests/test_kept_tree_survives_resume.py`)
+now clears `_INSTALL_PATHS`, which it had kept, so the earlier resume test
+passed against the bug. In that file
+`test_a_reinstall_after_a_resume_on_another_toolchain_is_asked_for_that`
+drives the real `_falsifier_kept_checkout` path through a real abnormal exit
+and release, another image, at the same commit: records `[["no_tree"],
+["toolchain_changed"]]` on one tree, the real `_report_commands` counting one
+asked and none unasked, and the log line naming the dropped record;
+`test_a_kept_tree_made_afresh_at_an_installed_path_is_asked_for` does the
+same within one process for `cache_set_differs`. The three earlier
+`kept_rebuilt` assertions now read `rerun_reasons`. On the parent commit 6 tests
+of the file fail; with the rebuild reason not used as the rerun reason the
+same 6 fail, and without the log line the toolchain test does.
 
 The run log says the run is working while its commands end (#834): a
 held-out discovery reran quiet commands every ~40 s for 1.1 h and the run log
