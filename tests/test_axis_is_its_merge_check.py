@@ -142,7 +142,9 @@ def test_the_axis_reads_the_checks_green_result_on_the_commit(
     _phase4(env)
     st = env["st"]
     sha = _commit_work(env["staging"])
-    v = _run(leerie._passing_command_verdict(st, env["caps"], sha, BUILD_CMD))
+    v = _run(leerie._passing_command_verdict(
+        st, env["caps"], sha,
+        {"item": f"`{BUILD_CMD}` succeeds", "passing_command": BUILD_CMD}))
     assert (v["met"], v["source"]) == (True, "run")
     seen = _count_runs(leerie, monkeypatch)
     res = _axes(leerie, env, INLINE_SAME, "final-pre")["build"]

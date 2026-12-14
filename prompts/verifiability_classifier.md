@@ -30,10 +30,18 @@ Clarification:
 Output: `items`, one entry per item you were given, each with `item_index` (copied from the input),
 `verifiability` (`in_tree` or `execution`) and `reason` (one sentence saying why).
 
-CI checks:
-- When the input lists CI CHECKS (the repository's own merge checks, each with an `id`, a `kind` and the
-  `command` it runs), set `check_id` on an `execution` item whose whole content is that exactly one of those
-  checks passes: the item names what that check runs ("the main module passes the syntax parse" where a check's
-  command is that parse) even without quoting its command. Copy the check's `id` exactly.
-- Leave `check_id` unset when the item names no listed check, when it would take several checks or a command no
-  check runs, when it also asks for anything else, and on every `in_tree` item.
+Command:
+- Your working directory is the repository as the run has changed it. On an `execution` item whose whole content
+  is a fact that one command's success decides on this tree, set `command` to that command: a check passes ("the
+  build succeeds", "`<lint>` is clean"), or a measurement meets the level the item requires where this
+  repository's own configuration, as it stands here, checks that level (a coverage, size or time threshold).
+- Copy it character for character from the item's own words or from a file of this repository that runs or
+  documents it (a CI workflow step, a README or contributing doc, a task-runner target as the repository invokes
+  it). Never compose or reword it: the run takes it only where those exact characters appear. Set `command_dir`
+  to the repository-relative directory that file runs it from when that is not the repository root (a CI step's
+  working directory).
+- The run settles such an item by running that command on the tree judged, in the environment the repository's
+  CI declares for it and with the database its tests get; its exit code is the verdict. So leave both unset when
+  no one command's success is the item's whole content, when the item also asks for anything else, when a pass
+  would not establish the level the item names (read the configuration that sets it), and on every `in_tree`
+  item.

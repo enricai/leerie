@@ -164,8 +164,12 @@ def test_a_round_that_regresses_a_met_item_is_reset_and_the_next_kept(
         "conformer: fix add"
     assert "_fallback" not in (staging / "calc.py").read_text()
     assert all(r["passed"] for r in gate["final"])
-    # The classifier ran once for the two ratchets.
-    assert len(w.of("verifiability_classifier")) == 1
+    # The classifier ran once per commit read, in the tree it read: the two
+    # ratchets read two commits (#1177).
+    typed = w.of("verifiability_classifier")
+    assert [c["cwd"] for c in typed] == [str(staging)] * 2
+    assert st.data["delivery_ratchet"]["verifiability_sha"] == _git(
+        staging, "rev-parse", "HEAD")
     # The kept round's verdicts are the next ratchet's prior evidence.
     ev = st.data["delivery_ratchet"]["evidence"]
     assert ev["0"] == {"sha": r2["sha"], "evidence": "ok r2 i0"}
@@ -406,7 +410,7 @@ def test_a_failed_classifier_skips_the_judge_and_is_asked_again(
         raise leerie.WorkerError("no structured output")
     monkeypatch.setattr(leerie, "claude_p", boom)
     assert asyncio.run(leerie._ratchet_verifiability(
-        st, leerie.DEFAULT_CAPS, {}, {})) is None
+        st, leerie.DEFAULT_CAPS, {}, {}, tmp_path, "c1")) is None
     assert "delivery_ratchet" not in st.data
 
     async def ok(**kw):
@@ -417,14 +421,19 @@ def test_a_failed_classifier_skips_the_judge_and_is_asked_again(
                            "reason": "out of range"}]}
     monkeypatch.setattr(leerie, "claude_p", ok)
     got = asyncio.run(leerie._ratchet_verifiability(
-        st, leerie.DEFAULT_CAPS, {}, {}))
+        st, leerie.DEFAULT_CAPS, {}, {}, tmp_path, "c1"))
     assert got == {0: "execution"}
     assert st.data["delivery_ratchet"]["verifiability"] == {"0": "execution"}
     assert len(calls) == 2
-    # Cached: no third call.
+    assert calls[1]["cwd"] == str(tmp_path)
+    # Cached for that commit: no third call.
     assert asyncio.run(leerie._ratchet_verifiability(
-        st, leerie.DEFAULT_CAPS, {}, {})) == {0: "execution"}
+        st, leerie.DEFAULT_CAPS, {}, {}, tmp_path, "c1")) == {0: "execution"}
     assert len(calls) == 2
+    # Another commit is typed again (#1177).
+    asyncio.run(leerie._ratchet_verifiability(
+        st, leerie.DEFAULT_CAPS, {}, {}, tmp_path, "c2"))
+    assert len(calls) == 3
     payload = calls[1]["user_prompt"]
     assert json.loads(payload[payload.index("["):payload.rindex("]") + 1]) \
         == [{"item_index": 0, "item": ITEMS[0]["item"]},

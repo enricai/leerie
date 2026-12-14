@@ -1229,6 +1229,29 @@ def _cpu_ledger_per_test(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_item_command_typing(request, monkeypatch):
+    """Keep `_delivery_judge_unmet` from typing item commands before it
+    routes (`_type_item_commands`, one `verifiability_classifier` call per
+    commit read; DESIGN §8 *The command an item needs is the repository's,
+    however the item names it*).
+
+    Every test driving a delivery read stubs `claude_p` for the workers its
+    subject is about, and counts or orders their calls; the typing call is
+    no part of those subjects, and an item command such a test sets on its
+    items itself stays as it set it. Opt out with
+    `@pytest.mark.real_item_command_typing` when the typing is the subject.
+    """
+    if request.node.get_closest_marker("real_item_command_typing"):
+        return
+    leerie = request.getfixturevalue("leerie")
+
+    async def _stub(*a, **k):
+        return None
+
+    monkeypatch.setattr(leerie, "_type_item_commands", _stub)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_planning_worktree(request, monkeypatch):
     """Keep `_ensure_planning_worktree` from shelling out to real git.
 

@@ -20,6 +20,11 @@ from tests.test_requirement_coverage import _repo, _state
 IDS = ("lint", "typecheck", "build")
 
 
+
+def _quoting(command: str) -> dict:
+    """A required item whose whole content quotes `command` succeeding."""
+    return {"item": f"`{command}` succeeds", "passing_command": command}
+
 def _world(leerie, tmp_path, monkeypatch, *, red=(), checks=None):
     repo, head = _repo(tmp_path)
     st = _state(leerie, tmp_path)
@@ -74,7 +79,7 @@ def _item(leerie, w, command):
     took = len(w["trees"])
     w["released"].clear()
     v = asyncio.run(leerie._passing_command_verdict(
-        w["st"], w["caps"], w["head"], command))
+        w["st"], w["caps"], w["head"], _quoting(command)))
     # Every pool tree the item's run took is given back (#1107).
     assert w["released"] == w["trees"][took:]
     return v

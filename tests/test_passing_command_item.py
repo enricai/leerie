@@ -204,15 +204,20 @@ def test_a_timeout_is_no_verdict_and_the_item_is_judged(
     assert len(calls) == 1
 
 
-def test_a_command_the_item_does_not_quote_is_ignored(
+def test_a_command_neither_the_item_nor_the_commit_holds_is_not_run(
         leerie, tmp_path, monkeypatch):
+    """The command need not be quoted (#1177), but it must be the
+    repository's: its words in the item or in a file of the commit."""
     st, repo, head, prompts, runs = _setup(leerie, tmp_path, monkeypatch)
     item = {"item": "the lint passes", "span": "S1",
             "verifiability": "tree", "passing_command": "test -f src.py"}
-    assert leerie._item_passing_command(item) is None
+    assert leerie._item_passing_command(item) == "test -f src.py"
     unmet, routing = _judge(leerie, st, repo, _items(item))
     assert unmet[0]["evidence"] == NO_RECORD
     assert runs == [] and "commands" not in routing
+    assert st.data["passing_command_runs"][head]["test -f src.py"] == {
+        "met": None, "why": "neither the item's words nor a file of the "
+        "commit hold the command"}
 
 
 def test_the_command_is_read_whitespace_normalised_from_the_items_words(
@@ -228,10 +233,17 @@ def test_the_falsifier_is_not_asked_about_a_command_item(leerie):
     item = {"item": "`make lint` passes", "verifiability": "tree",
             "passing_command": "make lint"}
     assert leerie._falsifier_item(item) is False
-    assert leerie._falsifier_item({**item, "passing_command": "make x"}) is True
-    props = leerie.SCHEMAS["classifier"]["properties"]["required_items"][
-        "items"]["properties"]
-    assert props["passing_command"] == {"type": "string"}
+    # Whatever command it is typed with: code settles it (#1177).
+    assert leerie._falsifier_item({**item, "passing_command": "make x"}) is False
+    assert leerie._falsifier_item({**item, "passing_command": ""}) is True
+    # Typed by the verifiability classifier on the tree read, never by the
+    # classifier from the base.
+    props = leerie.SCHEMAS["verifiability_classifier"]["properties"][
+        "items"]["items"]["properties"]
+    assert (props["command"], props["command_dir"]) == (
+        {"type": "string"}, {"type": "string"})
+    assert "passing_command" not in leerie.SCHEMAS["classifier"][
+        "properties"]["required_items"]["items"]["properties"]
 
 
 # --- the other passes that read the item ------------------------------------
@@ -353,3 +365,78 @@ def test_a_crashed_final_judge_leaves_command_items_settled_not_unknown(
     # One run per command on the commit: the crash path read the exit codes
     # the crashed judge's routing recorded.
     assert sorted(ran) == ["test -f calc.py", "test -f missing.txt"]
+
+
+def test_detection_reads_the_commands_its_judge_typed_on_the_commit(
+        leerie, tmp_path, monkeypatch):
+    """The judge types each item's command on the commit it reads
+    (`_type_item_commands`, DESIGN §8 *The command an item needs is the
+    repository's, however the item names it*); detection then reads the
+    items as typed: the falsifier is not asked about a typed item, and a
+    crashed judge's items are settled by their typed commands, not left
+    unknown — on the first read of the commit, when no command was on the
+    items before it."""
+    from tests.test_delivery_detection import (EFFORTS as D_EFFORTS,
+                                               MODELS as D_MODELS,
+                                               _demonstrate, _detection_env)
+    repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch,
+                                          judged=False, k=1)
+    st.data["repo_state_before_planning"] = {"head": head}
+    base_items = list(st.data["required_items"])
+    ok = {"item": "the calculator module exists", "span": "S5",
+          "verifiability": "tree"}
+    bad = {"item": "the fixture file exists", "span": "S5",
+           "verifiability": "tree"}
+    st.data["required_items"] = base_items + [ok, bad]
+    st.save()
+    i_ok, i_bad = len(base_items), len(base_items) + 1
+    typed = {i_ok: "test -f calc.py", i_bad: "test -f missing.txt"}
+
+    async def type_item_commands(st_, caps_, models_, efforts_, staging,
+                                 normalized):
+        for i, cmd in typed.items():
+            st_.data["required_items"][i]["passing_command"] = cmd
+        return head
+
+    falsified: list[list[int]] = []
+    real_falsify = leerie._falsify_workspace
+
+    async def falsify(st_, caps_, models_, efforts_, **kw):
+        falsified.append(list(kw["indices"]))
+        return await real_falsify(st_, caps_, models_, efforts_, **kw)
+
+    async def fake_claude_p(**kw):
+        if kw["schema_key"] == "delivery_judge":
+            raise leerie.WorkerError("boom")
+        return _demonstrate(kw, 0) if "i0" in kw["sid"] else {
+            "status": "no_probe"}
+
+    async def ci_run(argv, *, tree, rec, st, caps, label, kind=None):
+        p = subprocess.run(["bash", "-c", argv], cwd=tree,
+                           capture_output=True)
+        return {"rc": p.returncode, "passed": p.returncode == 0,
+                "timed_out": False, "dirty": False, "log": ""}
+
+    async def wt(st_, name, sha):
+        assert name == "item-commands" and sha == head
+        return _lease(repo)
+
+    async def prepare(*a, **k):
+        return None
+    monkeypatch.setattr(leerie, "_type_item_commands", type_item_commands)
+    monkeypatch.setattr(leerie, "_quote_in_tree", lambda st_, rev, q: True)
+    monkeypatch.setattr(leerie, "_falsify_workspace", falsify)
+    monkeypatch.setattr(leerie, "claude_p", fake_claude_p)
+    monkeypatch.setattr(leerie, "_ci_run", ci_run)
+    monkeypatch.setattr(leerie, "_ci_worktree", wt)
+    monkeypatch.setattr(leerie, "_release_measurement_tree", _give_back)
+    monkeypatch.setattr(leerie, "_ci_prepare", prepare)
+    asyncio.run(leerie._run_delivery_detection(
+        st.run_dir, st, caps, D_MODELS, D_EFFORTS))
+    assert falsified and all(i_ok not in f and i_bad not in f
+                             for f in falsified)
+    gate = st.data["delivery_gate"]
+    rows = {r["item_index"]: r for r in gate["items"]}
+    assert rows[i_ok]["verdict"] == "met" and rows[i_ok]["by"] == []
+    assert rows[i_bad]["verdict"] == "unmet"
+    assert rows[i_bad]["by"] == ["passing_command"]

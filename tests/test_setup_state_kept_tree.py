@@ -104,7 +104,8 @@ def tree(leerie, env, monkeypatch):
 def _use(leerie, env) -> dict:
     head = _git(env["staging"], "rev-parse", "HEAD")
     return _run(leerie._passing_command_run(
-        env["st"], env["caps"], head, "python3 check.py", REC))
+        env["st"], env["caps"], head, "python3 check.py", REC, cwd=".",
+        env={}, quoted=True, record_id=None))
 
 
 def _installs(env) -> int:

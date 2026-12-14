@@ -239,9 +239,10 @@ diagnosis, fix and test sections to it with `supports`.
   repository's existing tests do not newly fail ("no regressions",
   "existing tests still pass", "don't break the X tests"): the run
   settles that from the failing-test-ID diff between the base and the
-  final tree, never by reading. Otherwise `"tree"`. An item decided by
+  final tree, never by reading. Otherwise `"tree"`, an item decided by
   any other command passing (the typecheck is clean, the build passes)
-  is `"tree"`, with `passing_command` set when the item names the command.
+  among them: the run finds the command that decides it later, on the
+  tree it builds.
 - `part_checks` (array, optional): for an item that is NOT wholly such a
   test outcome but has a part that is, one entry per such part:
   `{"part": <that entry of parts, copied verbatim>, "verifiability":
@@ -251,13 +252,6 @@ diagnosis, fix and test sections to it with `supports`.
   non-empty only when the item's **whole** content is that those paths
   must not change ("leave `data/` untouched"). An item that also asks
   for something else leaves it empty.
-- `passing_command` (string, optional): set only when the item's
-  **whole** content is that a command the item names succeeds ("`<lint>`
-  passes", "the build succeeds with `<build>`"): that command, copied
-  character for character from the item's own words, so the item must
-  quote it. The run settles such an item by running the command on the
-  final tree, never by reading. An item that names no command, or also
-  asks for something else, leaves it unset.
 - `test_selection_limit` (boolean, optional): `true` on the item that
   states the task's limit on which tests may run (the one recorded in
   `process_constraints.test_selection_limit`). The run holds its own test
