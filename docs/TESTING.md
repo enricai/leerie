@@ -9379,8 +9379,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `_resolve_in_flight_redrive`, `host_bring_back_run_branch`) is killed at a
   save picked by what it recorded, not by its index: with a re-drive round in
   flight whose commit is not yet on record (killed just before the save that
-  records it; the resume rolls it back, so the branch is rewritten below the
-  tip the container left), with the round's commit on record (the resume
+  records it, the round a continuation a stop already cut off once —
+  `resumes: 1`, #1174 — so the resume rolls it back and the branch is
+  rewritten below the tip the container left), with the round's commit on record (the resume
   finishes it rather than rewinding, #703), and after the rollback with the
   delivery stage still open. Brought back, resumed to its end and brought back again, the final
   bring-back delivers the final tip (rc 0, `brought_back_sha`, no "does not
@@ -12721,9 +12722,11 @@ the real rollback on a real staging tree) with the item's owner's re-drive
 rounds spent, so its one chance is rule 8's swing (DESIGN §8 *Delivery
 re-drive* rule 8, a key charged when its group is driven): the implementer
 killed (a `BaseException`) on every attempt across five resumes reloaded from
-disk runs exactly two sessions, one refund recorded (`0:judge@1`), and the
-last pass's group is `skipped: budget`; one kill then a verdict drives the
-item twice and a third process drives nothing; a swing that reaches its
+disk runs exactly two sessions — the swing and its continuation on its
+commits (`r1-g0-cont1`, #1174) — one draw's once recorded (`0:judge@1`), and
+the last pass's group is `skipped: budget`; one kill then a verdict drives
+the item twice (the second its continuation, one swing) and a third process
+drives nothing; a swing that reaches its
 verdict records no refund; the key and its charge are on disk before the
 session starts; and the two helpers (`_redrive_charge_handed`,
 `_redrive_refund_handed`) refund once per draw and never un-hand a key
@@ -12752,7 +12755,9 @@ un-handing undone).
 `tests/test_redrive_ceiling_counts_verdicts.py` drives the real
 `_run_delivery_redrive` and its resume path the same way, with one owner
 (`max_rounds` 3) and two rounds (DESIGN §13 *A round handed back spends no
-budget of any kind*): a kill, then a verdict and a kill, leave three rounds
+budget of any kind*), each kill landing as a group's note is built, before
+its drive is on record (a group cut off after that is continued, #1174): a
+kill, then a verdict and a kill, leave three rounds
 on record, one of them spent (`_redrive_rounds_spent` 1, the owner at 1 of
 2), and the next process drives the owner's second round, never stopping
 on the round ceiling; a draw cut off twice is marked `interrupted:
@@ -12765,13 +12770,13 @@ re-drive stops after round 3 with a round left, #704's shape); the first
 two fail with the mark removed; the last two fail with a round counted by
 its driven groups (`pre_sha`) instead of its draws.
 `tests/test_redrive_pause_continues_group.py` (3 tests, #884) pins DESIGN
-§6 *A delivery re-drive group leerie's own account pause cut off is
-continued, never redone* on the real `_run_delivery_redrive` and
+§6 *A delivery re-drive group whose drive is on record is continued, never
+redone* for leerie's own account pause, on the real `_run_delivery_redrive` and
 `_resolve_in_flight_redrive` over the `World`, the pause the real
 `RateLimitedExit` raised inside the worker and marked as `main()` marks it:
 a group paused after its commit is continued by one implementer whose
 staging is that commit, with the group's prompt and note and
-`_redrive_pause_note`, its commit kept under the fix, its count drawn once
+`_redrive_continue_note`, its commit kept under the fix, its count drawn once
 and its ledger attempt ending `kept`; a continuation paused again (login,
 then a rate limit) is continued again on the newer commit; and a paused
 group whose staging no longer descends from its start is rolled back, its
@@ -12779,6 +12784,24 @@ ledger attempt ending `interrupted` on the commit it stopped on. All three
 fail on the code before #884; with the continuation disabled the first two
 fail (and `tests/test_round_charge_pause.py`'s pause case), and with the
 rollback's `end_sha` dropped the third.
+`tests/test_redrive_stop_continues_group.py` (4 tests, #1174) pins the same
+rule for every other stop, on the same real path: a group stopped after its
+commit by the real `InterruptedBySignal` (an operator's SIGTERM) or by a real
+SIGKILL of a forked child (a host going down), with no pause mark, keeps its
+ledger round open through the resume's sweep and is continued by one
+implementer on that commit with `_redrive_continue_note`, its commit kept
+under the fix, `continued == ["process_ended"]`, its count drawn once and its
+ledger attempt ending `kept`; a continuation stopped again is rolled back to
+the group's start with its count spent and the redo drawing the next
+(DESIGN §13, two sessions per count); and a group whose staging is not clean
+on its commits is rolled back. On the code before #1174 the first three fail;
+with `_redrive_continue` gated on `paused` again the first three fail, with
+the clean-tree check dropped the fourth, with the `resumes` bound dropped the
+third, and with the drive save's `_round_continues` dropped the first two.
+With `_redrive_resume_taken`'s key once dropped, two tests each of
+`tests/test_redrive_swing_kill_bound.py` and
+`tests/test_redrive_defect_kill_refund.py` fail: the rollback after the
+continuation hands the key back and grants another swing.
 `tests/test_redrive_round_finished_from_record.py` (9 tests, #703) pins
 DESIGN §6 *A delivery re-drive group whose commit is on record is finished,
 never redone* and §13 *A round finished from its record draws its count
@@ -12817,8 +12840,10 @@ counter it draws: `redrive_rounds[sid]`, and `coverage_redrive[sid].drawn`
 for a coverage round, #609), the completeness
 re-drive (alone and nested in a blocked round), the delivery re-drive, the integration repair round and the held-out rewrite —
 each interrupted by a real SIGKILL in a forked child and resumed from a
-fresh `State` loaded from disk: one kill hands the round back and reruns it,
-a kill every time runs each count at most twice and ends, and a kill after
+fresh `State` loaded from disk: one kill hands the round back and reruns it
+(a delivery group, its drive on record, is continued on its commit instead
+and draws the same count again, #1174), a kill every time runs each count at
+most twice and ends, and a kill after
 the verdict keeps the charge; a guard derives the round counters from the
 code's own cap checks and fails on a draw that records no charge (#505).
 Its delivery group undone in process
@@ -15894,8 +15919,9 @@ are test functions; a parametrized one collects more than once.
   (`log_path=`) is built from the run-level `logs/` literal, the
   re-drive's kept-case log (#912) and the judge checkout's install log
   (#817) both `_logs_dir`'s; leerie's own account pause (#884) marks the
-  group each repository's re-drive has in flight, and continues the
-  ledger round of the one whose drive is on record; no record leerie keeps
+  group each repository's re-drive has in flight, and marks no ledger round
+  to continue (that is decided where a drive or verdict record is written,
+  whatever stops the run, #1174); no record leerie keeps
   per repository — every literal key the code reaches through
   `_repo_record(...)` — is read or written as `st.data[<key>]` (main's
   resume of a paused group wrote `delivery_redrive` there, a baseline cut

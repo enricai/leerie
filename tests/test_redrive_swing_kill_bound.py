@@ -58,9 +58,10 @@ def test_a_swing_killed_on_every_attempt_runs_at_most_twice(
     w = _spent_owner(leerie, tmp_path, monkeypatch)
     _resumes(w, [_kill] * 5)
     rec = w.st.data["delivery_redrive"]
-    # The first kill is handed back; the redone draw, killed again, is spent.
+    # The first kill is continued on its commits (#1174); the continuation,
+    # killed again, is the draw's second session: spent.
     assert [c["sid"] for c in w.calls] == ["delivery-redrive-r1-g0",
-                                           "delivery-redrive-r2-g0"]
+                                           "delivery-redrive-r1-g0-cont1"]
     assert rec["evidence_handed"] == ["0:judge"]
     assert rec["handed_draws"] == {"0:judge": 1}
     assert rec["handed_refunds"] == ["0:judge@1"]
@@ -80,8 +81,10 @@ def test_one_kill_then_a_verdict_drives_the_item_once_more(
     assert rec["items_driven"] == [0]
     assert rec["evidence_handed"] == ["0:judge"]
     assert rec["handed_refunds"] == ["0:judge@1"]
+    # The second session was the swing's continuation, not a second swing.
     assert [g.get("extra_swing") for r in rec["rounds"]
-            for g in r["groups"] if "skipped" not in g] == [True, True]
+            for g in r["groups"] if "skipped" not in g] == [True]
+    assert w.calls[1]["sid"] == "delivery-redrive-r1-g0-cont1"
     # A third process finds the key spent and drives nothing.
     rec.pop("done")
     w.st.save()

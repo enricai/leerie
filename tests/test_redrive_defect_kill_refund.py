@@ -87,10 +87,11 @@ def test_a_defect_whose_swing_was_cut_off_is_driven_again_and_fixed(
     _resume(leerie, w, m, e)
     rec = w.st.data["delivery_redrive"]
     assert len(wk.redrives()) == 2
-    driven = [g for g in _groups(rec) if not g.get("skipped")]
-    assert [g.get("interrupted") for g in driven] == [
-        {"refunded": True}, None]
-    assert [g.get("extra_swing") for g in driven] == [True, True]
+    # Its drive was on record: the second session continues the same swing
+    # (#1174), and uses the key's once.
+    (g,) = [g for g in _groups(rec) if not g.get("skipped")]
+    assert g.get("interrupted") is None and g["extra_swing"] is True
+    assert g["continued"] == ["process_ended"]
     assert not [g for g in _groups(rec) if g.get("skipped")]
     assert rec["defects_handed"] == [key]
     assert rec["handed_refunds"] == [f"{key}@1"]

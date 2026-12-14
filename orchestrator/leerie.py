@@ -106696,9 +106696,9 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
     unconfined*, #686). A failure is recorded, never raised: what the
     worker committed is measured all the same.
 
-    A group leerie's own account pause cut off is continued (DESIGN §6 *A
-    delivery re-drive group leerie's own account pause cut off is
-    continued, never redone*): its session gets the prompt and `note`,
+    A group whose drive is on record is continued after a stop (DESIGN §6
+    *A delivery re-drive group whose drive is on record is continued, never
+    redone*): its session gets the prompt and `note`,
     then `continue_note`. `sid` names the call (default `label`); its
     database stays keyed by `label`."""
     if db and not await _ensure_worktree_deps(
@@ -109823,9 +109823,9 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
     §8 *A defect the group's own lines introduce is judged, and given back,
     in the round*) — from its drive record `drive`
     (`in_flight.drive`) and its prepared self-check `sc`. The group loop
-    calls it, and `_redrive_continue_paused` calls it for a group leerie's
-    own account pause cut off (`sid`, `continue_note`: `_redrive_drive`'s),
-    so a continuation runs the same gates. Returns
+    calls it, and `_redrive_continue` calls it for a group a stop cut off
+    mid-drive (`sid`, `continue_note`: `_redrive_drive`'s), so a
+    continuation runs the same gates. Returns
     `(unclean, breaches, merge_checks, near_first)`."""
     rnd, gi = int(drive["round"]), int(drive["group"])
     members, label = list(drive["members"]), drive["label"]
@@ -110128,37 +110128,54 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
         prints=prints)
 
 
-def _redrive_pause_note(reason: str, pre_sha: str) -> str:
+def _redrive_continue_note(pre_sha: str) -> str:
     """The note a continued group's implementer gets after the group's own
-    (DESIGN §6 *A delivery re-drive group leerie's own account pause cut
-    off is continued, never redone*): the session before it was stopped by
-    leerie's pause, and its commits since `pre_sha` are where it stands."""
-    return (f"An earlier session on this task was stopped by leerie's own "
-            f"account pause ({reason}), not by anything it did. Its commits "
-            f"since {pre_sha[:12]} are on the tree as it left them; anything "
-            "it had not committed is gone. Read what they changed (`git log "
-            f"{pre_sha[:12]}..HEAD`, `git diff {pre_sha[:12]}`) and continue "
-            "from them: finish the task, and commit your work.")
+    (DESIGN §6 *A delivery re-drive group whose drive is on record is
+    continued, never redone*): the session before it was stopped before it
+    finished, and its commits since `pre_sha` are where it stands."""
+    return (f"An earlier session on this task was stopped before it "
+            f"finished. Its commits since {pre_sha[:12]} are on the tree as "
+            "it left them; anything it had not committed is gone. Read what "
+            f"they changed (`git log {pre_sha[:12]}..HEAD`, `git diff "
+            f"{pre_sha[:12]}`) and continue from them: finish the task, and "
+            "commit your work.")
 
 
-async def _redrive_continue_paused(leerie_dir: Path, st: "State",
-                                   caps: dict, models: dict, efforts: dict,
-                                   staging: Path, rec: dict,
-                                   flight: dict) -> bool:
-    """Continue a delivery re-drive group leerie's own account pause cut off
-    mid-drive (DESIGN §6 *A delivery re-drive group leerie's own account
-    pause cut off is continued, never redone*): its in-flight marker is
-    `paused`, holds its `drive` record and no `verdict`, and staging's HEAD
-    is the group's start or descends from it. Staging is kept as it stands;
-    the group's count is drawn again (DESIGN §13); an implementer gets the
-    group's prompt and note on the group's commits, with one note more
-    (`_redrive_pause_note`) — the session the pause stopped went with its
-    process (`_remove_worker_dirs`) — then the gates and verdict run as in
-    the loop. False when it is not to be continued; the caller then rolls
-    it back."""
-    drive, paused = flight.get("drive"), flight.get("paused")
-    if (not paused or not isinstance(drive, dict)
-            or isinstance(flight.get("verdict"), dict)):
+def _redrive_resume_taken(rec: dict, flight: dict) -> None:
+    """A resume of the group in flight from its record goes ahead (DESIGN §6
+    *A delivery re-drive group whose drive is on record is continued*):
+    after leerie's own account pause it counts toward nothing (`paused` is
+    popped); after any other stop it is the second session of the group's
+    count and of each key it was handed, in place of the redo — `resumes`
+    is raised, and each key draw's once is recorded used (`handed_refunds`)
+    without handing it back, so a rollback after it leaves the keys spent
+    (DESIGN §13). The caller saves."""
+    if flight.pop("paused", None):
+        return
+    flight["resumes"] = int(flight.get("resumes") or 0) + 1
+    used = rec.setdefault("handed_refunds", [])
+    for c in flight.get("handed") or []:
+        did = f"{c['key']}@{int(c['n'])}"
+        if did not in used:
+            used.append(did)
+
+
+async def _redrive_continue(leerie_dir: Path, st: "State", caps: dict,
+                            models: dict, efforts: dict, staging: Path,
+                            rec: dict, flight: dict) -> bool:
+    """Continue a delivery re-drive group a stop cut off mid-drive, whatever
+    stopped it (DESIGN §6 *A delivery re-drive group whose drive is on
+    record is continued, never redone*): its in-flight marker holds its
+    `drive` record and no `verdict`, staging's HEAD is the group's start or
+    descends from it, and the tree is clean on it (`_tree_dirt`). Staging
+    is kept as it stands; the group's count is drawn again (DESIGN §13); an
+    implementer gets the group's prompt and note on the group's commits,
+    with one note more (`_redrive_continue_note`) — the session the stop
+    ended went with its process (`_remove_worker_dirs`) — then the gates
+    and verdict run as in the loop. False when it is not to be continued;
+    the caller then rolls it back."""
+    drive = flight.get("drive")
+    if not isinstance(drive, dict) or isinstance(flight.get("verdict"), dict):
         return False
     pre_sha = str(drive.get("pre_sha") or "")
     head = await _branch_head_sha(str(staging))
@@ -110169,18 +110186,25 @@ async def _redrive_continue_paused(leerie_dir: Path, st: "State",
              pre_sha, head])).returncode != 0:
         return False
     rnd, gi = int(drive["round"]), int(drive["group"])
+    # Only a clean tree matches the record: what stands beside the commits
+    # (an in-process settle after a step raised, which no resume reset) is
+    # unknown, so the group is undone.
+    if await _tree_dirt(staging, branch=_compute_run_branch(st.run_id),
+                        base=head) != []:
+        log(f"  delivery re-drive r{rnd}g{gi}: staging is not clean on its "
+            "commits — rolled back, not continued")
+        return False
     ge = _redrive_group_entry(rec, rnd, gi)
-    flight.pop("paused", None)
+    stop = str(flight.get("paused") or "process_ended")
+    _redrive_resume_taken(rec, flight)
     flight["charge"] = _redraw_round_charge(st, drive.get("charge_cells")
                                             or [])
-    ge["continued_after_pause"] = [*(ge.get("continued_after_pause") or []),
-                                   paused]
+    ge["continued"] = [*(ge.get("continued") or []), stop]
     _repo_record(st.data)["delivery_redrive"] = rec
     st.save()
     label = drive["label"]
-    log(f"  delivery re-drive r{rnd}g{gi}: cut off by leerie's own "
-        f"{paused} pause — continued on its commits ({head[:12]}), not "
-        "redone")
+    log(f"  delivery re-drive r{rnd}g{gi}: its drive is on record "
+        f"({stop}) — continued on its commits ({head[:12]}), not redone")
     basis = _redrive_basis(st)
     basis["graph"] = (await _off_loop(_js_source_graph, _run_repo(st), pre_sha)
                       if basis["sets"] else {})
@@ -110208,8 +110232,8 @@ async def _redrive_continue_paused(leerie_dir: Path, st: "State",
              near_first) = await _redrive_drive_and_gates(
                 leerie_dir, st, caps, models, efforts, staging, rec, ge,
                 drive, sc, prints=prints,
-                sid=f"{label}-cont{len(ge['continued_after_pause'])}",
-                continue_note=_redrive_pause_note(str(paused), pre_sha))
+                sid=f"{label}-cont{len(ge['continued'])}",
+                continue_note=_redrive_continue_note(pre_sha))
         finally:
             if sc:
                 calls = _selfcheck_calls(sc)
@@ -110239,19 +110263,13 @@ async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
     `verdict` record is there, and staging's HEAD is that record's `head`
     or descends from it — commits past `head` are an unfinished step's
     partial output, taken back first — and the tree is then clean on it
-    (`_tree_dirt`). A finish cut off by anything but
-    leerie's own account pause is not finished again (DESIGN §13). False
-    when it is not to be finished or when its verdict raised (after
-    whatever the verdict recorded); the caller then rolls it back."""
+    (`_tree_dirt`). False when it is not to be finished or when its
+    verdict raised (after whatever the verdict recorded); the caller then
+    rolls it back."""
     vrec = flight.get("verdict")
     if not isinstance(vrec, dict):
         return False
     label = f"r{vrec.get('round')}g{vrec.get('group')}"
-    paused = flight.get("paused")
-    if int(vrec.get("finishes") or 0) >= 1 and not paused:
-        log(f"  delivery re-drive {label}: its finish from its record was "
-            "cut off — not finished again")
-        return False
     want = str(vrec.get("head") or "")
     head = await _branch_head_sha(str(staging))
     if not want or not head:
@@ -110277,10 +110295,7 @@ async def _redrive_finish_in_flight(leerie_dir: Path, st: "State", caps: dict,
         log(f"  delivery re-drive {label}: staging is not clean on its "
             "recorded commit — rolled back, not finished")
         return False
-    if paused:
-        flight.pop("paused", None)
-    else:
-        vrec["finishes"] = int(vrec.get("finishes") or 0) + 1
+    _redrive_resume_taken(rec, flight)
     flight["charge"] = _redraw_round_charge(st, vrec.get("charge_cells")
                                             or [])
     _repo_record(st.data)["delivery_redrive"] = rec
@@ -110308,9 +110323,11 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
     """Settle a delivery re-drive group a crash interrupted, before any
     phase-5 judge reads the tree: finished from its record when its commit
     is on record and staging matches it (`_redrive_finish_in_flight`),
-    continued when leerie's own account pause cut off its drive
-    (`_redrive_continue_paused`), else
-    undone (rolled back to its `pre_sha`, self-check dirs removed,
+    continued when its drive is on record and staging matches it
+    (`_redrive_continue`), whatever stopped the run — but a group a resume
+    already took up after a stop that was not leerie's own account pause,
+    cut off again by such a stop, is not resumed again (DESIGN §6, §13) —
+    else undone (rolled back to its `pre_sha`, self-check dirs removed,
     `in_flight` popped). Idempotent: a no-op (False) when nothing is in
     flight."""
     if _multi_repo() and staging is None:
@@ -110337,18 +110354,16 @@ async def _resolve_in_flight_redrive(leerie_dir: Path, st: "State",
     # A group finished from its record is the attempt it continues.
     _resume_round(st, _round_id(
         "delivery re-drive", f"r{flight.get('round')}g{flight.get('group')}"))
-    if await _redrive_finish_in_flight(leerie_dir, st, caps, models, efforts,
-                                       staging, rec, flight):
-        return True
-    rec = dict(_repo_record(st.data).get("delivery_redrive") or rec)
-    flight = rec.get("in_flight") or flight
-    # Cut off mid-drive by leerie's own account pause: continued, never
-    # redone (DESIGN §6).
-    if await _redrive_continue_paused(leerie_dir, st, caps, models, efforts,
-                                      staging, rec, flight):
-        return True
-    rec = dict(_repo_record(st.data).get("delivery_redrive") or rec)
-    flight = rec.get("in_flight") or flight
+    if int(flight.get("resumes") or 0) >= 1 and not flight.get("paused"):
+        log(f"  delivery re-drive r{flight.get('round')}g{flight.get('group')}"
+            ": its resume from its record was cut off — not resumed again")
+    else:
+        for resume in (_redrive_finish_in_flight, _redrive_continue):
+            if await resume(leerie_dir, st, caps, models, efforts, staging,
+                            rec, flight):
+                return True
+            rec = dict(_repo_record(st.data).get("delivery_redrive") or rec)
+            flight = rec.get("in_flight") or flight
     # The commit it stopped on, for its ledger round's `interrupted` end.
     stopped = await _branch_head_sha(str(staging)) or ""
     # What it left is unknown, or cannot be matched to its record: undone.
@@ -111651,10 +111666,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             (rec.get("held_rollback_passes") or [None])[-1]
                             if held_mode else None))
                     # The group's drive is on record from here: a resume
-                    # after leerie's own account pause continues it rather
-                    # than undoing it (DESIGN §6 *A delivery re-drive group
-                    # leerie's own account pause cut off is continued, never
-                    # redone*).
+                    # continues it rather than undoing it, whatever stopped
+                    # the run (DESIGN §6 *A delivery re-drive group whose
+                    # drive is on record is continued, never redone*).
                     charge_id = rec["in_flight"].get("charge")
                     drive = {
                         "round": rnd, "group": gi, "members": members,
@@ -111675,6 +111689,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         "note": note,
                         "db": bool(shown or probe_sets or keep_sets)}
                     rec["in_flight"]["drive"] = drive
+                    # The same attempt, on resume (DESIGN §14 *The round
+                    # ledger*).
+                    _round_continues(st, f"delivery re-drive r{rnd}g{gi}")
                     _save()
                     (unclean, breaches, drive_mc,
                      near_first) = await _redrive_drive_and_gates(
@@ -114745,9 +114762,7 @@ def _mark_round_charges_paused(st: "State", reason: str) -> None:
     `round_charges`, and a delivery group's in-flight key charge — reached
     no verdict through nothing it did, so each is marked `paused` and the
     load hands it back uncounted (DESIGN §13 *An account pause is not
-    charged*). A delivery group whose drive is on record is continued by
-    the resume, so its ledger round is marked so (`_round_continues`). The
-    caller's save writes the marks."""
+    charged*). The caller's save writes the marks."""
     for rec in (st.data.get("round_charges") or {}).values():
         if isinstance(rec, dict):
             rec["paused"] = reason
@@ -114756,14 +114771,6 @@ def _mark_round_charges_paused(st: "State", reason: str) -> None:
         flight = (holder.get("delivery_redrive") or {}).get("in_flight")
         if isinstance(flight, dict):
             flight["paused"] = reason
-            if (isinstance(flight.get("drive"), dict)
-                    and not isinstance(flight.get("verdict"), dict)):
-                # Its drive is on record: the resume continues the attempt
-                # (DESIGN §6 *A delivery re-drive group leerie's own account
-                # pause cut off is continued, never redone*).
-                _round_continues(st, _round_id(
-                    "delivery re-drive",
-                    f"r{flight.get('round')}g{flight.get('group')}"))
     # Each open round too: the resume ends it `interrupted`, paused
     # (`_close_interrupted_rounds`, DESIGN §14 *The round ledger*).
     for rec in (st.data.get("open_rounds") or {}).values():

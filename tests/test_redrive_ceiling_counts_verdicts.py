@@ -12,7 +12,10 @@ loop stops with budget left).
 The tests drive the real `_run_delivery_redrive` and its resume path
 (`_resolve_in_flight_redrive`, the real rollback on a real staging tree),
 with only the `World` harness's stubs. A kill is a `BaseException` raised
-inside the implementer's session; a resume reloads the state from disk.
+as the group's note is built, after its draw and before its drive is on
+record — a group cut off there has nothing to continue and is rolled back
+(DESIGN §6; one cut off after it is continued, #1174); a resume reloads the
+state from disk.
 """
 from __future__ import annotations
 
@@ -36,9 +39,12 @@ def _try(tag: str):
 
 
 def _process(w, edits: list) -> None:
-    """One process: drives `edits` in order, then the state is reloaded
-    from disk as the next process would find it."""
-    w.edits = list(edits)
+    """One process: one group per entry of `edits`, in order — `_kill` cuts
+    that group off before its drive, any other entry is its implementer's
+    edit — then the state is reloaded from disk as the next process would
+    find it."""
+    w.kills = [e is _kill for e in edits]
+    w.edits = [e for e in edits if e is not _kill]
     try:
         w.run()
     except Killed:
@@ -60,6 +66,14 @@ def _owner_with_two_rounds(leerie, tmp_path, monkeypatch):
     w.st.data["subtask_status"]["s2"] = "blocked"
     w.st.save()
     w.caps["subtask_redrive_rounds"] = 2
+    w.kills = []
+    note = leerie._redrive_note
+
+    def killed_before_drive(*a, **k):
+        if w.kills and w.kills.pop(0):
+            raise Killed()
+        return note(*a, **k)
+    monkeypatch.setattr(leerie, "_redrive_note", killed_before_drive)
     return w
 
 
@@ -76,9 +90,9 @@ def test_rounds_handed_back_do_not_spend_the_ceiling(
     capsys.readouterr()
     _process(w, [_try("two")])                 # r4: the owner's second round
     rec = w.st.data["delivery_redrive"]
+    # r1 and r3 were cut off before their implementers started.
     assert [c["sid"] for c in w.calls] == [
-        "delivery-redrive-r1-g0", "delivery-redrive-r2-g0",
-        "delivery-redrive-r3-g0", "delivery-redrive-r4-g0"]
+        "delivery-redrive-r2-g0", "delivery-redrive-r4-g0"]
     assert w.st.data["redrive_rounds"] == {"s1": 2}
     assert w.L._redrive_rounds_spent(rec) == 2
     out = capsys.readouterr()
