@@ -16,12 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import subprocess
 
 import pytest
 
-from tests.conftest import REPO_ROOT
+from tests.conftest import HAS_TREESITTER
 from tests.conftest import run_git_cwd_first_stdout as _git
 
 PIN = "src/a.test.ts"
@@ -759,29 +758,21 @@ def test_the_classification_reads_the_base_forms_ast(leerie, tmp_path,
     assert rel.endswith(".tsx")
 
 
-def test_the_facts_script_gives_a_cases_literals(tmp_path):
-    """`scripts/test-case-facts.cjs` lists the string and regex literals of
-    the case's reachable code, a const it reads resolved through its
-    declaration."""
-    from tests.test_delivery_redrive import _ts_dir
-    ts = _ts_dir()
-    if ts is None:
-        pytest.skip("node or the typescript package unavailable")
-    f = tmp_path / "a.test.tsx"
-    f.write_text("const LABEL = 'Mostrar contraseña';\n"
-                 "describe('PasswordInput', () => {\n"
-                 "  it('toggles', () => {\n"
-                 "    screen.getByRole('button', { name: LABEL });\n"
-                 "    expect(screen.getByRole('button', { name: /nombre/i }))"
-                 ".toBeTruthy();\n  });\n"
-                 "  it('other', () => { expect('Unrelated').toBe('x'); });\n"
-                 "});\n")
-    out = subprocess.run(
-        ["node", str(REPO_ROOT / "scripts" / "test-case-facts.cjs"), str(f),
-         "PasswordInput toggles"], capture_output=True, text=True,
-        cwd=str(tmp_path), env={**os.environ,
-                                "LEERIE_BUNDLED_TYPESCRIPT": ts})
-    lits = json.loads(out.stdout)["literals"]
+@pytest.mark.skipif(not HAS_TREESITTER, reason="tree-sitter unavailable")
+def test_the_case_reader_gives_a_cases_literals(leerie):
+    """`_case_shape_facts` lists the string and regex literals of the case's
+    reachable code, a const it reads resolved through its declaration, and
+    none of a sibling case's."""
+    lits = leerie._case_shape_facts(
+        "a.test.tsx",
+        "const LABEL = 'Mostrar contraseña';\n"
+        "describe('PasswordInput', () => {\n"
+        "  it('toggles', () => {\n"
+        "    screen.getByRole('button', { name: LABEL });\n"
+        "    expect(screen.getByRole('button', { name: /nombre/i }))"
+        ".toBeTruthy();\n  });\n"
+        "  it('other', () => { expect('Unrelated').toBe('x'); });\n"
+        "});\n", "PasswordInput toggles")["literals"]
     assert {"kind": "string", "text": "Mostrar contraseña"} in lits
     assert {"kind": "regex", "text": "nombre", "flags": "i"} in lits
     assert {"kind": "string", "text": "button"} in lits

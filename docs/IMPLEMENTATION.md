@@ -1605,7 +1605,7 @@ leerie/
 │   ├── cgroup-broker.py           cgroup broker, runs at the slice-owning identity (create/enroll/destroy over a descriptor the orchestrator inherits, no socket path; v1+v2); the dropped-privilege orchestrator drives it
 │   ├── load-typescript.cjs        loads a `typescript` with the JS compiler API for the AST scripts: the tree's own (`<cwd>/node_modules/typescript` only: a package Node's lookup finds above the cwd or in a global folder is not the tree's, DESIGN §8 "Delivery detection") when `typeof ts.createSourceFile === 'function'`, else the image's pinned copy named by `LEERIE_BUNDLED_TYPESCRIPT`; run directly (`node load-typescript.cjs`) it prints `tree` / `bundled` and exits 0, or exits 1 — `_ts_resolvable`'s probe (DESIGN §8 "Delivery detection")
 │   ├── redrive-ast-gate.cjs       D1/D2/D3 safety facts of one changed production file, base vs head (TypeScript compiler API), for the delivery re-drive's escalation gate (d+); loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery re-drive")
-│   ├── test-case-facts.cjs        AST facts of one test case (reachable code, its statements, its assertions, file reads with whether each is inside a fresh directory, copies, evals and `runtime_evals`, computed `import()`/`require()` loads with their literals, imports) for the falsifier's coupling check; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
+│   ├── test-case-facts.cjs        Node-API effect facts of one test case, given its lines by `_case_shape_facts` (file reads with whether each is inside a fresh directory, copies, writes, execs, evals and `runtime_evals`, computed `import()`/`require()` loads with their literals, imports; none for a file TypeScript does not parse) for the falsifier's coupling check; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
 │   ├── symbol-references.cjs      which of the given JS/TS files use one symbol outside its own declaration (TypeScript compiler API), for the coupling check's R3; loads `typescript` through `load-typescript.cjs` (DESIGN §8 "Delivery detection")
 │   ├── forbidden-command-hook.py  PreToolUse hook wired by `claude_p` through `--settings`: denies a Bash call running a command the task forbids, or killing processes by name; for a worker whose shell grant is a list of Bash rules (payload key `reader`), for a base-tree reader (payload `reader.revisions`) denies a git that names more than HEAD and the commits it is given (`_base_tree_git_denial`); otherwise allows a call whose every command the grant names or runs no program (`_reader_command_granted`); for the falsifier (payload key `probe_shell`), denies a call that is not every command a read or a run of its own probe or leads (`_probe_run_granted`, DESIGN §8 *A falsifier's shell runs its probe and reads*); for a judgment worker granted the test runner (payload key `test_runs`), denies a runner invocation whose operands are not test files it names (`_test_run_refusal`, DESIGN §9 *An advisory whole-PR review feeds the final conformer*); loads leerie's own matcher through its `load_leerie`, the one loader of leerie for a script (`worker-guard.py` and `selfcheck.py` load it from this file), from the orchestrator's checked-hash bytecode; fails open (DESIGN §9 "A command the task forbids is denied in every spelling", "A worker never kills a process by name", "A script that imports the orchestrator never compiles it"; §8 "A reader's grant holds in every shape the shell composes it")
 │   ├── tree-reader-hook.py        PreToolUse hook for every base-tree reader (`TREE_READER_TOOLS`, `_tree_reader_hook_settings`): strips a leading `cd <own cwd>` (`&&`/`;`) and returns the rest as `updatedInput` (a `git grep` naming another commit is denied by the forbidden-command hook, `_base_tree_git_denial`); standard library only; fails open (DESIGN §8 "A base-tree reader has the verbs a reader reaches for")
@@ -6125,9 +6125,10 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   around the call (the falsifier's `_ts_resolvable`, the re-drive's `_redrive_ast_available` and
   `_redrive_escalation_gate`), and `_ts_script_run` `die()`s, before
   spawning, when its context holds neither level (`_exec_lock_held()`).
-  The falsifier's AST facts (`_probe_case_facts_placed`) are not among
-  them: its probe is never on disk in the tree, so the facts script runs
-  in a held-out sandbox through `_run_streaming`, the probe placed.
+  The falsifier's effect facts (`_probe_case_facts_placed`) are not among
+  them: its probe is never on disk in the tree, so the effects script runs
+  in a held-out sandbox through `_run_streaming`, the probe placed; the
+  case's shape (`_case_shape_facts`) runs no tree code at all.
 - Reports a measured command writes are under `_measure_dir(st, tree)`:
   `_capture_failing_test_ids`' `reports/<label>-<i>-…` (read with
   `_read_beneath(own, …)` and removed with `_unlink_beneath`), and
@@ -8867,6 +8868,7 @@ caller of the guard.
 | `_name_coupled_tests(repo, base, rev, changed, globs=None)` | test file -> what couples it (changed names, or changed paths), sorted (DESIGN §9 *A command the task forbids*: the tests of what changed, never every importer). A changed test case file maps to `[]`. Per graph, `_unreached_test_coupling(g, prods, globs)` once; per changed production file `prod` of that graph, the pool is `_import_closure_tests(g, prod, globs)` plus the tests `_unreached_test_coupling` couples to `prod`. Its names are `_changed_definition_names(repo, base, rev, prod)`, read once per file per call (`named`), since a file can be coupled through both graphs. A pool test `_unreached_test_coupling` couples is coupled to `prod` and never narrowed by name: it imports no product definition, so an identifier matching one is a coincidence. Every other pool test's references are `_code_identifiers(t, src)`. A pool test referencing no name of `_product_definitions(graphs, globs)` stays coupled to `prod`; every other pool test referencing a changed name is coupled to that name. Nothing else: names None (unreadable), and a name no pool test references, couple no test. A changed path outside the graphs (`_non_graph_paths(graphs, cands, deleted=True)`) couples `_path_readers(g, data, globs)`. Every changed path, of any kind, couples `_tree_listers(g, changed, globs)` (DESIGN §9 *A test that names a directory whole lists it*), whatever the test imports or references. Never raises. |
 | `_changed_definition_names(repo, base, rev, path) -> set[str] \| None` | `git --literal-pathspecs diff -U0 --no-renames base rev -- path`; both sides' line numbers from each hunk header (`_DIFF_HUNK_BOTH_RE`); each side with changed lines read with `git cat-file -p <ref>:<path>` and named by `_line_names(_code_units(path, text), lines)`. None when the diff fails, a side cannot be read, or `_code_units` is None. |
 | `_code_units(path, text) -> tuple \| None` | `(defs, stmts, root)` from tree-sitter (`tree_sitter_language_pack.detect_language(path)`, `tslp.process(structure=True, imports=True)` and a raw `Parser` parse): `defs` every structure item with a name and span, nested included, as `(name, first, last)` 1-based; `stmts` every child of the root as `(first, last, _first_identifier(node, first, last), [defs inside it], is_import)`, `is_import` when the child overlaps one of `process`'s import spans. None, unlogged, when tree-sitter cannot be imported or no language is detected; None, logged, when anything else raises. Cached by `(path, sha1(text))` in `_CODE_UNITS` (cleared past 256). |
+| `_case_shape_facts(path, text, case) -> dict` | A test case's shape from one tree-sitter parse for `tslp.detect_language(path)`, by grammar-wide node kinds and fields (no language table): `{title, start, end, case_src, reach_src, asserts, steps, literals}`, or `{"error": "case_not_found", titles}`, or `{"error": "facts_failed: …"}` when no parser reads the file. The rules (case, reach, assertions, statements, literals) are under the falsifier's `_probe_case_facts_placed` (DESIGN §8 *A probe's case is read in any language*). |
 | `_line_names(units, lines) -> set[str]` | Per line: the outermost def enclosing it (the widest span); else, in the root statement holding it, `_outermost` of its defs when it has any, else its first identifier unless the statement is an import. A line with no identifier adds nothing. |
 | `_outermost(defs) -> set[str]` | The names of `defs` (`(name, first, last)`) whose span no other of them encloses. |
 | `_product_definitions(graphs, globs) -> set[str]` | The names of every `_code_units` def of every graph file that is not a test case and has `src` (production code and test support alike). |
@@ -14565,34 +14567,72 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   (`budget_short`) records `_probe_result_put(st, _probe_result_key(probe
   bytes, case_id, channel, sha), "fail", settled=True, by="falsifier")`,
   DESIGN §8 *A saved probe's result on a commit is measured once*);
-  then `_probe_case_facts_placed(st, tree, src, rel, case)` (node
-  `scripts/test-case-facts.cjs <tree>/<rel> <case> <report>` through
-  `_run_streaming` in the same kind of sandbox, alone, the probe placed,
-  env `_ts_script_env()`; the script writes its JSON to its optional
-  third argument, the sandbox's report, and the facts are read from it). The
-  script finds the case by its title against the runner's full name (the
-  case ID's part after ` :: `): equal, or ending in it after a space; a
-  parametrised title (`it.each`, `test.each`, a template literal, a `+`
-  concatenation) by its whole template — its literal text exactly and in
-  order, each placeholder (vitest/jest's printf `%s %d %i %f %j %o %O %p %c
-  %# %$`, `%%` a literal `%`, a table's `$name` / `$name.path`, a template's
-  `${}`) any text, anchored the same way — the case with the most literal
-  text winning. A literal prefix alone, the rule this replaces, missed every
-  case whose prefix was 8 characters or shorter (barnacle run e7512406 item
-  10: `"skips %s"`, `case_not_found`). A title built with `+` (`titleOf`) is
-  read as a template literal is: each string or template operand its text,
-  every other operand a `${}` placeholder. The operand is never resolved — a
-  loop variable, a constant or a call, whatever the values it takes, is any
-  text, as a template literal's `${u}` already was — so `for (const u of
-  urls) it("skips " + u, …)` and `urls.forEach((u) => it("skips " + u, …))`
-  name `skips ${}`. Before, such a title was no title at all and its every
-  case read `case_not_found` (lane SD sweep r2, barnacle e7512406
-  bugfix-005-2: a B*-confirmed `::ffff` loopback demonstration rejected by
-  `assertion_in_case`, `not_coupled` and `at_assertion` together). A title
-  with no literal text (`it(name, …)`, `it(a + b, …)`) names no case. When it
-  returns an error starting `facts_failed` (the script crashed, timed out
-  or printed no JSON — an infrastructure miss) the sample records
-  `facts_read: false` and `facts_error` and stops there:
+  then `_probe_case_facts_placed(st, tree, src, rel, case)`: first the
+  case's shape, `_case_shape_facts(rel, text, case)` in leerie's own
+  process over leerie's copy of the probe (DESIGN §8 *A probe's case is read
+  in any language*, #1205); then its Node-API effects, node
+  `scripts/test-case-facts.cjs <tree>/<rel> <first line> <last line>
+  <report>` through `_run_streaming` in the same kind of sandbox, alone,
+  the probe placed, env `_ts_script_env()`; the script writes its JSON to
+  its optional fourth argument, the sandbox's report, and the facts are
+  the two merged. A shape error (`case_not_found`, `facts_failed: …` when no
+  parser reads the file) is returned before the script runs.
+  `_case_shape_facts` parses with tree-sitter for
+  `tslp.detect_language(path)` and reads only node kinds and fields every
+  grammar shares (`_cs_is_call`: a kind naming `call`, `invocation` or
+  `macro`; `_cs_is_fn`: a `parameters`/`parameter` field, a function
+  kind, or a `body` handed to a call; `_cs_is_name`: an identifier leaf). It returns `{title, start, end,
+  case_src, reach_src, asserts, steps, literals}`:
+  - the case (`_cs_find_case`): a call whose first argument
+    (`_cs_first_arg`) is a string or template (`_cs_str`: substitutions
+    `${}`, a `+` concatenation's non-literal operands `${}`) scoring
+    against the runner's full name (the case ID's part after ` :: `) by
+    `_cs_title_score` — equal, or ending it after a space; a parametrised
+    title by its whole template, each `_CS_PLACEHOLDER_RE` placeholder
+    (printf `%s %d %i %f %j %o %O %p %c %# %$`, `%%` a literal `%`, a
+    table's `$name` / `$name.path`, `${}`) any text, the most literal text
+    winning (barnacle e7512406 item 10, `"skips %s"`; bugfix-005-2,
+    `it("skips " + u, …)`); or a function-like definition whose name
+    (`_cs_name_of`) is a whole `_CS_TOKEN_RE` token of the full name, the
+    latest token and then the longest name winning (`test_p[1]`,
+    `T.test_a`, `tests::adds`). None: `{"error": "case_not_found",
+    "titles"}`.
+  - `reach_src` (`_cs_reach`): the case, the setup hooks of its enclosing
+    scopes (a call in a block of an ancestor, given a function and holding
+    no `_cs_titled_with_body` call), and every definition whose every
+    function or class ancestor also encloses the case, named by an
+    identifier of reached code, to a fixpoint.
+  - `asserts`: `{start, end}` 1-based lines of each assertion in reachable
+    code (`_cs_is_assertion`, `_cs_chain_outer` for a call chain's
+    outermost call): an assertion statement (a named node kind naming
+    `assert`); or a call chain (`_cs_callee_chain`) whose root is bound by
+    an import (`_cs_imports`: the import statement's `name`/`alias`
+    fields, a default or namespace import's identifier) under a name, or
+    from a module path, naming `assert`/`expect` — any other import binds
+    no assertion; or an unbound, unshadowed (`_cs_shadowed`) root naming
+    `assert`, or naming `expect` and called itself or followed by a
+    matcher call; or a chain calling a member naming either
+    (`_CS_ASSERT_RE`). A call whose value a declarator or assignment binds
+    is not one. A facts dict without `asserts` has no assertion: the gate
+    fails.
+  - `steps` (`_cs_step`): every node whose kind ends `statement` or
+    `declaration`, or whose parent is a block (`_CS_BLOCK_KINDS`), with
+    `fn` (its innermost function-like ancestor's start byte), `binds`
+    (`_cs_binds`: its own declaration's or assignment's `left`/`name`/
+    `pattern` identifiers; none for a function or class) and `reads`
+    (`_cs_reads`: identifiers but member and key names).
+  - `literals`: each string (no substitution) and regex (`pattern`,
+    `flags`) of reachable code, once.
+  `test-case-facts.cjs` emits only the effect facts below; it takes the
+  outermost node spanning exactly the case's lines as the case, the
+  callbacks of calls around it as its suites; it parses the file as TS and
+  as TSX (its own kind, by a trailing `x`, first) and takes the first parse
+  with no `parseDiagnostics`, and on a file neither parses cleanly emits
+  `node_program: false` with
+  every effect list empty (no Node API is called from a file that is no
+  Node program). When it returns an error starting `facts_failed` (the
+  script crashed, timed out or printed no JSON — an infrastructure miss)
+  the sample records `facts_read: false` and `facts_error` and stops there:
   `assertion_in_case` and `not_coupled` are not written, so the miss never
   reads as a rejected probe. Otherwise (`case_not_found` included)
   `facts_read: true`, then `assertion_in_case` (normalised
@@ -14600,17 +14640,7 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   and `_falsifier_quoted_assertion_lines(probe_source, assertion_quote,
   facts["asserts"])` non-empty: some probe line the quote names lies in one
   of the case's assertions — DESIGN §8 *The quoted assertion is one the
-  test framework makes*). `asserts` is the facts script's list of the
-  reachable code's assertion calls, `{start, end}` 1-based lines of the
-  outermost call of each chain: a call whose callee chain (through
-  property accesses, element accesses and calls) starts at an identifier
-  that resolves (`keyOf`, lexical scope) to the global `expect` or
-  `assert`, to an import named `expect` or `assert` from any module, or to
-  any import (or top-level `require`) of `assert`, `node:assert`,
-  `assert/strict` or `node:assert/strict`; for `expect` the chain must
-  call `expect(…)`, `expect.soft(…)` or `expect.poll(…)` itself, so
-  `expect.any(String)` alone is not one. A facts dict without `asserts`
-  has no assertion: the gate fails.
+  test framework makes*).
   `not_coupled` (`_falsifier_coupling` returns `coupled: false`: no
   file read but of a JSON path, a fresh one or one the confirm runs
   wrote, and no text-tool exec (R1),
@@ -15192,7 +15222,7 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   (`_falsifier_quoted_assertion_lines`: a line whose `_scope_norm` text, at
   least 6 characters, is inside the quote's or holds it, and that lies in
   an `asserts` span), or names a line inside the span of a statement of the
-  assertion's binding slice. `steps` is the facts script's list of the
+  assertion's binding slice. `steps` is `_case_shape_facts`' list of the
   reachable code's statements, nested ones included (`{start,
   end, fn, binds[], reads[]}`: 1-based lines, the start offset of the
   innermost enclosing function, the names a variable statement declares or

@@ -90184,7 +90184,8 @@ FALSIFIER_CONCESSION_NOTE = (
     "the item states them, over the whole of its scope, including what you "
     "reported; run it with the repository's test runner (the tree is the "
     "same finished tree), then return the JSON object per your schema.")
-# The AST facts script the coupling check reads (JS/TS only, as benched).
+# The Node-API effect facts script the coupling check reads (JS/TS only, as
+# benched); a case's shape is read for any language (`_case_shape_facts`).
 TEST_CASE_FACTS = ROOT / "scripts" / "test-case-facts.cjs"
 # Whether production code uses a symbol a probe imports, by syntax (R3).
 SYMBOL_REFERENCES = ROOT / "scripts" / "symbol-references.cjs"
@@ -90342,15 +90343,475 @@ def _coupling_base_harness(repo: str | Path, base: str | None
     return _BASE_HARNESS[key]
 
 
+# --- A test case's shape, for every language (DESIGN §8 *A probe's case is
+# read in any language*, #1205). One tree-sitter parse for the language
+# detected from the path; every rule reads node kinds and field names every
+# grammar shares (`…call…`, `…identifier`, `name`/`arguments`/`body`), as
+# `_code_units` does: no table of languages, frameworks or runners. Every
+# pattern below reads code tokens (DESIGN §12), never prose.
+_CS_ASSERT_RE = re.compile(r"assert|expect", re.I)
+# A parametrised title's placeholders: printf (`%s %d … %#`, `%%` a literal
+# `%`), a table's `$name`, a template's or a concatenation's `${}`.
+_CS_PLACEHOLDER_RE = re.compile(
+    r"%%|%[sdifjoOpc#$]|\$\{\}|\$[A-Za-z_$#][\w$]*(?:\.[\w$]+)*")
+_CS_TOKEN_RE = re.compile(r"[A-Za-z_$][\w$]*")
+# Node kinds that hold a scope's statements.
+_CS_BLOCK_KINDS = ("block", "body", "statement_list", "program", "module",
+                   "source_file")
+
+
+def _cs_walk(node: object) -> Iterator[object]:
+    """`node` and every node beneath it, in document order."""
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        yield cur
+        stack.extend(reversed(cur.children))
+
+
+def _cs_contains(a: object, b: object) -> bool:
+    return a.start_byte <= b.start_byte and b.end_byte <= a.end_byte
+
+
+def _cs_is_call(n: object) -> bool:
+    return any(k in n.type for k in ("call", "invocation", "macro"))
+
+
+def _cs_is_fn(n: object) -> bool:
+    """A function-like node: one with parameters, a function's kind, or a
+    body handed to a call (a callback block: `it "…" do … end`)."""
+    p = n.parent
+    return (n.child_by_field_name("parameters") is not None
+            or n.child_by_field_name("parameter") is not None
+            or any(k in n.type for k in ("function", "lambda", "closure"))
+            or (n.child_by_field_name("body") is not None and p is not None
+                and (_cs_is_call(p) or "argument" in p.type)))
+
+
+def _cs_is_name(n: object) -> bool:
+    """An identifier leaf (every grammar names them `…identifier…`; PHP's
+    `name`)."""
+    return (n.child_count == 0 and n.is_named
+            and ("identifier" in n.type or n.type == "name"))
+
+
+def _cs_names(n: object) -> Iterator[object]:
+    return (x for x in _cs_walk(n) if _cs_is_name(x))
+
+
+def _cs_text(n: object) -> str:
+    return n.text.decode(errors="replace")
+
+
+def _cs_name_of(n: object) -> str | None:
+    """The name a definition or binding node gives: its `name`, `left` or
+    `pattern` field when that is one identifier, else a function's first
+    identifier child."""
+    for f in ("name", "left", "pattern"):
+        x = n.child_by_field_name(f)
+        if x is not None and _cs_is_name(x):
+            return _cs_text(x)
+    if _cs_is_fn(n):
+        x = next((c for c in n.named_children if _cs_is_name(c)), None)
+        if x is not None:
+            return _cs_text(x)
+    return None
+
+
+def _cs_str(n: object | None) -> str | None:
+    """A string or template literal's text, each substitution `${}`; a `+`
+    concatenation's, each operand not a literal `${}`. None for anything
+    else."""
+    if n is None:
+        return None
+    if "binary" in n.type:
+        op = n.child_by_field_name("operator")
+        if op is None or op.text != b"+":
+            return None
+        a, b = n.child_by_field_name("left"), n.child_by_field_name("right")
+        return (_cs_str(a) or "${}") + (_cs_str(b) or "${}")
+    if "paren" in n.type and n.named_child_count == 1:
+        return _cs_str(n.named_children[0])
+    if not n.is_named or ("string" not in n.type and "template" not in n.type):
+        return None
+    if not n.children:
+        return _cs_text(n).strip("'\"`")
+    out = []
+    for c in n.children:
+        if "interpolation" in c.type or "substitution" in c.type:
+            out.append("${}")
+        elif not (c.type in ('"', "'", "`")
+                  or c.type.endswith(("_start", "_end"))):
+            out.append(_cs_text(c))
+    return "".join(out)
+
+
+def _cs_first_arg(call: object) -> object | None:
+    args = call.child_by_field_name("arguments") or next(
+        (c for c in call.named_children if "argument" in c.type), None)
+    if args is None:
+        return None
+    return next((c for c in args.named_children if "comment" not in c.type),
+                None)
+
+
+def _cs_titled_with_body(x: object) -> bool:
+    """A case's or a suite's shape: a call given a title and a body."""
+    if not _cs_is_call(x) or _cs_str(_cs_first_arg(x)) is None:
+        return False
+    args = x.child_by_field_name("arguments")
+    return any(_cs_is_fn(y) for y in [*x.named_children, *(
+        args.named_children if args is not None else ())])
+
+
+def _cs_title_score(title: str, full: str) -> int:
+    """How specifically the title `title` names the runner's full case name
+    `full`: its literal length when it ends `full` (after a space), a
+    parametrised title's placeholders standing for any text; 0 when it does
+    not."""
+    if full == title or full.endswith(" " + title):
+        return len(title)
+    src, lit, last, params = "", 0, 0, 0
+    for m in _CS_PLACEHOLDER_RE.finditer(title):
+        before = title[last:m.start()]
+        src += re.escape(before)
+        lit += len(before)
+        if m.group() == "%%":
+            src, lit = src + "%", lit + 1
+        else:
+            src, params = src + r"[\s\S]*?", params + 1
+        last = m.end()
+    if not params:
+        return 0
+    src += re.escape(title[last:])
+    lit += len(title) - last
+    return (lit if lit > 0 and re.search(r"(?:^|\s)" + src + r"\Z", full)
+            else 0)
+
+
+def _cs_find_case(nodes: list, full: str) -> tuple[object | None, list[str]]:
+    """The case node the runner's full name `full` names, and every title
+    seen: a call whose first argument is a title ending `full`
+    (`_cs_title_score`, the most specific wins), or a function-like
+    definition whose name is a whole token of `full` (the latest token, then
+    the longest name)."""
+    best, score, titles = None, (0, 0), []
+    tokens = {m.group(): m.end() for m in _CS_TOKEN_RE.finditer(full)}
+    for n in nodes:
+        if _cs_is_call(n):
+            t = _cs_str(_cs_first_arg(n))
+            if t is None:
+                continue
+            titles.append(t)
+            s = (len(full), _cs_title_score(t, full))
+        elif _cs_is_fn(n) and (nm := _cs_name_of(n)):
+            titles.append(nm)
+            s = (tokens.get(nm, 0), len(nm) if nm in tokens else 0)
+        else:
+            continue
+        if s[1] and s > score:
+            best, score = n, s
+    return best, titles
+
+
+def _cs_reach(nodes: list, case: object) -> list:
+    """The case's reachable code: the case, the setup hooks of its enclosing
+    scopes (a call there given a function, holding no titled call with a
+    body), and every definition visible from the case (each function or
+    class around it also encloses the case) that reached code names,
+    transitively."""
+    hooks = []
+    a = case.parent
+    while a is not None:
+        if any(k in a.type for k in _CS_BLOCK_KINDS):
+            for sib in a.named_children:
+                c = sib
+                while not _cs_is_call(c) and c.named_child_count == 1:
+                    c = c.named_children[0]
+                args = c.child_by_field_name("arguments")
+                if (_cs_is_call(c) and not _cs_contains(sib, case)
+                        and not any(_cs_titled_with_body(x)
+                                    for x in _cs_walk(sib))
+                        and any(_cs_is_fn(y) for y in [*c.named_children, *(
+                            args.named_children if args is not None
+                            else ())])):
+                    hooks.append(sib)
+        a = a.parent
+    defs: dict[str, list] = {}
+    for n in nodes:
+        nm = _cs_name_of(n)
+        if (not nm or n == case or _cs_contains(case, n)
+                or not (_cs_is_fn(n) or any(k in n.type for k in (
+                    "declarat", "assignment", "definition")))):
+            continue
+        p = n.parent
+        while p is not None and not ((_cs_is_fn(p) or "class" in p.type)
+                                     and not _cs_contains(p, case)):
+            p = p.parent
+        if p is None:
+            defs.setdefault(nm, []).append(n)
+    reach = [case, *hooks]
+    queue = list(reach)
+    while queue:
+        for i in _cs_names(queue.pop()):
+            for d in defs.get(_cs_text(i), ()):
+                if not any(_cs_contains(r, d) for r in reach):
+                    reach.append(d)
+                    queue.append(d)
+    return reach
+
+
+def _cs_imports(root: object) -> tuple[set[str], set[str]]:
+    """The names the file's imports bind, and those of them bound to an
+    assertion: imported under a name naming `assert`/`expect`, or from a
+    module whose path names one (`node:assert`, a testify `assert`)."""
+    bound: set[str] = set()
+    asserting: set[str] = set()
+    for stmt in root.children:
+        if "import" not in stmt.type:
+            continue
+        mod = any(re.search(r"(^|[^A-Za-z])(assert|expect)", s or "", re.I)
+                  for s in (_cs_str(x) for x in _cs_walk(stmt)
+                            if "string" in x.type and x.parent is not None
+                            and "string" not in x.parent.type))
+        for x in _cs_walk(stmt):
+            name, alias = (x.child_by_field_name("name"),
+                           x.child_by_field_name("alias"))
+            if name is not None and _cs_is_name(name):
+                local = _cs_text(alias if alias is not None else name)
+                bound.add(local)
+                if mod or _CS_ASSERT_RE.search(_cs_text(name)):
+                    asserting.add(local)
+            elif (_cs_is_name(x) and x.parent is not None
+                  and x.parent.child_by_field_name("name") is None):
+                # A default or namespace import's local name: the module.
+                bound.add(_cs_text(x))
+                if mod:
+                    asserting.add(_cs_text(x))
+    return bound, asserting
+
+
+def _cs_callee_chain(call: object) -> tuple[object | None, int, list, bool]:
+    """A call chain's root identifier, its count of calls, the member
+    names along it, and whether the root itself is called."""
+    calls, e, members, direct = 0, call, [], False
+    while e is not None:
+        if _cs_is_call(e):
+            calls += 1
+            for f in ("name", "method"):
+                m = e.child_by_field_name(f)
+                if m is not None and m.child_count == 0:
+                    members.append(m)
+            g = (e.child_by_field_name("function")
+                 or e.child_by_field_name("macro")
+                 or (e.named_children[0] if e.named_children else None))
+            if g is not None and _cs_is_name(g):
+                direct = True
+            e = g
+        elif _cs_is_name(e):
+            return e, calls, members, direct
+        else:
+            prop = next((x for x in (e.child_by_field_name(f) for f in (
+                "property", "field", "attribute", "name")) if x is not None),
+                None)
+            if prop is not None:
+                members.append(prop)
+            e = next((x for x in (e.child_by_field_name(f) for f in (
+                "object", "operand", "receiver", "value")) if x is not None),
+                e.named_children[0] if e.named_children else None)
+    return None, calls, members, direct
+
+
+def _cs_shadowed(ident: object) -> bool:
+    """True when a scope around `ident` binds its name before it."""
+    name, a = _cs_text(ident), ident.parent
+    while a is not None:
+        if _cs_is_fn(a) or "block" in a.type:
+            for x in _cs_walk(a):
+                if (x.start_byte < ident.start_byte
+                        and not _cs_contains(x, ident)
+                        and _cs_name_of(x) == name):
+                    return True
+        a = a.parent
+    return False
+
+
+def _cs_is_assertion(n: object, imports: tuple[set[str], set[str]]) -> bool:
+    """The test framework's assertion, read from syntax (DESIGN §8 *The
+    quoted assertion is one the test framework makes*): an assertion
+    statement (a node kind naming `assert`), or a call chain whose root is
+    bound by an import to an assertion (`_cs_imports`), or is unbound and
+    names `assert` (any call of it) or `expect` (called itself, or followed
+    by a matcher call), or that calls a member naming `assert`/`expect`
+    (`self.assertEqual`). A call whose value is bound to a name is not
+    one, nor a root a scope around it shadows."""
+    if not _cs_is_call(n):
+        return n.is_named and "assert" in n.type
+    p = n.parent
+    if (p is not None and ("declarator" in p.type or "assignment" in p.type)
+            and _cs_name_of(p) is not None):
+        return False
+    root, calls, members, direct = _cs_callee_chain(n)
+    if root is None:
+        return False
+    name = _cs_text(root)
+    if name in imports[0]:
+        return name in imports[1]
+    if _cs_shadowed(root):
+        return False
+    if re.search("assert", name, re.I) or (
+            re.search("expect", name, re.I) and (direct or calls >= 2)):
+        return True
+    return any(_CS_ASSERT_RE.search(_cs_text(m)) for m in members
+               if m != root)
+
+
+def _cs_chain_outer(x: object) -> bool:
+    """True when the call `x` continues no longer chain."""
+    p = x.parent
+    while (p is not None and not _cs_is_call(p) and next(
+            (y for y in (p.child_by_field_name(f) for f in (
+                "object", "operand", "receiver")) if y is not None),
+            None) == x):
+        x, p = p, p.parent
+    return not (p is not None and _cs_is_call(p) and any(
+        p.child_by_field_name(f) == x for f in ("function", "receiver")))
+
+
+def _cs_step(x: object) -> bool:
+    """A statement: a node kind ending `statement`/`declaration`, or a
+    named child of a scope's block."""
+    p = x.parent
+    if (not x.is_named or "comment" in x.type or p is None
+            or any(k in x.type for k in ("block", "body", "statement_list"))
+            or "class_body" in p.type):
+        return False
+    return (x.type.endswith(("statement", "declaration"))
+            or any(k in p.type for k in _CS_BLOCK_KINDS))
+
+
+def _cs_binds(x: object) -> list[str]:
+    """The names a statement's own declaration or assignment binds; none
+    for a function or a class."""
+    if _cs_is_fn(x) or "class" in x.type or "function" in x.type:
+        return []
+    y = x
+    while y.named_child_count == 1 and not any(
+            k in y.type for k in ("declarat", "assignment", "let")):
+        y = y.named_children[0]
+    out: set[str] = set()
+    for c in [y, *(c for c in y.named_children
+                   if "declarator" in c.type or "spec" in c.type)]:
+        if not any(k in c.type for k in ("declarat", "assignment", "let",
+                                         "spec")):
+            continue
+        for f in ("left", "name", "pattern"):
+            z = c.child_by_field_name(f)
+            if z is not None:
+                out |= {_cs_text(i) for i in _cs_names(z)}
+    return sorted(out)
+
+
+def _cs_reads(x: object) -> list[str]:
+    """The identifiers a statement reads, never a member's or a key's
+    name."""
+    return sorted({_cs_text(i) for i in _cs_names(x) if not (
+        i.parent is not None and any(
+            i.parent.child_by_field_name(f) == i
+            for f in ("property", "field", "attribute", "key")))})
+
+
+def _case_shape_facts(path: str, text: str, case: str) -> dict:
+    """A test case's shape, read from its syntax in any language (DESIGN §8
+    *A probe's case is read in any language*): where the case is (`start`,
+    `end`, its text `case_src`), its reachable code's text (`reach_src`),
+    its assertions (`asserts`, `{start, end}`), its statements (`steps`,
+    `{start, end, fn, binds, reads}`) and its string and regex literals
+    (`literals`). `case` is the runner's full name of it; `title` is the
+    case's own title or name. `{"error": "case_not_found", "titles"}` when
+    no case of the file is named so; `{"error": "facts_failed: …"}` when no
+    parser reads the file."""
+    try:
+        import tree_sitter_language_pack as tslp  # noqa: PLC0415
+        from tree_sitter import Parser  # noqa: PLC0415
+        lang = tslp.detect_language(path)
+        root = (Parser(tslp.get_language(lang)).parse(text.encode()).root_node
+                if lang else None)
+    except Exception as e:  # no parser: the facts could not be read
+        return {"error": f"facts_failed: {type(e).__name__}"}
+    if root is None:
+        return {"error": "facts_failed: no parser reads the file"}
+    nodes = list(_cs_walk(root))
+    case_node, titles = _cs_find_case(nodes, case)
+    if case_node is None:
+        return {"error": "case_not_found", "titles": titles[:50]}
+    reach = _cs_reach(nodes, case_node)
+    imports = _cs_imports(root)
+    asserts, steps, literals = [], [], []
+    seen: set[tuple[str, int, int]] = set()
+    for r in reach:
+        stack = [r]
+        while stack:
+            x = stack.pop()
+            if ((not _cs_is_call(x) or _cs_chain_outer(x))
+                    and ("assert" in x.type or _cs_is_call(x))
+                    and _cs_is_assertion(x, imports)):
+                asserts.append({"start": x.start_point[0] + 1,
+                                "end": x.end_point[0] + 1})
+            stack.extend(x.children)
+        for x in _cs_walk(r):
+            if _cs_step(x) and ("s", x.start_byte, x.end_byte) not in seen:
+                seen.add(("s", x.start_byte, x.end_byte))
+                fn = x.parent
+                while fn is not None and not _cs_is_fn(fn):
+                    fn = fn.parent
+                steps.append({"start": x.start_point[0] + 1,
+                              "end": x.end_point[0] + 1,
+                              "fn": fn.start_byte if fn is not None else -1,
+                              "binds": _cs_binds(x), "reads": _cs_reads(x)})
+            if "regex" in x.type and x.named_child_count:
+                pat, fl = (x.child_by_field_name("pattern"),
+                           x.child_by_field_name("flags"))
+                literals.append({"kind": "regex",
+                                 "text": _cs_text(pat) if pat else "",
+                                 "flags": _cs_text(fl) if fl else ""})
+            elif (x.parent is not None and "string" not in x.parent.type
+                  and "template" not in x.parent.type
+                  and (s := _cs_str(x)) is not None and "${}" not in s
+                  and "binary" not in x.type and "paren" not in x.type):
+                literals.append({"kind": "string", "text": s})
+    asserts.sort(key=lambda a: (a["start"], a["end"]))
+    title = (_cs_str(_cs_first_arg(case_node)) if _cs_is_call(case_node)
+             else _cs_name_of(case_node))
+    return {"title": title or case, "start": case_node.start_point[0] + 1,
+            "end": case_node.end_point[0] + 1,
+            "case_src": _cs_text(case_node),
+            "reach_src": [_cs_text(r) for r in reach], "asserts": asserts,
+            "steps": steps,
+            "literals": [dict(t) for t in dict.fromkeys(
+                tuple(sorted(x.items())) for x in literals)]}
+
+
 async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
                                    rel: str, case: str) -> dict:
-    """The AST facts of one test case (`scripts/test-case-facts.cjs`, run in
-    the installed `tree` so its own `typescript` is tried first), of a probe
-    that is never on disk in `tree`: the facts script runs in a held-out sandbox over `tree`, alone, the probe
-    (`src`) placed at `rel`, its JSON written to the sandbox's report
-    (DESIGN §6 *A held-out evaluation runs alone*; a falsifier's probe is
-    held-out content). `{"error": "facts_failed…"}` when the script could
-    not run or wrote no JSON."""
+    """The facts of one test case of the test file `src` (leerie's own copy,
+    never a worktree's) as it would be at `rel`: its shape, read for any
+    language (`_case_shape_facts`), and the Node-API effects the coupling
+    check reads (`scripts/test-case-facts.cjs`, handed the case's lines, run
+    in the installed `tree` so its own `typescript` is tried first). The
+    effects script runs in a held-out sandbox over `tree`, alone, the probe
+    placed at `rel`, its JSON written to the sandbox's report (DESIGN §6 *A
+    held-out evaluation runs alone*; a falsifier's probe is held-out
+    content). The shape's `{"error": …}` when the case is not found or no
+    parser reads the file; `{"error": "facts_failed…"}` when the effects
+    script could not run or wrote no JSON."""
+    try:
+        text = await _off_loop(Path(src).read_text, errors="replace")
+    except OSError as e:
+        return {"error": f"facts_failed: {type(e).__name__}"}
+    shape = await _off_loop(_case_shape_facts, rel, text, case)
+    if shape.get("error"):
+        return shape
     # A path inside the sandbox only: the JSON comes back through its
     # descriptor, never on disk (DESIGN §6 *Leerie never writes through a
     # path confined code shaped*).
@@ -90361,8 +90822,8 @@ async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
         async with _held_out_section(st):
             with _command_purpose("falsifier_facts"):
                 await _run_streaming(
-                    ["node", str(TEST_CASE_FACTS), str(Path(tree) / rel), case,
-                     str(report)],
+                    ["node", str(TEST_CASE_FACTS), str(Path(tree) / rel),
+                     str(shape["start"]), str(shape["end"]), str(report)],
                     grants=await _off_loop(_heldout_grants,
                                            st, tree), cwd=str(tree),
                     env=_ts_script_env(), timeout=120,
@@ -90377,7 +90838,9 @@ async def _probe_case_facts_placed(st: "State", tree: str | Path, src: str,
         out = json.loads(bytes(got).decode())
     except ValueError:
         return {"error": "facts_failed"}
-    return out if isinstance(out, dict) else {"error": "facts_failed"}
+    if not isinstance(out, dict):
+        return {"error": "facts_failed"}
+    return out if out.get("error") else {**out, **shape}
 
 
 def _coupling_referenced_elsewhere(name: str, module: str, repo: str | Path,

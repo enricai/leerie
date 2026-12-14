@@ -15,7 +15,8 @@ Covered here, each through the real `scripts/test-case-facts.cjs`:
   (`_probe_case_facts_placed`, its held-out sandbox) and the gate's two
   functions;
 - the real `_falsifier_gates` over real git and a real pytest run (facts
-  stubbed, as every pytest-probe gate test stubs them: the script is TS-only);
+  stubbed; `tests/test_case_facts_any_language.py` runs these gates over the
+  real facts read);
 - the real `_falsifier_gates` over real git, a real vitest, the real facts
   and coupling scripts, where a vitest is installed (`LEERIE_TEST_VITEST_DIR`).
 Only `claude_p` is never reached: `_falsifier_gates` is given the sample.

@@ -12138,8 +12138,21 @@ a regex with syntax, a regex without its `i` flag against a capitalised value,
 a JSON outside a message directory, and a bracketed path read as a glob are not.
 `_base_form_moved_literals` reads the base form's AST (facts stubbed), a
 moved-literal case gets no round and is listed in the PR, and
-`scripts/test-case-facts.cjs`'s `literals` are checked against a real
-`typescript` where one is installed.
+`_case_shape_facts`' `literals` are checked where tree-sitter is installed.
+
+**A probe's case is read in any language** (`tests/test_case_facts_any_language.py`,
+#1205; DESIGN §8). `_case_shape_facts` finds a case and its assertion line in
+thirteen frameworks (pytest, unittest, a pytest parametrize id, Go testify,
+Rust, RSpec, JUnit, node:test, PHPUnit, xUnit, Kotlin, XCTest, ExUnit), answers
+`case_not_found` for a name no case bears, and never reaches a sibling case's
+locals. The real `_falsifier_gates` over real git, a real pytest run and the
+real facts read (`_probe_case_facts_placed`: shape, then the effects script in
+its held-out sandbox) confirms a Python probe failing at its quoted assertion —
+on main it was `case_not_found` and discarded — and refuses one whose quote is
+a setup call. Its tmp directory must be outside the checkout: the confined
+pytest run walks up from it, and Landlock refuses the checkout. Benched
+against the TypeScript AST it replaces: on every JS/TS case the suite's
+fixtures held before it (101), the same assertions, statements and literals.
 The `removed_module` cause (`tests/test_base_form_removed_module.py`, #1137;
 DESIGN §8 *A broken base-form case whose cause is a change the run made is a
 question first*) runs over real git and the real `_base_form_classify`,
