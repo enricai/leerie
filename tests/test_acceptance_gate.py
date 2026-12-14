@@ -802,7 +802,9 @@ def test_report_flags_are_placed_only_where_they_reach_the_runner(
     spec = leerie._acceptance_report_spec(cmd, tmp_path / "r.json")
     assert (spec is not None) is placed
     if placed:
-        assert spec[0].startswith(cmd) and "--outputFile=" in spec[0]
+        # jest's `--outputFile=`, vitest's `--outputFile.json=`.
+        assert spec[0].startswith(cmd) and any(
+            f in spec[0] for f in ("--outputFile=", "--outputFile.json="))
         assert spec[1] is None and spec[2] == "jest-json"
 
 

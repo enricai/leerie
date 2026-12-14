@@ -97,7 +97,8 @@ def test_the_replay_command_now_names_vitest(leerie, tmp_path):
 
 FAKE_VITEST = r'''#!/usr/bin/env python3
 import json, os, sys
-out = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--outputFile="))
+out = next(a.split("=", 1)[1] for a in sys.argv
+           if a.startswith("--outputFile.json="))
 assert "--reporter=json" in sys.argv, sys.argv
 root = os.getcwd()
 json.dump({"testResults": [{

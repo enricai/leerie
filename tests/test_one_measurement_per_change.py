@@ -664,22 +664,29 @@ def test_reach_says_it_does_not_know(leerie, js, path):
 # --- The report request ------------------------------------------------------
 
 def test_vitest_keeps_its_output_beside_the_report(leerie, tmp_path):
+    """vitest's one request form keeps its default reporter, in every run
+    (#1230: one form per runner)."""
+    path = tmp_path / "r"
     cmd, _env, kind = leerie._acceptance_report_spec(
-        "npx vitest run a.test.ts", tmp_path / "r", beside_output=True)
-    assert "--reporter=default" in cmd and "--reporter=json" in cmd
-    assert "--outputFile.json=" in cmd
+        "npx vitest run a.test.ts", path)
+    assert cmd == ("npx vitest run a.test.ts --reporter=default "
+                   f"--reporter=json --outputFile.json={path}")
     assert kind == "jest-json"
-    # The B* reruns and held-out sets read no output and keep their form.
-    cmd, _env, _kind = leerie._acceptance_report_spec(
-        "npx vitest run a.test.ts", tmp_path / "r")
-    assert "--reporter=default" not in cmd
 
 
-@pytest.mark.parametrize("cmd", ["go test ./...", "cargo test"])
-def test_a_runner_whose_report_is_its_stdout_runs_as_written(leerie, tmp_path,
-                                                             cmd):
-    assert leerie._acceptance_report_spec(
-        cmd, tmp_path / "r", beside_output=True) is None
+@pytest.mark.parametrize("cmd,flags,kind", [
+    ("go test ./...", "-json", "go-json"),
+    ("cargo test", "-- -Z unstable-options --format json", "libtest-json"),
+])
+def test_a_runner_whose_report_is_its_stdout_reports_in_its_verdict_run(
+        leerie, tmp_path, monkeypatch, cmd, flags, kind):
+    """The run that gives the axis its verdict is the report run: its
+    standard output is the report (#1230)."""
+    monkeypatch.setattr(leerie, "_measure_dir", lambda st, tree: tmp_path / "m")
+    got = leerie._axis_report_request(None, str(tmp_path), cmd, "l")
+    assert got is not None
+    assert got["run_cmd"] == f"{cmd} {flags} >{got['report']}"
+    assert got["kind"] == kind and got["source"] == cmd
 
 
 @pytest.mark.parametrize("script,inline", [

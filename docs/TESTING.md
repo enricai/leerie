@@ -8499,7 +8499,8 @@ pytest command, `claude_p` stubbed and the host PSI pinned quiet:
   built is a load error; B*'s JUnit IDs keep their shape.
 - **Node's runner (#1217).** `tests/test_node_test_runner_report.py`: the
   `node` report request is `NODE_OPTIONS` with the prior value kept and the
-  path quoted, the command as written, none beside an axis's output; a
+  path quoted, its `spec` reporter kept on standard output, the command as
+  written, and the same request in an axis's own verdict run; a
   runner a `node` command starts by name stays that runner; node 24's
   report reads each case as its suites' names and its own (never
   `classname`), a file that never loaded as a load error and a file that
@@ -8508,6 +8509,16 @@ pytest command, `claude_p` stubbed and the host PSI pinned quiet:
   returns its failing IDs, the falsifier finding a nested case by name;
   `_FALSIFIER_RUNNER_VERBS` equals the read runners and launchers (both
   directions); a bare `node --test` infers `node --test {test_files}`.
+- **A red tests axis is run once per tree (#1230).**
+  `tests/test_red_axis_run_once.py`: a real git repository and a real,
+  confined `node --test` that fails one case, measured by the real
+  `_measure_axes` with `failing_ids_axes={"tests"}`: one run of the
+  command, whose result carries the failing case's ID (value) and node's
+  own `spec` output; go's and cargo's verdict run is their report request
+  (`_axis_report_request` gives `-json` / `--format json` with standard
+  output sent to the report); and the report run `_attach_failing_ids`
+  still takes is recorded with `rerun_reasons: ["report_run"]`, counted as
+  asked by `_report_commands`.
 - **N1-L.** Sets are written when the audit said not applicable (no contract
   in the payload), none when no audit ran; no scoped runner is a loud typed
   skip; `applicable: false` needs three agreeing samples, a crashed sample
