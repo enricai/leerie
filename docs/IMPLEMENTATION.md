@@ -1709,10 +1709,6 @@ leerie --phase heal --heal-max-rounds 5 --heal-success-threshold 0.8
 # exits without orchestrating. Omit the run id to auto-pick the sole run.
 leerie --report bugfix-login-timeout-bug-b81e90
 
-# Recommended backstop for worker auto-compaction
-# (Claude Code CLI variable — not consumed by leerie itself):
-export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=70
-
 # Chain verbs: submit, inspect, pause, and destroy multi-run chains. A
 # chain is N parallel single-run `--runtime fly` invocations per wave,
 # with synth-merge between waves (DESIGN §19). The laptop is the
@@ -4071,6 +4067,10 @@ configuration chooses no operator authority*). The checkout's
 `.claude/settings*.json` count as the operator's only while git does not
 track them (same section).
 
+Every variable this table names is read by leerie's own code — never
+another program's variable that leerie does not pass on
+(`tests/test_documented_env_vars_have_a_reader.py`).
+
 | Env var | `leerie.toml` key | Description |
 |---------|---------------------|-------------|
 | `LEERIE_STATE_DIR` | — | Override the per-repo run state directory. A location, so no `leerie.toml` key: a `state_dir` there stops the launcher (§2 *Repository configuration names no location*). Never at, inside or above the checkout. Unset → default `$HOME/.leerie/<basename>/` (outside the repo; no `.gitignore` entry needed in target projects). Cross-repo basename collisions are caught at use time via an `.owner` sidecar inside the dir. Set once in your shell profile for a global directory across all repos. |
@@ -4126,7 +4126,7 @@ track them (same section).
 | `LEERIE_CAPTURE_DEPS` | `capture_deps` (`.leerie/config.toml` only — not `leerie.toml`) | Enable finalize-time dependency capture (truthy → on). Precedence: `LEERIE_CAPTURE_DEPS` > `.leerie/config.toml` > default `true`. Set to `false` / `0` to disable entirely. |
 | `LEERIE_WORKER_DEBUG` | — | Enable debug-level logging injection (`DEBUG=*`, `ANTHROPIC_LOG=debug`) into worker processes. Truthy → on. |
 | `LEERIE_FLY_APP` | — | Fly.io app name (globally unique). Required when `--runtime fly`. Set via env or `--fly-app`. Launcher-only. |
-| `LEERIE_REGION` | — | Fly region used by per-job `--runtime fly` machines (including those spawned by `leerie chain`). Unset → default `iad`. Launcher-only. |
+| `LEERIE_REGION` | — | Fly region of the volume and machine a `--runtime fly` run creates (`provision.sh`'s `provision_machine`), including each run `leerie chain` starts, which inherits it. Unset → default `iad`. The only region variable: `FLY_REGION` is not read. Launcher-only. |
 | `LEERIE_AWS_REGION` | — (operator only) | AWS region leerie itself uses when provisioning `--runtime ec2` machines — distinct from the AWS SDK's own `AWS_REGION` credential-chain env var. Overridden by `--aws-region`. Unset → default `None` (region selection left to the AWS credential chain). |
 | `LEERIE_AWS_PROFILE` | — (operator only) | AWS profile leerie itself uses when provisioning `--runtime ec2` machines — distinct from the AWS SDK's own `AWS_PROFILE` credential-chain env var. Overridden by `--aws-profile`. Unset → default `None`. |
 | `LEERIE_EC2_AMI` | — (operator only) | AMI id for the `--runtime ec2` `RunInstances` call. Overridden by `--ec2-ami`. Optional override; default: `ensure_ami()` bake/reuse. Launcher-only. |
@@ -4153,7 +4153,6 @@ track them (same section).
 | `LEERIE_LOCAL_BUILD` | — | Force local image build instead of Fly remote builder (truthy → local). Also `--local-build`. Launcher-only. |
 | `LEERIE_NONINTERACTIVE` | — | Suppress interactive prompts in runtime-install and auth flows (truthy → non-interactive). Launcher-only. |
 | `FLY_VM_DISK_GB` | — (operator only) | Provision a Fly volume of this many GB. Also `--fly-disk-gb`. Launcher-only. |
-| `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` | — | **Claude Code CLI variable**, not consumed by leerie. Set to `70` to backstop worker auto-compaction. |
 
 ### Precedence
 
@@ -4269,7 +4268,7 @@ orchestrator, which continues its record. No host-side reader rewrites
 | supplied answers | `--answers` | — | per-invocation | input to this invocation, absorbed into `answers` |
 | verbs and selectors | `task`, `resume`, `list`, `--run-id`, `--status`, `--report`, `--phase`, `--judge-dir`, `--heal-dir`, `--heal-max-rounds`, `--heal-success-threshold` | `LEERIE_JUDGE_DIR`, `LEERIE_HEAL_DIR`, `LEERIE_HEAL_MAX_ROUNDS` / `heal_max_rounds`, `LEERIE_HEAL_SUCCESS_THRESHOLD` / `heal_success_threshold` | per-invocation | say what this invocation does, or tune a post-run `--phase` analysis that never continues the run |
 | the workspace | `--repo` | — | per-invocation | resolved by the launcher at every invocation before anything else (§0.5 *Workspace model*); the workspace names the state root a run is found in, so a resume that names another repository does not find the run, and nothing is recorded to continue (DESIGN §6 *The workspace*) |
-| launcher and resume modifiers | `--shell`, `--auto-finalize`, `--no-re-seed`, `--state-dir`, `--no-runtime-install`, `--no-auto-publish`, `--local-build` | `LEERIE_STATE_DIR`, `LEERIE_HOST_DIR` (refused on the host), `LEERIE_NO_RUNTIME_INSTALL`, `LEERIE_NO_AUTO_PUBLISH`, `LEERIE_LOCAL_BUILD`, `LEERIE_NONINTERACTIVE`, `LEERIE_SKIP_FRESHNESS_CHECK`, `LEERIE_WORKER_DEBUG`, `LEERIE_CAPTURE_DEPS`, `LEERIE_PAUSE_NOTIFY_CMD`, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` | per-invocation | how this invocation starts and reports, or host-wide setup |
+| launcher and resume modifiers | `--shell`, `--auto-finalize`, `--no-re-seed`, `--state-dir`, `--no-runtime-install`, `--no-auto-publish`, `--local-build` | `LEERIE_STATE_DIR`, `LEERIE_HOST_DIR` (refused on the host), `LEERIE_NO_RUNTIME_INSTALL`, `LEERIE_NO_AUTO_PUBLISH`, `LEERIE_LOCAL_BUILD`, `LEERIE_NONINTERACTIVE`, `LEERIE_SKIP_FRESHNESS_CHECK`, `LEERIE_WORKER_DEBUG`, `LEERIE_CAPTURE_DEPS`, `LEERIE_PAUSE_NOTIFY_CMD` | per-invocation | how this invocation starts and reports, or host-wide setup |
 | the image the container runs | — | `LEERIE_IMAGE_ID` (launcher-computed) | per-invocation | named by the launcher at every invocation, never recorded: a resume on another image is another toolchain, under which no kept tree's persisted install is read (DESIGN §8 *A kept tree's install survives a resume*) |
 | the launcher's wait on a run that has ended | — | `LEERIE_RUN_END_GRACE_S` | per-invocation | how long this host's launcher waits on its container runtime (DESIGN §6 *A launch's host-side work starts when its run has ended*); nothing in the run reads it |
 | how often the launcher relays the host's login | — | `LEERIE_LOGIN_RELAY_SEC` | per-invocation | how often this host's launcher re-reads the host's Claude login while its container runs (DESIGN §6 *The host refreshes; the run follows*); nothing in the run reads it |
@@ -20470,7 +20469,7 @@ Environment variables consumed by `provision.sh`:
 |---|---|---|
 | `LEERIE_FLY_APP` | — (required) | Fly.io app name. Fly app names are globally unique; set via `--fly-app` or env. |
 | `FLY_IMAGE_TAG` | `registry.fly.io/<app>:<version>` | Full image tag to launch (set by the launcher) |
-| `FLY_REGION` | `iad` | Fly.io region |
+| `LEERIE_REGION` | `iad` | Fly.io region of the volume and the machine (the §2½ variable) |
 | `FLY_VM_CPUS` | `4` | vCPU count for the machine. Setting >8 auto-promotes to Fly's `performance` CPU class (much more expensive — ~14x per CPU-second). |
 | `FLY_VM_MEMORY` | `8192` | Memory in MB for the machine. Setting >16384 auto-promotes to Fly's `performance` CPU class. |
 | `FLY_VM_DISK_GB` | `8` (on Fly runtime) | Per-machine Fly volume size in GB, mounted at `/work` — the path where the seeded repo, `.leerie/runs/<id>/` state, and per-subtask worktrees all live (and grow). The launcher defaults to `8` when `RUNTIME=fly` and no explicit value is given (CLI / env; never `leerie.toml`). The volume is destroyed when the machine is destroyed (clean exit or `kill`). Override to a larger value for runs that hit ENOSPC (the rootfs is hard-capped at 2,000 IOPS / 8 MiB/s — N-wide worktree fans-out hit both the IOPS ceiling and the size cap fast). `/home/leerie` (caches + the `.claude` auth bundle) stays on the rootfs — `seed_auth` runs unconditionally on every resume, so the auth bundle is refreshed from host `$STAGE` regardless of pause length. |

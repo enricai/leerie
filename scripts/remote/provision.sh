@@ -19,7 +19,7 @@
 #
 #   LEERIE_FLY_APP    — Fly.io app name (required)
 #   FLY_IMAGE_TAG   — full image tag to launch (e.g. registry.fly.io/leerie:0.2.1)
-#   FLY_REGION      — Fly.io region (default: from fly.toml or "iad")
+#   LEERIE_REGION   — Fly.io region of the volume and machine (default: "iad")
 #   FLY_VM_CPUS     — vCPUs for the machine (default: 4)
 #   FLY_VM_MEMORY   — memory in MB for the machine (default: 8192)
 #   LEERIE_RUN_ID     — orchestrator-minted run id (optional; when set,
@@ -48,7 +48,7 @@ _PROVISION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # --- configuration with defaults -----------------------------------------
 FLY_APP="${LEERIE_FLY_APP:-}"
-FLY_REGION="${FLY_REGION:-iad}"
+LEERIE_REGION="${LEERIE_REGION:-iad}"
 FLY_VM_CPUS="${FLY_VM_CPUS:-4}"
 FLY_VM_MEMORY="${FLY_VM_MEMORY:-8192}"
 # Opt-in: per-machine Fly volume mounted at /work. UNSET by default —
@@ -627,11 +627,11 @@ provision_machine() {
     # rather than being masked by `local`'s own exit status (SC2155).
     local vol_name
     vol_name="leerie_data_$(python3 -I -c 'import secrets; print(secrets.token_hex(3))')"
-    remote_log "remote: creating volume $vol_name (${FLY_VM_DISK_GB} GB, region=$FLY_REGION)..."
+    remote_log "remote: creating volume $vol_name (${FLY_VM_DISK_GB} GB, region=$LEERIE_REGION)..."
     local vol_create_output=""
     if ! vol_create_output="$(flyctl volumes create "$vol_name" \
            --app "$FLY_APP" \
-           --region "$FLY_REGION" \
+           --region "$LEERIE_REGION" \
            --size "$FLY_VM_DISK_GB" \
            --yes \
            2>&1)"; then
@@ -658,7 +658,7 @@ provision_machine() {
     remote_log "warning: no volume provisioned (FLY_VM_DISK_GB unset) — /work is ephemeral; a machine stop will lose all work. Set FLY_VM_DISK_GB=N to persist."
   fi
 
-  remote_log "remote: creating machine (app=$FLY_APP region=$FLY_REGION image=$FLY_IMAGE_TAG)..."
+  remote_log "remote: creating machine (app=$FLY_APP region=$LEERIE_REGION image=$FLY_IMAGE_TAG)..."
 
   # flyctl machine run --detach starts the machine without streaming its
   # output. Note: flyctl machine run does NOT accept --json (only some
@@ -683,7 +683,7 @@ provision_machine() {
   # under set -u errors with "unbound variable" on empty arrays.
   if create_output="$(flyctl machine run "$FLY_IMAGE_TAG" \
        --app "$FLY_APP" \
-       --region "$FLY_REGION" \
+       --region "$LEERIE_REGION" \
        --vm-cpus "$FLY_VM_CPUS" \
        --vm-memory "$FLY_VM_MEMORY" \
        --vm-cpu-kind "$FLY_VM_CPU_KIND" \
