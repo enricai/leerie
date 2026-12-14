@@ -679,7 +679,7 @@ def test_the_converted_sites_read_only_beneath():
                "_parse_repo_file", "_extract_symbol_ranges",
                "_subfile_split", "_peel_oversized_file", "_is_same_document",
                "_d1_report_sources", "_infer_build_lint_test",
-               "_js_runner_scoped_templates", "_package_json_name",
+               "_package_json_name",
                "_package_json_scripts",
                "_ci_config_files", "_ci_check_problems",
                "_ci_strict_problems", "_ci_coverage_pcts",

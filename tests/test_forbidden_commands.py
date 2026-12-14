@@ -1031,6 +1031,7 @@ def _coupled_repo(tmp_path):
     files = {
         ".leerie/config.toml": 'test = "pnpm run test"\n',
         "vitest.config.ts": "export default {};\n",
+        "package.json": '{"scripts": {"test": "vitest run"}}\n',
         "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}',
         "src/lib/rand.ts": "export const rand = () => 4;\n",
         "src/lib/rand.test.ts": 'import { rand } from "./rand";\n',

@@ -64,14 +64,34 @@ def test_absent_template_yields_none(leerie, tmpl):
 # resolve_blt_scoped
 # --------------------------------------------------------------------------
 
-def test_vitest_is_inferred_from_its_config(leerie, tmp_path):
-    (tmp_path / "vitest.config.ts").write_text("export default {}\n")
-    assert "related" in leerie.resolve_blt_scoped(tmp_path)["test"]
+def _script_repo(root, body: str, config: str):
+    (root / config).write_text("export default {}\n")
+    (root / "package.json").write_text(
+        '{"scripts": {"test": "%s"}}\n' % body)
+    (root / ".leerie").mkdir()
+    (root / ".leerie" / "config.toml").write_text('test = "npm test"\n')
+    return root
 
 
-def test_jest_is_inferred_from_its_config(leerie, tmp_path):
-    (tmp_path / "jest.config.js").write_text("module.exports={}\n")
-    assert "--findRelatedTests" in leerie.resolve_blt_scoped(tmp_path)["test"]
+def test_vitest_is_inferred_from_the_script_the_canonical_runs(leerie,
+                                                              tmp_path):
+    """Rewritten (#1219): from the body `npm test` runs, not from the
+    config's presence (DESIGN §8 *The runner is read from the command the
+    canonical runs, never guessed beside it*)."""
+    root = _script_repo(tmp_path, "vitest run", "vitest.config.ts")
+    assert leerie.resolve_blt_scoped(root)["test"] == (
+        "npx vitest related --run {files} --passWithNoTests")
+    (root / "package.json").write_text('{"scripts": {"test": "pytest"}}\n')
+    assert leerie.resolve_blt_scoped(root)["test"] == "pytest {test_files}"
+
+
+def test_jest_is_inferred_from_the_script_the_canonical_runs(leerie,
+                                                            tmp_path):
+    root = _script_repo(tmp_path, "jest", "jest.config.js")
+    assert leerie.resolve_blt_scoped(root)["test"] == (
+        "npx jest --findRelatedTests {files} --passWithNoTests")
+    (root / ".leerie" / "config.toml").write_text('test = "make test"\n')
+    assert "test" not in leerie.resolve_blt_scoped(root)
 
 
 def test_tsconfig_infers_a_build_proxy(leerie, tmp_path):

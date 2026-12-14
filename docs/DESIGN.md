@@ -29009,10 +29009,47 @@ source, so a package's existing tests stay out of the set's verdict); and
 runner (pytest, rspec, minitest through the loader and `bin/rails test`,
 go, cargo): every derived command ran exactly the set's files and the
 per-case report gave the expected verdict, 6/6, and the minitest pair
-matched on the rootful runtime. When no scoped runner applies — `npm test`,
-`make test`, a runner invocation with its own selectors, a cargo file that
-is not an integration test — the skip is typed (`no_scoped_runner`, with
-the command) and logged as a warning, never silent.
+matched on the rootful runtime. jest and vitest are rows of the same
+table: a bare `jest` takes `--findRelatedTests {files}` for a diff and
+`--runTestsByPath {test_files}` for named test files, a bare `vitest` (or
+`vitest run`) `related --run {files}` and `run {test_files}`, each with
+`--passWithNoTests`, run through the command's own package-manager
+launcher (`pnpm exec`, `yarn`, `bunx`, …) or, for a runner named alone as
+a package script names it, `npx` — each finds the repository's own
+installed runner. Their options are kept, a word after an option that
+takes a value is that option's, a selecting option (`-t`, `--shard`, `--project`, `--onlyChanged`, `--changed`, …) or
+a positional filter leaves the command not bare, and coverage options are
+dropped as pytest's are.
+
+**The runner is read from the command the canonical runs, never guessed
+beside it.** A canonical test command is very often a package-manager
+script call (`npm test`, `pnpm run test`), whose words name no runner: its
+body in `package.json` does, and that body is what the manager runs. The
+template is inferred from that body — resolved as the report runs resolve
+it (§9 *Which failures are new*), a script calling another script included
+— by the same table as a command written out, so `npm test` running
+`node --test`, `pytest -q tests`, `rspec`, a config-less `jest` or
+`NODE_ENV=test vitest run` gets the template its body would. The command's leading environment
+assignments (`NODE_ENV=test`) are kept in the template: they are part of
+what the canonical runs. Not when a script the call reaches has a `pre` or
+`post` hook: the manager runs the hook around the body and a template over
+the body would skip it (§9 *A subtask's own tests that did not run are no
+evidence for it*), so no template is inferred and the skip says why. Before
+this rule there were two readings, both beside the command: the argv rule
+read only the literal canonical words, so every script call got
+`no_scoped_runner:npm` however readable its body (#1219), and jest and
+vitest were inferred from the mere presence of a `jest.config.*` /
+`vitest.config.*` anywhere beneath the root — which handed a repository
+whose `npm test` ran pytest a jest template, dropped the canonical's
+environment, and skipped its `pretest` (the gap #1135 left open). The
+config guess is gone: a repository whose test command runs its runner
+some other way (a monorepo task runner, `make`, a positional selector)
+declares `test_scoped` or `test_files_scoped`.
+
+When no scoped runner applies — `make test`, a runner invocation with its
+own selectors, a package script with a hook, a cargo file that is not an
+integration test — the skip is typed (`no_scoped_runner`, with the command
+and why) and logged as a warning, never silent.
 
 **A scoped command's operands are never bounded by the kernel's argument
 limit, and a command is never split into several runs.** A scoped run names
@@ -30395,11 +30432,12 @@ ran the whole ~990-file suite at ~499s a time against ~23s for a scoped run
 of the same repo.
 
 A proxy is repo-declared (`test_scoped` / `build_scoped` in
-`.leerie/config.toml`) or inferred — from a vitest or jest config, or, for
-the test axis, from a canonical test command that is a bare pytest, rspec,
-minitest, `go test` or `cargo test` invocation (below) — rendered from a
-template with `{files}` and `{base}`. It is **not a subset** of the
-canonical command and is not expected to be — `tsc --noEmit` catches a
+`.leerie/config.toml`) or inferred — for the test axis, from the command the
+canonical test command runs when that is a bare invocation of a runner in
+the one table of runners leerie can scope (vitest, jest, pytest, rspec,
+minitest, `go test`, `cargo test`, `node --test`; §8 *Scoped runners for
+every runner leerie can read*) — rendered from a template with `{files}`
+and `{base}`. It is **not a subset** of the canonical command and is not expected to be — `tsc --noEmit` catches a
 different set than `next build`. It is a cheap falsifier run once per
 subtask, backed by an expensive oracle run twice. A falsifier still has to
 run the subtask's own tests: a scoped run that leaves them unrun is no

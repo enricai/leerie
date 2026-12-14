@@ -15,6 +15,7 @@ from tests.test_forbidden_commands import SUITE, _measure_st, _stub_measure
 FILES = {
     ".leerie/config.toml": 'test = "pnpm run test"\n',
     "vitest.config.ts": "export default {};\n",
+    "package.json": '{"scripts": {"test": "vitest run"}}\n',
     "src/widget.ts": "export const w = 1;\n",
     "pkg/__init__.py": "",
     "pkg/widget.py": "W = 1\n",

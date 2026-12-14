@@ -56083,12 +56083,14 @@ def resolve_blt_scoped(repo_root: Path) -> dict[str, str]:
     (`tests/test_config_verb.py`) stay untouched.
 
     No lint tier: lint was measured at 0.4 h across a 51 h run, so scoping it
-    buys nothing and only adds a way to be wrong. Runners with no source->test
-    impact analysis (pytest, rspec, minitest, go, cargo) ARE inferred, from a
-    canonical test command that is a bare invocation of one
-    (`_infer_scoped_test_template`), but only over `{test_files}` and its
-    package/target forms: `{files}` would render `pytest
-    orchestrator/leerie.py`, which collects nothing, while `{test_files}`
+    buys nothing and only adds a way to be wrong. The test template is
+    inferred from the command the canonical test command runs — a package
+    script call read as its body (`_inferred_scoped_test_template`) — when
+    that is a bare invocation of a runner in `_SCOPED_RUNNER_PREFIXES`:
+    jest and vitest in their impact-analysis form over `{files}`, runners
+    with no source->test impact analysis (pytest, rspec, minitest, go,
+    cargo) only over `{test_files}` and its package/target forms: `{files}`
+    would render `pytest orchestrator/leerie.py`, which collects nothing, while `{test_files}`
     renders nothing for that diff and the axis defers to the whole-tree pass
     (`_select_subtask_axes`). The held-out acceptance sets need the same
     template (DESIGN §8 *Scoped runners for every runner leerie can
@@ -56101,41 +56103,12 @@ def resolve_blt_scoped(repo_root: Path) -> dict[str, str]:
             out[key[:-len("_scoped")]] = val
 
     if "test" not in out:
-        js = _js_runner_scoped_templates(repo_root)
-        if js:
-            out["test"] = js[0]
-        else:
-            template, _why = _infer_scoped_test_template(
-                _canonical_test_command(repo_root, declared))
-            if template:
-                out["test"] = template
+        template, _why = _inferred_scoped_test_template(repo_root, declared)
+        if template:
+            out["test"] = template
     if "build" not in out and (repo_root / "tsconfig.json").is_file():
         out["build"] = "npx tsc --noEmit"
     return out
-
-
-def _js_runner_scoped_templates(repo_root: Path) -> tuple[str, str] | None:
-    """`(affected, by_path)` templates for a repo with a vitest or jest
-    config, or None. `affected` takes a diff's files — source included —
-    and runs the tests importing them through the runner's own module
-    graph (`vitest related`, `jest --findRelatedTests`): preferred over
-    `--changed <ref>` because the file list stays ours to compute, and
-    static imports only (per vitest's docs), so a test reached solely via a
-    dynamic import can be missed — acceptable for an advisory axis backed
-    by a canonical final pass. `by_path` runs named test files directly
-    (`vitest run`, `jest --runTestsByPath`): handed test files, `related`
-    first resolves the whole suite's module graph to find what imports
-    them, measured 1.9-5x slower on the same files on barnacle (DESIGN §9
-    *Operands that are already test files take the runner's direct
-    form*)."""
-    if (_glob_beneath(repo_root, "vitest.config.*")
-            or _glob_beneath(repo_root, "vitest.workspace.*")):
-        return ("npx vitest related --run {files} --passWithNoTests",
-                "npx vitest run {test_files} --passWithNoTests")
-    if _glob_beneath(repo_root, "jest.config.*"):
-        return ("npx jest --findRelatedTests {files} --passWithNoTests",
-                "npx jest --runTestsByPath {test_files} --passWithNoTests")
-    return None
 
 
 # Each JS runner's impact-analysis selector and its direct-form counterpart,
@@ -56207,23 +56180,28 @@ def resolve_test_files_scoped(repo_root: Path) -> str | None:
     test files take the runner's direct form*). Resolution: a declared
     `test_files_scoped`; else a declared `test_scoped`, its direct form
     when `_derive_test_files_scoped` can read one off it, else as written
-    (correct over test files, if slower); else the inferred vitest/jest
-    direct form; else `resolve_blt_scoped`'s inferred template, which for
-    every other runner is already over `{test_files}`."""
+    (correct over test files, if slower); else the inferred template's
+    direct form (`_inferred_scoped_test_template`), which for a runner with
+    no impact analysis is `resolve_blt_scoped`'s own."""
     declared = _load_blt_config(repo_root) or {}
     if declared.get("test_files_scoped"):
         return declared["test_files_scoped"]
     if declared.get("test_scoped"):
         return (_derive_test_files_scoped(declared["test_scoped"])
                 or declared["test_scoped"])
-    js = _js_runner_scoped_templates(repo_root)
-    if js:
-        return js[1]
-    return resolve_blt_scoped(repo_root).get("test")
+    return _inferred_scoped_test_template(repo_root, declared,
+                                          direct=True)[0]
 
 
-# Bare invocations of runners with no source->test impact analysis, as argv
-# prefixes (a fixed CLI surface), and the runner each one is. "Bare" means
+# Ways a package manager runs a package's own installed binary (a fixed CLI
+# surface): `()` is the binary named alone, as a package script names it.
+_JS_BIN_LAUNCHERS: tuple[tuple[str, ...], ...] = (
+    (), ("npx",), ("pnpm", "exec"), ("pnpm",), ("yarn", "exec"), ("yarn",),
+    ("bunx",))
+# Bare invocations of the runners leerie can scope, as argv prefixes (a
+# fixed CLI surface), and the runner each one is: jest and vitest, with or
+# without a package manager's launcher, and runners with no source->test
+# impact analysis. "Bare" means
 # only options follow the prefix: a positional selector of the repo's own
 # (`pytest tests/unit`, `rspec spec/models`) says the canonical command is
 # narrower than "the suite", and appending the set's files to it would run
@@ -56240,6 +56218,8 @@ _SCOPED_RUNNER_PREFIXES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("rake", "test"), "rake"), (("bundle", "exec", "rake", "test"), "rake"),
     (("go", "test"), "go"), (("cargo", "test"), "cargo"),
     (("node", "--test"), "node"),
+    *(((*launcher, runner), runner) for runner in ("vitest", "jest")
+      for launcher in _JS_BIN_LAUNCHERS),
 )
 # Options of each runner that take their value as the NEXT word — that word
 # is the option's, not a positional selector. Selecting options (`-k`, `-m`,
@@ -56251,6 +56231,40 @@ _SCOPED_RUNNER_VALUE_OPTS: dict[str, frozenset[str]] = {
                         "--seed", "-o", "--out"}),
     "cargo": frozenset({"-F", "--features", "-p", "--package", "-j",
                         "--jobs", "--target", "--profile", "--manifest-path"}),
+    # jest 30 and vitest 5 `--help` / CLI references.
+    "jest": frozenset({
+        "-c", "--config", "--rootDir", "-w", "--maxWorkers", "--env",
+        "--testEnvironment", "--testEnvironmentOptions", "--reporters",
+        "--testTimeout", "--outputFile", "--cacheDirectory",
+        "--coverageDirectory", "--coverageProvider", "--collectCoverageFrom",
+        "--maxConcurrency", "--seed", "--testRunner", "--testSequencer",
+        "--setupFilesAfterEnv", "--openHandlesTimeout",
+        "--workerGracefulExitTimeout"}),
+    "vitest": frozenset({
+        "-c", "--config", "-r", "--root", "--reporter", "--outputFile",
+        "--mode", "--pool", "--environment", "--maxWorkers", "--testTimeout",
+        "--hookTimeout", "--teardownTimeout", "--maxConcurrency",
+        "--slowTestThreshold", "--retry", "--sequence.seed", "--configLoader",
+        "--coverage.provider", "--coverage.include", "--coverage.exclude",
+        "--coverage.reportsDirectory", "--coverage.reporter"}),
+}
+# Options of a JS runner that select or narrow which tests run, in either
+# `--opt value` or `--opt=value` form: a command carrying one is narrower
+# than the suite, so it is not bare. Fixed CLI surface.
+_SCOPED_RUNNER_SELECTING_OPTS: dict[str, frozenset[str]] = {
+    "jest": frozenset({
+        "-t", "--testNamePattern", "-o", "--onlyChanged", "--changedSince",
+        "--lastCommit", "--changedFilesWithAncestor", "-f", "--onlyFailures",
+        "--shard", "--selectProjects", "--ignoreProjects", "--projects",
+        "--roots", "--testPathPatterns", "--testPathPattern",
+        "--testPathIgnorePatterns", "--testMatch", "--testRegex", "--filter",
+        "--findRelatedTests", "--runTestsByPath", "--listTests",
+        "--collectTests", "--watch", "--watchAll"}),
+    "vitest": frozenset({
+        "-t", "--testNamePattern", "-p", "--project", "--shard", "--changed",
+        "--exclude", "--tagsFilter", "--lastFailed", "--last-failed",
+        "--since-last-run", "--typecheck.only", "--dir", "-w", "--watch",
+        "--standalone", "--merge-reports", "--listTags", "--clearCache"}),
 }
 # Wrappers that run a command in the project's environment (`poetry run
 # pytest`), with their own options before it: the scoped template keeps the
@@ -56308,20 +56322,56 @@ _RUBY_TEST_LOADER = ("ruby -Itest -Ilib -e "
                                    "File.expand_path(f) }; ARGV.clear"))
 
 
-def _infer_scoped_test_template(canonical: str) -> tuple[str | None, str]:
-    """`(template, reason)`: a `{test_files}`-tier scoped test template
-    derived from a canonical test command that is a bare pytest, rspec,
-    minitest, go, cargo or `node --test` invocation, or
-    `(None, "no_scoped_runner:<what>")` naming why none applies. Reads the
-    command's argv (`shlex`, a mechanical string — DESIGN §12): shell
-    operators, environment assignments or a wrapper of the repo's own make
-    it not a bare invocation."""
+def _inferred_scoped_test_template(repo_root: Path,
+                                   declared: dict[str, str] | None = None,
+                                   *, direct: bool = False
+                                   ) -> tuple[str | None, str]:
+    """`(template, reason)` inferred from the command the repo's canonical
+    test command runs (DESIGN §8 *The runner is read from the command the
+    canonical runs, never guessed beside it*): a package-manager script call
+    is read as its body (`_pm_script_body`), and none is inferred when a
+    script it reaches has a `pre`/`post` hook the body would skip. `direct`
+    asks for the named-test-files form (`_infer_scoped_test_template`)."""
+    canonical = _canonical_test_command(repo_root, declared)
+    body = _pm_script_body(canonical, repo_root)
+    if (body is None and _PM_SCRIPT_CALL_RE.fullmatch(canonical)
+            and _resolve_pm_script(canonical, repo_root) is not None):
+        return None, ("no_scoped_runner:a package script it runs has a "
+                      "pre/post hook")
+    return _infer_scoped_test_template(body or canonical, direct=direct)
+
+
+def _infer_scoped_test_template(canonical: str, *, direct: bool = False
+                                ) -> tuple[str | None, str]:
+    """`(template, reason)`: a scoped test template derived from a test
+    command that is a bare invocation of a `_SCOPED_RUNNER_PREFIXES` runner
+    (`node --test` among them), or `(None, "no_scoped_runner:<what>")` naming why none applies. For
+    jest and vitest the template is the impact-analysis form over `{files}`,
+    or with `direct` the named-test-files form over `{test_files}`; for
+    every other runner both are its `{test_files}`-tier template. Leading
+    environment assignments are part of what the command runs and are kept.
+    Reads the command's argv (`shlex`, a mechanical string — DESIGN §12):
+    shell operators or a wrapper of the repo's own make it not a bare
+    invocation."""
     if not canonical:
         return None, "no_scoped_runner:no test command"
     try:
         argv = shlex.split(canonical)
     except ValueError:
         return None, "no_scoped_runner:unparseable test command"
+    n = 0
+    while n < len(argv) and _ASSIGNMENT_RE.match(argv[n]):
+        n += 1
+    template, why = _scoped_argv_template(argv[n:], direct)
+    if template and n:
+        template = f"{shlex.join(argv[:n])} {template}"
+    return template, why
+
+
+def _scoped_argv_template(argv: list[str], direct: bool
+                          ) -> tuple[str | None, str]:
+    """`_infer_scoped_test_template` over a command's argv after its
+    environment assignments."""
     wrap = _scoped_unwrap(argv)
     inner = argv[wrap:]
     if (len(inner) >= 3 and _PYTHON_BIN_RE.fullmatch(inner[0])
@@ -56332,6 +56382,10 @@ def _infer_scoped_test_template(canonical: str) -> tuple[str | None, str]:
         if tuple(inner[:len(prefix)]) != prefix:
             continue
         rest = argv[wrap + len(prefix):]
+        if runner in _SCOPED_RUNNER_SELECTING_OPTS:
+            return _scoped_js_template(runner, argv[:wrap + len(prefix)],
+                                       rest, direct,
+                                       launched=len(prefix) > 1)
         if runner == "pytest":
             return _scoped_pytest_template(argv[:wrap + len(prefix)], rest)
         value_opts = _SCOPED_RUNNER_VALUE_OPTS.get(runner, frozenset())
@@ -56362,6 +56416,49 @@ def _infer_scoped_test_template(canonical: str) -> tuple[str | None, str]:
         return shlex.join(argv) + " {test_files}", runner
     return None, ("no_scoped_runner:"
                   + (os.path.basename(argv[0]) if argv else "empty command"))
+
+
+def _scoped_js_template(runner: str, head: list[str], rest: list[str],
+                        direct: bool, *, launched: bool
+                        ) -> tuple[str | None, str]:
+    """A bare jest or vitest command's template: its options kept (a
+    `_SCOPED_RUNNER_VALUE_OPTS` option with its value), its coverage
+    options dropped with their values (one file is below any threshold set
+    for the suite), run through the command's own launcher
+    (`_JS_BIN_LAUNCHERS`), or `npx` when it named the runner alone, so the
+    repo's own installed runner is the one found; a positional (vitest: other than a leading `run`) or
+    a `_SCOPED_RUNNER_SELECTING_OPTS` option leaves it not bare. The diff
+    form runs the tests a diff's files affect (`vitest related --run`,
+    `jest --findRelatedTests`), the `direct` form the named test files
+    (`vitest run`, `jest --runTestsByPath`)."""
+    not_bare = None, f"no_scoped_runner:not a bare {runner} command"
+    if runner == "vitest" and rest[:1] == ["run"]:
+        rest = rest[1:]
+    vals = _SCOPED_RUNNER_VALUE_OPTS[runner]
+    keep: list[str] = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        name = a.split("=", 1)[0]
+        if (not a.startswith("-") or a == "--"
+                or name in _SCOPED_RUNNER_SELECTING_OPTS[runner]):
+            return not_bare
+        took = "=" not in a and name in vals and i + 1 < len(rest)
+        if not name.startswith(("--coverage", "--collectCoverage")) and not (
+                runner == "vitest" and a == "--run"):
+            keep.extend(rest[i:i + 1 + took])
+        i += 1 + took
+    if not launched:
+        head = [*head[:-1], "npx", head[-1]]
+    if runner == "vitest":
+        words = [*head, *(["run"] if direct else ["related", "--run"]), *keep]
+    else:
+        words = [*head, *keep,
+                 "--runTestsByPath" if direct else "--findRelatedTests"]
+    tail = ("" if {"--passWithNoTests", "--pass-with-no-tests"} & set(keep)
+            else " --passWithNoTests")
+    return (shlex.join(words) + (" {test_files}" if direct else " {files}")
+            + tail), runner
 
 
 def _scoped_pytest_template(head: list[str], rest: list[str]
@@ -56824,7 +56921,8 @@ def _shell_top_segments(cmd: str) -> list[tuple[str, str]]:
     return out
 
 
-def _resolve_pm_script(cmd: str, repo: str | Path) -> str | None:
+def _resolve_pm_script(cmd: str, repo: str | Path,
+                       reached: set[str] | None = None) -> str | None:
     """`cmd` with every top-level package-manager script call replaced by
     the script's body from `repo`'s `package.json` (`_package_json_scripts`),
     recursively — a script calling another script resolves too — and the
@@ -56832,7 +56930,8 @@ def _resolve_pm_script(cmd: str, repo: str | Path) -> str | None:
     `--` dropped). None when nothing resolved, or when a command before the
     call changes directory (the root `package.json` would then be the wrong
     one). The caller runs the result with the tree's `node_modules/.bin` on
-    PATH, as the manager does (DESIGN §9 *Which failures are new*)."""
+    PATH, as the manager does (DESIGN §9 *Which failures are new*).
+    `reached`, when given, collects the name of every script resolved."""
     scripts = _package_json_scripts(Path(repo))
     if not scripts:
         return None
@@ -56844,6 +56943,8 @@ def _resolve_pm_script(cmd: str, repo: str | Path) -> str | None:
         name, rest = m.group(1), (m.group(2) or "").strip()
         if name in seen or name not in scripts:
             return None
+        if reached is not None:
+            reached.add(name)
         if rest == "--" or rest.startswith("-- "):
             rest = rest[2:].strip()
         body = scripts[name].strip()
@@ -56870,6 +56971,24 @@ def _resolve_pm_script(cmd: str, repo: str | Path) -> str | None:
     got = _all(cmd, frozenset(), 0)
     # A cycle (`a` runs `b` runs `a`) comes back as the call it started as.
     return None if got is None or got == cmd.strip() else got
+
+
+def _pm_script_body(cmd: str, repo: str | Path) -> str | None:
+    """The body `cmd` runs when it is one package-manager script call
+    (`_resolve_pm_script`), or None — also when a script the call reaches
+    has a `pre<name>` or `post<name>` script, which the manager runs around
+    the body and a run of the body alone would skip (DESIGN §8 *The runner
+    is read from the command the canonical runs*; §9 *Which failures are
+    new*)."""
+    if _PM_SCRIPT_CALL_RE.fullmatch(cmd) is None:
+        return None
+    reached: set[str] = set()
+    body = _resolve_pm_script(cmd, repo, reached)
+    scripts = _package_json_scripts(Path(repo))
+    if body is None or any(f"pre{n}" in scripts or f"post{n}" in scripts
+                           for n in reached):
+        return None
+    return body
 
 
 def _runner_command(cmd: str, tree: str | Path, known: Iterable[str],
@@ -63006,20 +63125,17 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
     source, kind, report, own, runner}`, or None when it cannot, and the
     verdict's run then stays as written. A package-manager script call runs
     its body (`_runner_command`, as the report runs always have), but not
-    when the
-    script has a `pre`/`post` hook, which the body would skip. `ci_env`:
+    when a
+    script it reaches has a `pre`/`post` hook, which the body would skip
+    (`_pm_script_body`). `ci_env`:
     the axis's CI environment (`_ci_axis_env`), which the request's own
     variables are composed onto."""
     resolved, path_env = _runner_command(cmd, tree, _RUNNER_REPORTS)
     runner = _acceptance_runner(resolved, _RUNNER_REPORTS)
     if runner is None:
         return None
-    if resolved != cmd:
-        call = _PM_SCRIPT_CALL_RE.fullmatch(cmd)
-        scripts = _package_json_scripts(Path(tree))
-        if call is None or (f"pre{call.group(1)}" in scripts
-                            or f"post{call.group(1)}" in scripts):
-            return None
+    if resolved != cmd and _pm_script_body(cmd, tree) is None:
+        return None
     own = _measure_dir(st, tree)
     report = own / "reports" / f"{label}-axis-{uuid.uuid4().hex[:8]}"
     spec = _acceptance_report_spec(resolved, report, beside_output=True,
@@ -79670,7 +79786,7 @@ async def phase_acceptance_write(task: str, st: "State", caps: dict,
         return {**keyed, "settled_bar": bar}
     if not resolve_test_files_scoped(st.repo_root):
         canonical = _canonical_test_command(st.repo_root)
-        _template, why = _infer_scoped_test_template(canonical)
+        _template, why = _inferred_scoped_test_template(st.repo_root)
         log(f"  WARNING: acceptance: no scoped test runner for "
             f"{canonical or '(no test command)'!r} ({why}) — held-out "
             "acceptance tests skipped; declare test_files_scoped (or "
