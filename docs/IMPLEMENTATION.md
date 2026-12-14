@@ -2875,16 +2875,38 @@ record*): one line per confined repository command, at
 - The record is written inside the shim refusals' check: a refusal
   replaces a record that could not be written.
 - The run log's progress line (DESIGN §14 *The run log says the run is
-  working while its commands end*): `_record_command`, once its line is
-  appended, calls `_note_command_ended(label, why, outcome, rc,
-  duration_sec)`, which adds one to `_LOG_QUIET_COMMANDS` and, when
-  `time.monotonic() - _LOG_LAST_AT >= RUN_LOG_PROGRESS_SEC` (120), writes
-  one `log()` line: `working: <n> repository command(s) ended since the
-  run log's last line <m> min ago; latest <label> (<purpose>; rerun:
-  <reasons>), <outcome> [<rc>] after <s> s`. `log()` sets `_LOG_LAST_AT`
-  to `time.monotonic()` and `_LOG_QUIET_COMMANDS` to 0 after every line it
-  prints (both start at import), so any line resets the clock. No timer: a
-  run whose commands stop ending writes nothing.
+  working while it works*) is the run's clock's, not the spawner's.
+  `_record_command`, once its line is appended, calls
+  `_note_command_ended(label, why, outcome, rc, duration_sec)`, which only
+  adds one to `_LOG_QUIET_COMMANDS` and sets `_LOG_LATEST_COMMAND` to
+  `<label> (<purpose>; rerun: <reasons>), <outcome> [<rc>] after <s> s`.
+  `_off_loop` registers each call in `_OFF_LOOP_WORK` while it runs (a dict
+  of `label`, `started`, the executor `thread` and `named`; removed in a
+  `finally`, whatever ends the wait); `label` is `_off_loop_label(fn, args)` — the function's name
+  (`functools.partial` unwrapped) and, in parentheses, the name of its first
+  `Path` argument, else the first two items of its first `list`/`tuple` of
+  strings (an argv). `_loop_watch`, at each memory sample but its stopping
+  pass, once that pass's question is sent and only when `time.monotonic() -
+  _LOG_LAST_AT >= RUN_LOG_PROGRESS_SEC - sample_sec` (else it drops the
+  previous reading), reads `_run_cpu_sec(exclude=<its own native id>)` —
+  from `/proc`: utime+stime of every thread of the process but the clock's,
+  the process's cutime+cstime, and utime+stime+cutime+cstime of every live
+  descendant (parent links of `/proc/<pid>/stat`), in seconds; an entry that
+  vanishes while read counts nothing, and None (the clock drops its reading)
+  when `/proc/self/task`, `/proc/self/stat` or `/proc` cannot be read — and
+  from the second consecutive reading on calls `_note_run_working(spent, interval)`,
+  which writes one `log()` line when `time.monotonic() - _LOG_LAST_AT >=
+  RUN_LOG_PROGRESS_SEC` (120) and `spent >= RUN_LOG_PROGRESS_CPU * interval`
+  (`RUN_LOG_PROGRESS_CPU` = 0.01): `working: <c> s of CPU in the last <i> s,
+  the run log's last line <m> min ago` + `; <n> repository command(s) ended
+  since, latest <_LOG_LATEST_COMMAND>` when `n > 0` + `; <label> running
+  off the loop for <x> min in <frame>` for the oldest `_OFF_LOOP_WORK` entry
+  (`frame` from `_thread_stack(thread)`), which it marks `named`. A named
+  call logs `done: <label> after <x> min off the loop` when it returns.
+  `log()` sets `_LOG_LAST_AT` to `time.monotonic()` and
+  `_LOG_QUIET_COMMANDS` to 0 after every line it prints (both start at
+  import), so any line resets the clock. No bare timer: a run that spends
+  no CPU writes nothing.
 - Purpose and reasons: `_command_purpose(purpose=None, reason=None)`, a
   context manager over the `_COMMAND_PURPOSE` context variable; an inner
   `purpose` replaces the outer one, a `reason` is appended to the outer
@@ -2951,6 +2973,9 @@ write.
   one last pass, which settles an answer already in (a stall the loop came
   out of just before `_orchestrate`'s `finally` ran still gets its records)
   and takes that last sample, and asks nothing more.
+  At every sample but that last one it also reads the run's CPU and writes
+  the run log's progress line when it is due (`_note_run_working`, DESIGN
+  §14 *The run log says the run is working while it works*; above).
 - Every `LOOP_PING_SEC` (1) with no question outstanding it sends one:
   `loop.call_soon_threadsafe(answer)`, `answer` stamping
   `time.monotonic()` and — on the loop, so before any coroutine resumes —
@@ -2962,16 +2987,17 @@ write.
   `blocked_sec`, `phase`, `worker_count`, `worker_pids`: sorted
   `_ASYNCIO_MANAGED_PIDS`, `main_thread`: `{state, wchan}` of the loop
   thread (`_thread_kernel_state`, from `/proc/self/task/<tid>/`),
-  `cpu_sec`: CPU time (`time.process_time()`) since the question, `frame`:
+  `cpu_sec`: the process's CPU time but the watch thread's own
+  (`time.process_time() - time.thread_time()`) since the question, `frame`:
   `_thread_stack`'s `name (file:line)` of the innermost frame in
   `leerie.py`, else the innermost frame, `stack`: the loop thread's frames
   from `sys._current_frames()` as `file:line in name`, innermost last) is
   appended through `_append_ndjson`, and one `log()` line `orchestrator
   event loop blocked <n>s in <frame> (phase <phase>)`.
 - When the answer comes: an `end` record (`event`, `stall`, `ts`,
-  `blocked_sec`: answer minus question, `cpu_sec`: CPU time spent since the
-  question, `watcher_lag_sec`: the thread's own largest oversleep while the
-  stall lasted) and one `log()` line `orchestrator event loop resumed after
+  `blocked_sec`: answer minus question, `cpu_sec`: the same CPU time spent
+  since the question, `watcher_lag_sec`: the thread's own largest oversleep
+  while the stall lasted) and one `log()` line `orchestrator event loop resumed after
   <n>s (blocked in <frame>)`. A stall first seen only once answered (the
   thread could not run meanwhile) gets a `start` record with `frame`,
   `stack` and `main_thread` null and the log line `orchestrator event loop
@@ -2989,9 +3015,10 @@ write.
   `_EXEC_SHARED`/`_EXEC_EXCLUSIVE`, `_command_purpose`, `_bound_repo` reach
   the thread). Cancelled, it keeps waiting for the thread (`asyncio.wait`
   on the executor future, which it never cancels) and raises the
-  cancellation only once the thread has returned. The orchestrator has no
-  other `asyncio.to_thread`. A synchronous spawner reached through it
-  (`_ts_script_run`) reads its record's facts with `asyncio.run` in that
+  cancellation only once the thread has returned. While it runs, the call
+  is in `_OFF_LOOP_WORK`, which the run log's progress line names (above).
+  The orchestrator has no other `asyncio.to_thread`. A synchronous spawner
+  reached through it (`_ts_script_run`) reads its record's facts with `asyncio.run` in that
   thread (`_command_facts_sync`).
 - The guard, `tests/test_no_blocking_call_on_the_event_loop.py`, reads
   `orchestrator/leerie.py`'s call graph, names resolved lexically (a nested
