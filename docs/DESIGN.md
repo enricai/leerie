@@ -2230,6 +2230,26 @@ its deny rules travel on the argv (`--settings`, `--disallowedTools`) and
 the system prompt as a file in the run directory, so they apply to every
 worker whatever its configuration directory holds.
 
+*A path a call makes is the call's own.* Whatever leerie builds aside and
+renames into place — the template, a worker's configuration, the run's
+repository, a reader's repository, a settings file, a record — and every
+checkout one call makes for itself is named by the call: a number no
+other call of the process draws, and in a scratch the process id beside
+it. Never the process id alone, and never the kind of worker alone. The orchestrator runs blocking
+work on threads beside its event loop, and inside the container it is
+process 1, so a name of the process alone is one name for every call in
+flight: after a resume, the workers that start together each rebuild the
+template into `.claude-config.tmp-1`, one copies into the folder another
+is half-way through, and a judge dies with `File exists` twice in a row,
+its items unjudged (#1186) — as two intent resolvers sharing a checkout
+named after their kind deleted each other's tree (#754). A directory more
+than one call may build at once (the template, the configuration of a
+worker id two calls share) is published by its first builder's rename; a
+later builder's rename finds it there, removes its own copy and uses that
+one, never removing what another published. What a stopped process left
+in a scratch of the template (a copy of the credentials) is removed with
+the template, when the next process takes the run and when it exits.
+
 *`HOME` is not written.* With `CLAUDE_CONFIG_DIR`, `TMPDIR` and
 `--strict-mcp-config` set — which every worker carries — a measured
 session (haiku, one Bash call) wrote nothing under a scratch `HOME`, and
@@ -9415,7 +9435,8 @@ idle bound. Only `worktrees/` goes: state, logs and branches stay, and a
 resume rebuilds every worktree from its branches (uncommitted edits are
 lost, exactly as on an abnormal exit). Liveness is the run-directory flock
 (§6 *Single owner per run dir*), and it fails closed: the directory is
-renamed to `.worktrees.reap-<pid>` while holding that flock — a run whose
+renamed to `.worktrees.reap-<pid>-<n>` (*A path a call makes is the call's
+own*, §6) while holding that flock — a run whose
 flock is held is skipped — and deleted after releasing it, so a resume that
 takes the lock a moment later never sees a half-deleted tree. The run's own
 registrations are then pruned (scoped to its directory). Housekeeping never
@@ -23017,8 +23038,9 @@ HEAD (`_ref_less_clone`, §6 *The run's own repository*), made in the
 replay's temporary directory and removed with whatever it made — never
 the checkout itself.
 
-**Such a checkout is one call's own.** Its path names the call, not only
-the kind of worker: two calls of one kind that run at once — falsifier
+**Such a checkout is one call's own** (§6 *A path a call makes is the
+call's own*). Its path names the call, not only the kind of worker: two
+calls of one kind that run at once — falsifier
 probes each asking the `intent_resolver` to settle its reading — each get
 a checkout of their own. A path named after the kind alone was shared by
 every call of that kind, and each call removes its path before adding

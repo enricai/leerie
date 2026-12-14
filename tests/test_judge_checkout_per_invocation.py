@@ -95,7 +95,7 @@ def test_a_stopped_process_leftover_at_the_path_is_reclaimed(leerie, env,
     that, and the checkout is made there."""
     _repo, _state, st = env
     staging = _setup_run(leerie, st)
-    monkeypatch.setattr(leerie, "_JUDGE_CHECKOUT_SEQ", iter([1]))
+    monkeypatch.setattr(leerie, "_CALL_IDS", iter([1]))
     left = leerie._helper_worktree_path(st, "intent-resolver-1")
     left.mkdir(parents=True)
     (left / "stale.txt").write_text("from a stopped run\n")

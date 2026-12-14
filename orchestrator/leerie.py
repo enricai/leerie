@@ -16767,6 +16767,37 @@ _GIT_VIEW_PINS = ("-c", "core.fsmonitor=false",
                   "-c", "core.untrackedCache=false")
 
 
+# One number per call of this process: the one source of every name a call
+# makes its own (DESIGN §6 *A path a call makes is the call's own*). The
+# orchestrator is process 1 in its container and runs blocking work on
+# threads, so a name of the process alone is every call's name (#1186), and
+# one of the worker's kind alone every such call's (#754).
+_CALL_IDS = itertools.count(1)
+
+
+def _call_name(stem: str) -> str:
+    """`<stem>-<pid>-<n>`: a name no other call in flight, of this process or
+    another, draws."""
+    return f"{stem}-{os.getpid()}-{next(_CALL_IDS)}"
+
+
+def _scratch_beside(dest: Path) -> Path:
+    """The scratch a call builds `dest` in before renaming it into place."""
+    return dest.with_name(_call_name(f".{dest.name}.tmp"))
+
+
+def _publish_dir(scratch: Path, dest: Path) -> None:
+    """Rename the built `scratch` into place as `dest`; when another call
+    published `dest` first, remove `scratch` and keep theirs, never removing
+    what another call published."""
+    try:
+        os.rename(scratch, dest)
+    except OSError as e:
+        if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+            raise
+        _rmtree_owned(scratch)
+
+
 def _take_run_settings(repo: Path) -> None:
     """Copy the run repository's `config` and `info/` to its settings
     directory, once: a copy that exists is never retaken (a resume must
@@ -16778,7 +16809,7 @@ def _take_run_settings(repo: Path) -> None:
     _rmtree_owned(s / "info")
     if (Path(repo) / "info").is_dir():
         shutil.copytree(Path(repo) / "info", s / "info", symlinks=True)
-    tmp = s / f".config.tmp-{os.getpid()}"
+    tmp = _scratch_beside(s / "config")
     shutil.copyfile(Path(repo) / "config", tmp)
     os.replace(tmp, s / "config")
 
@@ -16794,7 +16825,7 @@ def _take_host_settings(repo: Path) -> None:
     if str(s) in _HOST_SETTINGS_TAKEN:
         return
     s.mkdir(parents=True, exist_ok=True)
-    tmp = s / f".host.config.tmp-{os.getpid()}"
+    tmp = _scratch_beside(s / "host.config")
     tmp.write_bytes(b"")
     for scope in ("--system", "--global"):
         r = _git_sync([*_git_at(repo), "config", scope, "--includes",
@@ -16833,7 +16864,7 @@ def _take_host_settings(repo: Path) -> None:
         excl = os.path.join(xdg, "git", "ignore")
     for name, data in (("host.attributes", attrs + glob_attrs),
                        ("host.exclude", _read(excl))):
-        t = s / f".{name}.tmp-{os.getpid()}"
+        t = _scratch_beside(s / name)
         t.write_bytes(data)
         os.replace(t, s / name)
     _HOST_SETTINGS_TAKEN.add(str(s))
@@ -17122,7 +17153,7 @@ def _ensure_run_repo(st: "State") -> Path:
         st.save()
         return repo
     user = str(Path(st.repo_root).resolve())
-    tmp = Path(st.run_dir) / f".{repo.name}.tmp-{os.getpid()}"
+    tmp = _scratch_beside(repo)
     fmt = _git_sync([*_tree_git_args(user), "rev-parse",
                      "--show-object-format"],
                    timeout=30)
@@ -17185,7 +17216,7 @@ def _record_run_id_for_launcher(run_id: str) -> None:
     path = os.environ.get(RUN_ID_FILE_ENV, "")
     if not path:
         return
-    tmp = f"{path}.tmp-{os.getpid()}"
+    tmp = _scratch_beside(Path(path))
     try:
         with open(tmp, "w") as f:
             f.write(run_id + "\n")
@@ -18125,8 +18156,7 @@ def _claude_config_template(run_dir: Path) -> Path:
         return t
     env_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     src = Path(env_dir) if env_dir else Path.home() / ".claude"
-    tmp = Path(run_dir) / f".{CLAUDE_CONFIG_TEMPLATE}.tmp-{os.getpid()}"
-    _rmtree_owned(tmp)
+    tmp = _scratch_beside(t)
     if src.is_dir():
         shutil.copytree(src, tmp, symlinks=True,
                         ignore=lambda d, names: (
@@ -18145,8 +18175,7 @@ def _claude_config_template(run_dir: Path) -> Path:
         for f in [d, *(os.path.join(d, n) for n in files)]:
             if not os.path.islink(f):
                 os.chmod(f, stat.S_IMODE(os.lstat(f).st_mode) & ~0o222)
-    _rmtree_owned(t)
-    os.rename(tmp, t)
+    _publish_dir(tmp, t)
     return t
 
 
@@ -18189,8 +18218,7 @@ def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
     config = base / "config"
     if not config.is_dir():
         template = _claude_config_template(run_dir)
-        part = base / f".config.tmp-{os.getpid()}"
-        _rmtree_owned(part)
+        part = _scratch_beside(config)
         _mkdir_private(part, Path(run_dir))
         for entry in template.iterdir():
             dst = part / entry.name
@@ -18203,7 +18231,7 @@ def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
             else:
                 shutil.copy2(entry, dst)
                 os.chmod(dst, stat.S_IMODE(os.lstat(dst).st_mode) | 0o600)
-        os.rename(part, config)
+        _publish_dir(part, config)
     if private_tmp:
         tmp = _worker_tmp(base)
         _rmtree_owned(tmp)
@@ -18354,8 +18382,11 @@ def _remove_worker_dirs(run_dir: Path) -> bool:
         for base in (Path(run_dir) / WORKERS_DIR).iterdir():
             if base.is_dir() and not base.is_symlink():
                 _rmtree_owned(_worker_tmp(base))
-    for name in (WORKERS_DIR, CLAUDE_CONFIG_TEMPLATE):
-        path = Path(run_dir) / name
+    # A stopped builder's scratch of the template too (`_scratch_beside`):
+    # it holds a copy of the credentials.
+    for path in [Path(run_dir) / WORKERS_DIR,
+                 Path(run_dir) / CLAUDE_CONFIG_TEMPLATE,
+                 *Path(run_dir).glob(f".{CLAUDE_CONFIG_TEMPLATE}.tmp-*")]:
         if not _rmtree_owned(path):
             gone = False
             log(f"cleanup: could not remove {_operator_path(path)}; it may "
@@ -18819,7 +18850,7 @@ WORKTREE_REAP_IDLE_DAYS = 7
 _RUN_ACTIVITY_FILES = ("state.json", "run.json", "orchestrator.log",
                        "calls.ndjson", "memory.ndjson", COMMANDS_RECORD_NAME,
                        "orchestrator.exit_code")
-_REAP_TRASH_PREFIX = ".worktrees.reap-"
+_REAP_TRASH_STEM = ".worktrees.reap"
 
 
 def _run_last_activity(run_dir: Path) -> float:
@@ -18896,8 +18927,8 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
     worktree from its branches, and its first worker makes the template
     again; uncommitted edits are lost, as on any abnormal exit).
 
-    The directory is renamed to `<run>/.worktrees.reap-<pid>` while holding
-    the run's flock, then deleted after releasing it: a resume taking the
+    The directory is renamed to `<run>/.worktrees.reap-<pid>-<n>`
+    (`_call_name`) while holding the run's flock, then deleted after releasing it: a resume taking the
     lock a moment later never sees a half-deleted tree. A run whose flock
     cannot be taken is live and skipped (fail closed). Leftover
     `.worktrees.reap-*` from an interrupted reap are deleted too. Every
@@ -18914,7 +18945,7 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
         try:
             if not d.is_dir() or d.is_symlink() or d.name == self_id:
                 continue
-            for trash in d.glob(_REAP_TRASH_PREFIX + "*"):
+            for trash in d.glob(_REAP_TRASH_STEM + "-*"):
                 if trash.is_dir() and not trash.is_symlink():
                     report["bytes"] += _tree_bytes(trash)
                     if not _rmtree_owned(trash):
@@ -18955,7 +18986,7 @@ def _reap_idle_worktrees(runs_dir: Path, self_id: str,
                 for wt in wts:
                     suffix = (f"-{_alias_suffix(wt.name, TREES_DIRNAME)}"
                               if len(wts) > 1 else "")
-                    trash = d / f"{_REAP_TRASH_PREFIX}{os.getpid()}{suffix}"
+                    trash = d / (_call_name(_REAP_TRASH_STEM) + suffix)
                     os.rename(wt, trash)
                     trashes.append(trash)
                 if not _remove_worker_dirs(d):
@@ -25728,7 +25759,7 @@ def _record_capture(record_in: Path, from_run: str, setup_packages: list[str],
     entries.append({"from_run": from_run,
                     "setup_packages": list(setup_packages),
                     "replace": bool(replace)})
-    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp = _scratch_beside(path)
     tmp.write_text(json.dumps(entries, indent=1) + "\n")
     os.replace(tmp, path)
     log(f"capture: recorded {len(setup_packages)} setup_packages in {path}; "
@@ -25802,7 +25833,7 @@ def apply_captured_deps(run_dir: Path, repo_root: Path) -> int:
         prior = json.loads(done.read_text()) if done.is_file() else []
     except (OSError, ValueError):
         prior = []
-    tmp = done.with_name(f"{done.name}.tmp.{os.getpid()}")
+    tmp = _scratch_beside(done)
     tmp.write_text(json.dumps((prior if isinstance(prior, list) else [])
                               + entries, indent=1) + "\n")
     os.replace(tmp, done)
@@ -32253,8 +32284,7 @@ def _make_reader_repo(cwd: str | Path, commits: list[str], dest: Path) -> None:
     if src is None:
         raise WorkerError(f"reader repository of {cwd}: no repository")
     _rmtree_owned(dest)
-    tmp = dest.with_name(f"{dest.name}.tmp-{os.getpid()}")
-    _rmtree_owned(tmp)
+    tmp = _scratch_beside(dest)
     tmp.mkdir(mode=0o700, parents=True)
     repo, final_repo = tmp / "repo", dest / "repo"
     at = ["--git-dir", str(repo)]
@@ -61570,11 +61600,6 @@ def _release_link_views(tree: str | Path) -> None:
     _LINK_ENV.pop(real, None)
 
 
-# The source of each running worker's own `_LINK_VIEW_REFS` key
-# (`_hold_worker_link_views`): never a realpath, so no tree's.
-_WORKER_LINK_HOLD_IDS = itertools.count()
-
-
 def _hold_worker_link_views(views: Iterable[str]) -> str | None:
     """Hold the link views `views` a worker's grant names
     (`_link_provider_reads` of its tree) for as long as the worker runs:
@@ -61585,7 +61610,8 @@ def _hold_worker_link_views(views: Iterable[str]) -> str | None:
     held = {str(v) for v in views}
     if not held:
         return None
-    key = f"worker:{next(_WORKER_LINK_HOLD_IDS)}"
+    # A call's own key (`_CALL_IDS`): never a realpath, so no tree's.
+    key = f"worker:{next(_CALL_IDS)}"
     _LINK_VIEW_REFS[key] = held
     return key
 
@@ -72610,13 +72636,6 @@ def _head_identity(tree: str | Path | None) -> tuple[str, str]:
     return got[0], got[1]
 
 
-# Numbers every `_judge_checkout` call in this process, so its checkout's
-# path names the call and not only its kind (DESIGN §8 *Such a checkout is
-# one call's own*): two resolvers named "intent-resolver" in flight each
-# removed the path the other's worker ran in (#754).
-_JUDGE_CHECKOUT_SEQ = itertools.count(1)
-
-
 @contextlib.asynccontextmanager
 async def _judge_checkout(st: "State", staging: Path, name: str, *,
                           rev: str | None = None,
@@ -72627,7 +72646,7 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
     not commit never runs in a tree leerie measures*): exactly the commit —
     a detached checkout of `rev` (default staging's HEAD) at
     `_helper_worktree_path(st, "<name>-<n>")`, `n` this call's number
-    (`_JUDGE_CHECKOUT_SEQ`), so no other call in flight shares it; removed
+    (`_CALL_IDS`), so no other call in flight shares it; removed
     afterwards with whatever was made in it. Never staging: its ignored
     files are readable by a judge's `grep -r`/`cat`, and anything a worker runs there is left in a tree
     leerie measures. No install unless `install_caps` (the pr_reviewer,
@@ -72639,7 +72658,7 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
     install records go with the checkout. Raises
     WorkerError when the checkout cannot be made — the worker read nothing,
     so it takes its crash path."""
-    wt = _helper_worktree_path(st, f"{name}-{next(_JUDGE_CHECKOUT_SEQ)}")
+    wt = _helper_worktree_path(st, f"{name}-{next(_CALL_IDS)}")
     head = rev or await _branch_head_sha(str(staging))
     # A checkout of the run repository, never of staging's own repository,
     # which a worker of staging can write (DESIGN §6 *A repository per
@@ -72725,7 +72744,7 @@ async def _judge_workspace_checkout(st: "State", name: str, revs=None, *,
         return
     top = Path(st.run_dir) / WORKSPACE_CHECKOUTS_NAME
     ws = top / _worktree_dirname(Path(st.run_dir).name,
-                                 f"{name}-{next(_JUDGE_CHECKOUT_SEQ)}")
+                                 f"{name}-{next(_CALL_IDS)}")
     await _off_loop(_rmtree_owned, ws)
     _mkdir_private(ws, Path(st.run_dir))
     try:
