@@ -1,31 +1,41 @@
-// Mechanical coupling facts for ONE test case, from the TypeScript AST of its
-// file (DESIGN §8 *Delivery detection*; bench n2d/Q2 facts.cjs, extended
-// since: where `typescript` is loaded from, where its JSON is written
-// (`[out]`), fresh and written paths (#637, #847), and which evaluations run
-// a value the exercised code handed over, `runtime_evals` (#929), and module
-// loads whose path is computed, with their literals, `loads` (#997)).
-// Usage: node test-case-facts.cjs <file> <case fullName or title> [out]
+// The Node-API effect facts of ONE test case, from the TypeScript AST of its
+// file, for the coupling check (DESIGN §8 *Delivery detection*; bench n2d/Q2
+// facts.cjs, extended since: where `typescript` is loaded from, where its
+// JSON is written (`[out]`), fresh and written paths (#637, #847), and which
+// evaluations run a value the exercised code handed over, `runtime_evals`
+// (#929), and module loads whose path is computed, with their literals,
+// `loads` (#997)). Where the case is, what it asserts and its statements are
+// read for every language by leerie (`_case_shape_facts`), which hands this
+// script the case's lines (#1205).
+// Usage: node test-case-facts.cjs <file> <first line> <last line> [out]
 //   -> JSON on stdout, or written to <out> (a held-out sandbox's report:
 //   the probe it reads is placed in the sandbox, never on disk).
-// Reachable code = the case callback + enclosing describe hooks + every
-// file-level/describe-level declaration transitively referenced from those.
-// Facts are syntactic only; the policy lives in leerie.py
-// (`_falsifier_coupling`). `typescript` comes from load-typescript.cjs: the
+// The case = the outermost node spanning exactly those lines. Reachable code
+// = the case + enclosing describe hooks + every file-level/describe-level
+// declaration transitively referenced from those. A file the TypeScript
+// parser reports syntax errors in is no Node program: it calls no Node API,
+// so its effects are none (`node_program: false`). Facts are syntactic only;
+// the policy lives in leerie.py (`_falsifier_coupling`). `typescript` comes from load-typescript.cjs: the
 // installed tree under test's own (resolved from the working directory) when
 // it has the compiler API, else the image's pinned copy.
 const ts = require('./load-typescript.cjs').loadTypescript().ts;
 const fs = require('fs');
-const [file, want, out] = process.argv.slice(2);
+const [file, firstArg, lastArg, out] = process.argv.slice(2);
+const first = Number(firstArg); const last = Number(lastArg);
 const emit = (o) => (out ? fs.writeFileSync(out, JSON.stringify(o))
                          : console.log(JSON.stringify(o)));
 const text = fs.readFileSync(file, 'utf8');
-const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true,
-  file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+// A Node program is a file TypeScript parses without a syntax error, as TS
+// or as TSX (JSX in a `.js` file is the common case of the latter): the
+// first clean parse, the file's own kind tried first. A file neither parses
+// cleanly is no Node program (`node_program: false` below).
+const parse = (kind) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+const kinds = file.endsWith('x') ? [ts.ScriptKind.TSX, ts.ScriptKind.TS] : [ts.ScriptKind.TS, ts.ScriptKind.TSX];
+const parses = kinds.map(parse);
+const sf = parses.find((p) => !p.parseDiagnostics.length) || parses[0];
 
-const CASE_FNS = new Set(['it', 'test']);
-const SUITE_FNS = new Set(['describe']);
 const HOOKS = new Set(['beforeEach', 'beforeAll', 'afterEach', 'afterAll']);
-function calleeRoot(e) { // it / it.each(...) / test.skip / it.concurrent
+function calleeRoot(e) { // beforeEach / test.beforeEach(...)
   while (true) {
     if (ts.isIdentifier(e)) return e.text;
     if (ts.isPropertyAccessExpression(e)) { e = e.expression; continue; }
@@ -39,56 +49,26 @@ function strOf(n) {
   if (ts.isTemplateExpression(n)) return n.head.text + n.templateSpans.map(s => '${}' + s.literal.text).join('');
   return null;
 }
-// A case's title as a template: one built with `+` is a template as a
-// template literal is, its string operands literal text and every other
-// operand a `${}` hole (a loop variable, a constant, a call: never resolved).
-function titleOf(n) {
-  const s = strOf(n); if (s != null) return s;
-  if (n && ts.isParenthesizedExpression(n)) return titleOf(n.expression);
-  if (n && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken)
-    return (titleOf(n.left) ?? '${}') + (titleOf(n.right) ?? '${}');
-  return null;
+if (sf.parseDiagnostics.length) {
+  emit({ node_program: false, reads: [], copies: [], execs: [], file_writes: [], file_execs: [], evals: [],
+    imports: [], runtime_evals: [], loads: [], all_imports: [] });
+  process.exit(0);
 }
-function lastFn(args) { for (let i = args.length - 1; i >= 0; i--) if (ts.isArrowFunction(args[i]) || ts.isFunctionExpression(args[i])) return args[i]; return null; }
-
-// collect cases with their ancestor suites
-const cases = [];
-function walk(n, suites) {
-  if (ts.isCallExpression(n)) {
-    const r = calleeRoot(n.expression);
-    if (CASE_FNS.has(r)) { const t = titleOf(n.arguments[0]); if (t != null) cases.push({ title: t, node: n, suites: suites.slice() }); }
-    if (SUITE_FNS.has(r)) { const fn = lastFn(n.arguments); if (fn) { suites.push(fn); ts.forEachChild(fn.body, c => walk(c, suites)); suites.pop(); return; } }
-  }
-  ts.forEachChild(n, c => walk(c, suites));
-}
-walk(sf, []);
-// A parametrised title (`it.each`, `test.each`, a template literal, a `+`
-// concatenation) names every case it generates: its literal text must match
-// exactly and in order, each placeholder any text (vitest/jest's printf `%s
-// %d %i %f %j %o %O %p %c %# %$`, `%%` a literal `%`, a table's `$name` /
-// `$name.path`, a template's or a concatenation's `${}`), anchored at the end of the runner's full name as a plain title is.
-// Scored by its literal length, so the most specific title wins.
-const PLACEHOLDER = /%%|%[sdifjoOpc#$]|\$\{\}|\$[A-Za-z_$#][\w$]*(?:\.[\w$]+)*/g;
-function titleMatches(t, full) {
-  if (full === t || full.endsWith(' ' + t) ) return t.length;
-  let src = ''; let lit = 0; let last = 0; let params = 0;
-  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  for (const m of t.matchAll(PLACEHOLDER)) {
-    const before = t.slice(last, m.index);
-    src += esc(before); lit += before.length;
-    if (m[0] === '%%') { src += '%'; lit += 1; } else { src += '[\\s\\S]*?'; params += 1; }
-    last = m.index + m[0].length;
-  }
-  if (!params) return 0;
-  src += esc(t.slice(last)); lit += t.length - last;
-  return lit > 0 && new RegExp('(?:^|\\s)' + src + '$').test(full) ? lit : 0;
-}
-let best = null, bl = 0;
-for (const c of cases) { const l = titleMatches(c.title, want); if (l > bl) { bl = l; best = c; } }
-if (!best) { emit({ error: 'case_not_found', titles: cases.map(c => c.title).slice(0, 50) }); process.exit(0); }
-
+const lineOf = (pos) => sf.getLineAndCharacterOfPosition(pos).line + 1;
+// The case: the outermost node spanning exactly its lines (preorder meets an
+// ancestor before its descendants); the suites are the callbacks around it.
+let caseNode = null;
+(function v(x) {
+  if (caseNode) return;
+  if (x !== sf && lineOf(x.getStart(sf)) === first && lineOf(x.getEnd()) === last) { caseNode = x; return; }
+  ts.forEachChild(x, v);
+})(sf);
+if (!caseNode) { emit({ error: 'facts_failed: no node spans the case' }); process.exit(0); }
+const suites = [];
+for (let a = caseNode.parent; a && a !== sf; a = a.parent)
+  if ((ts.isArrowFunction(a) || ts.isFunctionExpression(a)) && a.parent && ts.isCallExpression(a.parent) && ts.isBlock(a.body)) suites.unshift(a);
 // declarations available: top-level statements + each enclosing suite body statements
-const scopes = [sf.statements, ...best.suites.map(s => s.body.statements || [])];
+const scopes = [sf.statements, ...suites.map(s => s.body.statements || [])];
 const decls = new Map(); // name -> node
 const importBind = new Map(); // local name -> {spec, imported, typeOnly}
 const imports = [];
@@ -105,7 +85,7 @@ for (const st of sf.statements) {
       importBind.set(e.name.text, { spec, imported: (e.propertyName || e.name).text, typeOnly: tOnly || !!e.isTypeOnly });
   }
 }
-const roots = [best.node];
+const roots = [caseNode];
 for (const sc of scopes) for (const st of sc) {
   if (ts.isFunctionDeclaration(st) && st.name) decls.set(st.name.text, st);
   else if (ts.isVariableStatement(st)) for (const d of st.declarationList.declarations) {
@@ -600,113 +580,5 @@ const file_writes = []; const file_execs = [];
 const usedImports = [];
 for (const [local, b] of importBind) if (usedNames.has(local)) usedImports.push({ local, ...b });
 for (const s of dyn) usedImports.push({ local: null, spec: s, imported: '*dynamic', typeOnly: false });
-// The reachable code's statements, nested ones included, for the
-// at-assertion gate's binding slice (`_falsifier_failed_at_assertion`): the
-// lines each spans, its innermost enclosing function, the names it binds (a
-// variable statement's declarations, an assignment statement's targets) and
-// the identifiers it reads (never a property name).
-const lineOf = (pos) => sf.getLineAndCharacterOfPosition(pos).line + 1;
-const isFn = (x) => ts.isFunctionLike(x) && !ts.isTypeNode(x);
-function namesIn(b, into) {
-  if (ts.isIdentifier(b)) into.push(b.text);
-  else if (ts.isObjectBindingPattern(b) || ts.isArrayBindingPattern(b)) b.elements.forEach(e => e.name && namesIn(e.name, into));
-  else if (ts.isObjectLiteralExpression(b)) b.properties.forEach(p => namesIn(ts.isShorthandPropertyAssignment(p) ? p.name : (p.initializer || p.expression || p.name), into));
-  else if (ts.isArrayLiteralExpression(b)) b.elements.forEach(e => namesIn(ts.isSpreadElement(e) ? e.expression : e, into));
-  return into;
-}
-function bindsOf(st) {
-  if (ts.isVariableStatement(st)) return st.declarationList.declarations.flatMap(d => namesIn(d.name, []));
-  if (ts.isExpressionStatement(st)) {
-    let e = st.expression;
-    while (ts.isAwaitExpression(e) || ts.isParenthesizedExpression(e)) e = e.expression;
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
-        && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return namesIn(e.left, []);
-  }
-  return [];
-}
-function readsOf(st) {
-  const out = new Set();
-  (function v(x) {
-    if (ts.isIdentifier(x)) {
-      const p = x.parent;
-      const propName = p && ((ts.isPropertyAccessExpression(p) && p.name === x)
-        || (ts.isPropertyAssignment(p) && p.name === x)
-        || (ts.isMethodDeclaration(p) && p.name === x)
-        || (ts.isPropertyDeclaration(p) && p.name === x));
-      if (!propName) out.add(x.text);
-    }
-    ts.forEachChild(x, v);
-  })(st);
-  return [...out];
-}
-const steps = []; const seenSteps = new Set();
-for (const r of reach) (function v(x, fn) {
-  if (isFn(x)) fn = x.pos;
-  const exec = ts.isStatement(x) && !ts.isBlock(x) && !ts.isEmptyStatement(x);
-  if (exec && !seenSteps.has(x)) {
-    seenSteps.add(x);
-    steps.push({ start: lineOf(x.getStart(sf)), end: lineOf(x.getEnd()), fn, binds: bindsOf(x), reads: readsOf(x) });
-  }
-  ts.forEachChild(x, c => v(c, fn));
-})(r, -1);
-// The reachable code's assertions, which the quoted assertion must lie in
-// (DESIGN §8 *The quoted assertion is one the test framework makes*;
-// `_falsifier_quoted_assertion_lines`): a call whose callee chain starts at
-// `expect` or `assert` — the runner's global (a name nothing in scope
-// declares), an import of that name from any module (a framework, or a
-// fixture file re-exporting it), or any import of Node's `assert` — and,
-// for `expect`, calls `expect(…)` / `expect.soft(…)` / `expect.poll(…)`
-// itself, so an asymmetric matcher (`expect.any(String)`) is not one. Each
-// is the lines of the outermost call of its chain.
-const ASSERT_MODS = new Set(['assert', 'node:assert', 'assert/strict', 'node:assert/strict']);
-const ASSERT_NAMES = new Set(['expect', 'assert']);
-function assertKind(id) {
-  const k = keyOf(id); const b = modBind.get(k);
-  if (b) return ASSERT_MODS.has(b.spec) ? 'assert' : (ASSERT_NAMES.has(b.imported) ? b.imported : null);
-  return k === 'global:' + id.text && ASSERT_NAMES.has(id.text) ? id.text : null;
-}
-function isAssertion(call) {
-  let e = call; let own = false; let root = null;
-  while (e) {
-    e = unwrap(e);
-    if (ts.isCallExpression(e)) {
-      const c = unwrap(e.expression);
-      if (ts.isIdentifier(c) || (ts.isPropertyAccessExpression(c) && ts.isIdentifier(unwrap(c.expression))
-          && ['soft', 'poll'].includes(c.name.text))) own = true;
-      e = e.expression;
-    } else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = e.expression;
-    else { root = ts.isIdentifier(e) ? e : null; break; }
-  }
-  const kind = root && assertKind(root);
-  return kind === 'assert' || (kind === 'expect' && own);
-}
-const chainOuter = (x) => { // the call continues a longer chain
-  const p = x.parent;
-  return !(p && ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)
-    || ts.isNonNullExpression(p)) && p.expression === x));
-};
-const asserts = []; const seenAsserts = new Set();
-for (const r of reach) (function v(x) {
-  if (ts.isCallExpression(x) && !seenAsserts.has(x) && chainOuter(x) && isAssertion(x)) {
-    seenAsserts.add(x);
-    asserts.push({ start: lineOf(x.getStart(sf)), end: lineOf(x.getEnd()) });
-  }
-  ts.forEachChild(x, v);
-})(r);
-// Every string and regular-expression literal of the reachable code, for the
-// moved-literal classification (`_base_form_moved_literals`): text as the
-// literal holds it, a regex as its source and flags.
-const literals = []; const seenLit = new Set();
-for (const r of reach) (function v(x) {
-  let lit = null;
-  if (ts.isStringLiteral(x) || ts.isNoSubstitutionTemplateLiteral(x)) lit = { kind: 'string', text: x.text };
-  else if (x.kind === ts.SyntaxKind.RegularExpressionLiteral) {
-    const t = x.getText(sf); const i = t.lastIndexOf('/');
-    lit = { kind: 'regex', text: t.slice(1, i), flags: t.slice(i + 1) };
-  }
-  if (lit) { const k = lit.kind + '\0' + lit.text + '\0' + (lit.flags || ''); if (!seenLit.has(k)) { seenLit.add(k); literals.push(lit); } }
-  ts.forEachChild(x, v);
-})(r);
-const reach_src = [...reach].map(n => n.getText(sf));
-emit({ title: best.title, reach_src, literals, case_src: best.node.getText(sf), steps, asserts, reads, copies, execs, file_writes, file_execs, evals, imports: usedImports,
+emit({ reads, copies, execs, file_writes, file_execs, evals, imports: usedImports,
   runtime_evals, loads, all_imports: imports });

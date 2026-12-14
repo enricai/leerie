@@ -18171,7 +18171,15 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   sample whose only failed gate is `not_coupled` is logged with its
   reasons, so an item read `met` over a confirmed demonstration is
   visible. The coupling
-  check is JS/TS-only, as benched. Its facts are syntax-only — a parse
+  check's effects — the reads, copies, writes, evaluations and module
+  loads above — are calls of Node's own APIs, so they exist only in a
+  Node program: read from the TypeScript AST, as benched, and none for a
+  file that parses cleanly neither as TypeScript nor as TSX (a probe in
+  another language calls no Node API; JSX in a `.js` test is a TSX
+  parse), which is a parse, not a table of file types. Where the case is and what it reaches are not the coupling
+  check's: they are read for any language (*A probe's case is read in any
+  language*, below), and the effects script is handed the case's lines.
+  The effects are syntax-only — a parse
   of one file, no type checking, no program — so the repository's own
   compiler version does not matter to them, and any TypeScript with the
   JS compiler API reads them the same. The facts script therefore uses
@@ -18192,6 +18200,38 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   fail to load records that as its own gate (`facts_read: false`), an
   infrastructure miss, never as a failed assertion or coupling check —
   the falsifier did not lose, the check did not run.
+- **A probe's case is read in any language.** Every gate that confirms a
+  probe reads the case's shape from its syntax: where the case is, the
+  code it reaches, its assertions, its statements and its literals. The
+  falsifier writes its probe in the repository's own language and test
+  framework, so a shape read for one language leaves every other one's
+  executed check unable to confirm anything: until #1205 the shape came
+  from the TypeScript AST alone, which found a case only as a JS `it(`/
+  `test(` call, so every Python, Go, Ruby or Rust probe was
+  `case_not_found` and a false done (mode 1) or a false no-work claim
+  (mode 3) stood over a probe that fails under B\*. The shape is read
+  with one tree-sitter parse for the language the probe's path names,
+  by the node kinds and field names every grammar shares — a call, a
+  function-like node (one with parameters), an identifier leaf, a
+  string, a block, a `name`/`arguments`/`body` field — never a table of
+  languages, frameworks or runners and never a branch on one. The case
+  is the call given a title (its first argument, a string or a template,
+  a parametrised title's placeholders standing for any text) that ends
+  the runner's full name of the case, or the function-like definition
+  whose name is a whole token of it — the most specific wins. Its
+  reachable code is the case, the setup hooks of its enclosing scopes (a
+  call there given a function and holding no titled call with a body),
+  and every definition visible from the case that reached code names,
+  transitively; a local of another case is not visible from it. Read
+  this way, the shape of every JS/TS case the repository's tests pinned
+  when it was written is the one the TypeScript AST gave (101 of 101
+  cases: assertions, statements and literals), and a case and its assertion are found in
+  pytest, unittest, Go's testify, Rust, RSpec, JUnit, node:test,
+  PHPUnit, xUnit, Kotlin, XCTest and ExUnit tests. An assertion no rule
+  below reads — Go's bare `t.Errorf` after an `if` — is not one, so
+  such a probe is not confirmed. A probe in a language no tree-sitter grammar
+  reads has no shape to read: its facts are an infrastructure miss
+  (`facts_read: false`), the check did not run, never a rejected probe.
 - **The quoted assertion is one the test framework makes.** The sample's
   `assertion_quote` is the anchor of *it failed at its assertion* (§8 *A
   repository's browser suite is a channel the run provisions*, point 4):
@@ -18201,14 +18241,20 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   said it failed, and a falsifier that quotes the line that threw — a
   setup call, a navigation, a helper — passes it with a failure the item
   never reached. So a quoted line counts only where it lies in one of the
-  case's assertions, read from the probe's syntax by the facts script,
-  never from the quote's words: a call of the test framework's assertion
-  API in the case's reachable code — `expect(…)` (or `expect.soft(…)`,
-  `expect.poll(…)`) and its matcher chain, `assert(…)` and `assert.<x>(…)`
-  — whose `expect` or `assert` is the global the runner provides, a
-  binding of that name imported from any module (a framework, or a
-  fixture file re-exporting it), or any binding imported from Node's
-  `assert`. A quote with no line in such an assertion fails the quoted
+  case's assertions, read from the probe's syntax (*A probe's case is
+  read in any language*), never from the quote's words: in the case's
+  reachable code, an assertion statement (a node kind naming `assert`),
+  or a call chain — whole, from its root to its last call — whose root
+  is a binding an import gives an assertion (imported under a name
+  naming `assert` or `expect`, a framework's or a fixture file's, or
+  from a module whose path names one: Node's `assert`, testify's), or
+  is unbound and names `assert` (any call of it) or `expect` (called
+  itself, or followed by a matcher call: `expect.soft(…)`,
+  `expect.poll(…)`, never `expect.any(…)` or `expect.extend(…)`), or
+  that calls a member naming one (`self.assertEqual`,
+  `$this->assertSame`). A call whose value is bound to a name is a value,
+  not an assertion, and a root a scope around it binds again (a local
+  `expect`) is that local. A quote with no line in such an assertion fails the quoted
   assertion's gate, and only its lines that are in one anchor the
   at-assertion check. The prompt always asked for "the failing assertion
   line"; code now checks it, and nothing in the prompt changed. Measured,
@@ -18221,9 +18267,9 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   helper's body written in the case, quoting the call that threw, passed
   every gate. Of the 127 quotes recorded (one per run, probe and quote) in
   the 53 run states under `~/.leerie` on 2026-11-10, that quote is the
-  only one holding no `expect(…)` call. An assertion written by hand (`if (…) throw …`) or through
-  an API other than these (node:test's `t.assert`, chai's `should`) is
-  not read as one, so such a probe is not confirmed.
+  only one holding no `expect(…)` call. An assertion written by hand (`if (…) throw …`, Go's
+  `t.Errorf`) or through an API naming neither word (chai's `should`)
+  is not read as one, so such a probe is not confirmed.
 - **One re-ask.** A sample that answers `could_not_demonstrate`
   without having both left a probe in its checkout and run it is
   resumed once in the same session and tree with a fixed note. Each
@@ -20018,8 +20064,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    (`needs_new_distinction`, below) — with quotes. Code then checks every
    quote is verbatim in the file it names, and that each test supplies at
    least one quoted assertion inside its named case's assertion spans
-   (`scripts/test-case-facts.cjs` `asserts`, run on the base form and the
-   probe in a held-out sandbox, as the falsifier's facts are). Only when
+   (the case's `asserts`, *A probe's case is read in any language*, read
+   for the base form and the probe as the falsifier's facts are). Only when
    the first four facts are all true and every check holds is the verdict
    `exclusive`, and only when every pinned case the commit broke is
    `exclusive` with some item's probe does the rule change: the cases are
@@ -25904,7 +25950,7 @@ keeps both. It is answered per **cause**, where the cause is a fact code
 reads and is one the base form cannot survive without undoing it:
 
 - **`moved_literal`**: a string or plain regex literal of the case's base
-  form's reachable code (`scripts/test-case-facts.cjs`) that (a) a
+  form's reachable code (*A probe's case is read in any language*) that (a) a
   production source file at the base holds, (b) that file on the run's tree
   no longer holds, and (c) a message file the run added or changed holds as
   a value (`_base_form_moved_literals`). Presence is read from the code with
@@ -26029,8 +26075,10 @@ of opus per cause.
 
 Known limits: a moved text inside a larger literal (a CSS selector) or with
 its case changed (`includes("transferir")`) is not classified, so such a case
-still gets its rounds. JS/TS only: the facts script reads its literals and
-assertions; elsewhere no case has a cause.
+still gets its rounds. JS/TS only: the case's literals and assertions are
+read in any language, but presence in production code is read from JS/TS
+files (`_JS_SRC_EXT`, comments blanked by `_tt_mask`); elsewhere no case
+has a cause.
 
 **Every broken pinned case is judged against the task before anything
 restores it.** *Designed 2026-11-29, issue #478.* A wave that changes

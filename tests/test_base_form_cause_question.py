@@ -19,25 +19,23 @@ back into production is `literal_restored`, an `unconverged` reason.
 Real path: a real git repository, the run's own repository and a real
 staging worktree (`tests/test_run_final_conformance.py`'s `env`); the real
 `_check_existing_behaviour`, classification, question building, resolver
-call path and its quote verification, the real facts script
-(`scripts/test-case-facts.cjs`) over the real test files. Stubbed: `claude_p`
+call path and its quote verification, the real case-shape reader
+(`_case_shape_facts`) over the real test files. Stubbed: `claude_p`
 (the resolver's answer), the base-form run itself (`_base_form_regressions`,
 which other base-form tests stub: its own tests run it for real) and the
-held-out sandbox around the facts script (`_probe_case_facts_placed`,
-`_measured_tree`: the script runs on the same file directly).
+held-out sandbox around the facts (`_probe_case_facts_placed`,
+`_measured_tree`: the reader reads the same file directly).
 """
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
+from pathlib import Path
 
 import pytest
 
-from tests.conftest import REPO_ROOT
+from tests.conftest import HAS_TREESITTER
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_base_form_redrive import _commit, _repo
-from tests.test_delivery_redrive import _ts_dir
 from tests.test_run_final_conformance import env  # noqa: F401
 
 TASK = ("Make every label of the site come from the message files, in both "
@@ -147,9 +145,8 @@ def _write_commit(tree, files: dict[str, str], msg: str) -> str:
 def world(env, monkeypatch):  # noqa: F811
     """Staging holds the base (the run's `base_sha`) and the run's commit on
     it; the base-form run reports SEND, WEAK, GATE and OTHER failing."""
-    ts = _ts_dir()
-    if ts is None:
-        pytest.skip("node or the typescript package unavailable")
+    if not HAS_TREESITTER:
+        pytest.skip("tree-sitter unavailable")
     leerie, st, staging = env["leerie"], env["st"], env["staging"]
     base = _write_commit(staging, BASE, "base")
     st.repo_set("base_sha", base)
@@ -178,12 +175,7 @@ def world(env, monkeypatch):  # noqa: F811
         return str(tree)
 
     async def facts(st_, tree, src, rel, case):
-        out = subprocess.run(
-            ["node", str(REPO_ROOT / "scripts" / "test-case-facts.cjs"), src,
-             case], capture_output=True, text=True, cwd=str(tree),
-            env={**os.environ, "LEERIE_BUNDLED_TYPESCRIPT": ts})
-        import json
-        return json.loads(out.stdout)
+        return leerie._case_shape_facts(src, Path(src).read_text(), case)
 
     calls: list[dict] = []
     answers = {"verdict": "yes", "status": "settled"}
