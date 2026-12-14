@@ -16600,6 +16600,56 @@ one-line mutation at that place turns red (#1198):
   `ACTING_WORKER_TYPES` worker's argv denies writes to every checkout of the
   run and to its realpath.
 
+## Re-drive stop guards, the no-op settle and the no-work decisions break red (#1196)
+
+Regression coverage for modes 2 (never converging) and 3 (false no-work):
+behaviours a deliberate break left green, or that no test executed. Each
+file executes the code and asserts values; each guard was broken on purpose
+in `orchestrator/leerie.py` and the file went red, and green again with the
+break reverted (the mutations and their counts are in the commit message).
+
+- `tests/test_redrive_loop_stops.py` (3): the real `_run_delivery_redrive`
+  on `tests/test_delivery_redrive.py`'s `World` — a spent
+  `redrive_budget_sec` opens no further round (on entry: none; spent by the
+  first round's worker: exactly one), and the round ceiling stops a ledger
+  of charged rounds its members' counters would not.
+- `tests/test_settle_no_op_arms.py` (21): every arm of
+  `_settle_nothing_to_change` (a branch carrying commits, a verify
+  environment limit, a failing verify once and again after a re-drive, a
+  probe with no verdict, `cannot_verify`, a typed gap, a settle), every
+  routed outcome of `_route_blocker_kind`'s `nothing_to_change` and
+  `cannot_reproduce` arms, and `_branch_has_commits_ahead` /
+  `check_branch_has_commits` on a missing tree, a non-repository, an
+  unknown parent, no commit, a commit, a failing git and a failed spawn.
+  Real git (`tests/test_oom_naming.py`'s `env`); the execution and the
+  probe stubbed, recording whether they ran.
+- `tests/test_no_work_decisions.py` (17): `_detect_no_work`,
+  `_no_work_unprobeable` (string keys only) and `_settle_dispute_names`
+  (measured counts, shown names, counted cases only), as tables.
+- `tests/test_probe_payload_arms.py` (9): the satisfied-probe's payload
+  carries `criteria`, `decided_by_execution` and `implementer_claim` exactly
+  when its inputs call for them, with the matching instruction.
+- `tests/test_redrive_run_test_defect_arms.py` (2): every row arm of
+  `_redrive_run_test_defect_decisions` — the typed site and its exact
+  question id, closed and repeated rows skipped, a row with no site left
+  out, an open question re-read after the stop, no rows at all.
+- `tests/test_coverage_draws_its_own_counter.py` (1): a coverage round
+  draws only `coverage_redrive[sid].drawn`, bounded by
+  `coverage_redrive_rounds` on it alone (`_delivery_judge_read_kept` is
+  #1195's `tests/test_delivery_judge_partial_read_kept.py`).
+- `tests/test_caps_stop_at_their_limit.py` (16): `clean_tree_reasks`,
+  `untried_target_reasks`, `applicability_samples`' crashed-draw bound,
+  `tree_build_backoff_sec`, `overlap_extra_waves` through the real
+  `_run_phases`, and the `max_rate_limit_wait_sec` boundary through the real
+  `main()`, each at values that must disagree.
+
+Already guarded, measured rather than duplicated: §8 *The rounds before
+detection* (the final conformer's and the repair round's held-out
+rollbacks, the item-flip re-detection) and the judge budget share each
+turn their existing tests red when broken; `sweep_max_files` is pinned by
+`tests/test_cap_behaviour_delivery.py` wherever tree-sitter is installed
+(CI installs it from `requirements.txt`).
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
@@ -16647,11 +16697,11 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:completeness_retry_rounds` | `tests/test_cap_behaviour_redrive.py::test_completeness_redrives_stop_at_their_cap_and_block` |
 | `cap:subtask_redrive_rounds` | `tests/test_redrive_budget.py::test_exhausted_subtask_is_unconverged_after_exactly_the_cap` |
 | `cap:redrive_budget_sec` | `tests/test_redrive_budget.py::test_spent_run_budget_stops_every_redrive` |
-| `cap:clean_tree_reasks` | `tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
+| `cap:clean_tree_reasks` | `tests/test_caps_stop_at_their_limit.py::test_the_clean_tree_gate_reasks_exactly_the_cap`<br>`tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
 | `cap:merge_check_reasks` | `tests/test_round_worker_fixes_its_merge_checks.py::test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back` |
 | `cap:commit_breach_reasks` | `tests/test_redrive_commit_decided_breach.py::test_a_leak_kept_is_rolled_back_with_nothing_measured` |
 | `cap:withheld_probe_reasks` | `tests/test_withheld_defect_reasked.py::test_a_reask_that_still_withholds_ends_on_the_bound` |
-| `cap:untried_target_reasks` | `tests/test_redrive_untried_targets.py::test_an_untried_defect_is_reasked_then_handed_to_the_next_group` |
+| `cap:untried_target_reasks` | `tests/test_caps_stop_at_their_limit.py::test_an_attempt_ends_the_reasks_before_the_cap`<br>`tests/test_caps_stop_at_their_limit.py::test_the_untried_target_gate_reasks_exactly_the_cap`<br>`tests/test_redrive_untried_targets.py::test_an_untried_defect_is_reasked_then_handed_to_the_next_group` |
 | `cap:delivery_judge_crash_retries` | `tests/test_round14_delivery_verdicts.py::test_a_final_judge_that_fails_any_way_reads_nothing` |
 | `cap:confirm_psi_cpu_max` | `tests/test_bstar_confirm.py::test_gate_waits_until_pressure_drops` |
 | `cap:confirm_gate_wait_sec` | `tests/test_bstar_confirm.py::test_gate_times_out_after_max_wait` |
@@ -16661,7 +16711,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:confirm_intermittent_repeats` | `tests/test_discovery_budget.py::test_hub_file_gets_every_repeat_on_fewer_files` |
 | `cap:acceptance_intermittent_repeats` | `tests/test_redundant_command_identity.py::test_held_out_discovery_repeats_are_asked_for` |
 | `cap:deps_install_retries` | `tests/test_ensure_worktree_deps.py::test_a_failing_install_is_retried_a_bounded_number_of_times` |
-| `cap:tree_build_backoff_sec` | `tests/test_acceptance_unmeasured_resume.py::test_the_backoff_doubles_between_attempts` |
+| `cap:tree_build_backoff_sec` | `tests/test_acceptance_unmeasured_resume.py::test_the_backoff_doubles_between_attempts`<br>`tests/test_caps_stop_at_their_limit.py::test_a_tree_built_first_time_waits_for_nothing`<br>`tests/test_caps_stop_at_their_limit.py::test_the_tree_build_waits_follow_the_cap` |
 | `cap:judgment_check_rounds` | `tests/test_cap_behaviour_planning.py::test_classification_still_wrong_after_the_rounds_dies`<br>`tests/test_judgment_check_rounds_every_point.py::test_the_point_spends_exactly_the_configured_rounds` |
 | `cap:planner_check_rounds` | `tests/test_cap_behaviour_planning.py::test_planner_rounds_are_spent_then_it_proceeds_with_warnings` |
 | `cap:implementer_confidence_retries` | `tests/test_declared_commands_executed.py::test_unexecuted_declared_command_blocks_after_redrive` |
@@ -16673,7 +16723,7 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:acceptance_repair_rounds` | `tests/test_acceptance_gate.py::test_repair_rounds_follow_the_cap` |
 | `cap:acceptance_rewrite_rounds` | `tests/test_acceptance_set_audit.py::test_a_set_at_the_rewrite_cap_is_left_alone`<br>`tests/test_acceptance_set_audit.py::test_a_still_passing_retry_discards_the_set`<br>`tests/test_acceptance_set_audit.py::test_the_retry_is_bounded_by_the_rewrite_cap` |
 | `cap:set_audit_samples` | `tests/test_acceptance_set_audit.py::test_the_sample_count_follows_the_cap` |
-| `cap:applicability_samples` | `tests/test_cap_behaviour_planning.py::test_not_applicable_needs_that_many_agreeing_samples`<br>`tests/test_cap_behaviour_planning.py::test_the_last_sample_inside_the_count_can_overrule` |
+| `cap:applicability_samples` | `tests/test_cap_behaviour_planning.py::test_not_applicable_needs_that_many_agreeing_samples`<br>`tests/test_cap_behaviour_planning.py::test_the_last_sample_inside_the_count_can_overrule`<br>`tests/test_caps_stop_at_their_limit.py::test_crashed_applicability_samples_are_redrawn_twice_at_most` |
 | `cap:forbidden_command_samples` | `tests/test_forbidden_commands.py::test_a_forbid_one_sample_types_is_kept_and_an_invented_one_dropped`<br>`tests/test_forbidden_commands.py::test_zero_samples_leaves_the_classifier_draw_alone` |
 | `cap:d1_pack_items` | `tests/test_cap_behaviour_delivery.py::test_no_judge_call_asks_more_items_than_the_pack_cap` |
 | `cap:sweep_max_instances` | `tests/test_sweep_instances.py::test_the_classifier_check_sends_back_empty_broad_and_unknown_sweeps` |
@@ -16682,11 +16732,11 @@ the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
 | `cap:falsifier_samples` | `tests/test_delivery_detection.py::TestRunDeliveryDetection::test_falsifier_confirms_and_unmet_final_is_written`<br>`tests/test_delivery_detection.py::TestRunDeliveryDetection::test_nothing_confirmed_means_met` |
 | `cap:integration_repair_rounds` | `tests/test_integration_repair_loop.py::test_exhausted_rounds_back_out` |
 | `cap:integrator_crash_retries` | `tests/test_integrate_wave_judge_gate.py::test_integrator_crash_every_time_backs_out_and_the_wave_continues` |
-| `cap:overlap_extra_waves` | `tests/test_schedule_overlap.py::test_cap_bounds_extra_waves_largest_overlap_first` |
+| `cap:overlap_extra_waves` | `tests/test_caps_stop_at_their_limit.py::test_run_phases_schedules_overlap_within_the_cap`<br>`tests/test_schedule_overlap.py::test_cap_bounds_extra_waves_largest_overlap_first` |
 | `cap:ci_coverage_epsilon_pct` | `tests/test_cap_behaviour_measurement.py::test_the_coverage_ratchet_fires_only_past_epsilon` |
 | `cap:coverage_uncovered_share` | `tests/test_coverage_redrive.py::test_below_threshold_is_not_redriven`<br>`tests/test_coverage_redrive.py::test_spent_budget_lists_untested_and_never_unconverges` |
 | `cap:coverage_redrive_rounds` | `tests/test_coverage_redrive.py::test_coverage_rounds_are_bounded_by_their_own_cap` |
-| `cap:max_rate_limit_wait_sec` | `tests/test_main_exception_arms.py::TestRateLimitedExit::test_env_override_raises_the_ceiling_enough_to_sleep`<br>`tests/test_main_exception_arms.py::TestRateLimitedExit::test_wait_beyond_the_ceiling_pauses_instead_of_sleeping`<br>`tests/test_main_exception_arms.py::TestRateLimitedExit::test_wait_within_the_ceiling_still_sleeps` |
+| `cap:max_rate_limit_wait_sec` | `tests/test_caps_stop_at_their_limit.py::test_a_wait_at_the_ceiling_sleeps_and_one_past_it_pauses`<br>`tests/test_main_exception_arms.py::TestRateLimitedExit::test_env_override_raises_the_ceiling_enough_to_sleep`<br>`tests/test_main_exception_arms.py::TestRateLimitedExit::test_wait_beyond_the_ceiling_pauses_instead_of_sleeping`<br>`tests/test_main_exception_arms.py::TestRateLimitedExit::test_wait_within_the_ceiling_still_sleeps` |
 | `cap:worker_idle_warn_sec` | `tests/test_invoke_watchdog.py::test_idle_warn_sec_threads_from_caps_through_claude_p`<br>`tests/test_invoke_watchdog.py::test_idle_watchdog_warns_on_silent_worker` |
 | `cap:confidence_rounds` | `tests/test_cap_behaviour_planning.py::test_confidence_rounds_reaches_the_planner_and_implementer_prompts` |
 | `cap:worker_memory_max_bytes` | `tests/test_cap_behaviour_worker.py::test_the_broker_is_asked_for_the_memory_and_pids_limits`<br>`tests/test_cap_behaviour_worker.py::test_the_cli_value_replaces_the_derived_ceiling` |
