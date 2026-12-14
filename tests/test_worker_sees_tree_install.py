@@ -174,7 +174,7 @@ def _home_layer_on_top(leerie, run, tree: Path, schema_key: str, tools: str,
     layer, which the worker's own home has on top once it exists."""
     g = _grants(leerie, run, tree, schema_key, tools)
     assert "PYTHONUSERBASE" not in _worker_env(leerie, run, tree, g)
-    layer = stores / leerie.TREE_HOME_NAME
+    layer = stores / leerie.RUN_LAYER_HOME
     assert all(o.lowers[:1] != (str(layer),) for o in g.overlays)
     layer.mkdir(parents=True, exist_ok=True)
     g2 = _grants(leerie, run, tree, schema_key, tools)

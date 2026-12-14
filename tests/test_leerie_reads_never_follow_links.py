@@ -558,6 +558,11 @@ _NAMES_ONLY = {
     # listed and opened relative to a directory reached without following a
     # link, a file's bytes (where it cannot be linked) through `O_NOFOLLOW`.
     "_link_tree_at", "_link_entry_at",
+    # The programs in the toolchain's bin directories and the tree and run
+    # layers' copies of them (`_system_path_links`): names only, each entry
+    # `stat`ed without following it; a name is linked only to its own path
+    # as the command sees it, which the command could make by writing it.
+    "_system_path_links",
 }
 
 

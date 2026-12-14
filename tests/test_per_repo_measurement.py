@@ -589,7 +589,8 @@ def test_the_cargo_config_names_only_the_current_links(leerie, linked_tree,
     lt = linked_tree
     _cargo_metadata(monkeypatch, leerie, "core", lt.view)
     _apply(leerie, lt, [_link("cargo", "core")])
-    cfg = leerie._tree_home_layer(lt.tree) / ".cargo" / "config.toml"
+    cfg = (leerie._tree_layer(lt.tree) / leerie.RUN_LAYER_HOME / ".cargo"
+           / "config.toml")
     assert str(lt.view) in cfg.read_text()
     assert "unverified_links" not in lt.st.data
 

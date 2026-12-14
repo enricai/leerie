@@ -163,7 +163,7 @@ def test_a_trees_install_writes_its_layer_and_the_rest_read_it(
     h, layer = homes
     view = _view(run)
     tree_home = (leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores"
-                 / view.name / leerie.TREE_HOME_NAME)
+                 / view.name / leerie.RUN_LAYER_HOME)
     m = leerie._measurement_grants(_st(run), view, leerie.MEASURE_KIND)
     # No layer until the install has made it.
     assert _home(m).upper == "" and _home(m).lowers == (
@@ -181,7 +181,10 @@ def test_a_trees_install_writes_its_layer_and_the_rest_read_it(
     other = run["wts"]["wt-a"]
     o = leerie._measurement_grants(_st(run), other, leerie.MEASURE_KIND)
     assert str(tree_home) not in _home(o).lowers
-    assert leerie._overlay_argv(i)[-2:] == ["--upper", str(tree_home)]
+    # The home's own upper, before the toolchain overlay that follows it.
+    argv = leerie._overlay_argv(i)
+    k = argv.index("--overlay")
+    assert argv[k - 2:k] == ["--upper", str(tree_home)]
 
 
 def test_the_toolchain_install_keeps_its_home_writes_in_the_layer(
@@ -355,7 +358,7 @@ out["tree_install"] = {"rc": rc, "tail": tail}
 rc, tail = cmd('~/.local/bin/kept; echo x > ~/.local/bin/scribble')
 out["tree_measure"] = {"rc": rc, "tail": tail}
 layer = (leerie._run_worktrees(run_dir) / ".stores" / "tree-stores" / wt.name
-         / leerie.TREE_HOME_NAME)
+         / leerie.RUN_LAYER_HOME)
 out["tree_layer"] = sorted(os.listdir(layer / ".local" / "bin"))
 out["tree_real_home"] = os.path.exists(HOME / ".local" / "bin" / "kept")
 wt2 = leerie._run_worktrees(run_dir) / f"{RUN}-other"

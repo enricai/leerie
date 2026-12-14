@@ -491,6 +491,11 @@ _LEERIE_ONLY = {
     # no grant names for writing (a workspace checkout's worker only reads
     # it).
     "_judge_workspace_checkout",
+    # `<run-dir>/path-links/` (a command's toolchain programs on the
+    # system path, DESIGN §6 *Every confined process has its own home*,
+    # 5), which no grant names: a fresh `mkdtemp` filled with links and
+    # renamed into place.
+    "_system_path_links",
     # A grant root itself, whose entry lies in a directory no grant names:
     # making it follows no link a confined process could have planted.
     "_payload_only_cwd", "_acceptance_scope_judge_sets",
