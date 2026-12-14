@@ -11841,8 +11841,21 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     the record's
     tracked-listing key equals the one at `tip` too, else
     `_DEPS_KEPT[realpath(wt)] = <outputs>`; `_KEPT_TREES` set) and it
-    returns `None`; otherwise `_kept_teardown(repo, wt)` (`git --git-dir
-    <repo> worktree remove --force`, `_rmtree_owned`, `_forget_installs`) then
+    returns `None`; otherwise `_kept_teardown(repo, wt)`
+    (`_remove_worktree(["--git-dir", repo], wt)`, `_forget_installs`;
+    `_remove_worktree(at: list[str], wt: Path) -> None` is the one removal
+    of a tree of a run repository — `_kept_teardown`, `_judge_checkout`,
+    `_acceptance_tree`, `_remove_peer_view`, `_remove_acceptance_checkout`
+    (which then removes a clone's `_clone_git_dir(wt)` too), and
+    `_finish_no_work_run`'s removal of each planning worktree:
+    `_rmtree_owned(wt)` first, write
+    bits restored, so a read-only directory or a nested repository goes too,
+    then `git <at> worktree remove --force <wt>`, which drops the
+    registration of a directory that is gone without reading the tree; the
+    other order is refused for a tree whose `.git` is gone and leaves the
+    registration that stops the next add at the path, DESIGN §6 *A tree is
+    removed by its directory first, then its registration*,
+    `tests/test_view_failure_paths.py`) then
     `_worktree_add_detached_async(st, wt, tip)` — no `repo=`, so the default
     path's missing-run-repository guard runs (a kept tree lives in the run's
     own repository; a vanished one is leerie's own bug, not "no evidence
@@ -12019,10 +12032,9 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     another tree's ignored paths, DESIGN §8 *A worker that does not commit
     never runs in a tree leerie measures*, #817; a failed install is
     logged and the worker still runs, its runner then reporting the
-    missing dependency), removed afterwards (`_rmtree_owned(wt)` — write bits restored,
-    so a read-only directory or a nested repository goes too — then `git
-    -C <staging> worktree remove --force`, which drops the registration
-    of a removed directory; then the checkout's own stores,
+    missing dependency), removed afterwards
+    (`_remove_worktree(_git_at(<run repo>), wt)`; then the checkout's own
+    stores,
     `<stores-home>/tree-stores/<wt.name>` in the stores home of the
     checkout's own repository, `_stores_home(<run-dir>, _tree_alias(wt))`
     — named from the tree, as the install named it, since a workspace

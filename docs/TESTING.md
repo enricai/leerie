@@ -16650,6 +16650,64 @@ turn their existing tests red when broken; `sweep_max_files` is pinned by
 `tests/test_cap_behaviour_delivery.py` wherever tree-sitter is installed
 (CI installs it from `requirements.txt`).
 
+## Views, integration, provisioning and the I2/I4/I6 refusals break red (#1200)
+
+Refusing paths of committed views, integration, provisioning and the
+repositories (DESIGN §6, §6½, §8; I2, I4, I6) that no test ran (the
+coverage map's per-test contexts, origin/main 0.113.306). Each file executes
+the code with real git and the real scripts, stubbing only the failing step
+or the process boundary, and asserts values; each behaviour was broken on
+purpose and the file went red, and green with the break reverted (the
+mutations are in the commit message).
+
+- `tests/test_view_failure_paths.py` (23): `_committed_view` — a failed
+  `git worktree add` stops the run and gives its pool tree back, a take that
+  raises re-raises and leaves the scope able to ask again; `_move_view` —
+  one row per refusal (13 of a worktree, 6 of a writer's clone), each
+  failing once at its own step, the tree then made afresh at the new tip
+  (a new install, never the stale one); two controls keep the install.
+- `tests/test_tree_removal_order.py` (6): every single-tree remover of a
+  run repository (`_kept_teardown`, `_remove_peer_view`,
+  `_remove_acceptance_checkout`, `_finish_no_work_run`'s planning tree,
+  `_judge_checkout`, `_acceptance_tree`) on a tree whose `.git` was
+  removed leaves no registration, and the path can be added again (DESIGN
+  §6 *A tree is removed by its directory first, then its registration*).
+- `tests/test_integration_tree_sides.py` (2): the real
+  `_integration_test_failures` measures the conflicted-area tests on pool
+  trees at each parent and on the home side with the other side's
+  production files applied, routes `stale_by_other_side` / `test_failure`
+  from them and gives every tree back; a failed add is no tree, given back.
+- `tests/test_judge_checkout_refusals.py` (6): every way `_judge_checkout`
+  makes no checkout (no head, a failed add, the commit not brought) raises
+  `WorkerError` naming it, never enters the body, leaves nothing behind.
+- `tests/test_run_repo_sealed.py` (7): the sealed run-repository settings
+  win over the user's own; a seal that cannot be written leaves no run
+  repository; `_make_clone_git_dir` never reads the tree's `.git` and
+  refuses on a failed init, read-tree or timeout.
+- `tests/test_provision_failure_paths.py` (15): the stops of
+  `_run_mise_install`, `_enable_corepack_shims`, `_run_setup_hook`,
+  `_detect_base_recipe` and `phase_provision`, and `_install_settles` as a
+  table.
+- `tests/test_i2_bracket_failure_paths.py` (11): the I2 bracket survives a
+  settings restore that raises, still restores the tree, and the setting it
+  left is what `_settings_dirt` reports (DESIGN §8 *The settings are
+  leerie's*: the checker catches it); `_restore_settings`, `_not_as_found`,
+  `_install_snapshot` and `_install_intact` by value.
+- `tests/test_recapture_refusals.py` (3): an unknown run id stops recapture
+  before any capture; a capture that raises, or a run another process
+  holds, is skipped and the next run still captured.
+- `tests/test_script_failure_paths.py` (17): `integrate.sh`'s exits (no
+  staging, no branch, a conflict left mid-merge, a clean merge taken back),
+  `cleanup.sh`'s `--branches` scope, `--all-runs`, default prompt and
+  unknown argument, and `sandbox-db.sh`'s usage refusals (nothing touches
+  `/tmp` or port 5432).
+
+Already guarded, measured rather than duplicated: `host-finalize.sh`'s
+rebase-onto-base and bring-back (`tests/test_host_finalize_rebase.py`,
+`tests/test_bring_back_after_finalize_rebase.py`,
+`tests/test_run_repo_bring_back.py`) and `new-worktree.sh`'s concurrency
+(`tests/test_new_worktree_concurrency.py`, with its unlocked-copy control).
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
