@@ -32996,26 +32996,44 @@ a verdict differs between callers:
    reruns both files: (300 + 600 + 10) × 2 = 1820 and (300 + 10) × 2 +
    (600 + 10) × 2 = 1840 both exceed 1800, and putting the regression file
    first only sizes the flake file out instead.
-3. *Verdict.* An ID is **new** only if it failed on every final rerun and
-   passed on every base rerun. An ID that failed on every one of the `k`
-   base reruns, each of which produced a report, is **`pre_existing`**: the
-   base already fails it deterministically, whatever the final side did.
-   An ID for which no rerun on either side produced a report is
-   **`no_verdict`**: nothing was measured. One that only a rerun the budget
-   cut measured, with no pair finished, is not `no_verdict` — something
-   ran — but `budget_short_unsettled` (step 4). Everything else — flaky on
-   either side, failing on some base reruns and not others — is
-   `resource_affected`. None of the
-   three is counted as a regression, but they are reported apart, because
-   they mean different things to the reader: `resource_affected` is the
-   label for mixed evidence (the flake label), and it is never given to a
-   test that failed on every base rerun. Measured (barnacle 45fa4253 pass
-   2): 33 IDs with `final_failed 3, base_failed 3` were labelled
+3. *Verdict.* A verdict says what the reruns showed of the ID, and
+   nothing is a verdict by elimination. What they showed is every finished
+   rerun's result and the finished files of a rerun the budget cut (step
+   4); the candidate is itself one failing observation of the final side.
+   - **`resource_affected`** — the flake label — only when those
+     observations differ: the base side failed it in one and passed it in
+     another, or the final side passed it while the base side did not fail
+     it on every observation. Mixed evidence, and only mixed evidence.
+   - **`pre_existing`** when the base side failed it on every observation:
+     the base already fails it, whatever the final side did — on all `k`
+     base reruns, each with a report, or on a budget shortfall decided as
+     in step 4.
+   - **new** when the base side passed it and the final side failed it on
+     every observation — all `k` pairs, each with a report, or a shortfall
+     decided as in step 4.
+   - Everything else agreed but showed too little to decide:
+     **`budget_short_unsettled`** when the budget cut the reruns (step 4),
+     else **`no_verdict`** — a rerun ended with no report for another
+     reason, or none produced one. Neither is a pass or a failure.
+
+   None of these but new is counted as a regression, and they are reported
+   apart, because they mean different things to the reader: a flake is a
+   verdict that excuses the failure (with a base side), unknown is not. So
+   an ID whose reruns all agreed is never labelled a flake. Before this
+   rule `resource_affected` was whatever no other arm claimed, and each
+   gap was closed one shape at a time. Measured (barnacle 45fa4253 pass 2):
+   33 IDs with `final_failed 3, base_failed 3` were labelled
    `resource_affected`, so the run's record showed 33 base failures as
-   flakiness. The same split holds where B\* has no base side (a held-out
-   set, a falsifier probe): `confirmed` when every rerun failed it,
-   `no_verdict` when no rerun produced a report, `resource_affected`
-   otherwise.
+   flakiness. Measured again (#1182, leerie on leerie, 0.113.290): with the
+   budget finishing 1 of 3 pairs, 239 IDs that failed on both sides in the
+   one finished pair, and on no rerun passed, were labelled "the reruns
+   disagreed", so the run reported as unknown failures its own finished
+   pair showed the base had. The same arm gave the flake label to a
+   final-only failure whose cut pair's base rerun ended with no report
+   (read from the code and driven in a test, not seen in that run), which
+   with a base side excuses it. The same rule holds where B\* has no base side (a
+   held-out set, a falsifier probe, a verify command): `confirmed` in place
+   of new, with no base observations.
 4. *A rerun the budget cuts short is not a run.* A rerun that ends with
    no verdict once the budget is spent — its timeout was what was left of
    the budget — is neither a failure nor a pass, and it is not counted; it
@@ -33027,7 +33045,11 @@ a verdict differs between callers:
    failed it, every base rerun passed it), none ended with no verdict for
    another reason, and no finished file of a cut rerun refuted it — is
    then decided by what that observation is worth, which differs by
-   caller. One whose finished reruns disagreed stays `resource_affected`.
+   caller, and one whose every base observation failed it is decided the
+   same way, as `pre_existing` (listed in `budget_short` too: decided on the
+   reruns the budget allowed), under the same rule: only where that caller
+   would decide new. One whose finished reruns disagreed stays
+   `resource_affected`; one left undecided is `budget_short_unsettled`.
 
    - *Base-paired confirms* — the final failing-test-ID diff, a re-drive
      group's diff, the integration gate's head confirm, CI parity. Their
@@ -33120,9 +33142,10 @@ a verdict differs between callers:
      likely the run's break as a failure the base shared, so the tree that
      ships is **not measured** for it and the run is never `done` on it;
      the reason names how many, why, and the budget in seconds. The why is
-     what happened, not a guess: when the budget ran out or fewer pairs ran
-     than required, the budget cut short every candidate it left unsettled,
-     whatever the finished pairs said; resource pressure is named only when
+     what happened, not a guess: a candidate whose reruns disagreed is said
+     so whether or not the budget ran out (step 3 gives that label only to
+     reruns that differ), the rest are cut short by the budget when it ran
+     out or fewer pairs ran than required; resource pressure is named only when
      the pressure gate fired. A quiet host whose budget ran out is not under
      pressure, and saying so sends the operator to the wrong fix (#518). Measured (#518): on a
      real repository and suite, a change that broke a test only through a

@@ -861,11 +861,11 @@ def _fake_ci(leerie, monkeypatch, tmp_path, durations, fails):
 
 def test_each_check_of_a_ci_rerun_gets_only_the_budget_left(
         leerie, env, monkeypatch, tmp_path):
-    """Check `a` finished passing on the cut final rerun: that refutes it
-    (never `new`), but with no pair finished it is `budget_short_unsettled`
-    like `b`, which the budget alone kept short — a candidate only a cut
-    rerun measured is not `no_verdict` (review round 7, R7-D5). Every
-    check's timeout is what was left."""
+    """Check `a` finished passing on the cut final rerun, after its own run
+    failed it: the reruns disagree, `resource_affected` (never `new`). `b`,
+    which the budget alone kept short with nothing finished, is
+    `budget_short_unsettled` — not `no_verdict` (review round 7, R7-D5).
+    Every check's timeout is what was left."""
     caps = {**env["caps"], "confirm_pairs": 2, "confirm_budget_sec": 1.2,
             "worker_timeout_sec": 60}
     seen = _fake_ci(leerie, monkeypatch, tmp_path,
@@ -880,8 +880,8 @@ def test_each_check_of_a_ci_rerun_gets_only_the_budget_left(
     t_b = [t for s, i, t in seen if s == "final" and i == "b"][0]
     assert t_b < t_a
     assert v["budget_exhausted"] is True
-    assert v["new"] == [] and v["budget_short_unsettled"] == ["a", "b"]
-    assert v["no_verdict"] == []
+    assert v["new"] == [] and v["budget_short_unsettled"] == ["b"]
+    assert v["resource_affected"] == ["a"] and v["no_verdict"] == []
 
 
 def test_a_long_check_is_sized_out_so_it_cannot_starve_the_rest(
@@ -914,7 +914,8 @@ def test_a_long_check_is_sized_out_so_it_cannot_starve_the_rest(
 def test_a_check_timing_out_with_budget_left_is_no_verdict_not_a_cut(
         leerie, env, monkeypatch, tmp_path):
     """A check's own `worker_timeout_sec`, shorter than the budget left,
-    is a real timeout: no verdict, never `new` on the strength of a cut."""
+    is a real timeout: no verdict, never `new` on the strength of a cut, and
+    never the flake label — no rerun disagreed (#1182)."""
     caps = {**env["caps"], "confirm_pairs": 2, "confirm_budget_sec": 60,
             "worker_timeout_sec": 0.3}
     _fake_ci(leerie, monkeypatch, tmp_path, {("final", "b"): 5.0},
@@ -924,7 +925,7 @@ def test_a_check_timing_out_with_budget_left_is_no_verdict_not_a_cut(
                                     [_check("b", [PY, "b.py"])]))
     assert v["budget_exhausted"] is False
     assert v["new"] == [] and v["budget_short"] == []
-    assert v["resource_affected"] == ["b"]
+    assert v["resource_affected"] == [] and v["no_verdict"] == ["b"]
 
 
 # ---- a prerequisite runs in the form that needs no root --------------------

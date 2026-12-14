@@ -196,7 +196,9 @@ def test_failing_every_base_rerun_is_pre_existing_not_flaky(leerie):
 
 def test_base_failing_some_reruns_stays_resource_affected(leerie):
     """2 of 3 base reruns is mixed evidence, not pre_existing; nor is a
-    base rerun with no report counted as a failure."""
+    base rerun with no report counted as a failure — the two that reported
+    agree, so it is not a flake either, but too little to decide:
+    `no_verdict` (DESIGN §9 *Which failures are new*, step 3; #1182)."""
     calls = []
     b, f = _runners([{"x", "y"}, {"x"}, {"x"}], [{"x", "y"}] * 3, calls)
     v = asyncio.run(leerie._confirm_new_failures(
@@ -206,7 +208,8 @@ def test_base_failing_some_reruns_stays_resource_affected(leerie):
     b, f = _runners([{"x"}, None, {"x"}], [{"x"}] * 3, calls)
     v = asyncio.run(leerie._confirm_new_failures(
         ["x"], b, f, _caps(leerie), label="t", read_psi=lambda: 0.0, observed="unseen"))
-    assert v["pre_existing"] == [] and v["resource_affected"] == ["x"]
+    assert v["pre_existing"] == [] and v["resource_affected"] == []
+    assert v["no_verdict"] == ["x"]
 
 
 def test_no_rerun_with_a_report_is_no_verdict(leerie):
@@ -283,12 +286,16 @@ def test_unreadable_psi_escalates_to_five_pairs(leerie):
     assert len(calls) == 10
 
 
-def test_rerun_without_verdict_makes_resource_affected(leerie):
+def test_rerun_without_verdict_is_no_verdict_not_a_flake(leerie):
+    """Every rerun that reported agreed (final failed, base passed), but one
+    base rerun gave no report: never `new`, and never the flake label either,
+    which with a base side excuses the failure (#1182)."""
     calls = []
     b, f = _runners([set(), None, set()], [{"x"}] * 3, calls)
     v = asyncio.run(leerie._confirm_new_failures(
         ["x"], b, f, _caps(leerie), label="t", read_psi=lambda: 0.0, observed="unseen"))
-    assert v["new"] == [] and v["resource_affected"] == ["x"]
+    assert v["new"] == [] and v["resource_affected"] == []
+    assert v["no_verdict"] == ["x"]
 
 
 def test_raising_rerun_is_no_verdict_not_a_crash(leerie):
@@ -430,8 +437,9 @@ def test_a_rerun_ending_past_the_budget_with_no_verdict_is_not_a_run(leerie):
 
 def test_a_shortfall_never_overrides_disagreeing_evidence(leerie):
     """Budget-short, but the evidence that finished disagrees: a base rerun
-    failed it (the cut pair's base side), or a rerun ended with no verdict
-    before the budget ran out. Neither is `new`."""
+    failed it (the cut pair's base side) — `resource_affected` — or a rerun
+    ended with no verdict before the budget ran out, which agrees but is no
+    budget shortfall: unsettled. Neither is `new`."""
     clock = _Clock()
     calls = []
     b, f = _runners([set(), {"y"}], [{"x", "y"}] * 2, calls, clock=clock,
@@ -447,7 +455,8 @@ def test_a_shortfall_never_overrides_disagreeing_evidence(leerie):
         ["x"], b, f, _caps(leerie), label="t", read_psi=lambda: 0.0,
         sleep=clock.sleep, clock=clock, observed="pair"))
     assert v["budget_exhausted"] is True and v["new"] == []
-    assert v["resource_affected"] == ["x"]
+    assert v["resource_affected"] == []
+    assert v["budget_short_unsettled"] == ["x"]
 
 
 def test_a_no_verdict_base_rerun_in_the_cut_pair_is_not_a_budget_shortfall(
@@ -458,7 +467,9 @@ def test_a_no_verdict_base_rerun_in_the_cut_pair_is_not_a_budget_shortfall(
     early with no report (not a budget cut: the budget is not spent), then
     the budget cuts the final side. Before review round 6 D-L3 that base
     rerun was dropped with the cut pair and the candidate read `new` on the
-    one finished pair; it is mixed evidence, `resource_affected`."""
+    one finished pair. Nor is it mixed evidence: every rerun that reported
+    agreed, so it is `budget_short_unsettled`, never the flake label that
+    with a base side excuses it (#1182)."""
     clock = _Clock()
     bases = iter([(400.0, set()), (100.0, None)])
     finals = iter([(400.0, {"x"}), (1000.0, None)])
@@ -477,8 +488,8 @@ def test_a_no_verdict_base_rerun_in_the_cut_pair_is_not_a_budget_shortfall(
         sleep=clock.sleep, clock=clock, observed="pair"))
     assert v["budget_exhausted"] is True and v["pairs_run"] == 1
     assert v["new"] == [] and v["budget_short"] == []
-    assert v["budget_short_unsettled"] == []
-    assert v["resource_affected"] == ["x"]
+    assert v["budget_short_unsettled"] == ["x"]
+    assert v["resource_affected"] == []
 
 
 @pytest.mark.parametrize("seen_failing,confirmed", [(True, ["x"]),
@@ -499,7 +510,10 @@ def test_still_failing_confirms_a_budget_short_vote_only_when_seen(
         sleep=clock.sleep, clock=clock, observed=("asserted" if seen_failing else "unseen")))
     assert v["reruns_run"] == 2 and v["budget_exhausted"] is True
     assert v["confirmed"] == confirmed and v["budget_short"] == confirmed
-    assert v["resource_affected"] == ([] if confirmed else ["x"])
+    # Unseen, the shortfall is never decided, and every rerun agreed: never
+    # the flake label (#1182).
+    assert v["resource_affected"] == []
+    assert v["budget_short_unsettled"] == ([] if confirmed else ["x"])
 
 
 def test_gate_wait_is_not_charged_to_the_confirm_budget(leerie):

@@ -8049,8 +8049,9 @@ against the previous launcher on a Mac; only the static scan is visible to CI.
 new*): the host PSI reader and gate (the gate is pinned to
 `/proc/pressure/cpu`, paired with a test that the default reader is the one
 called), the per-ID verdict (interleaved base-first pairs, a flake or a
-base failing on some reruns is `resource_affected`, a base failing every
-rerun is `pre_existing`, a gate timeout or an unreadable PSI file
+base failing on some reruns is `resource_affected`, reruns that all agree
+but too few gave a report are `no_verdict`, never `resource_affected`
+(#1182), a base failing every rerun is `pre_existing`, a gate timeout or an unreadable PSI file
 escalates to 5 pairs, the budget cuts pairs short), the report parser,
 and end-to-end runs against a real pytest suite in a real git repo (the
 `e3_repo` fixture) — among them one real regression confirmed new while an
@@ -14346,6 +14347,42 @@ fails 1. The autouse `_interruptible` fixture gives the commands the tests
 start SIGINT at its default action: a harness that runs pytest in the
 background starts it with SIGINT ignored, which `exec` hands on to every
 command, as it would outside leerie.
+
+## B\*'s flake label is given only to reruns that differ
+
+`tests/test_bstar_agreement_is_not_a_flake.py` (#1182) drives the real
+`_confirm_new_failures` on a clock the test advances, and once end to end
+(real git, real pytest, `_confirm_final_test_failures` ->
+`_unmeasured_on_shipping_tree`, the harness of
+`tests/test_unknown_base_ids_are_candidates.py`). It checks:
+- with the budget finishing 1 of 3 pairs, an ID failing on both sides in
+  that pair is `pre_existing` and one failing on the final only is `new`,
+  both in `budget_short`, neither `resource_affected`;
+- the same pair, then a cut pair whose base rerun ended early with no report:
+  both `budget_short_unsettled`, neither the flake label;
+- reruns that do differ (the base failing in one pair and passing in the
+  other, or the final passing once) stay `resource_affected`, cut or not —
+  the control, which passes on `origin/main` too;
+- with no side A, two failing reruns and one with no report are
+  `no_verdict`;
+- `_budget_unsettled_why` names a `resource_affected` ID "whose reruns
+  disagreed" under a cut budget;
+- end to end, the one-pair shared failure is `pre_existing` and the tree
+  that ships has no "not settled against the base" reason for it.
+On `origin/main` the five non-control tests fail, and they fail again with
+the fall-through, the `k`-only `pre_existing` arm and `_budget_unsettled_why`'s
+cut override restored. The pins that used to require the flake label for
+agreeing reruns now require the verdict the rule gives:
+`test_bstar_confirm.py` (`{x}, None, {x}` on the base and
+`test_rerun_without_verdict_is_no_verdict_not_a_flake` → `no_verdict`; a
+no-verdict rerun before a budget cut and the cut pair's no-verdict base →
+`budget_short_unsettled`; an unseen vote's shortfall →
+`budget_short_unsettled`), `test_ci_parity.py` (a check every final rerun
+of which timed out → `no_verdict`; a check a cut final rerun passed →
+`resource_affected`), and `test_unknown_base_ids_are_candidates.py`'s
+quiet-host test, which pinned #1182's own mislabel and now cuts the first
+pair, so the candidate is `budget_short_unsettled` and still "cut short by
+the budget".
 
 ## The base side is a measurement; B\* never stands in for one
 
