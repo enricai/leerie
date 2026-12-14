@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import run_bash
+from tests.conftest import path_without, run_bash
 from tests.ec2_stub import _stub_aws, leaked_resources, read_log, read_state
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -84,10 +84,11 @@ def test_provision_instance_defaults_a_blank_knob(tmp_path, blank_var):
     assert len(_run_instances_calls(aws_dir)) == 1
 
 
-def test_provision_instance_fails_when_aws_missing():
+def test_provision_instance_fails_when_aws_missing(tmp_path):
     result = run_bash(
         f"source {EC2_PROVISION_SH}; provision_instance",
-        env={**REQUIRED_ENV, "PATH": "/usr/bin:/bin", "USER_REPO": "/tmp"},
+        env={**REQUIRED_ENV, "PATH": path_without(tmp_path / "p", "aws"),
+             "USER_REPO": "/tmp"},
     )
     assert result.returncode != 0
     assert "aws" in result.stderr.lower()

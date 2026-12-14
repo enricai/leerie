@@ -22,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -597,6 +597,47 @@ def leerie():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+# A test builds the world it asserts about; it never borrows the host's
+# (docs/TESTING.md *A test's world is its own, not the host's*). Two host
+# facts made tests pass or fail by host alone (#1242): which tools a system
+# directory holds, and how long the host's TMPDIR makes a socket path.
+
+def path_without(dest: Path, *names: str) -> str:
+    """A PATH on which none of `names` resolves and every other tool on this
+    process's PATH does, as it does here: `dest` holds a link to each PATH
+    entry's first holder but `names`. A PATH of system directories
+    (`/usr/bin:/bin`) is no such thing: on a host whose `aws` lives in
+    `/usr/bin`, an "aws absent" test kept it, and one that still passed did
+    so on some other error. Raises when a name still resolves, so a test
+    can never assert an absence its world does not have."""
+    dest.mkdir(parents=True, exist_ok=True)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d or not os.path.isdir(d):
+            continue
+        for entry in Path(d).iterdir():
+            if entry.name not in names and not os.path.lexists(dest / entry.name):
+                (dest / entry.name).symlink_to(entry)
+    path = str(dest)
+    present = [n for n in names if shutil.which(n, path=path)]
+    if present:
+        raise RuntimeError(f"{present} still on the PATH built at {dest}")
+    return path
+
+
+@pytest.fixture
+def short_dir(leerie) -> Iterator[Path]:
+    """A directory a Unix socket path fits beneath whatever the host's TMPDIR
+    or `--basetemp`: leerie's own short private root,
+    `/tmp/l/<prefix><random>/` (`_new_private_tmp`; DESIGN §6 *A confined
+    command's scratch is short and private*), removed at teardown. Under a
+    long TMPDIR a socket beneath `tmp_path` or the session HOME passes
+    `sun_path`'s 107 bytes and cannot bind."""
+    d = leerie._new_private_tmp("t-")
+    yield d
+    leerie._rmtree_owned(d)
+    leerie._PRIVATE_TMPS.pop(str(d), None)
 
 
 # The line breaks `ast` counts (`ast._splitlines_no_ff`): \r\n, \r and \n

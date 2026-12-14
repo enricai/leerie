@@ -34,6 +34,27 @@ there before any verb, so `test_re_seed` and `test_version_flag` wrote
 `~/.leerie/_self/logs` and `.owner` into the user's run state; both now
 pin `LEERIE_STATE_DIR` to `tmp_path` as well.
 
+**A test's world is its own, not the host's** (#1242). A test whose verdict
+rests on a fact about the host it runs on gives the host's verdict, not
+leerie's; it builds what it asserts about instead:
+
+- *A tool is absent:* `tests/conftest.py::path_without(dest, *names)` — the
+  whole PATH but `names`, which raises if a name still resolves. A PATH of
+  system directories (`/usr/bin:/bin`) is not "no `aws`" on a host whose
+  `aws` lives in `/usr/bin`: three tests went red there, and four more
+  "aws missing" tests passed there with `aws` present, on another error that
+  also names it ("no AWS region configured"). The `flyctl`/`claude` absence
+  tests use it too, so their absence no longer rests on where a host keeps
+  the tool.
+- *A stub is the one run:* never by PATH order against a directory the code
+  under test prepends (`_runtime_linux_rootless_setup` puts `/usr/local/bin`
+  first, where a host's real setuptool beat the stub); replace the code's own
+  command seam (`_runtime_run`) instead.
+- *A socket fits `sun_path`:* `tests/conftest.py::short_dir` (leerie's own
+  `_new_private_tmp`, `/tmp/l/<random>/`) for any socket the test, or a child
+  session whose HOME sits under `TMPDIR`, binds — not `tmp_path`, which a long
+  `TMPDIR` or `--basetemp` pushes past 107 bytes.
+
 ## Launcher AWS / EC2 knobs
 
 The `--aws-region`/`--aws-profile` knobs (which region/profile leerie
@@ -900,10 +921,11 @@ never by absolute presence. CI's four xdist workers share one session HOME, so
 an agent another worker started is already there when a test begins; blaming
 it would fail an innocent test and, worse, stop an agent a legitimate
 agent-test is still using (`tests/test_require_fly_ssh_isolation.py`, whose
-own agents live under its `/tmp`-based `short_home` rather than
-`leerie_agent_dir()`, so the scan cannot reach them either way). Only the
-agents that test added are stopped, so one leak fails one test instead of
-cascading into every test after it. Measured during development: with a
+own agents live under its `short_home`, the shared `short_dir`
+(`/tmp/l/t-<random>/`), rather than `leerie_agent_dir()`, so the scan
+cannot reach them either way). Only the agents that test added are
+stopped, so one leak fails one test instead of cascading into every test
+after it. Measured during development: with a
 foreign agent (pid 14) already present and the test spawning its own (pid 16),
 the diff yields `[16]` alone.
 
@@ -986,8 +1008,9 @@ bind (`OSError: AF_UNIX path too long`). On CI's `/tmp`-based HOME the same
 path is 65 bytes (`/tmp/leerie-test-home-` + `mkdtemp`'s 8 characters +
 `/.cache/leerie/agent/ssh-agent.sock`), so it binds and survives. That single
 fact is the whole local-green / CI-red split, and it is why
-`tests/test_require_fly_ssh_isolation.py` needs its `/tmp`-based `short_home`
-fixture. Reproduce on `ubuntu:24.04` carrying CI's dependency set
+`tests/test_require_fly_ssh_isolation.py` builds its `short_home` on
+`tests/conftest.py::short_dir` (see *A test's world is its own, not the
+host's*). Reproduce on `ubuntu:24.04` carrying CI's dependency set
 (`requirements.txt` plus pytest, pytest-cov, pytest-timeout, pytest-xdist,
 jsonschema); flyctl is absent from GitHub's `ubuntu-latest` image, so CI takes
 the flyctl-absent path above.

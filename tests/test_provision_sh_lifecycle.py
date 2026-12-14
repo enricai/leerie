@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import run_bash
+from tests.conftest import path_without, run_bash
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROVISION_SH = REPO_ROOT / "scripts" / "remote" / "provision.sh"
@@ -55,14 +55,14 @@ def test_provision_machine_fails_without_fly_image_tag():
     assert "FLY_IMAGE_TAG" in result.stderr
 
 
-def test_provision_machine_fails_when_flyctl_missing():
+def test_provision_machine_fails_when_flyctl_missing(tmp_path):
     """provision_machine returns 1 with an actionable error when flyctl is absent."""
     # Override PATH to a directory with no flyctl binary.
     result = run_bash(
         f"source {PROVISION_SH}; provision_machine",
         env={
             "FLY_IMAGE_TAG": "registry.fly.io/leerie:test",
-            "PATH": "/usr/bin:/bin",  # no flyctl here
+            "PATH": path_without(tmp_path / "p", "flyctl"),
         },
     )
     assert result.returncode != 0

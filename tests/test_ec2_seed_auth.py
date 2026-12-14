@@ -24,7 +24,7 @@ import subprocess
 from pathlib import Path
 
 from tests import ec2_stub
-from tests.conftest import run_bash
+from tests.conftest import path_without, run_bash
 from tests.stub_helpers import _make_stub_timeout
 from tests.stub_helpers import _stub_timeout as _make_killing_stub_timeout
 
@@ -158,7 +158,7 @@ def test_ec2_seed_auth_fails_when_aws_missing(tmp_path):
             "LEERIE_EC2_INSTANCE_ID": "i-0123456789abcdef0",
             "LEERIE_EC2_SSH_TARGET": "ec2-user@1.2.3.4",
             "STAGE": str(stage),
-            "PATH": "/usr/bin:/bin",  # no aws here
+            "PATH": path_without(tmp_path / "p", "aws"),
         },
     )
     assert result.returncode != 0

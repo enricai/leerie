@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import path_without
 from tests.launcher_stub_run import make_world, run_argv, run_to_end
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -227,12 +228,6 @@ def test_fly_requires_an_app_and_the_flag_names_it(tmp_path):
 
 # --- --no-runtime-install reaches the runtime preflight ----------------------
 
-def _path_without_nerdctl(w: dict) -> str:
-    keep = [d for d in os.environ["PATH"].split(os.pathsep)
-            if d and not (Path(d) / "nerdctl").exists()]
-    return os.pathsep.join([str(w["bin"]), *keep])
-
-
 def test_no_runtime_install_skips_installing_a_missing_runtime(tmp_path):
     """With no `nerdctl` and no terminal, the launcher stops either way; the
     flag decides why: it never considers installing."""
@@ -243,7 +238,8 @@ def test_no_runtime_install_skips_installing_a_missing_runtime(tmp_path):
         (w["bin"] / "nerdctl").unlink()
         rc, out[name] = run_to_end(
             w, ["a task", "--no-push", *extra],
-            env_extra={"PATH": _path_without_nerdctl(w)})
+            env_extra={"PATH": os.pathsep.join(
+                [str(w["bin"]), path_without(tmp_path / name / "path", "nerdctl")])})
         assert rc == 1, out[name]
     assert "auto-install skipped via --no-runtime-install" in out["flag"]
     assert "auto-install skipped" not in out["default"]

@@ -23,6 +23,7 @@ from pathlib import Path
 # One shared extraction of detect_bedrock_mode()/bedrock_preflight() — see
 # tests/bedrock_extract.py for why it is not re-implemented per consumer.
 from tests.bedrock_extract import extract_bedrock_functions
+from tests.conftest import path_without
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -140,7 +141,8 @@ def _run_preflight(tmp_path: Path, *, aws_on_path: bool, aws_succeeds: bool = Tr
     )
     result = subprocess.run(
         [_BASH, "-c", harness],
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        # The stub, or no `aws` at all: never the host's (#1242).
+        env={"PATH": f"{bin_dir}:{path_without(tmp_path / 'path', 'aws')}"},
         capture_output=True,
         text=True,
     )
