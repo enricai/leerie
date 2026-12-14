@@ -90,7 +90,6 @@ def _extracted_block() -> str:
         _extract_fn("_repo_context_sha() {"),
         _extract_fn("_repo_image_dockerfile() {"),
         _extract_fn("_repo_image_wrap() {"),
-        _extract_fn("_repo_layout_digest() {"),
         _extract_line('WORKER_ROOT_BASE_TAG=""'),
         _extract_line('_WORKER_ROOT_BASE_NS=""'),
         _extract_fn("_image_is_on() {"),

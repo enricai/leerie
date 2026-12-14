@@ -290,8 +290,7 @@ def test_build_repo_image_argv_contains_required_flags(tmp_path):
 
     # The first build's -f is the repository's Dockerfile, copied into a
     # build directory of the launcher's own under the state root; no
-    # target, so BuildKit builds the file's own default target, exported as
-    # an OCI layout there.
+    # target, so BuildKit builds the file's own default target.
     import re
     m = re.search(r"-f (\S+/\.image-build/b\.\d+\.\w+)/repo/Dockerfile ", first)
     assert m and m.group(1).startswith(str(state_dir)), first
@@ -314,19 +313,22 @@ def test_build_repo_image_argv_contains_required_flags(tmp_path):
     assert first.endswith(f"{d}/context"), first
     assert str(user_repo) not in first + second
 
-    # The second is leerie's own file, its worker stage that layout, and
-    # its result alone is tagged, in leerie's namespace: the per-repo
-    # leerie-repo/<id>:<version> form. The first's export was saved from the
-    # worker's namespace and unpacked as the layout; the second's was pulled
-    # into leerie's by its digest, writing no archive (DESIGN §6 *Moving an
-    # image between namespaces costs the layers that namespace lacks*); both
-    # export names are removed from there.
-    assert f"--build-context leerie-worker=oci-layout://{d}/worker " in second
+    # The second is leerie's own file, its worker stage the first's export
+    # read where BuildKit wrote it, pinned to the digest of the one manifest
+    # that name holds there (DESIGN §6 *An image the store holds is read
+    # where it is*), and its result alone is tagged, in leerie's namespace:
+    # the per-repo leerie-repo/<id>:<version> form, pulled into leerie's by
+    # its digest (DESIGN §6 *Moving an image between namespaces costs the
+    # layers that namespace lacks*). Neither export is saved or loaded: no
+    # archive and no layout is written; both export names are removed from
+    # there, the first only after the second build read it.
+    assert (f"--build-context leerie-worker=docker-image://{exports[0]}@sha256:"
+            + "c" * 64 + " ") in second, second
     assert f"-f {d}/wrap/Dockerfile {d}/wrap" in second, second
     calls = log_content.splitlines()
-    assert f"--namespace default save -o {d}/export.tar {exports[0]}" in calls
-    assert not [c for c in calls if exports[1] in c and " save " in f" {c} "]
-    assert not [c for c in calls if " load " in f" {c} "], calls
+    assert not [c for c in calls if re.search(r" (save|load) ", f" {c} ")], calls
+    assert (calls.index(f"--namespace default image rm {exports[0]}")
+            > calls.index(second)), calls
     moved = [c for c in calls if c.startswith("--namespace leerie --hosts-dir ")]
     assert moved == [f"--namespace leerie --hosts-dir {d}/move-registry.hosts "
                      f"pull -q {moved[0].split()[-1]}"], moved
@@ -357,8 +359,9 @@ def test_build_repo_image_argv_contains_required_flags(tmp_path):
 
 def test_the_worker_root_base_is_built_once_and_kept_where_buildkit_reads(
         tmp_path):
-    """A host with no worker-root base builds it once, between the
-    repository's build and leerie's, from leerie's own file, under every
+    """A host with no worker-root base builds it once, before the
+    repository's build, so its own export ends before the repository's
+    first export begins, from leerie's own file, under every
     rule a build of leerie's follows (the daemon vetted, --no-cache, the
     pinned frontend, a cache-mount namespace of its own, the build's own
     Docker config), and keeps it, tagged for this version, in the namespace
@@ -387,7 +390,7 @@ def test_the_worker_root_base_is_built_once_and_kept_where_buildkit_reads(
     calls = (tmp_path / "nerdctl.log").read_text().splitlines()
     builds = [c for c in calls if c.startswith("--namespace leerie build ")]
     assert len(builds) == 3, builds
-    repo, rootbase, wrap = builds
+    rootbase, repo, wrap = builds
     m = re.search(r"-f (\S+/\.image-build/b\.\d+\.\w+)/repo/Dockerfile ", repo)
     assert m, repo
     d = m.group(1)

@@ -7812,7 +7812,7 @@ if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/nul
          remote_log "error: container image build failed"; exit 1; }
   leerie_prune_cache_mounts "$_base_ns" \
     || remote_log "warning: could not remove the build's cache-mount records ($_base_ns); BuildKit's garbage collection keeps them"
-  leerie_export_take "$_base_build_dir" load "$IMAGE_TAG" \
+  leerie_export_take "$_base_build_dir" "$IMAGE_TAG" \
     || { remote_log "error: $(_terminal_safe "$LEERIE_EXPORT_ERROR")"; exit 1; }
   # Kept where BuildKit wrote it, so the first repository build copies no
   # base there (DESIGN §6 *The base a repository's build reads is where
@@ -7827,9 +7827,10 @@ unset _image_lock_holder
 
 # --- a repository image's build directory -------------------------------
 # $_REPO_BUILD_DIR (.image-build/b.<launcher pid>.<random>, _repo_build_dir)
-# holds the context and, between a repository image's two builds, a ~1 GB
-# OCI layout; it lives only as long as its launch (DESIGN §6 *A repository
-# image's build directory lives only as long as its launch*). The EXIT trap
+# holds the context, leerie's Dockerfiles and, during a copy of the base out
+# of leerie's namespace, its archive; it lives only as long as its launch
+# (DESIGN §6 *A repository image's build directory lives only as long as
+# its launch*). The EXIT trap
 # below removes it on every exit that runs code, and bash runs it on TERM and
 # HUP too, at once (a TERM trap would wait for the foreground build to end);
 # the $STAGE traps that replace it later call _repo_build_done as well. What
@@ -8185,9 +8186,8 @@ _build_job_end() {
 # _repo_build_dir — a directory of the launcher's own for the builds below
 # (never /tmp, never inside the checkout), named for the launcher's PID
 # (b.<pid>.<random>, which _sweep_stale_builds reads): $_REPO_BUILD_DIR, holding
-# the repository's Dockerfile (repo/), leerie's (wrap/) and, between the two
-# builds, the first one's image as an OCI layout (worker/). _repo_build_prepare adds $_REPO_BUILD_CTX beneath
-# it, the build context — exactly the paths of the committed tree at HEAD
+# the repository's Dockerfile (repo/) and leerie's (wrap/, rootbase/).
+# _repo_build_prepare adds $_REPO_BUILD_CTX beneath it, the build context — exactly the paths of the committed tree at HEAD
 # that the repository's Dockerfile can read (_repo_image_dockerfile's
 # list), exported by git (`git archive`), never the checkout directory. An
 # untracked file — `.env`, `.claude/settings.local.json` — never reaches a
@@ -8234,8 +8234,8 @@ _repo_build_prepare() {
 }
 _repo_build_done() {
   _build_job_end
-  # A build's export name goes with the build that made it (DESIGN §6 *A
-  # build's result is an image the moment BuildKit writes it…*).
+  # Every export name the launch holds goes with it (DESIGN §6 *A build's
+  # result is an image the moment BuildKit writes it…*).
   leerie_export_end
   if [ -n "$_REPO_BUILD_DIR" ]; then
     rm -rf "$_REPO_BUILD_DIR"
@@ -8891,27 +8891,6 @@ _repo_image_wrap() {
     'RUN --mount=type=bind,from=leerie-stage,target=/mnt ["rsync", "-aHAX", "--numeric-ids", "--checksum", "--delete", "/mnt/", "/opt/leerie-worker-root/"]' > "$1"
 }
 
-# _repo_layout_digest <layout> — the manifest digest of the one image an
-# OCI image layout holds, or nothing (and status 1) unless it holds exactly
-# one: the layout the second build reads its worker stage from is the
-# first build's image and nothing else.
-_repo_layout_digest() {
-  python3 -I -S - "$1/index.json" <<'PY'
-import json, re, sys
-try:
-    with open(sys.argv[1]) as f:
-        m = json.load(f).get("manifests")
-except (OSError, ValueError, AttributeError):
-    sys.exit(1)
-if not isinstance(m, list) or len(m) != 1 or not isinstance(m[0], dict):
-    sys.exit(1)
-d = m[0].get("digest")
-if not isinstance(d, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", d):
-    sys.exit(1)
-print(d)
-PY
-}
-
 # _image_is_on <ns> <image> <on ns> <on> — 0 when <image> in <ns> is <on>'s
 # layers (in <on ns>) plus exactly one, with <on>'s configuration
 # (entrypoint, user, environment...) apart from `.Config.Image`, which names
@@ -9047,7 +9026,7 @@ _repo_image_prepare() {
     _REPO_BUILD_CTX=""
     _REPO_CTX_SHA=""
   fi
-  rm -rf "$_REPO_BUILD_DIR/repo" "$_REPO_BUILD_DIR/wrap" "$_REPO_BUILD_DIR/worker" "$_REPO_BUILD_DIR/rootbase" \
+  rm -rf "$_REPO_BUILD_DIR/repo" "$_REPO_BUILD_DIR/wrap" "$_REPO_BUILD_DIR/rootbase" \
     "$_REPO_BUILD_DIR/generated.Dockerfile"
   local _gen=()
   if [ -n "${_REPO_DF_GEN:-}" ]; then
@@ -9066,13 +9045,17 @@ _repo_image_prepare() {
 # roots*). Caller has already verified the build is needed (image absent,
 # Dockerfile changed, or base changed). The first builds the repository's
 # Dockerfile as _repo_image_prepare copied it, unchanged, from the committed
-# context; BuildKit builds its own default target, the file's final stage,
-# which is saved as an OCI layout into the build directory. The second
-# builds leerie's Dockerfile (_repo_image_wrap), whose
-# worker stage is that layout's one image, as the named context
-# `leerie-worker`. Both are given `--no-cache`, the pinned frontend and a
-# cache-mount namespace of their own (DESIGN §6 *No build consumes what
-# another build left in BuildKit*). Both run in leerie's containerd
+# context; BuildKit builds its own default target, the file's final stage.
+# The second builds leerie's Dockerfile (_repo_image_wrap), whose worker
+# stage is that image, read where BuildKit wrote it, as the named context
+# `leerie-worker=docker-image://<export name>@<digest>` (leerie_export_ref;
+# DESIGN §6 *An image the store holds is read where it is*): it never leaves
+# containerd, so the first export is held until the second's result is
+# moved out. The worker-root base the second build's final stage starts
+# from is made first (ensure_worker_root_base), so its own export ends
+# before the first build's begins. Both are given `--no-cache`, the pinned
+# frontend and a cache-mount namespace of their own (DESIGN §6 *No build
+# consumes what another build left in BuildKit*). Both run in leerie's containerd
 # namespace on the daemon leerie_buildkit_check vetted, whose workers read
 # another (same section), and with DOCKER_CONFIG a 0700 directory of
 # leerie's own holding LEERIE_REGISTRY_AUTH_CONFIG and DOCKER_AUTH_CONFIG
@@ -9080,14 +9063,14 @@ _repo_image_prepare() {
 # §6 *A repository's build carries no operator credential*). Neither streams
 # its result: each is exported as an image under an export name of its own
 # (leerie_export_begin; `-o type=image,unpack=false`), a record BuildKit
-# makes in the call that writes the manifest, and moved out afterwards
-# (leerie_export_take), the first unpacked as the layout, the second loaded
-# into $LEERIE_IMAGE_NS and tagged <tag>, so no read of the result runs
-# inside BuildKit's one-hour export lease (DESIGN §6 *A build's result is an
-# image the moment BuildKit writes it, so its export outlives BuildKit's
-# hour*).
+# makes in the call that writes the manifest: the first is read in place
+# by the second, and the second's is moved out afterwards
+# (leerie_export_take) into $LEERIE_IMAGE_NS, tagged <tag>, so no read of
+# either result runs inside BuildKit's one-hour export lease
+# (DESIGN §6 *A build's result is an image the moment BuildKit writes it,
+# so its export outlives BuildKit's hour*).
 build_repo_image() {
-  local repo_image_tag="$1" _layout _digest _ns _auth _rc=0
+  local repo_image_tag="$1" _worker _ns _auth _rc=0
   [ -f "$_REPO_BUILD_DIR/repo/Dockerfile" ] \
     || _repo_build_fail "the repository image's Dockerfile was not prepared"
   leerie_buildkit_check || _repo_build_fail "$LEERIE_BUILDKIT_REFUSAL"
@@ -9097,8 +9080,8 @@ build_repo_image() {
   mkdir -m 0700 "$_auth" || _repo_build_fail "could not make the build's Docker config"
   printf '%s\n' "$LEERIE_REGISTRY_AUTH_CONFIG" > "$_auth/config.json" \
     || _repo_build_fail "could not write the build's Docker config"
+  ensure_worker_root_base "$_auth"
   remote_log "building per-repo container image ($repo_image_tag)..."
-  _layout="$_REPO_BUILD_DIR/worker"
   # The build prints what the repository's Dockerfile steps print, so it
   # reaches the terminal through the relay (_build_job); the build's own
   # status decides. Each build is given a cache-mount namespace of its own
@@ -9120,13 +9103,9 @@ build_repo_image() {
   leerie_prune_cache_mounts "$_ns" \
     || remote_log "warning: could not remove the build's cache-mount records ($_ns); BuildKit's garbage collection keeps them"
   [ "$_rc" -eq 0 ] || _repo_build_fail "per-repo container image build failed"
-  leerie_export_take "$_REPO_BUILD_DIR" layout "$_layout" \
-    || _repo_build_fail "$(_terminal_safe "$LEERIE_EXPORT_ERROR")"
-  leerie_export_end
-  _digest="$(_repo_layout_digest "$_layout")" \
-    || _repo_build_fail "the repository's build did not leave exactly one image"
-  remote_log "repository stage built ($_digest); writing what it changed in the base to the worker root..."
-  ensure_worker_root_base "$_auth"
+  leerie_export_ref || _repo_build_fail "$(_terminal_safe "$LEERIE_EXPORT_ERROR")"
+  _worker="$LEERIE_EXPORT_REF"
+  remote_log "repository stage built (${_worker##*@}); writing what it changed in the base to the worker root..."
   _repo_image_wrap "$_REPO_BUILD_DIR/wrap/Dockerfile" "$IMAGE_TAG" "$WORKER_ROOT_BASE_TAG" leerie-worker \
       "${_REPO_DF_PKGS:-}" \
     || _repo_build_fail "could not write leerie's Dockerfile"
@@ -9138,16 +9117,15 @@ build_repo_image() {
     --buildkit-host "$LEERIE_BUILDKIT_HOST" --no-cache \
     --build-arg BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND" \
     --build-arg BUILDKIT_CACHE_MOUNT_NS="$_ns" \
-    --build-context "leerie-worker=oci-layout://$_layout" \
+    --build-context "leerie-worker=docker-image://$_worker" \
     -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
     -f "$_REPO_BUILD_DIR/wrap/Dockerfile" \
     "$_REPO_BUILD_DIR/wrap" || _rc=$?
   # The cache-mount records it left are dead: no build can name $_ns again.
   leerie_prune_cache_mounts "$_ns" \
     || remote_log "warning: could not remove the build's cache-mount records ($_ns); BuildKit's garbage collection keeps them"
-  rm -rf "$_layout"
   [ "$_rc" -eq 0 ] || _repo_build_fail "per-repo container image build failed"
-  leerie_export_take "$_REPO_BUILD_DIR" load "$repo_image_tag" \
+  leerie_export_take "$_REPO_BUILD_DIR" "$repo_image_tag" \
     || _repo_build_fail "$(_terminal_safe "$LEERIE_EXPORT_ERROR")"
   leerie_export_end
   _check_repo_image "$repo_image_tag" || _repo_build_fail "the repository image is not leerie's layout"

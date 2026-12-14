@@ -85,10 +85,7 @@ _stub_build_done() {
 # DESIGN §6 *Moving an image between namespaces costs the layers that
 # namespace lacks*): `image inspect` (its id; with --mode native its blob
 # sizes, `$STUB_EXPORT_SIZES`, or its descriptor when the format asks for
-# `.Image.Target`), `image rm`, `save -o <file>` (an OCI layout archive of
-# one image, naming the export in a `stub-export-name` entry), `load -i
-# <file>` of such an archive (`$STUB_EXPORT_LOAD_ERR` fails it), `tag
-# <name> <tag>` and `--hosts-dir <dir> pull -q <ref>` (`_stub_pull`).
+# `.Image.Target`), `image rm`, `tag <name> <tag>` and `--hosts-dir <dir> pull -q <ref>` (`_stub_pull`).
 # Returns 0 when it answered, with the call's status in `_STUB_RC`; 1 when
 # the call is not about an export, for the harness's own branch to answer.
 # Call it as `_stub_export "$ns" "$cmd" "$@" && return "$_STUB_RC"`.
@@ -121,29 +118,6 @@ _stub_export() {
         *--mode*) echo "${STUB_EXPORT_SIZES:-1000 2000 300}" ;;
         *) echo sha256:export-id ;;
       esac
-      return 0 ;;
-    save)
-      case "$_last" in *leerie-export/*) ;; *) return 1 ;; esac
-      if ! /usr/bin/grep -qxF "$_ns $_last" "$_STUB_EXPORTS" 2>/dev/null; then
-        echo "no such image: $_last" >&2; _STUB_RC=1; return 0
-      fi
-      _f="$2"
-      /usr/bin/mkdir -p "$_f.d"
-      printf '{"manifests":[{"digest":"sha256:%s"}]}' \
-        "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" \
-        > "$_f.d/index.json"
-      printf '{"imageLayoutVersion":"1.0.0"}' > "$_f.d/oci-layout"
-      printf '%s' "$_last" > "$_f.d/stub-export-name"
-      /usr/bin/tar -c -f "$_f" -C "$_f.d" index.json oci-layout stub-export-name
-      /usr/bin/rm -rf "$_f.d"
-      return 0 ;;
-    load)
-      [ "${1:-}" = -i ] || return 1
-      _n="$(/usr/bin/tar -xOf "$2" stub-export-name 2>/dev/null)" || return 1
-      if [ -n "${STUB_EXPORT_LOAD_ERR:-}" ]; then
-        echo "$STUB_EXPORT_LOAD_ERR" >&2; _STUB_RC=1; return 0
-      fi
-      echo "$_ns $_n" >> "$_STUB_EXPORTS"
       return 0 ;;
     tag)
       case "${1:-}" in *leerie-export/*|*/leerie-move@*) ;; *) return 1 ;; esac

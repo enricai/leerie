@@ -20,7 +20,6 @@ fix, which streamed every build's result.
 """
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from pathlib import Path
@@ -149,12 +148,14 @@ def test_a_repository_image_whose_export_outlasts_the_lease_is_built(
     calls = _calls(tmp_path)
     builds = [c for c in calls if c.startswith("--namespace leerie build ")]
     assert len(builds) == 2, calls
-    names = [EXPORT.search(b).group(0) for b in builds]
+    names = [re.search(r" -t (" + EXPORT.pattern + ") ", b).group(1)
+             for b in builds]
     assert names[0] != names[1]
     for b, n in zip(builds, names):
         assert f" -o type=image,unpack=false -t {n} " in b, b
-    # The first export became the second build's layout; the second is the
-    # image, tagged with the repository image's name in leerie's namespace.
+    # The first export is the second build's worker stage, read where
+    # BuildKit wrote it; the second is the image, tagged with the repository
+    # image's name in leerie's namespace.
     assert (tmp_path / "tags").read_text().splitlines() == [
         f"leerie {m.group(2)}"]
     # Moved into leerie's namespace by a pull of its digest, not an archive
@@ -280,60 +281,3 @@ def test_the_sweep_without_a_host_directory_removes_no_export(tmp_path):
     assert r.returncode == 0 and "SWEPT" in r.stdout, r.stderr
     assert left == [f"leerie-export/{_LIVE}:build",
                     f"leerie-export/{_DEAD}:build", "leerie:1.2.3"]
-
-
-def test_an_export_that_does_not_fit_the_disk_stops_with_its_sizes(tmp_path):
-    """leerie_export_take checks the disk before saving a layout; a result
-    larger than the free space stops with both numbers and writes no
-    archive. (A `load` writes none at all: it is a pull, DESIGN §6 *Moving an
-    image between namespaces costs the layers that namespace lacks*.)"""
-    d = tmp_path / "dir"
-    d.mkdir()
-    r = _run(tmp_path,
-             "LEERIE_BUILDKIT_WORKER_NS=default\n"
-             f'leerie_export_begin "{tmp_path}/host"\n'
-             'echo "default $LEERIE_EXPORT_NAME" >> "$_STUB_EXPORTS"\n'
-             f'if leerie_export_take "{d}" layout "{d}/worker"; then echo TOOK; '
-             'else echo "ERR=$LEERIE_EXPORT_ERROR"; fi\n'
-             "leerie_export_end\n",
-             {"STUB_EXPORT_SIZES": str(1 << 61)})
-    assert r.returncode == 0, r.stderr
-    assert "TOOK" not in r.stdout
-    assert re.search(r"ERR=moving the build's result out needs \d+ bytes in "
-                     + re.escape(str(d)) + r"; its disk has \d+ free", r.stdout)
-    assert not list(d.iterdir())
-    assert not list((tmp_path / "host" / "image-exports").iterdir())
-
-
-def test_a_layout_needs_room_for_its_archive_and_itself(tmp_path):
-    """A layout is unpacked beside its archive, on one disk: a result that
-    fits once but not twice is loaded, yet not unpacked, and the layout's
-    refusal names twice the archive's size. Falsified: the doubling dropped
-    (the layout is taken)."""
-    d = tmp_path / "dir"
-    d.mkdir()
-    st = os.statvfs(d)
-    free = st.f_bavail * st.f_frsize
-    # Three quarters of the free space: a margin of a quarter either way
-    # for whatever else writes to the disk meanwhile.
-    blobs = max(1, free * 3 // 4 - 1048576)
-
-    def take(mode: str) -> subprocess.CompletedProcess:
-        return _run(tmp_path,
-                    "LEERIE_BUILDKIT_WORKER_NS=default\n"
-                    f'leerie_export_begin "{tmp_path}/host"\n'
-                    'echo "default $LEERIE_EXPORT_NAME" >> "$_STUB_EXPORTS"\n'
-                    f'if leerie_export_take "{d}" {mode}; then echo TOOK; '
-                    'else echo "ERR=$LEERIE_EXPORT_ERROR"; fi\n'
-                    "leerie_export_end\n",
-                    {"STUB_EXPORT_SIZES": str(blobs)})
-
-    load = take("load x:1")
-    assert load.returncode == 0 and "TOOK" in load.stdout, \
-        load.stdout + load.stderr
-    lay = take(f"layout {d}/worker")
-    assert lay.returncode == 0, lay.stderr
-    assert "TOOK" not in lay.stdout
-    assert (f"ERR=moving the build's result out needs {2 * (blobs + 1048576)}"
-            f" bytes in {d}; its disk has ") in lay.stdout, lay.stdout
-    assert not list(d.iterdir())

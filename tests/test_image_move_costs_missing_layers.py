@@ -77,7 +77,7 @@ def _calls(tmp_path: Path) -> list[str]:
     return (tmp_path / "nerdctl.log").read_text().splitlines()
 
 
-_TAKE = ('if leerie_export_take "$PWD_DIR" load leerie-repo/x:1.2.3; then '
+_TAKE = ('if leerie_export_take "$PWD_DIR" leerie-repo/x:1.2.3; then '
          'echo TOOK; else echo "ERR=$LEERIE_EXPORT_ERROR"; fi\n'
          'echo "PULLS=$(/usr/bin/cat "$_STUB_EXPORTS.pulls" 2>/dev/null)"\n')
 

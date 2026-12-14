@@ -250,7 +250,7 @@ def test_the_first_build_is_given_the_repositorys_bytes_unchanged(
     # The first build: the repository's file, as committed, from the
     # committed context, its own default target, exported as an image under
     # an export name of its own (DESIGN §6 *A build's result is an image the
-    # moment BuildKit writes it…*), then saved and unpacked as a layout.
+    # moment BuildKit writes it…*), and held: never saved, never unpacked.
     assert Path(f"{log}.df1").read_bytes() == dockerfile
     first = builds[0]
     assert f"f={build_dir}/repo/Dockerfile " in first
@@ -258,13 +258,16 @@ def test_the_first_build_is_given_the_repositorys_bytes_unchanged(
     assert f"ctx={build_dir}/context " in first and "bc= " in first
     t1 = re.search(r" t=(docker\.io/leerie-export/[0-9a-f]{32}:build)$", first)
     assert t1, first
-    # The second: leerie's file alone, its worker stage the layout, exported
+    # The second: leerie's file alone, its worker stage the first's export
+    # read where BuildKit wrote it, by its name and its one manifest's digest
+    # (DESIGN §6 *An image the store holds is read where it is*), exported
     # under a second name, pulled into leerie's namespace by its manifest's
     # digest (DESIGN §6 *Moving an image between namespaces costs the layers
     # that namespace lacks*) and tagged there.
     second = builds[1]
     assert f"f={build_dir}/wrap/Dockerfile " in second
-    assert f"bc=leerie-worker=oci-layout://{build_dir}/worker " in second
+    assert (f"bc=leerie-worker=docker-image://{t1.group(1)}@sha256:"
+            + "c" * 64 + " ") in second, second
     t2 = re.search(r" t=(docker\.io/leerie-export/[0-9a-f]{32}:build)$", second)
     assert t2 and t2.group(1) != t1.group(1), second
     calls = Path(f"{log}.calls").read_text().splitlines()
@@ -274,31 +277,15 @@ def test_the_first_build_is_given_the_repositorys_bytes_unchanged(
     pulls = [m.group(1) for m in pulls if m]
     assert len(pulls) == 1, calls
     assert f"--namespace leerie tag {pulls[0]} leerie-repo/x-1:9.9.9" in calls, calls
-    assert not [c for c in calls if " load " in f" {c} "], calls
+    assert not [c for c in calls if re.search(r" (save|load) ", f" {c} ")], calls
     # Both export names are gone from the worker's namespace.
     for t in (t1.group(1), t2.group(1)):
         assert f"--namespace default image rm {t}" in calls, calls
     wrap = Path(f"{log}.df2").read_text()
     assert "FROM leerie-worker AS leerie-stage\n" in wrap
     assert dockerfile.decode("utf-8", "replace") not in wrap
-    # Nothing is left of the build directory's layout.
+    # No layout was ever written in the build directory.
     assert not Path(build_dir, "worker").exists()
-
-
-def test_a_first_build_that_leaves_other_than_one_image_stops(tmp_path):
-    """`_repo_layout_digest`: the layout the second build reads must hold
-    the first build's one image and nothing else."""
-    lay = tmp_path / "lay"
-    lay.mkdir()
-    d = "sha256:" + "b" * 64
-    for manifests, ok in ((f'[{{"digest":"{d}"}}]', True),
-                          (f'[{{"digest":"{d}"}},{{"digest":"{d}"}}]', False),
-                          ("[]", False), ('[{"digest":"sha256:zz"}]', False)):
-        (lay / "index.json").write_text(f'{{"manifests":{manifests}}}')
-        r = subprocess.run(["bash", "-c", _fns() + f'\n_repo_layout_digest "{lay}"\n'],
-                           capture_output=True, text=True, timeout=60,
-                           env={"PATH": "/usr/bin:/bin"})
-        assert (r.returncode == 0 and r.stdout.strip() == d) is ok, manifests
 
 
 # --- the real builds (opt-in) -----------------------------------------------
