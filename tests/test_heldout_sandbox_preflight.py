@@ -213,9 +213,7 @@ def test_the_entry_runs_landlock_the_state_root_check_then_the_gate(
 # --- the real gate, where the runtime can build one -------------------------
 
 
-@pytest.mark.skipif(LL.isolation_error() is not None,
-                    reason="this host cannot build the sandbox; run in the "
-                           "container under the leerie-container profile")
+@pytest.mark.needs_isolation
 def test_the_real_gate_passes_in_a_runtime_that_allows_it(leerie, tmp_path):
     if str(tmp_path.resolve()).startswith("/tmp/"):
         pytest.skip("the probe's view must lie outside /tmp")

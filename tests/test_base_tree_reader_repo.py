@@ -316,14 +316,12 @@ def test_a_reader_repository_left_mid_build_is_never_removed_under_a_later_call(
 @needs_landlock
 @skip_without_landlock
 @pytest.mark.real_heldout_sandbox
+@pytest.mark.needs_isolation
 def test_isolated_the_reader_sees_head_and_its_commits_alone(
         leerie, world, monkeypatch):
     """Isolated (every run's workers): the overlay puts the reader's
     repository in place, so git answers — from HEAD and the given base
-    alone. Skips where the host cannot isolate (a developer host and CI)."""
-    why = _shim().isolation_error()
-    if why:
-        pytest.skip(f"no isolation here: {why}")
+    alone. Runs where the isolation can be built (`needs_isolation`)."""
     monkeypatch.setenv(leerie.ISOLATE_ENV, "1")
     w = world
     out = _read(leerie, w, monkeypatch, revisions=[w["base"]])

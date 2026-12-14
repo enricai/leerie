@@ -77,13 +77,11 @@ def _fake_cli(tree: Path) -> Path:
     return cli
 
 
-@pytest.mark.parametrize("isolate", [False, True])
+@pytest.mark.parametrize("isolate", [
+    False, pytest.param(True, marks=pytest.mark.needs_isolation)])
 def test_code_the_worker_runs_cannot_write_into_its_transcript(
         leerie, run, isolate, monkeypatch):
     if isolate:
-        why = leerie._landlock().isolation_error()
-        if why is not None:
-            pytest.skip(f"this host cannot isolate: {why}")
         monkeypatch.setenv(leerie.ISOLATE_ENV, "1")
     tree = run["wts"]["wt-a"]
     cli = _fake_cli(tree)

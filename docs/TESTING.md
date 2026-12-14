@@ -16708,6 +16708,88 @@ rebase-onto-base and bring-back (`tests/test_host_finalize_rebase.py`,
 `tests/test_run_repo_bring_back.py`) and `new-worktree.sh`'s concurrency
 (`tests/test_new_worktree_concurrency.py`, with its unlocked-copy control).
 
+## Isolation's refusing paths are executed, where isolation can be built (#1199)
+
+Leerie is about to be optimised, and no optimisation may land until a
+regression in a guarded behaviour turns a test red. #1199 found the
+isolation tests (DESIGN §6, I3 and I5) skipping on any host with
+`kernel.apparmor_restrict_unprivileged_userns=1` (64 tests in fourteen
+files: eleven with their own `isolation_error()` gate, three importing
+`tests/test_confined_network.py`'s), and several refusing paths with no
+test at all.
+
+- **One rule for where an isolation test runs.** `@pytest.mark.needs_isolation`
+  (`pytest.ini`; conftest's `ISOLATION_ERROR`, probed once) replaces every
+  per-file gate. Where the host cannot build the isolation and
+  `LEERIE_TEST_CONTAINER_IMAGE` names a leerie image, conftest runs the test
+  in that container; otherwise it skips with the shim's own reason and the
+  sysctl, never on a stand-in. The container route (shared with
+  `needs_landlock`) runs the tests as leerie does: the copy made its own
+  repository when the checkout is a git worktree (its `.git` names a host
+  path), the user drop of `container-entry.sh` (rootless `unshare` onto
+  `leerie`, rootful `runuser`), and `--basetemp` beneath a `/leerie-state`
+  bind mount, the only place the `leerie-container` profile allows the
+  sandbox's overlay. The host side of that mount is a `mkdtemp` in `TMPDIR`,
+  never the test's `tmp_path` (a node id's `::` cannot be mounted by
+  nerdctl). One container per test module, the module's routed tests
+  together, bounded by one `LANDLOCK_CONTAINER_TIMEOUT_SEC` (measured
+  35–130 s; a container that does not finish fails its tests); each test's
+  verdict (pass, fail, skip with its reason) comes back as a
+  `LEERIE-TEST-VERDICT` line from `pytest_runtest_logreport`, and the
+  container removes what it wrote in the bind mount (a mapped uid's files
+  the host cannot remove). Measured on rootless containerd with
+  `leerie:0.113.312`: the fourteen files' isolation tests that had all
+  skipped run, and three stale tests surfaced. `test_outer_processes_cannot_be_signalled`
+  probed a PID *number* across a PID namespace (pytest is PID 1 in the
+  container, so the number named the sandbox's own init); it now judges the
+  signal by its effect on a real outer process.
+  `test_r6_a_placed_file_never_follows_a_link_in_the_view` asserted a shim
+  message that had since changed; the refusal itself held.
+  `test_a_falsifier_runs_the_pytest_leeries_pip_install_put_in_its_lane`
+  still expected pytest under the tree's user base, which #1183 replaced
+  with the tree home layer; it now asserts the import comes through the
+  worker's home from that layer (`tree-stores/<lane>/home`) and never from
+  the real home. The container runs the suite as a run does in the ways
+  these tests see: the commands' pristine home built
+  (`leerie_container_drop`, the one owner of the drop), pytest on the
+  runner's `PYTHONPATH` rather than system-wide (a bare `python3` must not
+  find it), and `TMPDIR` (so the session's HOME) under `/leerie-state`,
+  never the `/tmp` every isolated process replaces. Keep scratch and
+  `--basetemp` outside the checkout: the container copies the checkout, and a
+  directory another run removes mid-copy fails the copy.
+  `tests/test_isolation_gate_wiring.py` executes this rule on fake items:
+  skip-with-reason, routing, one container per module, each verdict mapped
+  back, a timeout failing, and no module gating on `isolation_error()` again.
+- **The refusing paths, executed.** `tests/test_leerie_services_refuse.py`:
+  every refusal branch of the egress proxy (bad request line, bad CONNECT
+  target, a destination inside the container, an unresolvable one, not
+  http, an over-long head) and of the CPU claim socket (anything but
+  `claim`, a silent client); a service that cannot listen stops the run and
+  is not kept; and, isolated, a worker's CLI reaches both sockets, a
+  repository command only the egress proxy, a held-out sandbox neither.
+  `tests/test_confinement_entry_refusals.py`: each entry probe that cannot
+  run (`_require_heldout_sandbox`, `_require_egress_relay`,
+  `_require_worker_view`), a report that is not JSON, each property of a good
+  report required, and a probe write that reached the real home.
+  `tests/test_beneath_refusals.py`: one table of shapes confined code can
+  leave (a link or a file on the way, an escape, a directory or a link at
+  the name) over `_write_beneath` and `_remove_beneath`, in-process.
+  `test_a_real_line_over_the_stream_limit_stops_the_worker`
+  (`tests/test_invoke_streaming.py`): the 10 MiB limit on the real reader,
+  where the older test only injected the `ValueError`.
+  `test_a_step_that_fails_stops_the_verb_and_records_nothing`
+  (`tests/test_run_layout_migration.py`): `_migrate_run_layout`'s refusal on
+  a real layout-4 directory, `run_layout` left at 4, and the retry carrying it.
+  `test_the_repo_lock_runs_the_image_interpreter_beside_a_repositorys_pin`
+  and `tests/test_base_image_browser.py` give *Leerie names its own Python by
+  path* and *Browser-based test execution in the base image* their first
+  executing tests.
+- **The map.** `tests/test_design_section6_has_behavioural_tests.py` holds
+  `SECTION6_TESTS`, each `### ` heading of DESIGN §6 and §6½ to the tests
+  that execute it. A heading with no entry fails, an entry whose heading is
+  gone fails, and every named test must exist and not only read leerie's
+  source. A new §6 heading needs its row here.
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12

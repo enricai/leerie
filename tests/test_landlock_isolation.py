@@ -13,11 +13,10 @@ turned around at the end: the same writes, and the worker finds nothing.
 
 Needs a runtime that can build the sandbox: an unprivileged user namespace
 with mounts (the container under the `leerie-container` profile with
-`seccomp=unconfined`). A developer host or CI restricts user namespaces, so
-every test here skips there (`isolation_error()`); run them in the
-container, with the state under a path that is not `/tmp`
-(`--basetemp=/leerie-state/...`), as the sandbox's write grants live in the
-state root.
+`seccomp=unconfined`). Where the host restricts user namespaces (a developer
+host, CI), conftest's `needs_isolation` runs every test here in that
+container (LEERIE_TEST_CONTAINER_IMAGE), with the state beneath
+`/leerie-state`, or skips naming why when no image is configured.
 """
 from __future__ import annotations
 
@@ -49,11 +48,8 @@ def _shim_module():
 
 
 LL = _shim_module()
-_WHY = LL.isolation_error()
-pytestmark = pytest.mark.skipif(
-    _WHY is not None,
-    reason=f"this host cannot build the sandbox ({_WHY}); run in the "
-           "container under the leerie-container profile")
+# Its subject is the isolation: conftest runs it where that can be built.
+pytestmark = pytest.mark.needs_isolation
 
 
 @pytest.fixture
@@ -215,17 +211,37 @@ def test_network_is_loopback_only(root):
 
 
 def test_outer_processes_cannot_be_signalled(root):
+    """Judged by the signal's effect, never by a pid number: the sandbox has
+    a pid namespace of its own, so the outer process's number may name one
+    of the sandbox's own processes (in the test container pytest is a low
+    pid, and `kill(n, 0)` there found the sandbox's own process)."""
     _view(root)
-    outer = os.getpid()
-    r = _sandbox(root, f"""
-        import os
-        try:
-            os.kill({outer}, 0); print("ALIVE-SEEN")
-        except OSError as e:
-            print("refused", e.errno)
-        """)
-    assert r.returncode == 0, r.stderr
-    assert "ALIVE-SEEN" not in r.stdout
+    hit = root / "outer-was-signalled"
+    outer = subprocess.Popen(
+        [sys.executable, "-I", "-c", textwrap.dedent(f"""
+            import signal, sys, time
+            def got(*_):
+                open({str(hit)!r}, "w").close()
+            signal.signal(signal.SIGUSR1, got)
+            print("ready", flush=True)
+            time.sleep(60)
+            """)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert outer.stdout.readline().strip() == "ready"
+        r = _sandbox(root, f"""
+            import os, signal
+            try:
+                os.kill({outer.pid}, signal.SIGUSR1); print("sent")
+            except OSError as e:
+                print("refused", e.errno)
+            """)
+        assert r.returncode == 0, r.stderr
+        time.sleep(0.5)
+        assert outer.poll() is None
+        assert not hit.exists(), r.stdout
+    finally:
+        outer.kill()
+        outer.wait()
 
 
 def test_metadata_outside_the_grants_is_read_only(root):

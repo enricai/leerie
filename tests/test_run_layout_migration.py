@@ -281,3 +281,31 @@ def test_every_layout_since_the_oldest_migratable_has_its_step(leerie):
     for layout in (None, 1, 3, leerie.RUN_LAYOUT_VERSION,
                    leerie.RUN_LAYOUT_VERSION + 1, True, "4"):
         assert not leerie._run_layout_migratable(layout), layout
+
+
+def test_a_step_that_fails_stops_the_verb_and_records_nothing(
+        leerie, layout4, capsys):
+    """The refusal (#1199): a layout step that cannot finish — here both a
+    flat directory and its `.<alias>` sibling exist, so the step cannot tell
+    which is the run's — stops `resume` naming the layouts and the cause,
+    and `run_layout` stays 4 on disk, so the next `resume` runs the step
+    again. Once the cause is gone, that next call carries it to 5."""
+    rd, alias = layout4["rd"], os.environ["LEERIE_REPO_ALIAS"]
+    stray = rd / f"worktrees.{alias}"
+    stray.mkdir()
+    st = leerie.State(rd.parent.parent, RID, repo_root=Path.cwd())
+    assert st.load()
+    with pytest.raises(SystemExit) as ex:
+        leerie._migrate_run_layout(st, "resume")
+    assert ex.value.code == 1
+    err = capsys.readouterr().err
+    assert ("could not carry its run directory from run layout 4 to 5 "
+            "before `resume`") in err, err
+    assert f"both worktrees and worktrees.{alias} exist" in err, err
+    assert json.loads((rd / "state.json").read_text())["run_layout"] == 4
+    assert (rd / "worktrees").is_dir()
+    stray.rmdir()
+    leerie._migrate_run_layout(st, "resume")
+    assert json.loads((rd / "state.json").read_text())["run_layout"] == \
+        leerie.RUN_LAYOUT_VERSION
+    assert _old_prefixes(rd) == []

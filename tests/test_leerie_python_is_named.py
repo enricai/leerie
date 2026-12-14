@@ -22,9 +22,12 @@ with controls proving each scan can fail.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import shlex
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -248,3 +251,39 @@ def test_shell_scan_flags_bare_python_and_passes_named() -> None:
             "' arg)\n"
             "x=$(/usr/bin/python3 -I -c 'import sys')\n")
     assert [n for n, _ in _bare_python_words(text)] == [2, 5, 7]
+
+
+# --- the rule, executed ------------------------------------------------------
+
+def test_the_repo_lock_runs_the_image_interpreter_beside_a_repositorys_pin(
+        tmp_path) -> None:
+    """Executed, not read (#1199): `leerie_repo_lock`, run from inside a
+    repository that pins its own Python (`.python-version`) with a PATH
+    whose first `python3` and `python` are that repository's choice (a shim
+    that records being run), takes the lock without ever running them."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "."], cwd=repo, check=True)
+    (repo / ".python-version").write_text("3.11\n")
+    # A PATH entry cannot hold `:`, and a basetemp may (one named after a
+    # node id): the shims live in a fresh temp directory of their own.
+    shims = Path(tempfile.mkdtemp(prefix="leerie-repo-python-"))
+    try:
+        assert ":" not in str(shims)
+        chosen = tmp_path / "the-repositorys-python-ran"
+        for name in ("python3", "python"):
+            shim = shims / name
+            shim.write_text(
+                f"#!/bin/sh\necho \"$0\" >> '{chosen}'\nexit 1\n")
+            shim.chmod(0o755)
+        r = subprocess.run(
+            ["bash", "-c",
+             f'. "{WORKTREE_LIB}"\nleerie_repo_lock\necho locked'],
+            cwd=repo, capture_output=True, text=True, timeout=120,
+            env={**os.environ, "PATH": f"{shims}:{os.environ['PATH']}"})
+    finally:
+        shutil.rmtree(shims)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "locked", r.stdout
+    assert r.stderr == "", r.stderr
+    assert not chosen.exists(), chosen.read_text()

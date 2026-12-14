@@ -702,10 +702,11 @@ LANDLOCK_ABI = _landlock_abi()
 MIN_LANDLOCK_ABI = 3
 LANDLOCK_IMAGE = os.environ.get("LEERIE_TEST_CONTAINER_IMAGE", "")
 # Under CI's per-test cap (`--timeout=600`, .github/workflows/test.yml), and
-# matching `tests/test_work_read_only.py`'s own container test. Measured need
-# is about 10 s a test, so this is 30x headroom: a longer ceiling than the cap
-# it runs under would be killed by pytest-timeout mid-`nerdctl`, and `--rm`
-# does not run when the client is SIGKILLed.
+# matching `tests/test_work_read_only.py`'s own container test. One bound per
+# container, which runs a whole module's routed tests (measured 2026-12-14:
+# 35-130 s, the largest module `tests/test_confined_network.py`'s 40): a
+# longer ceiling than the cap it runs under would be killed by pytest-timeout
+# mid-`nerdctl`, and `--rm` does not run when the client is SIGKILLed.
 LANDLOCK_CONTAINER_TIMEOUT_SEC = 300
 
 
@@ -773,9 +774,109 @@ skip_without_landlock = pytest.mark.skipif(
            "runs there instead. CI runs it directly.")
 
 
-def _landlock_container_argv(node_id: str) -> list[str]:
-    """`nerdctl run` argv that runs one test, by node id, inside a leerie
-    image. The repo is copied in, never used in place: the suite writes.
+def _isolation_error() -> str | None:
+    """None when this host lets the shim build its isolation (`--isolate`,
+    `--sandbox`: its own user, mount, network, IPC and PID namespaces);
+    else why not, in the shim's own words, with the kernel setting that
+    refuses it named when it is the cause."""
+    if LANDLOCK_ABI < MIN_LANDLOCK_ABI:
+        return (f"the host kernel has no Landlock ABI {MIN_LANDLOCK_ABI} "
+                f"(it reports {LANDLOCK_ABI})")
+    spec = importlib.util.spec_from_file_location(
+        "lk_isolation_conftest", REPO_ROOT / "scripts" / "landlock_exec.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    why = m.isolation_error()
+    if why is None:
+        return None
+    try:
+        restricted = Path("/proc/sys/kernel/"
+                          "apparmor_restrict_unprivileged_userns"
+                          ).read_text().strip() == "1"
+    except OSError:
+        restricted = False
+    return (f"{why}; the host sets "
+            "kernel.apparmor_restrict_unprivileged_userns=1, which refuses "
+            "an unprivileged user namespace its mounts"
+            if restricted else why)
+
+
+# Evaluated once at collection, like LANDLOCK_ABI: test modules whose
+# SUBJECT is the isolation (`@pytest.mark.needs_isolation`) run where it can
+# be built, which a developer host and CI often cannot (Ubuntu's
+# `kernel.apparmor_restrict_unprivileged_userns=1`). On such a host, with
+# LEERIE_TEST_CONTAINER_IMAGE set, the test runs in the container, which
+# builds it under the `leerie-container` profile; without an image it skips
+# with this reason. Never a stand-in: a test of the isolation that passes
+# where nothing isolates passes on a stub that cannot fail.
+ISOLATION_ERROR = _isolation_error()
+
+
+def _container_script() -> str:
+    """The script `nerdctl run` runs: the test as leerie runs, as the
+    `leerie` user and with its state beneath `/leerie-state`.
+
+    - A copy of the checkout, never the checkout: the suite writes. A git
+      worktree's `.git` is a file naming a directory of the host's, which
+      the container does not have: the copy is made a repository of its own.
+    - The user drop of `scripts/container-entry.sh`, from its one owner
+      here, `leerie_container_drop` (rootless `unshare --user` onto
+      `leerie`, rootful `runuser -u leerie`), which also builds the
+      commands' pristine home a confined repository command's home overlay
+      names as its base. As container root the shim's namespaces are not
+      the ones leerie's processes get. Rootful also gives leerie the copy
+      and the state directory; rootless must not (outer root is the inner
+      leerie, and a file chowned to leerie is nobody's there).
+    - `--basetemp` beneath `/leerie-state`: the `leerie-container` profile
+      allows the sandbox's overlay mounts only there (`mount fstype=overlay
+      overlay -> /leerie-state/**`); anywhere else the overlay is EACCES.
+    - Each test's verdict is printed (`_VERDICT_PREFIX`, from
+      `pytest_runtest_logreport` below) and what the container wrote in the
+      bind mount removed by the container itself: those files are a mapped
+      uid's, which the host user cannot remove.
+    - pytest is not in the image (it is a runtime image, not a test one), so
+      it is installed per container (~5 s), on the runner's PYTHONPATH and
+      never system-wide: a test that asks whether a confined process finds
+      the tree's install (`tests/test_worker_sees_tree_install.py`) drops
+      the runner's path and needs a bare `python3` without pytest. Not
+      `>/dev/null 2>&1`: a failure (no egress, no index) must reach the
+      verdict's text.
+    - `TMPDIR` beneath `/leerie-state` too, never `/tmp`: conftest makes the
+      session's HOME in it, and every isolated process has its own `/tmp`,
+      where that HOME does not exist (a run's HOME is never under `/tmp`).
+    """
+    drop, _ = leerie_container_drop()
+    rootless = "unshare --user" in drop
+    return (
+        "set -u\n"
+        "cp -a /src /w || exit 2\n"
+        "cd /w || exit 2\n"
+        "git_() { git -c safe.directory=/w -c user.email=t@t "
+        "-c user.name=t \"$@\"; }\n"
+        "if [ ! -d .git ]; then rm -f .git && git_ init -q && "
+        "git_ add -A && git_ commit -qm snapshot || exit 2; fi\n"
+        "/usr/bin/python3 -m pip install --quiet --root-user-action=ignore "
+        "--target /opt/leerie-test-site pytest jsonschema || exit 2\n"
+        "mkdir -p /leerie-state/tmp || exit 2\n"
+        + ("" if rootless else "chown -R leerie: /w /leerie-state || exit 2\n")
+        + f"{drop} env HOME=/home/leerie USER=leerie LOGNAME=leerie "
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory "
+        "GIT_CONFIG_VALUE_0='*' PYTHONPATH=/opt/leerie-test-site "
+        "TMPDIR=/leerie-state/tmp "
+        f"{_VERDICTS_ENV}=/leerie-state/verdicts.jsonl "
+        "/usr/bin/python3 -m pytest -q -p no:cacheprovider "
+        "--basetemp=/leerie-state/bt \"$@\"\n"
+        "rc=$?\n"
+        f"sed 's/^/{_VERDICT_PREFIX}/' /leerie-state/verdicts.jsonl "
+        "2>/dev/null\n"
+        "rm -rf /leerie-state/bt /leerie-state/tmp "
+        "/leerie-state/verdicts.jsonl\n"
+        "exit $rc\n")
+
+
+def _landlock_container_argv(node_ids: list[str], state: Path) -> list[str]:
+    """`nerdctl run` argv that runs `node_ids` inside a leerie image, with
+    the host directory `state` as its `/leerie-state`.
 
     The security options mirror `tests/test_pinned_runtime_runs.py`'s real
     container test — rootless containerd needs `seccomp=unconfined` for the
@@ -787,68 +888,146 @@ def _landlock_container_argv(node_id: str) -> list[str]:
            if rootless.is_file() else [])
     if Path("/etc/apparmor.d/leerie-container").is_file():
         sec += ["--security-opt", "apparmor=leerie-container"]
-    # pytest is not in the image (it is a runtime image, not a test one), so
-    # it is installed per run: ~5 s, measured. `safe.directory` is needed
-    # because the copy is not owned by the user git sees.
-    script = (
-        "set -e\n"
-        "cp -a /src /w\n"
-        "cd /w\n"
-        # Not `>/dev/null 2>&1`: `--quiet` already drops the normal chatter,
-        # and under `set -e` a swallowed failure (no egress, no index --
-        # jsonschema is in neither requirements.txt nor the image) left the
-        # operator a verdict with an empty body.
-        "/usr/bin/python3 -m pip install --quiet --break-system-packages "
-        "  --root-user-action=ignore pytest jsonschema\n"
-        "git config --global --add safe.directory /w\n"
-        f"exec /usr/bin/python3 -m pytest -q -p no:cacheprovider {node_id!r}\n")
     return ["nerdctl", "run", "--rm", *sec, "--entrypoint", "bash",
-            "-v", f"{REPO_ROOT}:/src:ro", LANDLOCK_IMAGE, "-c", script]
+            "-v", f"{REPO_ROOT}:/src:ro", "-v", f"{state}:/leerie-state",
+            LANDLOCK_IMAGE, "-c", _container_script(), "bash", *node_ids]
 
 
+# One JSON line per test report, which the container prints for the host.
+_VERDICTS_ENV = "PYTEST_LEERIE_CONTAINER_VERDICTS"
+_VERDICT_PREFIX = "LEERIE-TEST-VERDICT "
+
+
+def pytest_runtest_logreport(report):
+    """Inside the container (`_VERDICTS_ENV` set by `_container_script`):
+    record each phase's outcome, so the host gives every test the verdict
+    the container gave it — a failure, a skip (with its reason) or a pass."""
+    out = os.environ.get(_VERDICTS_ENV)
+    if not out:
+        return
+    if report.when != "call" and report.outcome == "passed":
+        return
+    text = ""
+    if report.skipped and isinstance(report.longrepr, tuple):
+        text = str(report.longrepr[2])
+    elif report.longrepr:
+        text = str(report.longrepr)[-4000:]
+    with open(out, "a") as f:
+        f.write(json.dumps({"nodeid": report.nodeid, "when": report.when,
+                            "outcome": report.outcome, "text": text}) + "\n")
 
 
 def _runs_in_container(item) -> bool:
-    """This test's verdict comes from the container, not from this kernel."""
-    return (LANDLOCK_ABI < MIN_LANDLOCK_ABI and CAN_RUN_IN_CONTAINER
-            and item.get_closest_marker("needs_landlock") is not None)
+    """This test's verdict comes from the container, not from this host:
+    its subject is the kernel's confinement and this kernel has no Landlock,
+    or its subject is the isolation and this host cannot build it."""
+    if not CAN_RUN_IN_CONTAINER:
+        return False
+    return ((LANDLOCK_ABI < MIN_LANDLOCK_ABI
+             and item.get_closest_marker("needs_landlock") is not None)
+            or (ISOLATION_ERROR is not None
+                and item.get_closest_marker("needs_isolation") is not None))
 
 
 def pytest_collection_modifyitems(config, items):
-    """Hand every `needs_landlock` test to the container, where this kernel
-    has no Landlock and an image is configured.
+    """Hand every `needs_landlock` test to the container where this kernel
+    has no Landlock, and every `needs_isolation` test where this host cannot
+    build the isolation, when an image is configured; skip a
+    `needs_isolation` test that can run in neither, naming why.
 
     The item's own `setup` is replaced, so none of its fixtures is built on
-    a kernel that cannot confine: `tests/test_commands_keep_default_signals`'s
+    a host that cannot run it: `tests/test_commands_keep_default_signals`'s
     module-scoped `outside` reads `/proc/self/status` and raised
     StopIteration at setup, long before any body ran. The container's verdict
-    becomes the test's. Inside the container the ABI is >= 3 and
-    LEERIE_TEST_CONTAINER_IMAGE is cleared from the child's environment, so
-    the marker is inert there and the re-run executes the body normally —
-    there is no recursion.
+    becomes the test's. Inside the container the ABI is >= 3, isolation is
+    built, and LEERIE_TEST_CONTAINER_IMAGE is cleared from the child's
+    environment, so the markers are inert there and the re-run executes the
+    body normally — there is no recursion.
     """
+    no_isolation = pytest.mark.skip(
+        reason=f"this host cannot build leerie's isolation ({ISOLATION_ERROR})"
+               " and this test's subject is the isolation; set "
+               "LEERIE_TEST_CONTAINER_IMAGE to a leerie image and start the "
+               "container runtime (`nerdctl version` must answer) and it "
+               "runs there instead")
     for item in items:
         if _runs_in_container(item):
-            item.setup = _landlock_container_setup(item)      # type: ignore[method-assign]
+            item.setup = _landlock_container_setup(item)  # type: ignore[method-assign]
+        elif (ISOLATION_ERROR is not None
+              and item.get_closest_marker("needs_isolation") is not None):
+            item.add_marker(no_isolation)
+
+
+def _container_group(item) -> list:
+    """The tests of `item`'s module this session runs in the container:
+    read at setup from the session's items, so a test `-k` or a node id
+    deselected after collection is never run there."""
+    module = item.nodeid.split("::")[0]
+    return [i for i in item.session.items
+            if i.nodeid.split("::")[0] == module and _runs_in_container(i)]
 
 
 def _landlock_container_setup(item):
-    """`item.setup` that runs the test in the container instead.
+    """`item.setup` that takes the test's verdict from the container instead.
 
-    The verdict is only recorded here, never raised: a `pytest.fail` at setup
-    reports as an ERROR, which reads as "the harness broke" and which `-ra`
-    groups away from real failures. `pytest_runtest_call` raises it in the
-    call phase instead, where a failure is a failure.
+    One container per test module (`_container_group`): a container costs
+    ~40 s (the copy and pytest's install), a test a few. The first test of
+    the module to set up runs them all; each test then reads its own
+    verdict. A container that does not finish within
+    LANDLOCK_CONTAINER_TIMEOUT_SEC (one bound per container, under CI's
+    per-test cap: see the constant) fails every test it was running. Only recorded here, never raised: a `pytest.fail` at
+    setup reports as an ERROR, which reads as "the harness broke" and which
+    `-ra` groups away from real failures. `pytest_runtest_call` raises it in
+    the call phase instead, where a failure is a failure.
     """
     def setup() -> None:
-        r = subprocess.run(_landlock_container_argv(item.nodeid),
-                           capture_output=True, text=True,
-                           timeout=LANDLOCK_CONTAINER_TIMEOUT_SEC,
-                           env=_landlock_users_env())
-        item._landlock_container = (
-            r.returncode,
-            f"in {LANDLOCK_IMAGE} (this host has no Landlock ABI "
-            f"{MIN_LANDLOCK_ABI}):\n{r.stdout[-4000:]}{r.stderr[-4000:]}")
+        ran = getattr(item, "_container_batch", None)
+        if ran is None:
+            group = _container_group(item) or [item]
+            # In the temp directory, not the basetemp: nerdctl reads a bind
+            # mount as `src:dst` (`--mount` too, internally), and a basetemp
+            # may hold `:` (one named after a node id). The container
+            # empties it; the directory itself is the host user's.
+            state = Path(tempfile.mkdtemp(prefix="leerie-container-"))
+            try:
+                r = subprocess.run(
+                    _landlock_container_argv([i.nodeid for i in group],
+                                             state),
+                    capture_output=True, text=True,
+                    timeout=LANDLOCK_CONTAINER_TIMEOUT_SEC,
+                    env=_landlock_users_env())
+            except subprocess.TimeoutExpired as e:
+                r = subprocess.CompletedProcess(
+                    e.cmd, -1, "", f"the container did not finish in "
+                    f"{LANDLOCK_CONTAINER_TIMEOUT_SEC} s")
+            finally:
+                with contextlib.suppress(OSError):
+                    state.rmdir()
+            verdicts: dict[str, list[dict]] = {}
+            for line in r.stdout.splitlines():
+                if line.startswith(_VERDICT_PREFIX):
+                    v = json.loads(line[len(_VERDICT_PREFIX):])
+                    verdicts.setdefault(v["nodeid"], []).append(v)
+            ran = (verdicts, f"{r.stdout[-4000:]}{r.stderr[-4000:]}")
+            for i in group:
+                i._container_batch = ran
+        verdicts, said = ran
+        where = (f"in {LANDLOCK_IMAGE} (this host has no Landlock ABI "
+                 f"{MIN_LANDLOCK_ABI} or cannot build leerie's isolation)")
+        mine = verdicts.get(item.nodeid)
+        if not mine:
+            item._landlock_container = (
+                "failed", f"{where}: the container gave no verdict:\n{said}")
+            return
+        failed = [v for v in mine if v["outcome"] == "failed"]
+        skipped = [v for v in mine if v["outcome"] == "skipped"]
+        if failed:
+            item._landlock_container = (
+                "failed", f"{where}:\n" + "\n".join(v["text"] for v in failed))
+        elif skipped:
+            item._landlock_container = ("skipped", skipped[0]["text"])
+        else:
+            item._landlock_container = ("passed", "")
     return setup
 
 
@@ -858,9 +1037,11 @@ def pytest_runtest_call(item):
     got = getattr(item, "_landlock_container", None)
     if got is None:
         return
-    rc, said = got
-    if rc != 0:
+    outcome, said = got
+    if outcome == "failed":
         pytest.fail(said, pytrace=False)
+    if outcome == "skipped":
+        pytest.skip(f"in {LANDLOCK_IMAGE}: {said}")
     raise _RanInContainer("the container passed this test")
 
 

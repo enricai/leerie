@@ -10,9 +10,9 @@ another tree through `COPY … TO PROGRAM`, and a second measurement attached
 to the first one's server and lost it. The proof is turned round here.
 
 The proxy's own tests run anywhere. The namespace tests need a runtime that
-can isolate (the container under the `leerie-container` profile); they skip
-on a host that restricts user namespaces (`isolation_error()`), and need
-their state outside `/tmp` (`--basetemp=/leerie-state/...`)."""
+can isolate (the container under the `leerie-container` profile): where the
+host restricts user namespaces, conftest's `needs_isolation` runs them in
+that container, or skips naming why when no image is configured."""
 from __future__ import annotations
 
 import asyncio
@@ -45,11 +45,8 @@ def _shim_module():
 
 
 LL = _shim_module()
-_WHY = LL.isolation_error() if LL.abi() >= LL.MIN_ABI else "no Landlock"
-needs_isolation = pytest.mark.skipif(
-    _WHY is not None,
-    reason=f"this host cannot isolate ({_WHY}); run in the container under "
-           "the leerie-container profile")
+# Its subject is the isolation: conftest runs it where that can be built.
+needs_isolation = pytest.mark.needs_isolation
 
 DEV = ["--rw", "/dev/null", "--rw", "/dev/urandom"]
 
@@ -757,7 +754,8 @@ def test_r6_a_placed_file_never_follows_a_link_in_the_view(root):
              "--ro", "/", "--", "true"],
             cwd=str(v), capture_output=True, text=True, timeout=60)
         assert r.returncode == 126, (rel, r.stderr)
-        assert "is a link" in r.stderr, r.stderr
+        assert "the held-out file is not placed" in r.stderr, r.stderr
+        assert f"place {rel}:" in r.stderr, r.stderr
     assert list(worker_tree.iterdir()) == []
     # A real directory on the path still takes the file.
     r = subprocess.run(

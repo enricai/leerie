@@ -250,8 +250,9 @@ def _online() -> bool:
 def test_a_falsifier_runs_the_pytest_leeries_pip_install_put_in_its_lane(
         leerie, run, stores_env, proxy, monkeypatch):  # noqa: F811
     """The review's shape: a real `_ensure_worktree_deps` on a pip tree,
-    pip defaulting to the tree's user base, then the falsifier's confined
-    process running `pytest` by name and `import pytest`."""
+    pip defaulting to the user scheme, which is the tree home layer, then
+    the falsifier's confined process running `pytest` by name and
+    `import pytest` from that layer, never from the real home."""
     if not _online():
         pytest.skip("the runtime itself has no network to reach PyPI with")
     bare = {k: v for k, v in os.environ.items()
@@ -281,13 +282,26 @@ def test_a_falsifier_runs_the_pytest_leeries_pip_install_put_in_its_lane(
         assert ok is True, text
         g = _grants(leerie, run, lane, "falsifier", leerie.ACT_TOOLS)
         wenv = _worker_env(leerie, run, lane, g)
+        # The image's PATH names `/home/leerie/.local/bin`, the run's HOME;
+        # here HOME is the session's own, so its `.local/bin` is added the
+        # way the script test above adds it.
+        wenv["PATH"] = f"{wenv['PATH']}:{os.environ['HOME']}/.local/bin"
         for cmd in (["pytest", "--version"],
                     ["python3", "-c", "import pytest; print(pytest.__file__)"]):
             r = subprocess.run(leerie._confined_argv(g, cmd), cwd=str(lane),
                                env=wenv, capture_output=True, text=True,
                                timeout=120)
             assert r.returncode == 0, (cmd, r.stdout, r.stderr)
-        assert str(leerie._run_worktrees(run["run_dir"]) / ".stores" / "tree-stores" / lane.name) in r.stdout
+        # Imported through the worker's home, from the tree home layer the
+        # install wrote (the tree stores' `home`), which the real home never
+        # holds (DESIGN §6 *Every confined process has its own home*, 4).
+        home = os.environ["HOME"]
+        assert r.stdout.startswith(f"{home}/.local/"), r.stdout
+        layer = (leerie._run_worktrees(run["run_dir"]) / ".stores"
+                 / "tree-stores" / lane.name / "home")
+        site = ".local/lib/python3*/site-packages/pytest/__init__.py"
+        assert list(layer.glob(site)), sorted(layer.rglob("*"))[:20]
+        assert not list(Path(home).glob(site))
     finally:
         leerie._DEPS_INSTALLED.discard(os.path.realpath(lane))
 

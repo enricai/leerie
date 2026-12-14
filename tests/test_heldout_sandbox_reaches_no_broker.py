@@ -28,16 +28,13 @@ import pytest
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, _grants, pytestmark as _landlock_mark, run)
 
-pytestmark = [_landlock_mark, pytest.mark.real_heldout_sandbox]
+pytestmark = [_landlock_mark, pytest.mark.real_heldout_sandbox,
+              pytest.mark.needs_isolation]
 OLD_PATH = "/run/leerie-cgroup.sock"
 
 
 @pytest.fixture()
 def broker(leerie, monkeypatch):
-    lk = leerie._landlock()
-    why = lk.isolation_error() if hasattr(lk, "isolation_error") else "old"
-    if why is not None:
-        pytest.skip(f"this host cannot build a sandbox: {why}")
     if not os.environ.get("R21_CG_SLICE"):
         pytest.skip("no cgroup broker handed to this process")
     if leerie._CGROUP_BROKER is None:

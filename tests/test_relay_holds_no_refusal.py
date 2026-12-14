@@ -38,11 +38,8 @@ def _shim_module():
 
 
 LL = _shim_module()
-_WHY = LL.isolation_error() if LL.abi() >= LL.MIN_ABI else "no Landlock"
-needs_isolation = pytest.mark.skipif(
-    _WHY is not None,
-    reason=f"this host cannot isolate ({_WHY}); run in the container under "
-           "the leerie-container profile")
+# Its subject is the isolation: conftest runs it where that can be built.
+needs_isolation = pytest.mark.needs_isolation
 
 
 def _children(pid: int) -> list[int]:

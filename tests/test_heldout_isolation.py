@@ -7,8 +7,9 @@ server leerie starts is ever unconfined*).
 They need the shim's `--isolate`/`--sandbox` (`scripts/landlock_exec.py`,
 with `isolation_error()`) and a host whose user namespaces may mount: a
 developer host or CI with Ubuntu's
-`kernel.apparmor_restrict_unprivileged_userns` cannot, and every test here
-skips there, naming why. Inside the `leerie-container` profile they run.
+`kernel.apparmor_restrict_unprivileged_userns` cannot, so conftest's
+`needs_isolation` runs them in the container (`leerie-container` profile),
+or skips naming why when no image is configured.
 
 - H1 (round 20): a held-out run left the set's text in `/dev/shm` and in a
   System V segment, where a later confined worker read it.
@@ -37,20 +38,14 @@ import pytest
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, _grants, pytestmark as _landlock_mark, run)
 
-pytestmark = [_landlock_mark, pytest.mark.real_heldout_sandbox]
+pytestmark = [_landlock_mark, pytest.mark.real_heldout_sandbox,
+              pytest.mark.needs_isolation]
 
 
 @pytest.fixture()
 def isolated(leerie, monkeypatch):
-    """Skip unless this host can build the sandbox; then every confined
-    spawn is isolated, as after preflight."""
-    lk = leerie._landlock()
-    if not hasattr(lk, "isolation_error"):
-        pytest.skip("needs the shim's --isolate/--sandbox "
-                    "(scripts/landlock_exec.py, lane A)")
-    why = lk.isolation_error()
-    if why is not None:
-        pytest.skip(f"this host cannot build a sandbox: {why}")
+    """Every confined spawn isolated, as after preflight (the module runs
+    only where the isolation can be built: `needs_isolation`)."""
     monkeypatch.setenv(leerie.ISOLATE_ENV, "1")
 
 
