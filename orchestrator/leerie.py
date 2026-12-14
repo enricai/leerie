@@ -37247,9 +37247,10 @@ _FORBID_PM_VALUE_OPTS: dict[str, frozenset[str]] = {
         "--cwd", "-F", "--filter", "-c", "--config", "--env-file",
         "-r", "--preload", "--shell", "--elide-lines"}),
 }
-# pnpm options that make it run a script in the selected packages and never
-# fall back to a package binary (`pnpm -r vitest`: "None of the selected
-# packages has a \"vitest\" script"). Measured with the real pnpm 11.21
+# pnpm options that make pnpm 11 and earlier run a script in the selected
+# packages and never fall back to a package binary (`pnpm -r vitest`: "None
+# of the selected packages has a \"vitest\" script"); pnpm 12 runs the
+# binary in each. Measured with the real pnpm 11.21 and 12.29
 # (tests/fixtures/forbid_runner_options.json, "pnpm binary fallback").
 _FORBID_PNPM_SCRIPT_ONLY_OPTS = frozenset({
     "-r", "--recursive", "-F", "--filter", "--filter-prod"})
@@ -37887,8 +37888,9 @@ def _forbidden_normalize(argv: list[str], depth: int,
         a = [a[0]] + rest
         if len(a) > 1:
             sub = a[1]
-            # `x` is exec in npm and bun; pnpm 11 has no such command and
-            # runs a binary named `x` (DESIGN §9 *pnpm's binary fallback*).
+            # `x` is exec in npm and bun; pnpm 11 and 12 have no such
+            # command and run a binary named `x` (DESIGN §9 *Every version
+            # of a tool is read*).
             if sub in ("exec", "dlx") or (sub == "x" and a[0] != "pnpm"):
                 r = a[2:]
                 ended = False
@@ -37917,16 +37919,18 @@ def _forbidden_normalize(argv: list[str], depth: int,
             elif a[0] != "npm" and not sub.startswith("-"):
                 # `pnpm vitest run`: pnpm, yarn and bun run a script of that
                 # name, else the package binary — both readings are argvs.
-                # pnpm reads its options' values only on the way to a
-                # script: its binary is read from the words as typed, every
-                # option a bare flag (DESIGN §9 *pnpm's binary fallback*).
+                # pnpm 11 and earlier read the binary from the words as
+                # typed, every option a bare flag, and pnpm 12 after the
+                # options' values: both are read (DESIGN §9 *Every version
+                # of a tool is read*).
+                out = [(a, fenv)]
                 if a[0] == "pnpm":
                     binary = (None if script_only
                               else _forbidden_pnpm_binary(raw))
-                    return [(a, fenv)] + (_forbidden_normalize(
-                        _forbidden_pm_passthrough("pnpm", binary),
-                        depth + 1, keep_xargs, fenv) if binary else [])
-                return [(a, fenv)] + _forbidden_normalize(
+                    if binary and binary != a[1:]:
+                        out += _forbidden_normalize(binary, depth + 1,
+                                                    keep_xargs, fenv)
+                return out + _forbidden_normalize(
                     _forbidden_pm_passthrough(a[0], a[1:]), depth + 1,
                     keep_xargs, fenv)
     return [(a, fenv)]
@@ -38003,8 +38007,9 @@ def _forbidden_package_word(word: str) -> str:
 
 
 def _forbidden_pnpm_binary(words: list[str]) -> list[str] | None:
-    """The argv pnpm runs when the word after its options is neither one of
-    its commands nor a script: it reads no option's value there, so the
+    """The argv pnpm 11 and earlier run when the word after the options is
+    neither one of pnpm's commands nor a script: it reads no option's value
+    there (pnpm 12 does, as on the way to a script), so the
     binary is the first word that does not start with `-` (one `--` before
     it is dropped) and every word after it is handed on — `pnpm --dir .
     vitest` runs `.`, `pnpm -C vitest y` runs `vitest y` in `vitest/`.

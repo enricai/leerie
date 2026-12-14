@@ -700,308 +700,681 @@
   "value_opts": []
  },
  "pnpm binary fallback": {
-  "_how": "each command run through real bash with the real pnpm in a two-package workspace whose root, packages/a and a directory named vitest each carry an argv-printing node_modules/.bin/vitest; `ran` is every (cwd, argv) a stub received. Regenerate: tests/test_forbidden_pm_flags.py::_pnpm_fallback_ws/_pnpm_ran.",
+  "_how": "each command run through real bash with the real pnpm of each major version (11: 11.21.0, 12: 12.29.0) in a two-package workspace whose root, packages/a and a directory named vitest each carry an argv-printing node_modules/.bin/vitest; `ran[<major>]` is every (cwd, argv) a stub received under that version. Regenerate one version: tests/test_forbidden_pm_flags.py::_pnpm_fallback_ws/_pnpm_ran with that pnpm on PATH.",
   "cases": [
    {
     "command": "pnpm vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --dir . vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C . vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --dir=. vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C=. vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "vitest"
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "vitest"
+      }
+     ],
+     "12": []
+    }
    },
    {
     "command": "pnpm --dir vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "vitest"
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "vitest"
+      }
+     ],
+     "12": []
+    }
    },
    {
     "command": "pnpm --dir vitest vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "vitest",
-       "x"
-      ],
-      "cwd": "vitest"
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "vitest",
+        "x"
+       ],
+       "cwd": "vitest"
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "vitest"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C vitest -C . x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "-C",
-       ".",
-       "x"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "-C",
+        ".",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": []
+    }
    },
    {
     "command": "pnpm --dir packages/a vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --dir=packages/a vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "packages/a"
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --dir . -w vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -w --dir . vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -w vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --workspace-root vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --filter a vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --filter=a vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -F a vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -F=a vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --filter-prod a vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -r vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --recursive vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --dir . -r vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --dir . --filter a vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm recursive vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --reporter default vitest x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm --dir . vitest -- x",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "--",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm vitest --dir . x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "--dir",
-       ".",
-       "x"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "--dir",
+        ".",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "--dir",
+        ".",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C . exec vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C packages/a exec vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "packages/a"
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -F a exec vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "packages/a"
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -r exec vitest x",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "x"
-      ],
-      "cwd": "packages/a"
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "x"
+       ],
+       "cwd": "packages/a"
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C vitest y",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "y"
-      ],
-      "cwd": "vitest"
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "y"
+       ],
+       "cwd": "vitest"
+      }
+     ],
+     "12": []
+    }
    },
    {
     "command": "pnpm x vitest y",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": []
+    }
    },
    {
     "command": "pnpm -- vitest y",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "y"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "y"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "y"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -w -- vitest y",
-    "ran": [
-     {
-      "argv": [
-       "vitest",
-       "y"
-      ],
-      "cwd": "."
-     }
-    ]
+    "ran": {
+     "11": [
+      {
+       "argv": [
+        "vitest",
+        "y"
+       ],
+       "cwd": "."
+      }
+     ],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "y"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C . -- vitest y",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": [
+      {
+       "argv": [
+        "vitest",
+        "y"
+       ],
+       "cwd": "."
+      }
+     ]
+    }
    },
    {
     "command": "pnpm -C vitest exec y",
-    "ran": []
+    "ran": {
+     "11": [],
+     "12": []
+    }
    }
   ]
  },

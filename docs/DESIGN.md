@@ -31006,24 +31006,42 @@ Three layers follow, each derived from that one list:
   denied as it was: a tuple argv, a non-literal command, a call's bare
   arguments.
 
-  *pnpm's binary fallback reads no option values.* pnpm reads a global
-  option's value only on the way to one of its own commands or a script.
-  When the word after the options is neither and pnpm falls back to
-  running a package binary, it reads every option as a bare flag: the
-  binary is the first word that does not start with `-` (one `--` before
-  it is dropped), and every word after it is handed on. So `pnpm --dir . vitest` runs `.`, and `pnpm -C
-  vitest x` runs `vitest x` inside `vitest/` — a value table applied there
-  read `vitest` as the directory and `x` as the binary, and let the runner
-  through. A `--filter`/`-F`/`--filter-prod` or `-r`/`--recursive`
-  selector (or `recursive`/`multi`/`m`) makes pnpm run a script only, never
-  a binary, so no binary reading is made for it; `-w`/`--workspace-root`
-  is a flag either way, and `x` is no command of pnpm's (npm's and bun's
-  `x` is `exec`; `pnpm x vitest` runs a binary named `x`). Which branch pnpm takes depends on the
-  repository's scripts, which the matcher cannot see, so it reads both:
-  the script reading with the value table, the binary reading without it.
-  Measured with the real pnpm 11.21 through real bash on argv-printing
-  binaries; the spellings are pinned in
-  `tests/fixtures/forbid_runner_options.json`.
+  *Every version of a tool is read.* A command line can be parsed
+  differently by two versions of the same tool, and which version runs is
+  the repository's choice (corepack's `packageManager`, an install a
+  worker makes), not the matcher's: it cannot see it, as it cannot see the
+  repository's scripts. So where measured versions differ, every
+  version's reading is an argv the command runs, and a forbidden command
+  is denied when any of them runs it. Picking one version's reading is
+  the defect: the matcher modelled pnpm 11 alone, and pnpm 12 ran the
+  forbidden runner it read as harmless (#1239). Detecting the version at
+  match time would not help: the reading of each version is still a
+  measurement the matcher has to hold.
+
+  pnpm's binary fallback is the case measured. When the word after its
+  options is neither one of its commands nor a script, pnpm falls back
+  to running a package binary, and its versions read the options before
+  that word two ways:
+  - pnpm 11 and earlier read every option as a bare flag there: the
+    binary is the first word that does not start with `-` (one `--`
+    before it is dropped), and every word after it is handed on. So
+    `pnpm --dir . vitest` runs `.`, and `pnpm -C vitest x` runs `vitest
+    x` inside `vitest/`. A `--filter`/`-F`/`--filter-prod` or
+    `-r`/`--recursive` selector (or `recursive`/`multi`/`m`) makes it run
+    a script only, never a binary.
+  - pnpm 12 reads each option's value as it does on the way to a script:
+    `pnpm --dir . vitest x` runs `vitest x`, `pnpm -C vitest x` runs `x`,
+    and a selector runs the binary in each selected package (`pnpm -r
+    vitest x`, `pnpm --filter a vitest x`).
+  `-w`/`--workspace-root` is a flag in both, and `x` is no command of
+  either (npm's and bun's `x` is `exec`; `pnpm x vitest` runs a binary
+  named `x`). Which branch pnpm takes also depends on the repository's
+  scripts, so the matcher reads the script, the binary as pnpm 12 reads
+  it and the binary as pnpm 11 reads it. Measured with the real pnpm
+  11.21 and 12.29 through real bash on argv-printing binaries; each
+  version's verdicts are pinned in
+  `tests/fixtures/forbid_runner_options.json`, and the installed pnpm,
+  when there is one, is re-measured against the matcher.
 
   *One runner, every spelling.* Since every orchestrator-side launch
   (CI parity, the provision recipe, coverage, settle-by-execution) is
@@ -31131,7 +31149,9 @@ Three layers follow, each derived from that one list:
   the run selects the root package. Round-6 review M1 found four ways a
   filter list selects it that the first reading missed, each measured
   with pnpm 11.21 in the same workspace and in one whose root lists
-  `@s/a` as a `workspace:*` devDependency:
+  `@s/a` as a `workspace:*` devDependency (every filter verdict here, the
+  first reading's and these, holds on pnpm 12.29 too: the live checks
+  re-run them against the installed pnpm):
   - `-w`/`--workspace-root` beside a filter adds the root: `pnpm -w
     --filter @s/a test` ran `a` and the root, wherever the flag stands
     (before the filter, after it, among `run`'s own options);

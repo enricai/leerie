@@ -27,7 +27,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import REAL_HOME
 
 FORBIDDEN = ["pnpm test"]
 
@@ -161,14 +160,16 @@ def test_matcher_agrees_with_the_real_package_managers(leerie, tmp_path):
     assert not wrong, wrong
 
 
-# --- pnpm's binary fallback reads no option values ---------------------------
-# (DESIGN §9 *pnpm's binary fallback reads no option values*.) The table
-# read `pnpm -C vitest x` as "directory `vitest`, binary `x`"; the real
-# pnpm 11.21 runs `vitest x` inside `vitest/`, and `pnpm --dir . vitest`
-# runs `.`. Ground truth: an argv-printing `vitest` in each package's
-# `node_modules/.bin` and in a directory named `vitest`, reached through
-# real bash. The verdicts are pinned in the fixture; the live check re-runs
-# them when pnpm is installed.
+# --- every version of pnpm's binary fallback is read --------------------------
+# (DESIGN §9 *Every version of a tool is read*.) pnpm 11.21 reads no option
+# value on the way to a binary (`pnpm -C vitest x` runs `vitest x` inside
+# `vitest/`, `pnpm --dir . vitest` runs `.`, `-r`/`--filter` run scripts
+# only); pnpm 12.29 reads them (`pnpm --dir . vitest x` runs `vitest x`) and
+# runs the binary per selected package. The matcher read pnpm 11 alone, so a
+# forbidden runner ran on pnpm 12 (#1239). Ground truth: an argv-printing
+# `vitest` in each package's `node_modules/.bin` and in a directory named
+# `vitest`, reached through real bash. Each major version's verdicts are
+# pinned in the fixture; the live check re-measures the installed pnpm.
 
 PNPM_FIXTURE = json.loads((Path(__file__).parent / "fixtures"
                            / "forbid_runner_options.json").read_text())[
@@ -217,39 +218,82 @@ def test_pnpm_value_table_keeps_its_value_options(leerie):
         "-r", "--recursive", "-F", "--filter", "--filter-prod"})
 
 
+def _ran_by_any_version(case: dict) -> list[list[str]]:
+    out: list[list[str]] = []
+    for ran in case["ran"].values():
+        out += [r["argv"] for r in ran if r["argv"] not in out]
+    return out
+
+
+def test_fixture_pins_both_pnpm_generations():
+    """The versions differ on the cases #1239 found: a fixture holding one
+    version alone is the defect again."""
+    by = {c["command"]: c["ran"] for c in PNPM_FIXTURE["cases"]}
+    assert set(by["pnpm --dir . vitest x"]) == {"11", "12"}
+    assert by["pnpm --dir . vitest x"]["11"] == []
+    assert by["pnpm --dir . vitest x"]["12"] == [
+        {"argv": ["vitest", "x"], "cwd": "."}]
+    assert by["pnpm -C vitest x"]["11"] == [
+        {"argv": ["vitest", "x"], "cwd": "vitest"}]
+    assert by["pnpm -C vitest x"]["12"] == []
+
+
 @pytest.mark.parametrize("case", PNPM_FIXTURE["cases"],
                          ids=[c["command"] for c in PNPM_FIXTURE["cases"]])
 def test_pnpm_binary_reading_matches_the_real_pnpm(leerie, case):
-    """Every argv the real pnpm ran is one the matcher reads, and the
-    matcher reads `vitest` as the binary only where pnpm ran it."""
+    """Every argv any measured pnpm ran is one the matcher reads, and the
+    matcher reads `vitest` as the binary only where some version ran it."""
+    ran = _ran_by_any_version(case)
     reads = leerie._forbidden_argvs(case["command"])
-    for r in case["ran"]:
-        assert r["argv"] in reads, (case, reads)
+    for argv in ran:
+        assert argv in reads, (case, reads)
     as_binary = [r for r in reads if r[:1] == ["vitest"]]
-    assert as_binary == [r["argv"] for r in case["ran"]], (case, reads)
+    assert sorted(as_binary) == sorted(ran), (case, reads)
     hit = bool(leerie._forbidden_command_hit(
         case["command"], [{"command": "vitest", "scope": "any"}]))
-    assert hit is bool(case["ran"]), case
+    assert hit is bool(ran), case
+
+
+@pytest.mark.parametrize("cmd,argv", [
+    ("pnpm --dir . vitest x", ["vitest", "x"]),
+    ("pnpm -C . vitest x", ["vitest", "x"]),
+    ("pnpm -C . -- vitest y", ["vitest", "y"]),
+    ("pnpm --dir packages/a vitest x", ["vitest", "x"]),
+    ("pnpm -r vitest x", ["vitest", "x"]),
+    ("pnpm --filter a vitest x", ["vitest", "x"]),
+    ("pnpm recursive vitest x", ["vitest", "x"]),
+    ("pnpm --reporter default vitest x", ["vitest", "x"])])
+def test_forbidden_vitest_through_pnpm_12_options_is_refused(
+        leerie, cmd, argv):
+    """pnpm 12 runs `argv` for each of these (the fixture's "12"
+    verdicts); a task that forbids vitest refuses them (#1239)."""
+    assert leerie._forbidden_command_hit(
+        cmd, [{"command": "vitest", "scope": "any"}])
+    assert argv in leerie._forbidden_argvs(cmd)
 
 
 @pytest.mark.skipif(shutil.which("pnpm") is None, reason="pnpm not installed")
-def test_pinned_pnpm_fallback_still_matches_the_real_pnpm(tmp_path):
-    """The pinned verdicts are pnpm's own: re-run them."""
+def test_pinned_pnpm_fallback_still_matches_the_real_pnpm(leerie, tmp_path):
+    """The installed pnpm, whatever its version, runs only argvs the matcher
+    reads; and when its major version is pinned, the pin is its own."""
     root = tmp_path / "ws"
     _pnpm_fallback_ws(root)
     log = tmp_path / "argv.log"
     env = {**os.environ, "ARGV_LOG": str(log), "WS_ROOT": str(root),
            "npm_config_update_notifier": "false", "CI": "1",
            "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
-    # The pnpm the fixture pins is the one corepack resolves with the user's
-    # cache; the session's own HOME has none, and corepack would fetch the
-    # newest pnpm instead (12.16.1 reads `pnpm --dir . vitest` otherwise).
-    corepack = Path(REAL_HOME) / ".cache" / "node" / "corepack"
-    if corepack.is_dir():
-        env["COREPACK_HOME"] = str(corepack)
-    drift = []
+    version = subprocess.run(
+        ["pnpm", "--version"], cwd=str(root), env=env, capture_output=True,
+        text=True, timeout=120, stdin=subprocess.DEVNULL,
+        check=True).stdout.strip()
+    major = version.split(".")[0]
+    unread, drift = [], []
     for case in PNPM_FIXTURE["cases"]:
         ran = _pnpm_ran(root, case["command"], log, env)
-        if ran != case["ran"]:
-            drift.append((case["command"], case["ran"], ran))
-    assert not drift, drift
+        reads = leerie._forbidden_argvs(case["command"])
+        unread += [(case["command"], r["argv"]) for r in ran
+                   if r["argv"] not in reads]
+        if major in case["ran"] and ran != case["ran"][major]:
+            drift.append((case["command"], case["ran"][major], ran))
+    assert not unread, (version, unread)
+    assert not drift, (version, drift)
