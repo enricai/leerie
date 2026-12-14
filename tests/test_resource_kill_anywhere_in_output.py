@@ -66,7 +66,7 @@ def _unmeasured_kill(ax: dict) -> tuple:
             ax.get("unmeasured_reason"))
 
 
-# ---- the baseline: `_measure_blt`'s measure_peak (`_run_contained`) path ----
+# ---- the baseline: `_measure_blt`'s `_run_contained` path ---------------
 
 def test_a_kill_followed_by_a_long_tail_is_no_verdict_at_the_baseline(
         leerie, tmp_path, monkeypatch):
@@ -111,7 +111,7 @@ def test_a_later_measurement_reads_the_kill_anywhere(leerie, tmp_path, cmd,
     axes = asyncio.run(leerie._measure_axes(
         str(tree), {"tests": cmd}, st, {"measurement_budget_floor_sec": 60, "measurement_budget_max_sec": 60},
         log_path=st.run_dir / "logs" / "m.log", verbosity="quiet",
-        memo=False, measure_peak=False))
+        memo=False))
     assert _unmeasured_kill(axes["tests"]) == want
 
 

@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import (_run, measured_tmp_files, pool_trees_at,
-                            relocate_into_run_repo)
+from tests.conftest import (_run, measured_tmp_files, peaks_here,
+                            pool_trees_at, relocate_into_run_repo)
 from tests.test_oom_naming import env  # noqa: F401  (pytest fixture)
 
 
@@ -248,7 +248,7 @@ def test_a_cgroup_kill_at_the_measured_ceiling_is_environment_limit(
         harness, monkeypatch):
     calls: list = []
     _killed_run(harness["leerie"], monkeypatch, calls)
-    harness["st"].data["blt_peak"] = {"memory_bytes": 1 << 30, "pids": 10}
+    harness["st"].data["blt_peak"] = peaks_here(harness["leerie"], 1 << 30, 10)
     res = _settle(harness, _sub(["pnpm", "run", "build"]),
                   worker_memory_max_bytes=5 << 30, worker_pids_max=4096)
     assert res["verdict"] == "environment_limit"
@@ -277,7 +277,7 @@ def test_only_build_test_commands_take_a_build_slot(harness, monkeypatch):
     slots: list = []
 
     @contextlib.asynccontextmanager
-    async def _slot(st, *, label):
+    async def _slot(st, *, label, cmd=None):
         slots.append(label)
         yield 0
     monkeypatch.setattr(leerie, "_build_class_slot", _slot)
@@ -428,7 +428,7 @@ def test_an_environment_limit_leaves_the_tree_as_found(harness, monkeypatch):
                 "contained": True, "oom_kill": 1, "pids_denied": 0,
                 "peak": None}
     monkeypatch.setattr(harness["leerie"], "_run_contained", _contained)
-    harness["st"].data["blt_peak"] = {"memory_bytes": 1 << 30, "pids": 10}
+    harness["st"].data["blt_peak"] = peaks_here(harness["leerie"], 1 << 30, 10)
     res = _settle(harness, _sub(["pnpm", "run", "build"]),
                   worker_memory_max_bytes=5 << 30, worker_pids_max=4096)
     assert res["verdict"] == "environment_limit"
@@ -471,3 +471,38 @@ def test_an_exception_leaves_the_tree_as_found(harness, monkeypatch):
         _settle(harness, _sub(_py("pass")))
     _assert_as_found(wt, readme)
     _assert_as_found(ran[0], readme)                        # the view
+
+
+def test_a_verify_build_claims_and_records_its_own_peak(harness, monkeypatch):
+    """A settle-by-execution build runs behind a throwaway-database wrapper
+    named per call; it claims and records under its own words, capped."""
+    import contextlib
+    leerie = harness["leerie"]
+    monkeypatch.setattr(leerie, "resolve_blt",
+                        lambda root: {"build": "pnpm run build"})
+    monkeypatch.setattr(leerie, "_test_db_argv",
+                        lambda st, tree, name: ["db-wrap", name, "--"])
+    claims: list = []
+
+    @contextlib.asynccontextmanager
+    async def _slot(st, *, label, cmd=None):
+        claims.append(cmd)
+        yield 0
+    monkeypatch.setattr(leerie, "_build_class_slot", _slot)
+    seen: list = []
+
+    async def _contained(argv, **kw):
+        seen.append((argv[:2], kw["measure"]))
+        return {"rc": 0, "tail": "", "timed_out": False, "contained": True,
+                "oom_kill": 0, "pids_denied": 0, "killed": False,
+                "peak": {"memory_bytes": 3 << 30, "pids": 77}}
+    monkeypatch.setattr(leerie, "_run_contained", _contained)
+    res = _settle(harness, _sub(["pnpm", "run", "build"]),
+                  worker_memory_max_bytes=5 << 30, worker_pids_max=4096)
+    assert res["verdict"] == "pass"
+    assert seen and seen[0][0][0] == "db-wrap" and seen[0][1] is True
+    assert claims == ["pnpm run build"] * len(seen)
+    peaks = leerie._host_peaks(harness["st"])
+    assert peaks["pnpm run build"] == {"memory_bytes": 3 << 30, "pids": 77,
+                                       "capped": True}
+    assert leerie._build_claim_peak(harness["st"], "pnpm run build") == 3 << 30

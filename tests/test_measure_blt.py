@@ -87,11 +87,11 @@ def test_timeout_is_unmeasured_with_typed_reason(leerie, streaming):
     assert ax["timeout_sec"] == 60
 
 
-def test_measure_peak_timeout_is_unmeasured_with_typed_reason(leerie, monkeypatch):
+def test_contained_timeout_is_unmeasured_with_typed_reason(leerie, monkeypatch):
     async def _fake(argv, **kw):
         return {"rc": None, "tail": "", "timed_out": True, "peak": None}
     monkeypatch.setattr(leerie, "_run_contained", _fake)
-    ax = _call(leerie, timeout=60.0, measure_peak=True, run_id="r")
+    ax = _call(leerie, timeout=60.0, run_id="r")
     assert (ax["ran"], ax["measured"], ax["passed"]) == (True, False, None)
     assert ax["unmeasured_reason"] == "timed_out"
     assert ax["timeout_sec"] == 60

@@ -1259,9 +1259,9 @@ STATE_FIELDS = (
     # type*): per-sid `{kind, resource?, status}` of the latest blocked or
     # failed implementer attempt, as `_route_blocker_kind` routed it.
     "blocker_kinds",
-    # The base-health baseline's measured build peak, the build-semaphore
-    # slot count sized from it, and the caps it raised (DESIGN §6 *The
-    # repo's own build peak*). Re-applied on resume.
+    # The peaks the run's commands measured, by command, on the host that
+    # measured them, and the caps they raised (DESIGN §6 *A peak is its
+    # command's, on the host that measured it*). Re-applied on resume there.
     "blt_peak",
     # Coverage re-drive (DESIGN §9 *Changed lines no test executes are
     # re-driven*): per-sid {rounds[], last, final, uncovered, open_gaps?,
@@ -59972,12 +59972,54 @@ def _host_build_budget(mem_total: int | None = None) -> int:
     return max(0, int(total) - _BUILD_SEM_RESERVE_BYTES)
 
 
-def _build_claim_peak(st: "State") -> int:
-    """The size of this run's build claims: its measured build peak, else
-    the measured-constant one."""
-    peak = int(((getattr(st, "data", None) or {}).get("blt_peak") or {})
-               .get("memory_bytes") or 0)
-    return peak if peak > 0 else _WORKER_BUILD_PEAK_BYTES
+def _host_identity() -> list[int]:
+    """This host as its peaks are recorded for: its `MemTotal` and the CPUs
+    this process may run on (DESIGN §6 *A peak is its command's, on the
+    host that measured it*)."""
+    return [int(_mem_total_bytes() or 0), len(_host_cpu_list())]
+
+
+def _host_peaks(st: "State") -> dict[str, dict]:
+    """The peaks the run's commands recorded on this host, by command; {}
+    when its record is another host's (or names none): a peak measured
+    elsewhere sizes nothing here."""
+    rec = (getattr(st, "data", None) or {}).get("blt_peak")
+    if not isinstance(rec, dict) or rec.get("host") != _host_identity():
+        return {}
+    cmds = rec.get("commands")
+    return cmds if isinstance(cmds, dict) else {}
+
+
+def _note_peak(st: "State", cmd: str, peak: dict | None, caps: dict, *,
+               capped: bool = False) -> None:
+    """Record `peak` (`{memory_bytes, pids}`) as `cmd`'s on this host,
+    keeping its largest, and apply this host's peaks to `caps`. `capped`: it
+    ran under the worker caps, so it sizes `cmd`'s claims only and raises no
+    cap. Replaces a record of another host."""
+    if not isinstance(peak, dict) or int(peak.get("memory_bytes") or 0) <= 0:
+        return
+    here = _host_peaks(st)
+    if not here:
+        st.data["blt_peak"] = {"host": _host_identity(), "commands": here}
+    old = here.get(cmd) or {}
+    here[cmd] = {
+        "memory_bytes": max(int(peak["memory_bytes"]),
+                            int(old.get("memory_bytes") or 0)),
+        "pids": max(int(peak.get("pids") or 0), int(old.get("pids") or 0)),
+        "capped": capped and old.get("capped", True)}
+    st.save()
+    _apply_blt_peak(st, caps)
+
+
+def _build_claim_peak(st: "State", cmd: str | None = None) -> int:
+    """The size of a claim on the host budget: `cmd`'s own peak on this
+    host, else the largest any command recorded here, else the
+    measured-constant build peak."""
+    here = _host_peaks(st)
+    own = int((here.get(cmd) or {}).get("memory_bytes") or 0) if cmd else 0
+    return own or max((int(p.get("memory_bytes") or 0)
+                       for p in here.values()),
+                      default=0) or _WORKER_BUILD_PEAK_BYTES
 
 
 def _host_shared_dir(st: "State") -> Path:
@@ -60386,7 +60428,7 @@ def _build_wake(d: Path) -> Iterator[asyncio.Event]:
 
 
 async def _acquire_build_slot(
-        st: "State", *, label: str,
+        st: "State", *, label: str, cmd: str | None = None,
         sleep: Callable[[float], Awaitable[None]] | None = None
         ) -> "_BuildClaim | None":
     """Block until this build's claim on the host budget is admitted, and
@@ -60394,7 +60436,7 @@ async def _acquire_build_slot(
     the semaphore is unusable here and the caller runs ungated — logged,
     never fatal (DESIGN §6 *A host-wide build semaphore*).
 
-    The claim is the run's build peak (`_build_claim_peak`) against one
+    The claim is `cmd`'s peak on this host (`_build_claim_peak`) against one
     budget every run reads alike (`_host_build_budget`), queued at its
     arrival, the first thing it does (`_make_build_claim`). It counts every
     holding claim and every queued one placed before it
@@ -60416,7 +60458,7 @@ async def _acquire_build_slot(
         # A caller with no run (a bare measurement in a test harness) has
         # no state root to fall back to.
         return None
-    peak = _build_claim_peak(st)
+    peak = _build_claim_peak(st, cmd)
     d = _build_sem_dir(st)
     try:
         if not d.is_dir():
@@ -60490,6 +60532,7 @@ async def _acquire_build_slot(
 
 @contextlib.asynccontextmanager
 async def _host_build_slot(st: "State", *, label: str,
+                           cmd: str | None = None,
                            take: bool = True) -> AsyncIterator[int | None]:
     """Hold this build's admitted claim on the host budget
     (`_acquire_build_slot`) for the body; yields how many claims it counted
@@ -60501,15 +60544,16 @@ async def _host_build_slot(st: "State", *, label: str,
     claim: _BuildClaim | None = None
     try:
         if take:
-            claim = await _acquire_build_slot(st, label=label)
+            claim = await _acquire_build_slot(st, label=label, cmd=cmd)
         yield claim.ahead if claim is not None else None
     finally:
         _release_build_claim(claim)
 
 
 @contextlib.asynccontextmanager
-async def _build_class_slot(st: "State", *,
-                            label: str) -> AsyncIterator[int | None]:
+async def _build_class_slot(st: "State", *, label: str,
+                            cmd: str | None = None
+                            ) -> AsyncIterator[int | None]:
     """Hold the run's execution lock shared and then one host build slot
     around a build/test command (DESIGN §6 *A host-wide build semaphore*,
     *Inside an evaluation every concurrency gate is already the holder's*).
@@ -60523,7 +60567,7 @@ async def _build_class_slot(st: "State", *,
         yield None
         return
     async with _exec_lock().shared(), \
-            _host_build_slot(st, label=label) as slot:
+            _host_build_slot(st, label=label, cmd=cmd) as slot:
         yield slot
 
 
@@ -60545,15 +60589,17 @@ def _is_blt_build_test_argv(argv: list[str], blt: dict[str, str]) -> bool:
 
 
 def _apply_blt_peak(st: "State", caps: dict) -> None:
-    """Raise this run's worker caps to the measured build peak (DESIGN §6
-    *The repo's own build peak*): memory to `max(ceiling, 1.25 x peak +
-    0.3 GiB)`, pids to `max(pids cap, ceil(1.5 x pids peak))`. Only ever
-    raises. Recorded into `blt_peak` so the applied values are visible."""
-    peak = st.data.get("blt_peak")
-    if not isinstance(peak, dict):
+    """Raise this run's worker caps to the largest uncapped peak recorded on
+    this host (DESIGN §6 *The repo's own build peak*, *A peak is its
+    command's, on the host that measured it*): memory to `max(ceiling, 1.25
+    x peak + 0.3 GiB)`, pids to `max(pids cap, ceil(1.5 x pids peak))`.
+    Only ever raises. Recorded into `blt_peak` so the applied values are
+    visible."""
+    own = [p for p in _host_peaks(st).values() if not p.get("capped")]
+    if not own:
         return
-    mem = int(peak.get("memory_bytes") or 0)
-    pids = int(peak.get("pids") or 0)
+    mem = max(int(p.get("memory_bytes") or 0) for p in own)
+    pids = max(int(p.get("pids") or 0) for p in own)
     changed = []
     cur_mem = caps.get("worker_memory_max_bytes")
     if mem > 0 and cur_mem is not None:
@@ -60568,44 +60614,19 @@ def _apply_blt_peak(st: "State", caps: dict) -> None:
         if want_pids > int(cur_pids):
             caps["worker_pids_max"] = want_pids
             changed.append(f"pids {int(cur_pids)} -> {want_pids}")
-    peak["worker_memory_max_bytes"] = caps.get("worker_memory_max_bytes")
-    peak["worker_pids_max"] = caps.get("worker_pids_max")
+    rec = st.data["blt_peak"]
+    rec["worker_memory_max_bytes"] = caps.get("worker_memory_max_bytes")
+    rec["worker_pids_max"] = caps.get("worker_pids_max")
     st.save()
     if changed:
         log(f"  worker caps raised to the measured build peak "
             f"({mem / _GIB:.2f} GiB, {pids} pids): {'; '.join(changed)}")
 
 
-def _record_blt_peak(st: "State", axes: dict[str, dict], caps: dict) -> None:
-    """Persist the largest measured peak across `axes` as `blt_peak` — the
-    size of every host build claim the run makes — and apply it to
-    `caps`."""
-    best: tuple[str, dict] | None = None
-    for axis, res in axes.items():
-        pk = res.get("peak") if isinstance(res, dict) else None
-        if not isinstance(pk, dict) or int(pk.get("memory_bytes") or 0) <= 0:
-            continue
-        if best is None or int(pk["memory_bytes"]) > int(
-                best[1]["memory_bytes"]):
-            best = (axis, pk)
-    if best is None:
-        return
-    pids = max(int(r["peak"].get("pids") or 0) for r in axes.values()
-               if isinstance(r, dict) and isinstance(r.get("peak"), dict))
-    st.data["blt_peak"] = {
-        "memory_bytes": int(best[1]["memory_bytes"]),
-        "pids": pids,
-        "axis": best[0],
-    }
-    st.save()
-    _apply_blt_peak(st, caps)
-
-
 async def _measure_blt(axis: str, cmd: str, tree: str, *,
                        grants: WorkerGrants, timeout: float,
                        log_path: Path, verbosity: str,
                        label_prefix: str = "baseline",
-                       measure_peak: bool = False,
                        run_id: str | None = None,
                        forbidden: list[str | dict],
                        report: dict | None = None,
@@ -60628,9 +60649,9 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
     a `-lc` invocation reports `command not found` for a runner that
     resolves fine under `-c`.
 
-    `measure_peak`: run the command in its own uncapped broker cgroup and
-    record its `memory.peak` / `pids.peak` as `peak` (DESIGN §6 *The repo's
-    own build peak*) — absent when containment is off or no peak could be
+    It runs in its own uncapped broker cgroup, whose `memory.peak` /
+    `pids.peak` the result carries as `peak` (DESIGN §6 *The repo's own
+    build peak*) — absent when containment is off or no peak could be
     read.
 
     `forbidden` (the task's forbidden commands, `_forbidden_specs`): a
@@ -60683,7 +60704,7 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
                 run_id=run_id, memory_max_bytes=0, pids_max=0,
                 timeout=timeout, log_path=log_path,
                 label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
-                measure=measure_peak, env=env, kill_lines=kill_lines,
+                measure=True, env=env, kill_lines=kill_lines,
                 reads_of=str(tree) if reads_into is not None else None,
                 reads_into=reads_into)
         peak = ran["peak"]
@@ -63340,7 +63361,6 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         log_prefix: str = "base-baseline",
                         memo: bool = True,
                         failing_ids_axes: frozenset[str] | set[str] = frozenset(),
-                        measure_peak: bool = False,
                         carry: bool = False,
                         near_of: str | None = None,
                         near_named: Iterable[str] = (),
@@ -63405,9 +63425,10 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     no measurement*), and is never stored either.
 
     A build or test axis (`_BUILD_CLASS_AXES`) holds a host build slot
-    around its command (DESIGN §6 *A host-wide build semaphore*).
-    `measure_peak` runs each command in an uncapped measurement cgroup and
-    records its `peak` (the base-health baseline).
+    sized by its whole command's peak around its command (DESIGN §6 *A
+    host-wide build semaphore*), and every measured `peak` is recorded under
+    that command for this host (`_note_peak`, *A peak is its command's, on
+    the host that measured it*).
 
     Each axis runs in the environment the repository's CI gives the axis's
     command (`_ci_axis_env`, DESIGN §9 *An axis command runs in the
@@ -63670,7 +63691,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                     await _ci_prepare(Path(tree), [check], st, caps,
                                       f"{label_prefix}-{axis}")
                 async with (_build_class_slot(
-                        st, label=f"{label_prefix}-{axis}")
+                        st, label=f"{label_prefix}-{axis}", cmd=whole_cmd)
                             if axis in _BUILD_CLASS_AXES
                             else contextlib.nullcontext()):
                     res = await _measure_blt(
@@ -63678,10 +63699,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         grants=await _off_loop(_measurement_grants, st, tree),
                         timeout=budget,
                         log_path=log_path, verbosity=verbosity,
-                        label_prefix=label_prefix, measure_peak=measure_peak,
+                        label_prefix=label_prefix,
                         run_id=getattr(st, "run_id", None),
                         forbidden=forbidden, report=request, ci_env=ci_env,
                         reads_into=run_reads)
+        _note_peak(st, whole_cmd, res.get("peak"), caps)
         # An axis that asked for no failing IDs keeps its result as it was:
         # its report serves the case record only.
         cases = _read_axis_report(
@@ -65145,7 +65167,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
                                     report_into=got, written_into=wrote)
                     else:
                         async with _build_class_slot(st,
-                                                     label=f"{label}-ids"):
+                                                     label=f"{label}-ids",
+                                                     cmd=cmd):
                             with _command_purpose("failing_ids"):
                                 rc, _tail = await _run_streaming(
                                     argv, grants=grants, cwd=str(tree), env=env,
@@ -67038,11 +67061,7 @@ async def _capture_conformance_baseline(
         st, caps,
         log_path=log_path, verbosity=verbosity,
         label_prefix="baseline", log_prefix="base-baseline",
-        failing_ids_axes={"tests"}, measure_peak=True)
-    # Size the worker caps and the host build semaphore from what this
-    # repo's own commands measured (DESIGN §6 *The repo's own build peak*),
-    # before any implementer spawns.
-    _record_blt_peak(st, axes, caps)
+        failing_ids_axes={"tests"})
 
     baseline = {"axes": axes, "sha": base_sha}
     record = _save_baseline(st, baseline)
@@ -67837,6 +67856,9 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
         log(f"  ci parity: {label} not run — {e}")
         out["skipped"] = "forbidden_by_task"
         return out
+    # The check's own words name its peak, before a database wrapper whose
+    # name is this run's label.
+    key = shlex.join(argv)
     if _ci_requires_db(rec):
         # Its own throwaway database, inside its own confinement: the
         # wrapper exports DATABASE_URL over the check's own env, whose
@@ -67844,7 +67866,7 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
         # starts is ever unconfined*).
         argv = await _off_loop(_test_db_argv, st, tree, f"ci-{label}") + argv
     try:
-        async with _build_class_slot(st, label=f"ci {label}"):
+        async with _build_class_slot(st, label=f"ci {label}", cmd=key):
             with _command_purpose("ci_parity"):
                 run = await _run_contained(
                     argv, grants=await _off_loop(_measurement_grants,
@@ -67853,7 +67875,9 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                     memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
                     pids_max=int(caps.get("worker_pids_max") or 0),
                     timeout=max(1.0, timeout), log_path=log_path,
-                    label=f"ci {label}: {shlex.join(argv)}", env=env)
+                    label=f"ci {label}: {shlex.join(argv)}", env=env,
+                    measure=True)
+        _note_peak(st, key, run.get("peak"), caps, capped=True)
         out["rc"], out["timed_out"] = run["rc"], run["timed_out"]
         out["killed"] = run.get("killed")
     except OSError as e:
@@ -116533,7 +116557,8 @@ async def _cov_contained(argv: list[str] | str, *, tree: Path, st: "State",
     try:
         async with _leaves_tree_as_found(root, f"coverage {tag}",
                                          f"coverage {sid}"), \
-                _build_class_slot(st, label=f"coverage {sid} {tag}"):
+                _build_class_slot(st, label=f"coverage {sid} {tag}",
+                                  cmd=shlex.join(argv)):
             with _command_purpose("coverage"):
                 run = await _run_contained(
                     argv, grants=await _off_loop(_measurement_grants,
@@ -116543,7 +116568,8 @@ async def _cov_contained(argv: list[str] | str, *, tree: Path, st: "State",
                     memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
                     pids_max=int(caps.get("worker_pids_max") or 0),
                     timeout=max(1.0, timeout), log_path=log_path,
-                    label=f"coverage {sid} {tag}", env=env)
+                    label=f"coverage {sid} {tag}", env=env, measure=True)
+        _note_peak(st, shlex.join(argv), run.get("peak"), caps, capped=True)
         out.update(rc=run["rc"], timed_out=run["timed_out"],
                    tail=run.get("tail") or "")
     except OSError as e:
@@ -117457,9 +117483,10 @@ def _every_criterion_has_argv(subtask: dict) -> bool:
 
 
 def _at_measured_ceiling(st: "State") -> bool:
-    """Whether this run's caps were raised to a measured build peak — past
-    which a cgroup kill is an environment limit, not a worker mistake."""
-    return isinstance(st.data.get("blt_peak"), dict)
+    """Whether this run's caps were raised to a peak a measurement recorded
+    on this host (`_host_peaks`) — past which a cgroup kill is an
+    environment limit, not a worker mistake."""
+    return any(not p.get("capped") for p in _host_peaks(st).values())
 
 
 # One settle at a time measures a command on a commit (DESIGN §8 *A settle's
@@ -117608,6 +117635,7 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         # upstream, and it is still never run.
         argv = _blt_shell_argv(argv, forbidden)
         slot = _is_blt_build_test_argv(argv, blt)
+        key = shlex.join(argv)
         # Each run its own throwaway database on a Prisma/PostgreSQL
         # repository, as every other run of the repository's tests gets
         # (DESIGN §9 *A verify command gets the database a test needs*):
@@ -117616,15 +117644,18 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
         argv = await _off_loop(_test_db_argv,
                                st, worktree, f"settle-exec-{sid}-{seq}") + argv
         try:
-            async with (_build_class_slot(st, label=label) if slot
+            async with (_build_class_slot(st, label=label, cmd=key) if slot
                         else contextlib.nullcontext()):
                 with _command_purpose("verify"):
-                    return await _run_contained(
+                    run = await _run_contained(
                         argv, grants=grants, cwd=worktree,
                         name=f"exec-{name_sid}-{seq}",
                         run_id=st.run_id, memory_max_bytes=mem, pids_max=pids,
                         timeout=max(1.0, limit), log_path=log_path, label=label,
-                        env=env)
+                        env=env, measure=slot)
+            if slot:
+                _note_peak(st, key, run.get("peak"), caps, capped=True)
+            return run
         except OSError as e:
             # Not runnable at all (a missing executable): a real failure.
             return {"rc": None, "tail": f"{type(e).__name__}: {e}",

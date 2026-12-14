@@ -12778,8 +12778,33 @@ stand in). From the largest peak the run raises the per-worker ceiling to
 build peaking at 17.81 GiB / 2852 PIDs: a 22.56 GiB / 4278-PID ceiling ran
 every build to completion with no OOM (6 of 6 under the semaphore below,
 and the rootful capped run: peak 13.9 GiB, 2767 PIDs), where the
-constant-derived 9.85 GiB ceiling sat 8 GiB below the measured peak. The
-peak is persisted, so a resumed run re-applies it.
+constant-derived 9.85 GiB ceiling sat 8 GiB below the measured peak.
+
+**A peak is its command's, on the host that measured it.** A peak says
+what one command took on one host: a build that starts a worker per CPU
+peaks lower on a smaller host, and a lint peaks far below the build. So
+every command leerie runs in a cgroup of its own and claims a slot for — an
+axis measurement, a merge check, a coverage run, a verify command — reads
+its cgroup's peak and records it under its command (an axis's whole
+command, before a test selection narrows it; the others' own words, before
+any throwaway-database wrapper), for this host (its `MemTotal` and its CPU
+count), keeping the largest. A claimant with no cgroup of its own (a
+failing-IDs report run, a held-out evaluation) records nothing and claims
+by lookup. Records
+of another host are dropped the moment a peak is recorded here, and never
+read: a run resumed on another host sizes nothing from what the first
+measured, and measures again as its commands run. Only a measurement's
+peak, uncapped, raises the ceiling above; a command run under the worker
+ceiling records its peak for its own claims only, since a command pressed
+against the ceiling would otherwise raise it by its own factor every time
+it ran. The records are persisted, so a run resumed on the same host
+re-applies them. *Designed 2026-12-14 (#1213):* one figure, the largest
+axis of the base-health baseline, measured once on the run's first host,
+sized every claim the run made — lints included — and the ceiling, on
+every host it resumed on; five runs moved from a 16-vCPU host to a 6-vCPU,
+15 GiB one each claimed 11.9 GiB of an 11.6 GiB budget for every command,
+so the host ran one command at a time (a 2.0 GiB `knip` waited 66 minutes
+with 5 GB free), and the worker ceiling stood at 16.2 GB, above the host.
 
 **A host-wide build semaphore, not admission by free memory.** Two runs
 each admitting three such builds at once took the host to global reclaim
@@ -12812,9 +12837,11 @@ is the host build slot the rules above speak of.
   the budget to 179 % of the real one), and one that has ramped is
   counted as held and again as memory gone, so builds waited with the
   budget free (judged attempts on #504).
-- *Each build claims its own peak.* A claim's size is its run's measured
-  build peak (*The repo's own build peak*), or the measured-constant build
-  peak before one is known. A claim is admitted when the claims ahead of
+- *Each command claims its own peak.* A claim's size is the peak its own
+  command recorded on this host (*A peak is its command's, on the host that
+  measured it*); a command with none yet, or a claim that is no single
+  command (a held-out evaluation), claims the largest peak any command
+  recorded on this host, and before any, the measured-constant build peak. A claim is admitted when the claims ahead of
   it in line and its own peak fit the budget, or when none is ahead of it:
   a build larger than the whole budget still runs, alone, rather than
   deadlocking. So the admitted claims' peaks never sum past the budget,
@@ -12933,7 +12960,8 @@ it, since only the orchestrator takes a slot. Where no such mount exists (Fly, E
 machine) the slots live under the state root, which is host-wide there.
 
 **At the measured ceiling, a resource kill is an environment limit.** Once
-the ceiling is the measured one, a worker OOM-killed or PID-exhausted
+the ceiling is the measured one — raised from a measurement's peak on this
+host, never from one another host measured — a worker OOM-killed or PID-exhausted
 inside its cgroup is not a worker mistake a fresh attempt fixes; it is
 typed `environment_limit`, retried in place once, and then settled
 `unconverged` (§13 *One re-drive budget per subtask*), as is a
