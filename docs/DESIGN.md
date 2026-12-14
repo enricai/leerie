@@ -34953,9 +34953,12 @@ progress — without the channel that does not exist:
    case routes through the corrective-retry path (see §13 caps) and is
    bounded by the `failed_retries` cap rather than the handoff-chain cap.
 
-A lower auto-compaction threshold on the underlying CLI can be set as an
-independent backstop, but it is a parallel safeguard, not the mechanism — the
-handoff design stands on its own.
+The handoff design stands on its own: leerie sets no auto-compaction
+threshold on the underlying CLI and passes none on — the container
+receives only `LEERIE_*` from the host's environment, and the operator's
+settings reach a worker with their `env` cut to the endpoint, credentials
+and model mapping (§6 *The CLI reads no settings file*) — so no host
+setting of the CLI's own reaches a run worker.
 
 ### Where coordination artifacts live
 
@@ -37419,7 +37422,7 @@ is deliberate and is justified in the section named.
 | Reassess criteria if strong evidence | §9 | The implementer updates the criteria file freely as understanding evolves; no lock, no proposal channel. |
 | Fully automated, no questions | §11 | Default zero questions; the derive-or-research filter defines the only exception. |
 | Gather information from the codebase | §11 | Codebase first, research second, user only for genuine intent. |
-| Compact context at 70% | §10 | Replaced by orchestrator-driven handoff — no channel exists to trigger self-compaction. A lower auto-compaction threshold is an optional backstop only. |
+| Compact context at 70% | §10 | Replaced by orchestrator-driven handoff — no channel exists to trigger self-compaction, and leerie sets no auto-compaction threshold. |
 | (implicit) bounded cost | §13 | A hard cap on total workers; the original bounded every inner loop but not total fan-out. |
 | (extension) multi-repo coordination | §6 *The workspace* | Not in the original specification, which was scoped to one repository. The workspace is a deliberate extension beyond that scope: one run over N writable peer repos. It supersedes run groups, whose reasoning §20 keeps. |
 

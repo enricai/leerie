@@ -10268,10 +10268,8 @@ CACHE_MOUNTS=(
 # Fly Machine. It is only resolved when REMOTE=true so the local path
 # does not pay the version-lookup cost.
 resolve_fly_image_tag() {
-  local fly_app region version tag
+  local fly_app version tag
   fly_app="$LEERIE_FLY_APP"
-  # shellcheck disable=SC2034
-  region="${FLY_REGION:-iad}"
   version="$LEERIE_VERSION"
   tag="registry.fly.io/$fly_app:$version"
   # Allow the caller to override the full tag via env.

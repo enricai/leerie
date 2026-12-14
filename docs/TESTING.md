@@ -285,6 +285,19 @@ override is `LEERIE_STATE_DIR`, **not** `LEERIE_STATE_HOST_DIR` — setting
 the latter silently resolves to the real `~/.leerie/...` and the test
 asserts nothing.
 
+The Fly **region** is pinned by `tests/test_documented_env_vars_have_a_reader.py`
+(#1190): `provision_machine` against a recording `flyctl` sends
+`LEERIE_REGION`'s value as `--region` to both `volumes create` and
+`machine run`, `iad` when it is unset, and `iad` when only `FLY_REGION` is
+set (the inputs disagree, so a read of the old name cannot pass). The same
+file holds the class guard: every variable IMPLEMENTATION §2½'s environment
+table names has a reader in shipped code — a non-docstring Python string
+equal to the name or an identifier, or a non-comment line elsewhere. On
+the commit before it, that guard named `LEERIE_REGION` (its readers were
+deleted with the chain coordinator, its doc row kept) and
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (documented as worker advice the launcher
+never forwards).
+
 The local per-repo image surface — `resolve_repo_image_tag`, `build_repo_image`, and `ensure_base_in_worker_ns`
 (copies the base from leerie's containerd namespace into the one BuildKit's
 worker reads, `default` in the harness's `buildctl` stub, before the derived
