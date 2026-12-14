@@ -8497,6 +8497,17 @@ pytest command, `claude_p` stubbed and the host PSI pinned quiet:
   (the plugin written); per-case statuses from the real C9 bench reports of
   every runner (`tests/fixtures/runner_reports/`); a go package that never
   built is a load error; B*'s JUnit IDs keep their shape.
+- **Node's runner (#1217).** `tests/test_node_test_runner_report.py`: the
+  `node` report request is `NODE_OPTIONS` with the prior value kept and the
+  path quoted, the command as written, none beside an axis's output; a
+  runner a `node` command starts by name stays that runner; node 24's
+  report reads each case as its suites' names and its own (never
+  `classname`), a file that never loaded as a load error and a file that
+  failed after its cases ran as a failed case; real `node --test` writes the
+  report leerie reads, and the real `_capture_failing_test_ids` (confined)
+  returns its failing IDs, the falsifier finding a nested case by name;
+  `_FALSIFIER_RUNNER_VERBS` equals the read runners and launchers (both
+  directions); a bare `node --test` infers `node --test {test_files}`.
 - **N1-L.** Sets are written when the audit said not applicable (no contract
   in the payload), none when no audit ran; no scoped runner is a loud typed
   skip; `applicable: false` needs three agreeing samples, a crashed sample
