@@ -238,7 +238,8 @@ def test_memoised_confirm_is_identical_and_skips_the_settled_file(
     work_2 = sum(len(c["files"]) for c in base_calls)
     assert work_1 > 0
     assert work_2 == 0
-    assert leerie._base_rerun_served(st, key, [regressed], {}) is not None
+    assert leerie._base_rerun_served(st, key, [regressed], {}) == \
+        {regressed: "p"}
 
 
 @needs_landlock

@@ -33698,11 +33698,23 @@ per candidate, under the same key as the memo above (base commit, test
 command, substitutions, base-form removals): failed, passed, or absent from
 the report. A rerun with no verdict, one the budget cut, and a base whose
 install failed keep nothing, since none of them is a measurement. A later
-confirm serves a base rerun from this history instead of running it when
-every candidate it would rerun has a history that **agrees** (one status
+confirm serves a candidate's base rerun from this history instead of
+running it when that candidate has a history that **agrees** (one status
 across every kept rerun) and still has a kept rerun this confirm has not
-used. Each kept rerun is used at most once per confirm. When any candidate is
-short, the base side really reruns, and that rerun is kept too.
+used. Each kept rerun is used at most once per confirm. The history is kept
+per candidate, so it answers per candidate, whatever set the candidate is
+asked in: a rerun reruns only the files of the candidates it cannot serve,
+and the served candidates' kept statuses join what those files report. A
+served candidate whose file reruns anyway for another candidate takes that
+fresh measurement instead, and a candidate with no known file reruns the
+side's whole set, as there is no smaller rerun that measures it. Each real
+rerun is kept for the candidates it measured, never for the served ones.
+Before this, one candidate short of a history reran every file of the pass,
+including the files whose every candidate the history already answered: a
+confirm that asked the same cases as an earlier one on the same tree plus
+one new case reran all of them `k` times again (#1202, about 7½ minutes of
+one confirm; the same class as #946, a memo answering only the set it was
+written for).
 
 The final side is kept the same way. A final tree is as immutable as a base
 commit: what a final rerun measures is the committed tree the run's branch

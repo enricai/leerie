@@ -11118,10 +11118,10 @@ than re-running once.
   (DESIGN §9 *Which failures are new*, #563): its file list is kept to
   `_paths_present_at(_run_repo(st), base_sha, files)` plus the `replace`
   targets, minus `remove_base`. When files were named and none is present,
-  the base rerun runs nothing and returns an empty `_SideResult` (every
-  candidate absent), neither recorded in `base_rerun_memo` nor counted in
-  `consumed`; when `_paths_present_at` returns None, that rerun has no
-  verdict (None). `_paths_present_at(repo, sha, paths) -> set[str] | None`
+  the base rerun runs nothing and every candidate it would have measured is
+  absent (a served one keeps its kept status), neither recorded in
+  `base_rerun_memo` nor counted in `consumed`; when `_paths_present_at`
+  returns None, that rerun has no verdict (None). `_paths_present_at(repo, sha, paths) -> set[str] | None`
   is the subset of the repo-relative `paths` (files or directories) that
   name an entry of commit `sha`'s tree (`git --literal-pathspecs ls-tree -r
   -t -z --name-only --full-tree sha -- paths`, `-t` so a directory is
@@ -11165,25 +11165,34 @@ than re-running once.
   Each base rerun is kept, too (DESIGN §9 *A base rerun's outcome is kept,
   and a history that agrees is reused*). Under the same `memo_key`, the base
   runner first calls `_base_rerun_served(st, memo_key, cands, consumed) ->
-  _SideResult | None`. That gives a served rerun when every candidate of the
-  pass has a history in `state.data["base_rerun_memo"]` whose statuses all
-  agree and with more entries than `consumed[cid]`; each served candidate's
-  `consumed` goes up by one. Otherwise it reruns for real. A rerun with a
-  report (`_capture_failing_test_ids` not None) is appended by
-  `_record_base_rerun(st, memo_key, cands, result)` as `"f"` (failed), `"p"`
-  (passed) or `"a"` (absent from the report), and each candidate's
-  `consumed` goes up by one. `consumed` is one dict per `_confirm_against_base`
+  dict[str, str]`: each candidate whose history in
+  `state.data["base_rerun_memo"]` agrees (one status) and has more entries
+  than `consumed[cid]`, mapped to that status (`"f"`, `"p"` or `"a"`); it
+  consumes nothing. The runner then reruns only the files of the candidates
+  it does not serve (`id_files[cid]`), keeping a served candidate's status
+  only while its file does not rerun; when an unserved candidate has no
+  file, or its file is not among the pass's files (or the pass runs every
+  file), the whole pass reruns and nothing is served. With every candidate
+  served nothing runs. A rerun with a report (`_capture_failing_test_ids`
+  not None) is appended by `_record_base_rerun(st, memo_key, measured,
+  result, consumed)` for the candidates it measured only, as `"f"` (failed),
+  `"p"` (passed) or `"a"` (absent from the report), each one's `consumed`
+  going up by one; the served candidates' `consumed` goes up by one when the
+  side returns, and their statuses replace whatever the rerun reported for
+  them (`failing`/`passed` of the returned `_SideResult`). A side that
+  returns no result consumes nothing. `consumed` is one dict per
+  `_confirm_against_base`
   call, shared by every sized pass and resume, so no kept rerun serves one
   confirm twice. The final side is kept the same way (DESIGN §9 *A base
   rerun's outcome is kept*, the final-side paragraph): with
   `final_sha = await _view_tree_sha(st, final_tree)` (the committed tree
   the final reruns measure) and `final_key =
   _final_rerun_memo_key(final_sha, cmd, replace, remove_final)`, the final
-  runner first calls `_base_rerun_served(st, final_key, cands,
-  consumed_final, field="final_rerun_memo")`, and each real final rerun with
-  a report is appended by `_record_base_rerun(st, final_key, cands, result,
-  field="final_rerun_memo")`, `consumed_final` being the final side's own
-  per-call count. No `final_sha` (git cannot say) keeps and serves nothing
+  runner serves through `_base_rerun_served(st, final_key, cands,
+  consumed_final, field="final_rerun_memo")` and keeps through
+  `_record_base_rerun(st, final_key, measured, result, consumed_final,
+  field="final_rerun_memo")` the same way, `consumed_final` being the final
+  side's own per-call count. No `final_sha` (git cannot say) keeps and serves nothing
   on the final side. Before any of that the verdict memo is read (DESIGN §9
   *A B\* question already answered is not asked again*): `verdict_key =
   _bstar_verdict_memo_key(base_sha, final_sha, cmd, replace, remove_base,
@@ -22093,7 +22102,7 @@ command line overrides it.
 | `answered_suspects` | dict[str, dict] \| absent | every suspect a complete discovery answered (DESIGN §9 *Discovery reruns what the run saw fail*, #926): `{id: {file, commit, label, repeats_run}}` — its file rerun every required repeat with the ID failing in none. Written by `_answer_suspects`; the latest answer per ID. Absent until a discovery answers one. |
 | `observed_failures` | dict[str, str \| None] \| absent | every test ID a final-side measurement of a run tree failed that its base did not and no B\* verdict settled (`{id: file}`): a failing-test-ID diff's or a ratchet round's candidates and discovery finds the confirm left neither `new` nor `pre_existing` (`_record_observed_failures`), less every ID a complete discovery has answered since (`_answer_suspects`). `_discovery_suspects` reads it: discovery reruns only the coupled files holding one with no verdict (DESIGN §9 *Discovery reruns what the run saw fail*). Absent until a measurement fails such an ID. |
 | `base_pre_existing_memo` | dict[str, list[str]] | run-level memo of the B\* `pre_existing` determination (DESIGN §9 *A settled base verdict is reused, never recomputed*): `{memo_key: [test-id, …]}`, `memo_key` the hex SHA-256 of `(base_sha, cmd, replace, remove_base)` (`_base_verdict_memo_key`). Written by `_record_base_verdict` from each `_confirm_against_base` verdict's `pre_existing` set; read by the same function before dispatch (`_base_verdict_cached`) to skip a candidate's base and final reruns, and to skip building the base worktree entirely when every candidate is already settled. Absent on a run saved before the memo existed — then every confirm recomputes as before. |
-| `base_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* base reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*): `{memo_key: {test-id: "fpa…"}}`, one character per base rerun that produced a report, in order (`f` failed, `p` passed, `a` absent from the report), `memo_key` as for `base_pre_existing_memo`. Appended by `_record_base_rerun` for the candidates of each real base rerun in `_confirm_against_base`; read by `_base_rerun_served`, which serves a base rerun only from histories that agree. A rerun with no verdict, a budget-cut rerun and a failed install append nothing. Absent until a base rerun is kept. |
+| `base_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* base reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*): `{memo_key: {test-id: "fpa…"}}`, one character per base rerun that produced a report, in order (`f` failed, `p` passed, `a` absent from the report), `memo_key` as for `base_pre_existing_memo`. Appended by `_record_base_rerun` for the candidates of each real base rerun in `_confirm_against_base`; read by `_base_rerun_served`, which serves each candidate whose history agrees, so a base rerun reruns only the files of the candidates it cannot serve. A rerun with no verdict, a budget-cut rerun and a failed install append nothing. Absent until a base rerun is kept. |
 | `final_rerun_memo` | dict[str, dict[str, str]] | run-level history of B\* final reruns (DESIGN §9 *A base rerun's outcome is kept, and a history that agrees is reused*, the final-side paragraph): `{final_key: {test-id: "fpa…"}}`, as `base_rerun_memo`, `final_key` = `_final_rerun_memo_key(final_tree_sha, cmd, replace, remove_final)`. Appended by `_record_base_rerun(field="final_rerun_memo")` for the candidates of each real final rerun in `_confirm_against_base`; read by `_base_rerun_served(field="final_rerun_memo")`. Absent until a final rerun is kept. |
 | `bstar_verdict_memo` | dict[str, dict[str, dict]] | run-level memo of complete B\* verdicts (DESIGN §9 *A B\* question already answered is not asked again*): `{verdict_key: {test-id: {"verdict": "new"\|"pre_existing"\|"resource_affected", "per_id": {final_failed, base_failed, final_runs, base_runs}, "messages": [str]}}}` (`messages` empty but for a `resource_affected` verdict), `verdict_key` = `_bstar_verdict_memo_key(base_sha, final_tree_sha, cmd, replace, remove_base, remove_final)`. Written by `_record_kept_verdicts` only for a candidate with `k` finished pairs, every rerun with a report; read by `_kept_verdicts` in `_confirm_against_base`. Absent until a verdict is kept. |
 | `judge_unreadable` | dict[str, dict] \| absent | the required items a delivery-judge read left `unknown` because its samples could not inspect them, that the verifiability classifier typed `execution` and code does not settle (DESIGN §8 *An item that needs execution the judge is not granted is asked of it once*): `{item_index: {sha}}`, `sha` the commit first so read. Written by `_delivery_judge_unmet` after a read; `_record_judge_unreadable` writes it (typing the unread items with `_ratchet_verifiability`, cached); every later read routes each such item straight to `unread` — detail `{not_inspected: true, samples: 0, unreadable_since: sha}`, `routing["not_inspected"]`, the `JUDGE_UNINSPECTED_GAP_SOURCE` entry — with no judge call. Absent until such an item is left unread. |
