@@ -60814,8 +60814,8 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
     the command runs confined to.
 
     `report` (`_axis_report_request`): what actually runs is its `run_cmd`,
-    `cmd` with a structured report asked for beside its output, in its
-    `env`. The verdict is that same run's, and the result still names `cmd`
+    `cmd` with its runner's structured report asked for, in its `env`. The
+    verdict is that same run's, and the result still names `cmd`
     (DESIGN §9 *Which failures are new*).
 
     `ci_env` (`_ci_axis_env` of the axis): the variables
@@ -63138,7 +63138,7 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
         return None
     own = _measure_dir(st, tree)
     report = own / "reports" / f"{label}-axis-{uuid.uuid4().hex[:8]}"
-    spec = _acceptance_report_spec(resolved, report, beside_output=True,
+    spec = _acceptance_report_spec(resolved, report,
                                    base_env=_with_ci_env(None, ci_env or {}))
     if spec is None:
         return None
@@ -63577,9 +63577,10 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     For an axis in `failing_ids_axes` a measured result also carries
     `failing_ids` / `failing_id_files` (DESIGN §9 *Which failures are new*):
     `[]` when it passed, read from the report the same run wrote
-    (`_axis_report_request`), or, for a runner that cannot write one beside
-    its output, captured by a report run (`_capture_failing_test_ids`) when
-    it failed; absent when no report could be read. A memo hit on a failed
+    (`_axis_report_request`), or, for a command that run could not ask
+    (`_axis_report_request` None), captured by a declared report run
+    (`_attach_failing_ids`) when it failed; absent when no report could be
+    read. A memo hit on a failed
     axis without them captures them.
 
     `carry`, for a tree that ships: `tests` runs only what changed since its
@@ -63870,7 +63871,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 "summary": f"not run: {not_first}"}
             log(f"  {log_prefix}: tests not run — {not_first}")
             continue
-        # Every test run asks for its report beside its output, so each
+        # Every test run asks for its report in the run itself, so each
         # case's status is kept for the tree (DESIGN §8 *A test file's run
         # on a tree is one measurement of its cases, whoever ran it*); a
         # merge check's own job runs its argv exactly.
@@ -66951,15 +66952,19 @@ async def _attach_failing_ids(res: dict, tree: str, cmd: str, st: "State",
     place; True when it did. A passing axis has none; a failed one needs a
     report run, under `timeout`, the budget of the axis run it repeats
     (`_measurement_budget`); an unmeasured or timed-out one gets nothing (no
-    verdict, so no IDs either)."""
+    verdict, so no IDs either). The report run repeats a command already
+    measured on this tree, so it is a declared re-run (`report_run`): one
+    the verdict's run could not carry (DESIGN §9 *Which failures are
+    new*)."""
     if not res.get("ran") or not res.get("measured"):
         return False
     if res.get("passed"):
         res["failing_ids"], res["failing_id_files"] = [], {}
         return True
-    got = await _capture_failing_test_ids(
-        tree, cmd, st, caps, label=label, log_path=log_path,
-        timeout=timeout)
+    with _command_purpose(reason="report_run"):
+        got = await _capture_failing_test_ids(
+            tree, cmd, st, caps, label=label, log_path=log_path,
+            timeout=timeout)
     if got is None:
         return False
     res["failing_ids"], res["failing_id_files"] = got["ids"], got["files"]
@@ -77393,8 +77398,13 @@ def _acceptance_no_verdict_exits(cmd: str, files: Iterable[str] = ()
 # (`MINITEST_REPORT_LIB`), also whatever the shape; "stdout:<flags>"
 # appends the flags and sends the runner's stdout — its JSON event stream —
 # to the report path; any other flag string is appended to the command.
-# "nodeenv" adds node's JUnit reporter to NODE_OPTIONS: node reads options
-# only before the script, so appended flags never reach it (node 24, 26).
+# "nodeenv" adds node's JUnit reporter to NODE_OPTIONS, beside its `spec`
+# reporter on stdout, so its own output stays: node reads options only
+# before the script, so appended flags never reach it (node 24, 26).
+# Each entry is the runner's one request form, the same in every run — the
+# run that gives an axis its verdict among them (DESIGN §9 *Which failures
+# are new*): beside the runner's own output, or, for a "stdout:" runner, as
+# that output.
 # Appending is only safe where `_flags_reach_runner` holds
 # (`_acceptance_report_spec`). The runners after vitest are the C9 set
 # (DESIGN §8 *Scoped runners for every runner leerie can read*): `rails` and
@@ -77406,7 +77416,10 @@ def _acceptance_no_verdict_exits(cmd: str, files: Iterable[str] = ()
 _RUNNER_REPORTS: dict[str, tuple[str, str]] = {
     "pytest": ("junit", "env"),
     "jest": ("jest-json", "--json --outputFile={path}"),
-    "vitest": ("jest-json", "--reporter=json --outputFile={path}"),
+    # `--reporter=json` alone would replace vitest's default reporter
+    # (checked on vitest 4.1.11).
+    "vitest": ("jest-json",
+               "--reporter=default --reporter=json --outputFile.json={path}"),
     "rspec": ("rspec-json", "--format progress --format json --out {path}"),
     "rails": ("minitest-json", "rbplugin"),
     "ruby": ("minitest-json", "rbplugin"),
@@ -77419,12 +77432,6 @@ _RUNNER_REPORTS: dict[str, tuple[str, str]] = {
 # first, earlier releases the second), not to a flag.
 _PLAYWRIGHT_JSON_ENV = ("PLAYWRIGHT_JSON_OUTPUT_FILE",
                         "PLAYWRIGHT_JSON_OUTPUT_NAME")
-# The form of a report request that leaves the runner's own output as it was,
-# where `_RUNNER_REPORTS`' does not: `--reporter=json` alone replaces vitest's
-# default reporter (checked on vitest 4.1.11).
-_RUNNER_REPORTS_BESIDE_OUTPUT: dict[str, str] = {
-    "vitest": "--reporter=default --reporter=json --outputFile.json={path}",
-}
 # Extra environment a runner's report request needs: libtest's JSON format
 # is unstable-only, which RUSTC_BOOTSTRAP=1 unlocks on a stable toolchain.
 _RUNNER_REPORT_ENV: dict[str, dict[str, str]] = {
@@ -77481,32 +77488,23 @@ _PYTEST_JUNIT_OPTS = frozenset({"--junitxml", "--junit-xml"})
 
 
 def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
-                            *, beside_output: bool = False,
-                            base_env: Mapping[str, str] | None = None
+                            *, base_env: Mapping[str, str] | None = None
                             ) -> tuple[str, dict[str, str] | None, str] | None:
     """`(command, env, report kind)` asking the invoked runner to write a
     structured report to `path`, or None when the runner has no known report,
-    runs in another container, or the flags cannot be placed safely. With
-    `beside_output` the runner's own output must survive the request, for a
-    run whose output is also read as the verdict's (`_axis_report_request`):
-    vitest keeps its default reporter, and a runner whose report IS its
-    stdout (go, cargo) gets none. `base_env` is the environment the run
-    starts from (the process's own when None): a variable the request adds
-    to (`PYTEST_ADDOPTS`, `RUBYLIB`) keeps what it holds there — the
-    repository CI's value for the test command among it (`_with_ci_env`,
-    DESIGN §9 *An axis command runs in the environment its merge check
-    declares*)."""
+    runs in another container, or the flags cannot be placed safely. One
+    form per runner, whatever the run: the run that gives an axis its
+    verdict asks the same way (`_axis_report_request`). `base_env` is the
+    environment the run starts from (the process's own when None): a
+    variable the request adds to (`PYTEST_ADDOPTS`, `RUBYLIB`) keeps what it
+    holds there — the repository CI's value for the test command among it
+    (`_with_ci_env`, DESIGN §9 *An axis command runs in the environment its
+    merge check declares*)."""
     base = dict(base_env if base_env is not None else os.environ)
     runner = _acceptance_runner(cmd, _RUNNER_REPORTS, files)
     if runner is None:
         return None
     kind, how = _RUNNER_REPORTS[runner]
-    if beside_output:
-        # A report that is the runner's stdout, or a reporter request that
-        # replaces its own output (node's), cannot leave that output as it was.
-        if how.startswith("stdout:") or how == "nodeenv":
-            return None
-        how = _RUNNER_REPORTS_BESIDE_OUTPUT.get(runner, how)
     raw = _strip_trailing_blank(cmd)
     scanned = _shell_scan(raw)
     tokens = scanned[0] if scanned is not None else None
@@ -77534,7 +77532,8 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
         prior = base.get("NODE_OPTIONS", "")
         # NODE_OPTIONS reads a double-quoted value with backslash escapes.
         quoted = '"' + re.sub(r'(["\\])', r"\\\1", str(path)) + '"'
-        flags = ("--test-reporter=junit "
+        flags = ("--test-reporter=spec --test-reporter-destination=stdout "
+                 "--test-reporter=junit "
                  f"--test-reporter-destination={quoted}")
         return cmd, {**base,
                      "NODE_OPTIONS": f"{prior} {flags}".strip()}, kind

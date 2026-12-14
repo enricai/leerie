@@ -28156,14 +28156,10 @@ and that is one measurement, keyed by the tree, the runner (the kind of
 report it writes), the environment the test command runs in, and the file.**
 - Every run of the test runner over a committed tree asks for the runner's
   report, as an axis that needs its failures already does. Every `tests` axis
-  asks for it beside its own output, so its verdict and its output stay what
-  they were. The one exception is an axis that runs as a merge gate's CI job,
-  which must run that job's exact argv. A runner whose report is its own
-  output (`go test -json`, libtest's JSON) cannot write one beside it, nor
-  can node's runner, whose reporter request replaces its own output (and
-  whose default output differs by node version), so such an axis records
-  nothing and a reader runs those files itself. The first run with a readable report
-  records each file's cases. A report with a case that names no file records
+  asks for it in the run that gives its verdict, for every runner leerie
+  reads (*Which failures are new*, §9). The one exception is an axis that
+  runs as a merge gate's CI job, which must run that job's exact argv. The
+  first run with a readable report records each file's cases. A report with a case that names no file records
   nothing, because a case it cannot place may belong to any file. A file the
   report lists no case of, such as one a collection error stopped, is not
   recorded.
@@ -33074,16 +33070,26 @@ runner. On barnacle 7cc87f9a's early replay, all three passes recorded
 `baseline_failing_ids: null` on a red base, and the whole diff below never
 ran. The same resolution serves every place that asks a runner for its
 report: the axis IDs, the delivery ratchet and re-drive, and the held-out
-set runs. The report of an axis comes from the run that gave its verdict: the
-flags are added beside the runner's own output (vitest keeps its default
-reporter; JUnit, jest's `--json --outputFile` and rspec's second formatter are
-additive already) and the exit code still decides. Keeping that run "unaltered"
-cost a second whole run of every failing tree, 36 minutes for a 29-minute run on
-a2a825c2, and the two could disagree: a flake in one and not the other left a red
-verdict with no failing ID. Where the request cannot leave the output as it was,
-the verdict's run stays as written and the report is a second run, on failure
-only: `go test -json`, libtest's JSON and node's reporter request replace their stdout, and a script with
-a `pre`/`post` hook, whose body is what takes the flags, would lose the hook. A final ID that did
+set runs. **One run of a test axis on a tree gives both its verdict and its
+report, for every runner leerie reads.** The exit code decides the verdict;
+the output is only shown, and the report says which tests failed and whether
+any ran. So each runner has one way of being asked for its report, the same
+in every run: beside its own output where the runner can write both (vitest
+keeps its default reporter; node keeps its `spec` reporter on standard output
+beside the JUnit one; JUnit, jest's `--json --outputFile` and rspec's second
+formatter are additive already), and as its output where the report is what
+the runner prints (`go test -json`, libtest's JSON), whose run then shows
+only its standard error. Keeping the verdict's run "unaltered" cost a second
+whole run of every failing tree, 36 minutes for a 29-minute run on a2a825c2,
+and the two could disagree: a flake in one and not the other left a red
+verdict with no failing ID. Excusing the runners whose request changes their
+output kept that cost for them (#1230: a red `node --test` axis, and every go
+and cargo one, ran twice on the same tree). The one report run that remains
+is for a command the request cannot reach as written — a script with a
+`pre`/`post` hook, whose body is what takes the flags and would lose the
+hook, or a merge check's own job read back without a report — and it is a
+declared re-run (`report_run`), never an unasked one (§14 *Every repository
+command leaves one record*). A final ID that did
 not fail on the base is only a *candidate*: one failing run is not evidence
 under load. Benched (Q9), "failed twice" — today's informal rule — labelled
 17 of 17 clean trials as having a new failure under sustained host load
@@ -33704,10 +33710,8 @@ does so goes to the same confirmation as a red run with no per-test report
 run whose final tests never ran is never `done`), and a base side with
 no test run forgives nothing. Nothing is runner-specific: the reading is
 the report leerie already asks for, through the one predicate that says a
-report executed no test and recorded no load failure. Its limit is the
-same report: a runner whose report cannot be asked for beside its output
-(one that reports on standard output) gives its verdict run no report, and
-there the exit code is all there is. Measured (#559): with a scoped
+report executed no test and recorded no load failure, for every runner
+leerie reads, since every one gives its verdict run a report. Measured (#559): with a scoped
 template `npx vitest run {test_files}`, a selection past about 128 KiB of
 operands made npm's own spawn of vitest fail `E2BIG` and `npx` exit 249
 with no output; leerie recorded it `measured: True, passed: False` with no

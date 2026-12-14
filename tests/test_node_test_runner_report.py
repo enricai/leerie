@@ -88,7 +88,8 @@ def test_node_is_asked_through_node_options_keeping_its_value(leerie,
     assert (cmd, kind) == ("node --test test/a.test.js", "node-junit")
     q = str(path).replace('"', '\\"')
     assert env["NODE_OPTIONS"] == (
-        "--max-old-space-size=512 --test-reporter=junit "
+        "--max-old-space-size=512 --test-reporter=spec "
+        "--test-reporter-destination=stdout --test-reporter=junit "
         f'--test-reporter-destination="{q}"')
     assert env["K"] == "v"
 
@@ -100,11 +101,20 @@ def test_a_runner_named_by_a_node_command_is_still_that_runner(leerie):
         "node --test", leerie._RUNNER_REPORTS) == "node"
 
 
-def test_no_request_beside_the_axis_output(leerie, tmp_path):
-    """The reporter request replaces node's own output, so the run that
-    gives an axis its verdict stays as written."""
-    assert leerie._acceptance_report_spec(
-        "node --test", tmp_path / "r.xml", beside_output=True) is None
+def test_the_axis_verdict_run_carries_node_s_report(leerie, tmp_path,
+                                                    monkeypatch):
+    """The run that gives an axis its verdict asks node for its report too,
+    keeping node's `spec` output on stdout (#1230): the command as written,
+    the request in NODE_OPTIONS."""
+    monkeypatch.setattr(leerie, "_measure_dir", lambda st, tree: tmp_path / "m")
+    got = leerie._axis_report_request(None, str(tmp_path), "node --test", "l")
+    assert got is not None
+    assert (got["run_cmd"], got["kind"], got["runner"]) == (
+        "node --test", "node-junit", "node")
+    q = str(got["report"]).replace('"', '\\"')
+    assert got["env"]["NODE_OPTIONS"].endswith(
+        "--test-reporter=spec --test-reporter-destination=stdout "
+        f'--test-reporter=junit --test-reporter-destination="{q}"')
 
 
 def test_the_node24_report_reads_each_case_by_its_suites(leerie):
