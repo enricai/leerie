@@ -56,6 +56,10 @@ _NOT_DEMONSTRATED = {
 # them (`args=()`): writing and measuring them takes a script of their own.
 SKIP_ACCEPTANCE = ("--skip-acceptance-check",)
 
+# Left out of every run: no scripted answer reads the repo map, and the smoke
+# call only checks the CLI, which here is the stand-in.
+_UNREAD_PHASES = ("--skip-repo-map", "--skip-smoke")
+
 # What of an outer leerie run's environment a scenario run keeps: the test
 # aliases, the suite's no-install switches, and the record of what a confined
 # outer process may reach (a suite run inside a worker needs it).
@@ -149,7 +153,7 @@ def run_leerie(leerie, monkeypatch, tmp_path: Path, repo: SyntheticRepo,
         m.setattr(sys, "stderr", sys.stderr)
         m.setattr(sys, "argv", [
             "leerie", task, "--run-id", run_id, "--no-push",
-            "--dangerously-allow-uncapped", *args])
+            "--dangerously-allow-uncapped", *_UNREAD_PHASES, *args])
         inner_env = dict(os.environ)
         exit_code = None
         try:

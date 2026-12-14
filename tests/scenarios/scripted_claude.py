@@ -98,10 +98,11 @@ def failures(run_dir: Path) -> list[dict]:
 
 
 _PROGRAM = r'''
-import base64, fcntl, json, os, subprocess, sys, time
-from pathlib import Path
+# Few imports, and `subprocess` only to commit: each call may compile what it
+# imports, on every worker of every run.
+import binascii, fcntl, json, os, sys, time
 
-CONFIG = json.loads(base64.b64decode(BLOB))
+CONFIG = json.loads(binascii.a2b_base64(BLOB))
 
 
 def emit(**event):
@@ -121,17 +122,21 @@ def git(*args):
     # As the CLI runs a Bash-tool command: through the shell prefix.
     prefix = os.environ.get("CLAUDE_CODE_SHELL_PREFIX")
     argv = [prefix, cmd] if prefix else ["bash", "-c", cmd]
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=60,
-                       stdin=subprocess.DEVNULL)
+    import subprocess
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(str(e))
     if r.returncode:
         raise RuntimeError(f"{cmd}: {r.stdout}{r.stderr}")
 
 
 def act(answer):
     for name, content in answer["files"].items():
-        path = Path(name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
+        os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
+        with open(name, "w") as f:
+            f.write(content)
     if answer["commit"] is not None:
         git("add", "-A")
         git("commit", "-q", "-m", "'" + answer["commit"].replace(
@@ -158,10 +163,11 @@ def main(argv):
         result(None, "scripted claude: the schema is no worker type's")
         return 1
     # <run-dir>/workers/<wid>/config
-    run_dir = Path(os.environ["CLAUDE_CONFIG_DIR"]).parents[2]
-    state = run_dir / CONFIG["cache"][key] / STATE_DIRNAME
-    state.mkdir(parents=True, exist_ok=True)
-    with open(state / (key + ".count"), "a+") as counter:
+    config_dir = os.environ["CLAUDE_CONFIG_DIR"]
+    run_dir = os.path.dirname(os.path.dirname(os.path.dirname(config_dir)))
+    state = os.path.join(run_dir, CONFIG["cache"][key], STATE_DIRNAME)
+    os.makedirs(state, exist_ok=True)
+    with open(os.path.join(state, key + ".count"), "a+") as counter:
         fcntl.flock(counter, fcntl.LOCK_EX)
         counter.seek(0)
         n = int(counter.read() or 0)
@@ -179,9 +185,9 @@ def main(argv):
         try:
             act(script[n])
             output = script[n]["output"]
-        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        except (OSError, RuntimeError) as e:
             error = f"scripted claude: {key!r} could not act: {e}"
-    with open(Path(os.environ["CLAUDE_CONFIG_DIR"]) / LOG_NAME, "a") as log:
+    with open(os.path.join(config_dir, LOG_NAME), "a") as log:
         log.write(json.dumps({"at": time.time(), "key": key, "n": n,
                               "cwd": os.getcwd(), "prompt": prompt,
                               "argv": argv, "error": error}) + "\n")
