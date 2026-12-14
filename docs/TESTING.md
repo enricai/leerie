@@ -8701,6 +8701,24 @@ the credentials) goes with `_remove_worker_dirs`; and no f-string in
 All six fail on the code before the fix (the two thread tests with
 `FileExistsError(17)`). Mutation-checked: a name of the process alone fails
 three, and a publish that removes `dest` before its rename fails three.
+`tests/test_copies_carry_content_only.py` (5 tests, DESIGN §6 *A copy
+leerie makes is of content*, *A build that fails removes its scratch*,
+#1212) drives the real `_claude_config_template` against a fixture HOME
+with `shutil.copystat`, `os.utime` and `os.setxattr` refusing every call
+(EPERM, the colima/virtiofs shape): the template is complete — skill
+files and directories, credentials, `.claude.json` — the hook stays
+executable (0555) and the credentials the owner's (0400), a link stays a
+link, the session store is left out and no scratch remains. A build whose
+copy raises mid-way leaves nothing in the run directory; `_scratch_beside`
+removes its scratch only when the build raises; no `shutil.copy2`,
+`shutil.copytree` or `shutil.copystat` call is in `orchestrator/leerie.py`;
+and a delivery re-drive group whose implementer never ran (the real
+`_run_delivery_redrive`, the implementer stubbed to raise `shutil.Error`)
+hands its round back logged "failed to run its worker: Error: …
+Operation not permitted", never "attempted none of the targets". All five
+fail on the code before the fix. Mutation-checked: the template back on
+`shutil.copytree` fails two, a `_scratch_beside` without its removal fails
+two, and the refund without the worker's error fails one.
 `tests/test_payload_only_workers.py` (7 tests) drives `capture_repo_deps` and
 `_compose_pr_via_llm` through the real `claude_p` (`_invoke` stubbed) and
 reads the argv and cwd: an empty `<run_dir>/payload-only/`, `--allowedTools

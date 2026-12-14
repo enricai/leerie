@@ -16773,9 +16773,41 @@ def _call_name(stem: str) -> str:
     return f"{stem}-{os.getpid()}-{next(_CALL_IDS)}"
 
 
-def _scratch_beside(dest: Path) -> Path:
-    """The scratch a call builds `dest` in before renaming it into place."""
-    return dest.with_name(_call_name(f".{dest.name}.tmp"))
+@contextlib.contextmanager
+def _scratch_beside(dest: Path) -> Iterator[Path]:
+    """The scratch a call builds `dest` in before renaming it into place,
+    the build's own until then: removed when the build raises, since it may
+    hold what the build copied (DESIGN §6 *A build that fails removes its
+    scratch*; #1212)."""
+    tmp = dest.with_name(_call_name(f".{dest.name}.tmp"))
+    try:
+        yield tmp
+    except BaseException:
+        _rmtree_owned(tmp)
+        raise
+
+
+def _copy_tree(src: Path, dst: Path,
+               ignore: Callable[[str, list[str]], Iterable[str]]
+               | None = None) -> None:
+    """Copy `src`'s content to a new `dst`: each file's bytes and mode, each
+    link as a link, each directory made; never a source's times, flags or
+    extended attributes, which nothing leerie runs reads and a filesystem
+    may refuse to set (DESIGN §6 *A copy leerie makes is of content*;
+    #1212). `ignore`: a `shutil.copytree` *ignore*, handed each level."""
+    names = os.listdir(src)
+    skip = set(ignore(str(src), names)) if ignore is not None else set()
+    os.mkdir(dst, stat.S_IMODE(os.stat(src).st_mode) | 0o700)
+    for name in names:
+        s, d = Path(src) / name, Path(dst) / name
+        if name in skip:
+            continue
+        if s.is_symlink():
+            os.symlink(os.readlink(s), d)
+        elif s.is_dir():
+            _copy_tree(s, d, ignore)
+        else:
+            shutil.copy(s, d)
 
 
 def _publish_dir(scratch: Path, dest: Path) -> None:
@@ -16800,10 +16832,10 @@ def _take_run_settings(repo: Path) -> None:
     s.mkdir(parents=True, exist_ok=True)
     _rmtree_owned(s / "info")
     if (Path(repo) / "info").is_dir():
-        shutil.copytree(Path(repo) / "info", s / "info", symlinks=True)
-    tmp = _scratch_beside(s / "config")
-    shutil.copyfile(Path(repo) / "config", tmp)
-    os.replace(tmp, s / "config")
+        _copy_tree(Path(repo) / "info", s / "info")
+    with _scratch_beside(s / "config") as tmp:
+        shutil.copyfile(Path(repo) / "config", tmp)
+        os.replace(tmp, s / "config")
 
 
 def _take_host_settings(repo: Path) -> None:
@@ -16817,23 +16849,23 @@ def _take_host_settings(repo: Path) -> None:
     if str(s) in _HOST_SETTINGS_TAKEN:
         return
     s.mkdir(parents=True, exist_ok=True)
-    tmp = _scratch_beside(s / "host.config")
-    tmp.write_bytes(b"")
-    for scope in ("--system", "--global"):
-        r = _git_sync([*_git_at(repo), "config", scope, "--includes",
-                       "--list", "-z"], timeout=30)
-        if r.returncode != 0:
-            continue                      # no such file
-        for entry in r.stdout.split("\0"):
-            if not entry:
-                continue
-            key, sep, value = entry.partition("\n")
-            w = _git_sync(["config", "-f", str(tmp), "--add", key,
-                           value if sep else "true"])
-            if w.returncode != 0:
-                raise RunRepoError(f"git config --add {key}: "
-                                   f"{w.stderr.strip()[:300]}")
-    os.replace(tmp, s / "host.config")
+    with _scratch_beside(s / "host.config") as tmp:
+        tmp.write_bytes(b"")
+        for scope in ("--system", "--global"):
+            r = _git_sync([*_git_at(repo), "config", scope, "--includes",
+                           "--list", "-z"], timeout=30)
+            if r.returncode != 0:
+                continue                      # no such file
+            for entry in r.stdout.split("\0"):
+                if not entry:
+                    continue
+                key, sep, value = entry.partition("\n")
+                w = _git_sync(["config", "-f", str(tmp), "--add", key,
+                               value if sep else "true"])
+                if w.returncode != 0:
+                    raise RunRepoError(f"git config --add {key}: "
+                                       f"{w.stderr.strip()[:300]}")
+        os.replace(tmp, s / "host.config")
 
     def _read(path: str) -> bytes:
         try:
@@ -16856,9 +16888,9 @@ def _take_host_settings(repo: Path) -> None:
         excl = os.path.join(xdg, "git", "ignore")
     for name, data in (("host.attributes", attrs + glob_attrs),
                        ("host.exclude", _read(excl))):
-        t = _scratch_beside(s / name)
-        t.write_bytes(data)
-        os.replace(t, s / name)
+        with _scratch_beside(s / name) as t:
+            t.write_bytes(data)
+            os.replace(t, s / name)
     _HOST_SETTINGS_TAKEN.add(str(s))
 
 
@@ -17145,27 +17177,24 @@ def _ensure_run_repo(st: "State") -> Path:
         st.save()
         return repo
     user = str(Path(st.repo_root).resolve())
-    tmp = _scratch_beside(repo)
     fmt = _git_sync([*_tree_git_args(user), "rev-parse",
                      "--show-object-format"],
                    timeout=30)
     if fmt.returncode != 0:
         raise RunRepoError(f"{user} is not a git repository: "
                            f"{fmt.stderr.strip()[:300]}")
-    init = _git_sync(["init", "--quiet", "--bare",
-                     f"--object-format={fmt.stdout.strip() or 'sha1'}",
-                     str(tmp)], timeout=60)
-    if init.returncode != 0:
-        raise RunRepoError(f"git init --bare: {init.stderr.strip()[:300]}")
-    try:
+    with _scratch_beside(repo) as tmp:
+        init = _git_sync(["init", "--quiet", "--bare",
+                         f"--object-format={fmt.stdout.strip() or 'sha1'}",
+                         str(tmp)], timeout=60)
+        if init.returncode != 0:
+            raise RunRepoError(
+                f"git init --bare: {init.stderr.strip()[:300]}")
         _carry_repo_config(Path(user), tmp)
         _seal_run_repo_config(tmp)
         _refresh_run_repo_base(st, tmp)
         os.rename(tmp, repo)
         _take_settings(repo, fresh=True)
-    except BaseException:
-        _rmtree_owned(tmp)
-        raise
     record["run_repo"] = repo.name
     st.save()
     return repo
@@ -17208,16 +17237,14 @@ def _record_run_id_for_launcher(run_id: str) -> None:
     path = os.environ.get(RUN_ID_FILE_ENV, "")
     if not path:
         return
-    tmp = _scratch_beside(Path(path))
     try:
-        with open(tmp, "w") as f:
-            f.write(run_id + "\n")
-        os.replace(tmp, path)
+        with _scratch_beside(Path(path)) as tmp:
+            with open(tmp, "w") as f:
+                f.write(run_id + "\n")
+            os.replace(tmp, path)
     except OSError as e:
         log(f"WARNING: could not tell the launcher this is run {run_id} "
             f"({e}); its branch comes back at finalize or `leerie prune`")
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
 
 
 # The run-directory layout this leerie writes and reads (DESIGN §6 *A run
@@ -18148,26 +18175,25 @@ def _claude_config_template(run_dir: Path) -> Path:
         return t
     env_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     src = Path(env_dir) if env_dir else Path.home() / ".claude"
-    tmp = _scratch_beside(t)
-    if src.is_dir():
-        shutil.copytree(src, tmp, symlinks=True,
-                        ignore=lambda d, names: (
-                            [n for n in names if n not in _CLAUDE_CONFIG_READS]
-                            if Path(d) == src else []))
-    else:
-        tmp.mkdir(parents=True)
-    claude_json = (src / ".claude.json" if env_dir
-                   else Path.home() / ".claude.json")
-    if not (tmp / ".claude.json").exists() and claude_json.is_file():
-        shutil.copy2(claude_json, tmp / ".claude.json")
-    (tmp / _CLAUDE_CONFIG_TEMPLATE_MARK).write_text("")
-    # Read-only: its directories are shared by every worker's
-    # configuration (`_worker_dirs`), so nothing may write into them.
-    for d, _dirs, files in os.walk(tmp):
-        for f in [d, *(os.path.join(d, n) for n in files)]:
-            if not os.path.islink(f):
-                os.chmod(f, stat.S_IMODE(os.lstat(f).st_mode) & ~0o222)
-    _publish_dir(tmp, t)
+    with _scratch_beside(t) as tmp:
+        if src.is_dir():
+            _copy_tree(src, tmp, ignore=lambda d, names: (
+                [n for n in names if n not in _CLAUDE_CONFIG_READS]
+                if Path(d) == src else []))
+        else:
+            tmp.mkdir(parents=True)
+        claude_json = (src / ".claude.json" if env_dir
+                       else Path.home() / ".claude.json")
+        if not (tmp / ".claude.json").exists() and claude_json.is_file():
+            shutil.copy(claude_json, tmp / ".claude.json")
+        (tmp / _CLAUDE_CONFIG_TEMPLATE_MARK).write_text("")
+        # Read-only: its directories are shared by every worker's
+        # configuration (`_worker_dirs`), so nothing may write into them.
+        for d, _dirs, files in os.walk(tmp):
+            for f in [d, *(os.path.join(d, n) for n in files)]:
+                if not os.path.islink(f):
+                    os.chmod(f, stat.S_IMODE(os.lstat(f).st_mode) & ~0o222)
+        _publish_dir(tmp, t)
     return t
 
 
@@ -18210,20 +18236,21 @@ def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
     config = base / "config"
     if not config.is_dir():
         template = _claude_config_template(run_dir)
-        part = _scratch_beside(config)
-        _mkdir_private(part, Path(run_dir))
-        for entry in template.iterdir():
-            dst = part / entry.name
-            if entry.name == _CLAUDE_CONFIG_TEMPLATE_MARK:
-                continue
-            if entry.is_symlink():
-                os.symlink(os.readlink(entry), dst)
-            elif entry.is_dir():
-                os.symlink(entry, dst)
-            else:
-                shutil.copy2(entry, dst)
-                os.chmod(dst, stat.S_IMODE(os.lstat(dst).st_mode) | 0o600)
-        _publish_dir(part, config)
+        with _scratch_beside(config) as part:
+            _mkdir_private(part, Path(run_dir))
+            for entry in template.iterdir():
+                dst = part / entry.name
+                if entry.name == _CLAUDE_CONFIG_TEMPLATE_MARK:
+                    continue
+                if entry.is_symlink():
+                    os.symlink(os.readlink(entry), dst)
+                elif entry.is_dir():
+                    os.symlink(entry, dst)
+                else:
+                    shutil.copy(entry, dst)
+                    os.chmod(dst,
+                             stat.S_IMODE(os.lstat(dst).st_mode) | 0o600)
+            _publish_dir(part, config)
     if private_tmp:
         tmp = _worker_tmp(base)
         _rmtree_owned(tmp)
@@ -25751,9 +25778,9 @@ def _record_capture(record_in: Path, from_run: str, setup_packages: list[str],
     entries.append({"from_run": from_run,
                     "setup_packages": list(setup_packages),
                     "replace": bool(replace)})
-    tmp = _scratch_beside(path)
-    tmp.write_text(json.dumps(entries, indent=1) + "\n")
-    os.replace(tmp, path)
+    with _scratch_beside(path) as tmp:
+        tmp.write_text(json.dumps(entries, indent=1) + "\n")
+        os.replace(tmp, path)
     log(f"capture: recorded {len(setup_packages)} setup_packages in {path}; "
         f"review and apply them with `leerie config --apply-capture {record_in.name}`")
 
@@ -25825,10 +25852,10 @@ def apply_captured_deps(run_dir: Path, repo_root: Path) -> int:
         prior = json.loads(done.read_text()) if done.is_file() else []
     except (OSError, ValueError):
         prior = []
-    tmp = _scratch_beside(done)
-    tmp.write_text(json.dumps((prior if isinstance(prior, list) else [])
-                              + entries, indent=1) + "\n")
-    os.replace(tmp, done)
+    with _scratch_beside(done) as tmp:
+        tmp.write_text(json.dumps((prior if isinstance(prior, list) else [])
+                                  + entries, indent=1) + "\n")
+        os.replace(tmp, done)
     path.unlink()
     return len(entries)
 
@@ -25926,8 +25953,9 @@ async def capture_repo_deps(
         log(f"capture: captured {len(setup_packages)} setup_packages")
 
     if record_in is not None:
-        _record_capture(Path(record_in), Path(str(log_dir)).parent.name,
-                        setup_packages, replace)
+        await _off_loop(_record_capture, Path(record_in),
+                        Path(str(log_dir)).parent.name, setup_packages,
+                        replace)
     else:
         log("capture: no run directory to record the capture in; "
             "nothing recorded")
@@ -32276,32 +32304,35 @@ def _make_reader_repo(cwd: str | Path, commits: list[str], dest: Path) -> None:
     if src is None:
         raise WorkerError(f"reader repository of {cwd}: no repository")
     _rmtree_owned(dest)
-    tmp = _scratch_beside(dest)
-    tmp.mkdir(mode=0o700, parents=True)
-    repo, final_repo = tmp / "repo", dest / "repo"
-    at = ["--git-dir", str(repo)]
-    tree_at = [*at, "--work-tree", str(cwd), *_GIT_VIEW_PINS]
-    steps = [
-        ["init", "-q", "--bare", str(repo)],
-        [*at, "config", "core.bare", "false"],
-        [*at, "fetch", "--quiet", "--depth=1", "--no-tags",
-         "--no-write-fetch-head", "--no-auto-maintenance", "--upload-pack",
-         "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
-         str(src), *commits],
-        [*at, "update-ref", "--no-deref", "HEAD", commits[0]],
-        [*tree_at, "read-tree", "HEAD"],
-    ]
-    for args in steps:
-        r = _git_sync(args, timeout=600)
-        if r.returncode != 0:
-            _rmtree_owned(tmp)
-            raise WorkerError(f"reader repository of {cwd}: git {args[2]}: "
-                              f"{r.stderr.strip()[:300]}")
-    # Stat information only: a tree that differs from HEAD still reads so.
-    _git_sync([*tree_at, "update-index", "-q", "--refresh"], timeout=600)
-    (tmp / "view").mkdir(mode=0o700)
-    (tmp / "view" / ".git").write_text(f"gitdir: {final_repo}\n")
-    os.replace(tmp, dest)
+    with _scratch_beside(dest) as tmp:
+        tmp.mkdir(mode=0o700, parents=True)
+        repo, final_repo = tmp / "repo", dest / "repo"
+        at = ["--git-dir", str(repo)]
+        tree_at = [*at, "--work-tree", str(cwd), *_GIT_VIEW_PINS]
+        steps = [
+            ["init", "-q", "--bare", str(repo)],
+            [*at, "config", "core.bare", "false"],
+            [*at, "fetch", "--quiet", "--depth=1", "--no-tags",
+             "--no-write-fetch-head", "--no-auto-maintenance",
+             "--upload-pack",
+             "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
+             str(src), *commits],
+            [*at, "update-ref", "--no-deref", "HEAD", commits[0]],
+            [*tree_at, "read-tree", "HEAD"],
+        ]
+        for args in steps:
+            r = _git_sync(args, timeout=600)
+            if r.returncode != 0:
+                raise WorkerError(
+                    f"reader repository of {cwd}: git {args[2]}: "
+                    f"{r.stderr.strip()[:300]}")
+        # Stat information only: a tree that differs from HEAD still reads
+        # so.
+        _git_sync([*tree_at, "update-index", "-q", "--refresh"],
+                  timeout=600)
+        (tmp / "view").mkdir(mode=0o700)
+        (tmp / "view" / ".git").write_text(f"gitdir: {final_repo}\n")
+        os.replace(tmp, dest)
 
 
 async def _reader_repo_acquire(dest: Path, cwd: str | Path,
@@ -98626,7 +98657,7 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
         for rel in _set_files(s_):
             f = dst / rel
             f.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(Path(s_["dir"]) / rel, f)
+            shutil.copyfile(Path(s_["dir"]) / rel, f)
             f.chmod(0o444)
         sets.append({"index": s_.get("index"), "dir": str(dst),
                      "defect_files": list(s_.get("defect_files") or []),
@@ -110442,7 +110473,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     await _settle_redrive_group(
         st, rec, staging, rnd, gi, _redrive_group_items(
             live, after_fail, ge.get("probes_after"), ge),
-        refund=nothing_tried)
+        refund=nothing_tried,
+        error=(ge.get("implementer") or {}).get("error"))
     _settle(st, "redrive")
     _save()
     return result()
@@ -110495,19 +110527,22 @@ def _redrive_group_items(live: list[dict], failing: dict | None,
 async def _settle_redrive_group(st: "State", rec: dict, staging: Path,
                                 rnd: int, gi: int,
                                 items: dict[str, str], *,
-                                refund: bool = False) -> None:
+                                refund: bool = False,
+                                error: str | None = None) -> None:
     """A delivery re-drive group reached its verdict: its in-flight record
     and charge close, and its ledger round ends on staging's HEAD (DESIGN
     §14 *The round ledger*). The caller's save writes both. `refund`: a
     kept group that attempted nothing it was handed
     (`_redrive_untried_hand_back`) hands its members' round back, once per
     draw, rather than closing it spent (DESIGN §8 rule 1 *Handing a round a
-    target is not attempting it*; #1088)."""
+    target is not attempting it*; #1088). `error`: its worker's call failed
+    — it never chose to attempt nothing — and the log says why (#1212)."""
     charge = (rec.pop("in_flight", None) or {}).get("charge")
     if refund:
         _refund_round_charge(st, charge, reason=(
-            f"(delivery re-drive r{rnd}g{gi}) attempted none of the "
-            "targets it was handed"))
+            f"(delivery re-drive r{rnd}g{gi}) "
+            + (f"failed to run its worker: {error}" if error
+               else "attempted none of the targets it was handed")))
     else:
         _close_round_charge(st, charge)
     _close_round(st, "delivery re-drive", f"r{rnd}g{gi}",
