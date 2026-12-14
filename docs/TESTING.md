@@ -8635,6 +8635,22 @@ is removed before the checkout is made there. Mutation-checked: the path
 back to `_helper_worktree_path(st, name)` fails all three.
 `tests/test_delivery_gate.py` reads the judge's `cwd` as the numbered
 `delivery-judge-<n>` path.
+`tests/test_call_owned_paths.py` (6 tests, DESIGN §6 *A path a call makes
+is the call's own*, #1186; the numbers above now come from the shared
+`_CALL_IDS`) drives the real `_claude_config_template` and `_worker_dirs`
+from eight threads released together, five rounds each, against a fixture
+configuration: every builder of one run's template gets the complete
+published copy (marker, settings, all 200 skill files) and raises nothing,
+and no scratch is left beside it; eight workers of distinct ids starting at
+once with no template yet (a resume's shape) each get their configuration,
+linked to the one template. `_publish_dir` keeps what another call
+published and removes its own scratch; `_scratch_beside` never repeats a
+name in one process; a stopped builder's `.claude-config.tmp-*` (a copy of
+the credentials) goes with `_remove_worker_dirs`; and no f-string in
+`orchestrator/leerie.py` outside `_call_name` interpolates `os.getpid()`.
+All six fail on the code before the fix (the two thread tests with
+`FileExistsError(17)`). Mutation-checked: a name of the process alone fails
+three, and a publish that removes `dest` before its rename fails three.
 `tests/test_payload_only_workers.py` (7 tests) drives `capture_repo_deps` and
 `_compose_pr_via_llm` through the real `claude_p` (`_invoke` stubbed) and
 reads the argv and cwd: an empty `<run_dir>/payload-only/`, `--allowedTools
