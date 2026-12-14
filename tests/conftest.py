@@ -1351,6 +1351,28 @@ def fake_state_root() -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _no_outer_pytest_addopts_in_scenarios(request, monkeypatch):
+    """A scenario run's commands are a synthetic project's own: they must not
+    inherit the `PYTEST_ADDOPTS` of whoever runs this suite. A leerie run that
+    measures it names its JUnit report there, which the inner command cannot
+    write, so a passing run read as `unconverged`."""
+    if request.node.path.parent.name == "scenarios":
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _one_conformance_round_where_none_is_read(request, monkeypatch):
+    """`scenarios/test_false_done_own_tests.py` asserts nothing about
+    conformer rounds, and each further one measures its unchanged subtask
+    tree again: three rounds took that file past the 60 s a scenario file
+    may take."""
+    if (request.node.path.parent.name == "scenarios"
+            and request.node.path.name == "test_false_done_own_tests.py"):
+        monkeypatch.setitem(request.getfixturevalue("leerie").DEFAULT_CAPS,
+                            "conformance_rounds", 1)
+
+
+@pytest.fixture(autouse=True)
 def _own_temp_dir_restored():
     """Put the process's temp directory back after a test that ran
     `_run_phases`, which makes the run directory's `tmp/` leerie's own

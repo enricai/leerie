@@ -17225,12 +17225,13 @@ no toolchain.
 itself; `stopped_run.py` kills a run after a chosen worker call and resumes it. The scenarios need Landlock and skip without it.
 
 One run costs tens of CPU seconds, so a file starts its runs side by side and
-its wall time depends on the host's free CPUs. The 60 s a file should take is
-not met everywhere. On a 5-CPU host at load 8 to 15 most files take 25 to
-45 s, but `test_never_converging.py` takes about 60 s,
-`test_false_no_work.py` about 65 s and `test_false_done_own_tests.py` about
-80 s. A more loaded host takes longer. Most of that last file's time is
-conformer rounds that no assertion of it reads.
+its wall time depends on the host's free CPUs. A file should take under 60 s.
+Run one at a time on a 3-CPU host at load 5 to 10, each takes 25 to 55 s;
+several at once, or a more loaded host, takes longer and can pass 60 s.
+`tests/conftest.py` caps `conformance_rounds` at 1 for
+`test_false_done_own_tests.py`, which reads none of them. It also drops an
+inherited `PYTEST_ADDOPTS` from every scenario: a leerie run measuring this
+suite names its own JUnit report there, which an inner command cannot write.
 
 ### Mode 1, false done (`test_false_done*.py`)
 
