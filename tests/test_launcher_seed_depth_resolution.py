@@ -169,15 +169,3 @@ def test_a_committed_value_reaches_the_terminal_escaped(tmp_path, key, name):
     assert name in result.stderr
     assert "\x1b" not in result.stderr and "\x07" not in result.stderr
     assert "1\\x1b]52;c;cHduZWQ=\\x07" in result.stderr
-
-
-def test_block_stripped_from_rewritten_args():
-    """Coupling test: the two flags must be stripped from REWRITTEN_ARGS
-    (launcher-only), so they never reach the orchestrator's strict
-    parse_args()."""
-    src = LAUNCHER.read_text()
-    assert "--seed-depth|--seed-shallow-threshold-mb)" in src, (
-        "Launcher must strip --seed-depth / --seed-shallow-threshold-mb "
-        "from REWRITTEN_ARGS (they are host-only; the orchestrator uses "
-        "strict parse_args and would error 'unrecognized arguments')."
-    )

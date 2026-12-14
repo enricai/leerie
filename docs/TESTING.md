@@ -16855,6 +16855,60 @@ turn `tests/test_kept_tree_survives_resume.py`, `tests/test_view_moves.py`,
 `tests/test_falsifier_checkout_reuse.py` red — an unchanged install reused, a
 changed install input and a changed toolchain not.
 
+## Launcher flags, clarification, self-check and telemetry paths a regression turns red (#1201)
+
+Regression coverage ahead of optimization: each behaviour below has a test
+that executes it and goes red when it breaks, proven by a mutation.
+
+- `tests/test_launcher_only_flags_never_reach_the_orchestrator.py` (31).
+  Derived: every flag of IMPLEMENTATION §2½'s flag tables that
+  `_leerie_arg_parser()` does not declare (22 today), in each form, runs
+  through the real launcher on a stub `nerdctl` from a subdirectory with a
+  task file: the launch reaches the container, neither flag nor value is in
+  its argv, and the task is still `sub/task.md`. A `--runtime fly` launch on
+  a stub `flyctl` follows `--fly-app` / `--fly-disk-gb` to `volumes create
+  --app … --size …`, shows `--no-auto-publish` skipping `ensure_image`, and
+  pins the size refusals; `--no-runtime-install` is followed to the runtime
+  preflight with `nerdctl` absent. On origin/main 11 fail: `--fly-disk-gb`
+  was in neither of the launcher's two hand-kept lists, so every launch
+  naming it died in `parse_args()`, and `--fly-app`, `--state-dir` and the
+  six `--ec2-*` flags were missing from the task extraction, whose task was
+  then the flag's value. The launcher now keeps one list,
+  `_LAUNCHER_VALUE_FLAGS`, and
+  `tests/test_launcher_value_flags_coupling.py`'s stale check no longer
+  exempts launcher-only value flags: one put back into `_value_flags` fails
+  it (mutation: `--seed-depth` added there, 1 failed; reverted, 3 pass).
+- `tests/test_gather_answers_asks_at_a_terminal.py` (2): the asking path of
+  `gather_answers` — each unanswered question asked once in order, an intent
+  question re-asked until its answer is a choice, answers saved to
+  `state.json`.
+- `tests/test_repo_map_empty_warning.py` (2): through `_build_repo_map`, a
+  parser that cannot extract warns once with the probe's failure; a working
+  parser on a symbol-less repository says nothing and spends nothing.
+- `tests/test_skip_smoke_reaches_preflight.py` (2): real `main()`, the
+  flag decides `preflight(skip_smoke=)`.
+- `tests/test_seed_progress_heartbeat.py` (3): `_seed_progress_bg` under a
+  pseudo-terminal: `LEERIE_PROGRESS_INTERVAL_S` paces the heartbeat, `0`
+  silences it, unset waits the default.
+- `tests/test_selfcheck_forbidden_channel.py` (2): the real
+  `leerie-selfcheck` never launches a forbidden channel (exit 2, typed
+  `forbidden_by_task`, no runner) — the arm's only other test is in
+  `tests/test_shown_probe_contest.py`, red on main.
+
+Proven by existing tests, under mutation: `_reader_repo_drop`
+(`tests/test_base_tree_reader_repo.py`), `_command_facts_sync`
+(`tests/test_command_record.py`), `_report_loop_stalls`
+(`tests/test_loop_watch.py`), `selfcheck_main`'s collision and
+no-database arms (`tests/test_redrive_selfcheck_out_of_tree.py`,
+`tests/test_redrive_db_session_installed.py`), `--repo`
+(`tests/test_workspace_resolution.py`), `LEERIE_RUN_END_GRACE_S`
+(`tests/test_launcher_waits_on_run_end.py`), the `accept-heldout` arm
+(`tests/test_accept_heldout.py`), the `chain` arm's pause and synth-merge
+(`tests/test_chain_launcher_sequencer.py`), `decide_teardown`'s
+sync-before-destroy (`tests/test_decide_teardown_auto_finalize.py`,
+`tests/test_pause_on_failure.py`), and each `scripts/remote/*` file by its
+own test file.
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12

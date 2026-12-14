@@ -223,13 +223,6 @@ class TestLauncherWiring:
         assert (src.index("_resolve_ec2_knob() {")
                 < src.index('LEERIE_EC2_AMI="$(_resolve_ec2_knob'))
 
-    def test_flags_are_stripped_from_rewritten_args(self):
-        """The orchestrator declares no such flags and `parse_args()` is
-        strict, so a forwarded `--aws-region` would abort the run."""
-        src = LAUNCHER.read_text()
-        assert "--aws-region|--aws-profile)" in src
-        assert "--aws-region=*|--aws-profile=*)" in src
-
     def test_both_vars_are_on_the_env_denylist(self):
         """Host-only knobs must not leak into the container."""
         src = LAUNCHER.read_text()
