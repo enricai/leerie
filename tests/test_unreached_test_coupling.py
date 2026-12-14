@@ -30,6 +30,7 @@ def _repo(tmp_path, change: dict[str, str]):
     files = {
         ".leerie/config.toml": 'test = "pnpm run test"\n',
         "vitest.config.ts": "export default {};\n",
+        "package.json": '{"scripts": {"test": "vitest run"}}\n',
         "src/lib/rand.ts": "export const rand = () => 4;\n",
         "src/lib/rand.test.ts": 'import { rand } from "./rand";\n',
         "src/scripts/gen.ts": "export const gen = 1;\n",

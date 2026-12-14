@@ -9544,7 +9544,24 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `--findRelatedTests`) templates, the direct form derived from a declared
   `test_scoped` (wrapper and environment kept), vitest's substring-filter
   collisions excluded by escaped absolute path or no command at all, and
-  the executed call sites.
+  the executed call sites. Its fixtures give each repository the
+  `package.json` test script and canonical `npm test` a real one has: the
+  template is read from that body, never from the runner config's presence.
+- `tests/test_scoped_template_from_script_body.py` (#1219, 8 test
+  functions, 23 cases; DESIGN §8 *The runner is read from the command the
+  canonical runs, never guessed beside it*): an `npm`/`pnpm`/`yarn` script
+  call gets its body's template — `node --test`, pytest, rspec, a
+  config-less jest, a vitest body's `NODE_ENV=test` kept, a script calling a
+  script with its coverage option dropped — through `resolve_blt_scoped`,
+  `resolve_test_files_scoped`, `_acceptance_cmd` and an executed
+  `_run_acceptance_file` (only `_run_streaming` stubbed); a runner a package
+  manager launches (`pnpm vitest`, `pnpm exec jest`, `yarn jest`, `bunx
+  vitest`, `npx vitest`) keeps its launcher; a `pre`/`post` hook on any
+  script reached gives no template and a typed reason, shared with
+  `_axis_report_request`; a positional filter or selecting option leaves
+  jest/vitest not bare; a runner config file alone decides nothing. All 23
+  fail on origin/main 261c73ff8; undoing the body resolution fails 14, the
+  hook check 4, always adding `npx` 5.
 - `tests/test_clean_tree_gate.py` (17 tests, DESIGN §8 *A worker leaves its
   tree clean*): the I1 checker, the bounded re-ask of the same session,
   exhaustion rolling the round back, and every staging site.

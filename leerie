@@ -2147,8 +2147,10 @@ test = "$_test_val"
 # deferred to the final integrated tree (leerie records it as deferred), while
 # build and lint fall back to their canonical commands.
 #
-# leerie infers vitest, jest and tsc automatically, so uncomment these only
-# to override or to cover a runner it does not know:
+# leerie infers tsc, and the test proxy from the command your test command
+# runs (a package script's body included) when that is a bare vitest, jest,
+# pytest, rspec, minitest, go, cargo or node --test run; uncomment these
+# only to override or to cover a test command it cannot read that way:
 # test_scoped = "npx vitest related --run {files} --passWithNoTests"
 # build_scoped = "npx tsc --noEmit"
 #

@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
+import json
 import types
 from pathlib import Path
 
@@ -26,15 +27,26 @@ JEST_RUN = "npx jest --runTestsByPath {test_files} --passWithNoTests"
 JEST_RELATED = "npx jest --findRelatedTests {files} --passWithNoTests"
 
 
+# The package script a repository with each runner config runs as its
+# canonical `npm test`: the template is inferred from that body, never from
+# the config file's presence (DESIGN §8 *The runner is read from the command
+# the canonical runs, never guessed beside it*).
+_SCRIPT_FOR_CONFIG = {"vitest.config.ts": "vitest run",
+                      "vitest.workspace.ts": "vitest",
+                      "jest.config.js": "jest"}
+
+
 def _repo(tmp_path: Path, config: str, toml: str | None = None) -> Path:
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
     (root / config).write_text("export default {};\n")
+    (root / "package.json").write_text(
+        json.dumps({"scripts": {"test": _SCRIPT_FOR_CONFIG[config]}}))
     (root / "src" / "a.ts").write_text("export const a = 1;\n")
     (root / "src" / "a.test.ts").write_text('import { a } from "./a";\n')
-    if toml is not None:
-        (root / ".leerie").mkdir()
-        (root / ".leerie" / "config.toml").write_text(toml)
+    (root / ".leerie").mkdir()
+    (root / ".leerie" / "config.toml").write_text(
+        'test = "npm test"\n' + (toml or ""))
     return root
 
 
@@ -188,8 +200,7 @@ def test_only_the_diff_proxy_reads_the_affected_template(leerie):
                     and isinstance(node.func, ast.Name)
                     and node.func.id == "resolve_blt_scoped"):
                 callers.add(fn.name)
-    assert callers == {"_run_conformance_phase", "phase_execute",
-                       "resolve_test_files_scoped"}, callers
+    assert callers == {"_run_conformance_phase", "phase_execute"}, callers
 
 
 # --------------------------------------------------------------------------

@@ -81,6 +81,7 @@ def _repo(tmp_path, change: dict[str, str]):
     files = {
         ".leerie/config.toml": 'test = "pnpm run test"\n',
         "vitest.config.ts": "export default {};\n",
+        "package.json": '{"scripts": {"test": "vitest run"}}\n',
         "src/lib/style.ts": ("export function badHeading(t: string) {\n"
                              "  return /<h1 /.test(t);\n}\n"),
         STYLE_TEST: 'import { badHeading } from "./style";\n',

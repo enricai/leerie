@@ -61,6 +61,7 @@ def _repo(tmp_path, allowlisted: str):
     files = {
         ".leerie/config.toml": 'test = "pnpm run test"\n',
         "vitest.config.ts": "export default {};\n",
+        "package.json": '{"scripts": {"test": "vitest run"}}\n',
         "src/lib/http.ts": "export const dispatcher = 1;\n",
         # A production definition sharing the guard's word `push`.
         "src/lib/queue.ts": ("export function push(q: number[], v: number) "
