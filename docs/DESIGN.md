@@ -19069,12 +19069,25 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    are found by the defect's key, so they reach only a defect that was
    standing before. A defect the judgment reports for the first time has a
    new key, even when its lines are the very lines a kept group's commit
-   wrote to fix another defect. Who wrote a line is mechanical: for each
-   defect the judgment adds, git blame of its typed lines (§9 *A defect's
-   location is typed*) on the commit it judged names the commits that
-   wrote them, and a kept group whose commit range holds one of them
-   introduced it. The judgment records that (`introduced_by`, per new
-   defect, the round and group). It also keeps the row of every standing
+   wrote to fix another defect. Who wrote a defect is mechanical, and read
+   from its typed paths (§9 *A defect's location is typed*), never from its
+   words: on the commit it judged, the commits that wrote a defect are those
+   git blame names for its typed lines, and those that added, changed or
+   deleted one of its `cause_paths` — or its `file`, when it has no line,
+   since then the whole file is where it is (`_defect_writers`). A kept
+   group whose commit range holds one of them introduced it. Every rule
+   that asks who wrote a defect reads this one answer (rule 1 here, and
+   *A defect the group's own lines introduce is judged, and given back, in
+   the round*). Measured (#1176, leerie 0.113.282, a TypeScript
+   repository): attribution read typed lines only, and 37 of the run's 45
+   solution-defect rows had none; a re-drive group's repair wrote 4 new
+   defects — in a build configuration, a CI workflow and a test file, made
+   defects by test files the repair created — and none was traced to it, so
+   no conflict was recorded and they came back as anonymous standing
+   defects. The judgment records the writers (`introduced_by`, per new
+   defect, the round and group), and records a new defect with no typed
+   path at all as `unlocated`: "no group wrote it" and "leerie cannot tell"
+   stay apart. It also keeps the row of every standing
    defect it clears, since once cleared that defect's case is in no other
    record. The new defect's note then carries each group that introduced
    it, as a range of commits to read, and the concrete cases of the
@@ -25594,10 +25607,10 @@ when its commit moved and no gate already decided its rollback, the
 re-decision of the tree that ships (§9 *The final conformance's verdict is
 of the tree that ships*) runs on that commit: the same judgment the pass's
 end makes, not another. Its *own defects* are the rows of its residual
-defects that the latest judgment before the round did not report and whose
-typed lines git blame puts in a commit of the round's (`pre_sha`..HEAD) —
-the mechanical attribution rule 1 already uses (*A defect a kept fix wrote is
-handed with that fix*). That judgment records the round among the groups
+defects that the latest judgment before the round did not report and that a
+commit of the round's (`pre_sha`..HEAD) wrote — the one mechanical
+attribution rule 1 uses (*A defect a kept fix wrote is handed with that
+fix*), at a typed line or not (#1176). That judgment records the round among the groups
 that wrote each new defect (`introduced_by`), as it records a kept group:
 once the round is kept, a defect it wrote is its own continuation like any
 other, never work no worker produced. While there are none, nothing changes. Otherwise the
@@ -29015,8 +29028,30 @@ Two further disciplines sit at the §12 axis:
   which no tree has: the file-changed exit compared two absent files as
   equal, and three defects stood through ten re-drive rounds of edits to
   that very file (#770). The conformer gives one line, not a range: a second
-  field would take the grammar compiler's hardened form past the size it is
-  measured to reject (`tests/test_conformer_schema_size.py`). Without a
+  line field would take the grammar compiler's hardened form past the size it is
+  measured to reject (`tests/test_conformer_schema_size.py`).
+  A defect also carries `cause_paths`, typed as `file` is: the repository
+  paths whose content makes it a defect, when they are not only its own
+  file — the new test file a CI job cannot run, the test files a build
+  configuration now type-checks. Where a defect is and what made it one are
+  two facts: a configuration can be the defect's place while the change
+  that made it a defect touched only the files the configuration now reads.
+  Who wrote a defect is read from both (§8 *Delivery re-drive* rule 1 *A
+  defect a kept fix wrote is handed with that fix*). The budget for the
+  field comes from three enums whose values code already decides — a rule
+  violation's `status` and `axis`, a file update's `kind` — which no longer
+  ride the wire: an entry whose value code does not know is dropped, as it
+  always was.
+  **The location is of the tree judged.** A re-decision of the tree that
+  ships runs its round in a checkout of that tree whose change never ships
+  (*The final conformance's verdict is of the tree that ships*), so every
+  row it reports — `fixed` or not — is a defect of the commit it judged, and
+  its `file` and each of its `cause_paths` must name a file of that commit,
+  or one the run's change deleted (present at the run's base). A row that
+  names where the round's own change moved the code names a file the tree
+  that ships does not have: no blame, no blob check and no fixer can read
+  it there. Such a result is malformed; the same round's session is asked
+  once to restate it, then fails like any malformed result (#1176). Without a
   line, the review quotes at a defect's location are those anywhere in its
   file — more of them, so it leaves later, never sooner. A defect the run
   builds from a finding on a required item — a set-aside of that item's

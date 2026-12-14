@@ -48,7 +48,11 @@ import pytest
 # `unexercisable_resource`: current 2,431, reconstruction (its `$ref`s
 # inlined, as the pre-flatten literal had them) 2,875. Re-measured
 # 2026-11-12, when `set_aside` was added (DESIGN §11 *Intent conflicts are
-# settled with evidence, else asked*): current 2,658.
+# settled with evidence, else asked*): current 2,658. Re-measured 2026-12-14,
+# when `solution_defects` gained `cause_paths` and the `rule_violations`
+# `status`/`axis` and `file_updates` `kind` enums left the wire (their values
+# are `_expand_conformer_output`'s; DESIGN §9 *A defect's location is typed*;
+# #1176): current 2,708, reconstruction 3,246.
 _MAX_DUMPED_BYTES = 2750
 
 # Same discipline for the hardened form the grammar compiler actually
@@ -68,6 +72,9 @@ _MAX_DUMPED_BYTES = 2750
 # 72 (on the old shape it reached 3,215, over the bound). Re-measured
 # 2026-11-12 with `set_aside`: 3,097 — with an enum on its `reason_kind` and
 # an `item_index` it would be 3,226, over the bound (`_set_aside_schema`).
+# Re-measured 2026-12-14: 3,170 before #1176; `cause_paths` alone makes it
+# 3,248, over the bound, so the three enums `_expand_conformer_output`
+# already decides left the wire to pay for it: 3,154 (reconstruction 3,863).
 _MAX_HARDENED_BYTES = 3178
 
 

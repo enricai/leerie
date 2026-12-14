@@ -205,11 +205,22 @@ def test_expand_normalises_case_and_whitespace(leerie):
 
 def test_axis_is_optional_on_the_schema(leerie):
     """Optional in the schema, gating in the check. Requiring it would cost
-    the whole submission rather than the one field."""
+    the whole submission rather than the one field. Its values are code's:
+    no enum on the wire (its bytes pay for `cause_paths`, #1176), and
+    `_expand_conformer_output` keeps only one of `_BLT_AXES`."""
     item = (leerie.SCHEMAS["conformer"]["properties"]
             ["rule_violations"]["items"])
     assert "axis" not in item["required"]
-    assert item["properties"]["axis"]["enum"] == ["build", "lint", "tests"]
+    assert item["properties"]["axis"] == {"type": "string"}
+    assert leerie._BLT_AXES == {"build", "lint", "tests"}
+    out = leerie._expand_conformer_output({"rule_violations": [
+        {"status": "residual", "rule": "r", "axis": "deploy"},
+        {"status": "unknown", "rule": "s"}],
+        "file_updates": [{"kind": "notes", "path": "x", "reason": "y"}]})
+    assert out["rule_violations_residual"] == [
+        {"rule": "r", "why_not_fixed": ""}]
+    assert out["rule_violations_fixed"] == []
+    assert out["docs_updates"] == out["tests_updates"] == []
 
 
 def test_prompt_asks_the_worker_to_fill_axis(leerie):

@@ -16285,6 +16285,35 @@ as in #1164's run. The silent-round, scope and two state-only tests fail
 on `origin/main`, and with `_finding_decided` returning nothing on a `no`
 (mutation); the two controls pass on both.
 
+## A defect is attributed to the change that wrote it, at a line or not (#1176)
+
+`tests/test_defect_cause_attribution.py` (11 tests) pins DESIGN §8
+*Delivery re-drive* rule 1 *A defect a kept fix wrote is handed with that
+fix*, *A defect the group's own lines introduce is judged, and given back,
+in the round*, and §9 *A defect's location is typed* / *The location is of
+the tree judged*. Real git, the real functions; only the run repository's
+location is pointed at the test's repository. `_defect_writers`: a row
+with no line is written by the commit that changed one of its
+`cause_paths`, or its own `file`; a cause changed only outside the range
+names no writer; a row with a line is still decided by blame of that line
+alone. `_redrive_defect_introduced_by` and `_redrive_own_defects` name the
+group for a line-less row it caused; `_redecision_introduced_by` records a
+row with no typed path `unlocated`, apart from one no group wrote;
+`_residual_defect_row` keeps `cause_paths` normalized;
+`_validate_conformance_result(judged=)` rejects a `file` or cause path the
+judged commit lacks and accepts one the run deleted. One drives the real
+`_redecide_final_defects` (`tests/test_final_defects_of_the_shipping_tree.py`'s
+`env`, only `claude_p` stubbed): its round moves a file in its own checkout
+and names the moved path; the round's session is resumed once
+(`final-conformer-shipped-malformed1`) and the restated row is the one
+recorded. On `origin/main` all 11 fail (the helpers and the `judged`
+keyword do not exist); with the cause-path branch of
+`_defect_writers` and the judged-tree check undone (mutation), 7 of the 11
+fail. `tests/test_conformance_clean_delta.py::test_axis_is_optional_on_the_schema`
+now pins that `axis`, rule `status` and file-update `kind` are code's values
+(`_expand_conformer_output` drops any other), their wire enums having paid
+for `cause_paths` (`tests/test_conformer_schema_size.py`: 3,154 hardened).
+
 ## A verify command that hits its time budget is no verdict (#1156)
 
 A settle's verify command that timed out was "not passed", so it was a

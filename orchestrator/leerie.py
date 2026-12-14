@@ -3413,10 +3413,12 @@ def _solution_defect_schema() -> dict:
     tests/test_conformer_fixed_defects.py). `where` is the location in
     words; `file`, and `line` when it is at one line, are the location
     every mechanical check reads, never `where` (DESIGN §9 *A defect's
-    location is typed*, #770). One line, not a range, and no `minimum` on
-    it — `_validate_conformance_result` checks its bound: a second field or
-    the keyword takes the schema past what
-    tests/test_conformer_schema_size.py bounds."""
+    location is typed*, #770); `cause_paths` the paths whose content makes
+    it a defect, which who wrote it is read from too (`_defect_writers`;
+    #1176). One line, not a range, and no `minimum` on it —
+    `_validate_conformance_result` checks its bound: a second field or the
+    keyword takes the schema past what tests/test_conformer_schema_size.py
+    bounds."""
     return {
         "type": "array",
         "items": {
@@ -3430,6 +3432,7 @@ def _solution_defect_schema() -> dict:
                 "where": {"type": "string", "minLength": 1},
                 "file": {"type": "string", "minLength": 1},
                 "line": {"type": "integer"},
+                "cause_paths": {"type": "array", "items": {"type": "string"}},
                 "why_ships_a_defect": {"type": "string", "minLength": 1},
             },
         },
@@ -4957,23 +4960,24 @@ SCHEMAS: dict[str, dict] = {
             "subtask_id": {"type": "string"},
             "rules_files_read": {
                 "type": "array", "items": {"type": "string"}},
-            # status discriminates fixed vs. residual.
+            # status discriminates fixed vs. residual; it, `axis` and
+            # `file_updates.kind` carry no enum on the wire:
+            # `_expand_conformer_output` keeps only the values it knows, and
+            # the bytes pay for `solution_defects.cause_paths` (#1176).
             "rule_violations": {
                 "type": "array",
                 "items": {
                     "type": "object",
                     "required": ["status", "rule"],
                     "properties": {
-                        "status": {"type": "string",
-                                   "enum": ["fixed", "residual"]},
+                        "status": {"type": "string"},
                         "rule": {"type": "string"},
                         "fix": {"type": "string"},
                         "evidence": {"type": "string"},
                         "why_not_fixed": {"type": "string"},
                         # Optional, gating on absence; see
                         # `_conformance_clean`. (Literal is size-budgeted.)
-                        "axis": {"type": "string",
-                                 "enum": ["build", "lint", "tests"]},
+                        "axis": {"type": "string"},
                     },
                 },
             },
@@ -4984,8 +4988,7 @@ SCHEMAS: dict[str, dict] = {
                     "type": "object",
                     "required": ["kind", "path", "reason"],
                     "properties": {
-                        "kind": {"type": "string",
-                                 "enum": ["docs", "tests"]},
+                        "kind": {"type": "string"},
                         "path": {"type": "string"},
                         "reason": {"type": "string"},
                     },
@@ -56836,7 +56839,9 @@ async def _round_deleted_paths(tree: str | Path, start: str) -> frozenset[str]:
 
 
 def _validate_conformance_result(result: dict, worktree: str, *,
-                                deleted: frozenset[str]) -> str | None:
+                                deleted: frozenset[str],
+                                judged: Callable[[str], bool] | None = None
+                                ) -> str | None:
     """Cross-field invariants for the conformer's structured output.
     Returns None when valid, else a one-line error string.
 
@@ -56851,6 +56856,10 @@ def _validate_conformance_result(result: dict, worktree: str, *,
     states and no repository file supplies: rejecting it for want of a
     rules file threw away the round's result (7 times in the 0.43.0
     barnacle runs, each a conformer reporting a red axis as told).
+    `judged`, when the rows are of a tree other than the worktree's (the
+    shipping-tree re-decision's, whose change never ships), holds every
+    `solution_defects` row's `file` and `cause_paths` to that tree (DESIGN
+    §9 *The location is of the tree judged*; #1176).
 
     Per DESIGN §12 this is the code-enforced honesty check; the worker's
     own judgment is not second-guessed beyond these structural minimums."""
@@ -56921,6 +56930,20 @@ def _validate_conformance_result(result: dict, worktree: str, *,
         if "line" in item and not (type(item["line"]) is int
                                    and item["line"] >= 1):
             return f"solution_defects[{i}] has 'line' that is not a line number"
+        causes = item.get("cause_paths", [])
+        if not (isinstance(causes, list) and all(
+                isinstance(c, str) and c.strip() for c in causes)):
+            return (f"solution_defects[{i}] has 'cause_paths' that is not a "
+                    "list of paths")
+        if judged is not None:
+            for p in (item["file"], *causes):
+                p = _defect_location({"file": p})[0]
+                if not judged(p):
+                    return (f"solution_defects[{i}] names {p!r}, which is "
+                            "not a file of the tree judged — every path of "
+                            "a defect names the file as it is in that "
+                            "commit, never where this round's own change "
+                            "moved or created it")
     return None
 
 
@@ -102462,6 +102485,15 @@ async def _commit_breaches_of_head(st: "State", tree: Path, pre_sha: str,
 # back, in the round* (#1121): the one message a re-drive group's worker is
 # re-asked with when the judgment of its own commit finds solution defects in
 # lines that commit wrote.
+MALFORMED_RESULT_REASK_NOTE = (
+    "Your result was rejected: {error}. Return the whole JSON object per "
+    "your schema again, with that corrected. Every defect you report is a "
+    "defect of the commit you were given to judge: its `file` and each of "
+    "its `cause_paths` name files as they are in that commit (or that the "
+    "run's change deleted), never where your own edits moved or created "
+    "them, since your edits do not ship.")
+
+
 OWN_DEFECT_REASK_NOTE = (
     "The judgment of your commit found solution defect(s) in lines this round "
     "wrote (git blame puts them in your commits since {base}). They are part "
@@ -102492,7 +102524,9 @@ def _own_defect_reask_note(rows: list[dict], keep_fixed: list[dict],
     defects = [{"defect_key": _solution_defect_key(d),
                 "defect_kind": d.get("kind"), "where": d.get("where"),
                 "file": d.get("file"), "concrete_case": d.get("concrete_case"),
-                "why_ships_a_defect": d.get("why_ships_a_defect")}
+                "why_ships_a_defect": d.get("why_ships_a_defect"),
+                **({"cause_paths": d["cause_paths"]}
+                   if d.get("cause_paths") else {})}
                for d in rows]
     keep = ([{"kind": "fixed_defect", "where": d.get("where"),
               "file": d.get("file"), "concrete_case": d.get("concrete_case")}
@@ -102524,9 +102558,9 @@ def _redrive_own_defects(st: "State", before: set[str], pre_sha: str,
     the keys that judgment reports: of the bound repository's finished
     `conformance._shipped` stamped on `head`, each residual row whose
     `_solution_defect_key` is not in `before` (the latest judgment before the
-    round) nor a conflict's, and whose typed lines (`_defect_location`) git
-    blame at `head` puts in a commit of `pre_sha..head`. None when no
-    finished judgment of `head` exists."""
+    round) nor a conflict's, and that a commit of `pre_sha..head` wrote
+    (`_defect_writers`: its typed lines or its cause paths; #1176). None
+    when no finished judgment of `head` exists."""
     j = (_repo_record(st.data).get("conformance") or {}).get("_shipped")
     if not isinstance(j, dict) or "error" in j or j.get("sha") != head:
         return None
@@ -102535,19 +102569,9 @@ def _redrive_own_defects(st: "State", before: set[str], pre_sha: str,
     conflicted = _redrive_conflicted(
         _repo_record(st.data).get("delivery_redrive") or {})
     git_args = _git_at(_run_repo(st))
-    r = subprocess.run(["git", *git_args, "rev-list", f"{pre_sha}..{head}"],
-                       capture_output=True, text=True, check=False)
-    ours = set(r.stdout.split()) if r.returncode == 0 else set()
-    own: list[dict] = []
-    for d in rows:
-        k = _solution_defect_key(d)
-        if k in before or k in conflicted:
-            continue
-        path, lo, hi = _defect_location(d)
-        if (path and lo is not None and hi is not None and ours
-                and _blamed_commits(git_args, head, path, lo,
-                                    max(lo, hi)) & ours):
-            own.append(d)
+    own = [d for d in rows
+           if _solution_defect_key(d) not in before | conflicted
+           and _defect_writers(git_args, head, d, f"{pre_sha}..{head}")]
     return own, reported
 
 
@@ -104362,12 +104386,12 @@ def _redrive_defect_attempts(rec: dict, key: str) -> list[dict]:
 
 def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
                                    commit: str) -> list[dict]:
-    """The kept re-drive groups whose commits wrote solution defect `row`'s
-    typed lines (`_defect_location`) on `commit`, the commit a judgment
-    judged (DESIGN §8 *Delivery re-drive* rule 1 *A defect a kept fix wrote
-    is handed with that fix*; #980): git blame of those lines in the run's
-    own repository names the commits that wrote them, and a group not
-    rolled back whose `pre_sha..post_sha` holds one wrote them. Each is
+    """The kept re-drive groups whose commits wrote solution defect `row` on
+    `commit`, the commit a judgment judged (DESIGN §8 *Delivery re-drive*
+    rule 1 *A defect a kept fix wrote is handed with that fix*; #980,
+    #1176): a group not rolled back wrote it when `_defect_writers` names
+    a commit of its `pre_sha..post_sha` in the run's own repository — at
+    the row's typed lines or through its cause paths. Each is
     `{round, group, pre_sha, post_sha, keep_fixed, keep_items}`, in the
     order they landed; `keep_fixed` the rows of the defects that group was handed
     (`defects_driven`), answered `fixed` (`defect_answers`) and a judgment
@@ -104376,20 +104400,14 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
     fixer answers every defect it is handed, typed*; #979). `keep_items` the
     sorted indices of the required items whose confirmed probe that group
     turned to pass (`probes_after` reads `pass`): its lines carry them too
-    (rule 1; #1034). Empty for a row with no file or no lines.
+    (rule 1; #1034). Empty when no kept group wrote it.
     The group in flight (`in_flight` with its `drive`, judged in its round by
     `_own_defect_gate`) is one too: its range `pre_sha..commit`, its handed
     defects its drive's; its entry is marked `in_round`, and
     `_redrive_defect_introducers` reads its commit and items from the group
     once its verdict has kept it (DESIGN §8 *A defect the group's own lines
     introduce is judged, and given back, in the round*; #1121)."""
-    path, lo, hi = _defect_location(row)
-    if not path or lo is None or hi is None:
-        return []
     git_args = _git_at(_run_repo(st))
-    blamed = _blamed_commits(git_args, commit, path, lo, max(lo, hi))
-    if not blamed:
-        return []
     cleared = rec.get("defects_cleared") or {}
     groups = list(_redrive_kept_groups(rec))
     fl = rec.get("in_flight")
@@ -104403,10 +104421,8 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
                                if n.get("kind") == "solution_defect"]}))
     out: list[dict] = []
     for rnd, gi, ge in groups:
-        r = subprocess.run(["git", *git_args, "rev-list",
-                            f"{ge['pre_sha']}..{ge['post_sha']}"],
-                           capture_output=True, text=True, check=False)
-        if r.returncode != 0 or not blamed & set(r.stdout.split()):
+        if not _defect_writers(git_args, commit, row,
+                               f"{ge['pre_sha']}..{ge['post_sha']}"):
             continue
         out.append({"round": rnd, "group": gi, "pre_sha": ge["pre_sha"],
                     "post_sha": ge["post_sha"],
@@ -104420,6 +104436,33 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
                                             or {}).items()
                         if v == "pass"),
                     **({"in_round": True} if ge.get("in_round") else {})})
+    return out
+
+
+def _redecision_introduced_by(st: "State", rec: dict, rows: list[dict],
+                              standing: set[str], commit: str
+                              ) -> dict[str, list[dict] | str]:
+    """Which kept re-drive groups wrote each new row of a re-decision of
+    `commit` (one whose key is not in `standing`), recorded on `rec`'s
+    `defects_introduced` for its next note (`_redrive_defect_introduced_by`;
+    DESIGN §8 rule 1 *A defect a kept fix wrote is handed with that fix*;
+    #980), and returned as the re-decision's `introduced_by`: `{round,
+    group, keep_items}` per group, or `"unlocated"` for a row with no typed
+    path at all — "no group wrote it" and "leerie cannot tell" stay apart
+    (#1176)."""
+    out: dict[str, list[dict] | str] = {}
+    for d in rows:
+        k = _solution_defect_key(d)
+        if k in standing:
+            continue
+        if not _defect_location(d)[0] and not _defect_cause_paths(d):
+            out[k] = "unlocated"
+            continue
+        made = _redrive_defect_introduced_by(st, rec, d, commit)
+        if made:
+            rec.setdefault("defects_introduced", {})[k] = made
+            out[k] = [{"round": a["round"], "group": a["group"],
+                       "keep_items": a["keep_items"]} for a in made]
     return out
 
 
@@ -112892,13 +112935,16 @@ def _residual_defect_row(d: dict) -> dict:
     """A solution defect as every record and note of them keeps it: its
     words and its typed location (DESIGN §9 *A defect's location is
     typed*), the lines, the required item and the contract anchor only
-    when it has them."""
+    when it has them, and its `cause_paths` read as `_defect_location`
+    reads a path."""
+    causes = _typed_cause_paths(d)
     return {**{k: str(d.get(k) or "").strip()
                for k in ("kind", "where", "concrete_case",
                          "why_ships_a_defect", "file")},
             **{k: d[k] for k in ("line", "line_end", "item")
                if type(d.get(k)) is int},
             **({"contract": True} if d.get("contract") is True else {}),
+            **({"cause_paths": causes} if causes else {}),
             **({"finding_key": d["finding_key"]}
                if isinstance(d.get("finding_key"), str)
                and d["finding_key"] else {})}
@@ -112917,6 +112963,53 @@ def _defect_location(d: dict) -> tuple[str, int | None, int | None]:
         return path, None, None
     hi = d.get("line_end")
     return path, lo, hi if type(hi) is int else lo
+
+
+def _typed_cause_paths(d: dict) -> list[str]:
+    """Solution defect `d`'s typed `cause_paths` (DESIGN §9 *A defect's
+    location is typed*; #1176), each read as `_defect_location` reads a
+    path, empty ones and repeats left out."""
+    causes = d.get("cause_paths")
+    return list(dict.fromkeys(
+        p for p in (_defect_location({"file": c})[0]
+                    for c in (causes if isinstance(causes, list) else ())
+                    if isinstance(c, str)) if p))
+
+
+def _defect_cause_paths(d: dict) -> list[str]:
+    """The paths whose every change is a change of solution defect `d`
+    (DESIGN §8 *Delivery re-drive* rule 1; #1176): its typed `cause_paths`,
+    and its `file` when it has no line — then the whole file is where it
+    is."""
+    path, lo, _hi = _defect_location(d)
+    return list(dict.fromkeys(
+        [*_typed_cause_paths(d), *([path] if path and lo is None else [])]))
+
+
+def _defect_writers(git_args: list[str], rev: str, d: dict,
+                    rng: str) -> set[str]:
+    """The commits of `git rev-list rng` that wrote solution defect `d` as
+    it is at `rev` (DESIGN §8 *Delivery re-drive* rule 1 *A defect a kept
+    fix wrote is handed with that fix*; #980, #1121, #1176): those git blame
+    names for its typed lines, and those that added, changed or deleted one
+    of its `_defect_cause_paths`. Read from typed paths only, never from its
+    words; empty when it has none or no commit of `rng` wrote it."""
+    r = subprocess.run(["git", *git_args, "rev-list", rng],
+                       capture_output=True, text=True, check=False)
+    ours = set(r.stdout.split()) if r.returncode == 0 else set()
+    if not ours:
+        return set()
+    path, lo, hi = _defect_location(d)
+    out = (_blamed_commits(git_args, rev, path, lo, max(lo, hi))
+           if path and lo is not None and hi is not None else set())
+    paths = _defect_cause_paths(d)
+    if paths:
+        r = subprocess.run(["git", *git_args, "--literal-pathspecs",
+                            "rev-list", rng, "--", *paths],
+                           capture_output=True, text=True, check=False)
+        if r.returncode == 0:
+            out |= set(r.stdout.split())
+    return out & ours
 
 
 def _blob_at(st: "State", rev: str, path: str) -> str | None:
@@ -114060,11 +114153,31 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
             model=models["conformer"], effort=efforts["conformer"],
             sid="final-conformer-shipped")
         res = _expand_conformer_output(res)
-        round_deletions = await _round_deleted_paths(wt, commit)
-        err = _validate_conformance_result(res, str(wt),
-                                           deleted=round_deletions)
-        if err:
-            raise WorkerError(f"malformed result: {err}")
+        # Every row is a defect of `commit`, whose tree is judged: the
+        # round's change never ships, so a path only it has is no location
+        # (DESIGN §9 *The location is of the tree judged*; #1176). The
+        # round's session is asked once to restate a malformed result.
+        reask = _clean_tree_reasker(
+            st, caps, log_sid="final-conformer-shipped", cwd=str(wt),
+            schema_key="conformer", system_prompt=_load_prompt("conformer"),
+            model=models["conformer"], effort=efforts["conformer"],
+            max_turns=60)
+        for restated in (False, True):
+            round_deletions = await _round_deleted_paths(wt, commit)
+            err = await _off_loop(
+                _validate_conformance_result, res, str(wt),
+                deleted=round_deletions,
+                judged=lambda p: (_blob_at(st, commit, p) is not None
+                                  or _blob_at(st, _diff_base(st), p)
+                                  is not None))
+            if not err:
+                break
+            if restated:
+                raise WorkerError(f"malformed result: {err}")
+            log(f"  final conformance (shipping tree): malformed result "
+                f"({err}) — its round is asked to restate it")
+            res = _expand_conformer_output(await reask(
+                MALFORMED_RESULT_REASK_NOTE.format(error=err), "malformed"))
         # What the round changed is kept before its checkout goes: it does
         # not ship, but the next fixer of these defects reads it (DESIGN §9;
         # §8 rule 8 *A re-decision's own change is handed on*; #964).
@@ -114252,22 +114365,12 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         record["new_defects"] = [
             k for k in (_solution_defect_key(d) for d in rows)
             if k not in standing_keys]
-        # Which kept re-drive group's commits wrote each new defect's
-        # lines (DESIGN §8 rule 1 *A defect a kept fix wrote is handed with
-        # that fix*; #980): its next note carries that attempt.
-        record["introduced_by"] = {}
-        if isinstance(rd, dict):
-            for d in rows:
-                k = _solution_defect_key(d)
-                if k not in standing_keys:
-                    made = await _off_loop(_redrive_defect_introduced_by,
-                                           st, rd, d, commit)
-                    if made:
-                        rd.setdefault("defects_introduced", {})[k] = made
-                        record["introduced_by"][k] = [
-                            {"round": a["round"], "group": a["group"],
-                             "keep_items": a["keep_items"]}
-                            for a in made]
+        # Which kept re-drive group wrote each new defect: its next note
+        # carries that attempt (DESIGN §8 rule 1; #980, #1176).
+        record["introduced_by"] = (
+            await _off_loop(_redecision_introduced_by, st, rd, rows,
+                            standing_keys, commit)
+            if isinstance(rd, dict) else {})
         # The standing defects the round linked to an open set-aside's
         # finding: the operator's `no` at the stop after this is the decision
         # on them too (`_apply_shipped_set_aside_answers`; #785).

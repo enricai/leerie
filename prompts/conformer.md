@@ -314,6 +314,16 @@ For **each** defect you find, you MUST give:
   Leerie reads this field, never `where`, to find the code the defect is in.
 - `line` — optional: the line number in `file` the defect is at, when it is
   at one line (the first line of the code, for a span).
+- `cause_paths` — optional: the repository paths whose content makes it a
+  defect, when that is not only `file` itself — the new test file a CI job
+  cannot run, the test files a build configuration now type-checks, the
+  module whose new export a sibling site does not handle. Paths only, as in
+  `file`. Leerie reads `file`, `line` and these to find which change wrote
+  the defect, so a fixer is told what that change made hold.
+- Every path you give — `file` and each of `cause_paths` — names a file as
+  it is in the tree you were asked to judge. When that tree's commit is
+  named and your own edits will not ship, never name where your edits moved
+  or created a file.
 - `why_ships_a_defect` — one sentence: what goes wrong at runtime.
 - `fixed` — `true` if **you fixed it in this pass**; omit it (or `false`) if
   you are leaving it for someone else. This matters: a defect reported without
@@ -569,7 +579,8 @@ Return your structured output. Be precise:
   concrete**, or the entry is rejected), `where` (`file:line` or function —
   **must be non-empty**), `file` (the repository path of the file the defect
   is in, nothing else — **must be non-empty**), `line` (optional: the line
-  number in `file` it is at), and `why_ships_a_defect` (one sentence). An empty
+  number in `file` it is at), `cause_paths` (optional: the paths whose
+  content makes it a defect), and `why_ships_a_defect` (one sentence). An empty
   array `[]` is correct and common for a genuinely complete diff; a non-empty
   array gates the subtask (re-drive the implementer with these as mandatory
   criteria, or block). Never emit a bare `{}` or a defect missing
