@@ -16524,6 +16524,55 @@ passed, recording `verify_unmeasured` in place of `executed`. All five fail
 on the pre-fix code; undoing the first-run timeout handling fails three,
 counting a timed-out rerun as a verdict fails one.
 
+## Blind guards and unexecuted delivery behaviours (#1195)
+
+Mode 1 (false done) regression coverage ahead of optimization: four guards
+whose deliberate break left every executing test green, and five delivery
+behaviours no dedicated test executed. Each file below runs the real
+function and asserts values; each was proven by applying the named mutation
+to `orchestrator/leerie.py` (its tests go red) and reverting it (green).
+
+- `tests/test_unmet_evidence_attach.py` — `_unmet_attach`: the entry names
+  the command of the channel that confirmed it (the run's scoped test
+  command, read from the repository's own `.leerie/config.toml`; a browser
+  suite's command), none with no channel; the excerpt windows to the first
+  failing case, the table derived from `_UNMET_SOURCE_LINES`. Mutations:
+  `if cmd:` → `if False:` (2 red); the windowing `if` → `if False:` (1 red).
+- `tests/test_delivery_judge_partial_read_kept.py` —
+  `_delivery_judge_read_kept` keeps the verdicts a budget-cut read's answered
+  packs reached; a refusal with no `partial` re-raises. Mutation: `return
+  [], n, contract` (2 red).
+- `tests/test_ci_round_regressions_paths.py` — `_ci_round_regressions`
+  (only `_ci_worktree`, `_ci_prepare`, `_ci_measure`, `_ci_touched` and the
+  tree release stubbed): a coverage threshold the round fired is `broke`, one
+  the start fired already is not; an unremembered start is measured in
+  `ci-round-pre`, a remembered one is not; no tree of the start leaves the
+  ratchets unmeasured; no tree of the round's commit is `unmeasured: "no
+  worktree of the round's commit"`. Mutations: `if fired:` → `if False:` (2
+  red); the `_ci_remembered` miss branch off (4 red); the `unmeasured` line
+  dropped (1 red).
+- `tests/test_pr_review_shown_per_repo.py` — `_record_pr_review_shown_multi`
+  over two real bare run repositories: each finding checked in its own
+  repository at its run branch head, one quoting the other repository's file
+  or naming an unknown one not listed, `commits`/`tree` per alias,
+  `reviewed_tree` the trees only when the review was of them. Mutation:
+  every finding checked under the first alias (1 red).
+- `tests/test_acceptance_residual_merge.py` — `_acceptance_residual_add`
+  through `_acceptance_remeasure_final(only=...)`: a resumed set's failure
+  joins the recorded residual, its `unmeasured_final` kept; a derived check
+  over every key the merge reads. Mutation: counts not summed (2 red).
+- `tests/test_delivery_typed_evidence_units.py` — `_base_shares_failure`
+  over every input branch (`_axis_measured` included);
+  `_extract_contract_literals` (worker stubbed): counterpart kept only when
+  another subtask of the run, `literal_unverified` when not in the risk's own
+  text, cached, a worker failure recorded. Mutations: `same = True` (1 red);
+  own-sid counterpart kept (3 red); `literal_unverified` never set (4 red).
+- `tests/test_withdrawn_probe_drops_reads.py` —
+  `_probe_tradeoff_withdraw_kept` and `_redrive_withdraw_probes` each drop
+  the withdrawn item's kept reads on every commit and keep the other
+  item's; a task-required verdict withdraws nothing. Mutations: each
+  `_drop_item_reads` call removed (1 red each).
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
