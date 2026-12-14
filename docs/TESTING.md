@@ -17226,8 +17226,9 @@ itself. The scenarios need Landlock and skip without it.
 
 One run costs tens of CPU seconds, so a file starts its runs side by side and
 its wall time depends on the host's free CPUs. The 60 s a file should take is
-not met everywhere: a two-run file takes about 40 s on a 5-CPU host at load 20,
-and a file with more runs can take well over a minute on a loaded host.
+not met everywhere. On a 5-CPU host at load 8 to 15 most files take 25 to
+60 s, but `test_false_done_own_tests.py` takes 75 to 80 s: its skipped run goes
+through every re-drive one after another. A more loaded host takes longer.
 
 ### Mode 1, false done (`test_false_done*.py`)
 
