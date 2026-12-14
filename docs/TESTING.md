@@ -17242,7 +17242,7 @@ that read it failed (`test_false_done_probe.py`, `test_false_no_work.py`).
 
 One run costs tens of CPU seconds (a pair about 90 CPU seconds, measured), so
 a file starts at most two runs side by side (`test_needless_tests.py` three,
-shared by its seven tests), and its wall time depends on the host's free CPUs.
+shared by its eight tests), and its wall time depends on the host's free CPUs.
 A file should take under 60 s. Each file run alone on a 16-thread host at load
 7 to 11 (2026-12-14) took 11 to 55 s, but for `test_never_converging_breaking.py`
 (61 s); run four files at a time, before the change below, most took 50 to
@@ -17260,8 +17260,7 @@ One file per pair, so no file starts more than two runs; each pair's workers
 claim the same success, and only leerie's measurement differs. The files are
 `test_false_done.py` (`check`), `test_false_done_own_tests.py`,
 `test_false_done_merge_check.py`, `test_false_done_resume.py`,
-`test_false_done_unlanded_rollback.py` and `test_false_done_probe.py`
-(xfail).
+`test_false_done_unlanded_rollback.py` and `test_false_done_probe.py`.
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
@@ -17270,7 +17269,7 @@ claim the same success, and only leerie's measurement differs. The files are
 | `_resume.py`: `stopped` | a conformer round a kill interrupted is run again before anything merges it | `unstopped`: run once | stop inside a subtask's gates (#878) |
 | `_unlanded_rollback.py`: `locked` | a rollback `git` cannot do stops the run, recorded `landed: false`, never `done` | `free`: rolled back, `done` | rollback that does not land (#825) |
 | `merge_check_red` | a delivered change that turns a merge check red is not `done` | `merge_check_green`: `done` | red repository check (#931) |
-| `probe_fails` (xfail) | a failing executed probe overrides the judge's `met` | `probe_passes`: `done` | probe evidence discarded (#847, #929, #988, #997) |
+| `probe_fails` | a failing executed probe overrides the judge's `met` | `probe_passes`: `done` | probe evidence discarded (#847, #929, #988, #997) |
 
 ### Mode 2, never converging (`test_never_converging*.py`)
 
@@ -17299,14 +17298,14 @@ file each:
 
 `test_false_no_work.py` runs `disputed` and `confirmed`;
 `test_false_no_work_empty_implementer.py` runs `noop` and `dropped`;
-`test_false_no_work_python_probe.py` runs `claim` and `drop` (xfail).
+`test_false_no_work_python_probe.py` runs `claim` and `drop`.
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
 | `test_no_work_only_where_the_no_work_judge_confirms_it`: `disputed` / `confirmed` | a classifier's already-done claim ends a run only when the no-work judge confirms it, with the reader's git verbs | `confirmed`: `no_work` | unchecked no-work claim (#961) |
 | `disputed` / `_empty_implementer.py`: `noop` | an implementer that commits nothing for an unmet item is not settled complete, whatever the satisfied probe says | `noop`: `no_work` | empty delivery settled (#679) |
 | `_empty_implementer.py`: `dropped` | the satisfied probe's correct drop never runs the subtask | the planned runs above | plan-time drop |
-| `test_a_failing_python_probe_refutes_no_work` (xfail) | a falsifier probe that fails refutes a no-work claim | `confirmed` and `dropped` | executed check on no work (#1056) |
+| `test_a_failing_python_probe_refutes_no_work` | a falsifier probe that fails refutes a no-work claim | `confirmed` and `dropped` | executed check on no work (#1056) |
 
 ### Mode 4, needless tests (`test_needless_tests.py`)
 
@@ -17319,22 +17318,26 @@ between xdist workers.
 | `test_a_moved_tree_with_the_same_lockfile_is_not_installed_again` | install reused while its inputs are unchanged | `test_a_changed_lockfile_is_installed_again` | reinstall (#805, #810, #829, #889) |
 | `test_a_merge_check_that_is_an_axis_command_is_not_run_beside_it` | one command on one commit is measured once | `test_a_merge_check_that_differs_from_the_axis_command_is_run` | duplicate measurement (#975, #1132, #955) |
 | `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` | a result follows the tree, not the commit (DESIGN §8 *One record per check and tree*) | `test_needless_tests_uncovered_tree.py`: `test_a_gate_command_no_record_covers_is_run` | same class |
+| `test_a_red_tests_axis_is_run_once_per_tree` (strict xfail, #1230) | a red axis is run once per tree, its failing ids read from that run | `test_later_checks_of_an_unchanged_tree_read_the_recorded_result` | recorded result re-run (#1089, #1106) |
 | `test_needless_tests_redrive_bound.py`: `test_a_redrive_worker_cannot_rerun_the_test_axis` | the hook of a re-drive implementer denies a whole-axis test run | in the same run, one test file is allowed, as is the axis for the first implementer | worker re-runs a measured axis (#1080) |
 
 ### Defects the scenarios expose (strict xfail)
 
-- **A falsifier probe in any language but JS/TS is never confirmed (#1205).**
-  The case's facts are read only by the TypeScript AST script
-  (`scripts/test-case-facts.cjs`, which answers `case_not_found` for a `.py`
-  file; DESIGN §8 states the boundary), so a false no-work claim or a false
-  done on a Python repository stands over a probe that fails under B*
-  (`test_false_done_probe.py`, `test_false_no_work_python_probe.py`). A
-  `node --test` probe is not confirmed either: that runner writes no report
-  leerie reads.
+- **A red tests axis on a runner with no beside-output report is run twice
+  on one tree (#1230).** `_acceptance_report_spec(beside_output=True)`
+  refuses a `nodeenv` or `stdout:` runner (node, go, cargo), so after the
+  measurement reads the axis red, a second `failing_ids` run of the same
+  command on the same clean tree collects the failing ids
+  (`test_needless_tests.py`: `test_a_red_tests_axis_is_run_once_per_tree`,
+  over the `kept` and `relocked` runs).
 
-Two defects the scenarios exposed are fixed: a later review no longer
+Three defects the scenarios exposed are fixed: a later review no longer
 re-opens unchanged code (#1148, already on main when the suite was rebased:
-its xfail passed, so it is a plain test), and CI parity keys a result by the
+its xfail passed, so it is a plain test); a falsifier probe in a language
+with no AST case-facts script is confirmed (#1205, fixed on main while this
+suite was written: `test_false_done_probe.py` and
+`test_false_no_work_python_probe.py` were strict xfails and are plain tests);
+and CI parity keys a result by the
 commit's tree, not the commit (#1194; DESIGN §8 *One record per check and
 tree*), so the final pass reads a gate the lint axis measured on the
 subtask's commit, whose tree the merge commit shares.
@@ -17380,6 +17383,6 @@ holds the behaviour, both are undone together, and the row says so.
 
 `harness.run_pair`'s own checks are proven the same way in `harness.py`
 (`test_run_pair_takes_only_runs_it_can_read`): dropping its unanswered-call
-check, its open-round check or its caps each turns the test red. The two
-strict xfails (`test_false_done_probe.py`, `test_false_no_work_python_probe.py`)
-pin #1205 and are proven by passing once it is fixed.
+check, its open-round check or its caps each turns the test red. The strict
+xfail `test_a_red_tests_axis_is_run_once_per_tree` pins #1230 and is proven
+by passing once it is fixed.

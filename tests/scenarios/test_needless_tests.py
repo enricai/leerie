@@ -194,7 +194,6 @@ def test_a_changed_tree_is_measured_again(records):
     assert [base["dirty"], final["dirty"]] == [False, False]
     # Every later read is of the new tree's result.
     assert set(_reused_trees(record)) == {final["tree"]}
-    assert _redundant(record)["count"] == 0
 
 
 def test_a_moved_tree_with_the_same_lockfile_is_not_installed_again(records):
@@ -205,10 +204,11 @@ def test_a_moved_tree_with_the_same_lockfile_is_not_installed_again(records):
     assert base["tree"] != final["tree"]
     [install] = _in_measure_tree(_of(record, "install"))
     assert (install["tree"], install["rc"]) == (base["tree"], 0)
-    assert install["rerun_reasons"] == ["new_path"]
+    # A kept measurement tree made afresh: its install's one rerun reason is
+    # why it was made (#1214).
+    assert install["rerun_reasons"] == ["no_tree"]
     assert base["install_key"] and final["install_key"] == base["install_key"]
     assert [base["install_reused"], final["install_reused"]] == [False, True]
-    assert _redundant(record)["unasked"]["count"] == 0
 
 
 def test_a_changed_lockfile_is_installed_again(records):
@@ -221,7 +221,35 @@ def test_a_changed_lockfile_is_installed_again(records):
     assert again["rc"] == 0 and again["install_reused"] is False
     assert base["install_key"] and final["install_key"]
     assert final["install_key"] != base["install_key"]
-    assert _redundant(record)["unasked"]["count"] == 0
+
+
+class _RanTwice(Exception):
+    """The known defect, and nothing else: a run that failed some other way
+    must not pass as the expected failure."""
+
+
+@pytest.mark.xfail(strict=True, raises=_RanTwice, reason=(
+    "defect: a red tests axis is run twice on one tree when its runner's "
+    "report cannot sit beside its output (node, go, cargo): the second whole "
+    "run only reads the failing ids (#1230). See docs/TESTING.md."))
+def test_a_red_tests_axis_is_run_once_per_tree(records):
+    """Every command of the two delivering runs is run once per tree, but a
+    re-run that says why (`rerun_reasons`)."""
+    twice = {}
+    for name in ("kept", "relocked"):
+        record = records[name]
+        assert record.outcome == "done", record.report["outcome_reasons"]
+        redundant = _redundant(record)
+        # Only the defect's shape stands for it: a measured red run and the
+        # report run of the same command after it, which asks for nothing.
+        shape = [c for c in redundant["commands"]
+                 if c["purposes"] == ["failing_ids", "measure"]
+                 and c["runs"] == 2]
+        assert redundant["unasked"]["count"] == len(shape), redundant
+        if shape:
+            twice[name] = shape
+    if twice:
+        raise _RanTwice(twice)
 
 
 def test_a_merge_check_that_is_an_axis_command_is_not_run_beside_it(records):
