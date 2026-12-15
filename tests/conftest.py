@@ -981,8 +981,12 @@ def _runs_in_container(item) -> bool:
                 and item.get_closest_marker("needs_isolation") is not None))
 
 
+@pytest.hookimpl(tryfirst=True)  # before `-m` deselects
 def pytest_collection_modifyitems(config, items):
-    """Hand every `needs_landlock` test to the container where this kernel
+    """Put every known defect (`xfail`) in the `repo_guard` selection, so the
+    change that fixes it meets its red marker (#1263).
+
+    Hand every `needs_landlock` test to the container where this kernel
     has no Landlock, and every `needs_isolation` test where this host cannot
     build the isolation, when an image is configured; skip a
     `needs_isolation` test that can run in neither, naming why.
@@ -1003,6 +1007,8 @@ def pytest_collection_modifyitems(config, items):
                "container runtime (`nerdctl version` must answer) and it "
                "runs there instead")
     for item in items:
+        if item.get_closest_marker("xfail") is not None:
+            item.add_marker(pytest.mark.repo_guard)
         if _runs_in_container(item):
             item.setup = _landlock_container_setup(item)  # type: ignore[method-assign]
         elif (ISOLATION_ERROR is not None

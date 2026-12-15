@@ -57,9 +57,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # Full history: tests/test_release_workflow.py walks every
-          # `chore(release):` subject on the repo. The default fetch-depth: 1
-          # (shallow, detached HEAD, no `main` ref) makes that test fail — do
-          # not shrink this back without updating that test.
+          # `chore(release):` subject on the repo, and
+          # tests/test_known_defect_markers.py reads which issues its commits
+          # close. The default fetch-depth: 1 (shallow, detached HEAD, no
+          # `main` ref) makes both fail — do not shrink this back without
+          # updating them.
           fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}

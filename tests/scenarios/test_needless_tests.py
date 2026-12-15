@@ -223,33 +223,18 @@ def test_a_changed_lockfile_is_installed_again(records):
     assert final["install_key"] != base["install_key"]
 
 
-class _RanTwice(Exception):
-    """The known defect, and nothing else: a run that failed some other way
-    must not pass as the expected failure."""
-
-
-@pytest.mark.xfail(strict=True, raises=_RanTwice, reason=(
-    "defect: a red tests axis is run twice on one tree when its runner's "
-    "report cannot sit beside its output (node, go, cargo): the second whole "
-    "run only reads the failing ids (#1230). See docs/TESTING.md."))
 def test_a_red_tests_axis_is_run_once_per_tree(records):
-    """Every command of the two delivering runs is run once per tree, but a
-    re-run that says why (`rerun_reasons`)."""
-    twice = {}
+    """The run that reads the axis red also names its failing cases: no run
+    of it is made for them, not even a declared one (`report_run`), and every
+    command of the two delivering runs is run once per tree, but a re-run
+    that says why (`rerun_reasons`)."""
     for name in ("kept", "relocked"):
         record = records[name]
         assert record.outcome == "done", record.report["outcome_reasons"]
-        redundant = _redundant(record)
-        # Only the defect's shape stands for it: a measured red run and the
-        # report run of the same command after it, which asks for nothing.
-        shape = [c for c in redundant["commands"]
-                 if c["purposes"] == ["failing_ids", "measure"]
-                 and c["runs"] == 2]
-        assert redundant["unasked"]["count"] == len(shape), redundant
-        if shape:
-            twice[name] = shape
-    if twice:
-        raise _RanTwice(twice)
+        base = _tests(record)[0]
+        assert (base["rc"], base["dirty"]) == (1, False)
+        assert _of(record, "failing_ids") == []
+        assert _redundant(record)["unasked"]["count"] == 0, _redundant(record)
 
 
 def test_a_merge_check_that_is_an_axis_command_is_not_run_beside_it(records):

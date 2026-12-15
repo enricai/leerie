@@ -118,6 +118,33 @@ by a change whose test selection — the files it touched, or a hand-kept guard
 list kept outside the repo — did not include it; the marker is now the one
 selection, kept where each guard is written.
 
+### A known defect is a strict xfail that names its open issue
+
+A test that pins a defect leerie still has is marked
+`xfail(strict=True, raises=<the defect's failure>, reason="... #N ...")`,
+where `#N` is the defect's open issue. It has no other form: no condition (a
+host that cannot run a test is a `skipif`), no `run=False`, no `pytest.xfail()`
+in a body. `raises` names the one failure that is the defect, so a test that
+breaks some other way is red.
+
+The marker stands only while the defect does, and two rules lift it in the
+change that fixes the defect (`tests/test_known_defect_markers.py`, #1263):
+
+- **The marked test is in the `repo_guard` selection**
+  (`tests/conftest.py`, `pytest_collection_modifyitems`). Once the defect is
+  fixed it passes, which strict reports as a failure, whatever the change's
+  own test selection or commit message says.
+- **The issue is open.** A guard fails on a marker whose issue a commit on
+  the branch closes (`Fixes #N`, GitHub's closing keywords), naming the
+  commit, so a change cannot claim a fix while the test that pins the defect
+  still fails. It reads history, so it sees a pull request's own commit
+  before it merges; CI fetches the full history for it. A defect that comes
+  back gets a new issue, since the old one's fix stays in history.
+
+Until #1263 nothing tied a marker to its issue: the scenario pinning #1230
+stayed an xfail after #1235 fixed it, and was red on `main` unseen, since
+#1235's selection did not run it.
+
 ## Launcher AWS / EC2 knobs
 
 The `--aws-region`/`--aws-profile` knobs (which region/profile leerie
@@ -17253,9 +17280,9 @@ add its row here.
 Three guards fail otherwise: `tests/test_every_cap_has_behaviour_test.py`,
 `tests/test_every_schema_has_validation_test.py` and
 `tests/test_every_enforcement_check_has_test.py`. Each fails on an entry
-with no live test (an unconditional skip, or an xfail with no reason, does
-not count), on a mark naming no entry, and on a row here that differs from
-the marks. The last also fails on a stale `CHECK_EXEMPTIONS` key.
+with no live test (an unconditional skip does not count), on a mark naming
+no entry, and on a row here that differs from the marks. The last also fails
+on a stale `CHECK_EXEMPTIONS` key.
 
 
 ### Caps
@@ -17512,29 +17539,8 @@ between xdist workers.
 | `test_a_moved_tree_with_the_same_lockfile_is_not_installed_again` | install reused while its inputs are unchanged | `test_a_changed_lockfile_is_installed_again` | reinstall (#805, #810, #829, #889) |
 | `test_a_merge_check_that_is_an_axis_command_is_not_run_beside_it` | one command on one commit is measured once | `test_a_merge_check_that_differs_from_the_axis_command_is_run` | duplicate measurement (#975, #1132, #955) |
 | `test_a_gate_command_measured_on_a_tree_is_not_run_on_it_again` | a result follows the tree, not the commit (DESIGN §8 *One record per check and tree*) | `test_needless_tests_uncovered_tree.py`: `test_a_gate_command_no_record_covers_is_run` | same class |
-| `test_a_red_tests_axis_is_run_once_per_tree` (strict xfail, #1230) | a red axis is run once per tree, its failing ids read from that run | `test_later_checks_of_an_unchanged_tree_read_the_recorded_result` | recorded result re-run (#1089, #1106) |
+| `test_a_red_tests_axis_is_run_once_per_tree` | a red axis is run once per tree, its failing ids read from that run | `test_later_checks_of_an_unchanged_tree_read_the_recorded_result` | recorded result re-run (#1089, #1106, #1230) |
 | `test_needless_tests_redrive_bound.py`: `test_a_redrive_worker_cannot_rerun_the_test_axis` | the hook of a re-drive implementer denies a whole-axis test run | in the same run, one test file is allowed, as is the axis for the first implementer | worker re-runs a measured axis (#1080) |
-
-### Defects the scenarios expose (strict xfail)
-
-- **A red tests axis on a runner with no beside-output report is run twice
-  on one tree (#1230).** `_acceptance_report_spec(beside_output=True)`
-  refuses a `nodeenv` or `stdout:` runner (node, go, cargo), so after the
-  measurement reads the axis red, a second `failing_ids` run of the same
-  command on the same clean tree collects the failing ids
-  (`test_needless_tests.py`: `test_a_red_tests_axis_is_run_once_per_tree`,
-  over the `kept` and `relocked` runs).
-
-Three defects the scenarios exposed are fixed: a later review no longer
-re-opens unchanged code (#1148, already on main when the suite was rebased:
-its xfail passed, so it is a plain test); a falsifier probe in a language
-with no AST case-facts script is confirmed (#1205, fixed on main while this
-suite was written: `test_false_done_probe.py` and
-`test_false_no_work_python_probe.py` were strict xfails and are plain tests);
-and CI parity keys a result by the
-commit's tree, not the commit (#1194; DESIGN §8 *One record per check and
-tree*), so the final pass reads a gate the lint axis measured on the
-subtask's commit, whose tree the merge commit shares.
 
 ### Every scenario is mutation-proven
 
@@ -17570,6 +17576,7 @@ holds the behaviour, both are undone together, and the row says so.
 | a moved view keeps its install whatever its key | `test_needless_tests.py` | `test_a_changed_lockfile_is_installed_again` |
 | `_axis_ci_check` matches no check | `test_needless_tests.py` | the axis's merge check runs beside it |
 | `_axis_ci_check` matches every check | `test_needless_tests.py` | 6 of 7 red |
+| `_axis_report_request` returns None (the axis's verdict run asks for no report, as before #1230) | `test_needless_tests.py` | `test_a_red_tests_axis_is_run_once_per_tree` finds a `failing_ids` run; a later check of the unchanged tree finds a redundant one |
 | `_ci_tree` returns the commit (the record keyed by commit, as before #1194) | `test_needless_tests.py` | the final pass runs the gate again |
 | `_run_ci_parity_final` runs no check | `test_needless_tests_uncovered_tree.py` | the gate is never run |
 | re-drive sessions are not `measured` | `test_needless_tests_redrive_bound.py` | the re-drive may rerun the axis |
@@ -17577,6 +17584,4 @@ holds the behaviour, both are undone together, and the row says so.
 
 `harness.run_pair`'s own checks are proven the same way in `harness.py`
 (`test_run_pair_takes_only_runs_it_can_read`): dropping its unanswered-call
-check, its open-round check or its caps each turns the test red. The strict
-xfail `test_a_red_tests_axis_is_run_once_per_tree` pins #1230 and is proven
-by passing once it is fixed.
+check, its open-round check or its caps each turns the test red.

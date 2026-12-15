@@ -112,26 +112,18 @@ def _elements(node: ast.expr) -> list[ast.expr]:
 
 
 def _disables(mark: ast.expr) -> bool:
-    """Whether `mark` stops a test from proving anything: an unconditional
-    skip, or an xfail that gives no reason or never runs the test."""
+    """Whether `mark` is an unconditional skip, so its test proves nothing.
+    An xfail always runs its test (`test_known_defect_markers.py`)."""
     func = mark.func if isinstance(mark, ast.Call) else mark
     args = mark.args if isinstance(mark, ast.Call) else []
     keywords = ({k.arg: k.value for k in mark.keywords}
                 if isinstance(mark, ast.Call) else {})
 
-    def literal(node: ast.expr | None, default: object) -> object:
-        if node is None:
-            return default
-        return node.value if isinstance(node, ast.Constant) else node
-
     if _is_mark(func, "skip"):
         return True
     if _is_mark(func, "skipif"):
-        condition = literal(args[0] if args else keywords.get("condition"), None)
-        return condition is True
-    if _is_mark(func, "xfail"):
-        return (not literal(keywords.get("reason"), "")
-                or literal(keywords.get("run"), True) is False)
+        condition = args[0] if args else keywords.get("condition")
+        return isinstance(condition, ast.Constant) and condition.value is True
     return False
 
 
@@ -251,7 +243,7 @@ def collect(tests_dir: Path = TESTS_DIR,
     `pytest.param` case. A `covers` mark written where this cannot attribute
     it to a test raises, so none is silently dropped.
 
-    `live_only` leaves out tests that are skipped or xfail without a reason.
+    `live_only` leaves out tests that are skipped.
     """
     found: dict[str, set[str]] = {}
     live: dict[str, set[str]] = {}
