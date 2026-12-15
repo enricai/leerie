@@ -1721,7 +1721,7 @@ $_a
     fi
     _pfx=""
     if [ "$_on" -gt 1 ]; then
-      _oi="$(printf '%s' "$_cord" | grep -nxF -- "$alias" | cut -d: -f1 | head -n1)"
+      _oi="$(printf '%s' "$_cord" | grep -nxF -- "$alias" | cut -d: -f1 | sed -n 1p)"
       [ -z "$_oi" ] || _pfx="[$_oi/$_on] "
     fi
     _host_finalize_deliver_repo "$run_dir" "$alias" "$checkout" "$_pfx" || deliver_rc=1

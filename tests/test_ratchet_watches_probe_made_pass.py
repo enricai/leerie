@@ -39,6 +39,13 @@ PROBE1 = ("from calc import mul\n\n\n"
 PROBE1_REL = "falsify_probe/test_mul_probe.py"
 
 
+def _rollback_words(leerie, rat):
+    """The words of the rollback a ratchet verdict gives, or None
+    (`_ratchet_rollback_why`, the builder the rollback reads)."""
+    why = leerie._ratchet_rollback_why(rat)
+    return why[1] if why else None
+
+
 def _edit(add: str, mul: str, msg: str):
     def run(staging: Path) -> None:
         (staging / "calc.py").write_text(add + "\n\n" + mul)
@@ -530,11 +537,11 @@ def test_the_ratchet_runs_the_watch_before_an_empty_prior_exit(
     assert w1["pre_unmeasured"] == {"reason": "timed_out", "budget_sec": 9}
     assert w3["post_unmeasured"] == {"reason": "deps_failed"}
     assert sorted(leerie._ratchet_watch(st)) == [0, 1]
-    assert "watched confirmed probe" in leerie._ratchet_rollback_reason(rat)
+    assert "watched confirmed probe" in _rollback_words(leerie, rat)
     assert leerie._ratchet_watch_accepted(rat) == {(2, "z")}
     # Without the flip, the unmeasured rows decide nothing.
-    assert leerie._ratchet_rollback_reason(
-        {**rat, "regressed": [], "watch_flipped": []}) is None
+    assert _rollback_words(
+        leerie, {**rat, "regressed": [], "watch_flipped": []}) is None
 
 
 def test_a_new_failure_already_rejects_the_repair_and_runs_no_watch(
@@ -556,11 +563,11 @@ def test_a_raised_ratchet_keeps_the_repair_only_with_nothing_watched(
     st = _state(leerie, tmp_path)
     rat = leerie._ratchet_raised(st, RuntimeError("x"), label="t")
     assert rat == {"error": "RuntimeError: x"}
-    assert leerie._ratchet_rollback_reason(rat) is None
+    assert _rollback_words(leerie, rat) is None
     leerie._ratchet_watch_join(st, {2: SAMPLE}, "S", "s")
     rat = leerie._ratchet_raised(st, RuntimeError("x"), label="t")
     assert rat["watch_unchecked"] == [2]
-    assert leerie._ratchet_rollback_reason(rat) == (
+    assert _rollback_words(leerie, rat) == (
         "could not check the watched confirmed probe of required item(s) "
         "[2] (the ratchet raised: RuntimeError: x)")
 

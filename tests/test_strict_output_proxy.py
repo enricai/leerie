@@ -100,6 +100,7 @@ def test_minitems_survives_at_one_but_is_clamped_above(leerie):
     assert props["b"]["minItems"] == 1
 
 
+@pytest.mark.repo_guard
 def test_every_real_schema_survives_the_transform(leerie):
     """All 23 shipped schemas come out clean under the transform's own rules.
 
@@ -178,6 +179,7 @@ def test_every_object_shape_is_hardened(leerie, node, why):
     assert n.get("additionalProperties") is False, f"unhardened: {why}"
 
 
+@pytest.mark.repo_guard
 def test_no_schema_has_an_unhardened_object_shape(leerie):
     """The whole-corpus form of the test above, using an *independent*
     object-detection rule rather than re-reading `_strictify_schema`'s own.
@@ -603,6 +605,7 @@ def test_a_bad_score_cannot_clear_the_fit_threshold(leerie):
     assert bogus < threshold, "an uninterpretable score cleared the fit gate"
 
 
+@pytest.mark.repo_guard
 def test_every_documented_range_guard_is_wired(leerie):
     """Source-coupling: the helper is inert if a call site reads the raw value
     again. There are exactly three numeric bounds in `SCHEMAS`, and the docs
@@ -631,9 +634,32 @@ def test_every_documented_range_guard_is_wired(leerie):
                                                 items, subs)
 
 
-def test_the_three_guards_match_the_schemas_numeric_bounds(leerie):
-    """Anti-drift: if a new `minimum`/`maximum` is added to any schema, strict
-    mode will strip it and it needs a guard too. Fails when the count moves."""
+# Every `minimum`/`maximum` in `SCHEMAS`, each with the Python that re-checks
+# it when strict mode strips it (IMPLEMENTATION §2½ *Stripped numeric bounds
+# are re-checked in Python*).
+_RECHECKED_BOUNDS = {
+    "fit_judge/properties/score": "_bounded_or_conservative",
+    "adherence_judge/properties/instruction_adherence":
+        "_bounded_or_conservative",
+    "provision/properties/recipe/items/properties/timeout_s":
+        "_recipe_timeout_s",
+    "plan_item_checker/properties/conflicts/items/properties/item_index":
+        "_verify_plan_conflict",
+    "falsifier/properties/stated_by/items/properties/item_index":
+        "_falsifier_item_quotes",
+    "falsifier/properties/conflicts_with/items/properties/item_index":
+        "_falsifier_item_quotes",
+    "classifier/properties/fixes_issues/items/properties/number":
+        "_fixes_issues",
+}
+
+
+@pytest.mark.repo_guard
+def test_every_numeric_bound_is_rechecked_in_python(leerie):
+    """Anti-drift: strict mode strips every `minimum`/`maximum`, so each one
+    in `SCHEMAS` is named here with the Python that re-checks it. A new bound
+    fails until it is added — with its re-check and its line in
+    IMPLEMENTATION §2½."""
     found = []
 
     def walk(node, path):
@@ -648,10 +674,37 @@ def test_the_three_guards_match_the_schemas_numeric_bounds(leerie):
 
     for name, schema in leerie.SCHEMAS.items():
         walk(schema, name)
-    assert len(found) == 4, (
-        f"schemas now carry {len(found)} range-bounded fields, not 4: {found}. "
-        "Strict mode strips these — each needs a _bounded_or_conservative guard "
-        "and a line in DESIGN §7 / IMPLEMENTATION.md.")
+    assert sorted(found) == sorted(_RECHECKED_BOUNDS), (
+        "schemas' range-bounded fields differ from the re-checked ones: "
+        f"{sorted(set(found) ^ set(_RECHECKED_BOUNDS))}. Strict mode strips "
+        "these — each needs a Python re-check and a line in IMPLEMENTATION "
+        "§2½.")
+    for fn in set(_RECHECKED_BOUNDS.values()):
+        assert callable(getattr(leerie, fn, None)), fn
+
+
+def test_an_issue_number_below_its_minimum_is_dropped(leerie):
+    """`classifier.fixes_issues[].number` (`minimum: 1`): 0 or a negative is
+    dropped, 1 and above kept."""
+    task = "Fixes #0, #-3 and #12"
+    got = leerie._fixes_issues({"fixes_issues": [
+        {"reference": "#0", "repository": None, "number": 0},
+        {"reference": "#-3", "repository": None, "number": -3},
+        {"reference": "#12", "repository": None, "number": 12}]}, [task])
+    assert [e["number"] for e in got] == [12]
+
+
+def test_a_falsifier_item_index_below_its_minimum_is_dropped(leerie):
+    """`falsifier.stated_by[]`/`conflicts_with[].item_index` (`minimum: 0`):
+    a negative index — which Python would read from the end — names no
+    item and is dropped; an index past the items too."""
+    items = [{"item": "the parser keeps blank lines"},
+             {"item": "the writer adds a trailing newline"}]
+    entries = [{"item_index": -1, "item_quote": "adds a trailing newline"},
+               {"item_index": 2, "item_quote": "adds a trailing newline"},
+               {"item_index": 1, "item_quote": "adds a trailing newline"}]
+    assert leerie._falsifier_item_quotes(entries, items, 0) == [
+        {"item_index": 1, "item_quote": "adds a trailing newline"}]
 
 
 def test_recipe_timeout_rejects_a_negative_but_keeps_a_sane_value(leerie):
@@ -671,6 +724,7 @@ def test_recipe_timeout_rejects_a_negative_but_keeps_a_sane_value(leerie):
     assert leerie._recipe_timeout_s({"timeout_s": 3000, "command": ["x"]}, 100) == default
 
 
+@pytest.mark.repo_guard
 def test_no_recipe_timeout_consumer_bypasses_the_guard(leerie):
     """The guard is worthless if any consumer still reads the raw field.
 

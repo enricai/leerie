@@ -27,6 +27,10 @@ from pathlib import Path
 
 import pytest
 
+# A repo-wide guard: `pytest -m repo_guard` runs it before every change
+# (CLAUDE.md *Testing*).
+pytestmark = pytest.mark.repo_guard
+
 PRIMITIVES = {("subprocess", "run"), ("subprocess", "check_output"),
               ("subprocess", "call"), ("subprocess", "check_call"),
               ("os", "walk"), ("time", "sleep"),

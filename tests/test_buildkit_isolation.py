@@ -384,6 +384,7 @@ def _commands(text: str) -> list[str]:
 _LAUNCHER_BUILD = r'\bnerdctl --namespace "\$LEERIE_IMAGE_NS" build\b'
 
 
+@pytest.mark.repo_guard
 def test_every_build_site_is_given_the_pinned_frontend():
     """Derived from the build sites themselves: every `nerdctl build` the
     launcher runs names `BUILDKIT_SYNTAX="$LEERIE_DOCKERFILE_FRONTEND"`,
@@ -430,6 +431,7 @@ def _namespaces(log: str) -> list[str]:
     return out
 
 
+@pytest.mark.repo_guard
 def test_every_build_site_is_given_a_cache_mount_namespace_of_its_own():
     """Derived from the build sites themselves, as the frontend's pin is:
     every `nerdctl build` the launcher runs names
@@ -1366,6 +1368,7 @@ def _nerdctl_calls(text: str) -> list[str]:
     return out
 
 
+@pytest.mark.repo_guard
 def test_every_nerdctl_command_names_leeries_namespace():
     """Derived from the scripts themselves: every nerdctl command the
     launcher and scripts/dockerfile-frontend.sh run starts with

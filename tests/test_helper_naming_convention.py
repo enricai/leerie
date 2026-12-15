@@ -32,6 +32,12 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
+# A repo-wide guard: `pytest -m repo_guard` runs it before every change
+# (CLAUDE.md *Testing*).
+pytestmark = pytest.mark.repo_guard
+
 REPO = Path(__file__).resolve().parent.parent
 ORCH = REPO / "orchestrator" / "leerie.py"
 

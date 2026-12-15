@@ -737,12 +737,13 @@ EOF_DESC
 # `containerd-rootless-setuptool.sh nsenter --` (RootlessKit's network
 # namespace exactly when containerd is in it); on macOS containerd is in
 # Colima's VM, which reaches the host's loopback as host.lima.internal. The
-# port file and hosts.toml live in <dir>, removed with the stand-in when the
-# pull returns. The name the pull gave is removed once <tag> is made.
+# port file and hosts.toml live in a directory of the move's own, made in
+# <dir> by mktemp and removed with the stand-in when the pull returns. The
+# name the pull gave is removed once <tag> is made.
 # Returns 1, with the reason in LEERIE_MOVE_ERROR, when any step fails.
 leerie_image_move() {
   local _from="$1" _ref="$2" _to="$3" _tag="$4" _dir="$5" _media _digest _size
-  local _addr=127.0.0.1 _port_file _hosts _pid _port _pulled _err _rc=0
+  local _addr=127.0.0.1 _mv _port_file _hosts _pid _port _pulled _err _rc=0
   LEERIE_MOVE_ERROR=""
   # The source's content must be shareable to <to ns>: under containerd's
   # `isolated` policy (the one scripts/runtime-install.sh writes) only a
@@ -762,9 +763,10 @@ leerie_image_move() {
     || { LEERIE_MOVE_ERROR="$LEERIE_DESC_ERROR"; return 1; }
   _media="$LEERIE_DESC_MEDIA" _digest="$LEERIE_DESC_DIGEST" _size="$LEERIE_DESC_SIZE"
   [ "$(uname -s)" != Darwin ] || _addr=host.lima.internal
-  _port_file="$_dir/move-registry.port"
-  _hosts="$_dir/move-registry.hosts"
-  rm -rf "$_port_file" "$_port_file.tmp" "$_port_file.err" "$_hosts"
+  _mv="$(mktemp -d "$_dir/move.XXXXXX")" \
+    || { LEERIE_MOVE_ERROR="could not make a directory in $_dir to move $_ref"; return 1; }
+  _port_file="$_mv/port"
+  _hosts="$_mv/hosts"
   if _leerie_move_rootless; then
     containerd-rootless-setuptool.sh nsenter -- python3 -I -c "$_LEERIE_MOVE_STANDIN" \
       "$_port_file" "$_digest" "$_media" "$_size" </dev/null >/dev/null 2>"$_port_file.err" &
@@ -777,7 +779,7 @@ leerie_image_move() {
     if ! kill -0 "$_pid" 2>/dev/null; then
       wait "$_pid" 2>/dev/null || true
       _err="$(cat "$_port_file.err" 2>/dev/null)" || true
-      rm -rf "$_port_file" "$_port_file.tmp" "$_port_file.err"
+      rm -rf "$_mv"
       LEERIE_MOVE_ERROR="the stand-in registry for moving $_ref into $_to ended before it listened: $_err"
       return 1
     fi
@@ -794,7 +796,7 @@ leerie_image_move() {
   fi
   kill "$_pid" 2>/dev/null || true
   wait "$_pid" 2>/dev/null || true
-  rm -rf "$_port_file" "$_port_file.tmp" "$_port_file.err" "$_hosts"
+  rm -rf "$_mv"
   if [ "$_rc" -ne 0 ]; then
     nerdctl --namespace "$_to" image rm "$_pulled" >/dev/null 2>&1 || true
     LEERIE_MOVE_ERROR="could not pull $_ref ($_digest) from $_from's content into $_to: $_err"

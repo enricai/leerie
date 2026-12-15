@@ -330,8 +330,9 @@ def test_build_repo_image_argv_contains_required_flags(tmp_path):
     assert (calls.index(f"--namespace default image rm {exports[0]}")
             > calls.index(second)), calls
     moved = [c for c in calls if c.startswith("--namespace leerie --hosts-dir ")]
-    assert moved == [f"--namespace leerie --hosts-dir {d}/move-registry.hosts "
-                     f"pull -q {moved[0].split()[-1]}"], moved
+    assert len(moved) == 1 and re.fullmatch(
+        rf"--namespace leerie --hosts-dir {re.escape(str(d))}"
+        r"/move\.\w{6}/hosts pull -q \S+", moved[0]), moved
     pulled = moved[0].split()[-1]
     assert re.fullmatch(r"127\.0\.0\.1:\d+/leerie-move@sha256:c{64}", pulled)
     tags = [c for c in calls if c.startswith("--namespace leerie tag ")]

@@ -106,7 +106,9 @@ def test_a_builds_result_moves_into_leerie_by_a_pull_of_its_digest(tmp_path):
                      r"(127\.0\.0\.1:(\d+)/leerie-move@(sha256:[0-9a-f]{64}))",
                      pulls[0])
     assert m, pulls
-    assert m.group(1) == f"{tmp_path}/dir/move-registry.hosts"
+    # In a directory of the move's own, made in <dir> (`mktemp -d`).
+    assert re.fullmatch(rf"{re.escape(str(tmp_path))}/dir/move\.\w{{6}}/hosts",
+                        m.group(1)), m.group(1)
     assert m.group(4) == DIGEST
     assert calls.index(label) < calls.index(pulls[0]), calls
     inspect = [c for c in calls if "Image.Target" in c]
@@ -263,7 +265,7 @@ def test_the_stand_in_ends_when_its_launch_does(tmp_path):
         while not (tmp_path / "nerdctl.log.pulling").exists():
             assert time.monotonic() < deadline
             time.sleep(0.1)
-        port = int((tmp_path / "dir" / "move-registry.port").read_text())
+        port = int(next((tmp_path / "dir").glob("move.*/port")).read_text())
         with socket.create_connection(("127.0.0.1", port), timeout=5):
             pass
     finally:

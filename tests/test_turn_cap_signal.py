@@ -26,6 +26,10 @@ from pathlib import Path
 import pytest
 from tests.source_strip import strip_comments as _strip_comments   # single owner; see that module
 
+# A repo-wide guard: `pytest -m repo_guard` runs it before every change
+# (CLAUDE.md *Testing*).
+pytestmark = pytest.mark.repo_guard
+
 
 def _module_src() -> str:
     """The whole orchestrator module, comments stripped.

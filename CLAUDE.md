@@ -537,6 +537,17 @@ inventory itself.
   untested `resume=False` branch that killed every non-resume run. A
   key-presence AST walk passed against the broken code: presence of a dict
   key says nothing about whether its value expression evaluates.
+- **A repo-wide guard carries `@pytest.mark.repo_guard`, and
+  `pytest -m repo_guard tests/` runs every guard so marked** (whole-suite
+  collection, ~2 min, plus the guards: ~11 min on 2026-12-15). A guard
+  asserts one rule over the whole of `orchestrator/leerie.py`, `scripts/`,
+  `SCHEMAS`, `prompts/`, `tests/` or the docs, so any change can break it
+  while no file named after the change notices: on
+  2026-12-14 eleven of them were red on `main` at once (#1237), each turned red
+  by a change whose selection — or a hand-kept guard list outside the repo —
+  did not include it. A new test of that shape carries the marker where it is
+  written, and an older one found without it gets it; the marker, not a
+  list, is the selection.
 - **A targeted test selection is not evidence — a defect class's guard lives
   where the repo put it, not next to your diff.** `--skip-classification-check`
   shipped seeded only under `if args.resume:`, so it was inert on every fresh
@@ -644,6 +655,8 @@ Before marking a change complete:
       described there.
 - [ ] Update `DESIGN.md` only if the architecture itself changed.
 - [ ] `pytest tests/` — all pass.
+- [ ] `pytest -m repo_guard tests/` — every repo-wide guard (see *Testing*),
+      when a full run is not on the table; never a hand-kept list of them.
 - [ ] `python3 -c "import ast; ast.parse(open('orchestrator/leerie.py').read())"`
       as a static check.
 - [ ] `pytest tests/test_no_undefined_names.py` — the undefined-name scan.
