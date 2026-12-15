@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.launcher_argv_extract import launch_done_function
 from tests.launcher_stub_run import (LAUNCHER, containers, images, launch,
                                      make_world, marked_pids, reap, run_argv,
                                      run_to_end, seed_container)
@@ -135,7 +136,9 @@ def test_the_exit_trap_removes_before_the_cidfile_goes(tmp_path: Path):
     assert (t.index("_kill_container_from_cidfile")
             < t.index("_remove_launch_container")
             < t.index("_bring_back_ran_run")
-            < t.index('rm -f "${_cidfile:-}"')), t
+            < t.index("_launch_done")), t
+    # The cidfile goes in the launch's end, which is last.
+    assert 'rm -f "${_cidfile:-}"' in launch_done_function()
     start = src.index("  _remove_launch_container() {\n")
     fn = src[start:src.index("\n  }\n", start) + len("\n  }\n")]
     stub = tmp_path / "nerdctl"

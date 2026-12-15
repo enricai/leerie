@@ -9,12 +9,12 @@ dir; historically 500+ leaked, tens of GB. Two defenses, both pinned here:
    named for a launcher PID that no longer runs at once, any other once
    untouched for a day (DESIGN §6 *A staged copy of the credentials lives
    only as long as its launch*).
-2. The EXIT trap that removes `$STAGE` is registered IMMEDIATELY after the
-   `mktemp`, so the ~250 lines of stage assembly below it (which include an
-   `exit 1` on bad config) can't leak the dir.
+2. The launch's end (`_launch_done`), which removes `$STAGE`, is set before
+   the `mktemp`, so the ~250 lines of stage assembly below it (which include
+   an `exit 1` on bad config) can't leak the dir.
 
-The sweep test is behavioral (real fixture dirs); the trap test is
-source-coupling (the trap's placement relative to `mktemp` is the invariant).
+The tests run the launcher's own text; that the end removes the stage after
+its helpers have ended is `tests/test_launch_helpers_end_first.py`.
 """
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ import re
 import subprocess
 import time
 from pathlib import Path
+
+from tests.launcher_argv_extract import launch_helpers_span, launch_stage_span
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -126,39 +128,51 @@ def test_a_stage_whose_launcher_is_gone_goes_at_once(tmp_path):
     assert not reused.exists()
 
 
-def test_the_sweep_runs_in_the_background_holding_no_stdio():
-    src = LAUNCHER.read_text()
-    assert "( _sweep_stale_stages ) </dev/null >/dev/null 2>&1 &" in src
+def _run_stage(tmp_path: Path, body: str, **env: str
+               ) -> subprocess.CompletedProcess:
+    """The launcher's own text from the sweep to the keepalive, then `body`."""
+    (tmp_path / ".cache/leerie").mkdir(parents=True, exist_ok=True)
+    return subprocess.run(
+        ["/bin/bash", "-c", "set -euo pipefail\n_repo_build_done() { :; }\n"
+         "_code_snapshot_done() { :; }\nleerie_unlock() { :; }\n"
+         + launch_helpers_span() + launch_stage_span() + body],
+        env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", **env},
+        capture_output=True, text=True, timeout=60)
 
 
-def test_stage_trap_registered_immediately_after_mktemp():
-    """The EXIT trap that removes `$STAGE` (and kills the keepalive) must be
-    registered right after the `STAGE=$(mktemp …)` line — before the
-    stage-assembly block (which has an `exit 1`) — so an early exit can't leak
-    the dir. Pin the ordering."""
-    src = LAUNCHER.read_text()
-    mktemp_pos = src.find('STAGE="$(mktemp -d "$HOME/.cache/leerie/cfg-$$-XXXXXX")"')
-    assert mktemp_pos != -1, "STAGE mktemp line not found"
-    trap_pos = src.find('rm -rf "$STAGE" 2>/dev/null\' EXIT', mktemp_pos)
-    assert trap_pos != -1, "early STAGE-removal EXIT trap not found after mktemp"
-    # The trap must appear within a few lines of the mktemp (before the
-    # ~250-line assembly block, well before the first `exit 1` in it).
-    between = src[mktemp_pos:trap_pos]
-    assert between.count("\n") < 16, (
-        "the STAGE EXIT trap drifted far from mktemp; an early exit in the "
-        "gap would leak the staging dir")
+def test_every_launch_sweeps_beside_itself(tmp_path):
+    """The launcher's own text starts the sweep: a dead launch's stage goes
+    while this launch goes on."""
+    cache = tmp_path / ".cache" / "leerie"
+    dead = cache / f"cfg-{_dead_pid()}-AbCdEf"
+    dead.mkdir(parents=True)
+    r = _run_stage(tmp_path, f'while [ -e "{dead}" ]; do sleep 0.01; done\n'
+                             '[ -d "$STAGE" ] && echo LIVE\n')
+    assert (r.returncode, r.stdout) == (0, "LIVE\n"), r.stderr
+    assert list(cache.iterdir()) == []
 
 
-def test_all_stage_traps_kill_the_keepalive():
-    """Every EXIT trap that removes `$STAGE` must also kill the keepalive
-    (`$_stage_keepalive_pid`) — otherwise the hourly `touch $STAGE` loop
-    outlives the run and leaks a background process."""
-    src = LAUNCHER.read_text()
-    # Each EXIT trap line that removes $STAGE must also reference the keepalive.
-    for line in src.splitlines():
-        if 'rm -rf "$STAGE"' in line and "EXIT" in line and line.strip().startswith("trap"):
-            assert "_stage_keepalive_pid" in line, (
-                f"STAGE-removing EXIT trap missing keepalive kill: {line.strip()}")
+def test_an_exit_right_after_the_stage_is_made_removes_it(tmp_path):
+    """The stage assembly after `mktemp` holds an `exit 1`; the launch's end
+    is set before the directory exists, so no exit leaks it, with a code of
+    the launch's own, and a TERM the same."""
+    for body, rc in (("exit 1\n", 1), ("kill -TERM $$\nsleep 5\n", -15)):
+        r = _run_stage(tmp_path, 'mkdir -p "$STAGE/cli"; echo "$STAGE"\n'
+                                 + body)
+        assert r.returncode == rc, r.stderr
+        assert Path(r.stdout.strip()).name.startswith("cfg-")
+        assert list((tmp_path / ".cache/leerie").iterdir()) == []
+
+
+def test_the_end_is_set_before_the_stage_is_made():
+    """Nothing runs between the trap and `mktemp`; a signal there finds an
+    empty `$STAGE`, one after it the directory."""
+    lines = [ln for ln in launch_stage_span().splitlines()
+             if ln and not ln.startswith("#")]
+    i = lines.index("trap '_launch_done' EXIT")
+    assert lines[i - 1] == 'STAGE=""'
+    assert lines[i + 1] == (
+        'STAGE="$(mktemp -d "$HOME/.cache/leerie/cfg-$$-XXXXXX")"')
 
 
 def test_keepalive_touch_protects_a_live_dir_from_the_sweep(tmp_path):

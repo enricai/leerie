@@ -24,6 +24,7 @@ import pytest
 import tests.test_ec2_ensure_ami as ec2
 from tests.conftest import init_git_repo, run_bash, run_git_out
 from tests.fly_stub import make_fake_flyctl
+from tests.launcher_argv_extract import launch_helpers_span
 from tests.repo_image_block_extract import extract_block
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -100,7 +101,8 @@ def _launch(tmp_path: Path, inst: Path, *, then: str = "") -> dict[str, str]:
         '. "$LEERIE_REPO/scripts/leerie-source.sh"\n'
         + extract_block(src, "# --- the leerie code this launch runs ---",
                         "# --- refuse a command line before any image step")
-        + f'\n_code_dir="$_code_snapshot"\n{then}\n' + job
+        + f'\n_code_dir="$_code_snapshot"\n{then}\n'
+        + launch_helpers_span() + job
         + extract_block(src, "# --- remote: resolve Fly.io image tag ---",
                         "\n# --- run ---")
         + '\ntag="$(resolve_fly_image_tag)"\nensure_image "$tag"\n'

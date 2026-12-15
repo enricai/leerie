@@ -1,5 +1,5 @@
-"""DESIGN §6 *Nothing the launcher starts outlives it or keeps its output
-open* (review round 26 M1).
+"""DESIGN §6 *Nothing the launcher starts outlives it, writes after it or
+keeps its output open* (review round 26 M1).
 
 The `$STAGE` keepalive's `sleep 3600` inherited the launcher's stdout and
 stderr, and the EXIT trap killed only the keepalive's shell. The `sleep`
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.launcher_argv_extract import launch_helpers_span, launch_stage_span
 from tests.launcher_stub_run import launch, make_world, marked_pids, reap
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -56,27 +57,23 @@ def test_the_output_pipe_closes_when_the_launcher_exits(tmp_path: Path):
 
 
 def test_the_keepalive_ends_its_sleep_when_stopped(tmp_path: Path):
-    """The keepalive as shipped, stopped the way the EXIT trap stops it:
-    TERM to the subshell. Its `sleep` must go with it."""
-    src = (Path(__file__).resolve().parent.parent / "leerie").read_text()
-    start = src.index("_stage_keepalive() {\n")
-    end = src.index("\n}\n", start) + 3
-    stage = tmp_path / "stage"
-    stage.mkdir()
+    """The keepalive as shipped, started and ended as the launcher does. Its
+    `sleep` must be gone with it, not just signalled."""
+    (tmp_path / ".cache/leerie").mkdir(parents=True)
     script = (
-        "set -euo pipefail\n"
-        f'STAGE="{stage}"\n' + src[start:end]
-        + '( _stage_keepalive "$$" ) </dev/null >/dev/null 2>&1 &\n'
-        "k=$!\n"
-        # Until the keepalive has started its sleep.
-        'until [ -n "$(ps -o pid= --ppid "$k")" ]; do sleep 0.05; done\n'
-        'echo "SLEEP $(ps -o pid= --ppid "$k" | tr -d " ")"\n'
-        'kill "$k"; wait "$k" || true\n')
+        "set -euo pipefail\n_repo_build_done() { :; }\n"
+        "_code_snapshot_done() { :; }\nleerie_unlock() { :; }\n"
+        + launch_helpers_span() + launch_stage_span()
+        # The keepalive is the last helper started; until it sleeps.
+        + 'k="${_LAUNCH_HELPERS##* }"\n'
+        's=""; while [ -z "$s" ]; do s="$(ps -o pid=,comm= --ppid "$k" '
+        "| awk '$2 == \"sleep\" {print $1}')\" || true; done\n"
+        'echo "SLEEP $s"\n')
     mark = uuid.uuid4().hex
     try:
         r = subprocess.run(["bash", "-c", script], capture_output=True,
                            text=True, timeout=60,
-                           env={"PATH": "/usr/bin:/bin",
+                           env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
                                 "LEERIE_TEST_MARK": mark})
         assert r.returncode == 0, r.stderr
         sleep_pid = int(r.stdout.split("SLEEP ")[1].split()[0])

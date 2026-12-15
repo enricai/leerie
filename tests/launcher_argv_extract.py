@@ -26,3 +26,27 @@ def extract_run_argv() -> str:
     m = re.search(r"(  _repo_run_args=\(\)\n.*?\n  _run_argv=\(\n.*?\n  \)\n)", src, re.DOTALL)
     assert m, "could not locate the _run_argv array in the launcher"
     return m.group(1)
+
+
+def launch_helpers_span() -> str:
+    """`_launch_helper` and `_launch_helpers_end`, verbatim: how the launcher
+    starts and ends what it leaves running beside itself."""
+    src = LAUNCHER.read_text()
+    start = src.index("# --- what the launch leaves running beside itself ---")
+    return src[start:src.index("# --- the leerie code this launch runs ---")]
+
+
+def launch_stage_span() -> str:
+    """The launcher's `$STAGE` from its sweep to its keepalive, verbatim:
+    `_sweep_stale_stages`, `_stage_keepalive`, `_launch_done`, the EXIT trap
+    and the directory."""
+    src = LAUNCHER.read_text()
+    start = src.index("_sweep_stale_stages() {")
+    return src[start:src.index("# Each file is staged by its purpose")]
+
+
+def launch_done_function() -> str:
+    """`_launch_done`, the launch's end on every exit, verbatim."""
+    src = LAUNCHER.read_text()
+    start = src.index("_launch_done() {\n")
+    return src[start:src.index("\n}\n", start) + 3]

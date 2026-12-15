@@ -226,13 +226,13 @@ decide_teardown() {
   local _rc=0
   _decide_teardown_body || _rc=$?
   # provision_machine/resume_machine replaced the launcher's EXIT trap with
-  # this function, which dropped the launcher's own duty to kill the $STAGE
-  # keepalive and remove $STAGE (staged ~/.ssh, ~/.aws, Claude credentials).
+  # this function, so the launcher's own end (_launch_done: its helpers, and
+  # $STAGE with the staged ~/.ssh, ~/.aws, Claude credentials) runs here.
   # Exit pass only (`decide_teardown exit`): an INT/TERM pass can be
   # survived, and the rest of the run still needs $STAGE. The launcher
-  # defines the hook; standalone callers don't.
-  if [ "${1:-}" = "exit" ] && declare -F _remote_launcher_exit_cleanup >/dev/null 2>&1; then
-    _remote_launcher_exit_cleanup
+  # defines it; standalone callers don't.
+  if [ "${1:-}" = "exit" ] && declare -F _launch_done >/dev/null 2>&1; then
+    _launch_done
   fi
   return "$_rc"
 }
