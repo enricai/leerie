@@ -5670,6 +5670,21 @@ into the **real** module rather than a synthetic snippet, so a refactor that
 quietly stops analysing `leerie.py` fails.
 
 
+## Nothing newer than the supported Python (#1274)
+
+`tests/test_python_floor.py` (repo guard) holds IMPLEMENTATION §0 *Only what
+the floor provides* over every Python file of the repository, tests included.
+An import names a module of Python 3.10's standard library (the list the file
+stores, compared with the interpreter's own on the 3.10 leg), a package
+`requirements.txt` pins or a module of the repository; every file parses as
+3.10's grammar; and Python embedded in a shell script or a string imports no
+newer standard-library module (found by an interpreter that has it). That each
+standard-library *name* read exists is asked of the interpreter running the
+suite, so a name only a newer module version has (`asyncio.timeout`) is red
+on CI's 3.10 leg, executed or not, and green on a newer one. Each rule has its
+positive controls, and the names a function binds itself are never taken for
+the module they hide.
+
 ## Call-arity static scan
 
 `tests/test_call_arity.py` is the next class past the undefined-name scan: a

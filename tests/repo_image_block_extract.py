@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -192,11 +194,11 @@ _stub_pull() {
   [ "${3:-}" = pull ] && [ "${4:-}" = -q ] || { echo "pull without -q" >&2; return 1; }
   if [ -n "${STUB_PULL_ERR:-}" ]; then echo "$STUB_PULL_ERR" >&2; return 1; fi
   _host="${_ref%%/*}"
-  _ans="$(/usr/bin/python3 -I -c '
-import sys, tomllib, urllib.request
+  _ans="$(''' + shlex.quote(sys.executable) + r''' -I -c '
+import sys, tomli, urllib.request
 hosts, host, ref = sys.argv[1:4]
 with open(hosts + "/" + host + "/hosts.toml", "rb") as f:
-    server = tomllib.load(f)["server"]
+    server = tomli.load(f)["server"]
 digest = ref.split("@", 1)[1]
 req = urllib.request.Request(server + "/v2/leerie-move/manifests/" + digest, method="HEAD")
 with urllib.request.urlopen(req) as r:

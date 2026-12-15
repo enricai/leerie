@@ -263,6 +263,19 @@ Pins live in `requirements.txt`, installed once per image build
 (`pip3 install --break-system-packages --no-cache-dir -r requirements.txt`).
 No `pyproject.toml`, no PyPI release.
 
+**Only what the floor provides.** The image and most hosts run a Python newer
+than 3.10, so a module or name 3.10 lacks works wherever it is tried and
+fails only on the floor. Leerie's Python — `orchestrator/`, `chain/`,
+`scripts/` and `tests/` — therefore imports only Python 3.10's standard
+library, the packages `requirements.txt` pins and the repository's own
+modules (the tests also `pytest` and `jsonschema`), and is written in 3.10's
+grammar. What 3.10 lacks comes from a pinned package on every version, never
+from a fork on the version or a fallback: a fork leaves one arm untested
+wherever the other runs. Python embedded in a shell script or a string
+imports no module newer than the floor's either. Held by
+`tests/test_python_floor.py`; that every standard-library *name* read exists
+on the floor is its answer on CI's 3.10 leg.
+
 Current runtime deps:
 
 - `tenacity` — exponential backoff for transient `claude -p` auth/rate-limit
@@ -271,6 +284,9 @@ Current runtime deps:
   grammars (Python, TypeScript, JavaScript, Ruby, Go, Rust, …) powering the
   P6 repo-map (`_build_repo_map`, DESIGN §5½). Prebuilt manylinux wheels,
   no C build needed.
+- `tomli` — the one TOML parser, for the manifests the link step reads
+  (`orchestrator/link_step.py`, §0.5 *Link step*) and for the tests: the
+  standard library has one only from 3.11.
 - `boto3` / `botocore` — AWS SDK for the `--runtime ec2` path, needed for
   AWS's credential-resolution chain (env → shared config/creds → SSO →
   instance profile/IMDS). Available only **inside the container image**
