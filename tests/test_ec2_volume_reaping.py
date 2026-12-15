@@ -83,6 +83,7 @@ def _stub_env(aws_dir: Path, extra: dict | None = None) -> dict:
         **REQUIRED_ENV,
         "PATH": f"{aws_dir}:/usr/bin:/bin",
         "USER_REPO": str(aws_dir),
+        "LEERIE_STATE_HOST_DIR": str(aws_dir / ".leerie"),
     }
     if extra:
         env.update(extra)

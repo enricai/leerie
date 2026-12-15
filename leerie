@@ -372,6 +372,14 @@ if [ ${#WORKSPACE_PATHS[@]} -eq 1 ]; then
   LEERIE_REPO_ALIAS="$REPO_ALIAS"
   export LEERIE_REPO_ALIAS
 fi
+# The name every log line carries (`[leerie] [<name>]`): the one
+# repository's directory name, else the workspace's. Resolved here only:
+# `remote_log` and the orchestrator's `log()` read it, on the host by
+# inheritance, in the container by the LEERIE_* forwarding, on a machine
+# from its launch script (#1270).
+LEERIE_LOG_NAME="$WORKSPACE_NAME"
+[ -z "$USER_REPO" ] || LEERIE_LOG_NAME="$(basename "$USER_REPO")"
+export LEERIE_LOG_NAME
 # Every checkout the host-side checks below cover: each workspace repository,
 # or, with no workspace (`version`, `chain`), the operator's directory.
 _CHECKOUTS=(${WORKSPACE_PATHS[@]+"${WORKSPACE_PATHS[@]}"})
@@ -513,7 +521,7 @@ else
           echo "leerie: python3 not found on PATH (needed to render --help)" >&2
           exit 1
         fi
-        USER_REPO="$USER_REPO" exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" --help
+        exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" --help
         ;;
     esac
   done
@@ -639,8 +647,8 @@ fi
 # The checkout is not written while leerie runs (the container mounts it
 # read-only), so one check here holds for every read below. `version` reads
 # none of them.
-_checkout_config_links() {  # [checkout]
-  local _c _found="" _repo="${1:-$USER_REPO}"
+_checkout_config_links() {  # <checkout>
+  local _c _found="" _repo="$1"
   for _c in leerie.toml .leerie .leerie/config.toml .leerie/Dockerfile \
             .claude .claude/settings.json .claude/settings.local.json; do
     [ -L "$_repo/$_c" ] && _found="$_found $_c"
@@ -680,8 +688,8 @@ _REPO_CONFIG_OPERATOR_KEYS="state_dir log_file inspect_dirs judge_dir heal_dir
   skip_adherence_check skip_coverage_check skip_completeness_check
   skip_integration_check skip_classification_check worker_memory_max
   worker_pids_max"
-_checkout_config_operator_keys() {  # [checkout]
-  local _k _found="" _repo="${1:-$USER_REPO}"
+_checkout_config_operator_keys() {  # <checkout>
+  local _k _found="" _repo="$1"
   [ -f "$_repo/leerie.toml" ] || return 0
   for _k in $_REPO_CONFIG_OPERATOR_KEYS; do
     if grep -qE "^[[:space:]]*${_k}[[:space:]]*=" "$_repo/leerie.toml" \
@@ -1945,7 +1953,7 @@ _exec_readonly_on_host() {
     _ro_first=false
   done
   [ "$_ro_has_verb" = "true" ] || return 1
-  LEERIE_STATE_DIR="$LEERIE_STATE_HOST_DIR" USER_REPO="$USER_REPO" \
+  LEERIE_STATE_DIR="$LEERIE_STATE_HOST_DIR" \
     exec python3 -I -B "$LEERIE_REPO/orchestrator/leerie.py" "${_ro_argv[@]}"
 }
 
@@ -2236,7 +2244,6 @@ TOML
           _recapture_force=true
           shift
         fi
-        _leerie_state_dir="${LEERIE_STATE_HOST_DIR:-$HOME/.leerie/$(basename "$_user_repo")}"
         # Call run_recapture_deps from the orchestrator module. It handles run
         # discovery, State construction + flock, and asyncio.run(capture_repo_deps).
         _recapture_rc=0
@@ -2245,8 +2252,7 @@ TOML
         # (`worktrees.<alias>`, …) are the alias's, here as in the container.
         # The aliases are the exported LEERIE_REPO_ALIASES / LEERIE_REPO_ALIAS,
         # set where the workspace is resolved.
-        USER_REPO="$_user_repo" \
-          python3 -I - "$_user_repo" "$_leerie_state_dir" "$_recapture_force" \
+        python3 -I - "$_user_repo" "$LEERIE_STATE_HOST_DIR" "$_recapture_force" \
             "$LEERIE_REPO/orchestrator/leerie.py" <<'PY' || _recapture_rc=$?
 import sys, importlib.util, pathlib
 
@@ -2271,7 +2277,7 @@ PY
           remote_log "config --recapture: python3 seam failed (rc=$_recapture_rc); check orchestrator path"
           exit 1
         fi
-        unset _recapture_force _leerie_state_dir _recapture_rc
+        unset _recapture_force _recapture_rc
         exit 0
         ;;
       --apply-capture)
@@ -2286,16 +2292,15 @@ PY
             echo "Usage: leerie config --apply-capture <run-id>" >&2
             exit 1 ;;
         esac
-        _leerie_state_dir="${LEERIE_STATE_HOST_DIR:-$HOME/.leerie/$(basename "$_user_repo")}"
-        if [ ! -f "$_leerie_state_dir/runs/$_ac_run/captured-deps.json" ]; then
-          echo "leerie config: run $_ac_run has no capture to apply ($_leerie_state_dir/runs/$_ac_run/captured-deps.json)" >&2
+        if [ ! -f "$LEERIE_STATE_HOST_DIR/runs/$_ac_run/captured-deps.json" ]; then
+          echo "leerie config: run $_ac_run has no capture to apply ($LEERIE_STATE_HOST_DIR/runs/$_ac_run/captured-deps.json)" >&2
           exit 1
         fi
         USER_REPO="$_user_repo"
         # shellcheck source=scripts/host-finalize.sh
         . "$LEERIE_REPO/scripts/host-finalize.sh" || exit 1
-        host_apply_captured_deps "$_leerie_state_dir/runs/$_ac_run" || exit 1
-        unset _ac_run _leerie_state_dir
+        host_apply_captured_deps "$LEERIE_STATE_HOST_DIR/runs/$_ac_run" || exit 1
+        unset _ac_run
         exit 0
         ;;
       "")
@@ -3195,7 +3200,6 @@ PY
     # For Fly runs: starts the paused machine, SSH-modifies state.json on
     # the volume, then stops it again.
     shift
-    export USER_REPO
     _ab_run_id=""
     _ab_sid=""
     _ab_runtime=""
@@ -3555,7 +3559,6 @@ print(f"ACCEPTED: {sid!r} status changed from {cur!r} to complete "
     # precondition.
     # Usage: leerie accept-integration <run-id> <subtask-id> [--runtime fly|ec2|local]
     shift
-    export USER_REPO
     _ai_run_id=""
     _ai_sid=""
     _ai_runtime=""
@@ -3844,7 +3847,6 @@ print(f"ACCEPTED: {sid!r} integration finding accepted")
     # and on Fly/EC2 every argument passes through a remote shell.
     # Usage: leerie accept-heldout <run-id> <set>[/<case>] ... [--runtime fly|ec2|local]
     shift
-    export USER_REPO
     _ah_run_id=""
     _ah_specs=()
     _ah_runtime=""
@@ -4316,7 +4318,6 @@ for line in out:
     # Fly Machine. (Phase 4: mid-run re-rsync correction.) Runs before
     # runtime preflight since it doesn't need a local container.
     shift
-    export USER_REPO
     _re_seed_run_id=""
     _re_seed_force=0
     while [ "$#" -gt 0 ]; do
@@ -4360,7 +4361,6 @@ for line in out:
     # chain_id and invoke `leerie stop <run-id>` per matching
     # running run (pause the machine; preserve state for resume).
     shift
-    export USER_REPO
     # Peek at the first positional arg for UUID dispatch.
     # Chain-id stop: iterate runs with matching chain_id, stop each.
     if [ "$#" -gt 0 ] && grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$1"); then
@@ -4510,7 +4510,6 @@ for line in out:
     # chain_id and invoke `leerie kill <run-id>` per matching live
     # run (idempotent — already-killed runs are skipped).
     shift
-    export USER_REPO
     # Peek for a UUID-formatted --chain-id as the first positional arg.
     # Chain-id kill: iterate $LEERIE_STATE_HOST_DIR/runs/*/run.json,
     # find runs with matching chain_id, invoke single-run kill on each.
@@ -4662,7 +4661,6 @@ for line in out:
       require_aws || exit 1
       LEERIE_EC2_INSTANCE_ID="$_kill_ec2_instance_id"
       export LEERIE_EC2_INSTANCE_ID
-      export USER_REPO
       LEERIE_RUN_ID="$_kill_run_id"
       export LEERIE_RUN_ID
       # Re-resolve the SSH target from the instance's current public IP —
@@ -4785,7 +4783,6 @@ for line in out:
     # because it no longer waits for orchestrator exit. This verb runs
     # the post-orchestrator block: fetch_branch + push + gh pr create.
     shift
-    export USER_REPO
     # Chain-id dispatch: `finalize <uuid>` finalizes every run-id belonging
     # to a chain that hasn't already been pushed.
     if [ "$#" -gt 0 ] && grep -qiE "$UUID_PATTERN" < <(printf '%s\n' "$1"); then
@@ -6765,8 +6762,8 @@ _warn_if_leerie_stale || true
 # Detection-and-warn only (N5). The correct-default fix — writing the log
 # outside the repo via --log-file — is separate work; this check never
 # blocks the run, only alerts before it proceeds.
-_warn_if_log_in_repo() {  # [checkout]
-  local _f _repo="${1:-$USER_REPO}"
+_warn_if_log_in_repo() {  # <checkout>
+  local _f _repo="$1"
   for _f in "$_repo"/leerie-*.log; do
     [ -e "$_f" ] || continue
     remote_log "warning: found $(basename "$_f") inside the repo root" \
@@ -6872,7 +6869,7 @@ if [ -z "$_NO_PUSH_CLI" ] && [ "$IS_RESUME" = "true" ] \
   # log stream, never a return value
   # (tests/test_orchestrator_seams_dont_capture_stdout.py).
   _resume_pick_out="$(mktemp)"
-  USER_REPO="$USER_REPO" python3 -I -B - "$LEERIE_REPO/orchestrator/leerie.py" \
+  python3 -I -B - "$LEERIE_REPO/orchestrator/leerie.py" \
       "$LEERIE_STATE_HOST_DIR" "$_resume_pick_out" <<'PY' || true
 import contextlib, importlib.util, io, pathlib, sys
 spec = importlib.util.spec_from_file_location("leerie_orch", sys.argv[1])
@@ -8152,7 +8149,9 @@ _build_job_end() {
 # untracked file — `.env`, `.claude/settings.local.json` — never reaches a
 # build the repository's Dockerfile drives, and a link the checkout holds is
 # a link in the context, which BuildKit does not follow out of it. Empty for
-# a repository with no commit. $_REPO_CTX_SHA is the digest of the context
+# a repository with no commit, and for a Dockerfile that belongs to no
+# repository ($_REPO_DF_ROOT empty: the union's, DESIGN §6 *The union
+# image*). $_REPO_CTX_SHA is the digest of the context
 # as extracted (_repo_context_sha), which keys the image: an image is
 # reused only for the context it was built from (DESIGN §6 *A repository
 # image is the one built from what it reads*). _repo_image_prepare drops a
@@ -8179,7 +8178,7 @@ _repo_build_prepare() {
   while IFS= read -r -d '' _p; do _paths+=("$_p"); done \
     < "$_REPO_BUILD_DIR/context-paths"
   if [ "${#_paths[@]}" -gt 0 ]; then
-    git --literal-pathspecs -C "${_REPO_DF_ROOT:-${USER_REPO:-${WORKSPACE_PATHS[0]}}}" archive --format=tar HEAD \
+    git --literal-pathspecs -C "$_REPO_DF_ROOT" archive --format=tar HEAD \
         -- "${_paths[@]}" \
         | tar -x -C "$_REPO_BUILD_CTX" -f - \
       || _repo_build_fail "could not export the committed tree as the image build context"
@@ -8298,7 +8297,7 @@ _repo_build_fail() {
 # differs from BuildKit's can only widen the context or fail the build by
 # name, and the context built is the context keyed.
 _repo_image_dockerfile() {
-  python3 -I - "${_REPO_DF_ROOT:-${USER_REPO:-${WORKSPACE_PATHS[0]}}}" "$@" <<'PY'
+  python3 -I - "$_REPO_DF_ROOT" "$@" <<'PY'
 import hashlib, json, os, re, stat, subprocess, sys
 
 repo, outdir = sys.argv[1:3]
@@ -8634,7 +8633,10 @@ def instructions():
 
 
 def head_tree():
-    """{path: (mode, object)} for every entry of HEAD."""
+    """{path: (mode, object)} for every entry of HEAD; none for a
+    Dockerfile that belongs to no repository (the union's)."""
+    if not repo:
+        return {}
     r = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "HEAD"],
                        capture_output=True, cwd="/")
     if r.returncode != 0:
@@ -9110,12 +9112,11 @@ REPO_IMAGE_REF=""
 # or not a regular file, counts as tracked too (it is not read); an absent
 # one does not. When git cannot answer, the file counts as tracked. The
 # helper says "untracked" with exit 3 alone, so a helper that fails counts as
-# tracked. The checkout is $2, USER_REPO when not given (at N>1 each
-# repository's). Defined here, before its first use (the Dockerfile refresh
-# below).
+# tracked. The checkout is $2. Defined here, before its first use (the
+# Dockerfile refresh below).
 _checkout_file_tracked() {
   local _rc=0
-  python3 -I - "${2:-$USER_REPO}" "$1" 2>/dev/null <<'PY' || _rc=$?
+  python3 -I - "$2" "$1" 2>/dev/null <<'PY' || _rc=$?
 import os, stat, subprocess, sys
 root, rel = sys.argv[1], sys.argv[2]
 *dirs, name = rel.split("/")
@@ -9496,7 +9497,7 @@ _operator_claude_settings() {
   # With more than one repository, no repository's settings file is read.
   [ -n "$USER_REPO" ] || return 0
   for _cs in settings.json settings.local.json; do
-    if ! _checkout_file_tracked ".claude/$_cs"; then
+    if ! _checkout_file_tracked ".claude/$_cs" "$USER_REPO"; then
       _OPERATOR_CLAUDE_SETTINGS+=("${USER_REPO}/.claude/$_cs")
     elif [ -f "${USER_REPO}/.claude/$_cs" ] && [ ! -L "${USER_REPO}/.claude" ] \
          && [ ! -L "${USER_REPO}/.claude/$_cs" ]; then
@@ -10723,7 +10724,6 @@ EARLY_PROBE_PY
       # working tree (git clone + rsync uncommitted delta).  Then run the
       # orchestrator inside the machine and stream the completed run branch
       # back to the host for the host-side finalize (push + gh pr create).
-      export USER_REPO
       _seed_ok=true
       if ! seed_auth; then
         remote_log "error: seed_auth failed — aborting remote run"
@@ -10740,7 +10740,7 @@ EARLY_PROBE_PY
         # known run". Probe /work validity first and, if invalid, run
         # the FULL seed_repo (which wipes+repopulates /work) to
         # self-heal. All env seed_repo needs (LEERIE_MACHINE_ID from
-        # resume_machine, USER_REPO exported above, FLY_APP from
+        # resume_machine, USER_REPO from the workspace, FLY_APP from
         # provision.sh) is already set; re-export FLY_APP defensively.
         export FLY_APP="${LEERIE_FLY_APP:-}"
         # Token-based probe: the remote command ALWAYS exits 0 when SSH
@@ -10923,14 +10923,10 @@ child_env["LOGNAME"] = "leerie"
 # command (DESIGN section 6, A repository command gets nothing the operator
 # handed leerie for itself).
 _identity = dict(child_env)
-# Carry the host repo basename so the log() prefix of the orchestrator
-# (Path(USER_REPO).name) matches the host-side remote_log() prefix.
-# Without this the orchestrator cwd=/work falls back to basename
-# "work" and the [leerie] [<repo>] contract breaks mid-stream once
-# the launcher starts tailing the stdout of this process. The host bash
-# heredoc is unquoted (<<PY), so basename runs host-side and the
-# resulting literal is baked into the script piped to the Fly machine.
-child_env["USER_REPO"] = "$(basename "$USER_REPO")"
+# The name the launcher resolved for the log lines (DESIGN §6 *The
+# workspace*), so the orchestrator prefix matches the one of the launcher,
+# which tails the stdout of this process.
+child_env["LEERIE_LOG_NAME"] = "$LEERIE_LOG_NAME"
 # The repository alias the launcher resolved (DESIGN §6 *The workspace*):
 # the machine seeds /work for one repository only, so its run directory takes the
 # alias from here, never from its working directory.
@@ -11277,7 +11273,6 @@ EARLY_PROBE_PY
       fi
 
       if [ "$_ec2_skip_seed_launch" = "false" ]; then
-        export USER_REPO
         _ec2_seed_ok=true
         if ! ec2_seed_auth; then
           remote_log "error: ec2_seed_auth failed — aborting remote run"
@@ -11356,7 +11351,7 @@ child_env["LOGNAME"] = "leerie"
 # command (DESIGN section 6, A repository command gets nothing the operator
 # handed leerie for itself).
 _identity = dict(child_env)
-child_env["USER_REPO"] = "$(basename "$USER_REPO")"
+child_env["LEERIE_LOG_NAME"] = "$LEERIE_LOG_NAME"
 # The repository alias the launcher resolved (DESIGN §6 *The workspace*).
 child_env["LEERIE_REPO_ALIAS"] = "$REPO_ALIAS"
 child_env["LEERIE_REPO_ALIASES"] = "$REPO_ALIAS"
@@ -12095,12 +12090,6 @@ else
     -e LEERIE_INSPECT_DIRS=
     -e LEERIE_STATE_DIR=/leerie-state
     -e "LEERIE_RUN_ID_FILE=/leerie-state/.runid-$$"
-    # Basename only (the workspace's name with more than one repository): the
-    # host path doesn't exist in the container, and log() takes
-    # Path(USER_REPO).name. Without this the
-    # orchestrator's cwd=/work falls back to basename "work" and every line
-    # reads [leerie] [work]. Mirrors the Fly path's child_env["USER_REPO"].
-    -e "USER_REPO=$(basename "${USER_REPO:-$WORKSPACE_NAME}")"
     # Explicit rather than relying on the LEERIE_* auto-forward below: this is
     # launcher-computed, not a user knob, and the forward only carries vars
     # that are exported.

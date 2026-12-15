@@ -41,7 +41,7 @@ USER_REPO="__REPO__"
 
 __GUARD__
 
-_warn_if_log_in_repo || true
+_warn_if_log_in_repo "$USER_REPO" || true
 """
 
 

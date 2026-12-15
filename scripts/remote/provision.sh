@@ -25,7 +25,10 @@
 #   LEERIE_RUN_ID     — orchestrator-minted run id (optional; when set,
 #                     provision writes fly_machine_id to the run sidecar
 #                     and decide_teardown writes paused_at on pause)
-#   USER_REPO       — host-side path to the user's repo (for sidecar I/O)
+#   LEERIE_STATE_HOST_DIR — the host state root, as the launcher resolved it
+#                     (holds the run sidecars and the remote/ pointers)
+#   USER_REPO       — host-side path to the user's repo (read at teardown by
+#                     fetch-branch.sh and host-finalize.sh)
 #   LEERIE_REMOTE_EXIT_RC — set by the launcher just before exit; read by
 #                     the EXIT trap to classify the orchestrator's exit
 #                     code. Pause-worthy: any non-zero other than
@@ -305,11 +308,7 @@ _decide_teardown_body() {
         # existing behavior — work is preserved on origin.
         local run_dir=""
         if [ -n "${LEERIE_REMOTE_RUN_ID:-}" ]; then
-          if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-            run_dir="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_REMOTE_RUN_ID"
-          elif [ -n "${USER_REPO:-}" ]; then
-            run_dir="$USER_REPO/.leerie/runs/$LEERIE_REMOTE_RUN_ID"
-          fi
+          run_dir="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_REMOTE_RUN_ID"
         fi
         # Skip auto-finalize when the run exited cleanly (rc=0|10|75)
         # but didn't reach phase_finalize — most commonly
@@ -390,11 +389,7 @@ _decide_teardown_body() {
         local sync_reason="sync-failed-on-clean-exit"
         local sidecar=""
         if [ -n "${LEERIE_RUN_ID:-}" ]; then
-          if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-            sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
-          elif [ -n "${USER_REPO:-}" ]; then
-            sidecar="$USER_REPO/.leerie/runs/$LEERIE_RUN_ID/run.json"
-          fi
+          sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
         fi
         if [ -n "$sidecar" ] && [ -f "$sidecar" ]; then
           update_run_json "$sidecar" \
@@ -486,11 +481,7 @@ _decide_teardown_body() {
       local reason="${LEERIE_PAUSE_REASON:-worker-error}"
       local sidecar=""
       if [ -n "${LEERIE_RUN_ID:-}" ]; then
-        if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-          sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
-        elif [ -n "${USER_REPO:-}" ]; then
-          sidecar="$USER_REPO/.leerie/runs/$LEERIE_RUN_ID/run.json"
-        fi
+        sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
       fi
       if [ -n "$sidecar" ] && [ -f "$sidecar" ]; then
         update_run_json "$sidecar" \
@@ -503,40 +494,33 @@ _decide_teardown_body() {
       # Best-effort: failure is logged but does not block the pause —
       # the machine-side state is preserved on the volume.
       if [ -n "${LEERIE_RUN_ID:-}" ]; then
-        local _sync_target=""
-        if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-          _sync_target="$LEERIE_STATE_HOST_DIR/runs"
-        elif [ -n "${USER_REPO:-}" ]; then
-          _sync_target="$USER_REPO/.leerie/runs"
+        local _sync_target="$LEERIE_STATE_HOST_DIR/runs"
+        mkdir -p "$_sync_target" 2>/dev/null || true
+        remote_log "remote: syncing state from machine before pause..."
+        # Timeout: 60 s (state dir is typically <10 MB; use the
+        # _seed_timeout_prefix mechanism but override the budget to
+        # avoid blocking decide_teardown for 600 s on a WireGuard
+        # stall). Falls back to unbounded on hosts without `timeout`.
+        local _pause_timeout=""
+        if command -v timeout >/dev/null 2>&1; then
+          _pause_timeout="timeout --kill-after=5 60"
         fi
-        if [ -n "$_sync_target" ]; then
-          mkdir -p "$_sync_target" 2>/dev/null || true
-          remote_log "remote: syncing state from machine before pause..."
-          # Timeout: 60 s (state dir is typically <10 MB; use the
-          # _seed_timeout_prefix mechanism but override the budget to
-          # avoid blocking decide_teardown for 600 s on a WireGuard
-          # stall). Falls back to unbounded on hosts without `timeout`.
-          local _pause_timeout=""
-          if command -v timeout >/dev/null 2>&1; then
-            _pause_timeout="timeout --kill-after=5 60"
+        if $_pause_timeout flyctl ssh console --app "$FLY_APP" --machine "$mid" \
+             --pty=false -C "tar -cC /work/.leerie/runs $LEERIE_RUN_ID" \
+             2>/dev/null \
+           | tar -xC "$_sync_target" 2>/dev/null; then
+          remote_log "remote: state synced to $_sync_target/$LEERIE_RUN_ID"
+          # The tar extraction overwrites run.json with the machine-side
+          # copy (which lacks paused_at/pause_reason/fly_machine_id).
+          # Re-apply the pause metadata so list and resume see it.
+          if [ -n "$sidecar" ]; then
+            update_run_json "$sidecar" \
+              paused_at "$(iso_now)" \
+              pause_reason "$reason" \
+              fly_machine_id "$mid" || true
           fi
-          if $_pause_timeout flyctl ssh console --app "$FLY_APP" --machine "$mid" \
-               --pty=false -C "tar -cC /work/.leerie/runs $LEERIE_RUN_ID" \
-               2>/dev/null \
-             | tar -xC "$_sync_target" 2>/dev/null; then
-            remote_log "remote: state synced to $_sync_target/$LEERIE_RUN_ID"
-            # The tar extraction overwrites run.json with the machine-side
-            # copy (which lacks paused_at/pause_reason/fly_machine_id).
-            # Re-apply the pause metadata so list and resume see it.
-            if [ -n "$sidecar" ]; then
-              update_run_json "$sidecar" \
-                paused_at "$(iso_now)" \
-                pause_reason "$reason" \
-                fly_machine_id "$mid" || true
-            fi
-          else
-            remote_log "warning: state sync before pause failed (machine state preserved on volume)"
-          fi
+        else
+          remote_log "warning: state sync before pause failed (machine state preserved on volume)"
         fi
       fi
       stop_machine
@@ -730,13 +714,8 @@ provision_machine() {
   # for what's recoverable; the env-var-only path of older revisions
   # leaks machines on launcher crash.
   if [ -n "${LEERIE_RUN_ID:-}" ]; then
-    local sidecar=""
-    if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-      sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
-    elif [ -n "${USER_REPO:-}" ]; then
-      sidecar="$USER_REPO/.leerie/runs/$LEERIE_RUN_ID/run.json"
-    fi
-    if [ -n "$sidecar" ] && [ -f "$sidecar" ]; then
+    local sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
+    if [ -f "$sidecar" ]; then
       if [ -n "$LEERIE_VOLUME_ID" ]; then
         update_run_json "$sidecar" \
           fly_machine_id "$machine_id" \
@@ -758,19 +737,12 @@ provision_machine() {
   # runs/<run-id>/fly-machine.json (below) so resume survives a Ctrl-C
   # between provision_machine() returning and the launcher's copy.
   # (Phase 3: PTY-over-SSH attach.)
-  local _state_base=""
-  if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-    _state_base="$LEERIE_STATE_HOST_DIR"
-  elif [ -n "${USER_REPO:-}" ]; then
-    _state_base="$USER_REPO/.leerie"
-  fi
-  if [ -n "$_state_base" ]; then
-    local remote_dir="$_state_base/remote"
-    mkdir -p "$remote_dir"
-    local pid_record="$remote_dir/$$.json"
-    # No push choice here: the run's one record of it is the orchestrator's
-    # (DESIGN §6 *One push choice per run, on every runtime*).
-    python3 -I - "$pid_record" "$machine_id" "$FLY_APP" "${LEERIE_RUN_ID:-}" "$$" "${LEERIE_VOLUME_ID:-}" <<'PY'
+  local remote_dir="$LEERIE_STATE_HOST_DIR/remote"
+  mkdir -p "$remote_dir"
+  local pid_record="$remote_dir/$$.json"
+  # No push choice here: the run's one record of it is the orchestrator's
+  # (DESIGN §6 *One push choice per run, on every runtime*).
+  python3 -I - "$pid_record" "$machine_id" "$FLY_APP" "${LEERIE_RUN_ID:-}" "$$" "${LEERIE_VOLUME_ID:-}" <<'PY'
 import json, sys, datetime
 path, mid, app, run_id, pid, vol_id = sys.argv[1:]
 data = {
@@ -786,15 +758,14 @@ with open(path, "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
 PY
-    # Write run-keyed pointer immediately so resume survives a Ctrl-C
-    # between provision_machine() returning and the launcher's deferred copy.
-    # The launcher's copy (leerie:2645-2651) is guarded by [ ! -f ] so
-    # it becomes a no-op when this write succeeds.
-    if [ -n "${LEERIE_RUN_ID:-}" ]; then
-      local run_dir="$_state_base/runs/$LEERIE_RUN_ID"
-      mkdir -p "$run_dir" 2>/dev/null || true
-      cp "$pid_record" "$run_dir/fly-machine.json" 2>/dev/null || true
-    fi
+  # Write run-keyed pointer immediately so resume survives a Ctrl-C
+  # between provision_machine() returning and the launcher's deferred copy.
+  # The launcher's copy (leerie:2645-2651) is guarded by [ ! -f ] so
+  # it becomes a no-op when this write succeeds.
+  if [ -n "${LEERIE_RUN_ID:-}" ]; then
+    local run_dir="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID"
+    mkdir -p "$run_dir" 2>/dev/null || true
+    cp "$pid_record" "$run_dir/fly-machine.json" 2>/dev/null || true
   fi
 
   # Wait until the machine is reachable.

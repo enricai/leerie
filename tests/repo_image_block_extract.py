@@ -303,9 +303,12 @@ def repo_build_functions(launcher: str) -> str:
     `REPO_IMAGE_LAYOUT` and the helpers around it (`_repo_build_dir`,
     `_repo_image_digest`, `resolve_repo_image_tag`, `_repo_image_key`,
     `_check_repo_image`, `_repo_image_prepare`…): everything from the
-    block's first comment up to `build_repo_image`."""
-    return extract_block(launcher, "# The repository image (DESIGN §6",
-                         "# Build the repository image in its two builds")
+    block's first comment up to `build_repo_image`. Before them, what the
+    launcher's Dockerfile decision sets for one repository: the image's
+    Dockerfile is USER_REPO's, so its context is that tree."""
+    return ('_REPO_DF_ROOT="${USER_REPO:-}"\n'
+            + extract_block(launcher, "# The repository image (DESIGN §6",
+                            "# Build the repository image in its two builds"))
 
 
 # A harness body that prints the Dockerfile the repository image builds

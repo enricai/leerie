@@ -437,7 +437,8 @@ def test_several_repositories_are_mounted_and_pushed_as_asked(
     assert argv[argv.index("-w") + 1] == "/work"
     env = _env_values(argv)
     assert "LEERIE_REPO_ALIASES=api,repo" in env
-    assert "USER_REPO=api+repo" in env
+    assert "LEERIE_LOG_NAME" in env
+    assert (w["world"] / "run.log-name").read_text() == "api+repo"
     assert not [e for e in env if e.startswith(
         ("LEERIE_REPO_ALIAS=", "LEERIE_REPO_DIR="))]
     assert ("--no-push" in argv) is not pushes

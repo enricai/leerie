@@ -141,6 +141,7 @@ def test_no_volume_when_disk_gb_unset(tmp_path):
         "LEERIE_FLY_APP": "leerie",
         "FLY_APP": "leerie",
         "USER_REPO": str(user_repo),
+        "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
         "LEERIE_RUN_ID": run_id,
         # Skip the wait-for-started polling loop.
         "LEERIE_MACHINE_START_TIMEOUT": "1",
@@ -191,6 +192,7 @@ def test_volume_created_when_disk_gb_set(tmp_path):
         "LEERIE_FLY_APP": "leerie",
         "FLY_APP": "leerie",
         "USER_REPO": str(user_repo),
+        "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
         "LEERIE_RUN_ID": run_id,
         "FLY_VM_DISK_GB": "30",
         "LEERIE_MACHINE_START_TIMEOUT": "1",
@@ -378,6 +380,7 @@ def test_orphan_volume_cleaned_on_machine_create_failure(tmp_path):
         "LEERIE_FLY_APP": "leerie",
         "FLY_APP": "leerie",
         "USER_REPO": str(user_repo),
+        "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
         "LEERIE_RUN_ID": run_id,
         "FLY_VM_DISK_GB": "30",
         "LEERIE_MACHINE_START_TIMEOUT": "1",

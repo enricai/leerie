@@ -93,6 +93,12 @@ def _launch(tmp_path: Path, repos: dict[str, dict[str, str]],
                           capture_output=True, text=True)
 
 
+# After the launch's block (which removed its build directory): prepares the
+# same image again and prints its tag and what its build context holds.
+_PREPARED = ('_repo_image_prepare; echo "PREPARED $REPO_IMAGE_TAG '
+             '$(cd "$_REPO_BUILD_CTX" && echo $(/usr/bin/find . -type f '
+             '-printf "%P\\n" | /usr/bin/sort))"; _repo_build_done')
+
 OWN_DF = "ARG BASE_IMAGE\nFROM $BASE_IMAGE\nCOPY marker.txt /marker.txt\n"
 
 
@@ -294,3 +300,35 @@ def test_a_first_line_only_starting_like_the_mark_is_an_own_dockerfile(
     assert r.returncode == 1, r.stderr
     assert "more than one repository has its own .leerie/Dockerfile (api,web)" \
         in r.stderr
+
+
+def test_the_unions_image_reads_no_repositorys_tree(tmp_path):
+    """A Dockerfile generated from the union belongs to no repository, so no
+    repository's files reach its context or its key (#1270: the first in alias
+    order stood in for the missing one, and its `.dockerignore` named the
+    run's image). Its tag is the same whichever repository commits one."""
+    cfg = {".leerie/config.toml": 'setup_packages = "curl"\n', "a.txt": "a\n"}
+    ignore = {**cfg, ".dockerignore": "*\n"}
+    seen = {}
+    for name, api, web in (("none", cfg, cfg), ("first", ignore, cfg),
+                           ("second", cfg, ignore)):
+        (tmp_path / name).mkdir()
+        r = _launch(tmp_path / name, {"api": api, "web": web}, _PREPARED)
+        assert r.returncode == 0, r.stderr
+        seen[name] = r.stdout.split("PREPARED ", 1)[1].splitlines()[0]
+    tag, _, context = seen["none"].partition(" ")
+    assert tag.startswith("leerie-repo/"), seen
+    assert context == "", seen
+    assert set(seen.values()) == {seen["none"]}, seen
+
+
+def test_one_repositorys_dockerignore_is_in_its_own_images_context(tmp_path):
+    """The control: the image's own repository's tree is read."""
+    r = _launch(tmp_path, {
+        "api": {".leerie/config.toml": 'setup_packages = "curl"\n',
+                ".dockerignore": "api\n"},
+        "web": {".leerie/Dockerfile": OWN_DF, "marker.txt": "w\n",
+                ".dockerignore": "web\n"}}, _PREPARED)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split("PREPARED ", 1)[1].splitlines()[0].split()[1:] == [
+        ".dockerignore", "marker.txt"], r.stdout

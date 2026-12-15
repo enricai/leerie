@@ -485,8 +485,8 @@ def test_fly_heredoc_forwards_bearer_token_vars() -> None:
     the same AWS_BEARER_TOKEN_BEDROCK / CLAUDE_CODE_USE_BEDROCK / AWS_REGION
     injection, gated on _BEDROCK_BEARER_ACTIVE, mirroring the nerdctl path's
     AUTH_MOUNTS block (test_launcher_env_forwarding.py's
-    test_fly_path_also_delivers_user_repo pins the same "both paths must
-    carry the same injection" discipline for USER_REPO). Values are
+    test_both_remote_launches_carry_the_log_name pins the same "both paths must
+    carry the same injection" discipline for LEERIE_LOG_NAME). Values are
     JSON-encoded host-side (see test_fly_heredoc_values_are_json_encoded_not_raw
     below) rather than substituted as raw "${VAR}" strings."""
     src = LAUNCHER.read_text()
@@ -543,8 +543,8 @@ def test_launch_block_discovery_is_not_vacuous() -> None:
     assert {rt for rt, _ in blocks} == set(_KNOWN_HEREDOC_SUBSTITUTIONS), (
         "discovered runtimes do not match the allowlist keys")
     for rt, body in blocks:
-        assert 'child_env["USER_REPO"]' in body, (
-            f"{rt} block lacks USER_REPO -- the slice is wrong")
+        assert 'child_env["LEERIE_LOG_NAME"]' in body, (
+            f"{rt} block lacks LEERIE_LOG_NAME -- the slice is wrong")
 
 
 

@@ -7048,14 +7048,10 @@ def log(msg: str) -> None:
     loses the run.
     """
     global _LOG_LAST_AT, _LOG_QUIET_COMMANDS
-    # The WHOLE body is guarded, not just the write. `os.getcwd()` raises
-    # FileNotFoundError when the cwd has been unlinked — which this codebase
-    # does routinely (the N31 mid-run worktree prune, and cleanup on every
-    # abnormal exit) — and `USER_REPO` masks it only on the injected
-    # runtimes. A first version wrapped `print` alone and its docstring still
-    # claimed "never raises"; verified false by removing the cwd.
     with contextlib.suppress(OSError, ValueError):
-        repo = Path(os.environ.get("USER_REPO") or os.getcwd()).name or "?"
+        # The name the launcher resolved with the workspace, never the
+        # working directory's (DESIGN §6 *The workspace*).
+        repo = os.environ.get("LEERIE_LOG_NAME") or "?"
         ts = datetime.now().astimezone().isoformat(timespec="seconds")
         print(_terminal_text(f"{ts} [leerie] [{repo}] {msg}"), flush=True)
         # Any line is the log saying the run is alive (DESIGN §14 *The run

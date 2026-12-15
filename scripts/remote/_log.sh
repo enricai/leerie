@@ -7,14 +7,14 @@
 #
 # Format: <ISO-8601 seconds + ±HH:MM offset> [leerie] [<repo>] <msg>
 # e.g.    2026-06-03T05:07:10-05:00 [leerie] [example-repo] hello
-# Repo derives from $USER_REPO (basename); falls back to "?" if unset.
+# <repo> is $LEERIE_LOG_NAME, which the launcher exports where it resolves
+# the workspace (DESIGN §6 *The workspace*); "?" in a shell it did not start.
 # The `sed` fixes up BSD `date` output (`-0500`) to ISO-8601's `-05:00`
 # — GNU `%:z` is not portable to the macOS launcher host.
 remote_log() {
-  local _repo _ts
-  _repo="$(basename "${USER_REPO:-?}")"
+  local _ts
   _ts="$(date +%FT%T%z | sed 's/\(..\)$/:\1/')"
-  printf '%s [leerie] [%s] %s\n' "$_ts" "$_repo" "$*" >&2
+  printf '%s [leerie] [%s] %s\n' "$_ts" "${LEERIE_LOG_NAME:-?}" "$*" >&2
 }
 
 # _terminal_relay — standard input to standard output with every control

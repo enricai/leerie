@@ -89,7 +89,7 @@ export LEERIE_MACHINE_ID=test-mid-001
 export LEERIE_REMOTE_EXIT_RC=0
 export LEERIE_REMOTE_RUN_ID=rid-001
 export LEERIE_RUN_ID=rid-001
-export USER_REPO={user_repo}
+export USER_REPO={user_repo} LEERIE_STATE_HOST_DIR={user_repo}/.leerie
 export LEERIE_REPO={leerie_repo}
 NO_PUSH={no_push_env}
 {'_remote_launcher_exit_cleanup() { echo "[stub] launcher cleanup called"; }' if launcher_hook else ''}
@@ -246,7 +246,7 @@ export LEERIE_REMOTE_EXIT_RC=130
 export LEERIE_REMOTE_RUN_ID={run_id}
 export LEERIE_RUN_ID={run_id}
 export LEERIE_CHAIN_ID={chain_id}
-export USER_REPO={user_repo}
+export USER_REPO={user_repo} LEERIE_STATE_HOST_DIR={user_repo}/.leerie
 decide_teardown
 """
     result = subprocess.run(

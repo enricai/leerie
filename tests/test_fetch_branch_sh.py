@@ -201,6 +201,7 @@ def test_fetch_branch_fails_when_no_completed_run(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )
@@ -243,6 +244,7 @@ def test_fetch_branch_streams_bundle_and_state(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )
@@ -318,6 +320,7 @@ def test_fetch_branch_skips_bundle_when_branch_missing(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )
@@ -400,6 +403,7 @@ def test_fetch_branch_keeps_no_push_when_branch_present(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )
@@ -471,6 +475,7 @@ def test_fetch_branch_picks_normal_run_over_no_push(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )
@@ -515,6 +520,7 @@ def test_fetch_branch_exports_run_id(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )
@@ -575,6 +581,7 @@ def test_step4_streams_nothing_from_the_machines_leerie_dir(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )
@@ -611,6 +618,7 @@ def test_step4_never_clobbers_existing_host_file(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )
@@ -639,6 +647,7 @@ def test_step4_nonfatal_when_machine_file_absent(tmp_path):
             "LEERIE_FLY_APP": "leerie",
             "REPO_ALIAS": "app",
             "USER_REPO": str(repo),
+            "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
             "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         },
     )

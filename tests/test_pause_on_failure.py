@@ -176,6 +176,7 @@ def _decide_teardown_with_rc(
     env = {
         "PATH": f"{tmp_path}:/usr/bin:/bin",
         "USER_REPO": str(user_repo),
+        "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
         "LEERIE_RUN_ID": run_id,
         "LEERIE_REMOTE_EXIT_RC": rc,
     }
@@ -358,6 +359,7 @@ def test_decide_teardown_pause_reason_overridable(tmp_path: Path):
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "USER_REPO": str(user_repo),
+            "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
             "LEERIE_RUN_ID": "test-001",
             "LEERIE_REMOTE_EXIT_RC": "1",
             "LEERIE_PAUSE_REASON": "finalize-failed",
@@ -382,6 +384,7 @@ def test_decide_teardown_pause_notify_cmd_invoked(tmp_path: Path):
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "USER_REPO": str(user_repo),
+            "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
             "LEERIE_RUN_ID": "test-001",
             "LEERIE_REMOTE_EXIT_RC": "1",
             "LEERIE_PAUSE_NOTIFY_CMD": f"touch {notify_marker}",
@@ -421,6 +424,7 @@ def test_resume_machine_calls_start_and_clears_paused_at(tmp_path: Path):
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "USER_REPO": str(user_repo),
+            "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
             "LEERIE_RUN_ID": "test-001",
         },
     )
@@ -490,6 +494,7 @@ def test_resume_machine_updates_image_on_version_drift(tmp_path: Path):
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "USER_REPO": str(user_repo),
+            "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
             "LEERIE_RUN_ID": "test-002",
             "FLY_IMAGE_TAG": "registry.fly.io/leerie:0.6.7",
         },
@@ -526,6 +531,7 @@ def test_resume_machine_skips_image_update_when_same_version(tmp_path: Path):
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "USER_REPO": str(user_repo),
+            "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
             "LEERIE_RUN_ID": "test-003",
             "FLY_IMAGE_TAG": "registry.fly.io/leerie:0.6.7",
         },
@@ -555,6 +561,7 @@ def test_resume_machine_updates_image_when_no_stored_tag(tmp_path: Path):
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "USER_REPO": str(user_repo),
+            "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
             "LEERIE_RUN_ID": "test-004",
             "LEERIE_FLY_APP": "leerie",
             "FLY_IMAGE_TAG": "registry.fly.io/leerie:0.6.7",
@@ -598,6 +605,7 @@ def test_resume_machine_continues_on_image_update_failure(tmp_path: Path):
         env={
             "PATH": f"{tmp_path}:/usr/bin:/bin",
             "USER_REPO": str(user_repo),
+            "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
             "LEERIE_RUN_ID": "test-005",
             "FLY_IMAGE_TAG": "registry.fly.io/leerie:0.6.7",
         },

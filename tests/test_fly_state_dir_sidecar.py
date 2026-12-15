@@ -109,8 +109,8 @@ def test_launcher_finalize_verb_uses_state_host_dir():
 
 
 def test_fetch_branch_uses_state_host_dir():
-    """fetch-branch.sh must stream state back to LEERIE_STATE_HOST_DIR/runs/
-    when set, rather than USER_REPO/.leerie/runs/."""
+    """fetch-branch.sh must stream state back to LEERIE_STATE_HOST_DIR/runs/,
+    not USER_REPO/.leerie/runs/."""
     src = FETCH_SH.read_text()
     assert 'LEERIE_STATE_HOST_DIR' in src, (
         "fetch-branch.sh must consult LEERIE_STATE_HOST_DIR for the "
@@ -120,8 +120,7 @@ def test_fetch_branch_uses_state_host_dir():
         'host_leerie_runs="$LEERIE_STATE_HOST_DIR/runs"'
         in src
     ), (
-        "fetch-branch.sh must set host_leerie_runs to LEERIE_STATE_HOST_DIR/runs "
-        "when LEERIE_STATE_HOST_DIR is set."
+        "fetch-branch.sh must set host_leerie_runs to LEERIE_STATE_HOST_DIR/runs."
     )
 
 

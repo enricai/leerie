@@ -93,7 +93,7 @@ def test_a_linked_settings_directory_is_not_the_operators(leerie, tmp_path):
 
 def _launcher_tracked(checkout: Path, name: str) -> int:
     script = extract_bedrock_functions() + (
-        f'\n_checkout_file_tracked .claude/{name}\n')
+        f'\n_checkout_file_tracked .claude/{name} "$USER_REPO"\n')
     return subprocess.run(
         ["/bin/bash", "-c", script, "leerie"], cwd="/",
         env={"PATH": os.environ["PATH"], "HOME": str(checkout),

@@ -239,6 +239,8 @@ case "$1" in
   run)
     { for a in "$@"; do printf '%s\n' "$a"; done; } > "$w/run.argv"
     printf '%s\n' "$ns" > "$w/run.ns"
+    # A bare `-e NAME` takes its value from the client's environment.
+    printf '%s' "${LEERIE_LOG_NAME-}" > "$w/run.log-name"
     cid="" prev="" name="" label="" image="" crm="" img_next=""
     for a in "$@"; do
       [ -z "$img_next" ] || { image=$a; img_next=""; }

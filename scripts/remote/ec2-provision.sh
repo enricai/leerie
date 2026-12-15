@@ -31,7 +31,10 @@
 #   LEERIE_RUN_ID     — orchestrator-minted run id (optional; when set,
 #                     provision writes ec2_instance_id to the run sidecar
 #                     and decide_ec2_teardown writes paused_at on pause)
-#   USER_REPO       — host-side path to the user's repo (for sidecar I/O)
+#   LEERIE_STATE_HOST_DIR — the host state root, as the launcher resolved it
+#                     (holds the run sidecars and the remote/ pointers)
+#   USER_REPO       — host-side path to the user's repo (read at teardown by
+#                     ec2-fetch-branch.sh and host-finalize.sh)
 #   LEERIE_REMOTE_EXIT_RC — set by the launcher just before exit; read by
 #                     the EXIT trap to classify the orchestrator's exit
 #                     code. Pause-worthy: any non-zero other than
@@ -218,11 +221,7 @@ _decide_ec2_teardown_body() {
         # Push failure leaves the instance RUNNING, as on Fly.
         local run_dir="" _rid="${LEERIE_RUN_ID:-${LEERIE_REMOTE_RUN_ID:-}}"
         if [ -n "$_rid" ]; then
-          if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-            run_dir="$LEERIE_STATE_HOST_DIR/runs/$_rid"
-          elif [ -n "${USER_REPO:-}" ]; then
-            run_dir="$USER_REPO/.leerie/runs/$_rid"
-          fi
+          run_dir="$LEERIE_STATE_HOST_DIR/runs/$_rid"
         fi
         local _run_finished_at=""
         if [ -n "$run_dir" ] && [ -f "$run_dir/run.json" ]; then
@@ -269,11 +268,7 @@ _decide_ec2_teardown_body() {
         local sync_reason="sync-failed-on-clean-exit"
         local sidecar=""
         if [ -n "${LEERIE_RUN_ID:-}" ]; then
-          if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-            sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
-          elif [ -n "${USER_REPO:-}" ]; then
-            sidecar="$USER_REPO/.leerie/runs/$LEERIE_RUN_ID/run.json"
-          fi
+          sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
         fi
         if [ -n "$sidecar" ] && [ -f "$sidecar" ]; then
           update_run_json "$sidecar" \
@@ -317,11 +312,7 @@ _decide_ec2_teardown_body() {
       local reason="${LEERIE_PAUSE_REASON:-worker-error}"
       local sidecar=""
       if [ -n "${LEERIE_RUN_ID:-}" ]; then
-        if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-          sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
-        elif [ -n "${USER_REPO:-}" ]; then
-          sidecar="$USER_REPO/.leerie/runs/$LEERIE_RUN_ID/run.json"
-        fi
+        sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
       fi
       if [ -n "$sidecar" ] && [ -f "$sidecar" ]; then
         update_run_json "$sidecar" \
@@ -534,14 +525,8 @@ provision_instance() {
   # crash before classification still leaves a recoverable pointer
   # (DESIGN §6 Remote pause-on-failure; mirrors provision.sh's
   # fly_machine_id write timing).
-  local _state_base=""
-  if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-    _state_base="$LEERIE_STATE_HOST_DIR"
-  elif [ -n "${USER_REPO:-}" ]; then
-    _state_base="$USER_REPO/.leerie"
-  fi
-  if [ -n "${LEERIE_RUN_ID:-}" ] && [ -n "$_state_base" ]; then
-    local sidecar="$_state_base/runs/$LEERIE_RUN_ID/run.json"
+  if [ -n "${LEERIE_RUN_ID:-}" ]; then
+    local sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
     if [ -f "$sidecar" ]; then
       update_run_json "$sidecar" \
         ec2_instance_id "$instance_id" \
@@ -554,11 +539,10 @@ provision_instance() {
   # fly-machine.json crash-recovery pointer — written unconditionally
   # (not gated on LEERIE_RUN_ID) so resume survives a Ctrl-C between
   # provision_instance() returning and the launcher minting a run id.
-  if [ -n "$_state_base" ]; then
-    local remote_dir="$_state_base/remote"
-    mkdir -p "$remote_dir" 2>/dev/null || true
-    local pid_record="$remote_dir/$$.json"
-    python3 -I - "$pid_record" "$instance_id" "${LEERIE_AWS_REGION:-${AWS_REGION:-}}" "${LEERIE_RUN_ID:-}" "$$" <<'PY'
+  local remote_dir="$LEERIE_STATE_HOST_DIR/remote"
+  mkdir -p "$remote_dir" 2>/dev/null || true
+  local pid_record="$remote_dir/$$.json"
+  python3 -I - "$pid_record" "$instance_id" "${LEERIE_AWS_REGION:-${AWS_REGION:-}}" "${LEERIE_RUN_ID:-}" "$$" <<'PY'
 import json, sys, datetime
 path, iid, region, run_id, pid = sys.argv[1:]
 data = {
@@ -572,11 +556,10 @@ with open(path, "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
 PY
-    if [ -n "${LEERIE_RUN_ID:-}" ]; then
-      local run_dir="$_state_base/runs/$LEERIE_RUN_ID"
-      mkdir -p "$run_dir" 2>/dev/null || true
-      cp "$pid_record" "$run_dir/ec2-instance.json" 2>/dev/null || true
-    fi
+  if [ -n "${LEERIE_RUN_ID:-}" ]; then
+    local run_dir="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID"
+    mkdir -p "$run_dir" 2>/dev/null || true
+    cp "$pid_record" "$run_dir/ec2-instance.json" 2>/dev/null || true
   fi
 
   # Wait until the instance is ready.

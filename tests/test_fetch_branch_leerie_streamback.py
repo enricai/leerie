@@ -16,7 +16,7 @@ Contracts under test:
   - Absence of machine files and of a capture is non-fatal: fetch_branch
     still returns 0 and writes nothing.
   - A config.toml on the machine is not streamed.
-  - LEERIE_STATE_HOST_DIR (when set) is the root for the run directory and
+  - LEERIE_STATE_HOST_DIR is the root for the run directory and
     nothing else: no Dockerfile is written there.
 """
 from __future__ import annotations
@@ -77,7 +77,9 @@ def _capture(machine_runs: Path, run_id: str, pkgs: list[str]) -> None:
 
 def _fetch(tmp_path: Path, repo: Path, machine: str, **extra: str):
     env = {"LEERIE_MACHINE_ID": machine, "LEERIE_FLY_APP": "leerie", "REPO_ALIAS": "app",
-           "USER_REPO": str(repo), "LEERIE_REPO": str(REPO_ROOT),
+           "USER_REPO": str(repo),
+           "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
+           "LEERIE_REPO": str(REPO_ROOT),
            "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin", **extra}
     return run_bash(f"source {FETCH_SH}; fetch_branch", env=env)
 

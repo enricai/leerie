@@ -29,7 +29,7 @@ def _render_and_run(tmp_path: Path, env_file_text: str | None, session_env: dict
     if env_file_text is not None:
         env_file.write_text(env_file_text)
     shell = (
-        'USER_REPO=/repos/demo; _ec2_host_tz=UTC; _ec2_leerie_commit_json=\'""\'; '
+        'LEERIE_LOG_NAME=demo; _ec2_host_tz=UTC; _ec2_leerie_commit_json=\'""\'; '
         "_ec2_oauth_token_json='\"\"'; _ec2_oauth_tokens_json='\"\"'\n" + _child_env_heredoc()
     )
     rendered = subprocess.run(["bash", "-c", shell], capture_output=True, text=True, check=True).stdout
@@ -53,7 +53,7 @@ def test_baked_env_overrides_the_session_env_and_session_specifics_win_after(tmp
     assert env["WITH_EQUALS"] == "a=b"          # split on the first '=' only
     assert env["KEEP_ME"] == "session"          # untouched keys survive
     assert env["HOME"] == "/home/leerie"         # the wrapper's own settings win
-    assert env["USER_REPO"] == "demo" and env["TZ"] == "UTC"
+    assert env["LEERIE_LOG_NAME"] == "demo" and env["TZ"] == "UTC"
 
 
 def test_operator_ami_without_the_file_keeps_the_session_env(tmp_path):
@@ -88,7 +88,7 @@ def _spawned_command(tmp_path: Path, argv: list[str]) -> list[str]:
     recorded instead of made and its run directory under `tmp_path`."""
     shell = (
         f". {ROOT}/scripts/remote/seed-common.sh\n"
-        "USER_REPO=/repos/demo; _ec2_host_tz=UTC; _ec2_leerie_commit_json='\"\"'; "
+        "LEERIE_LOG_NAME=demo; _ec2_host_tz=UTC; _ec2_leerie_commit_json='\"\"'; "
         "_ec2_oauth_token_json='\"\"'; _ec2_oauth_tokens_json='\"\"'\n"
         f"_render_launch_prefix ec2 {shlex.quote(json.dumps(argv))}\n"
         + _child_env_heredoc() + "_render_launch_suffix\n")
@@ -184,7 +184,7 @@ def test_rendering_the_child_env_heredoc_runs_no_stray_command():
     b9b1676 put `$(...)` in a comment there: each launch ran a command named
     `...` ("command not found" on stderr) and the comment lost that text."""
     shell = (
-        'USER_REPO=/repos/demo; _ec2_host_tz=UTC; _ec2_leerie_commit_json=\'""\'; '
+        'LEERIE_LOG_NAME=demo; _ec2_host_tz=UTC; _ec2_leerie_commit_json=\'""\'; '
         "_ec2_oauth_token_json='\"\"'; _ec2_oauth_tokens_json='\"\"'\n" + _child_env_heredoc()
     )
     r = subprocess.run(["bash", "-c", shell], capture_output=True, text=True)
