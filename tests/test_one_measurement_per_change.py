@@ -7,9 +7,13 @@ stubbed. Two things are counted: how many times the command really ran
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
+import re
+import shlex
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -672,6 +676,52 @@ def test_vitest_keeps_its_output_beside_the_report(leerie, tmp_path):
     assert cmd == ("npx vitest run a.test.ts --reporter=default "
                    f"--reporter=json --outputFile.json={path}")
     assert kind == "jest-json"
+
+
+def test_a_coverage_run_asks_for_its_report_as_every_vitest_run_does(
+        leerie, tmp_path):
+    """One request form, written once (#1256): the coverage measurement's
+    command carries the very words an axis run's does, path quoting
+    included."""
+    path = tmp_path / "a dir" / "r.json"
+    cmd, _env, _kind = leerie._acceptance_report_spec("vitest run", path)
+    argv = leerie._vitest_argv(Path("vitest"), ["a.test.ts"], ["a.ts"],
+                               report=path, covdir=tmp_path / "cov")
+    asked = ["--reporter=default", "--reporter=json",
+             f"--outputFile.json={path}"]
+    assert shlex.split(cmd) == ["vitest", "run", *asked]
+    assert argv[:5] == ["vitest", "run", *asked]
+    assert argv[-2:] == ["--coverage.include=a.ts", "a.test.ts"]
+
+
+@pytest.mark.repo_guard
+def test_a_report_request_is_spelled_only_in_the_runner_table(leerie):
+    """The option that names a runner's report file is written in
+    `_RUNNER_REPORTS` and nowhere else in leerie.py, as a word of a command
+    (`--opt=...`) or as an argv's element: a second spelling is the one a
+    change of the first leaves behind (#1256)."""
+    options = {m for _kind, how in leerie._RUNNER_REPORTS.values()
+               for m in re.findall(r"(--\w+)(?:\.\w+)?[= ]\{path\}", how)}
+    assert options == {"--outputFile", "--out"}
+    word = re.compile(r"(?:%s)(?:\.\w+)?=" % "|".join(sorted(options)))
+    tree = ast.parse(Path(leerie.__file__).read_text())
+    skip: set[int] = set()
+    argv: set[int] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.AnnAssign)
+                and getattr(node.target, "id", "") == "_RUNNER_REPORTS"):
+            skip |= {id(n) for n in ast.walk(node)}
+        elif isinstance(node, ast.Expr):          # a docstring
+            skip.add(id(node.value))
+        elif isinstance(node, ast.List):
+            argv |= {id(n) for n in node.elts}
+    assert skip
+    again = [(n.lineno, n.value) for n in ast.walk(tree)
+             if isinstance(n, ast.Constant) and isinstance(n.value, str)
+             and id(n) not in skip
+             and (word.search(n.value)
+                  or id(n) in argv and n.value in options)]
+    assert again == []
 
 
 @pytest.mark.parametrize("cmd,flags,kind", [

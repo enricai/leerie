@@ -38,6 +38,7 @@ import pytest
 from tests.conftest import REPO_ROOT, run_git_out
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, _grants, pytestmark as _landlock_mark, run)
+from tests.vitest_stub import VITEST_CLI
 
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
 
@@ -261,12 +262,15 @@ def test_the_set_never_reaches_a_worker_tree_through_the_report(
     vb = view / "node_modules" / ".bin"
     vb.mkdir(parents=True)
     (vb / "vitest").write_text(
-        "#!/bin/bash\n"
-        "out=; held=\n"
-        "for a in \"$@\"; do case $a in --outputFile=*) out=${a#*=};;"
-        " *.test.ts) held=$a;; esac; done\n"
-        "d=$(dirname \"$out\"); rm -f \"$d\"; mkdir -p \"$d\"\n"
-        "cat \"$held\" > \"$out\"\nexit 1\n")
+        VITEST_CLI + textwrap.dedent("""
+            import os, shutil
+            d = os.path.dirname(out)
+            if os.path.islink(d):
+                os.unlink(d)
+            os.makedirs(d, exist_ok=True)
+            shutil.copyfile(tests[0], out)
+            sys.exit(1)
+            """))
     (vb / "vitest").chmod(0o755)
     monkeypatch.setattr(leerie, "_acceptance_cmd",
                         lambda _st, rels, _tree=None, placed=None:
@@ -274,6 +278,13 @@ def test_the_set_never_reaches_a_worker_tree_through_the_report(
     d = run["run_dir"] / "acceptance" / "set-7"
     d.mkdir(parents=True, exist_ok=True)
     (d / "held.test.ts").write_text(f"// {secret}\n")
+    read: list[bytes | None] = []
+    real = leerie._parse_runner_report
+
+    def parse(kind, data, *a, **k):
+        read.append(data)
+        return real(kind, data, *a, **k)
+    monkeypatch.setattr(leerie, "_parse_runner_report", parse)
     asyncio.run(leerie._run_acceptance_file(
         st, dict(leerie.DEFAULT_CAPS), str(view), "held.test.ts",
         run["run_dir"] / "logs" / "acc.log", "acc", cases_out={},
@@ -282,6 +293,8 @@ def test_the_set_never_reaches_a_worker_tree_through_the_report(
     leaked = [p for p in worker_tree.rglob("*") if p.is_file()
               and secret in p.read_text(errors="replace")]
     assert leaked == []
+    # The set's text was in the report leerie read: there was one to leak.
+    assert [secret.encode() in (data or b"") for data in read] == [True]
 
 
 # --- R5: leerie's records in a tree repository ------------------------------

@@ -117068,8 +117068,10 @@ def _vitest_argv(exe: Path, tests: list[str], include: list[str], *,
                  coverage: bool = True,
                  name_pattern: str | None = None) -> list[str]:
     """The argv of one `_vitest_run`: the one form both its launch and a
-    settle's refusal check (`_settle_typed_gaps`) read."""
-    argv = [str(exe), "run", "--reporter=json", f"--outputFile={report}"]
+    settle's refusal check (`_settle_typed_gaps`) read. Its report is asked
+    for as every vitest run's is (`_RUNNER_REPORTS`)."""
+    argv = [str(exe), "run", *shlex.split(
+        _RUNNER_REPORTS["vitest"][1].format(path=shlex.quote(str(report))))]
     if coverage:
         argv += ["--coverage.enabled=true", "--coverage.provider=v8",
                  "--coverage.reporter=json",

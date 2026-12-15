@@ -6956,7 +6956,8 @@ read the new section.
 
 **The coverage re-drive** (DESIGN §9 *Changed lines no test executes are
 re-driven*), in `tests/test_coverage_redrive.py`: real git worktrees and a
-stand-in `node_modules/.bin/vitest` that speaks vitest's JSON reporter and
+stand-in `node_modules/.bin/vitest` (its command line read by
+`tests/vitest_stub.py`, below) that speaks vitest's JSON reporter and
 the v8 `coverage-final.json`, so the detector (pass-only counting, the
 importing-test settle with mocks excluded, helper modules excluded), the
 threshold, both re-drive rounds with round 2's "NOT ADDRESSED" line, the
@@ -10838,6 +10839,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   worker's `GOCACHE` is unreadable by a later implementer; a rule over the
   module classifies every function that uses a raw write primitive
   (primitives, leerie-only, confined), and the converted sites use none.
+  The real-sandbox R1 case also checks that the set's text reached the
+  report leerie read: its stand-in vitest had written no report since #1230,
+  so the case passed with nothing to leak (#1256).
   The real-sandbox cases skip where the host cannot build a sandbox.
 - `tests/test_tree_walks_are_linear.py` (6 tests; DESIGN §6 *Leerie never
   writes through a path confined code shaped*, issue #1171): a walk over a
@@ -14180,6 +14184,18 @@ only through a case that fails on the base (`test_passes_on_base`,
 leaves a met unverified but is no mechanical unmet, and — on the coverage
 detector's stand-in vitest, given per-case results — that only a base-failing
 case's lines count as covered and a file with none is named in the note.
+Every stand-in vitest that writes a report reads its command line through
+`VITEST_CLI` (`tests/vitest_stub.py`, pinned by
+`tests/test_vitest_stub.py`), which takes what vitest takes — either spelling of
+`--outputFile`, a JSON report only with the `json` reporter — and exits 1 on
+an option vitest does not have, so a change of leerie's report request is
+read or fails loudly (#1256: six cases here read an empty base status, and
+one in `test_leerie_writes_never_follow_links.py` passed with no report).
+`tests/test_one_measurement_per_change.py` pins leerie's side: a coverage
+run's report request is the axis run's
+(`test_a_coverage_run_asks_for_its_report_as_every_vitest_run_does`), and
+leerie.py spells the option only in `_RUNNER_REPORTS`
+(`test_a_report_request_is_spelled_only_in_the_runner_table`).
 The memo is per file (#946, DESIGN §8 *Once per test content*):
 `test_a_file_measured_for_one_set_is_not_measured_again_for_a_larger_one`
 measures one test file, then a set holding it and a new one, and shows from
