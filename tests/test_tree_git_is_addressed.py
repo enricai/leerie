@@ -30,6 +30,10 @@ from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.conftest import PerRepoFields, per_repo
 
+# A repo-wide guard: `pytest -m repo_guard` runs it before every change
+# (CLAUDE.md *Testing*).
+pytestmark = pytest.mark.repo_guard
+
 LIB = REPO_ROOT / "scripts" / "worktree-lib.sh"
 RUN_ID = "r19tg00001"
 

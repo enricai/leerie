@@ -20,6 +20,12 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
+# A repo-wide guard: `pytest -m repo_guard` runs it before every change
+# (CLAUDE.md *Testing*).
+pytestmark = pytest.mark.repo_guard
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
 IMPL_MD = REPO_ROOT / "docs" / "IMPLEMENTATION.md"

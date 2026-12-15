@@ -92,6 +92,20 @@ subtask branch. Each shape has one owner:
 - A per-subtask phase: run it on a real subtask worktree and branch
   (`test_measurement_timeout_final_conformance.py`).
 
+### Repo-wide guards: `pytest -m repo_guard`
+
+A repo-wide guard asserts one rule over the whole of `orchestrator/leerie.py`,
+`scripts/`, `SCHEMAS`, `prompts/`, `tests/` or the docs (every removal owner-aware,
+every git command naming its repository, every raw write classified, every
+schema bound re-checked, no dead function, no blocking call on the event
+loop, no duplicated test helper, …). Such a guard carries
+`@pytest.mark.repo_guard` (a module's `pytestmark` when every test in it is
+one), so `pytest -m repo_guard tests/` runs every guard so marked without the
+rest of the suite; one found without the marker gets it. Issue #1237: eleven guards were red on `main` at once, each turned red
+by a change whose test selection — the files it touched, or a hand-kept guard
+list kept outside the repo — did not include it; the marker is now the one
+selection, kept where each guard is written.
+
 ## Launcher AWS / EC2 knobs
 
 The `--aws-region`/`--aws-profile` knobs (which region/profile leerie

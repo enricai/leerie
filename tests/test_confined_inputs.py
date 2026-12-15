@@ -157,6 +157,7 @@ def test_an_ast_script_without_the_execution_lock_stops_the_run(leerie,
     assert r.returncode == 0 and r.stdout == "IN-GRANT\n", r
 
 
+@pytest.mark.repo_guard
 def test_every_ast_script_caller_holds_the_execution_lock():
     """By rule over the module: every call that reaches `_ts_script_run`
     from a coroutine sits inside `async with _exec_lock().shared()`. The

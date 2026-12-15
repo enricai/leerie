@@ -431,6 +431,10 @@ _PRIMITIVES = {
     "_copytree_beneath",
     "_add_dir_bits_beneath", "_mkdir_private",
     "_rmtree_owned", "_own_private_dir",
+    # Renames a scratch directory its caller built into place, or, when
+    # another call published there first, removes it through
+    # `_rmtree_owned`: what it writes is its callers' (each classified).
+    "_publish_dir",
 }
 _LEERIE_ONLY = {
     # The run's own files, logs, prompts, records and repository, which no
@@ -557,6 +561,7 @@ def _raw_writers() -> dict[str, set[str]]:
     return out
 
 
+@pytest.mark.repo_guard
 def test_every_raw_write_is_classified():
     found = _raw_writers()
     known = _PRIMITIVES | _LEERIE_ONLY | _CONFINED
@@ -571,6 +576,7 @@ def test_every_raw_write_is_classified():
     assert sorted(known - set(found)) == []
 
 
+@pytest.mark.repo_guard
 def test_the_converted_sites_write_only_beneath():
     """The functions that write where confined code writes — a tree, a tree
     repository, a measurement directory — use no raw write primitive."""

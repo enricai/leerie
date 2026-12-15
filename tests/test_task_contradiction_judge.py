@@ -56,6 +56,13 @@ NO_STRIP_TESTS = PARSE_TESTS.replace(
     "def test_keeps_whitespace():\n    assert clean(' a ') == ' a '")
 
 
+def _rollback_words(leerie, rat):
+    """The words of the rollback a ratchet verdict gives, or None
+    (`_ratchet_rollback_why`, the builder the rollback reads)."""
+    why = leerie._ratchet_rollback_why(rat)
+    return why[1] if why else None
+
+
 @pytest.fixture(autouse=True)
 def _quiet(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
@@ -502,7 +509,7 @@ def test_a_round_breaking_a_case_is_judged_before_it_is_rolled_back(
     rat = asyncio.run(leerie._delivery_ratchet(
         w.st, w.caps, {}, {}, w.staging, w.base, head, exec_result=ex,
         label="acceptance-r1"))
-    reason = leerie._ratchet_rollback_reason(rat) or ""
+    reason = _rollback_words(leerie, rat) or ""
     assert len(judge.calls) == 1
     if exclusive:
         assert ex["base_form_changed"] == []

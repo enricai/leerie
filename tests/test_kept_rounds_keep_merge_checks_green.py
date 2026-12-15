@@ -64,6 +64,13 @@ RED = ("export function isLinkLocal(h: string): boolean {\n"
 GREEN = RED.replace("parseInt(mapped[1], 16)", 'parseInt(mapped[1] ?? "", 16)')
 
 
+def _rollback_words(leerie, rat):
+    """The words of the rollback a ratchet verdict gives, or None
+    (`_ratchet_rollback_why`, the builder the rollback reads)."""
+    why = leerie._ratchet_rollback_why(rat)
+    return why[1] if why else None
+
+
 def _ci_recs(script: Path, src: str) -> list[dict]:
     def rec(cid: str, kind: str, mode: str) -> dict:
         return {"id": cid, "kind": kind, "cwd": ".", "env": [],
@@ -197,7 +204,7 @@ def test_a_check_already_red_at_the_rounds_start_is_not_the_rounds(
     rat = asyncio.run(leerie._delivery_ratchet(
         w.st, w.caps, {}, {}, w.staging, pre, post, exec_result=None,
         label="redrive-r1g0b"))
-    assert leerie._ratchet_rollback_reason(rat) is None
+    assert _rollback_words(leerie, rat) is None
 
 
 # --- the acceptance gate: the same rule, its other caller --------------------

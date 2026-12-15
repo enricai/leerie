@@ -136,7 +136,7 @@ def test_the_subtask_implementer_stays_unbounded(leerie, monkeypatch,
 _SUBTASK_IMPLEMENTER = {"_run_implementer", "_settle_subtask"}
 
 
-def _implementer_calls() -> list[tuple[str, ast.Call]]:
+def _implementer_calls() -> list[tuple[ast.AST, ast.Call]]:
     """Every `claude_p(...)` / `_clean_tree_reasker(...)` call with
     `schema_key="implementer"`, with its enclosing top-level function."""
     tree = ast.parse(Path(LEERIE_PY).read_text())
@@ -152,16 +152,34 @@ def _implementer_calls() -> list[tuple[str, ast.Call]]:
                             and isinstance(k.value, ast.Constant)
                             and k.value.value == "implementer"
                             for k in node.keywords)):
-                out.append((fn.name, node))
+                out.append((fn, node))
     return out
 
 
-def _takes_redrive_session(call: ast.Call) -> bool:
+def _is_redrive_session(v: ast.AST) -> bool:
+    return (isinstance(v, ast.Call) and isinstance(v.func, ast.Name)
+            and v.func.id == "_redrive_session")
+
+
+def _takes_redrive_session(fn: ast.AST, call: ast.Call) -> bool:
+    """The call is given the re-drive session: as `session_kw=` (a
+    reasker), or field by field from a name `fn` binds to it only, its
+    `measured=` that name's (`claude_p`, which takes no session)."""
+    bound = {}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assign):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    bound.setdefault(t.id, []).append(n.value)
     for k in call.keywords:
         v = k.value
-        if (k.arg in (None, "session_kw") and isinstance(v, ast.Call)
-                and isinstance(v.func, ast.Name)
-                and v.func.id == "_redrive_session"):
+        if k.arg == "session_kw" and _is_redrive_session(v):
+            return True
+        if (k.arg == "measured" and isinstance(v, ast.Attribute)
+                and v.attr == "measured" and isinstance(v.value, ast.Name)
+                and bound.get(v.value.id)
+                and all(_is_redrive_session(x)
+                        for x in bound[v.value.id])):
             return True
     return False
 
@@ -171,11 +189,11 @@ def test_every_implementer_session_handed_a_measurement_is_bounded(leerie):
     subtask implementer's own takes the re-drive session's keywords, and
     those carry the bound."""
     calls = _implementer_calls()
-    assert {f for f, _c in calls} >= _SUBTASK_IMPLEMENTER | {
+    assert {f.name for f, _c in calls} >= _SUBTASK_IMPLEMENTER | {
         "_redrive_drive"}, calls
-    outside = [(f, c.lineno) for f, c in calls
-               if f not in _SUBTASK_IMPLEMENTER
-               and not _takes_redrive_session(c)]
+    outside = [(f.name, c.lineno) for f, c in calls
+               if f.name not in _SUBTASK_IMPLEMENTER
+               and not _takes_redrive_session(f, c)]
     assert outside == []
     assert leerie._redrive_session(
-        ["s1"], label="l", bin_dir=None, db=False)["measured"] is True
+        ["s1"], label="l", bin_dir=None, db=False).measured is True

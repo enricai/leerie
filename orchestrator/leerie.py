@@ -6647,7 +6647,8 @@ REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
         (("$defs", "location"), "object"),
         (("$defs", "risk", "properties", "where_paths"), "list"),
         (("properties", "probe_objections", "items"), "object"),
-        (("properties", "set_case_objections", "items"), "object")),
+        (("properties", "set_case_objections", "items"), "object"),
+        (("properties", "defect_answers", "items"), "object")),
     "integrator": (
         ((), "object"),
         (("properties", "superseded", "items"), "object")),
@@ -6698,6 +6699,9 @@ REPO_EXEMPT_FIELDS: dict[tuple[str, str], str] = {
     ("dep_capture", "dockerfile_notes"): "prose",
     ("defect_scope_auditor", "ground_truth.inputs"):
         "external data the report names",
+    ("verifiability_classifier", "items.command_dir"):
+        "read at one repository only: at several, `_ratchet_verifiability` "
+        "takes no command, a command naming no repository",
 }
 
 # Schemas that spell the repo enum once, in `$defs`, for the strict-output
@@ -6787,7 +6791,8 @@ def _repo_fields(schema_key: str, result: object
 _REPO_REJECT_BY_REMOVAL = frozenset({
     "$defs.location", "properties.probe_objections.items",
     "properties.set_case_objections.items",
-    "properties.superseded.items", "properties.file_updates.items",
+    "properties.defect_answers.items", "properties.superseded.items",
+    "properties.file_updates.items",
     "properties.defects.items.properties.coverage_elsewhere",
 })
 
@@ -28325,10 +28330,11 @@ def _format_blocked_gap(confidence: object) -> str:
 # constrained decoding*.
 
 # Keywords grammar compilation cannot express. Present in leerie's own schemas
-# 21 times (15 minLength, 1 maxLength, 3 minimum, 2 maximum), so stripping them
-# is not hypothetical. The five numeric bounds are the ones whose loss matters —
-# their consumers compare against a threshold with no range check of their own —
-# so those are re-imposed in Python via `_bounded_or_conservative`.
+# 37 times (27 minLength, 1 maxLength, 7 minimum, 2 maximum), so stripping them
+# is not hypothetical. A numeric bound's loss matters, so each is re-checked in
+# Python: the three a threshold reads through `_bounded_or_conservative`, the
+# four an index or a count reads by the consumer that drops a value out of
+# range (IMPLEMENTATION §2½ *Stripped numeric bounds are re-checked*).
 _STRICT_UNSUPPORTED_KEYWORDS = frozenset({
     "minLength", "maxLength", "minimum", "maximum", "multipleOf", "pattern",
     "oneOf", "not", "if", "then", "else", "dependentSchemas",
@@ -31668,11 +31674,7 @@ def _system_path_links(run_dir: Path, bin_paths: Sequence[str],
     made = Path(tempfile.mkdtemp(prefix=f".{final.name}.", dir=top))
     for name, target in links.items():
         os.symlink(target, made / name)
-    try:
-        os.rename(made, final)
-    except OSError:
-        # Another grant published the same links first.
-        shutil.rmtree(made)
+    _publish_dir(made, final)
     return str(final)
 
 
@@ -39587,19 +39589,6 @@ def _whole_axis_operands(words: list[str]) -> set[str]:
             if w != "--" and not w.startswith("-")}
 
 
-def _whole_axis_tree_files(cwd: str | Path) -> list[str]:
-    """The files beneath `cwd`, relative to it, as git lists them (tracked,
-    and untracked but not ignored) through the run's settings; `[]` when git
-    cannot say."""
-    args, env = _git_view(cwd)
-    r = _git_z_output(["git", *args, "ls-files", "-z", "--cached",
-                       "--others", "--exclude-standard"],
-                      env=env, timeout=30)
-    if r.returncode != 0:
-        return []
-    return [p for p in r.stdout.split("\0") if p]
-
-
 def _whole_axis_breadth(selection: set[str], *, fed: bool,
                         cwd: str | Path | None, axis: str,
                         globs: list[str],
@@ -39615,7 +39604,8 @@ def _whole_axis_breadth(selection: set[str], *, fed: bool,
     directory every file beneath it, a glob every file it matches; on the
     test axis only test files. A word naming no path (a test name, a
     package selector) narrows a run and reaches nothing. `files` gives the
-    tree's files (`_whole_axis_tree_files(cwd)` when None), so one command's
+    tree's files (tracked, and untracked but not ignored:
+    `_untracked_listing(cwd, cached=True)` when None), so one command's
     readings list the tree once."""
     if fed or any(ch in w for w in selection
                   for ch in _TEST_RUN_EXPANSION_CHARS):
@@ -39631,7 +39621,8 @@ def _whole_axis_breadth(selection: set[str], *, fed: bool,
             paths.append(rel)
     if not paths:
         return False
-    listed = files() if files is not None else _whole_axis_tree_files(cwd)
+    listed = (files() if files is not None
+              else _untracked_listing(cwd, cached=True) or [])
     reached = {f for f in listed for p in paths
                if p == "." or f == p or f.startswith(p + "/")
                or (any(ch in p for ch in _TEST_RUN_GLOB_CHARS)
@@ -39660,7 +39651,7 @@ def _whole_axis_hit(command: object, axes: list[dict],
 
         def tree_files() -> list[str]:
             if not listed:
-                listed.append(_whole_axis_tree_files(cwd)
+                listed.append(_untracked_listing(cwd, cached=True) or []
                               if cwd is not None else [])
             return listed[0]
 
@@ -40868,14 +40859,32 @@ def _git_revision_words(verb: str, args: list[str]) -> list[str]:
     return out
 
 
-def _git_object_ids(cwd: str, args: list[str]) -> set[str] | None:
+def _worker_git_args(env: Mapping[str, str], tree: str) -> list[str]:
+    """The arguments after `git` naming the repository a worker's git in
+    `tree` reads: the addressing leerie gave the worker's CLI
+    (`CLI_GIT_ENV`, `_cli_git_env` — a base-tree reader's own reader
+    repository, which its grant reads, in place of the tree's), else
+    leerie's own for `tree` (`_tree_git_args`). A git directory that does
+    not exist when the addressing in `env` cannot be read: git then fails,
+    and the caller reads that as git unable to answer."""
+    spec = env.get(CLI_GIT_ENV)
+    if not spec:
+        return _tree_git_args(tree)
+    try:
+        return [str(a) for a in json.loads(spec)["args"]]
+    except (ValueError, KeyError, TypeError):
+        return ["--git-dir", os.devnull]
+
+
+def _git_object_ids(addr: list[str], args: list[str]) -> set[str] | None:
     """The object IDs git's own revision parser reads the revision
     expressions `args` (no option words: `git rev-parse` reads some as its
-    own) as naming in `cwd` (`git rev-parse --revs-only`; an exclusion's `^`
-    dropped), or None when it fails."""
+    own) as naming in the repository `addr` names (`_worker_git_args`;
+    `git rev-parse --revs-only`; an exclusion's `^` dropped), or None when
+    it fails."""
     if not args:
         return set()
-    r = subprocess.run(["git", "rev-parse", "--revs-only", *args], cwd=cwd,
+    r = subprocess.run(["git", *addr, "rev-parse", "--revs-only", *args],
                        capture_output=True, text=True, timeout=30)
     if r.returncode != 0:
         return None
@@ -41067,12 +41076,13 @@ def _base_tree_git_denial(command: object, reader: Mapping, *,
                 if w.startswith(":"):
                     continue
                 plain.append(w.split(":", 1)[0] if ":" in w else w)
-            named = _git_object_ids(cwd, [w for w in plain if w])
+            addr = _worker_git_args(env, cwd)
+            named = _git_object_ids(addr, [w for w in plain if w])
             if allowed is None:
                 allowed = set()
                 for rev in ("HEAD", *revisions):
                     allowed |= _git_object_ids(
-                        cwd, [f"{rev}^{{commit}}", f"{rev}^{{tree}}"]
+                        addr, [f"{rev}^{{commit}}", f"{rev}^{{tree}}"]
                     ) or set()
             if named is None or not named <= allowed:
                 return (f"`{text}`: this session reads HEAD's tree only"
@@ -57788,10 +57798,25 @@ async def _fork_point(st: "State", sid: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+class WorkerSession(NamedTuple):
+    """The `claude_p` keywords a worker's session runs with beyond its
+    prompt, tools and model — its first call's and every re-ask's alike
+    (`_clean_tree_reasker`; DESIGN §8 *A worker leaves its tree clean*,
+    *Bounded*, #855). Each defaults as `claude_p` does, and is passed to it
+    by name, never spread: a spread is a call whose tools the
+    prompts-name-only-granted-tools derivation cannot read."""
+    notes_id: str | None = None
+    db: bool = False
+    db_key: str | None = None
+    measured: bool = False
+    env_extra: dict[str, str] | None = None
+    selfcheck_dir: str | None = None
+
+
 def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
                         schema_key: str, system_prompt: str, model: str,
                         effort: str | None, max_turns: int,
-                        session_kw: dict | None = None
+                        session_kw: WorkerSession = WorkerSession()
                         ) -> Callable[..., Awaitable[dict | None]]:
     """The re-ask of the SAME worker for `_clean_tree_gate`: its CLI session
     (the last `session_id` in its transcript, `_worker_log_path`, then in the
@@ -57805,13 +57830,12 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
     every other failure is `claude_p`'s own. `kind` names the re-ask in its sid
     (`<log_sid>-<kind><n>`): `clean` for I1, `checks` for
     `_merge_check_gate`; one reasker serves both, so each re-ask resumes the
-    newest session whichever gate asked last. `session_kw` is the `claude_p`
-    keywords the worker's first call ran with (its notes and self-check
-    grants, its `PATH`, its database): a re-ask is the same worker, so it
+    newest session whichever gate asked last. `session_kw` is the session
+    (`WorkerSession`) the worker's first call ran with (its notes and
+    self-check grants, its `PATH`, its database): a re-ask is the same worker, so it
     runs with everything that call was given (DESIGN §8 *A worker leaves
     its tree clean*, *Bounded*, #855)."""
     last = [log_sid]
-    kw = dict(session_kw or {})
 
     async def reask(note: str, kind: str = "clean") -> dict | None:
         session = _log_session_id(
@@ -57826,7 +57850,11 @@ def _clean_tree_reasker(st: "State", caps: dict, *, log_sid: str, cwd: str,
                              allowed_tools=ACT_TOOLS, max_turns=max_turns,
                              autonomous=True, caps=caps, st=st, model=model,
                              effort=effort, sid=sid, resume_session=session,
-                             **kw)
+                             notes_id=session_kw.notes_id,
+                             db=session_kw.db, db_key=session_kw.db_key,
+                             measured=session_kw.measured,
+                             env_extra=session_kw.env_extra,
+                             selfcheck_dir=session_kw.selfcheck_dir)
         last.append(sid)
         return res
     return reask
@@ -68525,8 +68553,14 @@ async def _tree_commit(tree: Path) -> str | None:
     if head.returncode != 0 or not head.stdout.strip():
         return None
     status = await _run_proc(["git", *_tree_git_args(tree), "status",
-                              "--porcelain"])
+                              "--porcelain", "--untracked-files=no"])
     if status.returncode != 0 or status.stdout.strip():
+        return None
+    # Untracked files as the one ignore rule reads them (DESIGN §8 *One
+    # ignore rule*), never by status's own reading.
+    uargs, uenv = await _off_loop(_untracked_cmd, tree)
+    untracked = await _run_proc(["git", *uargs], env=uenv)
+    if untracked.returncode != 0 or untracked.stdout.strip("\0\n"):
         return None
     return head.stdout.strip()
 
@@ -101035,7 +101069,7 @@ async def _delivery_ratchet(st: "State", caps: dict, models: dict,
     (`breaks_may_be_kept`) is in `exec_flagged` only; `new_failures` the
     confirmed new test failures. `regressed` rolls the repair back;
     `new_failures` and `base_form_changed` roll an acceptance repair back
-    (`_ratchet_rollback_reason`), while a delivery re-drive group, which may
+    (`_ratchet_rollback_why`), while a delivery re-drive group, which may
     be kept with them when it restored strictly more regressions
     (`_redrive_verdict`), passes `breaks_may_be_kept`: then the merge checks
     run whatever the tests found, since the round may still be kept. When
@@ -101386,13 +101420,6 @@ def _ratchet_rollback_why(rat: dict) -> tuple[str, str] | None:
                 + _base_form_reason([{"id": i} for i in
                                      rat["base_form_changed"]]))
     return None
-
-
-def _ratchet_rollback_reason(rat: dict) -> str | None:
-    """The rollback reason a ratchet verdict gives, in words, or None
-    (`_ratchet_rollback_why`)."""
-    why = _ratchet_rollback_why(rat)
-    return why[1] if why else None
 
 
 def _ratchet_kept(st: "State", rat: dict) -> None:
@@ -107645,8 +107672,8 @@ def _redrive_note(notes: list[dict], *, rnd: int,
 
 
 def _redrive_session(members: list[str], *, label: str,
-                     bin_dir: str | None, db: bool) -> dict:
-    """The `claude_p` keywords of a re-drive worker's session — its first
+                     bin_dir: str | None, db: bool) -> WorkerSession:
+    """The session (`WorkerSession`) of a re-drive worker — its first
     call (`_redrive_drive`) and every re-ask of it
     (`_clean_tree_reasker(session_kw=)`) alike, so a resumed session keeps what
     its first call was given (DESIGN §8 *A worker leaves its tree clean*,
@@ -107659,13 +107686,11 @@ def _redrive_session(members: list[str], *, label: str,
     # after the round — the whole-axis bound goes with the session, so no
     # round or re-ask of it falls outside (DESIGN §9 *A conformer cannot
     # re-run a whole axis, and code enforces it*, #1080).
-    kw: dict = {"notes_id": members[0], "db": db, "db_key": label,
-                "measured": True}
-    if bin_dir:
-        kw["env_extra"] = {"PATH": bin_dir + os.pathsep
-                           + os.environ.get("PATH", "")}
-        kw["selfcheck_dir"] = str(Path(bin_dir).parent)
-    return kw
+    return WorkerSession(
+        notes_id=members[0], db=db, db_key=label, measured=True,
+        env_extra=({"PATH": bin_dir + os.pathsep
+                    + os.environ.get("PATH", "")} if bin_dir else None),
+        selfcheck_dir=str(Path(bin_dir).parent) if bin_dir else None)
 
 
 async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
@@ -107706,6 +107731,7 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
     up.append(f"NOTE FROM ORCHESTRATOR: {note}")
     if continue_note:
         up.append(f"NOTE FROM ORCHESTRATOR: {continue_note}")
+    s = _redrive_session(members, label=label, bin_dir=bin_dir, db=db)
     try:
         st.bump_workers(caps)
         res = await claude_p(
@@ -107715,8 +107741,9 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
             allowed_tools=ACT_TOOLS, max_turns=120, autonomous=True,
             caps=caps, st=st,
             model=models.get("implementer", MODEL_DEFAULT),
-            effort=effort, sid=sid or label,
-            **_redrive_session(members, label=label, bin_dir=bin_dir, db=db))
+            effort=effort, sid=sid or label, notes_id=s.notes_id, db=s.db,
+            db_key=s.db_key, measured=s.measured, env_extra=s.env_extra,
+            selfcheck_dir=s.selfcheck_dir)
         out = {"status": res.get("status"),
                "summary": str(res.get("summary") or "")[:500]}
         if isinstance(res.get("probe_objections"), list):
@@ -113992,11 +114019,11 @@ def _judged_commit_left(st: "State", sha: object, shipping: str) -> bool:
     read `sha` as a commit, so nothing is left out on a guess."""
     if not (isinstance(sha, str) and sha and shipping) or sha == shipping:
         return False
-    git = ["git", *_git_at(_run_repo(st))]
-    if subprocess.run([*git, "cat-file", "-e", f"{sha}^{{commit}}"],
+    at = _git_at(_run_repo(st))
+    if subprocess.run(["git", *at, "cat-file", "-e", f"{sha}^{{commit}}"],
                       capture_output=True, check=False).returncode != 0:
         return False
-    return subprocess.run([*git, "merge-base", "--is-ancestor", sha,
+    return subprocess.run(["git", *at, "merge-base", "--is-ancestor", sha,
                            shipping], capture_output=True,
                           check=False).returncode == 1
 
@@ -119749,7 +119776,7 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 system_prompt=_load_prompt("implementer"),
                 model=models.get("implementer", MODEL_DEFAULT),
                 effort=efforts.get("implementer"), max_turns=120,
-                session_kw={"notes_id": sid}),
+                session_kw=WorkerSession(notes_id=sid)),
             branch=_compute_subtask_branch(st.run_id, sid),
             base=fork_base or None)
         if not left:

@@ -14,7 +14,13 @@ from __future__ import annotations
 import ast
 import re
 
+import pytest
+
 from tests.conftest import REPO_ROOT
+
+# A repo-wide guard: `pytest -m repo_guard` runs it before every change
+# (CLAUDE.md *Testing*).
+pytestmark = pytest.mark.repo_guard
 
 
 def _rmtree_calls(tree: ast.AST) -> list[int]:

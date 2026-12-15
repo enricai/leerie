@@ -42,6 +42,13 @@ ITEMS = [{"item": "add returns the sum", "span": "S1",
           "verifiability": "tree", "untouched_paths": ["docs/"]}]
 
 
+def _rollback_words(leerie, rat):
+    """The words of the rollback a ratchet verdict gives, or None
+    (`_ratchet_rollback_why`, the builder the rollback reads)."""
+    why = leerie._ratchet_rollback_why(rat)
+    return why[1] if why else None
+
+
 @pytest.fixture(autouse=True)
 def _quiet(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
@@ -493,7 +500,7 @@ def test_an_unmeasured_id_diff_leaves_execution_items_unchecked_not_held(
     assert rat["execution"] == [2]
     assert rat["exec_unchecked"] == ([2] if unmeasured else [])
     assert rat["regressed"] == [] and 2 not in rat["judge"]["judged"]
-    assert leerie._ratchet_rollback_reason(rat) is None
+    assert _rollback_words(leerie, rat) is None
 
 
 # --- review round 13 claims M1: a failed ratchet never keeps an item met ----
