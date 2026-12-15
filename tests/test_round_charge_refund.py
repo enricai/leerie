@@ -895,7 +895,12 @@ def test_a_rewrite_killed_every_time_ends(leerie, tmp_path, monkeypatch):
 # A round counter is derived, never named: a count kept in the state and
 # compared against a value read from `caps`, per owner (a subtask, a merge,
 # a set — its path in the state goes through a key that is not a constant).
-# A draw of one is a `+ 1` written to it. Each draw must sit in a function
+# A draw of one is a `+ 1` written to it — under its own key, in the run's
+# state: a tally in a dict the call itself made, stored nowhere the state
+# reaches, dies with its process, so no crash can spend it and it is no
+# round (DESIGN §13: no state on disk has the counter raised without the
+# record; #1238), and a sibling key of the dict a tally lives in names no
+# counter. Each draw must sit in a function
 # that records the draw in `round_charges`, the record the load and every
 # loop's undo hand back; a loop that keeps a counter of its own and raises
 # it any other way is a write-ahead charge no crash hands back.
@@ -913,6 +918,9 @@ def _assigns(fn) -> dict[str, list[ast.expr]]:
             for t in n.targets:
                 if isinstance(t, ast.Name):
                     env.setdefault(t.id, []).append(n.value)
+        elif (isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)
+              and n.value is not None):
+            env.setdefault(n.target.id, []).append(n.value)
     return env
 
 
@@ -964,30 +972,73 @@ def _is_plus_one(v) -> bool:
                for n in ast.walk(v))
 
 
-def _target_path(t, env) -> tuple[set[str], bool]:
-    """The constant keys on a store target's path, and whether the path
-    goes through a key that is not a constant (a per-owner count)."""
-    keys, owner = set(), False
-    while isinstance(t, ast.Subscript):
-        if isinstance(t.slice, ast.Constant) and isinstance(t.slice.value,
+def _stored(fn: ast.FunctionDef | ast.AsyncFunctionDef
+            ) -> dict[str, list[ast.expr]]:
+    """Each name the function stores whole into a subscript, with the
+    targets it is stored at: where a value goes is on its path too."""
+    out: dict[str, list[ast.expr]] = {}
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name):
+            for t in n.targets:
+                if isinstance(t, ast.Subscript):
+                    out.setdefault(n.value.id, []).append(t)
+    return out
+
+
+def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    a = fn.args
+    return {x.arg for x in (*a.posonlyargs, *a.args, *a.kwonlyargs,
+                            *(v for v in (a.vararg, a.kwarg) if v))}
+
+
+def _access_path(e: ast.expr, scope: tuple[dict, dict, set],
+                 seen: frozenset = frozenset()) -> tuple[set[str], bool,
+                                                         bool]:
+    """Walk the path `e` is reached by — subscripts, `.get`/`.setdefault`,
+    and a name's assignments and the targets it is stored at — and return
+    the constant keys on it, whether a key on it is not a constant (a
+    per-owner count), and whether it reaches the run's state
+    (`<state>.data`). The keys are the path's own, never a word elsewhere
+    in the expression it came from (a sibling key of a dict literal, a
+    string a test compares). A parameter not reassigned reaches the state:
+    where it came from is the caller's, so the guard reads it as persisted
+    rather than miss a draw. A name bound only to what the function built,
+    and stored nowhere that reaches the state, does not."""
+    env, stored, params = scope
+    if isinstance(e, ast.Attribute):
+        return set(), False, e.attr == "data"
+    if isinstance(e, ast.Subscript):
+        keys, owner, state = _access_path(e.value, scope, seen)
+        if isinstance(e.slice, ast.Constant) and isinstance(e.slice.value,
                                                             str):
-            keys.add(t.slice.value)
-        else:
-            owner = True
-        t = t.value
-    if isinstance(t, ast.Name):
-        for v in env.get(t.id, []):
-            keys |= _consts(v, env, 1)
-            for n in ast.walk(v):
-                if isinstance(n, ast.Subscript) \
-                        and not isinstance(n.slice, ast.Constant):
-                    owner = True
-                if (isinstance(n, ast.Call)
-                        and isinstance(n.func, ast.Attribute)
-                        and n.func.attr in ("get", "setdefault") and n.args
-                        and not isinstance(n.args[0], ast.Constant)):
-                    owner = True
-    return keys, owner
+            return keys | {e.slice.value}, owner, state
+        return keys, True, state
+    if (isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute)
+            and e.func.attr in ("get", "setdefault") and e.args):
+        keys, owner, state = _access_path(e.func.value, scope, seen)
+        k = e.args[0]
+        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+            return keys | {k.value}, owner, state
+        return keys, True, state
+    if isinstance(e, ast.Name):
+        if e.id in seen:
+            return set(), False, False
+        seen = seen | {e.id}
+        sources = [*env.get(e.id, []), *stored.get(e.id, [])]
+        keys, owner, state = set(), False, (e.id in params
+                                            and e.id not in env)
+    elif isinstance(e, ast.IfExp):
+        sources, keys, owner, state = [e.body, e.orelse], set(), False, False
+    elif isinstance(e, ast.BoolOp):
+        sources, keys, owner, state = list(e.values), set(), False, False
+    elif isinstance(e, (ast.Tuple, ast.List)):
+        sources, keys, owner, state = list(e.elts), set(), False, False
+    else:
+        return set(), False, False
+    for v in sources:
+        k, o, p = _access_path(v, scope, seen)
+        keys, owner, state = keys | k, owner or o, state or p
+    return keys, owner, state
 
 
 def _records_charge(fn) -> bool:
@@ -1001,7 +1052,7 @@ def _draws(tree) -> list[tuple[str, int, str, bool]]:
     counters = _capped_keys(tree)
     out = []
     for fn in _funcs(tree):
-        env = _assigns(fn)
+        scope = (_assigns(fn), _stored(fn), _params(fn))
         for n in ast.walk(fn):
             if (isinstance(n, ast.Assign) and len(n.targets) == 1
                     and isinstance(n.targets[0], ast.Subscript)
@@ -1014,10 +1065,11 @@ def _draws(tree) -> list[tuple[str, int, str, bool]]:
                 t = n.target
             else:
                 continue
-            keys, owner = _target_path(t, env)
+            keys, owner, state = _access_path(t, scope)
+            if not (owner and state):
+                continue
             for k in sorted(keys & counters):
-                if owner:
-                    out.append((fn.name, n.lineno, k, _records_charge(fn)))
+                out.append((fn.name, n.lineno, k, _records_charge(fn)))
     return out
 
 
@@ -1088,3 +1140,58 @@ def test_the_guard_catches_a_loop_it_was_never_told_about():
            if not recorded]
     assert {fn for fn, _k in bad} == {"_fake_loop"}
     assert "fake_rounds" in {k for _fn, k in bad}
+
+
+_TALLIES = '''
+def _fake_local(st, caps, sid):
+    seen: dict = {"fake_tally": {}}
+    if seen["fake_tally"].get(sid, 0) >= caps["fake_cap"]:
+        return
+    seen["fake_tally"][sid] = seen["fake_tally"].get(sid, 0) + 1
+
+
+def _fake_state(st, caps, sid):
+    rec = st.data.setdefault("fake_tally", {})
+    if rec.get(sid, 0) >= caps["fake_cap"]:
+        return
+    rec[sid] = rec.get(sid, 0) + 1
+
+
+def _fake_param(rec, caps, sid):
+    if rec["fake_tally"].get(sid, 0) >= caps["fake_cap"]:
+        return
+    rec["fake_tally"][sid] = rec["fake_tally"].get(sid, 0) + 1
+
+
+def _fake_copy(st, caps, sid):
+    rec = dict(st.data["fake_box"].get(sid) or {})
+    if rec.get("fake_tally", 0) >= caps["fake_cap"]:
+        return
+    rec["fake_tally"] = rec.get("fake_tally", 0) + 1
+    st.data["fake_box"][sid] = rec
+
+
+def _fake_capped(st, caps):
+    return st.data["fake_sampled"] >= caps["fake_cap"]
+
+
+def _fake_row(out, ids, sid):
+    row = {"fake_sampled": 0, "fake_votes": 0, "fake_ids": ids.get(sid)}
+    row["fake_votes"] += 1
+    out[sid] = row
+'''
+
+
+def test_a_tally_the_process_holds_is_no_round_counter():
+    """A capped per-owner `+ 1` in a dict the function made and stored
+    nowhere (gone with the process) is no round; in the run's state, in a
+    dict a caller handed in, or in a copy the function stores back into
+    the state, it is one a crash would spend. A row whose capped key is a
+    sibling of the key raised draws nothing (#1238)."""
+    tree = ast.parse(SRC.read_text() + _TALLIES)
+    bad: dict[str, set[str]] = {}
+    for fn, _l, k, rec in _draws(tree):
+        if not rec and fn.startswith("_fake"):
+            bad.setdefault(fn, set()).add(k)
+    assert sorted(bad) == ["_fake_copy", "_fake_param", "_fake_state"]
+    assert all("fake_tally" in keys for keys in bad.values()), bad
