@@ -104,6 +104,17 @@ def _never_asked(monkeypatch, terminal: bool = True) -> None:
     monkeypatch.setattr(builtins, "input", no_input)
 
 
+def _questions(st, out: str) -> list[str]:
+    """What the run asked, by either way it has: the line `_ask_questions`
+    prints on a terminal, and the file `_defer_questions` leaves without
+    one."""
+    pending = st.path.parent / "pending-questions.json"
+    deferred = (json.loads(pending.read_text())["questions"]
+                if pending.exists() else [])
+    return ([line[2:] for line in out.splitlines() if line.startswith("? ")]
+            + [q["question"] for q in deferred])
+
+
 def _derived_files(st) -> list[str]:
     return [it["sweep_of"]["file"] for it in st.data["required_items"]
             if isinstance(it.get("sweep_of"), dict)]
@@ -205,8 +216,21 @@ def test_two_readings_take_the_broad_one_without_asking(
         "D1", "D2"]
     assert _derived_files(st) == ["src/components/order-card.tsx"]
     assert [r["site_id"] for r in st.data["sweeps"]] == ["D2"]
-    assert "?" not in capsys.readouterr().out
+    assert _questions(st, capsys.readouterr().out) == []
     assert "scope_reading" not in (st.data.get("answers") or {})
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_question_asked_either_way_is_seen(
+        leerie, tmp_path, monkeypatch, terminal, capsys):
+    """The control of the test above: the real `gather_answers`, with one
+    question, on a terminal and without."""
+    st = _state(leerie, tmp_path, classifier_questions=[
+        {"id": "q1", "question": "Which of the two?"}])
+    _never_asked(monkeypatch, terminal)
+    with pytest.raises(AssertionError if terminal else SystemExit):
+        leerie.gather_answers(st, None)
+    assert _questions(st, capsys.readouterr().out) == ["Which of the two?"]
 
 
 @needs_ts

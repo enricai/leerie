@@ -63,7 +63,9 @@ _HOST_FINALIZE_REPO_KEYS=" branch pushed_at pr_url push_error pr_error pr_refres
 
 # _host_finalize_alias <run.json> — the alias this single-repository run's
 # `repos` map is keyed by: its one entry in run.json, else in state.json, else
-# the launcher's LEERIE_REPO_ALIAS.
+# the launcher's LEERIE_REPO_ALIAS. With none of them it says so and returns 1:
+# a made-up alias would be a repository's entry in run.json (DESIGN §6 *The
+# workspace*).
 _host_finalize_alias() {
   # A run of more than one repository names the entry it works on.
   if [ -n "${_HOST_FINALIZE_ALIAS:-}" ]; then
@@ -76,7 +78,12 @@ _host_finalize_alias() {
     a="$(jq -r '.repos | if type == "object" and length == 1 then keys[0] else "" end' "$f" 2>/dev/null || true)"
     [ -n "$a" ] && break
   done
-  printf '%s' "${a:-${LEERIE_REPO_ALIAS:-repo}}"
+  [ -n "$a" ] || a="${LEERIE_REPO_ALIAS:-}"
+  if [ -z "$a" ]; then
+    echo "⚠  $1 names no repository and LEERIE_REPO_ALIAS is not set, so the run's repository is unknown" >&2
+    return 1
+  fi
+  printf '%s' "$a"
 }
 
 # _host_finalize_upgrade_run_json <run-dir> — carry a run.json written before
@@ -104,7 +111,7 @@ _host_finalize_upgrade_run_json() {
     1) return 0 ;;
     *) echo "⚠  could not read $rj to carry it forward to the per-repository fields" >&2; return 1 ;;
   esac
-  alias="$(_host_finalize_alias "$rj")"
+  alias="$(_host_finalize_alias "$rj")" || return 1
   if jq --arg a "$alias" '
       ["branch","pushed_at","pr_url","push_error","pr_error","pr_refresh"] as $k
       | .repos = {($a): (. as $o | reduce $k[] as $f ({}; if ($o | has($f)) then .[$f] = $o[$f] else . end))}
@@ -121,10 +128,14 @@ _host_finalize_upgrade_run_json() {
 _host_finalize_update_run_json() {
   local sidecar="$1"
   shift
-  local tmp="$sidecar.tmp" vals alias
-  alias="$(_host_finalize_alias "$sidecar")"
+  local tmp="$sidecar.tmp" vals alias="" kv key
+  for kv in "$@"; do
+    case "$_HOST_FINALIZE_REPO_KEYS" in
+      *" ${kv%%=*} "*) alias="$(_host_finalize_alias "$sidecar")" || return 1; break ;;
+    esac
+  done
   vals="$(mktemp -d "$sidecar.vals.XXXXXX")"
-  local jq_filter='.' args=(--arg __alias "$alias") n=0 kv key val rc=0 path
+  local jq_filter='.' args=(--arg __alias "$alias") n=0 val rc=0 path
   for kv in "$@"; do
     key="${kv%%=*}"
     val="${kv#*=}"

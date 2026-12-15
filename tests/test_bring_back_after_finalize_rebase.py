@@ -102,6 +102,7 @@ exec /usr/bin/python3 "${argv[@]}"
         p.chmod(0o755)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin:/usr/local/bin",
            "USER_REPO": str(user), "HOME": str(tmp_path),
+           "LEERIE_REPO_ALIAS": "app",
            "LEERIE_STATE_HOST_DIR": str(state)}
     return user, run_dir, repo, wt, origin, env
 

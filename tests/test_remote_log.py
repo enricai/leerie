@@ -11,7 +11,10 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOG_SH = REPO_ROOT / "scripts" / "remote" / "_log.sh"
@@ -68,11 +71,13 @@ def test_remote_log_format_via_lib_sh():
     assert m.group("body") == "hello world"
 
 
-def test_remote_log_without_a_name():
-    # No LEERIE_LOG_NAME in env → "?" placeholder. Bootstrap-path defense.
-    line = _run(LOG_SH, "hi")
-    m = PREFIX_RE.match(line)
-    assert m and m.group("repo") == "?"
+@pytest.mark.parametrize("name", [None, ""])
+def test_a_line_with_no_resolved_name_has_no_label(name):
+    """The same line `log()` prints (tests/test_orchestrator_log.py): no
+    token stands in for the name (#1289)."""
+    stamp, _, rest = _run(LOG_SH, "hi", name=name).partition(" ")
+    assert datetime.fromisoformat(stamp).tzinfo is not None
+    assert rest == "[leerie] hi"
 
 
 def test_remote_log_passes_percent_through_unchanged():

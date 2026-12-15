@@ -45,6 +45,7 @@ def _run(tmp_path: Path, code: Path, install: Path, bin_dir: Path,
         timeout=120,
         env={"PATH": f"{bin_dir}:/usr/bin:/bin", "USER_REPO": str(repo),
              "HOME": str(tmp_path), "LEERIE_REPO": str(install),
+             "LEERIE_REPO_ALIAS": "repo",
              "LEERIE_STATE_HOST_DIR": str(repo / ".leerie")})
 
 

@@ -86,7 +86,7 @@ def _read_block() -> str:
 def _run(container_rc: str, no_push: str = "false", leerie_run_id: str = "",
          cidfile_content: str | None = None, run_id_file: str | None = None,
          tmp_path: Path | None = None) -> str:
-    env = {"PATH": "/usr/bin:/bin"}
+    env = {"PATH": "/usr/bin:/bin", "LEERIE_LOG_NAME": "repo"}
     assert tmp_path is not None
     cidfile = tmp_path / "cidfile"
     if cidfile_content is not None:

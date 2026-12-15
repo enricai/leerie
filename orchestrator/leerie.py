@@ -7049,11 +7049,12 @@ def log(msg: str) -> None:
     """
     global _LOG_LAST_AT, _LOG_QUIET_COMMANDS
     with contextlib.suppress(OSError, ValueError):
-        # The name the launcher resolved with the workspace, never the
-        # working directory's (DESIGN §6 *The workspace*).
-        repo = os.environ.get("LEERIE_LOG_NAME") or "?"
+        # The name the launcher resolved with the workspace, else no label:
+        # nothing stands in for it (DESIGN §6 *The workspace*).
+        name = os.environ.get("LEERIE_LOG_NAME")
+        label = f"[leerie] [{name}]" if name else "[leerie]"
         ts = datetime.now().astimezone().isoformat(timespec="seconds")
-        print(_terminal_text(f"{ts} [leerie] [{repo}] {msg}"), flush=True)
+        print(_terminal_text(f"{ts} {label} {msg}"), flush=True)
         # Any line is the log saying the run is alive (DESIGN §14 *The run
         # log says the run is working while it works*).
         _LOG_LAST_AT, _LOG_QUIET_COMMANDS = time.monotonic(), 0
@@ -9570,7 +9571,7 @@ def _run_json_repos(data: dict) -> dict:
         flat = {k: data[k] for k in _RUN_JSON_REPO_KEYS if k in (data or {})}
         if not flat or _multi_repo():
             return {}
-        return {os.environ.get(REPO_ALIAS_ENV) or "repo": flat}
+        return {_repo_alias(): flat}
     return {a: r for a, r in repos.items() if isinstance(r, dict)}
 
 

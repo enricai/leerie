@@ -41,7 +41,8 @@ MAX_ARG_STRLEN = 131_072
 def _bash(script: str, tmp_path: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", "-c", f"set -euo pipefail; . {HOST_FINALIZE_SH}; {script}"],
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+             "LEERIE_REPO_ALIAS": "repo"},
         capture_output=True, text=True, check=False)
 
 

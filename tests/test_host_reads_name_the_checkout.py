@@ -24,6 +24,7 @@ handed was empty).
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -128,24 +129,27 @@ def test_seed_auth_refuses_without_the_checkout() -> None:
                          body)
 
 
-# What the launcher resolves about the workspace and the host reads by name.
+# What the launcher resolves about the workspace and every step reads by name.
 _FACT = (r"(?:USER_REPO|_REPO_DF_ROOT|WORKSPACE_PATHS\[0\]|LEERIE_LOG_NAME"
-         r"|LEERIE_STATE_HOST_DIR)")
+         r"|LEERIE_STATE_HOST_DIR|LEERIE_REPO_ALIAS(?:ES)?)")
+# Anything in the fact's place, a value or a word of the step's own: only
+# `${FACT:-}`, which says it is absent, is not.
+_DEFAULTED = re.compile(r"\$\{" + _FACT + r":?[-=](?!\})")
 _STAND_IN = re.compile(
-    r"\$\(pwd\b|\$PWD\b|\$\{PWD\b|`pwd`"
+    _DEFAULTED.pattern
+    + r"|\$\(pwd\b|\$PWD\b|\$\{PWD\b|`pwd`"
     r'|"\$\(git config '
-    + "|" + _FACT + r":?-[\"']?[$`]"            # something in the fact's place
     + r"|:-[\"']?\$\{?" + _FACT                 # the fact in something's place
     # A checkout's `.leerie/` holds two files; any other path in it is the
     # state root worked out a second time.
     + r"|\$\{?USER_REPO\}?/\.leerie(?!/(?:config\.toml|Dockerfile)\b)")
 
 
-def _stand_ins(paths: list[Path]) -> list[str]:
+def _stand_ins(paths: list[Path], rule: re.Pattern = _STAND_IN) -> list[str]:
     """Every line but a comment: a helper returns its value by printing it."""
     return [f"{p.name}:{n}: {s.strip()}" for p in paths
             for n, s in enumerate(p.read_text().splitlines(), 1)
-            if not s.lstrip().startswith("#") and _STAND_IN.search(s)
+            if not s.lstrip().startswith("#") and rule.search(s)
             and not (p == LAUNCHER
                      and s.lstrip().startswith("LEERIE_LAUNCHER_CWD=$(pwd -P)"))]
 
@@ -157,6 +161,16 @@ def test_no_host_file_works_out_a_stand_in_for_a_workspace_fact() -> None:
     `git config` read (a local git command names the checkout with `-C`), and
     no state path beneath the checkout."""
     assert _stand_ins(_host_files()) == []
+
+
+@pytest.mark.repo_guard
+def test_no_script_puts_a_default_for_a_workspace_fact() -> None:
+    """The half of the class that holds off the host too, where a script may
+    read its own working directory: the scripts of the container and of a
+    machine name their trees by the alias, and stop without one."""
+    files = sorted((REPO / "scripts").rglob("*.sh"))
+    assert REPO / "scripts" / "worktree-lib.sh" in files
+    assert _stand_ins(files, _DEFAULTED) == []
 
 
 def test_the_rule_catches_a_stand_in(tmp_path: Path) -> None:
@@ -178,9 +192,78 @@ def test_the_rule_catches_a_stand_in(tmp_path: Path) -> None:
                  'fi\n'
                  '_state_base="$USER_REPO/.leerie"\n'
                  'c="$USER_REPO/.leerie/config.toml"\n'
-                 'printf %s "$USER_REPO/.leerie/runs/$id/run.json"\n')
+                 'printf %s "$USER_REPO/.leerie/runs/$id/run.json"\n'
+                 'printf %s "${a:-${LEERIE_REPO_ALIAS:-repo}}"\n'
+                 'printf %s "${LEERIE_LOG_NAME:+ [$LEERIE_LOG_NAME]}"\n')
     assert [int(b.split(":")[1]) for b in _stand_ins([f])] == [
-        1, 2, 4, 5, 6, 7, 10, 14, 16, 18]
+        1, 2, 4, 5, 6, 7, 9, 10, 14, 16, 18, 19]
+    assert [int(b.split(":")[1]) for b in _stand_ins([f], _DEFAULTED)] == [
+        1, 4, 7, 9, 10, 19]
+
+
+def _py_stand_ins(src: str) -> tuple[int, list[int]]:
+    """(reads of a workspace fact from the environment, the lines of those
+    that put something in its place) in Python source: a default that is not
+    empty, or an `or` after the read. The variable is named by a literal or
+    by a module constant."""
+    tree = ast.parse(src)
+    names: dict[str, object] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                pairs = (zip(t.elts, node.value.elts)
+                         if isinstance(t, ast.Tuple)
+                         and isinstance(node.value, ast.Tuple)
+                         else [(t, node.value)])
+                names |= {a.id: b.value for a, b in pairs
+                          if isinstance(a, ast.Name)
+                          and isinstance(b, ast.Constant)}
+
+    def reads(node: ast.AST) -> bool:
+        if not (isinstance(node, ast.Call) and node.args
+                and ast.unparse(node.func) in ("os.environ.get",
+                                               "os.getenv")):
+            return False
+        arg = node.args[0]
+        var = (arg.value if isinstance(arg, ast.Constant)
+               else names.get(getattr(arg, "id", "")))
+        return isinstance(var, str) and bool(re.fullmatch(_FACT, var))
+
+    n, hits = 0, []
+    for node in ast.walk(tree):
+        if reads(node):
+            n += 1
+            if any(not (isinstance(d, ast.Constant) and not d.value)
+                   for d in [*node.args[1:], *(k.value for k in node.keywords)]):
+                hits.append(node.lineno)
+        elif (isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or)
+              and any(reads(v) for v in node.values[:-1])):
+            hits.append(node.lineno)
+    return n, sorted(hits)
+
+
+@pytest.mark.repo_guard
+def test_no_python_reader_puts_a_stand_in_for_a_workspace_fact() -> None:
+    """The same class in the Python that reads these facts: `log()`'s label
+    had a `?` and a flat run.json's entry an alias `repo` (#1289)."""
+    files = [REPO / "orchestrator" / "leerie.py",
+             *sorted((REPO / "scripts").rglob("*.py"))]
+    got = {str(p.relative_to(REPO)): _py_stand_ins(p.read_text())
+           for p in files}
+    assert {f: hits for f, (_, hits) in got.items() if hits} == {}
+    assert got["orchestrator/leerie.py"][0] > 1      # the scan sees the reads
+
+
+def test_the_python_rule_catches_a_stand_in() -> None:
+    assert _py_stand_ins(
+        'A, B = "LEERIE_REPO_ALIASES", "LEERIE_REPO_ALIAS"\n'
+        'os.environ.get("LEERIE_LOG_NAME") or "?"\n'
+        'os.environ.get(B) or "repo"\n'
+        'os.environ.get("LEERIE_LOG_NAME", "leerie")\n'
+        'os.getenv("USER_REPO", os.getcwd())\n'
+        'os.environ.get(A, "")\n'
+        'os.environ.get("LEERIE_LOG_NAME")\n'
+        'os.environ.get("HOME") or "/"\n') == (6, [2, 3, 4, 5])
 
 
 @pytest.mark.repo_guard

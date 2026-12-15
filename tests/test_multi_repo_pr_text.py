@@ -159,3 +159,48 @@ def test_the_host_moves_flat_fields_only_for_a_run_of_one_repository(
             "branch": "leerie/runs/x", "pushed_at": "t"}}}
     else:
         assert after == before
+
+
+def _host(call: str, run_dir: Path, **env: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "-c", f"set -euo pipefail; . {HOST_FINALIZE_SH}; {call}"],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(run_dir), **env},
+        capture_output=True, text=True)
+
+
+@pytest.mark.skipif(not HAS_JQ, reason="host-only script: needs real `jq`")
+def test_a_run_whose_repository_is_unknown_gets_no_made_up_entry(tmp_path):
+    """No alias in run.json, in state.json or from the launcher: the host
+    says so and writes no per-repository field under a name of its own
+    (#1289). Run-level fields need no alias, and the launcher's is used when
+    there is one."""
+    rj = tmp_path / "run.json"
+    before = {"run_id": "x", "branch": "leerie/runs/x", "pushed_at": "t"}
+    rj.write_text(json.dumps(before))
+    for call in (f"_host_finalize_upgrade_run_json {tmp_path}",
+                 f'_host_finalize_update_run_json {rj} "note=n" "pr_url=u"'):
+        r = _host(call, tmp_path)
+        assert r.returncode == 1, (call, r.stderr)
+        assert "the run's repository is unknown" in r.stderr
+        assert json.loads(rj.read_text()) == before
+    assert [p.name for p in tmp_path.iterdir()] == ["run.json"]
+
+    r = _host(f'_host_finalize_update_run_json {rj} "brought_back_sha=s"',
+              tmp_path)
+    assert (r.returncode, r.stderr) == (0, "")
+    assert json.loads(rj.read_text()) == {**before, "brought_back_sha": "s"}
+
+    r = _host(f"_host_finalize_upgrade_run_json {tmp_path}", tmp_path,
+              LEERIE_REPO_ALIAS="alpha")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(rj.read_text()) == {
+        "run_id": "x", "brought_back_sha": "s",
+        "repos": {"alpha": {"branch": "leerie/runs/x", "pushed_at": "t"}}}
+
+
+def test_flat_fields_with_no_resolved_alias_are_no_made_up_entry(
+        leerie, monkeypatch):
+    monkeypatch.delenv("LEERIE_REPO_ALIASES", raising=False)
+    monkeypatch.delenv("LEERIE_REPO_ALIAS", raising=False)
+    with pytest.raises(KeyError, match="LEERIE_REPO_ALIAS"):
+        leerie._run_json_repos({"branch": "leerie/runs/x"})
