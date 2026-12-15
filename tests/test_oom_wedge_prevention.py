@@ -9,15 +9,14 @@ still-alive orchestrators, which kept holding the run-dir flock — so every
 
   A — aggregate container memory cap (container-entry.sh sets
       leerie.slice/memory.max from VM MemTotal).
-  D — INT/TERM/EXIT trap on the local run path kills the container via
-      the cidfile before the launcher exits.
+  D — every exit of the launcher kills its container
+      (tests/test_every_launch_exit.py, which runs each).
   E — stale-container reaper on resume kills an orphaned Up container
       whose owning launcher (leerie.launcher_pid label) is dead.
   I — completion gate (tested in test_derive_run_status.py + below).
 
-These are source-text assertions (no subprocess) so a refactor that
-silently drops any arm fails immediately, plus one executable test of the
-reaper's decision logic against a stubbed nerdctl.
+A and E's wiring are source-text assertions (no subprocess); the reaper's
+decision logic is run against a stubbed nerdctl.
 """
 from __future__ import annotations
 
@@ -122,28 +121,6 @@ def test_reaper_uses_label_and_kill():
     assert 'nerdctl --namespace "$_cns" kill' in fn
     # Must only act on a running container.
     assert "running" in fn
-
-
-# --- Fix D: kill-on-exit trap --------------------------------------------
-
-def test_kill_container_trap_present():
-    """The local run path installs INT/TERM/EXIT traps that kill the
-    container via the cidfile before the launcher exits."""
-    text = _launcher_text()
-    assert "_kill_container_from_cidfile" in text
-    # All three arms present.
-    assert "_kill_container_from_cidfile; exit 130' INT" in text
-    assert "_kill_container_from_cidfile; exit 143' TERM" in text
-    # EXIT arm kills BEFORE removing the cidfile (order matters).
-    exit_trap = [
-        ln for ln in text.splitlines()
-        if "_kill_container_from_cidfile" in ln and "EXIT" in ln
-    ]
-    assert exit_trap, "no EXIT trap that kills the container"
-    ln = exit_trap[0]
-    assert ln.index("_kill_container_from_cidfile") < ln.index("rm -f"), (
-        "EXIT trap must kill the container before removing the cidfile"
-    )
 
 
 # --- Executable: reaper decision logic (stubbed nerdctl) -----------------

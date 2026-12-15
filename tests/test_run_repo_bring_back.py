@@ -19,8 +19,6 @@ import leerie  # noqa: E402
 
 from tests.conftest import HAS_JQ
 from tests.conftest import run_git_out  # noqa: E402
-from tests.launcher_argv_extract import (launch_done_function,  # noqa: E402
-                                         launch_helpers_span)
 
 pytestmark = pytest.mark.skipif(
     not HAS_JQ,
@@ -177,21 +175,11 @@ def test_a_recorded_name_outside_the_run_dir_brings_nothing_back(run, name):
     assert _recorded(run_dir) is None
 
 
-def test_every_launcher_path_calls_the_bring_back():
-    """The call sites the design names: the launcher's EXIT trap (every
-    exit of a local run, Ctrl-C and TERM included), `finalize` (local), and
-    `prune` before it deletes a run dir; plus `host_finalize` itself."""
+def test_finalize_and_prune_call_the_bring_back():
+    """The call sites the design names besides the launch's own exit, which
+    `tests/test_every_launch_exit.py` runs: `finalize` (local), `prune`
+    before it deletes a run dir, and `host_finalize` itself."""
     src = LAUNCHER.read_text()
-    assert 'host_bring_back_run_branch "$LEERIE_STATE_HOST_DIR/runs/$_ran_run_id"' in _functions_block()
-    exit_trap = [ln for ln in src.splitlines()
-                 if ln.strip().startswith("trap '") and ln.endswith("' EXIT")
-                 and "_kill_container_from_cidfile" in ln]
-    assert len(exit_trap) == 1
-    # The launch's end removes the run-id file and the launch's code, which
-    # the bring-back reads.
-    assert exit_trap[0].index("_bring_back_ran_run") < exit_trap[0].index(
-        "_launch_done")
-    assert 'rm -f "${_cidfile:-}" "${_run_id_file:-}"' in launch_done_function()
     assert 'host_bring_back_run_branch "$_fin_run_dir"' in src
     assert "host_bring_back_run_branch \"$2\"" in src          # prune
     hf = HOST_FINALIZE_SH.read_text()
@@ -467,57 +455,6 @@ def test_no_post_exit_step_names_the_run_another_way():
     assert "LEERIE_RUN_ID" not in block
     assert "_cidfile" not in block
     assert "runs/*/" not in block and "mtime" not in block
-
-
-def test_ctrl_c_still_brings_the_branch_back(run, tmp_path):
-    """Review round 17 M2: the launcher's own trap lines, verbatim, around a
-    foreground child standing in for `nerdctl run`. SIGINT to the process
-    group, as a terminal's Ctrl-C sends it: the script exits 130 through its
-    INT trap, and the EXIT trap still brings the run's branch back."""
-    import os
-    import signal
-    import time
-    user, run_dir, repo, _wt = run
-    state_root = tmp_path / "state"
-    rid = state_root / ".runid-test"
-    rid.write_text(RUN_ID + "\n")
-    src = LAUNCHER.read_text()
-    traps = [ln.strip() for ln in src.splitlines()
-             if ln.strip().startswith("trap '")
-             and "_kill_container_from_cidfile" in ln]
-    assert [t.rsplit(" ", 1)[-1] for t in traps] == ["EXIT", "INT", "TERM",
-                                                      "HUP"]
-    ready = tmp_path / "ready"
-    script = ("set -euo pipefail\nRUNTIME=local\n"
-              f'_run_id_file="{rid}"\n_cidfile=""\nSTAGE="{tmp_path}/stage"\n'
-              "_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
-              "leerie_unlock() { :; }\n"
-              + launch_helpers_span() + launch_done_function() +
-              "_reap_tail() { :; }\n_kill_container_from_cidfile() { :; }\n"
-              "_remove_launch_container() { :; }\n"
-              "_stop_run() { :; }\n"
-              + _functions_block() + "\n".join(traps) + "\n"
-              f'touch "{ready}"\nsleep 30\necho NOT-INTERRUPTED\n')
-    proc = subprocess.Popen(
-        ["bash", "-c", script], start_new_session=True,
-        env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path),
-             "USER_REPO": str(user), "LEERIE_REPO": str(REPO_ROOT),
-             # The launch's copy of the code, which the bring-back sources
-             # (DESIGN §6 *A launch runs only the leerie code it started
-             # with*).
-             "_code_dir": str(REPO_ROOT),
-             "LEERIE_STATE_HOST_DIR": str(state_root)},
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    deadline = time.monotonic() + 20
-    while not ready.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    time.sleep(0.2)
-    os.killpg(proc.pid, signal.SIGINT)
-    out, err = proc.communicate(timeout=60)
-    assert proc.returncode == 130, (out, err)
-    assert "NOT-INTERRUPTED" not in out
-    assert _git(user, "rev-parse", BRANCH) == _git(repo, "rev-parse", BRANCH)
-    assert not rid.exists()            # the EXIT trap's clean-up ran after
 
 
 def test_a_tip_that_is_not_a_fast_forward_is_refused(run):

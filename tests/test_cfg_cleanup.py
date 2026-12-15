@@ -130,11 +130,12 @@ def test_a_stage_whose_launcher_is_gone_goes_at_once(tmp_path):
 
 def _run_stage(tmp_path: Path, body: str, **env: str
                ) -> subprocess.CompletedProcess:
-    """The launcher's own text from the sweep to the keepalive, then `body`."""
+    """The launcher's own text from the sweep to the keepalive, then `body`.
+    The end's last step leaves `~/ended`."""
     (tmp_path / ".cache/leerie").mkdir(parents=True, exist_ok=True)
     return subprocess.run(
         ["/bin/bash", "-c", "set -euo pipefail\n_repo_build_done() { :; }\n"
-         "_code_snapshot_done() { :; }\nleerie_unlock() { :; }\n"
+         "_code_snapshot_done() { :; }\nleerie_unlock() { : > \"$HOME/ended\"; }\n"
          + launch_helpers_span() + launch_stage_span() + body],
         env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", **env},
         capture_output=True, text=True, timeout=60)
@@ -164,15 +165,24 @@ def test_an_exit_right_after_the_stage_is_made_removes_it(tmp_path):
         assert list((tmp_path / ".cache/leerie").iterdir()) == []
 
 
-def test_the_end_is_set_before_the_stage_is_made():
-    """Nothing runs between the trap and `mktemp`; a signal there finds an
-    empty `$STAGE`, one after it the directory."""
-    lines = [ln for ln in launch_stage_span().splitlines()
-             if ln and not ln.startswith("#")]
-    i = lines.index("trap '_launch_done' EXIT")
-    assert lines[i - 1] == 'STAGE=""'
-    assert lines[i + 1] == (
-        'STAGE="$(mktemp -d "$HOME/.cache/leerie/cfg-$$-XXXXXX")"')
+def test_the_end_is_set_before_the_stage_is_made(tmp_path):
+    """A TERM while `mktemp` makes the stage: the launch's end is already
+    set, so it runs, and a `STAGE` the operator exported is not taken for
+    the launch's own. The signal comes from a stand-in `mktemp`, so it lands
+    there every time. Falsified: the trap set after `mktemp` (no end runs);
+    `STAGE=""` dropped (the exported directory is removed)."""
+    bindir, exported = tmp_path / "bin", tmp_path / "exported"
+    bindir.mkdir()
+    exported.mkdir()
+    (bindir / "mktemp").write_text(
+        '#!/bin/bash\np="${2##*/cfg-}"\nkill -TERM "${p%%-*}"\n'
+        'exec /usr/bin/mktemp "$@"\n')
+    (bindir / "mktemp").chmod(0o755)
+    r = _run_stage(tmp_path, "echo WENT-ON\n", STAGE=str(exported),
+                   PATH=f"{bindir}:/usr/bin:/bin")
+    assert (r.returncode, r.stdout) == (-15, ""), r.stderr
+    assert (tmp_path / "ended").exists()
+    assert exported.is_dir()
 
 
 def test_keepalive_touch_protects_a_live_dir_from_the_sweep(tmp_path):

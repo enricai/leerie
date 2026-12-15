@@ -53,6 +53,9 @@ GATED_MODULES = [
     # The remote fetchers compute the settled tip with host-finalize.sh's
     # `_host_settled_tip`, which reads state.json with jq.
     "test_remote_fetch_settled_tip.py",
+    # Every exit of a launch brings the run's branch back through
+    # host-finalize.sh.
+    "test_every_launch_exit.py",
 ]
 
 

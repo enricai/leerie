@@ -405,9 +405,10 @@ def _launcher_functions() -> str:
     return src[start:src.index("\n  }\n", fn) + len("\n  }\n")]
 
 
-def test_the_launcher_exit_names_the_ran_runs_capture_and_applies_none(
+def test_the_launcher_names_the_ran_runs_capture_and_applies_none(
         leerie, tmp_path):
-    """The launcher's own functions, verbatim, from its EXIT trap: the run
+    """The launcher's own functions, verbatim (tests/test_every_launch_exit.py
+    runs every exit that calls them): the run
     the container named in the run-id file has its capture named, with the
     command that applies it, and nothing is written (DESIGN §6½ *The
     operator applies a capture*)."""
@@ -419,11 +420,6 @@ def test_the_launcher_exit_names_the_ran_runs_capture_and_applies_none(
         leerie._record_capture(d, rid, [pkg], False)
     rid_file = state / ".runid-test"
     rid_file.write_text(RUN_ID + "\n")
-    exit_trap = [ln for ln in LAUNCHER.read_text().splitlines()
-                 if ln.strip().startswith("trap '") and ln.endswith("' EXIT")
-                 and "_kill_container_from_cidfile" in ln]
-    assert len(exit_trap) == 1 and "_note_ran_run_captures" in exit_trap[0]
-    assert "apply" not in exit_trap[0]
     r = subprocess.run(
         ["bash", "-c", "set -euo pipefail\nRUNTIME=local\n"
          f'_run_id_file="{rid_file}"\n' + _launcher_functions()

@@ -34,6 +34,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE = REPO_ROOT / "leerie"
 LIB_SH = REPO_ROOT / "scripts" / "remote" / "lib.sh"
@@ -473,38 +475,30 @@ def test_lib_sh_exports_tail_with_optional_autofinalize():
     )
 
 
-def test_lib_sh_helper_does_not_install_exit_trap():
-    """Regression guard for the audit defect A: the helper must NOT
-    install a `trap '...' EXIT`. The helper is sourced into the
-    launcher's shell, which already has the `decide_teardown`
-    EXIT/INT/TERM traps registered by provision.sh. An EXIT trap inside
-    the helper would clobber decide_teardown — on every code path,
-    not just inside the helper — and the Fly machine would never
-    receive its post-run sync/finalize/destroy disposition.
-
-    See DESIGN §6 *Detached orchestrator (remote mode)* and
-    scripts/remote/provision.sh (`trap 'decide_teardown exit' EXIT`,
-    `trap 'decide_teardown' INT TERM`)."""
-    libsh = LIB_SH.read_text()
-    # Locate the helper body and scan only its lines.
-    import re
-    match = re.search(
-        r"^tail_with_optional_autofinalize\(\) \{(.*?)^\}",
-        libsh, re.DOTALL | re.MULTILINE,
-    )
-    assert match, "tail_with_optional_autofinalize() body not found"
-    body = match.group(1)
-    # The literal "trap" keyword followed by anything ending in "EXIT"
-    # within the helper body would clobber decide_teardown.
-    for line in body.splitlines():
-        stripped = line.strip()
-        # Skip comments — narrative discussion of the bug is fine.
-        if stripped.startswith("#"):
-            continue
-        assert not re.search(r"\btrap\b.*\bEXIT\b", line), (
-            f"Helper installs an EXIT trap, clobbering decide_teardown. "
-            f"Use inline `rm -f` instead. Offending line:\n  {line!r}"
-        )
+@pytest.mark.parametrize("do_auto", ["true", "false"])
+def test_the_tail_helper_leaves_the_callers_traps_set(tmp_path: Path,
+                                                      do_auto: str):
+    """The helper is sourced into the launcher's shell, where provision.sh
+    has set `decide_teardown` on EXIT, INT and TERM. A trap of the helper's
+    own would replace them, and the Fly machine would never receive its
+    post-run sync/finalize/destroy disposition (audit defect A; DESIGN §6
+    *Detached orchestrator (remote mode)*). Bash is asked what it holds
+    before and after the call."""
+    _stub_flyctl(tmp_path, ssh_console_rc=1)
+    r = subprocess.run(
+        ["bash", "-c", "trap 'echo TORN-DOWN exit' EXIT\n"
+         "trap 'echo TORN-DOWN' INT TERM\necho \"BEFORE=$(trap -p)\"\n"
+         + _TAIL_HARNESS + 'echo "AFTER=$(trap -p)"\n', "_",
+         "echo TAIL_PAYLOAD_BODY", "feat-traps-aaaaaa", "mach-LIVE-003",
+         "leerie", do_auto],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+        capture_output=True, text=True)
+    assert "HELPER_RC=1\n" in r.stdout, r.stdout + r.stderr
+    before = r.stdout.split("BEFORE=")[1].split("\nHELPER_RC=")[0]
+    after, _, fired = r.stdout.split("AFTER=")[1].rpartition("\nTORN-DOWN")
+    assert before.count("TORN-DOWN") == 3, r.stdout
+    assert after == before
+    assert fired == " exit\n"
 
 
 def test_lib_sh_helper_returns_does_not_exit():
