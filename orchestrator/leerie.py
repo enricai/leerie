@@ -15239,6 +15239,9 @@ COMMANDS_RECORD_NAME = "commands.ndjson"
 # (`_require_confinement`), so a fresh run, `resume` and `--phase` append to
 # one file; None (a test, a host helper) records nothing.
 _COMMANDS_RECORD_RUN: Path | None = None
+# By run directory, `_commands_ended`'s answer: read from the run's
+# `commands.ndjson` once, then kept by its one writer (`_record_command`).
+_COMMANDS_ENDED: dict[Path, dict[str, list[tuple[str, str]]]] = {}
 
 
 class CommandPurpose(NamedTuple):
@@ -15429,19 +15432,62 @@ def _command_identity(argv: list[str], run_dir: Path) -> list[str]:
     return out
 
 
+def _record_identity(r: dict) -> object:
+    """A command record's identity, or its argv when it was written before
+    records carried one."""
+    return r["identity"] if "identity" in r else r.get("argv")
+
+
+def _command_key(r: dict) -> str | None:
+    """What makes two command records runs of the same command on the same
+    tree: the identity, the clean tree and, for a held-out file, the placed
+    and replaced content; None for a tree that was dirty or that git could
+    not name. The working directory is no part of it: two views of one tree
+    are one tree."""
+    if not r.get("tree") or r.get("dirty") is not False:
+        return None
+    return json.dumps([_record_identity(r), r.get("tree"), r.get("placed"),
+                       r.get("replaced")], sort_keys=True)
+
+
+def _note_command_end(ended: dict[str, list[tuple[str, str]]],
+                      r: dict) -> None:
+    key = _command_key(r)
+    if key is not None:
+        ended.setdefault(key, []).append((str(r["end"]), str(r["outcome"])))
+
+
+def _commands_ended(run_dir: Path) -> dict[str, list[tuple[str, str]]]:
+    """When and how each run of each command of the run ended, in the order
+    they did, by `_command_key`: the run's records, whichever process wrote
+    them."""
+    ended = _COMMANDS_ENDED.get(run_dir)
+    if ended is None:
+        path = run_dir / COMMANDS_RECORD_NAME
+        read: dict[str, list[tuple[str, str]]] = {}
+        for r in (_iter_ndjson_records(path) if path.is_file() else ()):
+            _note_command_end(read, r)
+        # An AST script records from another thread: the first index stands.
+        ended = _COMMANDS_ENDED.setdefault(run_dir, read)
+    return ended
+
+
 def _record_command(argv: list[str], *, label: str | None, facts: dict,
                     start: str, t0: float, outcome: str,
                     rc: int | None) -> None:
     """Append one command's record to the run's `commands.ndjson` (DESIGN
     §14 *Every repository command leaves one record*). Called by the
     spawners only, once the command has ended; nothing when no run is
-    recording (`_COMMANDS_RECORD_RUN`). Never an environment value."""
+    recording (`_COMMANDS_RECORD_RUN`). Never an environment value. The
+    reasons declared for it are followed by the one the run's records give:
+    the latest run of the same command that had ended when this one started
+    gave no result (`previous_<outcome>`)."""
     run_dir = _COMMANDS_RECORD_RUN
     if run_dir is None:
         return
     why = _COMMAND_PURPOSE.get()
     tests = _COMMAND_TESTS.get()
-    _append_ndjson(run_dir / COMMANDS_RECORD_NAME, {
+    record = {
         "ts": now(), "run_id": run_dir.name, "purpose": why.purpose,
         "rerun_reasons": list(why.reasons), "label": label,
         "argv": list(argv), "identity": _command_identity(argv, run_dir),
@@ -15449,7 +15495,15 @@ def _record_command(argv: list[str], *, label: str | None, facts: dict,
         **({} if tests is _COMMAND_TESTS_UNSET else {"test_files": tests}),
         "start": start, "end": now(),
         "duration_sec": round(time.monotonic() - t0, 3),
-        "outcome": outcome, "rc": rc})
+        "outcome": outcome, "rc": rc}
+    ended = _commands_ended(run_dir)
+    key = _command_key(record)
+    before = [how for end, how in ended.get(key, ()) if end <= start]
+    if before and before[-1] != "exited":
+        why = why._replace(reasons=(*why.reasons, f"previous_{before[-1]}"))
+        record["rerun_reasons"] = list(why.reasons)
+    _append_ndjson(run_dir / COMMANDS_RECORD_NAME, record)
+    _note_command_end(ended, record)
     _note_command_ended(label, why, outcome, rc, time.monotonic() - t0)
 
 
@@ -15519,6 +15573,7 @@ async def _run_streaming(
     written_into: list[str] | None = None,
     reads_of: str | None = None,
     reads_into: dict | None = None,
+    killed: Callable[[], bool | None] | None = None,
 ) -> tuple[int, str]:
     """Run a subprocess with stdout+stderr streamed live, persisted to a
     log file, and tailed for error reporting. Use this instead of
@@ -15614,6 +15669,12 @@ async def _run_streaming(
     a verdict (DESIGN §9 *A kill is no verdict wherever the output reports
     it*). The signature is one line of fixed system text, so matching it per
     line is matching the whole output, with nothing more kept.
+
+    `killed`: the verdict of the command's cgroup's kill counters
+    (`_run_contained`), asked once it exited non-zero. Its record says
+    `killed` instead of `exited` by the one rule every reader of a kill
+    follows (`_resource_killed`), the output deciding only where the caller
+    reads it for one (`kill_lines`).
     """
     # A command's output never lands in a worker's transcript, where a line
     # the code under measurement prints in the shape of a tool call would be
@@ -15831,6 +15892,11 @@ async def _run_streaming(
 
             rc = proc.returncode if proc.returncode is not None else 0
             rec["outcome"], rec["rc"] = "exited", rc
+            if rc != 0 and killed is not None and _resource_killed(
+                    {"killed": await _off_loop(killed)},
+                    "" if kill_lines is None
+                    else "\n".join([*kill_lines, *tail])):
+                rec["outcome"] = "killed"
             if report_fh is not None and report_into is not None:
                 report_fh.seek(0)
                 report_into += report_fh.read()
@@ -35804,21 +35870,11 @@ def _report_rounds(rounds: list[dict] | None,
                          if a["outcome"] != "kept"]}
 
 
-def _record_identity(r: dict) -> object:
-    """A command record's identity, or its argv when it was written before
-    records carried one."""
-    return r["identity"] if "identity" in r else r.get("argv")
-
-
 def _report_commands(records: list[dict]) -> dict:
     """The repository commands' time by purpose and how they ended, and the
-    redundant time: every run of a command after the first (by start) with
-    the same identity (`_command_identity`: its argv without leerie's own
-    output locations; the argv of a record written before identities were)
-    on the same clean tree — and, for a held-out file, the same placed and
-    replaced content — split by whether the run asked for it (a recorded
-    `rerun_reasons`) or not. The working directory is no part of "the
-    same": two views of one tree are one tree."""
+    redundant time: every run of a command after the first (by start) on
+    the same tree (`_command_key`), split by whether the run asked for it (a
+    recorded `rerun_reasons`) or not."""
     def secs(r: dict) -> float:
         return float(r.get("duration_sec") or 0.0)
 
@@ -35829,10 +35885,9 @@ def _report_commands(records: list[dict]) -> dict:
                                     {"count": 0, "seconds": 0.0})
         row["count"] += 1
         row["seconds"] += secs(r)
-        if r.get("tree") and r.get("dirty") is False:
-            groups.setdefault(json.dumps(
-                [_record_identity(r), r.get("tree"), r.get("placed"),
-                 r.get("replaced")], sort_keys=True), []).append(r)
+        key = _command_key(r)
+        if key is not None:
+            groups.setdefault(key, []).append(r)
     redundant = {"count": 0, "seconds": 0.0,
                  "asked": {"count": 0, "seconds": 0.0},
                  "unasked": {"count": 0, "seconds": 0.0}, "commands": []}
@@ -60207,6 +60262,17 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
     refused: list[str] = []
     polled = 0
     stop = asyncio.Event()
+    verdict: list[bool | None] = []
+
+    def _killed() -> bool | None:
+        """The kill counters' verdict on the ended command, read once: its
+        record and the result say the same. None for one that ran outside
+        its cgroup."""
+        if refused or cg is None:
+            return None
+        if not verdict:
+            verdict.append(_kills_verdict(kills_before, _cgroup_kills(cg)))
+        return verdict[0]
 
     async def _poll_pids() -> None:
         nonlocal polled
@@ -60232,7 +60298,8 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
                 cgroup_sid=cg, cpu_share=bool(memory_max_bytes),
                 sandbox=sandbox, kill_lines=kill_lines,
                 report_into=report_into, enroll_failure=refused,
-                reads_of=reads_of, reads_into=reads_into)
+                reads_of=reads_of, reads_into=reads_into,
+                killed=_killed)
             out["rc"], out["tail"] = rc, tail
         except subprocess.TimeoutExpired as e:
             out["timed_out"] = True
@@ -60252,8 +60319,7 @@ async def _run_contained(argv: list[str], *, grants: WorkerGrants,
             stat = await _off_loop(_cgroup_stat, cg)
             if stat is not None:
                 out["pids_denied"], out["oom_kill"] = stat[2], stat[3]
-            out["killed"] = _kills_verdict(
-                kills_before, await _off_loop(_cgroup_kills, cg))
+            out["killed"] = await _off_loop(_killed)
             if measure:
                 pk = await _off_loop(_cgroup_peak, cg)
                 if pk is not None and pk[0] > 0:
