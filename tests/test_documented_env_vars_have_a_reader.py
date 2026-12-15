@@ -129,6 +129,7 @@ def _provision_regions(tmp_path: Path, regions: dict[str, str]) -> list[str]:
         "FLY_IMAGE_TAG": "registry.fly.io/leerie:test",
         "LEERIE_FLY_APP": "leerie",
         "USER_REPO": str(tmp_path / "user-repo"),
+        "LEERIE_STATE_HOST_DIR": str(tmp_path / "user-repo" / ".leerie"),
         "LEERIE_RUN_ID": run_id,
         "FLY_VM_DISK_GB": "8",
         "LEERIE_MACHINE_START_TIMEOUT": "1",

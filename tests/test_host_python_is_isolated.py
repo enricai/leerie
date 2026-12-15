@@ -180,7 +180,7 @@ def test_the_bare_resume_seam_never_runs_a_checkout_module(
 
 def test_the_recapture_seam_never_runs_a_checkout_module(
         tmp_path: Path) -> None:
-    flags, body = _seam('"$_user_repo" "$_leerie_state_dir"')
+    flags, body = _seam('"$_user_repo" "$LEERIE_STATE_HOST_DIR"')
     assert "-I" in flags
     checkout, state, marker = (tmp_path / "checkout", tmp_path / "state",
                                tmp_path / "RAN_ON_HOST")
@@ -342,7 +342,7 @@ def test_the_rebaser_seam_imports_the_operators_tenacity(
 @pytest.mark.parametrize("where,expect", _TENACITY_CASES)
 def test_the_recapture_seam_imports_the_operators_tenacity(
         tmp_path: Path, where: str, expect: set) -> None:
-    flags, body = _seam('"$_user_repo" "$_leerie_state_dir"')
+    flags, body = _seam('"$_user_repo" "$LEERIE_STATE_HOST_DIR"')
     checkout, state, marker = (tmp_path / "checkout", tmp_path / "state",
                                tmp_path / "RAN_ON_HOST")
     _plant_tenacity(checkout, marker)

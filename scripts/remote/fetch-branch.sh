@@ -334,13 +334,8 @@ print(best[3])
   # The host-side finalize reads runs/<run-id>/run.json (for finished_at,
   # branch, working_branch) and state.json (for PR body composition).
   # Tar the whole run directory from the machine and extract it under the
-  # host state dir (LEERIE_STATE_HOST_DIR if set, else USER_REPO/.leerie).
-  local host_leerie_runs
-  if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-    host_leerie_runs="$LEERIE_STATE_HOST_DIR/runs"
-  else
-    host_leerie_runs="$USER_REPO/.leerie/runs"
-  fi
+  # host state root (LEERIE_STATE_HOST_DIR, which the launcher resolves).
+  local host_leerie_runs="$LEERIE_STATE_HOST_DIR/runs"
   mkdir -p "$host_leerie_runs"
 
   remote_log "remote: streaming .leerie/runs/$run_id state directory ..."
@@ -374,13 +369,7 @@ print(best[3])
   # next run's image runs (DESIGN §6½ *The operator applies a capture*). No
   # file the machine wrote becomes a build input either: the machine's
   # /work/.leerie/Dockerfile is not streamed back.
-  local host_runs_root
-  if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-    host_runs_root="$LEERIE_STATE_HOST_DIR/runs"
-  else
-    host_runs_root="$USER_REPO/.leerie/runs"
-  fi
-  if [ -f "$host_runs_root/$run_id/captured-deps.json" ]; then
+  if [ -f "$host_leerie_runs/$run_id/captured-deps.json" ]; then
     remote_log "remote: run $run_id recorded dependencies for .leerie/config.toml; review and apply them with: leerie config --apply-capture $run_id"
   fi
 

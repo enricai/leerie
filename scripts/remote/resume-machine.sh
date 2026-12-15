@@ -17,8 +17,8 @@
 #
 #   LEERIE_FLY_APP        — Fly.io app name (required)
 #   FLY_IMAGE_TAG         — current image tag (registry.fly.io/<app>:<ver>)
-#   USER_REPO             — host-side path to the user's repo (for sidecar I/O)
-#   LEERIE_STATE_HOST_DIR — host-side state directory (preferred over USER_REPO)
+#   LEERIE_STATE_HOST_DIR — the host state root, as the launcher resolved it
+#                           (holds the run.json sidecar)
 #   LEERIE_RUN_ID         — the run id being resumed
 #
 # Exports:
@@ -47,11 +47,7 @@ resume_machine() {
   # and by the pause-sentinel clearing at the end.
   local sidecar=""
   if [ -n "${LEERIE_RUN_ID:-}" ]; then
-    if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-      sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
-    elif [ -n "${USER_REPO:-}" ]; then
-      sidecar="$USER_REPO/.leerie/runs/$LEERIE_RUN_ID/run.json"
-    fi
+    sidecar="$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
   fi
 
   # Update machine image if the leerie version changed since provision.

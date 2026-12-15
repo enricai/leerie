@@ -89,6 +89,7 @@ def _fetch_fly(tmp_path: Path, unsettled_of) -> tuple[subprocess.CompletedProces
         f"source {FETCH_SH}; fetch_branch",
         env={"LEERIE_MACHINE_ID": "m-1", "LEERIE_FLY_APP": "leerie", "REPO_ALIAS": "app",
              "USER_REPO": str(user),
+             "LEERIE_STATE_HOST_DIR": str(user / ".leerie"),
              "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin"},
     )
     return result, user, settled, raw
@@ -169,6 +170,7 @@ def test_an_earlier_fetch_is_replaced_by_the_settled_tip(tmp_path):
         f"source {FETCH_SH}; fetch_branch",
         env={"LEERIE_MACHINE_ID": "m-1", "LEERIE_FLY_APP": "leerie", "REPO_ALIAS": "app",
              "USER_REPO": str(user),
+             "LEERIE_STATE_HOST_DIR": str(user / ".leerie"),
              "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin"},
     )
     assert again.returncode == 0, again.stderr

@@ -23,9 +23,8 @@
 #   LEERIE_AWS_PROFILE / AWS_PROFILE — profile for every `aws` call (optional)
 #   LEERIE_RUN_ID         — the run id being resumed (optional; when set,
 #                            enables the run.json sidecar clear)
-#   LEERIE_STATE_HOST_DIR — host-side state directory (preferred over USER_REPO)
-#   USER_REPO             — host-side path to the user's repo (fallback
-#                            sidecar location)
+#   LEERIE_STATE_HOST_DIR — the host state root, as the launcher resolved it
+#                            (holds the run.json sidecar)
 #
 # Exports:
 #   LEERIE_EC2_INSTANCE_ID — the resumed instance's ID
@@ -49,18 +48,13 @@ _RESUME_EC2_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$_RESUME_EC2_DIR/ec2-provision.sh"
 
 # --- _resolve_resume_sidecar -----------------------------------------------
-# Same LEERIE_STATE_HOST_DIR-preferred-over-USER_REPO resolution used
-# throughout ec2-provision.sh/resume-machine.sh. Prints the sidecar path,
-# or nothing if it cannot be resolved.
+# Prints the run's sidecar path beneath the state root, or nothing with no
+# run id.
 _resolve_resume_sidecar() {
   if [ -z "${LEERIE_RUN_ID:-}" ]; then
     return 0
   fi
-  if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-    printf '%s' "$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
-  elif [ -n "${USER_REPO:-}" ]; then
-    printf '%s' "$USER_REPO/.leerie/runs/$LEERIE_RUN_ID/run.json"
-  fi
+  printf '%s' "$LEERIE_STATE_HOST_DIR/runs/$LEERIE_RUN_ID/run.json"
 }
 
 # --- _describe_instance_state -----------------------------------------------

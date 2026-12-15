@@ -181,6 +181,7 @@ git() {{
 LEERIE_VERSION="${{LEERIE_VERSION:-0.99.test}}"
 IMAGE_TAG="${{IMAGE_TAG:-leerie:${{LEERIE_VERSION}}}}"
 USER_REPO="${{USER_REPO:-/tmp/test-user-repo}}"
+_REPO_DF_ROOT="$USER_REPO"
 LEERIE_STATE_HOST_DIR="${{LEERIE_STATE_HOST_DIR:-/tmp/leerie-state-test}}"
 # The host-wide directory (the launcher's `$HOME/.leerie/.host`) holds the
 # per-image reuse records and locks, beside the state dir under tmp_path.

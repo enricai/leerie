@@ -17,7 +17,7 @@ import subprocess
 # Both halves are EXTRACTED from the launcher, not reproduced. The copy this
 # replaced was materially stale against `leerie`'s real `_run_argv` array —
 # it inlined one of three `CGROUP_MOUNT_ARG` branches as a literal and was
-# missing `--cidfile` and its bind, `--label`, `-e USER_REPO=`,
+# missing `--cidfile` and its bind, `--label`,
 # `-e LEERIE_COMMIT=`, the `LEERIE_*` auto-forward, `--cgroupns=host`,
 # `SECOPT`, `APPARMOR_OPT`, `REWRITTEN_ARGS`, and `${REPO_IMAGE_REF:-$IMAGE_TAG}`.
 # None of that flipped an assertion, which is the point: the tests were

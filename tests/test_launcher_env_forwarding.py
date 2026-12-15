@@ -28,6 +28,7 @@ import subprocess
 from pathlib import Path
 
 from tests.launcher_argv_extract import extract_run_argv
+from tests.launcher_blocks import launch_env_blocks
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -99,7 +100,7 @@ _ARGV_HARNESS = r"""
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Stub every var the array interpolates; USER_REPO is the one under test.
+# Stub every var the array interpolates.
 USER_REPO=/Users/andres/src/enric/sibling-service
 LEERIE_REPO=/opt/leerie
 WORKSPACE_PATHS=("$USER_REPO")
@@ -148,39 +149,23 @@ def _env_pairs(tokens: list[str]) -> dict[str, str]:
     return pairs
 
 
-def test_user_repo_delivered_to_container():
-    """The boundary guard this whole class of bug fell through.
-
-    `log()` renders `[leerie] [<repo>]` from USER_REPO, falling back to cwd —
-    which is /work inside the container (repo at /work/<alias>). USER_REPO does not match `^LEERIE_`,
-    so the forwarding loop cannot carry it; it needs an explicit `-e`. Without
-    it every local run prints `[leerie] [work]` regardless of the repo.
-    """
+def test_the_log_name_crosses_with_the_other_leerie_names():
+    """`log()` prints `LEERIE_LOG_NAME`, which the launcher resolves once with
+    the workspace (DESIGN §6 *The workspace*). The forwarding loop carries it
+    like any other name, so the container has no label line of its own, and no
+    `USER_REPO`: a host path names nothing there."""
+    assert "LEERIE_LOG_NAME" in _forwarded_names(
+        _run({"LEERIE_LOG_NAME": "api+web"}))
     pairs = _env_pairs(_run_argv_tokens())
-    assert "USER_REPO" in pairs, (
-        "USER_REPO is not passed to the container — log() will fall back to "
-        "cwd (/work) and every line will render [leerie] [work]"
-    )
-    assert pairs["USER_REPO"] == "sibling-service", (
-        f"expected the basename 'sibling-service', got {pairs['USER_REPO']!r} — "
-        "the host path does not exist inside the container (repo is at /work/<alias>), "
-        "so a path value would be misleading to any future reader"
-    )
+    assert "LEERIE_STATE_DIR" in pairs  # the slice is the run's argv
+    assert not {"USER_REPO", "LEERIE_LOG_NAME"} & set(pairs), pairs
 
 
-def test_fly_path_also_delivers_user_repo():
-    """Both runtimes must deliver the tag, by independent mechanisms.
-
-    The Fly path has no `LEERIE_*` forwarding loop — it hand-picks keys into
-    `child_env` in the detached-launch heredoc. This bug existed because the
-    two mechanisms drifted: the fix landed on Fly (5f151c88) and not local.
-    Pin both so a future change to one surfaces the other.
-    """
-    src = LAUNCHER.read_text()
-    assert 'child_env["USER_REPO"] = "$(basename "$USER_REPO")"' in src, (
-        "the Fly detached-launch child_env no longer injects USER_REPO — "
-        "the remote orchestrator's log() will regress to [leerie] [work]"
-    )
+def test_both_remote_launches_carry_the_log_name():
+    """A machine inherits nothing, so each remote `child_env` names it."""
+    for rt, body in launch_env_blocks():
+        assert 'child_env["LEERIE_LOG_NAME"] = "$LEERIE_LOG_NAME"' in body, rt
+        assert "USER_REPO" not in body, rt
 
 
 def test_worker_pids_max_forwarded():

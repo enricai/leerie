@@ -37,6 +37,7 @@ def test_fly_provision_registers_exit_with_the_cleanup_pass(tmp_path):
         "FLY_IMAGE_TAG": "registry.fly.io/leerie:test",
         "LEERIE_FLY_APP": "leerie", "FLY_APP": "leerie",
         "USER_REPO": str(tmp_path / "user-repo"),
+        "LEERIE_STATE_HOST_DIR": str(tmp_path / "user-repo" / ".leerie"),
         "LEERIE_RUN_ID": run_id,
         "LEERIE_MACHINE_START_TIMEOUT": "1",
     }

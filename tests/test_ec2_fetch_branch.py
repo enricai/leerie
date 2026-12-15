@@ -86,6 +86,7 @@ def _base_env(tmp_path: Path, repo: Path) -> dict:
         "LEERIE_EC2_INSTANCE_ID": "i-0123456789abcdef0",
         "LEERIE_EC2_SSH_TARGET": "ec2-user@1.2.3.4",
         "USER_REPO": str(repo),
+        "LEERIE_STATE_HOST_DIR": str(repo / ".leerie"),
         # The alias the launcher's workspace resolution sets.
         "REPO_ALIAS": "app",
         "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
@@ -208,6 +209,7 @@ def test_fetch_state_ec2_fails_when_aws_missing(tmp_path):
             "LEERIE_EC2_INSTANCE_ID": "i-0123456789abcdef0",
             "LEERIE_EC2_SSH_TARGET": "ec2-user@1.2.3.4",
             "USER_REPO": str(tmp_path),
+            "LEERIE_STATE_HOST_DIR": str(tmp_path / ".leerie"),
             "PATH": path_without(tmp_path / "p", "aws"),
         },
     )
@@ -260,7 +262,7 @@ def test_fetch_state_ec2_streams_bundle_and_state(tmp_path):
 
 
 def test_fetch_state_ec2_uses_leerie_state_host_dir(tmp_path):
-    """Run-state tar extracts under LEERIE_STATE_HOST_DIR when set."""
+    """Run-state tar extracts under LEERIE_STATE_HOST_DIR."""
     repo = _make_git_repo(tmp_path)
     instance_root, instance_work = _setup_instance(tmp_path)
 

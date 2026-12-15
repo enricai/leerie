@@ -90,8 +90,8 @@ MACHINE_SUBMODULES
 # the Fly transport (seed-repo.sh) and the EC2 transport (ec2-seed-repo.sh)
 # can no longer drift on editor-temp detection, the .git/.leerie exclusion
 # + whitelist, the worktree-path defense, or the vanished-entry check.
-# USER_REPO must already be exported by the caller — it anchors the
-# lexists() vanished-entry check.
+# The caller passes USER_REPO in this command's environment — it anchors
+# the lexists() vanished-entry check.
 _seed_dirty_filter() {
   python3 -I "$_SEED_COMMON_DIR/seed_dirty_filter.py"
 }

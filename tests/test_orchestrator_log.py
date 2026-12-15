@@ -5,20 +5,13 @@ user-visible contract that tests/test_remote_log.py guards for the
 host-side bash remote_log(). Both halves of the shell ↔ python boundary
 have to render the same `<repo>` tag, otherwise the prefix flips
 mid-stream when the launcher starts tailing the remote orchestrator
-(observed: bash prints `[sibling-service]`, python prints `[work]` because
-cwd inside the Fly machine is /work).
+(observed: bash prints `[sibling-service]`, python prints `[work]`, when
+each derived the tag itself).
 
-The critical property locked in here: USER_REPO wins over cwd, so
-injecting USER_REPO into the orchestrator's env keeps the prefix stable.
-
-Scope note: these tests stub USER_REPO into the subprocess env directly,
-so they pin log()'s *precedence* and nothing about whether a launcher
-actually delivers the var across the container boundary. That seam is
-where the bug lives, and it is guarded separately — for both runtimes —
-by test_launcher_env_forwarding.py::test_user_repo_delivered_to_container
-(local `-e`) and ::test_fly_path_also_delivers_user_repo (Fly child_env).
-An earlier version of this docstring described the injection as done,
-which was true of Fly and false of local for months.
+Both print `LEERIE_LOG_NAME`, which the launcher resolves once with the
+workspace (DESIGN §6 *The workspace*). These tests set it directly; that it
+reaches every process is tested in tests/test_host_reads_name_the_checkout.py
+and tests/test_launcher_env_forwarding.py.
 """
 from __future__ import annotations
 
@@ -40,7 +33,7 @@ PREFIX_RE = re.compile(
 )
 
 
-def _invoke_log(msg: str, user_repo: str | None, cwd: Path) -> str:
+def _invoke_log(msg: str, name: str | None, cwd: Path) -> str:
     # Import log() out of the orchestrator module without executing main().
     # The module guards main() behind `if __name__ == "__main__":`, so a
     # plain importlib load is safe.
@@ -52,8 +45,10 @@ def _invoke_log(msg: str, user_repo: str | None, cwd: Path) -> str:
         f"mod.log({msg!r})"
     )
     env = {"PATH": "/usr/bin:/bin"}
-    if user_repo is not None:
-        env["USER_REPO"] = user_repo
+    # Never what names the line, whatever the environment holds.
+    env["USER_REPO"] = "/somewhere/a-checkout"
+    if name is not None:
+        env["LEERIE_LOG_NAME"] = name
     r = subprocess.run(
         [sys.executable, "-c", script],
         env=env,
@@ -65,40 +60,17 @@ def _invoke_log(msg: str, user_repo: str | None, cwd: Path) -> str:
     return r.stdout.rstrip("\n")
 
 
-def test_log_uses_user_repo_basename(tmp_path):
-    # Simulate the remote-on-Fly setup: cwd is /work-like, USER_REPO
-    # carries the host repo's basename. The prefix must reflect
-    # USER_REPO, not the cwd basename.
-    work = tmp_path / "work"
-    work.mkdir()
-    line = _invoke_log("hello", user_repo="sibling-service", cwd=work)
-    m = PREFIX_RE.match(line)
-    assert m, f"no prefix match: {line!r}"
-    assert m.group("repo") == "sibling-service", (
-        f"expected [sibling-service], got [{m.group('repo')}] — "
-        "USER_REPO is not winning over cwd"
-    )
-    assert m.group("body") == "hello"
+def test_log_prints_the_resolved_name(tmp_path):
+    for name in ("sibling-service", "api+web"):
+        m = PREFIX_RE.match(_invoke_log("hello", name=name, cwd=tmp_path))
+        assert m and m.group("repo") == name
+        assert m.group("body") == "hello"
 
 
-def test_log_uses_user_repo_basename_when_value_is_a_path(tmp_path):
-    # Host-side invocations set USER_REPO to a full path. log() takes
-    # Path(...).name, so either form (bare basename or full path) must
-    # render the same tag.
-    work = tmp_path / "work"
-    work.mkdir()
-    line = _invoke_log(
-        "hi", user_repo="/Users/andres/src/enric/sibling-service", cwd=work
-    )
-    m = PREFIX_RE.match(line)
-    assert m and m.group("repo") == "sibling-service"
-
-
-def test_log_falls_back_to_cwd_basename_when_user_repo_unset(tmp_path):
-    # Defense for the bootstrap path: if USER_REPO is somehow missing,
-    # the cwd basename is the next-best signal. Documents the fallback.
-    repo = tmp_path / "myrepo"
-    repo.mkdir()
-    line = _invoke_log("hi", user_repo=None, cwd=repo)
-    m = PREFIX_RE.match(line)
-    assert m and m.group("repo") == "myrepo"
+def test_log_never_takes_the_name_from_its_surroundings(tmp_path):
+    """A process leerie's launcher did not start has no name: `?`, not its
+    working directory's nor a checkout's."""
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    m = PREFIX_RE.match(_invoke_log("hi", name=None, cwd=cwd))
+    assert m and m.group("repo") == "?"

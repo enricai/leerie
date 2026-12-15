@@ -160,6 +160,7 @@ _leerie_host_dir="$LEERIE_STATE_HOST_DIR"
 """ + NERDCTL_IMAGE_INSPECT_STUB + _extracted_block() + r"""
 
 _leerie_dockerfile="$USER_REPO/.leerie/Dockerfile"
+_REPO_DF_ROOT="$USER_REPO"
 # What the launcher's Dockerfile decision sets for a checkout whose
 # .leerie/Dockerfile is the repository's own (no leerie mark, as every
 # fixture here writes): the build reads it, and nothing was generated.

@@ -29,6 +29,8 @@ import pytest
 
 from tests.conftest import HAS_JQ
 from tests.test_host_finalize_rebase import _make_diverged_repo, _make_stub_bin
+from tests.test_host_reads_name_the_checkout import labels
+from tests.test_multi_repo_finalize import _workspace
 
 pytestmark = pytest.mark.skipif(
     not HAS_JQ,
@@ -99,6 +101,40 @@ def test_the_rebaser_runs_and_its_status_is_parsed(tmp_path: Path) -> None:
     # The alias the rebaser worker ran under: the launcher's, derived from
     # the repository's directory name.
     assert set(_aliases_seen(tmp_path)) == {"repo"}, out[-4000:]
+    # The seam's own log lines carry the run's name (#1270).
+    assert "[leerie] [repo]   [rebaser" in out, out[-4000:]
+    assert labels(out) == {"repo"}, out[-4000:]
+
+
+def test_each_repositorys_rebaser_logs_under_the_runs_name(
+        tmp_path: Path) -> None:
+    """With two repositories the rebaser is a second seam, one start per
+    repository, each under its own alias; its log lines carry the
+    workspace's name, as every line of the run does (#1270: it was never
+    told one, and the launcher had none to tell)."""
+    ws = _workspace(tmp_path, ["api", "web"])
+    bin_dir = tmp_path / "bin"
+    (bin_dir / "python3").unlink()  # the real seam, not the stub's
+    _make_stub_bin(bin_dir, "claude",
+                   f'printf "%s\\n" "$LEERIE_REPO_ALIAS" >> {bin_dir}/alias.seen\n'
+                   'exit 1')
+    run_json = ws["run_dir"] / "run.json"
+    run_json.write_text(json.dumps({
+        **json.loads(run_json.read_text()),
+        "finished_at": "2026-07-31T00:00:00+00:00"}))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LEERIE_")}
+    env.update({"PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
+                "LEERIE_STATE_DIR": str(tmp_path / "state")})
+    repos = [x for a in ("api", "web")
+             for x in ("--repo", str(ws["checkouts"][a]))]
+    r = subprocess.run(["bash", str(LEERIE), *repos, "finalize", RUN_ID],
+                       cwd=tmp_path, env=env, capture_output=True, text=True,
+                       timeout=300, check=False)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-4000:]
+    assert set(_aliases_seen(tmp_path)) == {"api", "web"}, out[-4000:]
+    assert "[leerie] [api+web]   [rebaser" in out, out[-4000:]
+    assert labels(out) == {"api+web"}, out[-4000:]
 
 
 def test_an_alias_in_the_operators_environment_is_the_launchers(

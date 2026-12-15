@@ -39,7 +39,8 @@ def test_a_run_from_a_subdirectory_mounts_the_top_level(tmp_path: Path):
     w = make_world(tmp_path)
     argv, _ = _run_from_sub(w, ["--no-push", "a task"])
     assert _mount_of_work(argv) == str(w["repo"].resolve())
-    assert "USER_REPO=repo" in argv
+    assert "LEERIE_LOG_NAME" in argv
+    assert (w["world"] / "run.log-name").read_text() == "repo"
     assert "-w" in argv and argv[argv.index("-w") + 1] == "/work"
 
 

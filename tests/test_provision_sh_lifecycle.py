@@ -18,20 +18,14 @@ PROVISION_SH = REPO_ROOT / "scripts" / "remote" / "provision.sh"
 
 
 @pytest.fixture(autouse=True)
-def _isolated_base_env(monkeypatch):
-    """Exclude LEERIE_STATE_DIR, LEERIE_STATE_HOST_DIR, XDG_CACHE_HOME, and
-    USER_REPO from the subprocess base environment so tests run in
-    isolation. XDG_CACHE_HOME points to /tmp/.cache which may not be
-    writable in all test contexts, causing mkdir failures in lib.sh's
-    _leerie_fly_agent_ensure function. USER_REPO is set by the leerie
-    harness itself (when these tests run inside a leerie-managed worker
-    container) to a bare marker value rather than a real repo path — left
-    in place, decide_teardown's "$USER_REPO/.leerie/runs" state-sync
-    fallback resolves to a cwd-relative "leerie/.leerie/runs", and `mkdir
-    -p` on that path collides with the `leerie` launcher script file that
-    sits at this repo's own root, failing with "Not a directory"."""
-    for key in ("LEERIE_STATE_DIR", "LEERIE_STATE_HOST_DIR",
-                "XDG_CACHE_HOME", "USER_REPO"):
+def _isolated_base_env(monkeypatch, tmp_path):
+    """The environment the launcher sources provision.sh with: a state root
+    (`LEERIE_STATE_HOST_DIR`), here the test's own. LEERIE_STATE_DIR,
+    XDG_CACHE_HOME (it may name an unwritable directory, where lib.sh's
+    _leerie_fly_agent_ensure would fail to mkdir) and USER_REPO are the
+    host's own and are dropped."""
+    monkeypatch.setenv("LEERIE_STATE_HOST_DIR", str(tmp_path / "state"))
+    for key in ("LEERIE_STATE_DIR", "XDG_CACHE_HOME", "USER_REPO"):
         monkeypatch.delenv(key, raising=False)
 
 

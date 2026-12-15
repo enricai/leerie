@@ -27,10 +27,10 @@ PREFIX_RE = re.compile(
 )
 
 
-def _run(source_path: Path, msg: str, user_repo: str | None = None) -> str:
+def _run(source_path: Path, msg: str, name: str | None = None) -> str:
     env = {"PATH": "/usr/bin:/bin"}
-    if user_repo is not None:
-        env["USER_REPO"] = user_repo
+    if name is not None:
+        env["LEERIE_LOG_NAME"] = name
     r = subprocess.run(
         ["bash", "-c", f"source {source_path}; remote_log {msg!r}"],
         env=env,
@@ -52,7 +52,7 @@ def test_log_sh_is_executable():
 
 
 def test_remote_log_format_via_log_sh():
-    line = _run(LOG_SH, "hello world", user_repo="/tmp/myapp")
+    line = _run(LOG_SH, "hello world", name="myapp")
     m = PREFIX_RE.match(line)
     assert m, f"no prefix match: {line!r}"
     assert m.group("repo") == "myapp"
@@ -61,15 +61,15 @@ def test_remote_log_format_via_log_sh():
 
 def test_remote_log_format_via_lib_sh():
     # Same shape must come out of lib.sh, which sources _log.sh.
-    line = _run(LIB_SH, "hello world", user_repo="/tmp/myapp")
+    line = _run(LIB_SH, "hello world", name="myapp")
     m = PREFIX_RE.match(line)
     assert m, f"no prefix match: {line!r}"
     assert m.group("repo") == "myapp"
     assert m.group("body") == "hello world"
 
 
-def test_remote_log_falls_back_when_user_repo_unset():
-    # No USER_REPO in env → "?" placeholder. Bootstrap-path defense.
+def test_remote_log_without_a_name():
+    # No LEERIE_LOG_NAME in env → "?" placeholder. Bootstrap-path defense.
     line = _run(LOG_SH, "hi")
     m = PREFIX_RE.match(line)
     assert m and m.group("repo") == "?"
@@ -77,6 +77,6 @@ def test_remote_log_falls_back_when_user_repo_unset():
 
 def test_remote_log_passes_percent_through_unchanged():
     # Literal % in body must not be interpreted as printf format spec.
-    line = _run(LOG_SH, "machine at 95% CPU", user_repo="/tmp/myapp")
+    line = _run(LOG_SH, "machine at 95% CPU", name="myapp")
     m = PREFIX_RE.match(line)
     assert m and m.group("body") == "machine at 95% CPU"

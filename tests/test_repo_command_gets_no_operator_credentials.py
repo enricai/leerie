@@ -100,13 +100,13 @@ def test_each_remote_wrapper_names_what_it_sets():
               'child_env["HOME"] = "/home/leerie"\n'
               '_identity = dict(child_env)\n'
               'child_env["CLAUDE_CODE_OAUTH_TOKEN"] = "t"\n'
-              'child_env["USER_REPO"] = "r"\n'
+              'child_env["LEERIE_LOG_NAME"] = "r"\n'
               + text[text.index('child_env["LEERIE_LAUNCHER_ENV"] = '):]
               .split("\nPY", 1)[0] +
               '\nprint(child_env["LEERIE_LAUNCHER_ENV"])')
     got = subprocess.run(["python3", "-I", "-c", script], capture_output=True,
                          text=True, check=True).stdout.strip()
-    assert got.split(",") == ["CLAUDE_CODE_OAUTH_TOKEN", "USER_REPO"]
+    assert got.split(",") == ["CLAUDE_CODE_OAUTH_TOKEN", "LEERIE_LOG_NAME"]
 
 
 def test_the_launcher_stages_each_file_in_its_class():

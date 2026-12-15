@@ -3360,9 +3360,8 @@ nobody has merged. The invariant is constructed in five parts.
    recorded checkout that is empty (a deleted directory) stops the
    launcher, a local git read names the checkout with `-C` (the Fly and
    EC2 seeds' git identity, which a repository-local identity overrides),
-   and every host seam that loads the orchestrator is given the checkout
-   as `USER_REPO`, which its log lines are labelled with (review round 27,
-   exec M1, L1, L3).
+   and a log line is labelled with the name the launcher resolved, never
+   with a directory's (*The workspace*; review round 27, exec M1, L1, L3).
 2. *git is pointed at a checkout or a tree, never started in it.* A local
    git command names the repository with `-C`. git changes into the work
    tree itself, and starts nothing there that the repository's content
@@ -8138,8 +8137,28 @@ environments are not inherited, so it is set there explicitly) and every
 host-side process that loads the orchestrator (finalize's rebaser, the
 capture's apply, `config --recapture`, the resume's pick of a run). A host seam
 handed the alias one at a time is how finalize's rebaser came to start without
-it and every run pushed unrebased (#734). A manifest
-is trusted under *Workspace manifest is operator authority*. A repo named
+it and every run pushed unrebased (#734).
+
+The rule is general: *a fact about the workspace is resolved once, where the
+launcher resolves the workspace, and every other step reads that value.* No
+step works one out again from its working directory, from a fallback or from
+the order of the repositories, and no call site hands it on. The state root is
+one (`LEERIE_STATE_HOST_DIR`): the scripts of the remote runtimes used to put
+`<checkout>/.leerie` in its place, a path in the user's checkout. The name
+every log line carries is such a fact: the one repository's directory name, or
+with more than one the workspace's name. It is exported as `LEERIE_LOG_NAME`,
+and the launcher, the host library, every host process that loads the
+orchestrator and the orchestrator in its container or on its machine label
+their lines with it; a process leerie's launcher did not start has none and
+shows `?`. Before this, each place derived the label from the checkout's path:
+the container's and Fly's read `work`, their working directory; six host seams
+were each handed the path and a seventh was not; and with more than one
+repository, where there is no one path, every host line read `?` (#1270). A
+fact that has no value is absent, not guessed: with more than one repository
+there is no checkout, and a step that needs one is told which (*The union
+image*).
+
+A manifest is trusted under *Workspace manifest is operator authority*. A repo named
 without an alias (`--repo path`, or the git toplevel) takes its directory's
 basename, lowercased, with every character outside `[a-z0-9-]` made `-` and
 any leading `-` dropped, so every directory name that runs today still runs
@@ -8277,7 +8296,12 @@ image inputs. `setup_packages` are unversioned apt package names, so the
 union of the repos' lists cannot conflict. More than one repo with its own
 `.leerie/Dockerfile` is a die: two Dockerfiles cannot be merged, and neither
 repo is main. A repo's `leerie.toml` applies to that repo's measurements
-only, never to another repo's.
+only, never to another repo's. The image's Dockerfile reads the committed tree
+of the repo it belongs to. A Dockerfile leerie generated from the union belongs
+to none, so its build context is empty and no repo's files, a `.dockerignore`
+among them, enter the image or its key. It used to take the first repo in alias
+order for the missing one, so that repo's `.dockerignore` named the run's image
+(#1270).
 
 ### Held-out sets at N>1
 

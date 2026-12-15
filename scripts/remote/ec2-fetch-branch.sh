@@ -43,8 +43,7 @@
 #                            reachable address is provisioning's job, same
 #                            as ec2_tar_pipe's own <ssh-target> argument.
 #   USER_REPO               — absolute path to the local git repo
-#   LEERIE_STATE_HOST_DIR   — optional override for the host state root
-#                            (default: USER_REPO/.leerie)
+#   LEERIE_STATE_HOST_DIR   — the host state root, as the launcher resolved it
 #   LEERIE_SEED_TIMEOUT_S   — stall timeout for the ssh bulk transfers
 #                            (default 600s, via _seed_timeout_prefix)
 #
@@ -310,12 +309,7 @@ print(best[3])
   fi
 
   # --- Step 3: stream the .leerie run state directory back -------------------
-  local host_leerie_runs
-  if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-    host_leerie_runs="$LEERIE_STATE_HOST_DIR/runs"
-  else
-    host_leerie_runs="$USER_REPO/.leerie/runs"
-  fi
+  local host_leerie_runs="$LEERIE_STATE_HOST_DIR/runs"
   mkdir -p "$host_leerie_runs"
 
   remote_log "remote: streaming .leerie/runs/$run_id state directory ..."
@@ -346,13 +340,7 @@ print(best[3])
   # next run's image runs (DESIGN §6½ *The operator applies a capture*). No
   # file the machine wrote becomes a build input either: the machine's
   # /work/.leerie/Dockerfile is not streamed back.
-  local host_runs_root
-  if [ -n "${LEERIE_STATE_HOST_DIR:-}" ]; then
-    host_runs_root="$LEERIE_STATE_HOST_DIR/runs"
-  else
-    host_runs_root="$USER_REPO/.leerie/runs"
-  fi
-  if [ -f "$host_runs_root/$run_id/captured-deps.json" ]; then
+  if [ -f "$host_leerie_runs/$run_id/captured-deps.json" ]; then
     remote_log "remote: run $run_id recorded dependencies for .leerie/config.toml; review and apply them with: leerie config --apply-capture $run_id"
   fi
 

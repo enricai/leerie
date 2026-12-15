@@ -47,6 +47,7 @@ stop_instance() {{ echo "CALL stop"; LEERIE_EC2_INSTANCE_ID=''; }}
 update_run_json() {{ :; }}
 export LEERIE_EC2_INSTANCE_ID=i-123 LEERIE_REMOTE_EXIT_RC={rc}
 export LEERIE_RUN_ID=rid-001 USER_REPO={user_repo} LEERIE_REPO={leerie_repo}
+export LEERIE_STATE_HOST_DIR={user_repo}/.leerie
 NO_PUSH={no_push_env}
 {'_remote_launcher_exit_cleanup() { echo "CALL cleanup"; }' if launcher_hook else ''}
 decide_ec2_teardown

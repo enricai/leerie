@@ -253,7 +253,7 @@ class TestLauncher:
         """A splitter that finds nothing makes the test above pass trivially.
 
         Two independent controls: at least two blocks exist (fly + ec2), and
-        every block sets `USER_REPO`, which is known present in both. If either
+        every block sets `LEERIE_LOG_NAME`, which is known present in both. If either
         fails, the splitter is broken — and it fails *as* a broken splitter
         rather than masquerading as a missing key.
         """
@@ -262,8 +262,8 @@ class TestLauncher:
             f"expected at least the fly and ec2 launch blocks, found "
             f"{len(blocks)} — the block splitter is broken")
         for rt, blk in blocks:
-            assert 'child_env["USER_REPO"]' in blk, (
-                f"block {rt} lacks USER_REPO — the slice is wrong, so the "
+            assert 'child_env["LEERIE_LOG_NAME"]' in blk, (
+                f"block {rt} lacks LEERIE_LOG_NAME — the slice is wrong, so the "
                 f"LEERIE_COMMIT result above cannot be trusted")
 
     def test_remote_values_are_json_encoded(self):

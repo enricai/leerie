@@ -46,8 +46,8 @@ def _run_real_config_arm_with_state(
     state_dir: Path | None = None,
     extra_env: dict | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run the real launcher `config)` arm (extracted verbatim) with
-    optional LEERIE_STATE_HOST_DIR injection and PATH override."""
+    """Run the real launcher `config)` arm (extracted verbatim). The
+    state root is `state_dir`, by default the repository's `.leerie`."""
     block = _extract_config_arm()
     script = (
         "#!/usr/bin/env bash\n"
@@ -70,6 +70,7 @@ def _run_real_config_arm_with_state(
         "PATH": f"{_PYBIN}:/usr/bin:/bin:/usr/local/bin",
         "HOME": str(tmp_path / "home"),
         "USER_REPO": str(user_repo),
+        "LEERIE_STATE_HOST_DIR": str(user_repo / ".leerie"),
         # The aliases the launcher exports where it resolves the workspace,
         # which the orchestrator the arm loads inherits (DESIGN §6 *The
         # workspace*): the one alias and the list of every alias, here the one.

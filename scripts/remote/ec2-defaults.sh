@@ -237,7 +237,7 @@ else: print("untagged")' 2>/dev/null)"
   if [ -n "$found" ]; then
     # A key pair made before the per-account/region layout kept its private
     # key in the per-repo state dir: adopt that file rather than fail.
-    local legacy="${LEERIE_STATE_HOST_DIR:-${LEERIE_STATE_DIR:-$HOME/.leerie}}/$EC2_KEY_NAME_DEFAULT.pem"
+    local legacy="$LEERIE_STATE_HOST_DIR/$EC2_KEY_NAME_DEFAULT.pem"
     if [ ! -f "$keyfile" ] && [ -f "$legacy" ]; then
       mkdir -p "$(dirname "$keyfile")" \
         && ( umask 077; cp "$legacy" "$keyfile" ) && chmod 600 "$keyfile" \

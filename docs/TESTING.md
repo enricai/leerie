@@ -360,7 +360,7 @@ the install checkout).
   run id off a forwarded `resume` argv.
 - `tests/test_ec2_launch_env.py`: renders the launcher's EC2 `child_env`
   heredoc and executes it: the baked `leerie.env` overrides the session env,
-  splits on the first `=`, and the wrapper's own `HOME`/`USER_REPO`/`TZ` win
+  splits on the first `=`, and the wrapper's own `HOME`/`LEERIE_LOG_NAME`/`TZ` win
   after it; an operator AMI without the file keeps the session env.
 - `tests/test_ec2_resume_instance.py`: resuming from a new egress IP adds it
   to the leerie group *attached to that instance* (old rule kept), after the
@@ -1286,14 +1286,21 @@ the checkout chose*), each proof inverted and live-falsified:
   Fly stub `flyctl` in `tests/test_seed_repo_sh.py` saving each submodule
   bundle with the closing `'` of `sh -c 'cat > …'` in its name, which the
   old machine script hid by cloning the still-reachable source URL.
-- `tests/test_host_reads_name_the_checkout.py` (8 tests, exec M1, L1, L3):
-  run from `/` with the identity only in the repository, Fly's `seed_auth`
-  and EC2's `ec2_seed_auth` ship the repository's identity; a rule forbids a
-  host file taking the checkout from its working directory, and every host
-  seam that loads the orchestrator is given `USER_REPO`; a seam's log lines
-  carry the checkout's name; the launcher refuses a deleted working
-  directory. Falsified: reverting the identity reads, one seam's
-  `USER_REPO` and the prologue's empty check turns 6 of the 8 red.
+- `tests/test_host_reads_name_the_checkout.py` (9 tests: 8 functions; exec
+  M1, L1, L3, #1270; DESIGN §6 *The workspace*): run from `/` with the identity
+  only in the repository, Fly's `seed_auth` and EC2's `ec2_seed_auth` ship the
+  repository's identity. A rule over every host file forbids a stand-in for a
+  fact the launcher resolved, in either direction: the working directory or
+  another value in place of `USER_REPO`, `_REPO_DF_ROOT`, `LEERIE_LOG_NAME` or
+  the state root (`LEERIE_STATE_HOST_DIR`), or one of those or
+  `WORKSPACE_PATHS[0]` in place of a missing value, or a state path beneath
+  the checkout. A second finds `LEERIE_LOG_NAME` assigned only where the
+  workspace is resolved.
+  The real launcher, with one repository and with two, labels its own lines
+  and its container with the run's name. It refuses a deleted working
+  directory. The host seams are driven through the real `leerie finalize` in
+  `tests/test_host_finalize_rebaser_alias.py`, with one repository and with
+  two: the rebaser's lines carry the run's name.
 
 `tests/test_repo_config_names_no_location.py` (25 tests: 12 functions;
 DESIGN §6 *No host path comes from a repository*, review round 27 isolation
@@ -3963,7 +3970,7 @@ The EC2 stream-back counterpart to `fetch-branch.sh` —
 remote-command stdout straight back, since `ec2_tar_pipe` itself is
 upload-only): a branch committed on the instance round-trips to the host as a
 fetchable bundle whose tip matches the instance-side tip; the run-state tar
-extracts under `LEERIE_STATE_HOST_DIR` (or `USER_REPO/.leerie` by default)
+extracts under `LEERIE_STATE_HOST_DIR`
 and `run.json` (its `no_push` included) arrives unchanged, as from
 `fetch-branch.sh`; neither the instance's `.leerie/config.toml` nor
 its `.leerie/Dockerfile` is streamed back, and a recorded capture is named,
@@ -5905,7 +5912,7 @@ launcher and requires each to forward the var, so a third runtime fails
 automatically — a hard-coded version once shipped covering Fly only while
 being *named* `..._fly_ec2_path_too`, and EC2 recorded null until a reviewer
 caught it (anti-vacuity: at least two blocks must be found, each also
-setting `USER_REPO`, known present in both).
+setting `LEERIE_LOG_NAME`, known present in both).
 
 ## `--dangerously-force-strict-output` context-window regression
 
@@ -8175,7 +8182,7 @@ and the launch sees neither the host's `XDG_RUNTIME_DIR` nor its
   a push opt-out. A source rule requires every top-level `for arg in "$@"`
   scan to handle `--`.
 - `tests/test_launcher_repo_top_level.py` (review round 27 O4): from
-  `<repo>/sub`, `/work` is the top level, `USER_REPO` its name, and the
+  `<repo>/sub`, `/work` is the top level, `LEERIE_LOG_NAME` its name, and the
   default state dir is keyed and owned by it. A relative task file and
   `--answers` under `sub/` reach the container as `sub/...`, and a task file
   only at the top level is not found from `sub/`. At the top level nothing
@@ -10675,7 +10682,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `LEERIE_REPO_ALIAS` and nothing else (unset, it raises, never guessing from
   the working directory); real `main()` without `LEERIE_REPO_ALIAS` exits 1
   naming it before it makes a state root or a run directory.
-- `tests/test_host_finalize_rebaser_alias.py` (3 tests; DESIGN §6 *The
+- `tests/test_host_finalize_rebaser_alias.py` (4 tests; DESIGN §6 *The
   workspace*, #734): the real launcher's `leerie finalize <run-id>`, with
   every `LEERIE_*` variable stripped from its environment so only the
   launcher can supply the alias, drives the real `host_finalize` and the
@@ -10690,6 +10697,8 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   list too: an operator-environment `LEERIE_REPO_ALIASES=zzz,yyy` is
   replaced by the launcher's `repo`, which the rebaser starts under; red when
   the launcher only unsets the list and does not export it.
+  With two repositories each starts its own seam under its own alias, and
+  with one or two every log line carries the run's name (#1270).
 - `tests/test_run_layout_migration.py` (7 tests; DESIGN §6 *A run
   directory is continued only by a leerie of its layout*, #619): over a
   layout-4 run directory carrying the git records leerie 0.113.43 itself
@@ -16575,7 +16584,7 @@ are test functions; a parametrized one collects more than once.
   another repository is asked again (`RESULT_REPO_MISMATCH`) and kept with
   the right one; a writer that keeps naming another is discarded with the
   reason; one repository takes the first answer.
-- `tests/test_launcher_union_image.py` (11) runs the launcher's image block
+- `tests/test_launcher_union_image.py` (13) runs the launcher's image block
   with two repositories: `setup_packages` unioned, sorted and deduplicated;
   two own `.leerie/Dockerfile`s refused naming both before any build; one
   own Dockerfile built from its repository's committed tree with the other
@@ -16588,7 +16597,9 @@ are test functions; a parametrized one collects more than once.
   committed marked copy stops the launch naming it, an untracked one is
   warned about and its packages join the union, a first line only starting
   like the mark is an own Dockerfile); a bad package name names its
-  repository; no "base image" log.
+  repository; no "base image" log; a `.dockerignore` in either repository
+  changes neither the union's empty build context nor its tag, while the one
+  own Dockerfile's repository has its `.dockerignore` in the context (#1270).
 - `tests/test_prune_activity_per_repo_logs.py` (2): a run whose only recent
   write is under `logs.<alias>/` (or its `transcripts/`) keeps its
   `worktrees.<alias>/`; an idle control's are reaped.

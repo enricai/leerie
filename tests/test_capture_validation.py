@@ -186,7 +186,7 @@ def test_nothing_in_a_runs_exit_or_fetch_applies_a_capture():
              if "host_apply_captured_deps" in l
              and not l.lstrip().startswith("#")]
     assert len(calls) == 1 and calls[0].strip().startswith(
-        'host_apply_captured_deps "$_leerie_state_dir/runs/$_ac_run"')
+        'host_apply_captured_deps "$LEERIE_STATE_HOST_DIR/runs/$_ac_run"')
     for f in ("scripts/remote/fetch-branch.sh",
               "scripts/remote/ec2-fetch-branch.sh"):
         body = (REPO_ROOT / f).read_text()
