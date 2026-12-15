@@ -26,11 +26,15 @@ guarantee must never be silently given the old behaviour.
 """
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import re
 
 import pytest
+
+from tests.source_calls import (
+    call_offsets, has_code, is_call_of, source_tree)
 
 
 def _wrap(schema: dict, name: str = "StructuredOutput") -> bytes:
@@ -620,7 +624,8 @@ def test_every_documented_range_guard_is_wired(leerie):
     for fn in (leerie._recursive_decompose,        # fit_judge.score
                leerie.phase_adherence_gate,        # instruction_adherence
                leerie._recipe_timeout_s):          # provision timeout_s
-        assert "_bounded_or_conservative(" in inspect.getsource(fn), (
+        assert call_offsets(inspect.getsource(fn),
+                            "_bounded_or_conservative"), (
             f"{fn.__name__} does not use the guard")
     # plan_item_checker.conflicts[].item_index (`minimum: 0`, DESIGN §11):
     # an index naming no item drops the conflict — executed, not read.
@@ -760,7 +765,7 @@ def test_no_recipe_timeout_consumer_bypasses_the_guard(leerie):
         body = "".join(lines[node.lineno - 1:node.end_lineno])
         if 'get("timeout_s")' in body:
             readers.append(node.name)
-        if "_recipe_timeout_s(" in body and node.name != "_recipe_timeout_s":
+        if call_offsets(body, "_recipe_timeout_s"):
             callers.append(node.name)
 
     assert readers == ["_recipe_timeout_s"], (
@@ -1095,7 +1100,8 @@ def test_bedrock_collision_is_fatal(leerie):
     assert "CLAUDE_CODE_USE_BEDROCK" in src
     # It must be a die(), not a log/warn: silently proceeding is the failure.
     i = src.index("AWS_BEARER_TOKEN_BEDROCK")
-    assert "die(" in src[i:i + 1600], "the Bedrock collision does not die()"
+    assert call_offsets(src[i:i + 1600], "die"), (
+        "the Bedrock collision does not die()")
 
 
 def test_bedrock_guard_accepts_the_launchers_truthy_spellings(leerie):
@@ -1778,7 +1784,7 @@ def test_spawn_reconciler_routes_through_the_adapter(leerie):
     retry) go through `_spawn_reconciler`, so the adapter must sit there."""
     import inspect
     src = inspect.getsource(leerie.phase_reconcile)
-    assert "_expand_reconciler_output(raw)" in src
+    assert call_offsets(src, "_expand_reconciler_output", "raw")
     assert "_dangling_requires" in src
 
 
@@ -1959,20 +1965,8 @@ def test_the_healthy_run_summary_makes_no_accusation(leerie):
     """Replays the real run's exact shape — 395 rewrites, 173 tool-free
     requests, 14 transient errors, 0 schema errors, 0 fallbacks — and asserts
     the summary reads as the clean run it was."""
-    import inspect
-    src = inspect.getsource(leerie._orchestrate)
-    start = src.index("_p = _STRICT_PROXY")
-    end = src.index('log("; ".join(parts))') + len('log("; ".join(parts))')
-    block = "\n".join(l[12:] if l.startswith(" " * 12) else l
-                      for l in src[start:end].splitlines())
-
-    class Fake:
-        rewritten, passed_through = 395, 173
-        unexpected_tool_shape = fell_back = schema_errors = 0
-        transient_errors = 14
-    out: list[str] = []
-    exec(block, {"_STRICT_PROXY": Fake, "log": out.append})
-    summary = out[0]
+    summary = _summary_for(leerie, rewritten=395, passed_through=173,
+                           transient_errors=14)
 
     assert "395 request(s) rewritten" in summary
     assert "may have changed upstream" not in summary, (
@@ -1987,20 +1981,9 @@ def test_the_healthy_run_summary_makes_no_accusation(leerie):
 def test_the_unhealthy_run_summary_still_accuses(leerie):
     """Anti-vacuity: the warnings must still fire when they are true, or the
     fix is just deletion."""
-    import inspect
-    src = inspect.getsource(leerie._orchestrate)
-    start = src.index("_p = _STRICT_PROXY")
-    end = src.index('log("; ".join(parts))') + len('log("; ".join(parts))')
-    block = "\n".join(l[12:] if l.startswith(" " * 12) else l
-                      for l in src[start:end].splitlines())
-
-    class Fake:
-        rewritten, passed_through = 10, 3
-        unexpected_tool_shape, fell_back = 4, 1
-        schema_errors, transient_errors = 2, 0
-    out: list[str] = []
-    exec(block, {"_STRICT_PROXY": Fake, "log": out.append})
-    summary = out[0]
+    summary = _summary_for(leerie, rewritten=10, passed_through=3,
+                           unexpected_tool_shape=4, fell_back=1,
+                           schema_errors=2)
 
     assert "may have changed upstream" in summary
     # Deliberately definite, not hedged: with schema_errors > 0 the rewrite IS
@@ -2088,18 +2071,20 @@ def test_no_write_only_error_counter_survives(leerie):
 
 def _summary_for(leerie, **counters) -> str:
     """Render the end-of-run summary for a given set of counters."""
-    import inspect
-    src = inspect.getsource(leerie._orchestrate)
-    start = src.index("_p = _STRICT_PROXY")
-    end = src.index('log("; ".join(parts))') + len('log("; ".join(parts))')
-    block = "\n".join(l[12:] if l.startswith(" " * 12) else l
-                      for l in src[start:end].splitlines())
+    block, start = next(
+        (n.body, i) for n in ast.walk(source_tree(leerie._orchestrate))
+        if isinstance(n, ast.If) for i, s in enumerate(n.body)
+        if isinstance(s, ast.Assign) and has_code(s, "_p = _STRICT_PROXY"))
+    end = next(i for i, s in enumerate(block)
+               if i > start and is_call_of(s, "log"))
+    summary = ast.Module(block[start:end + 1], type_ignores=[])
     base = {"rewritten": 0, "passed_through": 0, "unexpected_tool_shape": 0,
             "fell_back": 0, "schema_errors": 0, "transient_errors": 0}
     base.update(counters)
     out: list[str] = []
-    exec(block, {"_STRICT_PROXY": type("F", (), base), "log": out.append,
-                 "_STRICT_OUTPUT_TOOL_NAME": leerie._STRICT_OUTPUT_TOOL_NAME})
+    exec(compile(summary, "summary", "exec"), {
+        "_STRICT_PROXY": type("F", (), base), "log": out.append,
+        "_STRICT_OUTPUT_TOOL_NAME": leerie._STRICT_OUTPUT_TOOL_NAME})
     return out[0]
 
 
@@ -2180,7 +2165,7 @@ class TestStrictOutputReachesEveryEntrypoint:
         import inspect
         for fn in (leerie.run_rebaser, leerie.run_recapture_deps):
             src = inspect.getsource(fn)
-            assert "_strict_output_proxy(" in src, (
+            assert call_offsets(src, "_strict_output_proxy"), (
                 f"{fn.__name__} never opens a strict-output proxy, so "
                 "--dangerously-force-strict-output is inert for its worker")
 

@@ -27,6 +27,7 @@ import pytest
 
 from tests.stub_helpers import _delivery_tree, _judge_verdict
 from tests.conftest import register_worker_transcript, transcript_path
+from tests.source_calls import call_at, call_offsets, first_call, if_testing
 
 MODELS = {"delivery_judge": "sonnet", "conformer": "sonnet"}
 EFFORTS = {"delivery_judge": "medium", "conformer": "low"}
@@ -648,19 +649,19 @@ def test_section_carries_item_text_and_evidence(leerie):
 class TestWiring:
     def test_run_phases_orders_the_three_calls(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        i_pre = src.index("_run_delivery_prejudge(")
-        i_conf = src.index("_run_final_conformance(")
-        i_re = src.index("_run_delivery_recheck(")
+        i_pre = call_at(src, "_run_delivery_prejudge")
+        i_conf = call_at(src, "_run_final_conformance")
+        i_re = call_at(src, "_run_delivery_recheck")
         assert i_pre < i_conf < i_re
 
     def test_final_conformance_injects_the_section(self, leerie):
         # The unmet-items section is built in the shared
         # _final_conformer_prompt (DESIGN §9), which _run_final_conformance
         # and its shipping-tree re-decision both call.
-        assert "_final_conformer_prompt(" in inspect.getsource(
-            leerie._run_final_conformance)
+        assert call_offsets(inspect.getsource(
+            leerie._run_final_conformance), "_final_conformer_prompt")
         src = inspect.getsource(leerie._final_conformer_prompt)
-        assert "_format_unmet_required_items_section(" in src
+        assert call_offsets(src, "_format_unmet_required_items_section")
         # Routed on EITHER half: unmet items or an unmet contract
         # (DESIGN §8 *The gate judges the finding, not only the items*).
         assert ("if unmet_required_items or contract_unmet is not None:"
@@ -671,10 +672,10 @@ class TestWiring:
         call passing nothing would make the routing dead code. Each
         repository's pass gets the items routed to it
         (`_unmet_items_of_repo`)."""
-        src = inspect.getsource(leerie._run_phases)
-        assert ("unmet_required_items=_unmet_items_of_repo(\n"
-                "                        leerie_dir, unmet_delivery, alias)"
-                in src)
+        assert first_call(
+            leerie._run_phases, "_run_final_conformance",
+            unmet_required_items="_unmet_items_of_repo("
+                                 "leerie_dir, unmet_delivery, alias)")
 
     def test_recheck_spawns_on_either_flagged_half(self, leerie):
         """The recheck call site must fire on unmet ITEMS or an unmet
@@ -684,8 +685,8 @@ class TestWiring:
         is test_contract_only_unmet_triggers_recheck_and_records_after,
         which drives the recheck body — this pin covers the call
         site that decides whether it is reached at all)."""
-        src = inspect.getsource(leerie._run_phases)
-        assert "if unmet_delivery or _delivery_recheck_due(st):" in src
+        assert if_testing(leerie._run_phases,
+                          "unmet_delivery or _delivery_recheck_due(st)")
         # and the predicate itself is the state-reading one
         psrc = inspect.getsource(leerie._delivery_recheck_due)
         assert '"contract_before"' in psrc and '"unmet"' in psrc

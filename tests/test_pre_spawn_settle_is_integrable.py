@@ -21,6 +21,7 @@ Source inspection cannot see a missing branch.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import os
@@ -29,6 +30,7 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import run_git_cwd_first_unchecked as _git
+from tests.source_calls import call_at, call_offsets, call_sites
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INTEGRATE = REPO_ROOT / "scripts" / "integrate.sh"
@@ -150,15 +152,16 @@ class TestTheCallerWiring:
         """Source-coupling, because the alternative — settling anyway — is the
         original defect. The behavioural half is the composition test above."""
         window = _pre_spawn_block(leerie)
-        assert "_create_empty_subtask_branch(" in window
-        create = window.index("_create_empty_subtask_branch(")
-        settle = window.index("_settle_already_satisfied(")
+        assert call_offsets(window, "_create_empty_subtask_branch")
+        create = call_at(window, "_create_empty_subtask_branch")
+        settle = call_at(window, "_settle_already_satisfied")
         assert create < settle, (
             "the branch must exist before the subtask is settled complete")
 
     def test_a_failed_branch_creation_falls_through_to_the_implementer(
             self, leerie):
-        window = _pre_spawn_block(leerie)
-        assert "if await _create_empty_subtask_branch(" in window, (
+        create, = call_sites(leerie._settle_subtask,
+                             "_create_empty_subtask_branch")
+        assert isinstance(create.stmt, ast.If), (
             "the settle must be conditional on branch creation succeeding — "
             "a settle integration cannot merge is worse than the spend")

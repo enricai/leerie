@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import assigned_to, call_at, call_offsets
 from tests.test_run_json_identity_before_early_exit import (
     CHECKOUT_BRANCH, drive_fresh_run_to_first_worker)
 
@@ -169,7 +170,8 @@ class TestArgparseFlagWired:
     def _main_source(self, leerie) -> str:
         # main builds its parser with _leerie_arg_parser() before it resolves
         # anything, so the parser's text comes first.
-        assert "_leerie_arg_parser()" in inspect.getsource(leerie.main)
+        assert call_offsets(inspect.getsource(leerie.main),
+                            "_leerie_arg_parser")
         return (inspect.getsource(leerie._leerie_arg_parser)
                 + inspect.getsource(leerie.main))
 
@@ -179,12 +181,13 @@ class TestArgparseFlagWired:
 
     def test_resolved_from_parsed_args(self, leerie):
         src = self._main_source(leerie)
-        assert "args.pr_base_branch = resolve_pr_base_branch(" in src
+        assert "args.pr_base_branch" in assigned_to(
+            src, "resolve_pr_base_branch")
 
     def test_flag_precedes_resolution_call(self, leerie):
         src = self._main_source(leerie)
         flag_pos = src.index('add_argument("--pr-base-branch"')
-        resolve_pos = src.index("args.pr_base_branch = resolve_pr_base_branch(")
+        resolve_pos = call_at(src, "resolve_pr_base_branch")
         assert flag_pos < resolve_pos
 
     def test_no_choices_validation(self, leerie):

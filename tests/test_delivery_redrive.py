@@ -34,6 +34,7 @@ import pytest
 from tests.conftest import (HAS_TREESITTER, attempted_handed_targets,
                             per_repo, relocate_into_run_repo)
 from tests.conftest import run_git_out  # noqa: E402
+from tests.source_calls import call_at, call_offsets
 from tests.stub_helpers import _attempted_items
 
 TS_DIR_ENV = "LEERIE_TEST_TYPESCRIPT_DIR"
@@ -1273,12 +1274,13 @@ def test_run_phases_redrives_after_the_merge_checks(leerie):
     every earlier finalize step, inside its own advisory guard."""
     import inspect
     src = inspect.getsource(leerie._run_phases)
-    i_ci = src.index("await _run_ci_parity_final(leerie_dir, st, caps)")
+    i_ci = call_at(src, "_run_ci_parity_final", "leerie_dir", "st", "caps")
     # Every repository's re-drive, each bound (`_redrive_every_repository`).
-    i_rd = src.index("await _redrive_every_repository(leerie_dir, st, caps")
+    i_rd = call_at(src, "_redrive_every_repository", "leerie_dir", "st",
+                   "caps")
     # The delivering path's finalize, the last: a run of several
     # repositories finalizes earlier, on its own path.
-    i_fin = src.rindex("await phase_finalize(")
+    i_fin = call_offsets(src, "phase_finalize")[-1]
     assert i_ci < i_rd < i_fin
     assert "delivery re-drive raised" in src[i_rd:i_fin]
 

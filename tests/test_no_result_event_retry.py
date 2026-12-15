@@ -27,6 +27,8 @@ import asyncio
 
 import pytest
 
+from tests.source_calls import if_testing, raises
+
 
 _SYNTHETIC = {
     "is_error": True,
@@ -285,7 +287,7 @@ def test_only_the_no_result_branch_is_synthetic(leerie):
     src = inspect.getsource(leerie._invoke)
     block = src[src.index("if envelope is None:"):]
     # The three named arms keep raising.
-    assert "raise RateLimitedExit(" in block
+    assert raises(if_testing(src, "envelope is None"), "RateLimitedExit")
     assert "was OOM-killed on" in block
     assert "claude -p exited " in block
     # …and the synthetic return comes after the nonzero-rc raise.

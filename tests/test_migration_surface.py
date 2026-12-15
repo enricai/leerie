@@ -8,6 +8,8 @@ Two layers:
 """
 from __future__ import annotations
 
+from tests.source_calls import call_offsets
+
 
 def _conf(**axes: float) -> dict:
     return {**axes, "basis": "test", "falsifiers_tested": [],
@@ -502,7 +504,8 @@ class TestMigrationTargetsMissingWiredIntoCheckPlannerOutput:
     def test_check_planner_output_source_calls_it(self, leerie):
         import inspect
         src = inspect.getsource(leerie.check_planner_output)
-        assert "_check_migration_targets_declared(subtasks)" in src
+        assert call_offsets(src, "_check_migration_targets_declared",
+                            "subtasks")
 
     def test_check_planner_output_flags_the_contradiction(
             self, leerie, tmp_path):

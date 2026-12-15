@@ -21,6 +21,7 @@ import pytest
 
 from tests.conftest import init_git_repo
 from tests.conftest import run_git_cwd_first_stdout as _git
+from tests.source_calls import call_at
 from tests.test_defect_scope_audit import (AUDIT, EFFORTS, MODELS, _caps,
                                            _drive_phase_plan, _patch_auditor,
                                            _state)
@@ -227,9 +228,9 @@ def test_check_runs_after_execute_and_before_the_delivery_gate(leerie):
     """Order is the contract: after integration (there is a diff to read),
     before the gate. Advisory: wrapped so it can never abort the run."""
     src = inspect.getsource(leerie._run_phases)
-    i_exec = src.index("await phase_execute(")
-    i_warn = src.index("_warn_site_token_leaks(st, leerie_dir)")
-    i_gate = src.index("await _run_delivery_prejudge(")
+    i_exec = call_at(src, "phase_execute")
+    i_warn = call_at(src, "_warn_site_token_leaks", "st", "leerie_dir")
+    i_gate = call_at(src, "_run_delivery_prejudge")
     assert i_exec < i_warn < i_gate
     window = src[i_exec:i_gate]
     assert "except Exception" in window

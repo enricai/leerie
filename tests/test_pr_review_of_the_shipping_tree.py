@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 from tests.conftest import run_git_cwd_first_stdout as _git
+from tests.source_calls import call_at, call_offsets
 from tests.test_finalize_evidence import EFFORTS, MODELS, _review_env
 from tests.test_run_final_conformance import env  # noqa: F401
 
@@ -197,12 +198,11 @@ def test_the_shipping_review_never_reaches_a_fixer(env, monkeypatch):  # noqa: F
                        env["st"], leerie._shipping_commit(env["st"]),
                        p)).values())
     src = inspect.getsource(leerie._run_phases)
-    at = src.index("await _run_shipping_pr_review(")
-    assert src.rindex("await _redrive_every_repository(") < at
-    assert src.rindex("await _check_existing_behaviour(") < at
+    at = call_at(src, "_run_shipping_pr_review")
+    assert call_offsets(src, "_redrive_every_repository")[-1] < at
+    assert call_offsets(src, "_check_existing_behaviour")[-1] < at
     # The delivering path's finalize, the last: a run of several
     # repositories finalizes earlier, on a path that runs no review.
-    assert src.rindex("await phase_finalize(") > at
-    assert "await " not in src[src.index("\n", at):src.rindex(
-        "await phase_finalize(")].replace("await _run_shipping_pr_review(",
-                                          "")
+    finalize = call_offsets(src, "phase_finalize")[-1]
+    assert finalize > at
+    assert "await " not in src[src.index("\n", at):finalize]

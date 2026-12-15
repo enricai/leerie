@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.source_calls import call_offsets
 from tests.test_prune_verb import LAUNCHER, OLD, _repo
 
 SECRET = "OPERATOR-SECRET"
@@ -384,9 +385,9 @@ def test_no_run_directory_deleter_ignores_its_errors():
     the template, goes through the owner-aware removal: no plain
     `rmtree(..., ignore_errors=True)` of them."""
     src = (REPO_ROOT / "orchestrator" / "leerie.py").read_text()
-    for bad in ("shutil.rmtree(st.run_dir, ignore_errors=True)",
-                "shutil.rmtree(d, ignore_errors=True)"):
-        assert bad not in src, bad
+    for bad in ("st.run_dir", "d"):
+        assert not call_offsets(src, "shutil.rmtree", bad,
+                                ignore_errors="True"), bad
     launcher = (REPO_ROOT / "leerie").read_text()
     assert "shutil.rmtree(d, ignore_errors=True)" not in launcher
     assert "shutil.rmtree(trash, ignore_errors=True)" not in launcher

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 from tests.conftest import per_repo
+from tests.source_calls import call_sites
 
 
 # ===========================================================================
@@ -663,8 +664,10 @@ def test_old_scheduling_phase_die_message_is_gone():
     # by name (as the behavior this change replaced), so check there is no
     # live `die(...)` call carrying it rather than banning the substring
     # everywhere in the file.
-    assert 'die(\n                    "cannot resume — run stopped at the ' \
-           'budget-feasibility "' not in src
+    dies = [" ".join(c.args) for c in call_sites(src, "die")]
+    assert dies
+    assert not [d for d in dies if "cannot resume — run stopped at the "
+                "budget-feasibility " in d]
 
 
 # ===========================================================================

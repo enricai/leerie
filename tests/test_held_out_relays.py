@@ -15,6 +15,9 @@ import json
 import subprocess
 from pathlib import Path
 
+from tests.source_calls import call_sites, has_code
+
+
 SENTINEL = "ZQX_HELD_BACK_SENTINEL"
 SHOWN_NAME = "shown case adds two ints"
 
@@ -261,5 +264,6 @@ def test_leerie_runs_of_set_files_log_on_the_held_out_side(leerie, tmp_path):
         run_dir, tmp_path, repro_command="pytest -q") == []
     src = Path(leerie.__file__).read_text()
     assert 'st.run_dir / "logs" / f"acceptance-' not in src
-    assert src.count('_held_out_logs(st.run_dir) / f"acceptance-{label}.log"'
-                     ) == 4
+    path = '_held_out_logs(st.run_dir) / f"acceptance-{label}.log"'
+    assert sum(has_code(c.stmt, path)
+               for c in call_sites(src, "_held_out_logs")) == 4

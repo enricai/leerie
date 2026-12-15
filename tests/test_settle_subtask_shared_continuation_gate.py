@@ -11,6 +11,8 @@ import inspect
 
 import orchestrator.leerie as leerie
 
+from tests.source_calls import call_offsets
+
 
 def _settle_subtask_source() -> str:
     return inspect.getsource(leerie._settle_subtask)
@@ -41,13 +43,15 @@ def test_both_branches_call_the_shared_helper():
     handoff_body = src[handoff_idx:clarify_idx]
     clarify_body = src[clarify_idx:failed_idx]
 
-    assert handoff_body.count("_checkpoint_and_continuation_gate(") == 1
-    assert clarify_body.count("_checkpoint_and_continuation_gate(") == 1
+    assert len(call_offsets(handoff_body,
+                            "_checkpoint_and_continuation_gate")) == 1
+    assert len(call_offsets(clarify_body,
+                            "_checkpoint_and_continuation_gate")) == 1
 
     # Neither branch should still inline the checkpoint-validation call
     # directly -- that's the duplication this refactor removes.
-    assert "_validate_checkpoint(" not in handoff_body
-    assert "_validate_checkpoint(" not in clarify_body
+    assert not call_offsets(handoff_body, "_validate_checkpoint")
+    assert not call_offsets(clarify_body, "_validate_checkpoint")
 
 
 def test_clarification_side_trip_is_untouched_and_branch_specific():
@@ -61,8 +65,8 @@ def test_clarification_side_trip_is_untouched_and_branch_specific():
 
     # The clarification-specific side trip (_surface_clarification + spec
     # rewrite) must remain solely in the needs-clarification branch.
-    assert "_surface_clarification(" in clarify_body
-    assert "_surface_clarification(" not in handoff_body
+    assert call_offsets(clarify_body, "_surface_clarification")
+    assert not call_offsets(handoff_body, "_surface_clarification")
     assert '_clarification_answers' in clarify_body
     assert '_clarification_answers' not in handoff_body
 

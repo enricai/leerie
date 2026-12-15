@@ -26,6 +26,8 @@ import re
 
 import pytest
 
+from tests.source_calls import assigned_to, call_at, call_offsets
+
 
 def _plan(*subtasks: dict) -> list[dict]:
     return [{"domain": "feat", "status": "ready", "subtasks": list(subtasks)}]
@@ -80,8 +82,8 @@ class TestItIsPersistedNotJustLogged:
 
     def test_the_caller_persists_the_return_value(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        assert ('st.data["provider_subset_sids"] = (\n'
-                "                _warn_provider_subset_subtasks(plans))") in src, (
+        assert "st.data['provider_subset_sids']" in assigned_to(
+                src, "_warn_provider_subset_subtasks", "plans"), (
             "the advisory's return value must reach state.json; discarding it "
             "is what left the signal inert")
 
@@ -90,7 +92,7 @@ class TestItIsPersistedNotJustLogged:
         runs in a later phase."""
         src = inspect.getsource(leerie._run_phases)
         i = src.index('st.data["provider_subset_sids"]')
-        assert "st.save()" in src[i:i + 200]
+        assert call_offsets(src[i:i + 200], "st.save")
 
 
 class TestTheProbeRunsBeforeTheSpend:
@@ -121,8 +123,8 @@ class TestTheProbeRunsBeforeTheSpend:
     def test_the_probe_precedes_the_implementer_spawn(self, leerie):
         src = self._src(leerie)
         flag = src.index('st.data.get("provider_subset_sids")')
-        probe = src.index("_probe_criteria_satisfied_on_head(", flag)
-        spawn = src.index("await _run_implementer(")
+        probe = call_at(src, "_probe_criteria_satisfied_on_head", start=flag)
+        spawn = call_at(src, "_run_implementer")
         assert flag < probe < spawn, (
             "probing after the implementer has run is the behaviour this "
             "change exists to replace, not to duplicate")
@@ -132,7 +134,7 @@ class TestTheProbeRunsBeforeTheSpend:
         runs inside `_run_implementer` — and staging sits at the run-branch
         HEAD, the ref the post-hoc rescue measures against."""
         window = self._block(leerie)
-        assert "_staging_path(leerie_dir)" in window
+        assert call_offsets(window, "_staging_path", "leerie_dir")
         assert ".is_dir()" in window, (
             "a missing staging worktree must skip the probe, not crash")
 
@@ -169,7 +171,7 @@ class TestTheProbeRunsBeforeTheSpend:
             "first's log")
 
     def test_the_settle_goes_through_the_shared_helper(self, leerie):
-        assert "_settle_already_satisfied(" in self._block(leerie)
+        assert call_offsets(self._block(leerie), "_settle_already_satisfied")
 
     def test_the_audit_distinguishes_the_two_moments(self, leerie):
         assert '"already_satisfied_pre_spawn"' in self._block(leerie), (
@@ -211,7 +213,7 @@ class TestTheFlagAloneNeverSettles:
 class TestTheSettleHelperIsSharedNotCopied:
     def test_both_sites_call_it(self, leerie):
         src = inspect.getsource(leerie._settle_subtask)
-        assert src.count("_settle_already_satisfied(") == 2, (
+        assert len(call_offsets(src, "_settle_already_satisfied")) == 2, (
             "the pre-spawn probe and the post-execution rescue must reach the "
             "same settle; two copies is how one loses the conformance "
             "sentinel")
@@ -229,5 +231,5 @@ class TestTheSettleHelperIsSharedNotCopied:
         assert write not in inspect.getsource(leerie._settle_subtask)
 
     def test_it_saves(self, leerie):
-        assert "st.save()" in inspect.getsource(
-            leerie._settle_already_satisfied)
+        assert call_offsets(inspect.getsource(
+            leerie._settle_already_satisfied), "st.save")

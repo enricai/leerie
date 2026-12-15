@@ -8,26 +8,19 @@ surface as a cryptic "unknown option '--json-schema'" inside the smoke-
 test error path. `_check_claude_cli_version()` replaces that with a
 specific actionable error.
 
-Tests are split in two:
-
-- Behavioral tests on `_parse_claude_version()` (a pure function) confirm
-  the regex correctly extracts versions and falls through on garbage.
-- Source-text pins on `leerie.py` enforce the placement contract: the
-  constant exists at the documented value, `preflight` calls the check,
-  and the call sits *before* the `if not skip_smoke:` block so the
-  version check runs even when `--skip-smoke` is passed.
-
-Same mockless / source-pinning style as `test_inspect_tools.py`.
+`_parse_claude_version()`, a pure function, is tested on its own: it
+extracts versions and falls through on garbage. The check is tested by
+running it, and its place by running `preflight()` with `skip_smoke`: a stub
+`claude` below the floor stops it, one at the floor does not.
 """
 from __future__ import annotations
 
+import asyncio
 import subprocess
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
+from tests.conftest import fake_run_state
 
 
 # --- behavioral tests on _parse_claude_version ----------------------------
@@ -83,48 +76,7 @@ def test_new_version_above_floor(leerie):
     assert leerie._parse_claude_version("2.1.333") > leerie.MIN_CLAUDE_CLI
 
 
-# --- source-text pins on placement ----------------------------------------
-
-def _preflight_body() -> str:
-    """Return the source text of the preflight() coroutine, up to the next
-    top-level def/async def/class."""
-    src = LEERIE_PY.read_text()
-    start = src.index("async def preflight(")
-    next_async = src.index("\nasync def ", start + 1)
-    next_sync = src.index("\ndef ", start + 1)
-    end = min(next_async, next_sync)
-    return src[start:end]
-
-
-def test_preflight_calls_version_check():
-    """preflight() must invoke the CLI version check."""
-    body = _preflight_body()
-    assert "_check_claude_cli_version()" in body, (
-        "preflight must call _check_claude_cli_version() — without it, "
-        "a stale CLI surfaces as 'unknown option --json-schema'."
-    )
-
-
-def test_version_check_runs_before_skip_smoke_gate():
-    """The version check must precede the `if not skip_smoke:` block so it
-    runs even when --skip-smoke is passed. --skip-smoke is for skipping the
-    live model call (auth + a turn), not local CLI sanity. A future
-    refactor reordering them would silently re-introduce the cryptic
-    failure mode for users of --skip-smoke."""
-    body = _preflight_body()
-    check_pos = body.index("_check_claude_cli_version()")
-    skip_pos = body.index("if not skip_smoke")
-    assert check_pos < skip_pos, (
-        "_check_claude_cli_version() must run before the skip_smoke gate"
-    )
-
-
 # --- behavioral tests on _check_claude_cli_version() itself ---------------
-#
-# The three tests above this section pin only placement (source text). The
-# function body — the subprocess call, the timeout die(), the too-old die(),
-# and the unrecognized-format/pass-through no-op — had no behavioral test at
-# all; these drive the real function with `claude` stubbed on PATH.
 
 def _stub_claude(tmp_path, monkeypatch, *, version_line: str | None,
                   sleep_forever: bool = False):
@@ -185,10 +137,31 @@ def test_check_cli_version_dies_on_timeout(leerie, tmp_path, monkeypatch):
         leerie._check_claude_cli_version()
 
 
-def test_min_claude_cli_defined_in_source():
-    """Constant must be a module-level binding, not buried in a function —
-    test code reads it via the `leerie` fixture."""
-    src = LEERIE_PY.read_text()
-    assert "\nMIN_CLAUDE_CLI = (2, 1, 162)" in src, (
-        "MIN_CLAUDE_CLI must be defined at module scope with value (2, 1, 162)"
-    )
+# --- where preflight() runs it --------------------------------------------
+
+def _preflight(leerie, tmp_path, monkeypatch) -> None:
+    """`preflight()` under `--skip-smoke`, its checks of this host (signal
+    disposition, free disk) answered."""
+    monkeypatch.setattr(leerie, "_sigchld_is_ignored", lambda: False)
+    monkeypatch.setattr(leerie, "_disk_free_ratio", lambda _path: 0.9)
+    st = fake_run_state(tmp_path / "state", data={})
+    asyncio.run(leerie.preflight(st.run_dir, skip_smoke=True, st=st, caps={}))
+
+
+def test_preflight_stops_on_an_old_cli_though_the_smoke_test_is_skipped(
+        leerie, tmp_path, monkeypatch, capsys):
+    """`--skip-smoke` skips the live model call (auth + a turn), not local
+    CLI sanity: without the check there a stale CLI surfaces as a cryptic
+    'unknown option --json-schema' from the first worker."""
+    _stub_claude(tmp_path, monkeypatch, version_line="1.0.72 (Claude Code)")
+    with pytest.raises(SystemExit):
+        _preflight(leerie, tmp_path, monkeypatch)
+    err = capsys.readouterr().err
+    assert "claude CLI 1.0.72 is too old" in err
+    assert "2.1.162" in err
+
+
+def test_preflight_passes_at_the_floor(leerie, tmp_path, monkeypatch):
+    """Anti-vacuity: what stops the run above is the version alone."""
+    _stub_claude(tmp_path, monkeypatch, version_line="2.1.162 (Claude Code)")
+    _preflight(leerie, tmp_path, monkeypatch)

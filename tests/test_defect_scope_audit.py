@@ -20,6 +20,9 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
+
 MODELS = {"defect_scope_auditor": "sonnet", "planner": "sonnet",
           "fit_judge": "sonnet", "splitter": "sonnet"}
 EFFORTS = {"defect_scope_auditor": "medium", "planner": "medium",
@@ -240,11 +243,11 @@ class TestWiring:
             "planning not being checkpointed — a resume of a "
             "pre-feature state past planning must not spawn the "
             "auditor (CI: worker_count changed on a free re-entry)")
-        assert "phase_defect_scope_audit(" in src
+        assert call_offsets(src, "phase_defect_scope_audit")
         # After the registry, before planning.
-        assert (src.index("phase_artifact_registry(")
-                < src.index("phase_defect_scope_audit(")
-                < src.index("phase_plan("))
+        assert (call_at(src, "phase_artifact_registry")
+                < call_at(src, "phase_defect_scope_audit")
+                < call_at(src, "phase_plan"))
 
     def test_planner_prompt_documents_the_key(self, leerie):
         text = leerie._load_prompt("planner")

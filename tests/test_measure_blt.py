@@ -15,7 +15,7 @@ import subprocess
 import pytest
 
 from tests.conftest import _run
-
+from tests.source_calls import call_offsets
 
 
 def _call(leerie, cmd="pytest", tree="/tmp/x", timeout=60.0, **kw):
@@ -148,7 +148,7 @@ def test_source_never_uses_a_login_shell(leerie):
     src = inspect.getsource(leerie._measure_blt)
     assert '"-lc"' not in src and "'-lc'" not in src
     # The argv is built by the one forbidden-command gate (DESIGN §9).
-    assert "_blt_shell_argv(cmd, forbidden)" in src
+    assert call_offsets(src, "_blt_shell_argv", "cmd", "forbidden")
     assert '["bash", "-c", cmd]' in inspect.getsource(leerie._blt_shell_argv)
 
 

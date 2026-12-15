@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_repo_first
+from tests.source_calls import call_at, call_offsets
 from tests.test_run_final_conformance import _clean_result, env  # noqa: F401
 
 REPORT = ("Also affects `303 See Other`, where the rewrite is mandatory - so "
@@ -869,29 +870,27 @@ def test_the_resolver_reads_the_task_files_and_writes_nothing(env):  # noqa: F81
 
 def test_run_phases_asks_where_the_answer_is_needed(leerie):
     src = inspect.getsource(leerie._run_phases)
-    order = [src.index(s) for s in (
-        "await _plan_intent_check(", "_stop_for_intent_questions(st)",
-        "_apply_plan_intent_rulings(st, subtasks)",
-        "_write_plan(leerie_dir, task, st, subtasks, waves)",
-        "await _run_final_conformance(")]
+    order = [call_at(src, *call) for call in (
+        ("_plan_intent_check",), ("_stop_for_intent_questions", "st"),
+        ("_apply_plan_intent_rulings", "st", "subtasks"),
+        ("_write_plan", "leerie_dir", "task", "st", "subtasks", "waves"),
+        ("_run_final_conformance",))]
     assert order == sorted(order)
-    tail = src[src.index("await _run_final_conformance("):]
-    order = [tail.index(s) for s in (
-        "_stop_for_intent_questions(st)",
-        "await _apply_set_aside_answers(st, caps, models, efforts)",
-        "await _redrive_every_repository(")]
+    tail = src[call_at(src, "_run_final_conformance"):]
+    order = [call_at(tail, *call) for call in (
+        ("_stop_for_intent_questions", "st"),
+        ("_apply_set_aside_answers", "st", "caps", "models", "efforts"),
+        ("_redrive_every_repository",))]
     assert order == sorted(order)
-    stops = [i for i in range(len(tail))
-             if tail.startswith("_stop_for_intent_questions(st)", i)]
+    stops = call_offsets(tail, "_stop_for_intent_questions", "st")
     # The stop before finalize, then — after the final re-decision on the
     # tree that ships — the stop for a set-aside its resolver left open
     # (#638), each followed by applying its answers to that record.
     assert len(stops) == 3
-    final_redecide = tail.rindex("await _redecide_every_repository(")
-    assert (tail.index("await _redrive_every_repository(") < stops[1]
-            < final_redecide < stops[2] < tail.index("await phase_finalize("))
-    applies = [i for i in range(len(tail))
-               if tail.startswith("_apply_shipped_set_aside_answers(st)", i)]
+    final_redecide = call_offsets(tail, "_redecide_every_repository")[-1]
+    assert (call_at(tail, "_redrive_every_repository") < stops[1]
+            < final_redecide < stops[2] < call_at(tail, "phase_finalize"))
+    applies = call_offsets(tail, "_apply_shipped_set_aside_answers", "st")
     assert len(applies) == 2
     assert stops[1] < applies[0] < final_redecide < stops[2] < applies[1]
 

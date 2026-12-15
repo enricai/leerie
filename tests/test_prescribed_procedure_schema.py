@@ -15,6 +15,7 @@ import json
 import pytest
 
 from tests.conftest import HAS_JSONSCHEMA, validate_or_fallback_required
+from tests.source_calls import call_offsets
 from tests.stub_helpers import _d1_covered
 
 try:
@@ -158,7 +159,7 @@ def test_phase_classify_persists_prescribed_procedure(leerie):
     # Persisted from the worker result, not fabricated.
     idx_categories = src.index('st.data["categories"] = cats')
     idx_prescribed = src.index('st.data["prescribed_procedure"]')
-    idx_save = src.rindex("st.save()")
+    idx_save = call_offsets(src, "st.save")[-1]
     assert idx_categories < idx_save
     assert idx_prescribed < idx_save
 

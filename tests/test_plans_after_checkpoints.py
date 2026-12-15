@@ -23,6 +23,9 @@ from __future__ import annotations
 
 import inspect
 
+from tests.source_calls import call_at, call_offsets
+
+
 CHECKPOINT_KEYS_IN_ORDER = (
     "plans_after_classify",
     "plans_after_plan",
@@ -57,7 +60,7 @@ class TestEachCheckpointIsWrittenAndSaved:
             idx = src.find(f'st.data["{key}"]')
             assert idx != -1, f"missing assignment for {key}"
             after = src[idx:idx + 200]
-            assert "st.save()" in after, (
+            assert call_offsets(after, "st.save"), (
                 f'st.data["{key}"] must be followed by st.save(); an '
                 "in-memory-only assignment is lost on pause/crash."
             )
@@ -69,25 +72,21 @@ class TestCheckpointsFollowTheirPhaseCall:
     depends on (DESIGN §6's "#1 implementation trap")."""
 
     PHASE_CALL_FOR_KEY = {
-        "plans_after_classify": (
-            "await phase_classify(task, st, caps, args.clarify, models, "
-            "efforts)"
-        ),
-        "plans_after_plan": "plans = await phase_plan(task, st, caps, models, efforts)",
-        "plans_after_reconcile": (
-            "plans = await phase_reconcile(plans, task, st, caps, models, "
-            "efforts)"
-        ),
-        "plans_after_overlap_judge": "await phase_overlap_judge(",
-        "plans_after_adherence_gate": "await phase_adherence_gate(",
-        "plans_after_coverage_gate": "await phase_planning_coverage_gate(",
+        "plans_after_classify": ("phase_classify", "task", "st", "caps",
+                                 "args.clarify", "models", "efforts"),
+        "plans_after_plan": ("phase_plan", "task", "st", "caps", "models",
+                             "efforts"),
+        "plans_after_reconcile": ("phase_reconcile", "plans", "task", "st",
+                                  "caps", "models", "efforts"),
+        "plans_after_overlap_judge": ("phase_overlap_judge",),
+        "plans_after_adherence_gate": ("phase_adherence_gate",),
+        "plans_after_coverage_gate": ("phase_planning_coverage_gate",),
     }
 
     def test_classify_checkpoint_follows_classify_call(self, leerie):
         src = _phases_src(leerie)
-        call = src.find(self.PHASE_CALL_FOR_KEY["plans_after_classify"])
+        call = call_at(src, *self.PHASE_CALL_FOR_KEY["plans_after_classify"])
         key = src.find('st.data["plans_after_classify"]')
-        assert call != -1, "_run_phases must call phase_classify"
         assert key != -1
         assert call < key, (
             "plans_after_classify must be written AFTER phase_classify "
@@ -97,17 +96,15 @@ class TestCheckpointsFollowTheirPhaseCall:
 
     def test_plan_checkpoint_follows_plan_call(self, leerie):
         src = _phases_src(leerie)
-        call = src.find(self.PHASE_CALL_FOR_KEY["plans_after_plan"])
+        call = call_at(src, *self.PHASE_CALL_FOR_KEY["plans_after_plan"])
         key = src.find('st.data["plans_after_plan"]')
-        assert call != -1, "_run_phases must call phase_plan"
         assert key != -1
         assert call < key
 
     def test_reconcile_checkpoint_follows_reconcile_call(self, leerie):
         src = _phases_src(leerie)
-        call = src.find(self.PHASE_CALL_FOR_KEY["plans_after_reconcile"])
+        call = call_at(src, *self.PHASE_CALL_FOR_KEY["plans_after_reconcile"])
         key = src.find('st.data["plans_after_reconcile"]')
-        assert call != -1, "_run_phases must call phase_reconcile"
         assert key != -1
         assert call < key
 
@@ -117,46 +114,40 @@ class TestCheckpointsFollowTheirPhaseCall:
         run that turns out to have work loses it."""
         src = _phases_src(leerie)
         key = src.find('st.data["plans_after_reconcile"]')
-        no_work = src.find("no_work_map = _detect_no_work(plans)")
+        no_work = call_at(src, "_detect_no_work", "plans")
         assert key != -1
-        assert no_work != -1, "_run_phases must call _detect_no_work(plans)"
         assert key < no_work
 
     def test_overlap_judge_checkpoint_follows_overlap_judge_call(self, leerie):
         src = _phases_src(leerie)
-        call = src.find(self.PHASE_CALL_FOR_KEY["plans_after_overlap_judge"])
+        call = call_at(
+            src, *self.PHASE_CALL_FOR_KEY["plans_after_overlap_judge"])
         key = src.find('st.data["plans_after_overlap_judge"]')
-        assert call != -1, "_run_phases must call phase_overlap_judge"
         assert key != -1
         assert call < key
 
     def test_adherence_gate_checkpoint_follows_adherence_gate_call(self, leerie):
         src = _phases_src(leerie)
-        call = src.find(self.PHASE_CALL_FOR_KEY["plans_after_adherence_gate"])
+        call = call_at(
+            src, *self.PHASE_CALL_FOR_KEY["plans_after_adherence_gate"])
         key = src.find('st.data["plans_after_adherence_gate"]')
-        assert call != -1, "_run_phases must call phase_adherence_gate"
         assert key != -1
         assert call < key
 
     def test_coverage_gate_checkpoint_follows_coverage_gate_call(self, leerie):
         src = _phases_src(leerie)
-        call = src.find(self.PHASE_CALL_FOR_KEY["plans_after_coverage_gate"])
+        call = call_at(
+            src, *self.PHASE_CALL_FOR_KEY["plans_after_coverage_gate"])
         key = src.find('st.data["plans_after_coverage_gate"]')
-        assert call != -1, "_run_phases must call phase_planning_coverage_gate"
         assert key != -1
         assert call < key
 
     def test_filters_checkpoint_follows_both_filters(self, leerie):
         src = _phases_src(leerie)
-        offtree = src.find("_filter_offtree_subtasks(plans, _repo_roots(st),")
-        satisfied = src.find(
-            "satisfied_no_work = await _filter_satisfied_subtasks("
-        )
+        offtree = call_at(src, "_filter_offtree_subtasks", "plans",
+                          "_repo_roots(st)")
+        satisfied = call_at(src, "_filter_satisfied_subtasks")
         key = src.find('st.data["plans_after_filters"]')
-        assert offtree != -1, "_run_phases must call _filter_offtree_subtasks"
-        assert satisfied != -1, (
-            "_run_phases must call _filter_satisfied_subtasks"
-        )
         assert key != -1
         assert offtree < satisfied < key
 
@@ -177,9 +168,8 @@ class TestCheckpointsFollowTheirPhaseCall:
     def test_filters_checkpoint_precedes_schedule(self, leerie):
         src = _phases_src(leerie)
         key = src.find('st.data["plans_after_filters"]')
-        sched = src.find("subtasks, waves = _schedule(\n                plans")
+        sched = call_at(src, "_schedule", "plans")
         assert key != -1
-        assert sched != -1, "_run_phases must call _schedule(plans)"
         assert key < sched
 
 

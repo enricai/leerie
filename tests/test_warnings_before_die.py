@@ -25,6 +25,8 @@ import re
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 # (function name, the log-prefix string it uses for its warnings)
 _PHASES = [
@@ -98,12 +100,12 @@ def test_integrate_wave_logs_crash_warnings_before_backing_out(leerie):
     back-out discards the merge. The crash block itself has no die()."""
     src = inspect.getsource(leerie.integrate_wave)
     log_at = src.index("for w in int_warnings")
-    back_out_at = src.index(
-        "await _back_out_unmerged(st, staging, sid, pre_sha, reason)")
+    back_out_at = call_at(src, "_back_out_unmerged", "st", "staging", "sid",
+                          "pre_sha", "reason")
     assert log_at < back_out_at
     crash_block = src[src.index("crash_cap = "):
                       src.index('if ires.get("status") == "resolved"')]
-    assert "die(" not in crash_block
+    assert not call_offsets(crash_block, "die")
     assert 'setdefault("blocked"' not in crash_block
 
 
@@ -114,7 +116,8 @@ def test_integrate_wave_records_blocked_before_die(leerie):
     the precondition failure is the die this pins."""
     src = inspect.getsource(leerie.integrate_wave)
     blocked_at = src.index('setdefault("blocked", {})[sid]')
-    die_at = src.index('die(f"integrate.sh precondition failure')
+    die_at = next(i for i in call_offsets(src, "die")
+                  if "integrate.sh precondition failure" in src[i:i + 60])
     assert blocked_at < die_at, (
         "integrate_wave: blocked[sid] must be recorded (and saved) before "
         "die()")
@@ -123,4 +126,4 @@ def test_integrate_wave_records_blocked_before_die(leerie):
 def test_die_exits_immediately(leerie):
     """The premise of the whole guard: anything after die() is dead code."""
     src = inspect.getsource(leerie.die)
-    assert "sys.exit(" in src
+    assert call_offsets(src, "sys.exit")

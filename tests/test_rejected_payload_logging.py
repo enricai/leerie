@@ -32,6 +32,8 @@ import json
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _rejection_event(text: str) -> dict:
     return {"type": "user", "message": {"content": [
@@ -192,9 +194,10 @@ def test_read_stream_latches_and_emits_the_payload(leerie):
     src = inspect.getsource(leerie._invoke)
     assert "last_structured_payload" in src
     assert '"StructuredOutput"' in src, "latch must key on the tool name"
-    assert "_format_payload_for_log(" in src
-    assert "_is_schema_rejection(" in src, "emit must be gated, not unconditional"
-    emit = src.index("_is_schema_rejection(")
+    assert call_offsets(src, "_format_payload_for_log")
+    assert call_offsets(src, "_is_schema_rejection"), (
+        "emit must be gated, not unconditional")
+    emit = call_at(src, "_is_schema_rejection")
     tail = src[emit:emit + 600]
     assert "last_structured_payload = None" in tail, (
         "the latch must be cleared after printing, or a later unrelated "

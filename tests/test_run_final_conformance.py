@@ -21,6 +21,7 @@ import pytest
 
 from tests.conftest import register_worker_transcript, relocate_into_run_repo
 from tests.conftest import per_repo
+from tests.source_calls import call_at, call_offsets
 
 
 @pytest.fixture(autouse=True)
@@ -904,14 +905,11 @@ def test_run_final_conformance_called_between_execute_and_finalize(leerie):
     moves the call, this test surfaces it as a real change."""
     import inspect
     src = inspect.getsource(leerie._run_phases)
-    exec_idx = src.find("await phase_execute(")
-    final_idx = src.find("await _run_final_conformance(")
+    exec_idx = call_at(src, "phase_execute")
+    final_idx = call_at(src, "_run_final_conformance")
     # The delivering path's finalize, the last: a run of several
     # repositories finalizes earlier, on a path that runs no conformance.
-    finalize_idx = src.rfind("await phase_finalize(")
-    assert exec_idx != -1, "phase_execute call missing"
-    assert final_idx != -1, "_run_final_conformance call missing"
-    assert finalize_idx != -1, "phase_finalize call missing"
+    finalize_idx = call_offsets(src, "phase_finalize")[-1]
     assert exec_idx < final_idx < finalize_idx, (
         "ordering broken: final conformance must run between execute "
         "and finalize")

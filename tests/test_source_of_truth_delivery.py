@@ -34,6 +34,9 @@ import textwrap
 
 import pytest
 
+from tests.source_calls import call_offsets
+
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -158,7 +161,7 @@ def test_no_consumer_falls_back_to_a_hardcoded_tier(leerie, fn_name):
     forward-looking guard against someone adding a default there later.
     """
     body = _consumer_source(leerie, fn_name)
-    assert "_effective_source_of_truth(st)" in body, (
+    assert call_offsets(body, "_effective_source_of_truth", "st"), (
         f"{fn_name} does not read the source-of-truth through the shared "
         "helper; a per-consumer read is how the two silently diverged")
     # NOTE: a double-quoted form of this pattern would be DEAD here —

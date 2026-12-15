@@ -34,6 +34,8 @@ import time
 
 import pytest
 
+from tests.source_calls import call_at
+
 
 # The measured envelope shape from a real drop (feat-005.log). subtype is
 # "success" on purpose — the classifier must NOT key on it.
@@ -261,8 +263,8 @@ def test_transport_checked_after_terminal_auth_in_claude_p(leerie):
     branch, so an expired session is never mistaken for a transport blip."""
     import inspect
     src = inspect.getsource(leerie.claude_p)
-    terminal_idx = src.index("_is_terminal_auth_failure(envelope)")
-    backoff_idx = src.index("_needs_backoff(envelope)")
+    terminal_idx = call_at(src, "_is_terminal_auth_failure", "envelope")
+    backoff_idx = call_at(src, "_needs_backoff", "envelope")
     assert terminal_idx < backoff_idx
 
 

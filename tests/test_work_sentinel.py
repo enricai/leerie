@@ -18,6 +18,7 @@ be testing the mock.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import subprocess
@@ -25,6 +26,8 @@ import subprocess
 import pytest
 
 from tests.conftest import run_git_repo_first
+from tests.source_calls import (
+    call_at, call_offsets, first_call, has_code, if_testing, source_tree)
 
 
 def _init(repo):
@@ -248,7 +251,7 @@ class TestWiring:
         """Per-phase, not once at the end: the point is to fire within one
         worker of the damage rather than after the whole planning spend."""
         src = inspect.getsource(leerie._run_phases)
-        n = src.count("_assert_repo_unchanged(st,")
+        n = len(call_offsets(src, "_assert_repo_unchanged", "st"))
         assert n >= 6, (
             f"only {n} sentinel checks in _run_phases; every planning phase "
             "checkpoint should be followed by one")
@@ -258,7 +261,7 @@ class TestWiring:
         whatever the classifier did."""
         src = inspect.getsource(leerie._run_phases)
         i_base = src.index('"repo_state_before_planning"')
-        i_classify = src.index("await phase_classify(")
+        i_classify = call_at(src, "phase_classify")
         assert i_base < i_classify
 
     def test_baseline_is_not_recaptured_on_resume(self, leerie):
@@ -266,13 +269,18 @@ class TestWiring:
         tree. Re-snapshotting would launder a modification made by an earlier
         planning pass into the new baseline."""
         src = inspect.getsource(leerie._run_phases)
+        tree = source_tree(src)
         # Each repository's own record holds its baseline (one per alias in a
         # run of several), each guarded on its own absence.
-        loop = src.index("for alias in _repo_aliases():\n"
-                         "            with _bound_repo(alias):\n"
-                         "                record = _repo_record(st.data)\n")
-        assert src.index('if "repo_state_before_planning" not in record:',
-                         loop) - loop < 200
+        guard = if_testing(
+            tree, '"repo_state_before_planning" not in record')
+        assert any(
+            has_code(loop.iter, "_repo_aliases()")
+            and has_code(loop, "record = _repo_record(st.data)")
+            and any(has_code(w.items[0].context_expr, "_bound_repo(alias)")
+                    and guard in w.body
+                    for w in loop.body if isinstance(w, ast.With))
+            for loop in ast.walk(tree) if isinstance(loop, ast.For))
 
 
 # ---------------------------------------------------------------------------
@@ -382,7 +390,7 @@ class TestExecuteWiring:
 
     def test_phase_execute_checks_the_checkout(self, leerie):
         src = inspect.getsource(leerie.phase_execute)
-        assert "_assert_repo_unchanged(" in src, (
+        assert call_offsets(src, "_assert_repo_unchanged"), (
             "phase_execute never verifies the checkout; the execute phase is "
             "where the measured escape occurred")
 
@@ -391,9 +399,8 @@ class TestExecuteWiring:
         see TestPorcelainOnlyMode. Only --stop-on-repo-change widens it, since
         that operator asked to halt on commits too."""
         src = inspect.getsource(leerie.phase_execute)
-        i = src.index("_assert_repo_unchanged(")
-        assert ("porcelain_only=_execute_check_porcelain_only(st)"
-                in src[i:i + 200])
+        assert first_call(src, "_assert_repo_unchanged",
+                          porcelain_only="_execute_check_porcelain_only(st)")
 
     def test_it_runs_per_wave_inside_the_loop(self, leerie):
         """Per wave, so it fires within one wave of the damage rather than
@@ -401,7 +408,7 @@ class TestExecuteWiring:
         wave loop header in source order."""
         src = inspect.getsource(leerie.phase_execute)
         i_loop = src.index("for wi in range(start, len(waves))")
-        i_check = src.index("_assert_repo_unchanged(")
+        i_check = call_at(src, "_assert_repo_unchanged")
         assert i_loop < i_check
 
     def test_it_precedes_the_wave_die_paths(self, leerie):
@@ -409,6 +416,6 @@ class TestExecuteWiring:
         after those, the wave that tampered would frequently exit without
         ever being checked."""
         src = inspect.getsource(leerie.phase_execute)
-        i_check = src.index("_assert_repo_unchanged(")
+        i_check = call_at(src, "_assert_repo_unchanged")
         i_marker = src.index("marker_err = await _scan_conflict_markers")
         assert i_check < i_marker

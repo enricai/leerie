@@ -23,9 +23,10 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
-import re
 
 import pytest
+
+from tests.source_calls import call_at, call_offsets, first_call
 
 
 # The measured live host values these tests are calibrated against.
@@ -504,7 +505,7 @@ def test_invoke_admitted_releases_the_reservation_on_every_exit_path(leerie):
     until ~570 lines in, after `asyncio.create_subprocess_exec` (which this
     repo has seen raise), so a setup failure would strand the token."""
     src = inspect.getsource(leerie._invoke_admitted)
-    assert "_await_worker_memory_admission(" in src
+    assert call_offsets(src, "_await_worker_memory_admission")
     # It must be handed the per-worker demand estimate rather than left to
     # the bare build-peak fallback: N14-16 showed that constant understates
     # a repo declaring its own Node heap, and an un-threaded estimate makes
@@ -515,20 +516,20 @@ def test_invoke_admitted_releases_the_reservation_on_every_exit_path(leerie):
     # is satisfied by the signature line and passes even when the argument
     # is dropped from the call — i.e. it pins nothing, which is exactly the
     # regression it is supposed to catch.
-    assert re.search(
-        r"_await_worker_memory_admission\(\s*worker_demand_estimate_bytes",
-        src), (
+    assert first_call(src, "_await_worker_memory_admission",
+                      "worker_demand_estimate_bytes"), (
         "the demand estimate must be PASSED to the gate, not merely accepted "
         "as a parameter")
     assert "try:" in src and "finally:" in src
-    assert "_release_worker_memory_admission(" in src, (
+    assert call_offsets(src, "_release_worker_memory_admission"), (
         "the wrapper no longer releases the reservation — every admitted "
         "worker would hold one until the ramp backstop expires, and enough "
         "of them stall the run outright")
     i_try = src.index("try:")
-    i_release = src.index("_release_worker_memory_admission(")
+    i_release = call_at(src, "_release_worker_memory_admission")
     assert i_try < i_release, "release must be in the finally, not before it"
-    assert "await _invoke(" in src, "wrapper must delegate to the real body"
+    assert call_offsets(src, "_invoke"), (
+        "wrapper must delegate to the real body")
     # The body itself must not re-acquire the concern.
     body = inspect.getsource(leerie._invoke)
     assert "_await_worker_memory_admission" not in body
@@ -608,7 +609,7 @@ def test_claude_p_spawns_through_the_admitted_wrapper(leerie):
     `inspect.getsource(leerie._invoke)` and 23 monkeypatch it, and the
     wrapper delegating through the module global preserves both."""
     src = inspect.getsource(leerie.claude_p)
-    assert "_invoke_admitted(" in src
+    assert call_offsets(src, "_invoke_admitted")
     assert "max_parallel=" in src
 
 

@@ -23,6 +23,7 @@ import pytest
 
 from tests.stub_helpers import _d1_covered, _delivery_tree, _judge_verdict
 from tests.conftest import run_git_out  # noqa: E402
+from tests.source_calls import call_offsets
 
 MODELS = {"classifier": "sonnet", "delivery_judge": "sonnet",
           "task_coverage_judge": "sonnet"}
@@ -375,7 +376,7 @@ class TestPhaseClassify:
     def test_gate_passes_the_original_task_and_the_note_apart(self, leerie):
         import inspect
         src = inspect.getsource(leerie.phase_classification_gate)
-        assert "await phase_classify(task, st," in src
+        assert call_offsets(src, "phase_classify", "task", "st")
         assert "review_note=review_note" in src
 
 

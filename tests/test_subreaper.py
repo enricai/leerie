@@ -27,6 +27,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import call_offsets
+
+
 linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="prctl(PR_SET_CHILD_SUBREAPER) and PID-reparenting are Linux-only.",
@@ -119,7 +122,7 @@ def test_reaper_is_wired_into_orchestrate(leerie):
     import inspect
 
     src = inspect.getsource(leerie._orchestrate)
-    assert "_zombie_reaper()" in src, (
+    assert call_offsets(src, "_zombie_reaper"), (
         "_orchestrate() must spawn _zombie_reaper() as a background task")
     assert "reaper_task = asyncio.create_task" in src, (
         "reaper task must be created as a background task")
@@ -133,7 +136,7 @@ def test_main_installs_subreaper(leerie):
     import inspect
 
     src = inspect.getsource(leerie.main)
-    assert "_become_subreaper()" in src, (
+    assert call_offsets(src, "_become_subreaper"), (
         "main() must call _become_subreaper() early, before _orchestrate()")
 
 

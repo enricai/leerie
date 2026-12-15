@@ -24,6 +24,8 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 # --- fixtures reproducing the measured run 1178f696 shape ------------------ #
 
@@ -225,16 +227,17 @@ class TestCallSiteWiring:
         return inspect.getsource(leerie.phase_reconcile)
 
     def test_called_from_phase_reconcile(self, leerie):
-        assert "_demote_unresolvable_with_external_twin(" in self._src(leerie)
+        assert call_offsets(self._src(leerie),
+                            "_demote_unresolvable_with_external_twin")
 
     def test_runs_after_prune_and_before_the_die(self, leerie):
         """Placement IS the safety property: after the reconciler's verdict
         (so it cannot preempt a resolution), before `_check_unresolvable`
         (so it can still prevent the die)."""
         src = self._src(leerie)
-        prune = src.index("_prune_dead_subtasks(")
-        demote = src.index("_demote_unresolvable_with_external_twin(")
-        die = src.index("_check_unresolvable(output)")
+        prune = call_at(src, "_prune_dead_subtasks")
+        demote = call_at(src, "_demote_unresolvable_with_external_twin")
+        die = call_at(src, "_check_unresolvable", "output")
         assert prune < demote < die
 
     def test_narrows_the_unresolvable_list(self, leerie):
@@ -248,7 +251,7 @@ class TestCallSiteWiring:
         """The rescued entry must reach plan.json's `preconditions`, which
         `_write_plan` reads from state."""
         src = self._src(leerie)
-        assert "_collect_external_preconditions(plans)" in src
+        assert call_offsets(src, "_collect_external_preconditions", "plans")
 
     def test_state_key_is_declared(self, leerie):
         assert "external_twin_demotions" in leerie.STATE_FIELDS

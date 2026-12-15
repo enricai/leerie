@@ -12,6 +12,8 @@ import json
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _state(leerie, tmp_path, recipe, run_id="test-provision-gate-aaa"):
     leerie_root = tmp_path / ".leerie"
@@ -46,17 +48,17 @@ class TestWiring:
 
     def test_uses_run_checked_loop(self, leerie):
         src = inspect.getsource(leerie.phase_provision_gate)
-        assert "_run_checked_loop(" in src
+        assert call_offsets(src, "_run_checked_loop")
 
     def test_dies_on_failure(self, leerie):
         src = inspect.getsource(leerie.phase_provision_gate)
-        assert "die(" in src
+        assert call_offsets(src, "die")
 
     def test_called_after_provision_in_run_phases(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        assert "await phase_provision_gate(" in src
-        i_prov = src.index("await phase_provision(")
-        i_gate = src.index("await phase_provision_gate(")
+        assert call_offsets(src, "phase_provision_gate")
+        i_prov = call_at(src, "phase_provision")
+        i_gate = call_at(src, "phase_provision_gate")
         assert i_prov < i_gate
 
 

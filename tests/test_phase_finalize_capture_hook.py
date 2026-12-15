@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import inspect
 
+from tests.source_calls import call_at, call_offsets
+
 
 def test_phase_finalize_calls_capture_repo_deps(leerie):
     """phase_finalize must call capture_repo_deps with Path(st.repo_root) and st.
@@ -18,7 +20,7 @@ def test_phase_finalize_calls_capture_repo_deps(leerie):
     If this assertion fails, the DESIGN §6½ finalize hook has been dropped
     or renamed — auto-capture of repo deps will silently stop firing."""
     src = inspect.getsource(leerie.phase_finalize)
-    assert "capture_repo_deps(" in src, (
+    assert call_offsets(src, "capture_repo_deps"), (
         "phase_finalize must invoke capture_repo_deps(). "
         "The call was removed or renamed — DESIGN §6½ capture-and-bake "
         "at finalize will silently stop firing."
@@ -49,7 +51,7 @@ def test_phase_finalize_capture_is_nonfatal(leerie):
     )
     # The try: must precede capture_repo_deps( so the call is inside the guard.
     try_pos = src.index("try:")
-    call_pos = src.index("capture_repo_deps(")
+    call_pos = call_at(src, "capture_repo_deps")
     assert try_pos < call_pos, (
         "the try: block must appear before capture_repo_deps() in "
         "phase_finalize so the call is actually inside the guard."

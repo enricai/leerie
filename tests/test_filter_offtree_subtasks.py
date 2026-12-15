@@ -14,6 +14,8 @@ import inspect as inspect_mod
 
 import pytest
 
+from tests.source_calls import call_at
+
 
 def _roots(leerie, repo_root):
     return {leerie._repo_alias(): repo_root}
@@ -374,7 +376,7 @@ def test_run_phases_gates_before_the_soft_drops(leerie):
     src = inspect_mod.getsource(leerie._run_phases)
     gate = src.index('"before scheduling")')
     assert gate < src.index('if "plans_after_filters" not in st.data:')
-    assert gate < src.index("_filter_offtree_subtasks(")
+    assert gate < call_at(src, "_filter_offtree_subtasks")
 
 
 # ---------------------------------------------------------------------------

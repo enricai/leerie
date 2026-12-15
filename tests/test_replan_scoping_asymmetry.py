@@ -26,6 +26,8 @@ import ast
 import inspect
 import textwrap
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _phase_plan_kwargs(fn) -> list[set[str]]:
     """Keyword names on every `phase_plan(...)` call inside `fn`.
@@ -68,7 +70,7 @@ class TestTheReasonIsRecorded:
 
     def test_the_call_site_explains_why(self, leerie):
         src = inspect.getsource(leerie.phase_adherence_gate)
-        i = src.index("cur_plans[0] = await phase_plan(")
+        i = call_at(src, "phase_plan")
         window = src[max(0, i - 1400):i]
         assert "_replan_domain_closure" in window, (
             "the comment must name the mechanism it is declining to use, so "
@@ -80,7 +82,7 @@ class TestTheReasonIsRecorded:
     def test_the_comment_is_adjacent_to_the_call(self, leerie):
         """Recorded 1400 chars above the call, not in a distant docstring."""
         src = inspect.getsource(leerie.phase_adherence_gate)
-        i = src.index("cur_plans[0] = await phase_plan(")
+        i = call_at(src, "phase_plan")
         assert "No `domains=` here" in src[max(0, i - 1400):i]
 
 
@@ -117,5 +119,5 @@ class TestAntiVacuity:
 
     def test_replan_domain_closure_exists_and_is_used(self, leerie):
         assert callable(leerie._replan_domain_closure)
-        assert "_replan_domain_closure(" in inspect.getsource(
-            leerie.phase_overlap_judge)
+        assert call_offsets(inspect.getsource(
+            leerie.phase_overlap_judge), "_replan_domain_closure")

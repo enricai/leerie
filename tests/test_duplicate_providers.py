@@ -26,6 +26,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
+
 _CORPUS = (Path(__file__).resolve().parent
            / "fixtures" / "wiring_repair_corpus" / "corpus.json")
 
@@ -431,7 +434,7 @@ class TestWiring:
         the paths on which the judge never runs.
         """
         src = inspect.getsource(leerie.phase_overlap_judge)
-        call = src.index("check_duplicate_providers(")
+        call = call_at(src, "check_duplicate_providers")
         for marker in ('st.data.get("skip_overlap_judge")',
                        "contributing_domains) < 2",
                        "total_subtasks < 2"):
@@ -443,7 +446,7 @@ class TestWiring:
         """Shipped advisory pending confirmation across live runs (DESIGN §5).
         Promoting it to a `die()` is a deliberate follow-up, not a drive-by."""
         src = inspect.getsource(leerie.phase_overlap_judge)
-        after = src[src.index("check_duplicate_providers("):]
+        after = src[call_at(src, "check_duplicate_providers"):]
         window = after[:400]
-        assert "die(" not in window
-        assert "log(" in window
+        assert not call_offsets(window, "die")
+        assert call_offsets(window, "log")

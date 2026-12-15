@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import run_git_at  # noqa: E402
+from tests.source_calls import call_at, call_offsets
 
 pytestmark = pytest.mark.real_planning_worktree
 
@@ -356,9 +357,9 @@ def test_setup_run_records_base_sha_through_phase_execute_code(leerie, env):
     cut = _git(leerie._run_repo_path(st.run_dir), "rev-parse", f"leerie/runs/{RUN_ID}")
     assert cut == _git(repo, "rev-parse", "main")
     src = Path(leerie.__file__).read_text()
-    i = src.index('    proc = await _run_script("setup-run.sh"')
+    i = call_at(src, "_run_script", "'setup-run.sh'")
     seg = src[i:i + 1500]
-    assert 'st.repo_set("base_sha", cut.stdout.strip())' in seg
+    assert call_offsets(seg, "st.repo_set", "'base_sha'", "cut.stdout.strip()")
 
 
 # ------------------------------------------------ base_sha, not the name

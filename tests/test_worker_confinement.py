@@ -16,6 +16,7 @@ import pytest
 
 from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_out  # noqa: E402
+from tests.source_calls import call_at
 
 RUN_ID = "i5confine000"
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -580,8 +581,9 @@ def test_invoke_spawns_through_the_shim():
     body = src[src.index("async def _invoke(cmd"):]
     body = body[:body.index("\nasync def ") if "\nasync def " in body
                 else len(body)]
-    spawn = body.index("asyncio.create_subprocess_exec(")
-    assert body.index("_confined_argv(grants, list(cmd), cli=True,") < spawn
+    spawn = call_at(body, "asyncio.create_subprocess_exec")
+    assert call_at(body, "_confined_argv", "grants", "list(cmd)",
+                   cli="True") < spawn
 
 
 def test_only_the_host_seam_runs_unconfined():

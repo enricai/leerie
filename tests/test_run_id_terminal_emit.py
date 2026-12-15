@@ -25,6 +25,8 @@ import textwrap
 
 import pytest
 
+from tests.source_calls import call_offsets
+
 
 @pytest.fixture(autouse=True)
 def _reset_current_run_id(leerie):
@@ -73,7 +75,7 @@ def test_die_uses_the_most_recently_constructed_state(leerie, tmp_path, capsys):
 
 def test_state_init_calls_the_run_id_setter(leerie):
     src = textwrap.dedent(inspect.getsource(leerie.State.__init__))
-    assert "_set_current_run_id(run_id)" in src, (
+    assert call_offsets(src, "_set_current_run_id", "run_id"), (
         "State.__init__ must call _set_current_run_id(run_id) so die() "
         "(and any other module-scope caller) can announce the run id on "
         "every terminal exit path"
@@ -135,7 +137,7 @@ def test_run_id_log_call_still_exists_unconditionally():
 
     repo_root = pathlib.Path(__file__).resolve().parent.parent
     src = (repo_root / "orchestrator" / "leerie.py").read_text()
-    assert 'log(f"run id: {st.run_id}")' in src
+    assert call_offsets(src, "log", "f'run id: {st.run_id}'")
 
 
 def test_resume_into_execution_announces_the_run_id(tmp_path, capsys,

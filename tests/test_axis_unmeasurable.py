@@ -27,6 +27,7 @@ import io
 import ast
 
 import pytest
+from tests.source_calls import call_offsets
 from tests.source_strip import code_only as _code_only   # single owner; see that module
 
 
@@ -84,9 +85,9 @@ def test_measure_blt_classifies_on_full_output_not_the_display_summary(leerie):
     truncated summary would miss it exactly when the output is long.
     """
     src = _code_only(inspect.getsource(leerie._measure_blt))
-    assert "_axis_unmeasurable(full, ran)" in src, (
+    assert call_offsets(src, "_axis_unmeasurable", "full", "ran"), (
         "classification must read the full output, not `summary`:\n" + src)
-    assert "_axis_unmeasurable(summary" not in src
+    assert not call_offsets(src, "_axis_unmeasurable", "summary")
 
 
 class TestConformanceCleanReadsMeasured:

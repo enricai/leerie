@@ -29,11 +29,13 @@ silently reverted.
 """
 from __future__ import annotations
 
+import ast
 import inspect
 import subprocess
 from pathlib import Path
 
 from tests.conftest import _run, run_git_repo_first
+from tests.source_calls import call_at, call_offsets, call_sites, if_testing
 
 
 _CAPS = {"max_parallel": 4, "max_total_workers": 999}
@@ -203,55 +205,57 @@ class TestSettleWiring:
         # leaves its tree clean*).
         start = src.find("if commit_err")
         assert start != -1, "the no-commits branch is missing"
-        end = src.find("check_diff_scope(", start)
-        assert end != -1
+        end = call_at(src, "check_diff_scope", start=start)
         return src[start:end]
 
     def test_no_commits_branch_never_asks_the_head_probe(self, leerie):
         region = self._no_commits_region(
             inspect.getsource(leerie._settle_subtask))
-        assert "_probe_criteria_satisfied_on_head(" not in region
+        assert not call_offsets(region, "_probe_criteria_satisfied_on_head")
 
     def test_no_commits_branch_routes_the_rest_through_the_evidence_settle(
             self, leerie):
         region = self._no_commits_region(
             inspect.getsource(leerie._settle_subtask))
-        gate = region.find("if _verification_only(subtask):")
-        settle = region.find("_settle_nothing_to_change(")
-        block = region.find("return _block_unbacked_claim(", settle)
-        assert -1 < gate < settle < block
+        gate = call_at(region, "_verification_only", "subtask")
+        settle = call_at(region, "_settle_nothing_to_change")
+        block = call_at(region, "_block_unbacked_claim", start=settle)
+        assert gate < settle < block
+        assert if_testing(leerie._settle_subtask,
+                          "_verification_only(subtask)")
+        assert {type(c.stmt) for c in call_sites(
+            leerie._settle_subtask, "_block_unbacked_claim")} == {ast.Return}
 
     def test_the_evidence_settle_checks_in_order(self, leerie):
         """Sibling precondition first (free, mechanical), execution next,
         the probe last: the probe is never asked when either fails."""
         src = inspect.getsource(leerie._settle_nothing_to_change)
-        order = [src.find(s) for s in ("_sibling_deliveries(",
-                                       "_settle_by_execution(",
-                                       "_probe_criteria_satisfied_on_head(",
-                                       "_settle_already_satisfied(")]
-        assert -1 not in order and order == sorted(order)
+        order = [call_at(src, name) for name in (
+            "_sibling_deliveries", "_settle_by_execution",
+            "_probe_criteria_satisfied_on_head",
+            "_settle_already_satisfied")]
+        assert order == sorted(order)
 
     def test_no_commits_branch_executes_only_verification_only(self, leerie):
         region = self._no_commits_region(
             inspect.getsource(leerie._settle_subtask))
-        gate = region.find("if _verification_only(subtask):")
-        call = region.find("_settle_by_execution(")
-        assert gate != -1 and call != -1 and gate < call
+        gate = call_at(region, "_verification_only", "subtask")
+        call = call_at(region, "_settle_by_execution")
+        assert gate < call
 
     def test_the_head_probe_survives_only_before_the_implementer(self,
                                                                  leerie):
         """One call site remains: the pre-spawn probe, which precedes the
         first `_run_implementer` call."""
         src = inspect.getsource(leerie._settle_subtask)
-        calls = [i for i in range(len(src))
-                 if src.startswith("_probe_criteria_satisfied_on_head(", i)]
+        calls = call_offsets(src, "_probe_criteria_satisfied_on_head")
         assert len(calls) == 1
-        assert calls[0] < src.find("await _run_implementer(")
+        assert calls[0] < call_at(src, "_run_implementer")
 
     def test_execution_settle_goes_through_the_shared_helper(self, leerie):
         region = self._no_commits_region(
             inspect.getsource(leerie._settle_subtask))
-        assert "_settle_already_satisfied(" in region
+        assert call_offsets(region, "_settle_already_satisfied")
         assert '"reason": "settled_by_execution"' in region
 
     @staticmethod

@@ -34,6 +34,9 @@ import math
 import statistics
 from pathlib import Path
 
+from tests.source_calls import assigned_to, call_offsets
+
+
 FIXTURE = Path(__file__).parent / "fixtures" / "worker_duration" / "sample_calls.ndjson"
 
 
@@ -338,7 +341,8 @@ class TestResolveWorkerTimeout:
         """
         import inspect
         src = inspect.getsource(leerie.main)
-        assert 'caps["worker_timeout_sec"] = resolve_worker_timeout_sec(' in src, (
+        assert "caps['worker_timeout_sec']" in assigned_to(
+                src, "resolve_worker_timeout_sec"), (
             "the --worker-timeout resolution never reaches caps, so the flag "
             "is documented but inert")
         assert "args.worker_timeout" in src
@@ -352,8 +356,8 @@ class TestResolveWorkerTimeout:
         # explicitness assignment from main() leaves the two assertions above
         # passing, because `args.worker_timeout` also appears on the value
         # line. main() was the ONE caps site with no such guard.
-        assert ('caps["worker_timeout_explicit"] = '
-                "resolve_worker_timeout_explicit(") in src, (
+        assert "caps['worker_timeout_explicit']" in assigned_to(
+                src, "resolve_worker_timeout_explicit"), (
             "main() resolves the timeout value but not its explicitness, so "
             "the table bypass never fires and an explicit --worker-timeout "
             "is a silent no-op on the primary CLI path")
@@ -375,7 +379,8 @@ class TestResolveWorkerTimeout:
     def test_claude_p_uses_the_resolver_not_the_raw_cap(self, leerie):
         """Wiring pin: the table is inert unless the spawn path consults it."""
         src = inspect.getsource(leerie.claude_p)
-        assert "resolve_worker_timeout(schema_key, caps)" in src
+        assert call_offsets(src, "resolve_worker_timeout", "schema_key",
+                            "caps")
         assert 'timeout = caps["worker_timeout_sec"]' not in src
 
 
@@ -409,7 +414,7 @@ class TestOverrideReachesEveryConsumer:
     def test_orchestrate_passes_the_resolved_cap_to_the_proxy(self, leerie):
         import inspect
         src = inspect.getsource(leerie._orchestrate)
-        assert '_StrictOutputProxy(' in src
+        assert call_offsets(src, "_StrictOutputProxy")
         assert 'caps.get("worker_timeout_sec"' in src, (
             "the proxy is constructed without the resolved ceiling")
 
@@ -426,9 +431,10 @@ class TestOverrideReachesEveryConsumer:
             # run_rebaser/run_recapture_deps delegate the resolution to the
             # shared _resolve_host_seam_settings helper rather than inlining
             # it, so check whichever source actually contains the call.
-            combined = src if "_resolve_host_seam_settings(" not in src \
-                else src + seam_src
-            assert "resolve_worker_timeout_sec(" in combined, (
+            combined = src + (
+                seam_src if call_offsets(src, "_resolve_host_seam_settings")
+                else "")
+            assert call_offsets(combined, "resolve_worker_timeout_sec"), (
                 f"{fn.__name__} never resolves the global worker timeout, so "
                 "LEERIE_WORKER_TIMEOUT and leerie.toml are inert there")
             assert "worker_timeout_explicit" in combined, (

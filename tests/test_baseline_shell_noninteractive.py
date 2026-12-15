@@ -21,6 +21,7 @@ import sys
 import types
 
 from tests.conftest import measure_run_dir
+from tests.source_calls import call_offsets
 
 
 # --- source-coupling: the call site itself -------------------------------
@@ -39,7 +40,7 @@ def test_capture_baseline_uses_non_login_shell(leerie):
         "/etc/profile, which discards the Docker-image-ENV PATH mise "
         "needs to stay resolvable."
     )
-    assert "_blt_shell_argv(cmd, forbidden)" in src and (
+    assert call_offsets(src, "_blt_shell_argv", "cmd", "forbidden") and (
         '["bash", "-c", cmd]' in inspect.getsource(leerie._blt_shell_argv)), (
         "_measure_blt must invoke commands via "
         '["bash", "-c", cmd] (built by _blt_shell_argv), matching every '

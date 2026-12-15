@@ -25,6 +25,8 @@ import json
 
 import pytest
 
+from tests.source_calls import call_offsets
+
 
 # The runs these helpers make stand for runs of the leerie under test, so
 # they carry its run layout; a run of another layout lists as `other-leerie`
@@ -175,7 +177,8 @@ def test_resume_caller_opts_into_the_filter(leerie):
     The other two call sites (--report, --phase) must NOT."""
     import inspect
     src = inspect.getsource(leerie.main)
-    assert "resolve_run_id(leerie_root, args.run_id, resumable_only=True)" in src
+    assert call_offsets(src, "resolve_run_id", "leerie_root", "args.run_id",
+                        resumable_only="True")
 
 
 def test_fixtures_are_valid_run_json(leerie, tmp_path):

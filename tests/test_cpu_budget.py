@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import _run
+from tests.source_calls import call_at
 
 REPO = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO / "orchestrator" / "leerie.py"
@@ -959,10 +960,10 @@ def test_an_entry_names_the_host_wide_ledger(leerie, tmp_path, monkeypatch):
     assert leerie._host_shared_dir(_St()) / leerie._CPU_LEDGER_DIRNAME == \
         tmp_path / "state" / ".host" / "cpu-ledger"
     src = LEERIE_PY.read_text()
-    entry = src.index("    _require_confinement(st.run_dir, leerie_root, "
-                      "config_root)\n")
-    conf = src.index("    _configure_cpu_ledger(_host_shared_dir(st) / "
-                     "_CPU_LEDGER_DIRNAME)\n")
+    entry = call_at(src, "_require_confinement", "st.run_dir", "leerie_root",
+                    "config_root")
+    conf = call_at(src, "_configure_cpu_ledger",
+                   "_host_shared_dir(st) / _CPU_LEDGER_DIRNAME")
     assert conf < entry and "def main" in src[:conf]
 
 

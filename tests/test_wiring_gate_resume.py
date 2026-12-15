@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.source_calls import call_at
 from tests.test_resume_planning_reentry import (
     _args, _caps, _drive, _make_state, _plan, _stub_common, _subtask,
     run_dirs,  # noqa: F401  — pytest fixture, imported for use
@@ -115,7 +116,7 @@ def test_gate_call_is_not_nested_in_the_plan_snapshot_branch(leerie):
         "audit key, which is written only when the gate passes")
     snap_branch = src.index('if "plan_snapshot" not in st.data:')
     gate_guard = src.index(guard)
-    gate_call = src.index("await phase_wiring_gate(")
+    gate_call = call_at(src, "phase_wiring_gate")
     assert snap_branch < gate_guard < gate_call, (
         "phase_wiring_gate must be invoked from its own wiring_gate-keyed "
         "guard after the plan_snapshot branch, not from inside it")

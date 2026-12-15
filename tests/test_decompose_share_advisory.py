@@ -19,6 +19,8 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 class _St:
     """Minimal State stand-in: the advisory only reads/writes `data` and
@@ -126,8 +128,8 @@ def test_wired_into_phase_plan(leerie):
     and it must run AFTER the expansion loop — before it, the denominator
     excludes the decomposition spend it is measuring."""
     src = inspect.getsource(leerie.phase_plan)
-    assert "_warn_decomposition_share(st, caps)" in src
-    i_expand = src.index("_recursive_decompose(")
+    assert call_offsets(src, "_warn_decomposition_share", "st", "caps")
+    i_expand = call_at(src, "_recursive_decompose")
     i_warn = src.index("_warn_decomposition_share")
     assert i_expand < i_warn, (
         "the advisory must run after expansion, or it measures a "

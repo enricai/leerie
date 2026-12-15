@@ -54,6 +54,7 @@ from types import SimpleNamespace
 
 import pytest
 from tests.conftest import fake_run_dir, fake_state_root
+from tests.source_calls import call_at
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -582,7 +583,7 @@ def test_call_site_passes_the_resolved_classifier_model():
     """A defaulted parameter nothing passes is an inert knob — the shape
     tests/test_no_dead_resolutions.py exists for."""
     src = LEERIE_PY.read_text()
-    start = src.index("await preflight(")
+    start = call_at(src, "preflight")
     # Balanced-paren scan: the call contains nested calls
     # (getattr(args, "no_push", False)), so stopping at the first ")"
     # truncates mid-argument and the assertion fails against correct code.

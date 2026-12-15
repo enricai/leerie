@@ -21,6 +21,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "orchestrator"))
 import leerie  # noqa: E402
 
+from tests.source_calls import call_at, call_offsets, raises
+
 
 # Measured: arm C, leerie's real strict proxy, plain `sonnet`.
 OVERFLOW = {
@@ -126,8 +128,8 @@ class TestWiring:
 
     def test_claude_p_raises_before_the_retry_loop(self):
         src = inspect.getsource(leerie.claude_p)
-        assert "_is_context_overflow(envelope)" in src
-        assert "raise ContextOverflow(" in src
+        assert call_offsets(src, "_is_context_overflow", "envelope")
+        assert raises(src, "ContextOverflow")
         # Must precede the generic 2-attempt failure, or the retry happens
         # anyway and the operator still sees a schema-failure message.
         assert (src.index("_is_context_overflow")
@@ -169,10 +171,10 @@ class TestWiring:
         src = inspect.getsource(leerie.main)
         arm = src.split("except ContextOverflow as e:", 1)[1] \
                  .split("\n    except ", 1)[0]
-        assert "_best_effort_capture_deps(" in arm, (
+        assert call_offsets(arm, "_best_effort_capture_deps"), (
             "the ContextOverflow arm skips the best-effort dep capture its "
             "sibling terminating arms all perform")
         # The capture must precede the exit_code assignment; an escape past an
         # unguarded call skips it. The ordering *is* the property under test.
-        assert (arm.index("_best_effort_capture_deps(")
+        assert (call_at(arm, "_best_effort_capture_deps")
                 < arm.index("exit_code ="))

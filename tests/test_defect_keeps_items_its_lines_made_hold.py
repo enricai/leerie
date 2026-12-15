@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from tests.source_calls import has_code
 from tests.test_defect_standing_from_shipped_tree import _reported
 from tests.test_introduced_defect_carries_its_fix import _entry
 from tests.test_redecided_defects_are_redriven import (
@@ -269,6 +270,7 @@ def test_the_drive_and_rollback_paths_wire_the_rule(leerie):
     assert "key in rec[\"defects_driven\"] or key in conflicted" in src
     assert 'ge_.get("handed_defect_keeps") or {}, flipped_by)' in src
     verdict = inspect.getsource(leerie._redrive_group_verdict)
-    assert ("_redrive_defect_keeps(live),\n                "
-            "_ratchet_flipped_samples(rat, _ratchet_watch(st)))") in verdict
+    assert has_code(verdict, """dvp = _redrive_defect_probe_pairs(
+        _redrive_defect_keeps(live),
+        _ratchet_flipped_samples(rat, _ratchet_watch(st)))""")
     assert ('if n.get("key") not in conflicted_defects],') in verdict

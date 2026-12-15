@@ -14,6 +14,7 @@ fine. What it must not be is invisible.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import json
@@ -21,6 +22,7 @@ import subprocess
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets, has_code, source_tree
 from tests.test_oom_naming import env  # noqa: F401  (pytest fixture)
 
 
@@ -49,26 +51,29 @@ def _conformance_write_sites(leerie) -> list[str]:
     deliberately different meanings, and a test that cannot tell them apart
     pins neither.
     """
-    src = inspect.getsource(leerie)
-    marker = '_sid_record(st, sid).setdefault("conformance", {})[sid] = {'
+    target = '_sid_record(st, sid).setdefault("conformance", {})[sid]'
     out = []
-    for chunk in src.split(marker)[1:]:
-        # Bounded SEMANTICALLY, at the `st.save()` that closes each block,
-        # rather than by a character count. A fixed window was tried twice
-        # and truncated mid-statement both times — reporting a key as
-        # missing when it was simply past the cutoff, which is a guard that
-        # fails on correct code.
-        end = chunk.find("st.save()")
-        body = chunk[:end + len("st.save()")] if end != -1 else chunk
+    for fn in source_tree(leerie).body:
+        writes = [n for n in ast.walk(fn) if isinstance(n, ast.Assign)
+                  and has_code(n.targets[0], target)]
+        if not writes:
+            continue
         # Comments are STRIPPED before scanning. Both bodies carry comments
         # that name `unreviewed_subtasks` while explaining why one of them
         # must not touch it, so a raw substring scan matches the prose
         # describing the thing it forbids and the negative assertions below
         # fail on correct code. Same trap the zombie-reaper guard documents
         # (it strips its docstring via `ast` for the identical reason).
-        code = "\n".join(ln for ln in body.splitlines()
-                         if not ln.strip().startswith("#"))
-        out.append(code)
+        lines = inspect.getsource(getattr(leerie, fn.name)).splitlines(True)
+        for write in writes:
+            # Bounded SEMANTICALLY, at the `st.save()` that closes each
+            # block, rather than by a character count. A fixed window was
+            # tried twice and truncated mid-statement both times — reporting
+            # a key as missing when it was simply past the cutoff, which is
+            # a guard that fails on correct code.
+            body = "".join(ln for ln in lines[write.lineno - fn.lineno:]
+                           if not ln.strip().startswith("#"))
+            out.append(body[:call_at(body, "st.save")])
     return out
 
 
@@ -144,7 +149,7 @@ def test_a_later_successful_review_clears_the_entry(leerie):
     site = [s for s in _conformance_write_sites(leerie)
             if "unreviewed_subtasks" in s][0]
     assert "elif sid in unreviewed:" in site
-    assert "unreviewed.remove(sid)" in site
+    assert call_offsets(site, "unreviewed.remove", "sid")
 
 
 def test_no_duplicate_ids_recorded(leerie):

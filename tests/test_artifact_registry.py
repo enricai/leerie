@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import HAS_JSONSCHEMA, _run, validate_or_fallback_required
+from tests.source_calls import call_at
 
 if HAS_JSONSCHEMA:
     import jsonschema  # type: ignore
@@ -336,11 +337,11 @@ def test_run_phases_checkpoints_registry_before_plan(leerie):
     # The planning block itself: the settled bar's early exit, which runs
     # before the registry (DESIGN §8 *Done is a fixed bar per task*), also
     # reads `plans_after_plan`.
-    i_plan = src.index("plans = await phase_plan(")
+    i_plan = call_at(src, "phase_plan")
     assert i_reg < i_plan
     assert i_reg_save < i_plan
     # gather_answers (end of classify block) precedes the registry checkpoint.
-    assert src.index("gather_answers(st, supplied)") < i_reg
+    assert call_at(src, "gather_answers", "st", "supplied") < i_reg
 
 
 def test_state_key_round_trips(leerie, tmp_path):

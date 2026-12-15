@@ -44,6 +44,8 @@ import time
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 # The verbatim envelope shape from the reported incident. api_error_status
 # is null and subtype is "success" — a session-level auth failure, not a
@@ -193,7 +195,8 @@ def test_handler_calls_cleanup_on_abnormal_exit_worktree_only(leerie):
     """Worktree-only cleanup (full_purge=False) — state and branches must
     survive so resume can pick the run back up."""
     block = _terminal_auth_handler_block(leerie)
-    assert "_cleanup_on_abnormal_exit(st, full_purge=False)" in block
+    assert call_offsets(block, "_cleanup_on_abnormal_exit", "st",
+                        full_purge="False")
 
 
 def test_handler_sets_abnormal_false(leerie):
@@ -271,13 +274,13 @@ def test_gateway_status_exhaustion_still_raises_worker_error(
 def test_terminal_auth_checked_before_auth_or_quota_in_claude_p(leerie):
     import inspect
     src = inspect.getsource(leerie.claude_p)
-    terminal_idx = src.index("_is_terminal_auth_failure(envelope)")
+    terminal_idx = call_at(src, "_is_terminal_auth_failure", "envelope")
     # The auth/quota + transport-drop backoff branch is now guarded by the
     # combined `_needs_backoff(envelope)` predicate (which ORs
     # `_is_auth_or_quota_failure` and `_is_transient_transport_failure`).
     # Terminal auth must still be checked before it — an expired session must
     # never be routed into the backoff loop.
-    backoff_idx = src.index("_needs_backoff(envelope)")
+    backoff_idx = call_at(src, "_needs_backoff", "envelope")
     assert terminal_idx < backoff_idx
 
 

@@ -30,6 +30,8 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _subtask(sid: str, **kw) -> dict:
     d = {"id": sid, "title": f"Subtask {sid}", "success_criteria_seed": "s",
@@ -180,7 +182,8 @@ class TestNeverFatal:
 
     def test_gate_source_contains_no_die(self, leerie):
         src = inspect.getsource(leerie.phase_planning_coverage_gate)
-        assert "die(" not in src, "the gate must never terminate a run"
+        assert not call_offsets(src, "die"), (
+            "the gate must never terminate a run")
 
 
 # --- skip flag ------------------------------------------------------------- #
@@ -217,7 +220,7 @@ class TestSkipCoverageCheck:
     def test_short_circuit_precedes_any_work(self, leerie):
         src = inspect.getsource(leerie.phase_planning_coverage_gate)
         assert (src.index('st.data.get("skip_coverage_check")')
-                < src.index("_load_prompt("))
+                < call_at(src, "_load_prompt"))
 
     def test_the_flag_is_actually_seeded_on_a_fresh_run(self, leerie):
         """The producer half — which every test above is blind to.

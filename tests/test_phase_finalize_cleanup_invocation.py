@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import call_offsets
+
 
 def test_run_script_passes_a_bounded_timeout_to_run_proc(leerie, monkeypatch):
     """`_run_script` previously called `_run_proc` with no `timeout`
@@ -219,7 +221,7 @@ def test_resume_completion_guard_keys_on_current_phase(leerie):
     Fix-1 ordering change relies on. If the guard stopped consulting
     current_phase, the ordering fix would be silently defeated."""
     src = inspect.getsource(leerie._run_phases)
-    assert "_run_has_nothing_left(st.data)" in src
+    assert call_offsets(src, "_run_has_nothing_left", "st.data")
     done = {"finished_at": "t", "current_phase": "phase 6: finalize"}
     died_in_finalize = {"finished_at": "t",
                         "current_phase": "phase 5: execute"}

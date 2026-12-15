@@ -34,6 +34,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from tests.conftest import _run
+from tests.source_calls import call_at, call_offsets
 
 
 # ---------------------------------------------------------------------------
@@ -438,7 +439,7 @@ class TestSnapshotSourceCoupling:
             "expands each top-level subtask."
         )
         after = src[idx:idx + 200]
-        assert "st.save()" in after, (
+        assert call_offsets(after, "st.save"), (
             'st.data["decompose_snapshot"] must be followed by st.save(); '
             "an in-memory-only assignment is lost on a crash."
         )
@@ -489,8 +490,7 @@ class TestSnapshotSourceCoupling:
         splitter claude_p call inside _recursive_decompose (the non-migration
         path, ~70 lines after the fit_judge guard) must also be guarded."""
         src = inspect.getsource(leerie._recursive_decompose)
-        split_idx = src.find("_call_splitter(")
-        assert split_idx != -1
+        split_idx = call_at(src, "_call_splitter")
         try_idx = src.rfind("try:", 0, split_idx)
         assert try_idx != -1, (
             "the coupled-minority splitter claude_p call must be inside a "
@@ -512,12 +512,10 @@ class TestSnapshotSourceCoupling:
         can terminate the run, not merely be well-ordered within phase_plan
         itself."""
         run_phases_src = inspect.getsource(leerie._run_phases)
-        plan_call = run_phases_src.find("phase_plan(task, st, caps, models, efforts)")
-        budget_gate = run_phases_src.find("check_budget_feasibility(")
-        validate_gate = run_phases_src.find("_validate_plan(subtasks)")
-        assert plan_call != -1, "_run_phases must call phase_plan(...)"
-        assert budget_gate != -1, "_run_phases must call check_budget_feasibility"
-        assert validate_gate != -1, "_run_phases must call _validate_plan(subtasks)"
+        plan_call = call_at(run_phases_src, "phase_plan", "task", "st", "caps",
+                            "models", "efforts")
+        budget_gate = call_at(run_phases_src, "check_budget_feasibility")
+        validate_gate = call_at(run_phases_src, "_validate_plan", "subtasks")
         assert plan_call < budget_gate, (
             "phase_plan (which writes decompose_snapshot) must be called "
             "before check_budget_feasibility — that gate die()s, and the "

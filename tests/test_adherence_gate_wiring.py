@@ -28,6 +28,8 @@ import re
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 # ---------------------------------------------------------------------------
 # 1. phase_adherence_gate invokes both the deterministic floor and the judge
@@ -42,7 +44,7 @@ class TestGateInvokesFloorAndJudge:
 
     def test_gate_calls_deterministic_floor(self, leerie):
         src = inspect.getsource(leerie.phase_adherence_gate)
-        assert "check_prescribed_command_coverage(" in src, (
+        assert call_offsets(src, "check_prescribed_command_coverage"), (
             "phase_adherence_gate must call the deterministic "
             "check_prescribed_command_coverage floor (PRIMARY layer)"
         )
@@ -61,7 +63,8 @@ class TestGateInvokesFloorAndJudge:
         judge-success branch, else a judge crash would silently drop the
         model-independent floor verdict too."""
         src = inspect.getsource(leerie.phase_adherence_gate)
-        floor_call_count = src.count("check_prescribed_command_coverage(")
+        floor_call_count = len(
+            call_offsets(src, "check_prescribed_command_coverage"))
         assert floor_call_count >= 2, (
             "check_prescribed_command_coverage must be called on both the "
             "judge-success path and the judge-crashed degrade path "
@@ -99,7 +102,7 @@ class TestViolationRoutesThroughExistingRetryLoop:
 
     def test_gate_calls_run_checked_loop(self, leerie):
         src = inspect.getsource(leerie.phase_adherence_gate)
-        assert "_run_checked_loop(" in src, (
+        assert call_offsets(src, "_run_checked_loop"), (
             "phase_adherence_gate must drive its retry logic through the "
             "existing _run_checked_loop helper (CRITIC-pattern reuse), not "
             "a bespoke retry loop"
@@ -121,7 +124,7 @@ class TestViolationRoutesThroughExistingRetryLoop:
         if next_def_idx == -1:
             next_def_idx = src.find("\n    judge_result, gate_warnings", cb_idx)
         cb_src = src[cb_idx:next_def_idx if next_def_idx != -1 else None]
-        assert "phase_plan(" in cb_src, (
+        assert call_offsets(cb_src, "phase_plan"), (
             "the feedback callback must re-invoke phase_plan(...) — the "
             "re-plan is the feedback, reusing _run_checked_loop's existing "
             "retry semantics"
@@ -129,8 +132,7 @@ class TestViolationRoutesThroughExistingRetryLoop:
 
     def test_run_checked_loop_bounded_by_judgment_check_rounds(self, leerie):
         src = inspect.getsource(leerie.phase_adherence_gate)
-        loop_idx = src.find("_run_checked_loop(")
-        assert loop_idx != -1
+        loop_idx = call_at(src, "_run_checked_loop")
         # judgment_check_rounds must appear as the max_rounds argument,
         # bounding the retry loop exactly like every other planner-adjacent
         # gate (reconciler, overlap-judge).
@@ -149,7 +151,7 @@ class TestViolationRoutesThroughExistingRetryLoop:
         exactly like every other exhausted planner gate (reconciler,
         overlap-judge) — never silently proceed with a violating plan."""
         src = inspect.getsource(leerie.phase_adherence_gate)
-        assert "die(" in src, (
+        assert call_offsets(src, "die"), (
             "phase_adherence_gate must die() when the retry loop is "
             "exhausted without a clean plan"
         )
@@ -208,11 +210,7 @@ class TestAdherenceJudgeWorkerErrorDegrades:
         # Slice to the next top-level statement after the branch (the
         # non-crash remaining_issues handling) to scope the assertion to
         # just this branch's body.
-        next_idx = src.find("remaining_issues = _check_adherence(", none_idx)
-        assert next_idx != -1, (
-            "expected the judge_result is None branch to precede the "
-            "remaining_issues handling"
-        )
+        next_idx = call_at(src, "_check_adherence", start=none_idx)
         branch_src = src[none_idx:next_idx]
         assert "return cur_plans[0]" in branch_src, (
             "the adherence_judge crash-degrade branch must return the "
@@ -226,9 +224,9 @@ class TestAdherenceJudgeWorkerErrorDegrades:
         src = inspect.getsource(leerie.phase_adherence_gate)
         none_idx = src.find("if judge_result is None:")
         assert none_idx != -1
-        next_idx = src.find("remaining_issues = _check_adherence(", none_idx)
-        branch_src = src[none_idx:next_idx if next_idx != -1 else None]
-        assert "die(" in branch_src, (
+        next_idx = call_at(src, "_check_adherence", start=none_idx)
+        branch_src = src[none_idx:next_idx]
+        assert call_offsets(branch_src, "die"), (
             "the judge-crash degrade branch must still die() if the "
             "deterministic floor independently found violations — a "
             "crashed judge must not silently waive a model-independent "
@@ -318,11 +316,6 @@ class TestPlannerSchemaCarriesRunsCommands:
 class TestPhaseInsertionPoint:
     def test_phase_adherence_gate_called_after_overlap_judge(self, leerie):
         src = inspect.getsource(leerie)
-        overlap_idx = src.find("phase_overlap_judge(")
-        gate_idx = src.find("phase_adherence_gate(", overlap_idx)
-        schedule_idx = src.find("_schedule(", gate_idx) if gate_idx != -1 else -1
-        assert overlap_idx != -1 and gate_idx != -1 and schedule_idx != -1, (
-            "expected phase_overlap_judge(...) then phase_adherence_gate(...) "
-            "then _schedule(...) to appear in that order in the orchestrator "
-            "source"
-        )
+        overlap_idx = call_at(src, "phase_overlap_judge")
+        gate_idx = call_at(src, "phase_adherence_gate", start=overlap_idx)
+        call_at(src, "_schedule", start=gate_idx)

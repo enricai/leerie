@@ -15,6 +15,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.source_calls import assigned_to, call_at, call_offsets
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
 
@@ -59,7 +62,7 @@ def test_orchestrate_calls_absorb_supplied_answers_on_resume():
         "_orchestrate() must keep its `if args.resume:` branch — "
         "the absorb call lives inside it")
     # _absorb_supplied_answers is called somewhere in the function.
-    assert "_absorb_supplied_answers(" in body, (
+    assert call_offsets(body, "_absorb_supplied_answers"), (
         "_orchestrate() must call _absorb_supplied_answers() — without "
         "it, resume --answers FILE silently drops the answers "
         "(P5-1). Add the call back to the `if args.resume:` block.")
@@ -67,7 +70,7 @@ def test_orchestrate_calls_absorb_supplied_answers_on_resume():
     # that handles the initial-run path — i.e. on the resume path.
     resume_idx = body.index("if args.resume:")
     else_idx = body.index("\n    else:", resume_idx)
-    absorb_idx = body.index("_absorb_supplied_answers(")
+    absorb_idx = call_at(body, "_absorb_supplied_answers")
     assert resume_idx < absorb_idx < else_idx, (
         "_absorb_supplied_answers() must be called inside the "
         "`if args.resume:` block, not on the initial-run path "
@@ -109,7 +112,7 @@ def test_settle_subtask_has_needs_clarification_branch():
     next_branch = rest.find('if status ==', 1)
     branch_end = next_branch if next_branch > 0 else len(rest)
     branch = rest[:branch_end]
-    assert "_surface_clarification(" in branch, (
+    assert call_offsets(branch, "_surface_clarification"), (
         "the needs-clarification branch must call "
         "_surface_clarification() — that's how the question is "
         "routed to the user (interactively or via "
@@ -130,16 +133,9 @@ def test_orchestrate_calls_phase_reconcile_between_plan_and_schedule():
     real run with mismatched planner vocabulary.
     """
     body = _function_body("_run_phases")
-    plan_idx = body.find("await phase_plan(")
-    reconcile_idx = body.find("await phase_reconcile(")
-    schedule_idx = body.find("_schedule(\n                plans")
-    assert plan_idx >= 0, "_orchestrate() must call phase_plan()"
-    assert reconcile_idx >= 0, (
-        "_orchestrate() must call phase_reconcile() between phase_plan "
-        "and _schedule. Without it, cross-domain capability-tag "
-        "mismatches that the planners produce slip through to "
-        "_validate_plan and abort the run (DESIGN §5, §17).")
-    assert schedule_idx >= 0, "_orchestrate() must call _schedule()"
+    plan_idx = call_at(body, "phase_plan")
+    reconcile_idx = call_at(body, "phase_reconcile")
+    schedule_idx = call_at(body, "_schedule", "plans")
     assert plan_idx < reconcile_idx < schedule_idx, (
         "ordering must be: phase_plan → phase_reconcile → _schedule. "
         f"got phase_plan@{plan_idx}, "
@@ -157,7 +153,7 @@ def test_orchestrate_reconcile_feeds_schedule_via_plans_var():
     """
     body = _function_body("_run_phases")
     # The exact call shape we want — assignment back to `plans`.
-    assert "plans = await phase_reconcile(plans," in body, (
+    assert "plans" in assigned_to(body, "phase_reconcile", "plans"), (
         "phase_reconcile must be called as `plans = await "
         "phase_reconcile(plans, ...)` so its returned (possibly "
         "mutated) plan list feeds _schedule(). A call that throws "
@@ -176,12 +172,12 @@ def test_run_conformance_phase_calls_resolve_blt():
     This test catches the call-site regression instead.
     """
     body = _function_body("_run_conformance_phase")
-    assert "resolve_blt(repo_root)" in body, (
+    assert call_offsets(body, "resolve_blt", "repo_root"), (
         "_run_conformance_phase must call resolve_blt(repo_root) — "
         "not _infer_build_lint_test() directly — so that .leerie/config.toml "
         "declared BLT commands are honoured during per-subtask conformance. "
         "Revert the call site back to resolve_blt(repo_root).")
-    assert "_infer_build_lint_test(" not in body, (
+    assert not call_offsets(body, "_infer_build_lint_test"), (
         "_run_conformance_phase must NOT call _infer_build_lint_test() "
         "directly. Use resolve_blt(repo_root) instead, which delegates to "
         "_infer_build_lint_test() for any axis not declared in config.")
@@ -196,12 +192,12 @@ def test_run_final_conformance_calls_resolve_blt():
     an inconsistency that is invisible to the resolve_blt unit tests.
     """
     body = _function_body("_run_final_conformance")
-    assert "resolve_blt(repo_root)" in body, (
+    assert call_offsets(body, "resolve_blt", "repo_root"), (
         "_run_final_conformance must call resolve_blt(repo_root) — "
         "not _infer_build_lint_test() directly — so that .leerie/config.toml "
         "declared BLT commands are honoured during the final-tree conformance "
         "pass. Revert the call site back to resolve_blt(repo_root).")
-    assert "_infer_build_lint_test(" not in body, (
+    assert not call_offsets(body, "_infer_build_lint_test"), (
         "_run_final_conformance must NOT call _infer_build_lint_test() "
         "directly. Use resolve_blt(repo_root) instead, which delegates to "
         "_infer_build_lint_test() for any axis not declared in config.")
@@ -232,7 +228,7 @@ def test_settle_subtask_needs_clarification_uses_unified_cap():
     next_branch = body.find('if status ==', branch_start + 1)
     branch_end = next_branch if next_branch > 0 else len(body)
     branch = body[branch_start:branch_end]
-    assert "_checkpoint_and_continuation_gate(" in branch, (
+    assert call_offsets(branch, "_checkpoint_and_continuation_gate"), (
         "the needs-clarification branch must route through the shared "
         "_checkpoint_and_continuation_gate(), the single place that "
         "enforces the unified per-subtask re-spawn budget shared with "

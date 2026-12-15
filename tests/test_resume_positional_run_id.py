@@ -29,6 +29,8 @@ from __future__ import annotations
 import ast
 import inspect
 
+from tests.source_calls import call_at, call_offsets
+
 
 class TestExtractsThePositional:
     def test_run_id_is_taken_off_the_front(self, leerie):
@@ -67,10 +69,12 @@ class TestWiring:
         # main's command line goes through _parse_command_line, which the
         # launcher's host-side check shares (DESIGN §6 *A command line is
         # refused before any image step*).
-        assert "_parse_command_line(" in inspect.getsource(leerie.main)
+        assert call_offsets(inspect.getsource(leerie.main),
+                            "_parse_command_line")
         src = inspect.getsource(leerie._parse_command_line)
-        assert "_extract_resume_run_id(" in src, "helper never called"
-        assert (src.index("_extract_resume_run_id(")
+        assert call_offsets(src, "_extract_resume_run_id"), (
+            "helper never called")
+        assert (call_at(src, "_extract_resume_run_id")
                 < src.index("return ap.parse_args(argv)")), (
             "extraction must happen BEFORE parse_args")
 
@@ -84,7 +88,7 @@ class TestWiring:
         """ANTI-VACUITY: `list` has its own positionals (`list status paused`,
         `list chains`). Taking argv[0] there would break them."""
         src = inspect.getsource(leerie._parse_command_line)
-        i = src.index("_extract_resume_run_id(")
+        i = call_at(src, "_extract_resume_run_id")
         window = src[max(0, i - 200):i + 120]
         assert "is_resume" in window, (
             "extraction must be guarded on is_resume, not applied to `list`")
@@ -92,7 +96,8 @@ class TestWiring:
     def test_resolve_run_id_consumes_args_run_id(self, leerie):
         """Closes the loop: the value we assign is the one actually used."""
         src = inspect.getsource(leerie.main)
-        assert "resolve_run_id(leerie_root, args.run_id" in src
+        assert call_offsets(src, "resolve_run_id", "leerie_root",
+                            "args.run_id")
 
 
 class TestConflictingIds:
@@ -103,7 +108,7 @@ class TestConflictingIds:
         src = inspect.getsource(leerie.main)
         i = src.index("args.run_id = positional_run_id")
         window = src[max(0, i - 400):i]
-        assert "die(" in window and "conflict" in window.lower(), (
+        assert call_offsets(window, "die") and "conflict" in window.lower(), (
             "a positional that disagrees with --run-id must die(), not be "
             "silently overridden")
 

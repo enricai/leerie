@@ -31,6 +31,7 @@ from __future__ import annotations
 import inspect
 
 import pytest
+from tests.source_calls import call_at, call_offsets
 from tests.source_strip import code_only as _code_only   # single owner; see that module
 
 
@@ -222,12 +223,12 @@ def test_not_wired_into_the_gating_check(leerie):
 
 def test_wired_as_advisory_on_the_success_path(leerie):
     src = inspect.getsource(leerie)
-    i = src.index("_sym_findings = check_symptom_evidence(")
+    i = call_at(src, "check_symptom_evidence")
     window = src[i - 400:i + 300]
     assert 'status == "complete"' in window, \
         "must run only on the success path — a blocked subtask has no claim"
     assert "symptom_warnings" in window, "must be recorded on the result"
-    assert "log(" in window, "must be visible to the operator"
+    assert call_offsets(window, "log"), "must be visible to the operator"
 
 
 def test_prompt_asks_for_the_field(leerie):
@@ -250,7 +251,7 @@ def test_findings_are_persisted_not_just_logged(leerie):
     what belongs in the run record. Same argument, and same shape, as
     `unreviewed_subtasks`."""
     src = inspect.getsource(leerie)
-    i = src.index("_sym_findings = check_symptom_evidence(")
+    i = call_at(src, "check_symptom_evidence")
     window = src[i:i + 1200]
     assert 'st.data.setdefault("symptom_findings", {})[sid]' in window
 
@@ -271,7 +272,7 @@ def test_a_clean_later_attempt_clears_a_stale_entry(leerie):
     later attempt no longer makes — the same staleness bug already fixed
     once for `unreviewed_subtasks`."""
     src = inspect.getsource(leerie)
-    i = src.index("_sym_findings = check_symptom_evidence(")
+    i = call_at(src, "check_symptom_evidence")
     window = src[i:i + 1200]
     assert 'st.data.get("symptom_findings", {}).pop(sid, None)' in window
 

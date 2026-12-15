@@ -36,6 +36,8 @@ from __future__ import annotations
 import inspect
 import json
 
+from tests.source_calls import assigned_to
+
 
 def _build_ctx(task: str, sot: str, answers: dict, confidence_rounds: int,
                st_data: dict, index=lambda items: items) -> dict:
@@ -157,5 +159,5 @@ class TestWiredIntoRealPhasePlan:
     def test_phase_plan_source_injects_required_items(self, leerie):
         src = inspect.getsource(leerie.phase_plan)
         assert 'st.data.get("required_items")' in src
-        assert ('ctx_dict["required_items"] = '
-                '_planner_required_items(required_items)') in src
+        assert "ctx_dict['required_items']" in assigned_to(
+            src, "_planner_required_items", "required_items")

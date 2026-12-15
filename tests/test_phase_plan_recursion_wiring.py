@@ -29,6 +29,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from tests.conftest import _run
+from tests.source_calls import call_at, call_offsets
 
 
 # ---------------------------------------------------------------------------
@@ -40,7 +41,7 @@ class TestSourceCouplingGuard:
 
     def test_phase_plan_calls_recursive_decompose(self, leerie):
         src = inspect.getsource(leerie.phase_plan)
-        assert "_recursive_decompose(" in src, (
+        assert call_offsets(src, "_recursive_decompose"), (
             "phase_plan must call _recursive_decompose() for P1 Layer C. "
             "The call was removed or renamed — first-pass subtasks will no "
             "longer be expanded to leaves before reaching phase_reconcile."
@@ -49,7 +50,7 @@ class TestSourceCouplingGuard:
     def test_phase_plan_passes_depth_zero(self, leerie):
         """_recursive_decompose must be called at depth 0 (top-level entry)."""
         src = inspect.getsource(leerie.phase_plan)
-        assert "_recursive_decompose(" in src
+        assert call_offsets(src, "_recursive_decompose")
         # The depth-0 call is the entry point for each first-pass subtask.
         assert ", 0," in src, (
             "_recursive_decompose must be called with depth=0 in phase_plan "
@@ -78,9 +79,10 @@ class TestSourceCouplingGuard:
     def test_phase_plan_expands_before_logging(self, leerie):
         """The _recursive_decompose loop must precede the final logging loop."""
         src = inspect.getsource(leerie.phase_plan)
-        decompose_pos = src.index("_recursive_decompose(")
+        decompose_pos = call_at(src, "_recursive_decompose")
         # The final logging line uses the category+plan zip
-        logging_pos = src.index('log(f"  {category}:')
+        logging_pos = next(i for i in call_offsets(src, "log")
+                           if 'f"  {category}:' in src[i:i + 20])
         assert decompose_pos < logging_pos, (
             "_recursive_decompose must run before the final per-category "
             "logging so the logged subtask count reflects the expanded set."

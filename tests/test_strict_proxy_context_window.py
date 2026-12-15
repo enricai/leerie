@@ -26,6 +26,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "orchestrator"))
 import leerie  # noqa: E402
 
+from tests.source_calls import has_code
+
 
 class _FakeProxy:
     """Stand-in for a live `_StrictOutputProxy` — only its presence matters."""
@@ -138,7 +140,7 @@ class TestCallSiteIsWired:
         """
         import inspect
         src = inspect.getsource(leerie.claude_p)
-        assert '"model": _model_arg(model)' in src, (
+        assert has_code(src, '{"model": _model_arg(model)}'), (
             "telemetry must record the effective --model value, not the "
             "resolved alias")
         # Guard the guard: a bare `"model": model,` would silently reintroduce

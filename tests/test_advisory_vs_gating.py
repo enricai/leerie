@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import inspect
 
+from tests.source_calls import call_offsets
+
 
 class TestConformerConfidenceIsAdvisory:
     """The conformer's `confidence.conformance` self-score does NOT gate; the
@@ -22,7 +24,7 @@ class TestConformerConfidenceIsAdvisory:
         src = inspect.getsource(leerie._settle_subtask)
         # The gating branch keys on solution_defects, not on a conformance
         # confidence number.
-        assert "_actionable_solution_defects(conf_res)" in src
+        assert call_offsets(src, "_actionable_solution_defects", "conf_res")
         assert 'conf_res.get("confidence")' not in src
 
     def test_actionable_filter_requires_concrete_case(self, leerie):

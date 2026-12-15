@@ -16,6 +16,8 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 @pytest.fixture(autouse=True)
 def _reset(leerie):
@@ -118,7 +120,7 @@ def test_the_call_cannot_abort_phase_execute(leerie):
     never be able to abort a run; the baseline call three lines below carries
     the same defence for the same reason."""
     src = inspect.getsource(leerie.phase_execute)
-    i = src.index("_warn_scoped_degraded_once(")
+    i = call_at(src, "_warn_scoped_degraded_once")
     before = src[:i]
     assert before.rstrip().endswith("try:"), (
         "the advisory call must sit inside a try/except — it reads the "
@@ -129,8 +131,8 @@ def test_the_call_cannot_abort_phase_execute(leerie):
 
 def test_phase_execute_calls_it_before_the_baseline(leerie):
     src = inspect.getsource(leerie.phase_execute)
-    assert "_warn_scoped_degraded_once(" in src
-    assert src.index("_warn_scoped_degraded_once(") < src.index(
+    assert call_offsets(src, "_warn_scoped_degraded_once")
+    assert call_at(src, "_warn_scoped_degraded_once") < src.index(
         'st.data.get("skip_base_baseline")'), \
         "must precede the baseline block so it fires before any wave spends"
 

@@ -19,6 +19,7 @@ import stat
 import types
 
 from tests.conftest import register_worker_transcript, transcript_path
+from tests.source_calls import call_at, call_offsets
 from tests.test_unknown_base_ids_are_candidates import _caps, _make_repo
 
 
@@ -274,14 +275,14 @@ def test_phase_execute_calls_baseline_gated_on_skip(leerie):
     """phase_execute must call _capture_conformance_baseline, gated on
     skip_base_baseline. Silent removal disables F2 entirely."""
     src = inspect.getsource(leerie.phase_execute)
-    assert "_capture_conformance_baseline(" in src, (
+    assert call_offsets(src, "_capture_conformance_baseline"), (
         "phase_execute must invoke _capture_conformance_baseline() — the "
         "base-tree health baseline (DESIGN §9) stops firing without it.")
     assert 'skip_base_baseline' in src, (
         "the baseline call must be gated on st.data['skip_base_baseline'] "
         "so --skip-base-baseline actually skips it.")
     # The call must be inside a non-fatal guard (advisory phase).
-    call_pos = src.index("_capture_conformance_baseline(")
+    call_pos = call_at(src, "_capture_conformance_baseline")
     try_pos = src.rindex("try:", 0, call_pos)
     except_pos = src.index("except Exception", call_pos)
     assert try_pos < call_pos < except_pos, (
@@ -300,24 +301,24 @@ def test_both_conformers_inject_baseline_section(leerie):
     # helper. Both prompt builders must carry the call.
     for fn in (leerie._run_conformer, leerie._final_conformer_prompt):
         src = inspect.getsource(fn)
-        assert "_append_conformer_context_sections(" in src, (
+        assert call_offsets(src, "_append_conformer_context_sections"), (
             f"{fn.__name__} must call _append_conformer_context_sections() "
             "so the BASELINE: context is injected into the conformer "
             "prompt — without it the conformer falls back to self-judging "
             "pre-existing.")
-    assert "_final_conformer_prompt(" in inspect.getsource(
-        leerie._run_final_conformance), (
+    assert call_offsets(inspect.getsource(
+        leerie._run_final_conformance), "_final_conformer_prompt"), (
         "_run_final_conformance must build its prompt via "
         "_final_conformer_prompt so the baseline section reaches it.")
     helper_src = inspect.getsource(leerie._append_conformer_context_sections)
-    assert "_format_baseline_section(" in helper_src
+    assert call_offsets(helper_src, "_format_baseline_section")
 
 
 def test_phase_finalize_records_run_health(leerie):
     """phase_finalize must call _record_run_health (F4). Silent removal
     drops run.json.health."""
     src = inspect.getsource(leerie.phase_finalize)
-    assert "_record_run_health(" in src, (
+    assert call_offsets(src, "_record_run_health"), (
         "phase_finalize must invoke _record_run_health() — run.json.health "
         "(slowest worker + truncation count) stops populating without it.")
 
@@ -359,7 +360,7 @@ def test_capture_baseline_never_uses_login_shell_flag(leerie):
     assert '"-lc"' not in src and "'-lc'" not in src, (
         "_measure_blt must never invoke a BLT command "
         "with a login-shell (-lc) flag — it discards Docker ENV-only PATH.")
-    assert "_blt_shell_argv(cmd, forbidden)" in src and (
+    assert call_offsets(src, "_blt_shell_argv", "cmd", "forbidden") and (
         '["bash", "-c", cmd]' in inspect.getsource(leerie._blt_shell_argv)), (
         "_measure_blt must invoke each BLT axis command "
         'as the exact argv ["bash", "-c", cmd] (non-login shell), built by '

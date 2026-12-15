@@ -35,6 +35,9 @@ import textwrap
 
 import pytest
 
+from tests.source_calls import call_offsets
+
+
 ENTRY = {"sid": "test-011", "tag": "config-support-phone",
          "reason": "no subtask in this plan can produce the fix"}
 SECOND = {"sid": "feat-002", "tag": "invoice-endpoint-fixed",
@@ -217,7 +220,7 @@ def test_closure_delegates_to_the_module_level_helper(leerie):
     message back into the closure re-creates the condition that led
     `tests/test_reconciler_cycle_gate.py` to test a copy of it instead."""
     src = _closure_src(leerie)
-    assert "_unresolvable_die_message(" in src
+    assert call_offsets(src, "_unresolvable_die_message")
     assert "planner-coverage gap" not in src, (
         "the message text is inline in phase_reconcile again; it belongs in "
         "the module-level helper where it can be tested")
