@@ -15,6 +15,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import source_segments
 
 TESTS = Path(__file__).resolve().parent
@@ -85,6 +87,7 @@ def _calls_of_get_source_segment(path: Path) -> list[int]:
     return out
 
 
+@pytest.mark.repo_guard
 def test_no_test_calls_get_source_segment():
     found = {p.name: _calls_of_get_source_segment(p)
              for p in sorted(TESTS.rglob("*.py"))}

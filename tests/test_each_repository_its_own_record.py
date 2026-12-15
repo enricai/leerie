@@ -31,7 +31,7 @@ import asyncio
 import inspect
 import json
 
-from tests.conftest import run_git_cwd_first_stdout
+from tests.conftest import run_git_cwd_first_stdout, source_segments
 from tests.test_workspace_checkout import (ALIASES, _base,  # noqa: F401
                                            _tip, ws)
 
@@ -419,6 +419,7 @@ def test_no_step_log_is_built_from_the_run_level_logs_directory(leerie):
     literal; `tests/test_workspace_checkout.py`'s install-log assertion pins
     where `_logs_dir` puts one."""
     src = inspect.getsource(leerie)
+    segment = source_segments(src)
     built = []
     for node in ast.walk(ast.parse(src)):
         if not isinstance(node, ast.Call):
@@ -428,7 +429,7 @@ def test_no_step_log_is_built_from_the_run_level_logs_directory(leerie):
                     (isinstance(m, ast.Constant) and m.value == "logs")
                     or (isinstance(m, ast.Name) and m.id == "LOGS_DIRNAME")
                     for m in ast.walk(kw.value)):
-                built.append(ast.get_source_segment(src, kw.value))
+                built.append(segment(kw.value))
     assert built == []
 
 
@@ -483,6 +484,7 @@ def test_no_per_repository_record_is_read_or_written_run_wide(leerie):
     `delivery_redrive` and `existing_behaviour`. The keys are derived:
     every literal key the code reads or writes through `_repo_record(...)`."""
     src = inspect.getsource(leerie)
+    segment = source_segments(src)
     per_repo: set[str] = set()
     run_wide: list[tuple[str, str]] = []
     for node in ast.walk(ast.parse(src)):
@@ -496,7 +498,7 @@ def test_no_per_repository_record_is_read_or_written_run_wide(leerie):
         elif (isinstance(target, ast.Attribute) and target.attr == "data"
               and isinstance(target.value, ast.Name)
               and target.value.id == "st"):
-            run_wide.append((key, ast.get_source_segment(src, node)))
+            run_wide.append((key, segment(node)))
     # Not vacuous: the records named above are among the derived keys.
     assert {"delivery_redrive", "ci_parity", "existing_behaviour",
             "acceptance"} <= per_repo

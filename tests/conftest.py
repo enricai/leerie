@@ -6,6 +6,7 @@ fixture.
 """
 from __future__ import annotations
 
+import argparse
 import ast
 import asyncio
 import atexit
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import zlib
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 
@@ -979,6 +981,38 @@ def _runs_in_container(item) -> bool:
              and item.get_closest_marker("needs_landlock") is not None)
             or (ISOLATION_ERROR is not None
                 and item.get_closest_marker("needs_isolation") is not None))
+
+
+def _shard(value: str) -> tuple[int, int]:
+    """`i/n`, the i-th of n shards, as (i, n)."""
+    i, _, n = value.partition("/")
+    if not (i.isdecimal() and n.isdecimal() and 1 <= int(i) <= int(n)):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not i/n with 1 <= i <= n")
+    return int(i), int(n)
+
+
+def pytest_addoption(parser):
+    parser.addoption("--shard", type=_shard, metavar="i/n", default=(1, 1),
+                     help="run only the i-th of n disjoint shards of the "
+                          "collected tests")
+
+
+@pytest.hookimpl(specname="pytest_collection_modifyitems")
+def pytest_keep_shard(config, items) -> None:
+    """`--shard i/n`: keep the tests whose node id hashes to shard i.
+
+    A test's shard depends on its own id alone, never on its position or on
+    what else was collected, so the shards of separate CI jobs neither share
+    a test nor leave one out even if two jobs collect in a different order."""
+    i, n = config.getoption("--shard")
+    kept, dropped = [], []
+    for item in items:
+        mine = zlib.crc32(item.nodeid.encode()) % n == i - 1
+        (kept if mine else dropped).append(item)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = kept
 
 
 @pytest.hookimpl(tryfirst=True)  # before `-m` deselects

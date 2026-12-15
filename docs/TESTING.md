@@ -11555,6 +11555,26 @@ error where the plugin is missing. A test that sets its own `SIGALRM`
 (`tests/test_orchestrate_cleanup_bound.py`'s backstop) disarms
 pytest-timeout's timer for its own duration only; the next test re-arms it.
 
+**A run on `main` that never ended (#1257, 2026-12-15).** Of the 190 test runs
+on `main` from 2026-12-10, 183 were cancelled and none passed: a later push
+cancelled the run in progress, and 47 legs no push reached were cancelled at
+60 min, 60-99% done. The suite had grown, not hung: progress was linear in
+every leg, a sample of the tests older than the last green run cost what it
+did then, and a sample of the about 4,700 added since cost 2.6 times as much a
+test. `main`'s runs are now never cancelled by a push, and the suite is split
+into shards (IMPLEMENTATION §11 *CI workflows*).
+`tests/test_ci_test_workflow.py` evaluates every workflow's
+`cancel-in-progress` for a push and for a pull request, holds the matrix to
+every shard of one split, and collects two real test files through each shard
+under the real conftest: every test is in exactly one, and the xdist workers
+of a shard run the tests it collects.
+
+What that silence hid: `tests/test_source_segments.py`'s rule above had been red
+on `main` for days, over two `ast.get_source_segment` loops in
+`tests/test_each_repository_its_own_record.py` that hit the 600 s bound on every
+3.10 and 3.11 leg that finished after the first. They split once now, and the
+rule carries `repo_guard`.
+
 Two suite-wide autouse fixtures in `tests/conftest.py` came with the per-test
 bound, both measured on the first full local run under `--timeout=600`:
 

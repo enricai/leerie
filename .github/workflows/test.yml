@@ -11,47 +11,29 @@ on:
 
 concurrency:
   group: test-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main is never cancelled: its verdict is the only report of what
+  # that push broke (#1257).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    # History: 10 min until 2026-08-19, then 20, 40 and 120 as the suite
-    # outgrew each (PR #297's legs and runs 41732738003 / 41756388905 were
-    # cancelled by the cap, not by a test).
-    #
-    # Lowered to 60 on 2026-11-04, after the cause was found rather than
-    # outrun. Run 41777003910 (serial, no per-test bound) measured, per leg,
-    # the time from the step's start to its first test and then to its last:
-    #   py3.10  48.5 min before the first test, cancelled at 120 at 96%
-    #   py3.11  29.1 min before the first test, 82.9 min in all
-    #   py3.12   2.8 min before the first test, 69.4 min in all
-    # The time before the first test was collection:
-    # tests/test_needs_human_sources_render.py derived its parameters at
-    # import with one `ast.get_source_segment` per function of leerie.py,
-    # and that call re-splits the whole 3.5 MB module in a pure-Python loop
-    # on 3.10/3.11 (measured on 3.11: 0.9 s a call, about 26 min for the
-    # module's ~1,700 functions). Tests now split once
-    # (`tests/conftest.py::source_segments`), so that cost is gone from
-    # every leg. What remains is about 54-74 min of test execution
-    # serially; `-n 4` runs it on this runner's 4 vCPUs. 60 min is about
-    # twice what that leaves if the 4 workers achieve only a 3x speedup, and
-    # still below the 69 min that a serial 3.12 leg needed: a suite that
-    # drifts back to serial speed fails here, at a timeout, rather than
-    # passing slowly.
+    # The bound on a job that hangs, about twice what a shard needs. One job
+    # per Python version needed about 70-95 min on 2026-12-15 (19,954 tests,
+    # 60-80% done when this bound cancelled them), so the suite is split: a
+    # suite that nears the bound again gets another shard, not a larger bound.
     #
     # `--timeout=600` bounds each test, so a hang fails one named test
     # instead of the job, and conftest kills whatever the test started.
     # The slowest legitimate test measured locally under `-n 4` was 150 s
-    # (tests/test_delivery_ratchet.py, on a host at load 50-90 / 32 cores);
-    # 600 is 4x that, and 6x below this job's own bound. Two that ran 559 s
-    # and 600 s were waiting on the host's CPU pressure, not working:
-    # conftest's `_quiet_host_pressure` took that wait out (45 s, 36 s).
+    # (tests/test_delivery_ratchet.py, on a host at load 50-90 / 32 cores).
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.10', '3.11', '3.12']
+        # `i/n` for conftest's `--shard`; every entry names the same n.
+        shard: ['1/4', '2/4', '3/4', '4/4']
 
     steps:
       - uses: actions/checkout@v7
@@ -97,33 +79,52 @@ jobs:
           git config --global user.name "Leerie CI"
 
       - name: Run tests with coverage
-        run: pytest tests/ -n 4 --timeout=600 -ra --cov=orchestrator --cov-report=term --cov-report=xml
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pytest tests/ -n 4 --timeout=600 --shard="$SHARD" -ra --cov=orchestrator --cov-report=
 
-      - name: Coverage summary
-        if: always()
+      # Failed tests leave coverage data too.
+      - name: Upload this shard's coverage data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-data-${{ strategy.job-index }}
+          path: .coverage
+          include-hidden-files: true
+          # A re-run job uploads the name its first attempt took.
+          overwrite: true
+          retention-days: 1
+
+  # A shard's own coverage says nothing about the suite's; this is the one
+  # report, over every shard and Python version.
+  coverage:
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-data-*
+          path: coverage-data
+
+      - name: Combine and report
         run: |
-          python -c "
-          import xml.etree.ElementTree as ET, os, sys
-          summary = os.environ.get('GITHUB_STEP_SUMMARY')
-          pyver = '${{ matrix.python-version }}'
-          try:
-              root = ET.parse('coverage.xml').getroot()
-              rate = float(root.get('line-rate', '0')) * 100
-              covered = root.get('lines-covered', '?')
-              valid = root.get('lines-valid', '?')
-              line = f'### Coverage (py{pyver})\n- Line coverage: **{rate:.1f}%** ({covered}/{valid})\n'
-          except Exception as exc:
-              line = f'### Coverage (py{pyver})\n- could not parse coverage.xml: {exc}\n'
-          if summary:
-              open(summary, 'a').write(line)
-          else:
-              sys.stdout.write(line)
-          " || true
+          pip install coverage
+          coverage combine coverage-data/*/.coverage
+          coverage report
+          coverage xml
+          { echo "### Coverage"; coverage report --format=markdown; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage artifact
-        if: matrix.python-version == '3.12'
         uses: actions/upload-artifact@v4
         with:
           name: coverage-xml
           path: coverage.xml
+          overwrite: true
           retention-days: 7
