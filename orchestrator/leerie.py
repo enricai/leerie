@@ -20622,10 +20622,10 @@ def _bump_delivery_judge_workers(st: "State", caps: dict,
     spend the budget the fixing rounds need*). Checked before any counter
     moves: a refused call charges nothing. A refusal raises
     `DeliveryJudgeBudgetExceeded`, which ends the refused call's pack (the
-    others finish); a pack's call reaches it only once no other running
-    pack's share holds the calls it needs (`_delivery_judge_unmet`'s
-    `_slot`, DESIGN §13 *One pack cannot spend another pack's share of a
-    read*).
+    others finish); a pack's call reaches it while the read has calls left
+    only once no other running pack's share holds the calls it needs
+    (`_delivery_judge_unmet`'s `_slot`, DESIGN §13 *One pack
+    cannot spend another pack's share of a read*).
     `delivery_judge_worker_count` is the run's total, kept for telemetry;
     no check reads it."""
     if read["calls"] >= read["bound"]:
@@ -75007,21 +75007,23 @@ async def _delivery_judge_unmet(
     # here, never against the reads before it (DESIGN §13 *Judging cannot
     # spend the budget the fixing rounds need*).
     read = _delivery_judge_read(st, caps)
-    # Each pack's equal share of what the read has left once its packs are
-    # cut, what each has spent, the packs still running, and the event a
-    # finishing pack sets to free its unspent share (DESIGN §13 *One pack
-    # cannot spend another pack's share of a read*). Set after the repack.
-    shares: dict = {"share": 0.0, "spent": {}, "open": set(),
+    # Each pack's equal share, in whole calls, of what the read has left once
+    # its packs are cut, what each has spent, the packs still running, and
+    # the event a finishing pack sets to free its unspent share (DESIGN §13
+    # *One pack cannot spend another pack's share of a read*). Set after the
+    # repack.
+    shares: dict = {"share": 0, "spent": {}, "open": set(),
                     "released": asyncio.Event()}
 
-    def _held(p: int) -> float:
+    def _held(p: int) -> int:
         # What the other running packs' shares still hold.
-        return sum(max(0.0, shares["share"] - shares["spent"].get(q, 0))
+        return sum(max(0, shares["share"] - shares["spent"].get(q, 0))
                    for q in shares["open"] if q != p)
 
     def _waits(p: int) -> bool:
-        held = _held(p)
-        return held > 0 and read["calls"] + held >= read["bound"]
+        # Only for calls the read can still make: a pack within its share
+        # never waits, so the packs a waiter waits on always finish.
+        return read["calls"] < read["bound"] <= read["calls"] + _held(p)
 
     @contextlib.asynccontextmanager
     async def _slot(p: int) -> AsyncIterator[None]:
@@ -75573,7 +75575,8 @@ async def _delivery_judge_unmet(
         packs = _delivery_repack(packs, checklists, contract_ctx is not None)
         if routing is not None:
             routing["packs"] = len(packs)
-        shares["share"] = (read["bound"] - read["calls"]) / max(1, len(packs))
+        shares["share"] = ((math.ceil(read["bound"]) - read["calls"])
+                           // max(1, len(packs)))
         shares["open"] = set(range(len(packs)))
         per_pack = await _gather([_judge_pack(p, pack)
                                   for p, pack in enumerate(packs)])

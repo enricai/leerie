@@ -13893,11 +13893,19 @@ only `claude_p` is scripted:
 - the pre-judge records the gate from a read refused in one pack: the met
   item met, the refused item unknown, `routed_before.refused` (origin/main
   logged "gate skipped" and recorded nothing).
+- five packs of one item each, every one wanting three samples, in reads with
+  2, 5, 7 and 11 calls left for them (#1255): the read spends exactly
+  `ceil(bound)` calls, every pack gets at least its whole-call share, and the
+  read ends refused; a WorkerError in one pack ends the read with that error
+  while four others hold shares; and with calls to spare all five finish. A
+  read that stands still fails at 60 s. Mutations, each caught: the share
+  cut as a fraction, and the wait that does not ask whether the read has
+  calls left.
 `tests/test_delivery_detection.py::TestAJudgeCrashIsNeverMet::test_a_read_refused_in_one_pack_keeps_the_others_verdicts`
 does the same for final detection: the finished pack's item stays met, the
 refused item is an unknown row listed under `delivery_judge_unknown`, and
 `final_judge` records `refused_at` and `bound`. Mutations, each caught: no
-waiting in `_slot` (2 tests fail), the contract pack's refusal raised again
+waiting in `_slot` (1 test fails), the contract pack's refusal raised again
 (1), the pre-judge dropping `partial` (1), final detection dropping it (1).
 
 ## An item's checklist is bounded and its members fixed per commit
