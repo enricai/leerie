@@ -66,6 +66,32 @@ leerie's; it builds what it asserts about instead:
   asked the host's own BuildKit and read whatever 20 s of a launch had
   printed (#1254). A step the launcher gains is answered in the world, once,
   not in the tests it turns red.
+- *An order is asserted as an order:* never as a number of seconds, which
+  measures the host's load (#1275). `test_exec_lock.py` asserts that run B
+  has its slot while run A still waits, not that it took under a second. A
+  waiter that must be woken has its poll put past the test's own hang limit
+  (`test_host_build_budget.py`, `FAR_POLL`), so being admitted at all shows
+  it was woken. Stand-in work ends when the test says
+  (`test_falsifier_lanes_serve_any_sample.py::_Stage`), not after a sleep:
+  two samples drawn in order could start in the other one.
+- *A clock is stepped:* a thread that samples on a timer is given a stop
+  object whose `wait` is the test's (`test_run_log_progress.py::_Steps`), so
+  each reading is taken where the test asks for it. Sleeping for what the
+  timer should have done by now passed on a slow host and failed on CI's
+  faster one, where the work ended between two wake-ups.
+- *What a share is of stays there:* `test_cpu_budget.py` keeps each of its
+  four runs registered until all four have finished; one that left early
+  rightly handed the others a bigger share.
+- *The world is where the run can read it:* a measured command reads no
+  `/tmp`, where pytest's directories are. conftest's
+  `readable_by_measurements` grants the directory a test builds its world in:
+  its own `tmp_path` by a fixture, the one `scenarios/harness.run_leerie` is
+  given by that call. Seven scenarios were red on CI alone for a directory
+  made with `tmp_path_factory`.
+- *A lifted launcher block runs in the launcher's world:* the variables the
+  block reads come from the launcher's own lines
+  (`test_prepush_preflight.py::_run_launcher_preflight`), once, not from a
+  preamble per test.
 
 **A test pins behaviour, never an incidental shape of the code or of its
 own fixture (#1241).** Twenty-four tests went red on `main` and stopped
@@ -4689,7 +4715,7 @@ to take `_redrive_session`'s keywords, which carry `measured=True`. With
 
 ## Pre-push preflight probe
 
-`tests/test_prepush_preflight.py` (25) covers `host_prepush_preflight`, the
+`tests/test_prepush_preflight.py` (26) covers `host_prepush_preflight`, the
 run-start probe (DESIGN §6 *Finalization*). Real repos, real hooks, no
 stubs — the probe's whole value is running the real gate. Its load-bearing
 test is `test_probe_pushes_a_new_ref_so_the_hook_gets_real_stdin`: probing
@@ -4702,8 +4728,10 @@ Falsified live: changing the refspec to `"$branch"` fails exactly that test
 with rc 0. Paired with `test_probe_creates_no_ref_anywhere` (the property
 that makes running a real gate safe) and a launcher-gate parametrization
 that **extracts** the preflight block from `leerie` rather than reproducing
-it. It also pins the **chain** contract: `chain` backgrounds one `./leerie`
-per job against a single shared checkout, so without care every job re-runs
+it, with the launcher's own `_CHECKOUTS` lines: a workspace of two repositories
+is probed once each, on its own branch. It also pins the **chain** contract:
+`chain` backgrounds one `./leerie` per job against a single shared checkout, so
+without care every job re-runs
 the hook — N concurrent lint/typecheck runs computing one answer, N
 identical warnings. The chain arm probes once per WAVE (after the checkout
 that establishes the tree those jobs will push from) and hands each child
@@ -7149,9 +7177,10 @@ report's own example inputs are captured too*).
   measured false-positive source — falsified by removing the skip); a partial
   word is not a hit; no examples means no check. Word boundaries are `\w`,
   so `AcmeShop-style` is a hit, as `git grep -w` would also see it.
-- **Order.** In `_run_phases` the check runs after `phase_execute` and before
-  `_run_delivery_prejudge`, inside an `except Exception` (advisory). Falsified
-  by removing the call.
+- **Order.** The real `_run_phases`, driven to finalize with a check that
+  raises, runs `phase_execute`, the check, `_run_delivery_prejudge` and
+  `phase_finalize` once each, in that order. Falsified by moving the check
+  past the gate and by removing its `except`.
 
 `tests/test_defect_scope_audit.py::test_ground_truth_attestations_are_schema_required`
 now pins `inline_examples` (and its item's four fields) as required.
@@ -8614,17 +8643,16 @@ the next count, which does not poll; a claim waits only on claims before it;
 a cancelled wait leaves no claim; a maker stalled mid-claim (its claim file
 made and locked, nothing said in it) holds up no other claim's making or
 admission; a dead claim file goes, a live one's stays and is locked; a dead
-claim another probe holds shared counts for nothing. With the poll at 30 s,
-another process's release or SIGKILL admits the claim waiting on it within a
-second (2 cases); a build that arrived first but made its claim file after a
+claim another probe holds shared counts for nothing. With the poll past the
+test's own limit, another process's release or SIGKILL admits the claim waiting
+on it (2 cases); a build that arrived first but made its claim file after a
 later one is admitted first (its place is its arrival); a claim whose second
 count finds a later claim also holding is not admitted beside it, and is
-admitted within a second once that one goes back to queued; a holding claim
-whose second count finds an earlier build's claim queued (its file made late)
-goes back for it and wakes it, so that build is admitted within a second
-(two real claims; kept holding, the two counted each other forever); a live
-claim whose file fails to open (EMFILE) leaves the wait ungated and logged,
-never admitted beside it; a process's
+admitted once that one goes back to queued; a holding claim whose second count
+finds an earlier build's claim queued (its file made late) goes back for it and
+wakes it, so that build is admitted (two real claims; kept holding, the two
+counted each other forever); a live claim whose file fails to open (EMFILE)
+leaves the wait ungated and logged, never admitted beside it; a process's
 second admission opens no slot file while the fence still holds all 64; and a
 process that claims in five directories in turn keeps only the last one's 64
 slot descriptors, and a claim still held in one directory keeps all 64 there
@@ -10167,9 +10195,10 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   at 8 / 32, against 2.86x and 4.88x for the pre-fix shape.
 - `tests/test_falsifier_lanes_serve_any_sample.py` (6 test functions;
   DESIGN §8 *A free lane takes any item's next sample*; #831): the real
-  `_falsify_items` schedules, with the worker a sleep and the gates a
-  fixed verdict. 2 items x 3 samples on 5 lanes prepare 5 lanes, run 5
-  samples at once and take under 2.6 sample lengths; 1 item x 3 samples
+  `_falsify_items` schedules, with each worker answering when the test
+  says (`_Stage`) and the gates a fixed verdict; every test names the samples
+  running together at each turn. 2 items x 3 samples on 5 lanes prepare 5
+  lanes, run 5 samples at once and then the sixth; 1 item x 3 samples
   prepares 3 lanes and runs all three at once; with 2 lanes a confirmed
   s0 keeps s2 from ever starting while s1 runs to its end and is
   recorded; 3 items x 2 samples on 2 lanes start every first sample
@@ -10812,7 +10841,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   and the resume merges only what is missing; one repository keeps its
   paths and branch names; and two repositories under one alias die in the
   launcher before any container (skipped off Linux or without `jq`).
-- `tests/test_multi_repo_finalize.py` (18 tests; IMPLEMENTATION §0.5
+- `tests/test_multi_repo_finalize.py` (19 tests; IMPLEMENTATION §0.5
   *Stage 4: delivery*), the real `host_finalize` over real host checkouts,
   bare origins and run repositories, with only `gh` and the rebaser's
   `python3` seam stubbed: every changed repository is brought back, rebased,
@@ -10821,11 +10850,15 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   `gh` auth is checked once per remote host and an unauthenticated host
   fails only its repositories; a failed push or PR is recorded on that
   repository alone; a retry delivers only what did not land, and a finalize
-  after everything landed delivers nothing; draft is run-wide and nothing is
-  merged; a re-decided outcome refreshes each repository's open PR through
-  its own checkout and marks it ready; a repository with no PR text gets the
-  fallback body ending in the end state; the outcome line (the launcher's
-  own `_fin_outcome` filter, run by real `jq`) lists landed, not landed and
+  after everything landed delivers nothing; a run stopped mid-wave is refused
+  with the resume hint and pushes nothing until its waves are done (a
+  `state.json` that cannot be read refuses nothing:
+  `test_host_finalize_sh.py::test_gate_fails_open_on_an_unreadable_state_json`);
+  draft is run-wide and nothing is merged; a re-decided outcome refreshes each
+  repository's open PR through its own checkout and marks it ready; a
+  repository with no PR text gets the fallback body ending in the end state;
+  the outcome line (the launcher's own `_fin_outcome` filter, run by real `jq`)
+  lists landed, not landed and
   unchanged repositories apart (needs `jq`).
 - `tests/test_multi_repo_linked_prs.py` (15 tests; IMPLEMENTATION §0.5
   *Stage 4: delivery*, **Linked PRs**), over the same fixture: titles carry
@@ -13722,7 +13755,8 @@ under a quota, with no steal term; `_cpu_run_share` is a run's share now,
 with no floor, so the shares always sum to the budget (zero for the newest
 runs when there are more runs than CPUs).
 Across processes: four registered runs running three commands each through
-`_run_streaming`, sampled under the ledger lock, never hold more than the
+`_run_streaming`, all four registered until the last has finished, sampled
+under the ledger lock, never hold more than the
 budget counting each run up to its share now, never hold a CPU twice within
 one run, never admit a claim before an older claim of its own run, never
 change a held claim's CPUs, and every command's affinity, `nproc`,
@@ -15245,6 +15279,10 @@ stubbed.
 - `test_a_failure_the_base_shares_is_shown_as_the_bases` and
   `test_a_failure_the_base_does_not_share_is_the_final_trees` (4 cases): the
   judge's record line from `_orchestrator_results_digest`.
+- `test_measure_blt.py::test_the_bases_failure_is_compared_by_the_output_not_the_summary`
+  (2 cases): `_base_shares_failure` compares the digests `_measure_blt`
+  recorded, so two outputs whose display summaries read alike are told apart
+  (#1275).
 
 Mutations: dropping the environment from `_measure_blt` fails 3 tests, from
 `_capture_failing_test_ids` 1, the digest's base note 2, and running
@@ -15525,13 +15563,15 @@ held-out discovery reran quiet commands every ~40 s for 1.1 h, and a resumed
 run removed and re-added a kept tree whose install record it dropped for
 22 minutes, and the run log got no line either time. The line is the run's
 clock's, written from the CPU the run spends. `tests/test_run_log_progress.py`
-(6 tests) drives the real `_loop_watch` thread beside a real loop: after five
+(6 tests) drives the real `_loop_watch` thread beside a real loop, one pass at
+a time (`_Steps`): after five
 minutes of log silence two quiet discovery reruns through the real
 `_run_streaming` get exactly one line, naming the CPU spent, the silence
 (5.x min), the count of commands since and the latest one's label, purpose,
 `discovery_repeat` reason and exit; a log with a recent line gets none; any
 `log()` line resets the clock and the count; the real `_kept_teardown` of a
-kept tree holding 30 000 dependency files gets one line naming
+kept tree, held at the end of its removal until the clock has read it, gets
+one line naming
 `_remove_worktree(<tree>)` running off the loop in a leerie frame, and one
 `done:` line when it ends; an `_off_loop` wait that never returns writes
 nothing; `_off_loop_label` names a call by its first `Path` argument, else
@@ -17075,7 +17115,8 @@ to `orchestrator/leerie.py` (its tests go red) and reverting it (green).
   over every input branch (`_axis_measured` included);
   `_extract_contract_literals` (worker stubbed): counterpart kept only when
   another subtask of the run, `literal_unverified` when not in the risk's own
-  text, cached, a worker failure recorded. Mutations: `same = True` (1 red);
+  text, cached, a worker failure recorded. Mutations: every digest read as
+  the same (1 red);
   own-sid counterpart kept (3 red); `literal_unverified` never set (4 red).
 - `tests/test_withdrawn_probe_drops_reads.py` —
   `_probe_tradeoff_withdraw_kept` and `_redrive_withdraw_probes` each drop
@@ -17634,7 +17675,9 @@ do so before the log was read (#1272). Transcripts outlive a resume, so a record
 holds the calls of its own invocation only, and a record with no call at all is
 refused: `unanswered == []` held of an empty one. `test_harness.py`,
 `test_scripted_claude.py` and `test_synthetic_repos.py` test the harness
-itself (`test_run_pair_takes_only_runs_it_can_read` its pair check);
+itself (`test_run_pair_takes_only_runs_it_can_read` its pair check,
+`test_a_run_may_read_the_directory_its_world_is_built_in` that a run's
+commands may read its world wherever the host puts temporary directories);
 `stopped_run.py` kills a run at a chosen call of leerie's (a worker call by
 default, as it returns) and resumes it. The
 scenarios need Landlock and skip without it.

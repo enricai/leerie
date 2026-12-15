@@ -27,8 +27,6 @@ import pytest
 
 from tests.conftest import _run, init_git_repo
 
-SAMPLE_SEC = 0.25
-
 
 def _open(leerie: types.ModuleType):
     return leerie.WorkerGrants(("/",), ())
@@ -42,38 +40,76 @@ def _recording(leerie: types.ModuleType, monkeypatch: pytest.MonkeyPatch,
     return run_dir
 
 
+class _Steps:
+    """The run's clock, stepped by the test: what `_loop_watch` is given as
+    its `stop`, whose `wait` is where each pass ends. A pass starts only when
+    asked for, so each reading is taken where the test says, never where the
+    wall clock and the host's load put it (#1275)."""
+
+    def __init__(self) -> None:
+        self._stopping = False
+        self._ended = threading.Semaphore(0)
+        self._next = threading.Semaphore(0)
+
+    def wait(self, _timeout: float) -> bool:
+        self._ended.release()
+        self._next.acquire()
+        return self._stopping
+
+    def set(self) -> None:
+        self._stopping = True
+        self._next.release()
+
+    def ended(self) -> None:
+        assert self._ended.acquire(timeout=60), "the clock's pass never ended"
+
+    def step(self) -> None:
+        self._next.release()
+        self.ended()
+
+
 def _clocked(leerie: types.ModuleType, tmp_path: Path, work, *,
-             silent_for: float | None = 300.0,
-             sample_sec: float = SAMPLE_SEC) -> None:
-    """Run `work()` (a coroutine function) on a loop with the run's real clock
-    beside it, as `_orchestrate` runs it. The log is made silent for
-    `silent_for` seconds (None: a line just now), the clock takes its first
-    reading of the silence, then the work runs, then the clock takes two more
-    readings."""
+             silent_for: float | None = 300.0) -> None:
+    """Run `work(reading)` on a loop with the run's real clock beside it, as
+    `_orchestrate` runs it. The log is made silent for `silent_for` seconds
+    (None: a line just now) and the clock takes its first reading of the
+    silence, the baseline; `await reading()` in the work takes each further
+    one."""
     run_dir = tmp_path / "clock-run"
     run_dir.mkdir(exist_ok=True)
     st = types.SimpleNamespace(run_dir=run_dir, data={})
+    # An earlier test's silence would make the clock's first pass, before the
+    # log is made silent here, the baseline.
+    leerie._LOG_LAST_AT = time.monotonic()
 
     async def go():
         loop = asyncio.get_running_loop()
-        stop = threading.Event()
+        clock = _Steps()
+
+        async def reading() -> None:
+            await loop.run_in_executor(None, clock.step)
         watch = threading.Thread(
             target=leerie._loop_watch, daemon=True,
-            args=(st, loop, threading.current_thread(), stop),
-            kwargs={"sample_sec": sample_sec})
+            args=(st, loop, threading.current_thread(), clock),
+            kwargs={"sample_sec": 0.0})
         watch.start()
         try:
-            await asyncio.sleep(sample_sec * 1.5)
+            await loop.run_in_executor(None, clock.ended)
             leerie._LOG_LAST_AT = time.monotonic() - (silent_for or 0.0)
-            # The clock reads the run's CPU only once the log is near due:
-            # its first reading of this silence is the work's baseline.
-            await asyncio.sleep(sample_sec * 2)
-            await work()
-            await asyncio.sleep(sample_sec * 2.5)
+            await reading()
+            await work(reading)
         finally:
-            stop.set()
+            clock.set()
             await loop.run_in_executor(None, watch.join)
     _run(go())
+
+
+def _then_read(quiet):
+    """The work of `quiet()` and one reading after it."""
+    async def work(reading):
+        await quiet()
+        await reading()
+    return work
 
 
 def _quiet(leerie: types.ModuleType, tree: Path, labels: list[str]):
@@ -131,23 +167,16 @@ def test_quiet_commands_in_a_silent_log_get_one_line_naming_them(
     _warm(leerie, tree)
     monkeypatch.setattr(leerie, "_LOG_QUIET_COMMANDS", 0)
     capsys.readouterr()
-    _clocked(leerie, tmp_path, _quiet(leerie, tree, [
-        "acceptance-r2g1-discover3-tests", "acceptance-r2g1-discover4-tests"]))
+    _clocked(leerie, tmp_path, _then_read(_quiet(leerie, tree, [
+        "acceptance-r2g1-discover3-tests",
+        "acceptance-r2g1-discover4-tests"])))
     lines = _working(capsys.readouterr().out)
-    # One line: the first reading after the commands spent CPU wrote it, and
-    # it reset the clock (`RUN_LOG_PROGRESS_SEC` has not passed again).
     assert len(lines) == 1, lines
-    line = lines[0]
-    assert re.search(r"working: \d+\.\d s of CPU in the last \d+ s, the run "
-                     r"log's last line 5\.\d min ago; ", line), line
-    m = re.search(r"; (\d) repository command\(s\) ended since, latest "
-                  r"(acceptance-r2g1-discover\d-tests) \(acceptance; rerun: "
-                  r"discovery_repeat\), exited 0 after \d+ s", line)
-    assert m, line
-    assert line.endswith(" s"), line
-    # The line came after at least the first command, from the commands'
-    # own record: the count and the latest agree.
-    assert int(m.group(1)) == int(m.group(2)[-7]) - 2, line
+    assert re.search(
+        r"working: \d+\.\d s of CPU in the last \d+ s, the run log's last "
+        r"line 5\.\d min ago; 2 repository command\(s\) ended since, latest "
+        r"acceptance-r2g1-discover4-tests \(acceptance; rerun: "
+        r"discovery_repeat\), exited 0 after \d+ s$", lines[0]), lines[0]
 
 
 def test_a_log_with_a_recent_line_gets_none(leerie, tmp_path, monkeypatch,
@@ -157,7 +186,8 @@ def test_a_log_with_a_recent_line_gets_none(leerie, tmp_path, monkeypatch,
     _warm(leerie, tree)
     monkeypatch.setattr(leerie, "_LOG_QUIET_COMMANDS", 0)
     capsys.readouterr()
-    _clocked(leerie, tmp_path, _quiet(leerie, tree, ["a", "b", "c"]),
+    _clocked(leerie, tmp_path,
+             _then_read(_quiet(leerie, tree, ["a", "b", "c"])),
              silent_for=None)
     assert _working(capsys.readouterr().out) == []
     assert leerie._LOG_QUIET_COMMANDS == 3
@@ -172,15 +202,34 @@ def test_any_log_line_resets_the_clock_and_the_count(leerie, monkeypatch):
 
 
 def test_a_kept_trees_teardown_off_the_loop_is_named_and_its_end_said(
-        leerie, tmp_path, capsys):
+        leerie, tmp_path, monkeypatch, capsys):
     """#1234: the removal of a kept tree whose install record was dropped
     ends no command; the clock names it while it runs and it says when it
-    ends."""
-    repo, wt = _kept_tree(tmp_path, 30000)
+    ends. The real removal is held at its end, its CPU spent, until the clock
+    has read it."""
+    repo, wt = _kept_tree(tmp_path, 100)
+    removed, read = threading.Event(), threading.Event()
+    real = leerie._rmtree_owned
+
+    def held(path, *a, **kw):
+        real(path, *a, **kw)
+        t = time.thread_time()
+        while time.thread_time() - t < 0.1:
+            pass
+        removed.set()
+        assert read.wait(60)
+    monkeypatch.setattr(leerie, "_rmtree_owned", held)
     capsys.readouterr()
 
-    async def teardown():
-        await leerie._kept_teardown(repo / ".git", wt)
+    async def teardown(reading):
+        done = asyncio.ensure_future(
+            leerie._kept_teardown(repo / ".git", wt))
+        try:
+            assert await asyncio.to_thread(removed.wait, 60)
+            await reading()
+        finally:
+            read.set()
+        await done
     _clocked(leerie, tmp_path, teardown)
     out = capsys.readouterr().out
     assert not wt.exists()
@@ -202,15 +251,21 @@ def test_work_that_has_stopped_writes_nothing(leerie, tmp_path, monkeypatch,
                                               capsys):
     """A wait that never returns spends no CPU: the log stays silent, so its
     silence still means the run is not working. The threshold is raised to
-    5 % only to keep the 10 ms CPU tick out of a 1 s interval's noise; an
-    idle orchestrator measured ~0."""
+    5 % only to keep the 10 ms CPU tick out of the noise of the second the
+    reading covers; an idle orchestrator measured ~0."""
     monkeypatch.setattr(leerie, "RUN_LOG_PROGRESS_CPU", 0.05)
     blocked = threading.Event()
 
-    async def stuck():
-        await leerie._off_loop(blocked.wait, 3.5)
+    async def stuck(reading):
+        wait = asyncio.ensure_future(leerie._off_loop(blocked.wait, 60))
+        try:
+            await asyncio.sleep(1.0)
+            await reading()
+        finally:
+            blocked.set()
+        await wait
     capsys.readouterr()
-    _clocked(leerie, tmp_path, stuck, sample_sec=1.0)
+    _clocked(leerie, tmp_path, stuck)
     out = capsys.readouterr().out
     assert _working(out) == [], out
     assert "]   done: " not in out

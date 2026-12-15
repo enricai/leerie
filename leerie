@@ -7090,23 +7090,16 @@ if [ "$NO_PUSH" = "false" ] \
    && [ "$_skip_prepush_preflight" = "false" ]; then
   # shellcheck source=scripts/host-finalize.sh
   . "$LEERIE_REPO/scripts/host-finalize.sh"
-  # One probe per repository of the workspace (the one repository's
-  # `$USER_REPO` when there is exactly one).
-  _prepush_repos=("$USER_REPO")
-  if [ "${#WORKSPACE_PATHS[@]}" -gt 1 ]; then
-    _prepush_repos=("${WORKSPACE_PATHS[@]}")
-  fi
-  for _prepush_repo in "${_prepush_repos[@]}"; do
-    _prepush_branch="$(git -C "$_prepush_repo" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  for _checkout in "${_CHECKOUTS[@]}"; do
+    _prepush_branch="$(git -C "$_checkout" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
     # A detached HEAD has no branch to push from; skip rather than guess.
     if [ -n "$_prepush_branch" ] && [ "$_prepush_branch" != "HEAD" ]; then
       # `|| true`: the probe's verdict is advisory, and `set -e` would turn
       # its rc 1 into a refusal to start.
-      host_prepush_preflight "$_prepush_repo" "$_prepush_branch" || true
+      host_prepush_preflight "$_checkout" "$_prepush_branch" || true
     fi
   done
-  unset _prepush_repos _prepush_repo
-  unset _prepush_branch
+  unset _checkout _prepush_branch
 fi
 unset _skip_prepush_preflight
 

@@ -61253,6 +61253,7 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
             "command": cmd, "rc": rc,
             # Keep a short tail for the RED warning / conformer context.
             "summary": summary,
+            "output_sha": hashlib.sha256(shown.encode()).hexdigest(),
             "duration_sec": round(time.monotonic() - started, 3),
         }
         if peak is not None:
@@ -73373,18 +73374,19 @@ def _base_shares_failure(final: dict, base: object) -> str:
     """What the base said of a final axis that failed, for the judge's record
     (DESIGN §8 *Execution-shaped items are judged from the run's own
     records*): "" unless the base ran the same command and it failed there
-    too, else whether its output was the same. Only the command and the
-    output tail are compared, as strings; the judge reads them."""
+    too, else whether its output was the same: the `output_sha` each
+    measurement recorded, which a record of an earlier release lacks."""
     if (not isinstance(base, dict) or not _axis_measured(base)
             or base.get("passed")
             or str(base.get("command") or "").strip()
             != str(final.get("command") or "").strip()):
         return ""
-    same = (str(base.get("summary") or "").strip()
-            == str(final.get("summary") or "").strip())
-    return (" — the base failed this command too, with the same output "
-            "(pre-existing, not this run's)" if same
-            else " — the base failed this command too, with different output")
+    shared = " — the base failed this command too"
+    shas = (base.get("output_sha"), final.get("output_sha"))
+    if not all(shas):
+        return shared
+    return shared + (", with the same output (pre-existing, not this run's)"
+                     if shas[0] == shas[1] else ", with different output")
 
 
 def _orchestrator_results_digest(st: "State",

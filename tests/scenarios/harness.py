@@ -33,7 +33,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import (fake_claude_on_path, needs_landlock,
-                            run_git_cwd_first_stdout, skip_without_landlock)
+                            readable_by_measurements, run_git_cwd_first_stdout,
+                            skip_without_landlock)
 from tests.scenarios import scripted_claude
 from tests.scenarios.scripted_claude import Answer
 from tests.scenarios.synthetic_repos import SyntheticRepo, build_repo
@@ -142,6 +143,7 @@ def run_leerie(leerie, monkeypatch, tmp_path: Path, repo: SyntheticRepo,
     # A resumed run's transcripts hold its earlier invocations' calls too.
     earlier = len(scripted_claude.calls(leerie, run_dir))
     with monkeypatch.context() as m:
+        readable_by_measurements(leerie, m, tmp_path)
         # `main()` writes `os.environ` and rebinds the terminal streams;
         # both are the test process's again afterwards.
         saved_env = dict(os.environ)

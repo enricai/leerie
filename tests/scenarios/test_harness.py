@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import pickle
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,6 +87,32 @@ def test_run_together_reports_a_child_that_raised_or_died(
     (tmp_path / "dies" / "record.pickle").write_bytes(pickle.dumps("stale"))
     with pytest.raises(AssertionError, match="and no record"):
         harness.run_together(leerie, tmp_path, {"dies": {"dies": True}})
+
+
+def test_a_run_may_read_the_directory_its_world_is_built_in(
+        leerie, monkeypatch, tmp_path_factory):
+    """The stub `claude` and `mise` are in the directory `run_leerie` is
+    given, not only in a test's own `tmp_path`: a measured command of the run
+    reads it, and never the state root inside it."""
+    home = tmp_path_factory.mktemp("world")
+    repo = build_repo(home / "repo", "python")
+    run_dir = home / "state" / "runs" / "scn000"
+    granted: list[str] = []
+
+    def main():
+        run_dir.mkdir(parents=True)
+        (run_dir / leerie.RUN_REPORT_NAME).write_text("{}")
+        st = SimpleNamespace(run_dir=run_dir)
+        granted.extend(leerie._measurement_grants(st, repo.path).ro)
+
+    monkeypatch.setattr(
+        leerie, "_measurement_grants",
+        lambda st, tree, kind=leerie.MEASURE_KIND: leerie.WorkerGrants((), ()))
+    monkeypatch.setattr(leerie, "main", main)
+    harness.run_leerie(leerie, monkeypatch, home, repo, {})
+    stub = home / "fakebin"
+    assert any(stub.is_relative_to(p) for p in granted), granted
+    assert not any(run_dir.is_relative_to(p) for p in granted), granted
 
 
 def _record(rounds: list[dict], calls: list[dict]) -> harness.RunRecord:

@@ -17958,7 +17958,9 @@ called unmet merely because the run that settled it was leerie's own. A
 final axis that failed is shown with whether the base failed the same command
 and, if it did, whether with the same output, so a failure the base shares is
 read as pre-existing rather than as the final tree's (issue #678; the judge
-reads the two outputs, Python only compares the strings).
+reads the two outputs, Python only compares the digests recorded where each
+verdict was taken, never a record's display summary). When either record
+holds no digest, the line says only that the base failed the command too.
 Only those lines can verify a `met`: a worker's runs happened in a
 worker's working tree — the final conformer's and a re-drive
 implementer's in staging, beside files that may not ship — so a cite of

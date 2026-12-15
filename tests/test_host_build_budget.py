@@ -687,17 +687,22 @@ time.sleep(60)
 """
 
 
+# A poll that comes after the test has given up (`WOKEN_BY`): a claim admitted
+# before then was woken, however slow the host is.
+WOKEN_BY, FAR_POLL = 30.0, 90.0
+
+
 @pytest.mark.parametrize("end", ["release", "sigkill"])
 def test_a_release_or_a_death_wakes_the_claim_waiting_on_it(
         leerie, tmp_path, monkeypatch, end):
     """Another process holds the whole budget; a claim here waits for it
-    with the poll set to 30 s. When the holder releases its claim, or is
-    SIGKILLed holding it, the waiting claim is admitted within a second,
+    with its poll out of reach (`FAR_POLL`). When the holder releases its
+    claim, or is SIGKILLed holding it, the waiting claim is admitted then,
     not at its next poll. A wait decided only by the poll held every build
     behind a release for up to a poll interval with its share free (#504,
     judged on #545)."""
     d = _pin(leerie, monkeypatch, tmp_path)
-    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", 30.0)
+    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", FAR_POLL)
     child = tmp_path / "releaser.py"
     child.write_text(_RELEASER)
     holder = subprocess.Popen(
@@ -708,32 +713,30 @@ def test_a_release_or_a_death_wakes_the_claim_waiting_on_it(
         name = holder.stdout.readline().strip()
         assert _claims(d) == [name]
 
-        async def main() -> tuple[bool, float | None, object]:
+        async def main() -> tuple[bool, object]:
             waiter = asyncio.ensure_future(leerie._acquire_build_slot(
                 _st(leerie, tmp_path, 8), label="x", cmd="build"))
             await asyncio.sleep(0.5)
             waiting = not waiter.done()
-            t0 = time.monotonic()
             if end == "release":
                 holder.stdin.write("go\n")
                 holder.stdin.flush()
             else:
                 os.kill(holder.pid, signal.SIGKILL)
             try:
-                claim = await asyncio.wait_for(asyncio.shield(waiter), 5.0)
-                return waiting, time.monotonic() - t0, claim
+                return waiting, await asyncio.wait_for(
+                    asyncio.shield(waiter), WOKEN_BY)
             except asyncio.TimeoutError:
                 waiter.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await waiter
-                return waiting, None, None
-        waiting, took, claim = _run(main())
+                return waiting, None
+        waiting, claim = _run(main())
     finally:
         if holder.poll() is None:
             holder.kill()
         holder.wait(10)
     assert waiting
-    assert took is not None and took < 1.0, took
     assert claim is not None and claim.ahead == 0
     leerie._release_build_claim(claim)
     assert _claims(d) == []
@@ -814,11 +817,11 @@ def test_two_claims_that_counted_each_other_out_never_both_hold(
     other — which counted before this one's file existed — says it is
     holding too. The second count then finds 80 of 48: this claim is not
     admitted while the other holds. When the other, finding this earlier
-    claim holding, goes back to queued, this one is admitted at once (its
-    going back wakes it; the poll is 30 s). Without the second count both
-    would run, 80 units of a 48-unit budget."""
+    claim holding, goes back to queued, this one is admitted (its
+    going back wakes it; the poll is out of reach). Without the second
+    count both would run, 80 units of a 48-unit budget."""
     d = _pin(leerie, monkeypatch, tmp_path)
-    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", 30.0)
+    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", FAR_POLL)
     d.mkdir(parents=True)
     later = time.monotonic_ns() + 10 ** 12
     other = leerie._make_build_claim(d, 40 * UNIT, later)
@@ -832,7 +835,7 @@ def test_two_claims_that_counted_each_other_out_never_both_hold(
         return real_write(fd, state, arrival, peak)
     monkeypatch.setattr(leerie, "_write_claim_state", write)
 
-    async def main() -> tuple[bool, float | None, object]:
+    async def main() -> tuple[bool, object]:
         mine = asyncio.ensure_future(leerie._acquire_build_slot(
             _st(leerie, tmp_path, 40), label="x", cmd="build"))
         await asyncio.sleep(0.5)
@@ -843,45 +846,43 @@ def test_two_claims_that_counted_each_other_out_never_both_hold(
         assert ahead == [40 * UNIT] and earlier
         real_write(other.fd, "Q", later, 40 * UNIT)
         leerie._ring_build_claim(other.path)
-        t0 = time.monotonic()
         try:
-            claim = await asyncio.wait_for(asyncio.shield(mine), 5.0)
-            return held_apart, time.monotonic() - t0, claim
+            return held_apart, await asyncio.wait_for(
+                asyncio.shield(mine), WOKEN_BY)
         except asyncio.TimeoutError:
             mine.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await mine
-            return held_apart, None, None
+            return held_apart, None
     try:
-        held_apart, took, claim = _run(main())
+        held_apart, claim = _run(main())
     finally:
         leerie._release_build_claim(other)
     assert raced
     assert held_apart
-    assert took is not None and took < 1.0, took
     assert claim is not None and claim.ahead == 0
     leerie._release_build_claim(claim)
 
 
 def test_a_holding_claim_goes_back_for_an_earlier_queued_one_and_wakes_it(
         leerie, tmp_path, monkeypatch):
-    """Two real claims of a 48-unit budget, poll 30 s. A 41-unit build
-    arrives first and stalls before its claim file exists; a 40-unit build
-    arrives after it, counts nothing and says it is holding. The 41-unit
+    """Two real claims of a 48-unit budget, the poll out of reach. A 41-unit
+    build arrives first and stalls before its claim file exists; a 40-unit
+    build arrives after it, counts nothing and says it is holding. The 41-unit
     claim then appears queued, and counts the 40 holding: it waits. The
     40-unit claim's second count finds the earlier queued 41: it goes back
-    to queued for it and wakes it, and the 41 is admitted within a second;
-    the 40 after it. Kept holding for an earlier claim that is only queued,
+    to queued for it and wakes it, and the 41 is admitted; the 40 after
+    it. Kept holding for an earlier claim that is only queued,
     the two counted each other forever (81 of 48); going back without
     waking anyone, the 41 waited out its poll."""
     d = _pin(leerie, monkeypatch, tmp_path)
-    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", 30.0)
+    monkeypatch.setattr(leerie, "_BUILD_SEM_POLL_SEC", FAR_POLL)
     real_make = leerie._make_build_claim
     real_peak = leerie._build_claim_peak
     real_write = leerie._write_claim_state
     real_count = leerie._build_claims_ahead
     a_asked, b_holds, a_made, a_saw_b = (threading.Event() for _ in range(4))
-    stepped_back: list[float] = []
+    stepped_back: list[bool] = []
     b_fd: list[int] = []
 
     def peak_of(st, cmd=None):
@@ -906,7 +907,7 @@ def test_a_holding_claim_goes_back_for_an_earlier_queued_one_and_wakes_it(
             # waiting on it when it does.
             assert a_saw_b.wait(10)
             real_write(fd, state, arrival, peak)
-            stepped_back.append(time.monotonic())
+            stepped_back.append(True)
             return None
         real_write(fd, state, arrival, peak)
         if b_fd and fd == b_fd[0] and state == "H":
@@ -923,12 +924,11 @@ def test_a_holding_claim_goes_back_for_an_earlier_queued_one_and_wakes_it(
     monkeypatch.setattr(leerie, "_make_build_claim", make)
     monkeypatch.setattr(leerie, "_write_claim_state", write)
     monkeypatch.setattr(leerie, "_build_claims_ahead", count)
-    got: dict[str, tuple[object, float]] = {}
+    got: dict[str, object] = {}
 
     def take(name: str, units: int) -> None:
-        got[name] = (asyncio.run(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, units, name), label=name, cmd="build")),
-            time.monotonic())
+        got[name] = asyncio.run(leerie._acquire_build_slot(
+            _st(leerie, tmp_path, units, name), label=name, cmd="build"))
 
     a = threading.Thread(target=take, args=("a41", 41), daemon=True)
     b = threading.Thread(target=take, args=("b40", 40), daemon=True)
@@ -936,27 +936,25 @@ def test_a_holding_claim_goes_back_for_an_earlier_queued_one_and_wakes_it(
     try:
         assert a_asked.wait(10)
         b.start()
-        a.join(5)
+        a.join(WOKEN_BY)
         a_first = "a41" in got and "b40" not in got
         if "a41" in got:
-            leerie._release_build_claim(got["a41"][0])
-        b.join(5)
+            leerie._release_build_claim(got["a41"])
+        b.join(WOKEN_BY)
     finally:
-        for c, _ in list(got.values()):
+        for c in list(got.values()):
             leerie._release_build_claim(c)
         for c in [x for x in os.listdir(d) if x.startswith("claim-")]:
             # A wedged claim (the defect) is ended by unlinking it, so its
             # thread's next count lets it through and the test can end.
             with contextlib.suppress(OSError):
                 os.unlink(d / c)
-        a.join(35)
-        b.join(35)
-        for c, _ in list(got.values()):
+        a.join(FAR_POLL)
+        b.join(FAR_POLL)
+        for c in list(got.values()):
             leerie._release_build_claim(c)
     assert stepped_back, "the holding 40 never went back for the queued 41"
     assert a_first
-    took = got["a41"][1] - stepped_back[0]
-    assert took < 1.0, took
     assert "b40" in got
 
 

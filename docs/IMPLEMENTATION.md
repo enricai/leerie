@@ -12267,9 +12267,10 @@ Test-ID plumbing for the failing-test-ID diff (E3):
     `_orchestrator_results_digest(st, staging)` (a final axis `failed` is
     followed by `_base_shares_failure(final, base)`: when
     `conformance._baseline.axes[axis]` is measured, failed and names the same
-    `command`, ` — the base failed this command too, with the same output
-    (pre-existing, not this run's)` if the two `summary` strings are equal,
-    else `… with different output`; otherwise nothing), carried apart from the
+    `command`, ` — the base failed this command too`, followed, when both
+    records hold an `output_sha`, by `, with the same output (pre-existing,
+    not this run's)` if the two are equal, else `, with different output`;
+    otherwise nothing), carried apart from the
     record's text as `_ExecutedRecord.own` (a `str` subclass `_delivery_record`
     returns), whose lines are each present only while they
     describe staging's HEAD (below) — a worker's entry is supporting
@@ -13382,7 +13383,9 @@ environment limit*.
   it is a bool, else `_is_fork_exhaustion(text)`.
 - `_cgroup_peak(sid) -> (memory_bytes, pids) | None` over the broker's
   `peak` verb.
-- `_measure_blt(..., run_id=None, reads_into=None)`
+- `_measure_blt(..., run_id=None, reads_into=None)` records `output_sha`,
+  the sha256 of the stripped output tail, on a measured axis beside the
+  display-only `summary`, for `_base_shares_failure`. It
   watches `tree` for opens when `reads_into` is given (`_run_contained(...,
   reads_of=tree, reads_into=)`; `_measure_axes` asks for a `carry` `tests`
   run's, DESIGN §8 *A change's reach is never guessed*); it runs through
@@ -20597,7 +20600,7 @@ that entry's `pr_url` and `pr_refresh`; it is the pass-2 body rewrite
 
 **Per repository at N>1.** A run of more than one repository (`state.json` `repos` has more than one entry; N=1 keeps the single flow above, unchanged, and its flat `run.json` fields) runs the steps above once per repository, in `repo_merge_order` (provider first), each against that entry's host checkout, `pr_base_branch` and run branch. DESIGN §6 *N>1 delivery* is the design; this is the mechanism:
 
-1. **Preflight, per remote host.** `host_prepush_preflight` and the `gh auth status` check run for each repository, and `gh auth` once per distinct remote host among the repositories' `origin` URLs, so a host with no login stops the launcher before the run spends, naming the repository and host.
+1. **Preflight, per remote host.** `host_prepush_preflight` (over the launcher's `_CHECKOUTS`, the one list every per-checkout check reads) and the `gh auth status` check run for each repository, and `gh auth` once per distinct remote host among the repositories' `origin` URLs, so a host with no login stops the launcher before the run spends, naming the repository and host.
 2. **Freshness check.** `host_base_freshness_check <repo>` runs once per workspace repository, on a fresh run only (`IS_RESUME=false`).
 3. **Bring-back.** `host_bring_back_run_branch` brings each `repos[alias]["run_repo"]` (that repository's run repository under `<run>/repo.<alias>`) back into the alias's host checkout, recording `run.json` `brought_back[<alias>]`. This runs before any push.
 4. **Rebaser.** Each changed repository is rebased onto its own `pr_base_branch` by `run_rebaser(repo_root, …)`, which already takes the repository root as a parameter; the seam passes that alias's checkout and writes its verdict to its own file (the seam rule above holds). Its `rebased_sha` and `rebased_from_sha` are recorded in `repos.<alias>`.
@@ -21567,7 +21570,9 @@ real completion, all reading the same signal from `state.json`
   **load-bearing gate**, because the push+PR is host-side. After the
   `no_push`/`pushed_at` early-returns, it reads `$run_dir/state.json`
   and `return 1`s with an actionable resume hint when
-  `no_work_required != true` and `completed_waves < (.waves | length)`.
+  `no_work_required != true` and `completed_waves < (.waves | length)`
+  (`_host_finalize_unfinished_waves <run-dir>`, the one reading of the
+  signal, which `_host_finalize_workspace` asks too at N>1).
   All three host-side push entry points funnel through `host_finalize`
   — the launcher's auto-finalize block, `leerie finalize <id>`, and
   Fly's `decide_teardown` — so this one gate covers them all.

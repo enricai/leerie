@@ -449,8 +449,8 @@ def test_a_cancelled_waiter_does_not_wedge_the_lock(leerie):
 def test_two_runs_locks_never_block_each_other(leerie, tmp_path, monkeypatch):
     """Two runs (two event loops, as two orchestrators are) sharing the
     host-wide directory: while one holds an evaluation, the other's workers
-    and its own evaluation start at once. The host level this replaces made
-    the second wait for the first."""
+    and its own evaluation start. The host level this replaces made the
+    second wait for the first."""
     import threading
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(tmp_path))
     holding, release = threading.Event(), threading.Event()
@@ -460,31 +460,30 @@ def test_two_runs_locks_never_block_each_other(leerie, tmp_path, monkeypatch):
         async def go():
             async with leerie._exec_lock().exclusive():
                 holding.set()
-                await asyncio.to_thread(release.wait, 30)
+                await asyncio.to_thread(release.wait, 120)
         asyncio.run(go())
 
     def run_b():
         async def go():
-            t0 = time.monotonic()
             async with leerie._exec_lock().shared(worker=True):
-                took["shared"] = time.monotonic() - t0
-            t0 = time.monotonic()
+                took["shared"] = not release.is_set()
             async with leerie._exec_lock().exclusive():
-                took["exclusive"] = time.monotonic() - t0
-        asyncio.run(asyncio.wait_for(go(), 10))
+                took["exclusive"] = not release.is_set()
+        asyncio.run(asyncio.wait_for(go(), 30))
 
     a = threading.Thread(target=run_a)
     a.start()
     try:
-        assert holding.wait(10)
+        assert holding.wait(60)
         b = threading.Thread(target=run_b)
         b.start()
-        b.join(15)
+        b.join(60)
         assert not b.is_alive()
     finally:
         release.set()
-        a.join(15)
-    assert took["shared"] < 1.0 and took["exclusive"] < 1.0, took
+        a.join(60)
+    # Each was taken while the first run still held its evaluation.
+    assert took == {"shared": True, "exclusive": True}
 
 
 def test_an_evaluation_logs_both_ends_of_its_wait(leerie, monkeypatch):
@@ -675,7 +674,7 @@ def _exhausted(leerie):
 def test_every_gate_passes_through_inside_an_evaluation(leerie, run,
                                                          inside,
                                                          monkeypatch):
-    """Inside an exclusive hold all three gates are entered at once while
+    """Inside an exclusive hold all three gates are entered while
     another task holds each raw resource; outside one, the same entry
     waits — the two arms disagree, so neither passes by accident."""
     monkeypatch.delenv(leerie._HOST_DIR_ENV, raising=False)
@@ -697,7 +696,7 @@ def test_every_gate_passes_through_inside_an_evaluation(leerie, run,
         try:
             if inside:
                 async with leerie._exec_lock().exclusive():
-                    return await asyncio.wait_for(enter(), 2)
+                    return await asyncio.wait_for(enter(), 30)
             return await asyncio.wait_for(enter(), 0.5)
         except asyncio.TimeoutError:
             return False
@@ -740,15 +739,17 @@ def test_an_evaluation_takes_a_host_slot_once_it_holds_the_lock(
     """Evaluations of different runs overlap now that the lock is the
     run's; each takes a host build slot, as every command does, so the
     host's build semaphore bounds them (review round 30 execution). With
-    the host's only slot held elsewhere the section holds the lock and
-    waits for the slot; with it free it enters at once — the arms
-    disagree. Its own commands pass through the slot it holds."""
+    the whole budget claimed elsewhere the section holds the lock and
+    enters only once that claim is gone; with it free it waits for nobody.
+    Its own commands pass through the slot it holds."""
     monkeypatch.delenv(leerie._HOST_DIR_ENV, raising=False)
     st = _st(run)
     st.data = {"blt_peak": peaks_here(leerie, 1 << 50)}
 
-    async def main() -> tuple[bool, bool]:
+    async def main() -> list[str]:
         started, release = asyncio.Event(), asyncio.Event()
+        lock = leerie._exec_lock()
+        events: list[str] = []
 
         async def other_run():
             # Another run's holder: the slot alone, not this run's lock.
@@ -756,34 +757,31 @@ def test_an_evaluation_takes_a_host_slot_once_it_holds_the_lock(
                                                cmd="build"):
                 started.set()
                 await release.wait()
-        h = asyncio.ensure_future(other_run()) if slot_taken else None
-        if h is not None:
-            await asyncio.wait_for(started.wait(), 5)
-        locked = []
+                events.append("other run ends")
 
         async def evaluate():
             async with leerie._held_out_section(st):
                 async with leerie._build_class_slot(st, label="own"):
-                    return True
+                    assert lock.writer
+                    events.append("evaluation enters")
 
-        async def watch():
-            await asyncio.sleep(0.3)
-            locked.append(leerie._exec_lock().writer)
-        try:
-            w = asyncio.ensure_future(watch())
-            entered = await asyncio.wait_for(evaluate(), 1.5)
-        except asyncio.TimeoutError:
-            entered = False
-        finally:
-            release.set()
-            if h is not None:
-                await h
-        await w
-        return entered, locked[0]
-    entered, locked = asyncio.run(main())
-    assert entered is not slot_taken
-    # Waiting for the slot, it already held the lock exclusive.
-    assert locked is slot_taken
+        if not slot_taken:
+            await evaluate()
+            return events
+        other = asyncio.ensure_future(other_run())
+        await started.wait()
+        mine = asyncio.ensure_future(evaluate())
+        while not lock.writer and not mine.done():
+            await asyncio.sleep(0.01)
+        events.append("evaluation holds the lock")
+        # Time for a section that does not wait for the slot to enter early.
+        await asyncio.sleep(0.3)
+        release.set()
+        await asyncio.gather(other, mine)
+        return events
+    events = asyncio.run(asyncio.wait_for(main(), 60))
+    assert events == (["evaluation holds the lock", "other run ends"]
+                      if slot_taken else []) + ["evaluation enters"]
 
 
 def test_a_command_takes_its_slot_under_the_shared_lock(leerie, run,
@@ -810,10 +808,12 @@ def test_a_command_takes_its_slot_under_the_shared_lock(leerie, run,
 def test_an_evaluation_waiting_for_its_runs_workers_holds_no_slot(
         leerie, run, tmp_path, monkeypatch):
     """Run A's worker holds A's lock shared; A's evaluation waits for it.
-    Run B (another event loop, as another orchestrator is) asks for the
-    host's only slot meanwhile and gets it at once: the waiting evaluation
-    holds none. With the slot taken before the lock, B waited until A's
-    worker exited (review round 31, isolation E1)."""
+    Run B (another event loop, as another orchestrator is) asks for a build
+    slot meanwhile and is admitted while A still waits, with no claim counted
+    ahead of it: the waiting evaluation holds none. With the slot taken
+    before the lock, A's claim is ahead of B's for as long as A's worker runs
+    (review round 31, isolation E1). The order is what is asserted, never how
+    long B took: that is the host's load."""
     import threading
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(tmp_path / "host"))
     (tmp_path / "host").mkdir()
@@ -828,7 +828,7 @@ def test_an_evaluation_waiting_for_its_runs_workers_holds_no_slot(
 
             async def worker():
                 async with lock.shared(worker=True):
-                    await asyncio.to_thread(release.wait, 30)
+                    await asyncio.to_thread(release.wait, 120)
 
             async def evaluate():
                 while not lock.readers:
@@ -845,28 +845,27 @@ def test_an_evaluation_waiting_for_its_runs_workers_holds_no_slot(
 
     def run_b():
         async def go():
-            t0 = time.monotonic()
-            async with leerie._build_class_slot(st, label="run b") as slot:
-                took["b"] = (time.monotonic() - t0, slot)
+            async with leerie._build_class_slot(st, label="run b") as ahead:
+                took["b"] = {"claims_ahead": ahead,
+                             "worker_exited": release.is_set(),
+                             "a_evaluated": "a-evaluated" in took}
         try:
-            asyncio.run(asyncio.wait_for(go(), 2))
+            asyncio.run(asyncio.wait_for(go(), 30))
         except asyncio.TimeoutError:
             took["b"] = None
 
     a = threading.Thread(target=run_a)
     a.start()
     try:
-        assert waiting.wait(10)
-        time.sleep(0.2)
+        assert waiting.wait(60)
         b = threading.Thread(target=run_b)
         b.start()
-        b.join(10)
+        b.join(60)
     finally:
         release.set()
-        a.join(15)
-    assert took["b"] is not None and took["b"][0] < 1.0, took
-    assert took["b"][1] == 0
-    assert took.get("a-evaluated"), took
+        a.join(60)
+    assert took == {"b": {"claims_ahead": 0, "worker_exited": False,
+                          "a_evaluated": False}, "a-evaluated": True}
 
 
 def test_nothing_inside_a_build_slot_takes_another_gate():

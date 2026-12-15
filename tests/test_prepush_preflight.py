@@ -30,8 +30,7 @@ HOST_FINALIZE_SH = REPO_ROOT / "scripts" / "host-finalize.sh"
 PROBE_REF = "leerie/runs/preflight-probe"
 
 
-@pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def _origin_and_work(tmp_path: Path) -> Path:
     """A real repo with a real `origin` (a bare repo next door), one commit,
     and `main` already pushed — i.e. the shape a leerie run starts from."""
     origin = tmp_path / "origin.git"
@@ -46,6 +45,11 @@ def repo(tmp_path: Path) -> Path:
     run_git_repo_first(work, "remote", "add", "origin", str(origin))
     assert run_git_repo_first(work, "push", "-q", "--no-verify", "-u", "origin", "main").returncode == 0
     return work
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    return _origin_and_work(tmp_path)
 
 
 def _hook(repo: Path, body: str) -> None:
@@ -258,31 +262,47 @@ def _launcher_preflight_block() -> str:
     return src[start:end] + "unset _skip_prepush_preflight\n"
 
 
-@pytest.mark.parametrize("env,expect_probe", [
-    ({}, True),
-    ({"_NO_PUSH": "true"}, False),
-    ({"_NO_VERIFY": "true"}, False),
-    ({"LEERIE_SKIP_PREPUSH_PREFLIGHT": "1"}, False),
-])
-def test_launcher_gates(repo, env, expect_probe):
-    """The block runs the probe by default and is skipped by each of its
-    three documented opt-outs."""
-    block = _launcher_preflight_block()
-    _hook(repo, "#!/bin/sh\nexit 1\n")
+def _launcher_checkouts_block() -> str:
+    """The launcher's own derivation of `_CHECKOUTS`, the list every
+    per-checkout check loops over."""
+    src = (REPO_ROOT / "leerie").read_text()
+    start = src.index("_CHECKOUTS=(${WORKSPACE_PATHS[@]+")
+    second = '|| _CHECKOUTS=("$USER_REPO")\n'
+    return src[start:src.index(second, start) + len(second)]
+
+
+def _run_launcher_preflight(
+        *repos: Path, no_push: str = "false", no_verify: str = "false",
+        env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """The launcher's preflight block in the world the launcher runs it in: a
+    launch over `repos`, whose workspace paths the launcher always assigns."""
+    paths = " ".join(f'"{r}"' for r in repos)
     script = (
         "set -euo pipefail\n"
-        f'NO_PUSH="{env.get("_NO_PUSH", "false")}"\n'
-        f'NO_VERIFY_PUSH="{env.get("_NO_VERIFY", "false")}"\n'
-        f'LEERIE_REPO="{REPO_ROOT}"\n'
-        f'USER_REPO="{repo}"\n'
-        f'cd "{repo}"\n'
-        + block
-    )
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                       env={"PATH": "/usr/bin:/bin", "HOME": str(repo.parent),
-                            **{k: v for k, v in env.items()
-                               if not k.startswith("_")}},
-                       check=False)
+        f'NO_PUSH="{no_push}"\nNO_VERIFY_PUSH="{no_verify}"\n'
+        f'LEERIE_REPO="{REPO_ROOT}"\nUSER_REPO="{repos[0]}"\n'
+        f"WORKSPACE_PATHS=({paths})\n"
+        + _launcher_checkouts_block()
+        + f'cd "{repos[0]}"\n'
+        + _launcher_preflight_block()
+        + '\necho "REACHED-THE-NEXT-STEP"\n')
+    return subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(repos[0].parent),
+             **(env or {})}, check=False)
+
+
+@pytest.mark.parametrize("opts,expect_probe", [
+    ({}, True),
+    ({"no_push": "true"}, False),
+    ({"no_verify": "true"}, False),
+    ({"env": {"LEERIE_SKIP_PREPUSH_PREFLIGHT": "1"}}, False),
+])
+def test_launcher_gates(repo, opts, expect_probe):
+    """The block runs the probe by default and is skipped by each of its
+    three documented opt-outs."""
+    _hook(repo, "#!/bin/sh\nexit 1\n")
+    r = _run_launcher_preflight(repo, **opts)
     assert r.returncode == 0, f"the probe must never refuse to start: {r.stderr}"
     assert ("hook already fails" in r.stderr) is expect_probe, r.stderr
 
@@ -291,20 +311,29 @@ def test_launcher_treats_the_verdict_as_advisory(repo):
     """A failing probe must warn and continue. Under `set -euo pipefail` an
     unguarded rc 1 would abort the launcher, converting a warning into a new
     way to refuse to start a run."""
-    block = _launcher_preflight_block()
     _hook(repo, "#!/bin/sh\nexit 1\n")
-    script = (
-        "set -euo pipefail\n"
-        'NO_PUSH="false"\nNO_VERIFY_PUSH="false"\n'
-        f'LEERIE_REPO="{REPO_ROOT}"\nUSER_REPO="{repo}"\ncd "{repo}"\n'
-        + block + '\necho "REACHED-THE-NEXT-STEP"\n'
-    )
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                       env={"PATH": "/usr/bin:/bin", "HOME": str(repo.parent)},
-                       check=False)
+    r = _run_launcher_preflight(repo)
     assert "hook already fails" in r.stderr
     assert "REACHED-THE-NEXT-STEP" in r.stdout
     assert r.returncode == 0
+
+
+def test_launcher_probes_each_repository_of_the_workspace_once(tmp_path):
+    """One probe per repository, each on its own checked-out branch."""
+    repos = []
+    for name in ("api", "web"):
+        (tmp_path / name).mkdir()
+        r = _origin_and_work(tmp_path / name)
+        run_git_repo_first(r, "checkout", "-q", "-b", f"{name}-branch")
+        _hook(r, f'#!/bin/sh\necho x >> "{tmp_path}/{name}.probes"\nexit 1\n')
+        repos.append(r)
+    r = _run_launcher_preflight(*repos)
+    assert r.returncode == 0, r.stderr
+    assert "REACHED-THE-NEXT-STEP" in r.stdout
+    assert r.stderr.count("hook already fails") == 2
+    for name in ("api", "web"):
+        assert (tmp_path / f"{name}.probes").read_text() == "x\n"
+        assert f"`{name}-branch`" in r.stderr
 
 
 # --- chain: probe once per wave, never once per job -----------------------
@@ -434,17 +463,8 @@ def test_chain_probes_once_itself_after_checking_out_the_wave_base():
 def test_launcher_skips_a_detached_head(repo):
     """A detached HEAD has no branch to push from; guessing one would probe
     a ref the run will never push."""
-    block = _launcher_preflight_block()
     _hook(repo, "#!/bin/sh\nexit 1\n")
     run_git_repo_first(repo, "checkout", "-q", "--detach", "HEAD")
-    script = (
-        "set -euo pipefail\n"
-        'NO_PUSH="false"\nNO_VERIFY_PUSH="false"\n'
-        f'LEERIE_REPO="{REPO_ROOT}"\nUSER_REPO="{repo}"\ncd "{repo}"\n'
-        + block
-    )
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                       env={"PATH": "/usr/bin:/bin", "HOME": str(repo.parent)},
-                       check=False)
+    r = _run_launcher_preflight(repo)
     assert r.returncode == 0
     assert "hook already fails" not in r.stderr

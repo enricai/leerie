@@ -70,6 +70,23 @@ def test_real_failure_is_measured_and_not_passed(leerie, streaming):
     assert (ax["ran"], ax["measured"], ax["passed"]) == (True, True, False)
 
 
+@pytest.mark.parametrize("base_out, said", [
+    ("first: A\n", ", with the same output (pre-existing, not this run's)"),
+    # The same last 400 characters, so the same display summary.
+    ("first: B\n", ", with different output"),
+])
+def test_the_bases_failure_is_compared_by_the_output_not_the_summary(
+        leerie, streaming, base_out, said):
+    rest = "x" * 500
+    streaming((1, base_out + rest))
+    base = _call(leerie)
+    streaming((1, "first: A\n" + rest))
+    final = _call(leerie)
+    assert base["summary"] == final["summary"] == "x" * 400
+    assert leerie._base_shares_failure(final, base) == \
+        " — the base failed this command too" + said
+
+
 def test_runner_missing_is_unmeasurable_not_red(leerie, streaming):
     """"could not measure" is not "RED". Recording a missing runner as red
     hands the conformer a useless delta and provokes it to re-derive the

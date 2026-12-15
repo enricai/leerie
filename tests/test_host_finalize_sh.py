@@ -894,6 +894,23 @@ def test_gate_allows_no_work_run(tmp_path):
     assert "refusing to finalize" not in r.stderr
 
 
+def test_gate_fails_open_on_an_unreadable_state_json(tmp_path):
+    """A state.json that does not parse gives no wave counts: no refusal."""
+    run_dir = _make_run(
+        tmp_path, "badstate-run-aaaaaa",
+        run_json={
+            "repos": {"repo": {"branch": "leerie/runs/badstate-run-aaaaaa"}},
+            "working_branch": "main",
+            "finished_at": "2026-07-05T23:25:46+00:00",
+        },
+    )
+    (run_dir / "state.json").write_text("{ cut off")
+    r = _run_host_finalize(tmp_path, run_dir)
+    assert "refusing to finalize" not in r.stderr
+    after = json.loads((run_dir / "run.json").read_text())
+    assert after["repos"]["repo"].get("pushed_at") is not None
+
+
 def test_gate_fails_open_without_state_json(tmp_path):
     """No state.json (state_json=None) → fail-open: the gate does not fire,
     so a legitimately complete run is never blocked over a missing file."""
