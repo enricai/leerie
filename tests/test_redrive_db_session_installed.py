@@ -76,8 +76,7 @@ def test_staging_is_installed_before_the_worker_given_a_database(
 
 def _call(cmd: str, cwd: Path, **db: str) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items()
-           if k not in ("GIT_DIR", "GIT_WORK_TREE", "DATABASE_URL",
-                        "DIRECT_URL")}
+           if k not in ("DATABASE_URL", "DIRECT_URL")}
     env.update(db)
     return subprocess.run([cmd], cwd=cwd, capture_output=True, text=True,
                           env=env, timeout=300)

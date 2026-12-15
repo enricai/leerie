@@ -29,11 +29,30 @@ from pathlib import Path
 
 import pytest
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _drop_the_callers_repository() -> None:
+    """Drop from the session's environment what scripts/git-caller-env.sh
+    drops from leerie's (DESIGN §6 *Never the caller's either*): a session
+    git started (`git bisect run`, a hook) otherwise runs every test's git
+    in that git's repository (#1269: it set `core.bare` in the developer's
+    checkout). The file itself is run, so there is one list."""
+    kept = json.loads(subprocess.run(
+        ["/bin/sh", "-c", '. "$0" && exec "$1" -I -c '
+         "'import json, os; print(json.dumps(list(os.environ)))'",
+         str(REPO_ROOT / "scripts" / "git-caller-env.sh"), sys.executable],
+        check=True, capture_output=True, text=True).stdout)
+    for name in [n for n in os.environ
+                 if n.startswith("GIT_") and n not in kept]:
+        del os.environ[name]
+
+
+_drop_the_callers_repository()
 os.environ.setdefault("LEERIE_REPO_ALIAS", "app")
 os.environ.setdefault("LEERIE_REPO_ALIASES", os.environ["LEERIE_REPO_ALIAS"])
 from _pytest import outcomes as _pytest_outcomes
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 # The launcher's logging and terminal-filter helpers (`remote_log`,
 # `_terminal_relay`, `_terminal_safe`), sourced by a harness that runs an
 # extracted launcher block: the block prints text a repository or a machine

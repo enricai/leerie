@@ -36,6 +36,7 @@ is that this window never opens between siblings of the same run.
 """
 import os
 import re
+import shutil
 import subprocess
 import threading
 from pathlib import Path
@@ -108,15 +109,13 @@ def _instrumented_script(tmp_path: Path, name: str, log: Path,
     script = tmp_path / name
     script.write_text(text)
     script.chmod(0o755)
-    # The script sources scripts/worktree-lib.sh relative to its own location,
-    # so a harness that COPIES the script must copy that dependency too --
-    # otherwise the copy dies on `prune_leerie_worktrees: command not found`
-    # and the instrumentation log stays empty, which surfaces as the
+    # The script sources its libraries relative to its own location, so the
+    # copy gets every script's siblings -- otherwise it dies at the `.` and
+    # the instrumentation log stays empty, which surfaces as the
     # deliberately-loud "harness bug: no instrumentation events recorded".
-    lib = tmp_path / "worktree-lib.sh"
-    if not lib.exists():
-        lib.write_text((REPO_ROOT / "scripts" / "worktree-lib.sh").read_text())
-        lib.chmod(0o755)
+    for lib in (REPO_ROOT / "scripts").glob("*.sh"):
+        if not (tmp_path / lib.name).exists():
+            shutil.copy(lib, tmp_path)
     return script
 
 
