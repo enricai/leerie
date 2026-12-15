@@ -2256,6 +2256,23 @@ one, never removing what another published. What a stopped process left
 in a scratch of the template (a copy of the credentials) is removed with
 the template, when the next process takes the run and when it exits.
 
+*What calls share is made once, and nobody clears it away but as its own.*
+The other half of the same rule. A name several calls must agree on — the
+id of a tree's measurement directory — is decided by one call while the
+others wait, and every other call reads that decision: found missing by two
+calls that each write their own, it is two names for one thing, and
+whatever removes what no name points at removes what one of them is using.
+A name that cannot be kept where every call reads it is not drawn afresh by
+each call: it is one every call derives alike. And what a call takes out of
+use it moves to a directory of its own before removing it, never to one
+other calls are moving things into. The held-out sets of a run start
+together on one validity tree (§8); each gave the tree an id, the later
+write won, and the next call's sweep removed the first set's directory from
+under its test command, so the set was discarded with `No such file or
+directory`, or the runner could not write its report and the set was kept
+as failing with no case named — in 2 of 24 runs of one test on a loaded
+host (#1276).
+
 *A build that fails removes its scratch.* The scratch a call builds aside
 is that build's own until it is renamed into place, so a build that raises
 removes it at once, whatever it was building: a failed template build left
@@ -5290,8 +5307,12 @@ repository its worker writes, so the id is an untrusted key: read and
 written from the run directory down without following a link (*Leerie
 never writes through a path confined code shaped*), and any value the
 worker could leave names only one of that tree's own measurement
-directories, or a fresh one. Nothing else that tree's id could hold is
-leerie's: no other place keeps the tree's lifetime, since an inode number
+directories, or a fresh one. The first measurement writes it and every
+other, waiting meanwhile, reads it (*What calls share is made once*);
+where it cannot be written (a worker put a directory at its name, or
+took the write bit off its git directory), every measurement uses the tree
+path's own id, as for a tree with no git directory. Nothing else that
+tree's id could hold is leerie's: no other place keeps the tree's lifetime, since an inode number
 is reused (on ext4 the freed one is the next given in its group). A directory whose tree is gone, or whose tree's id has changed, is
 removed by the next measurement's sweep (moved aside at once, deleted in
 the background). It is never shared between trees: one held-out

@@ -33787,18 +33787,29 @@ def _measured_tree_root(tree: Path, run_dir: Path,
     return tree
 
 
+def _set_aside(root: Path, path: Path) -> threading.Thread:
+    """Move the directory `path` to a name of this call's own under `root`
+    and return the thread that removes it, off the event loop. The call's
+    own (`_call_name`): in one directory every call shares, an earlier
+    call's removal takes it from under the next call's rename. A command
+    may have taken the write bit off its own directory, without which no
+    directory moves to another parent: it is given back first."""
+    _mkdir_private(root, root.parent)
+    _add_dir_bits_beneath(path, Path(), 0o700)
+    gone = root / _call_name(".gone")
+    os.rename(path, gone)
+    rm = threading.Thread(target=_rmtree_owned, args=(gone,), daemon=True)
+    rm.start()
+    return rm
+
+
 def _sweep_measure_dirs(root: Path) -> None:
-    """Move aside every measurement directory whose tree is gone or whose
-    tree's id has changed (a tree made again at its path), then remove what
-    was moved aside off the event loop: none of it is ever granted again."""
-    gone = root / ".gone"
-    try:
-        sidecars = list(root.glob("*.tree"))
-    except OSError:
-        return
-    moved = False
-    for side in sidecars:
-        own = root / side.name[:-len(".tree")]
+    """Set aside (`_set_aside`) every measurement directory whose tree is
+    gone or whose tree's id has changed (a tree made again at its path),
+    with its private temp directory and its sidecar: none of it is ever
+    granted again. Called under `_MEASURE_DIR_LOCK`."""
+    for side in list(root.glob("*.tree")):
+        own = side.with_suffix("")
         try:
             rec = json.loads(side.read_text())
             tree = Path(rec["tree"])
@@ -33817,19 +33828,14 @@ def _sweep_measure_dirs(root: Path) -> None:
         if not stale:
             continue
         with contextlib.suppress(OSError):
-            gone.mkdir(mode=0o700, parents=True, exist_ok=True)
             if own.exists():
-                os.rename(own, gone / f"{own.name}-{uuid.uuid4().hex[:8]}")
+                _set_aside(root, own)
             # The tree's private temp directory goes with it.
             if (isinstance(tmp, str)
                     and Path(tmp).parent == PRIVATE_TMP_ROOT):
                 _rmtree_owned(Path(tmp))
                 _PRIVATE_TMPS.pop(tmp, None)
             side.unlink()
-            moved = True
-    if moved:
-        threading.Thread(target=_rmtree_owned, args=(gone,),
-                         daemon=True).start()
 
 
 def _measure_id_dir(run_dir: Path, tree: Path,
@@ -33862,54 +33868,62 @@ def _measure_id_dir(run_dir: Path, tree: Path,
 _STORES_REMOVING: dict[str, threading.Thread] = {}
 
 
+# Held while a tree's measurement directory is found or made and the others
+# are swept: the measurements of one tree (the held-out sets that share a
+# validity tree) start together on threads, and two that each gave the tree an
+# id had one's directory swept from under its command (DESIGN §6 *What calls
+# share is made once*). In the process: one owns a run directory.
+_MEASURE_DIR_LOCK = threading.Lock()
+
+
 def _measure_dir_at(run_dir: Path, tree: Path,
                     dirs: tuple[Path, Path, Path] | None) -> Path:
     root = run_dir / MEASURE_DIRNAME
-    id_file: Path | None = None
-    tid = ""
     id_dir = (_measure_id_dir(run_dir, tree, dirs) if dirs is not None
               else None)
-    if id_dir is not None:
-        # The tree's own git directory is made with the tree and removed
-        # with it: an id kept there names this tree, not an earlier one at
-        # the same path. For a committing tree it is in the tree repository
-        # its worker writes, so the id is an untrusted key: read and written
-        # from the run directory down without following a link (DESIGN §6
-        # *Leerie never writes through a path confined code shaped*), and
-        # any value names only one of this tree's own measurement
-        # directories, or a fresh one.
-        id_file = id_dir / _MEASURE_ID_FILE
-        with contextlib.suppress(OSError, ValueError):
-            tid = _read_beneath(run_dir, id_file, limit=READ_LIMIT_CONFIG).decode().strip()
+    # The tree's own git directory is made with the tree and removed with it:
+    # an id kept there names this tree, not an earlier one at the same path.
+    # For a committing tree it is in the tree repository its worker writes,
+    # so the id is an untrusted key: read and written from the run directory
+    # down without following a link (DESIGN §6 *Leerie never writes through a
+    # path confined code shaped*), and any value names only one of this
+    # tree's own measurement directories, or a fresh one.
+    id_file = id_dir / _MEASURE_ID_FILE if id_dir is not None else None
+    with _MEASURE_DIR_LOCK:
+        tid = ""
+        if id_file is not None:
+            with contextlib.suppress(OSError, ValueError):
+                tid = _read_beneath(run_dir, id_file, limit=READ_LIMIT_CONFIG).decode().strip()
         if not _MEASURE_ID_RE.fullmatch(tid):
             tid = uuid.uuid4().hex[:16]
-            with contextlib.suppress(OSError):
-                _write_beneath(run_dir, id_file, (tid + "\n").encode(),
-                               mode=0o644, make=False)
+            try:
+                if id_file is not None:
+                    _write_beneath(run_dir, id_file, (tid + "\n").encode(),
+                                   mode=0o644, make=False)
+            except OSError:
+                id_file = None
+            if id_file is None:
+                # No id every call would read: the path's own, the same one
+                # for every call.
+                tid = hashlib.sha256(str(tree).encode()).hexdigest()[:16]
             # A new tree at this path: its own stores (`_tree_store_env`)
             # start empty too, never with what an earlier tree's commands
             # left there.
             stale = _stores_home(run_dir) / TREE_STORES_DIRNAME / tree.name
-            if stale.exists():
-                gone = root / ".gone"
-                _mkdir_private(gone, run_dir)
-                os.rename(stale, gone / f"stores-{tree.name}-{tid}")
-                rm = threading.Thread(target=_rmtree_owned, args=(gone,),
-                                      daemon=True)
-                rm.start()
-                _STORES_REMOVING[os.path.realpath(tree)] = rm
-    else:
-        tid = hashlib.sha256(str(tree).encode()).hexdigest()[:16]
-    own = root / f"{tree.name}-{tid}"
-    _sweep_measure_dirs(root)
-    for sub in _MEASURE_SUBDIRS:
-        _mkdir_private(own / sub, run_dir)
-    side = root / f"{own.name}.tree"
-    if not side.is_file():
-        side.write_text(json.dumps({
-            "tree": str(tree),
-            "id_file": str(id_file) if id_file is not None else None,
-            "tmp": str(_private_tmp(own))}))
+            if (id_dir is not None and stale.exists()
+                    and not (root / f"{tree.name}-{tid}").exists()):
+                _STORES_REMOVING[os.path.realpath(tree)] = _set_aside(
+                    root, stale)
+        own = root / f"{tree.name}-{tid}"
+        _sweep_measure_dirs(root)
+        for sub in _MEASURE_SUBDIRS:
+            _mkdir_private(own / sub, run_dir)
+        side = root / f"{own.name}.tree"
+        if not side.is_file():
+            side.write_text(json.dumps({
+                "tree": str(tree),
+                "id_file": str(id_file) if id_file is not None else None,
+                "tmp": str(_private_tmp(own))}))
     return own
 
 

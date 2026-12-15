@@ -499,13 +499,13 @@ LINKED = (
 
 def _stores_gone(leerie, st) -> None:
     """Wait for the removal leerie runs off the event loop of what a moved
-    view's earlier stores held (`<run>/measure/.gone`)."""
-    gone = st.run_dir / leerie.MEASURE_DIRNAME / ".gone"
+    view's earlier stores held (`<run>/measure/.gone-*`, one per call)."""
+    measure = st.run_dir / leerie.MEASURE_DIRNAME
     for _ in range(300):
-        if not gone.exists():
+        if not list(measure.glob(".gone*")):
             return
         time.sleep(0.1)
-    raise AssertionError(f"{gone} still there")
+    raise AssertionError(f"{list(measure.glob('.gone*'))} still there")
 
 
 def test_a_view_moved_once_moves_again_when_its_install_links_a_store(
@@ -521,7 +521,7 @@ def test_a_view_moved_once_moves_again_when_its_install_links_a_store(
     real_rm = leerie._rmtree_owned
 
     def _slow_rm(path, *a, **k):
-        if Path(path).name == ".gone":
+        if Path(path).name.startswith(".gone"):
             time.sleep(2)
         return real_rm(path, *a, **k)
     monkeypatch.setattr(leerie, "_rmtree_owned", _slow_rm)

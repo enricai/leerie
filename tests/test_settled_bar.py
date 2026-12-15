@@ -27,6 +27,7 @@ import pytest
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_acceptance_gate import (CONTROL_TEST, FIXED, _caps,
                                         _repo)
+from tests.test_call_owned_paths import force_first_readers_together
 from tests.test_resume_planning_reentry import (EFFORTS as DRIVE_EFFORTS,
                                                 MODELS as DRIVE_MODELS,
                                                 _StopAtExecute, _args,
@@ -250,6 +251,26 @@ def test_a_case_still_failing_or_a_variant_or_broken_set_is_not_the_bar(
     assert e["set"] == 1
     assert [_name(c) for c in e["defect"]["acc1/test_bar.py"]] == [
         "test_add_sums"]
+
+
+def test_sets_that_start_together_on_one_validity_tree_are_all_measured(
+        leerie, tmp_path, monkeypatch):
+    """#1276: the sets share one validity tree and start on threads. Two that
+    each gave it a measurement id had one's directory swept from under its
+    command, so a set was discarded, or kept as failing with no case named
+    and so no `counted_cases`."""
+    force_first_readers_together(leerie, monkeypatch)
+    repo, buggy = _lineage_repo(tmp_path)
+    st = _mkst(leerie, tmp_path, repo, buggy, "run-done")
+    acc = _write(leerie, st, monkeypatch, Workers({
+        k: {f"acc{k}/test_bar.py": ("defect", BAR_DEFECT),
+            f"acc{k}/test_c.py": ("control", CONTROL_TEST)}
+        for k in (1, 2, 3)}), n=3)
+    assert acc["discarded"] == [] and "unmeasured" not in acc
+    assert {s["index"]: sorted(
+        _name(c) for c in s["scope"]["counted_cases"][
+            f"acc{s['index']}/test_bar.py"]) for s in acc["sets"]} == {
+        k: ["test_add_negatives", "test_add_sums"] for k in (1, 2, 3)}
 
 
 def test_a_task_naming_no_report_is_keyed_by_its_text_alone(

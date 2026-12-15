@@ -8868,7 +8868,7 @@ is removed before the checkout is made there. Mutation-checked: the path
 back to `_helper_worktree_path(st, name)` fails all three.
 `tests/test_delivery_gate.py` reads the judge's `cwd` as the numbered
 `delivery-judge-<n>` path.
-`tests/test_call_owned_paths.py` (6 tests, DESIGN §6 *A path a call makes
+`tests/test_call_owned_paths.py` (11 tests, DESIGN §6 *A path a call makes
 is the call's own*, #1186; the numbers above now come from the shared
 `_CALL_IDS`) drives the real `_claude_config_template` and `_worker_dirs`
 from eight threads released together, five rounds each, against a fixture
@@ -8881,9 +8881,27 @@ published and removes its own scratch; `_scratch_beside` never repeats a
 name in one process; a stopped builder's `.claude-config.tmp-*` (a copy of
 the credentials) goes with `_remove_worker_dirs`; and no f-string in
 `orchestrator/leerie.py` outside `_call_name` interpolates `os.getpid()`.
-All six fail on the code before the fix (the two thread tests with
+Those six fail on the code before #1186's fix (the two thread tests with
 `FileExistsError(17)`). Mutation-checked: a name of the process alone fails
 three, and a publish that removes `dest` before its rename fails three.
+The other five (DESIGN §6 *What calls share is made once*, #1276) drive the
+real `_measure_dir_at` on worktrees of a real run repository: eight threads
+on a tree with no measurement id, the first two made to find none together,
+get one directory, with one sidecar, whose reports and private temp
+directory a later sweep leaves; an id that cannot be written (a directory at
+its name, a git directory with no write bit) gives every call the same
+directory and leaves the tree's own stores alone, while an earlier tree's
+stores are emptied and a tree made again gets a directory of its own;
+one call's removal of what it set aside never takes the directory another
+is moving into; and a measurement directory and stores their commands left
+read-only are set aside too, with every other stale tree's. `tests/test_settled_bar.py`'s
+`test_sets_that_start_together_on_one_validity_tree_are_all_measured` forces
+the same interleaving in the real `phase_acceptance_write`: three sets on
+one validity tree are all valid, each with its two counted cases. These six
+fail on the code before the fix. Mutation-checked: no lock fails two (that
+one and the eight threads'), a fresh id per call two, stores set aside on
+every call two, one `.gone/` for every call one, and write bits not given
+back one.
 `tests/test_copies_carry_content_only.py` (4 tests, DESIGN §6 *A copy
 leerie makes is of content*, *A build that fails removes its scratch*,
 #1212) drives the real `_claude_config_template` against a fixture HOME
