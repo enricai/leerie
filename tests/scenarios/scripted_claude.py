@@ -10,10 +10,12 @@ commit them, as an acting worker does.
 
 The stand-in runs inside the worker's confinement, so it holds its script in
 its own file (the only file of the test's the grant names). Its counters are
-in the worker cache set of its run, which the grant lets it write; its call
-log is in the worker's own configuration directory, which outlives the run's
-cleanup of its worktrees but not the process that owns the run. `calls` reads
-that log back.
+in the worker cache set of its run, which the grant lets it write. Each call it
+reports as an event of its output stream (`CALL_EVENT`), so leerie records it
+in the worker's transcript, which a run keeps; `calls` reads the transcripts
+back as leerie does. It keeps no file of its own for them: a run's end removes
+the cache set and the worker's own configuration directory (DESIGN §6 *No copy
+of the credentials outlives its run's process*).
 
 An unscripted worker, or one whose script is used up, answers with an error
 result and is logged; `failures` lists those, since some of leerie's callers
@@ -34,7 +36,7 @@ import jsonschema
 
 VERSION = "2.1.300 (Claude Code)"
 STATE_DIRNAME = "scripted-claude"
-LOG_NAME = "calls.jsonl"
+CALL_EVENT = "scripted_call"
 
 
 @dataclass(frozen=True)
@@ -79,22 +81,26 @@ def install(stub: Path, leerie, script: Mapping[str, Sequence[Answer | dict]]
     stub.write_text(f"#!{sys.executable} -I\n"
                     f"BLOB = {blob!r}\n"
                     f"STATE_DIRNAME = {STATE_DIRNAME!r}\n"
-                    f"LOG_NAME = {LOG_NAME!r}\n{_PROGRAM}")
+                    f"CALL_EVENT = {CALL_EVENT!r}\n{_PROGRAM}")
     stub.chmod(0o755)
 
 
-def calls(run_dir: Path) -> list[dict]:
-    """Every call the stand-in answered in run `run_dir`, oldest first:
-    `key`, `n` (0-based, per key), `cwd`, `prompt`, `argv`, `error`."""
-    found = []
-    for log in Path(run_dir).glob(f"workers/*/config/{LOG_NAME}"):
-        found += [json.loads(line) for line in log.read_text().splitlines()]
+def calls(leerie, run_dir: Path) -> list[dict]:
+    """Every call the stand-in answered in run `run_dir`, by any process that
+    drove the run, oldest first: `key`, `n` (0-based, per key and process),
+    `cwd`, `prompt`, `argv`, `error`."""
+    found = [event
+             for logs in leerie._every_logs_dir(run_dir)
+             for side in (logs, logs / leerie.HELD_OUT_LOGS_DIRNAME)
+             for _sid, transcript in leerie._worker_transcripts(side)
+             for event in leerie._iter_transcript_events(transcript)
+             if event.get("type") == CALL_EVENT]
     return sorted(found, key=lambda c: c["at"])
 
 
-def failures(run_dir: Path) -> list[dict]:
+def failures(leerie, run_dir: Path) -> list[dict]:
     """The calls with no scripted answer, or whose edits failed."""
-    return [c for c in calls(run_dir) if c["error"]]
+    return [c for c in calls(leerie, run_dir) if c["error"]]
 
 
 _PROGRAM = r'''
@@ -181,12 +187,11 @@ def main(argv):
             output = script[n]["output"]
         except (OSError, RuntimeError, subprocess.SubprocessError) as e:
             error = f"scripted claude: {key!r} could not act: {e}"
-    with open(Path(os.environ["CLAUDE_CONFIG_DIR"]) / LOG_NAME, "a") as log:
-        log.write(json.dumps({"at": time.time(), "key": key, "n": n,
-                              "cwd": os.getcwd(), "prompt": prompt,
-                              "argv": argv, "error": error}) + "\n")
     emit(type="system", subtype="init", session_id="scripted",
          model="scripted", tools=[])
+    # Before the result, at which leerie stops reading the stream.
+    emit(type=CALL_EVENT, at=time.time(), key=key, n=n, cwd=os.getcwd(),
+         prompt=prompt, argv=argv, error=error)
     result(output, error)
     return 1 if error else 0
 

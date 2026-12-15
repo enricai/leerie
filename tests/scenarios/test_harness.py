@@ -88,27 +88,30 @@ def test_run_together_reports_a_child_that_raised_or_died(
         harness.run_together(leerie, tmp_path, {"dies": {"dies": True}})
 
 
-def _record(rounds: list[dict], calls: list[dict] = ()) -> harness.RunRecord:
+def _record(rounds: list[dict], calls: list[dict]) -> harness.RunRecord:
     return harness.RunRecord(exit_code=None, run_dir=Path("."),
                              report={}, verdicts=[], commands=[],
-                             rounds=rounds, calls=list(calls))
+                             rounds=rounds, calls=calls)
 
 
 _CLOSED = [{"event": "begin"}, {"event": "end"}]
+_ANSWERED = [{"key": "planner", "error": None}]
 _UNANSWERED = [{"key": "planner", "error": "no scripted answer"}]
 
 
 @pytest.mark.parametrize("bad, rounds, calls", [
-    (None, _CLOSED, []),
+    (None, _CLOSED, _ANSWERED),
     ("unanswered", _CLOSED, _UNANSWERED),
-    ("a round left open", [{"event": "begin"}], []),
-    ("no round", [], []),
+    ("no call on record", _CLOSED, []),
+    ("a round left open", [{"event": "begin"}], _ANSWERED),
+    ("no round", [], _ANSWERED),
 ])
 def test_run_pair_takes_only_runs_it_can_read(leerie, monkeypatch, tmp_path,
                                               bad, rounds, calls):
     """`run_pair` builds one repository per run, bounds the re-drive caps the
     pairs never read past one round, and refuses a run the script did not
-    fully answer or that left a round open or opened none."""
+    fully answer, that has no call on record, or that left a round open or
+    opened none."""
     made, caps_seen = {}, []
 
     def make(repo, flag):
@@ -119,7 +122,7 @@ def test_run_pair_takes_only_runs_it_can_read(leerie, monkeypatch, tmp_path,
         caps_seen.append({c: leerie_.DEFAULT_CAPS[c] for c in (
             "subtask_continuations", "subtask_redrive_rounds")})
         return {name: _record(rounds if run["flag"] else _CLOSED,
-                              calls if run["flag"] else [])
+                              calls if run["flag"] else _ANSWERED)
                 for name, run in runs.items()}
 
     monkeypatch.setattr(harness, "run_together", run_together)

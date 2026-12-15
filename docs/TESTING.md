@@ -10628,7 +10628,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   list too: an operator-environment `LEERIE_REPO_ALIASES=zzz,yyy` is
   replaced by the launcher's `repo`, which the rebaser starts under; red when
   the launcher only unsets the list and does not export it.
-- `tests/test_run_layout_migration.py` (6 tests; DESIGN §6 *A run
+- `tests/test_run_layout_migration.py` (7 tests; DESIGN §6 *A run
   directory is continued only by a leerie of its layout*, #619): over a
   layout-4 run directory carrying the git records leerie 0.113.43 itself
   wrote (flat `repo`, tree repositories with absolute `alternates`, each
@@ -10637,9 +10637,10 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   per-repo keys and path values of a real layout-4 `state.json`, the real
   `main()`'s `resume` carries it to layout 5 and drives it: the four
   directories are renamed to `.<alias>`, no file outside the reflogs names
-  an old path, `_run_tree_location` finds each tree in its new repository,
-  the subtask's commit and uncommitted edit come through while its ignored
-  install output and the old stores go, `repos[<alias>]` holds the moved
+  an old path (all read inside the resumed run, since its end removes the
+  clone's git directory), `_run_tree_location` finds each tree in its new
+  repository, the subtask's commit and uncommitted edit come through while its
+  ignored install output and the old stores go, `repos[<alias>]` holds the moved
   keys, `planning_worktree` and the provision path are re-rooted while prose
   and an unmoved path keep their exact spelling, and the run repository
   passes `_run_repo_unusable`. A bare `resume` picks such a run and
@@ -17518,7 +17519,14 @@ a host with no `mise` gets a stub that installs nothing, since the projects pin
 no toolchain.
 `synthetic_repos.py` builds one Python and one `node:test` project;
 `harness.py` runs them and reads `run-report.json`, `verdicts.ndjson`,
-`commands.ndjson` and `rounds.ndjson`. `test_harness.py`,
+`commands.ndjson` and `rounds.ndjson`. What the workers were asked is read from
+the run's transcripts, where each call of the stand-in is an event of its
+stream. They were a log of their own, first in the worker cache set and then in
+the worker's configuration directory; a run's end removes both (DESIGN §6 *No
+copy of the credentials outlives its run's process*), and each time it came to
+do so before the log was read (#1272). Transcripts outlive a resume, so a record
+holds the calls of its own invocation only, and a record with no call at all is
+refused: `unanswered == []` held of an empty one. `test_harness.py`,
 `test_scripted_claude.py` and `test_synthetic_repos.py` test the harness
 itself (`test_run_pair_takes_only_runs_it_can_read` its pair check);
 `stopped_run.py` kills a run at a chosen call of leerie's (a worker call by

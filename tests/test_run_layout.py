@@ -22,6 +22,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -72,13 +73,17 @@ def _snapshot(d: Path) -> dict[str, str]:
             for p in sorted(d.rglob("*"))}
 
 
-def _main(leerie, monkeypatch, argv: list[str]) -> tuple[object, dict]:
-    """The real `main()` with `_orchestrate` recording what it was handed.
-    Returns (exit code or None, what `_orchestrate` saw)."""
+def _main(leerie, monkeypatch, argv: list[str],
+          during: Callable[[], None] = lambda: None) -> tuple[object, dict]:
+    """The real `main()` with `_orchestrate` recording what it was handed,
+    then calling `during`: the run directory as a run has it, before its end
+    removes what the process owns there. Returns (exit code or None, what
+    `_orchestrate` saw)."""
     seen: dict = {}
 
     async def orchestrate(args, caps, leerie_dir, st, *a, **k):
         seen["run_id"] = st.run_id
+        during()
     monkeypatch.setattr(leerie, "_orchestrate", orchestrate)
     monkeypatch.setattr(sys, "argv", ["leerie", *argv])
     try:

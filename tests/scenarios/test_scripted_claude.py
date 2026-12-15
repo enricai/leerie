@@ -76,11 +76,11 @@ def test_answers_follow_call_order_per_worker_type(leerie, stub, run):
     assert _call(leerie, run, "pr_writer") == _pr("first")
     assert _call(leerie, run, "implementer") == _implemented("other")
     assert _call(leerie, run, "pr_writer") == _pr("second")
-    log = scripted_claude.calls(run[0].run_dir)
+    log = scripted_claude.calls(leerie, run[0].run_dir)
     assert [(c["key"], c["n"]) for c in log] == [
         ("pr_writer", 0), ("implementer", 0), ("pr_writer", 1)]
     assert log[0]["prompt"].startswith("prompt for pr_writer")
-    assert scripted_claude.failures(run[0].run_dir) == []
+    assert scripted_claude.failures(leerie, run[0].run_dir) == []
 
 
 @needs_landlock
@@ -107,7 +107,7 @@ def test_a_call_with_no_answer_fails_loudly(leerie, stub, run, script, key,
     scripted_claude.install(stub, leerie, script)
     with pytest.raises(leerie.WorkerError, match=message):
         _call(leerie, run, key)
-    failed = scripted_claude.failures(run[0].run_dir)
+    failed = scripted_claude.failures(leerie, run[0].run_dir)
     assert failed and all(message in c["error"] for c in failed)
 
 
@@ -144,17 +144,43 @@ def test_preflights_smoke_call_is_answered_without_a_script(leerie, stub):
 @skip_without_landlock
 def test_a_held_out_worker_counts_in_its_own_cache_set(leerie, stub, run):
     """Its grant names the held-out cache set and not the fixers', so its
-    counter and log live apart, and `calls` reads both."""
+    counter and transcript live apart, and `calls` reads both."""
     judged = {"report_ranges": [], "cases": []}
     scripted_claude.install(stub, leerie, {
         "scope_judge": [judged, judged], "pr_writer": [_pr("first")]})
     for key in ("scope_judge", "pr_writer", "scope_judge"):
         _call(leerie, run, key)
     run_dir = run[0].run_dir
-    assert [(c["key"], c["n"]) for c in scripted_claude.calls(run_dir)] == [
+    log = scripted_claude.calls(leerie, run_dir)
+    assert [(c["key"], c["n"]) for c in log] == [
         ("scope_judge", 0), ("pr_writer", 0), ("scope_judge", 1)]
     held = leerie._worker_cache_dir(run_dir, "scope_judge")
     assert held != leerie._worker_cache_dir(run_dir, "pr_writer")
     assert (held / scripted_claude.STATE_DIRNAME / "scope_judge.count"
             ).read_text() == "2"
-    assert scripted_claude.failures(run_dir) == []
+    assert scripted_claude.failures(leerie, run_dir) == []
+
+
+@needs_landlock
+@skip_without_landlock
+def test_the_calls_are_read_back_once_the_run_has_ended(leerie, stub, run):
+    """A run's end removes what its process made for its own use, the
+    workers' directories and caches among it; what the stand-in was asked is
+    in what the run keeps."""
+    run_dir = run[0].run_dir
+    scripted_claude.install(stub, leerie, {
+        "pr_writer": [_pr("first")],
+        "scope_judge": [{"report_ranges": [], "cases": []}]})
+    _call(leerie, run, "pr_writer")
+    _call(leerie, run, "scope_judge")
+    with pytest.raises(leerie.WorkerError):
+        _call(leerie, run, "planner")
+    leerie._own_run_dir_until_exit(run_dir, run[0])
+    leerie._release_owned_run_dirs()
+    assert not (run_dir / leerie.WORKERS_DIR).exists()
+    log = scripted_claude.calls(leerie, run_dir)
+    assert [(c["key"], c["n"], c["cwd"]) for c in log[:2]] == [
+        ("pr_writer", 0, str(run[1])), ("scope_judge", 0, str(run[1]))]
+    assert log[0]["prompt"].startswith("prompt for pr_writer")
+    failed = scripted_claude.failures(leerie, run_dir)
+    assert failed == log[2:] and {c["key"] for c in failed} == {"planner"}
