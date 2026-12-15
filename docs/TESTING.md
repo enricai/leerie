@@ -8979,7 +8979,7 @@ removes its scratch only when the build raises; and a delivery re-drive
 group whose implementer never ran (the real
 `_run_delivery_redrive`, the implementer stubbed to raise `shutil.Error`)
 hands its round back logged "failed to run its worker: Error: …
-Operation not permitted", never "attempted none of the targets". All four
+Operation not permitted". All four
 fail on the code before the fix. Mutation-checked: the template back on
 `shutil.copytree` fails two, a `_scratch_beside` without its removal fails
 two, and the refund without the worker's error fails one.
@@ -13177,11 +13177,9 @@ before a reconcilable probe is contested*, #683): round 1's group 0 schedules
 the swing and group 1 is not handed the item (`nothing_left`, nothing
 contested); round 2's swing runs on opus/high and keeps both, and the group
 after it is not handed the item either. With
-`test_an_item_is_not_open_while_its_swing_is_pending_or_driving` (the
-`unswung` open rule) it fails on the pre-fix code (group 1 contested the item
-before its swing ran); with the rule made always-open both fail, and with only
-the this-round half (`round_kb`) dropped both fail (round 2's group 1
-contested the item the swing had just met). Each escalation also leaves the owner's counter at the
+`test_an_item_waits_for_its_pending_swing` (the open rule, and the swing
+answering its item's reading) it failed on the pre-#683 code (group 1
+contested the item before its swing ran). Each escalation also leaves the owner's counter at the
 rounds before it (it draws none), and the #748 shape — one owner holding a
 base-form note and an unmet item, two rounds — drives the item in round 3
 after the opus attempt alone in round 2, instead of skipping it for `budget`;
@@ -14320,16 +14318,16 @@ carries no location, the case the 2026-11-29 measurement of #480 found
 handed to a subtask that never wrote it.
 
 `tests/test_redrive_conformer_lines_owned.py` (#772) drives the real
-`_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`)
-with a `conformer:` commit on the run branch after both subtasks integrated:
-a process item judged unmet at the conformer's line of `s1`'s file reaches
-`s1` alone, carrying that location; one at the conformer's line of a file
-no subtask touched reaches every routed subtask; one at a pre-run line is
-the only `no_code_target`, and `_decide_outcome` states it as evidence that
-"names no code this run wrote that a re-drive worker may change". In
-`tests/test_process_item_typed_locations.py`,
-`test_real_git_run_written_outside_subtask_commit_is_owned` pins the same
-rule on real git, and `test_real_git_line_of_an_unrouted_subtask_routes_to_no_one`
+`_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`) with
+a `conformer:` commit on the run branch after both subtasks integrated: a
+process item judged unmet at the conformer's line of `s1`'s file reaches `s1`
+alone, carrying that location; one at the conformer's line of a file no
+subtask touched is routed to every subtask and handed to the first (#1285);
+one at a pre-run line is the only `no_code_target`, and `_decide_outcome`
+states it as evidence that "names no code this run wrote that a re-drive
+worker may change". In `tests/test_process_item_typed_locations.py`,
+`test_real_git_run_written_outside_subtask_commit_is_owned` pins the same rule
+on real git, and `test_real_git_line_of_an_unrouted_subtask_routes_to_no_one`
 that a non-routed subtask's integrate merge stays no one's.
 
 A process item's shown probe whose import graph reaches no subtask's diff
@@ -14344,8 +14342,9 @@ recorded `no_code_target` with no implementer call. In
 `tests/test_every_confirmed_finding_routed_or_typed.py`,
 `test_a_process_items_probe_no_diff_imports_goes_to_every_changed_subtask`
 pins two shapes, a probe importing nothing in-repo and one importing only a
-module the run wrote outside every subtask's diff: round 1 drives `s1` and
-`s2`, each note carrying the probe. The latter shape was the old
+module the run wrote outside every subtask's diff: round 1 routes it to `s1`
+and `s2` and hands it to `s1`, its note carrying the probe; `s1` changes
+nothing, which closes it for `s2` that round (#1285). The latter shape was the old
 `probe_without_owner` case of `test_a_process_item_with_no_code_target_is_typed`,
 removed because it pinned the defect. A unit test pins
 `_redrive_probe_owners`: narrowed by the import graph (a kept group's files
@@ -16830,31 +16829,63 @@ added)"]`). Mutations: the licence's solution-defect branch removed — 3 fail;
 an undecided defect handed anyway — 1 fails; the decision step reading no
 rows — 5 fail; the `in_run_test` answer ignored — 1 fails.
 
+## A turn is taken once (#1285)
+
+`tests/test_redrive_turn_taken_once.py` drives the real
+`_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`;
+only workers, the judge's model call and the probe runner's report stubbed)
+on DESIGN §8 *Delivery re-drive* rule 3 *A turn is taken once*.
+
+Read evidence. Six subtasks claim one item unmet on a judge's reading, their
+workers committing nothing: one drive, one charge that stands, the other
+five groups skipped with the item in `closed`, no `unrouted_item` (24 drives
+before the rule); the same of a solution defect no subtask's file locates,
+also when the re-decisions after it failed or were discarded; an item left
+uninspected by the read after group 0's commit goes to no later group; an
+item read unmet again on a kept tree is handed on with the new reading's
+words and never the old ones'; a worker whose call failed answered nothing,
+so its draw goes back and the next group is handed the reading; a confirmed
+probe closes its item once it passes (#944's shape).
+
+Executed evidence. The same six claimers of a failing probe, and six groups
+routed one red merge check, take one turn a round and two on the commit when
+no worker changes anything; a group that commits leaves the failing probe
+open to every next one; a held-out set keeps its two rounds.
+
+By value: what a turn closes (`_redrive_record_turn`), where a closed ask
+stays closed (`_redrive_answered`: the round, the commit, an escalation,
+other evidence for the same item), a group answering only the cited lines it
+was shown (#772), and a target's latest note.
+
+With origin/main's `leerie.py` (`54ff178ca`) 25 of the 28 fail. Mutations, by
+the tests that fail: `answered` never written, 13; `unmoved` never written, 9;
+a turn not closing its round, 3; turns never adding up on their commit, 3;
+turns counted whatever the commit, 1; a failed call counted as a turn, 1; a
+note never replaced by its target's latest, 1; the reading not compared, 1;
+the shown lines ignored, 1; a rolled-back commit answering, 1; an escalation
+the same ask as its target, 3; a defect's reading counting re-decisions, 2.
+
 ## Handing a round a target is not attempting it (#1088)
 
-`tests/test_redrive_untried_targets.py` (DESIGN §8 *Delivery re-drive* rule
-1, *Handing a round a target is not attempting it*): the real
+`tests/test_redrive_untried_targets.py` (DESIGN §8 *Delivery re-drive* rule 1,
+*Handing a round a target is not attempting it*): the real
 `_run_delivery_redrive` on the solution-defect World
 (`tests/test_solution_defect_driven_once.py`), real git, State and round
 ledger; only `claude_p` (and the session id the re-ask resumes) stubbed. A
-group whose worker answers its handed defect `not_attempted` is re-asked
-once in its own session (sid `…-untried1`), recorded in `untried_reasks`;
-still untried, the defect is not driven, its key leaves `defects_handed`
-once (`handed_refunds` `<key>@1`), the round's next group holding it is
-handed it and drives it, and the group that attempted nothing has its
-member's round draw handed back (`redrive_rounds` 0). A defect with no
-answer at all is untried the same way; a re-ask that answers it `fixed`
-drives it in the same group; a defect answered `fixed` is never re-asked
-(the control). Three unit tests pin `_redrive_untried_targets` (typed
-answers, and a self-check call log in which a call naming no file runs
-every probe), the once-per-draw hand-back of defect and falsifier evidence
-keys, and that only a group whose every handed target is an untried defect
-or probe attempted nothing; since #1104 they also pin item keys handed on a
-reading (`items`, their hand-back, and an item attempted only when every
-record it has is untried). With origin/main's `leerie.py`, 6 of the 7 fail
-(the `fixed` control passes). Mutations: `untried_target_reasks` 0 — 3
-fail; the verdict's untried filter removed — 2 fail; the round refund
-turned off — 1 fails.
+group whose worker answers its handed defect `not_attempted` is re-asked once
+in its own session (sid `…-untried1`), recorded in `untried_reasks`; still
+untried, the defect is not driven, its key leaves `defects_handed` once
+(`handed_refunds` `<key>@1`), the round's next group holding it is handed it
+and drives it, and each group's draw stands (#1285). A defect with no answer
+at all is untried the same way; a re-ask that answers it `fixed` drives it in
+the same group; a defect answered `fixed` is never re-asked (the control).
+Three unit tests pin `_redrive_untried_targets` (typed answers, and a
+self-check call log in which a call naming no file runs every probe), the
+once-per-draw hand-back of defect and falsifier evidence keys, and, since
+#1104, that of item keys handed on a reading (`items`). With origin/main's
+`leerie.py`, 6 of the 7 fail (the `fixed` control passes). Mutations:
+`untried_target_reasks` 0 — 3 fail; the verdict's untried filter removed — 2
+fail.
 
 Harnesses whose stub worker returned no typed answer now say what their
 worker does: a stub that commits a defect's fix answers it `fixed`
@@ -16883,10 +16914,9 @@ untried; a group that fixes a held-out case and answers the judge-read item
 `not_attempted` again, is kept, records `untried.items`, hands the key's
 draw back (`untried_handed_back`, `handed_refunds == ["0:judge@1"]`) and the
 ledger ends `item:0: unknown`, and the next round's attempt is judged met on
-its own commit; a group handed only the item that never tries it attempted
-nothing (`attempted_nothing`), so its key and its member's round draw both
-go back (`redrive_rounds` 1 after two rounds) before the judge's re-read
-rolls it back; a group handed only the item whose commit the judge reads
+its own commit; a group handed only the item that commits something else and never tries it
+hands its key back, has not answered the reading, and is rolled back by the
+judge's re-read (both draws stand, #1285); a group handed only the item whose commit the judge reads
 unmet again is rolled back with the named reason, twice, so nothing ships;
 one the judge reads met is kept;
 and `_redrive_unfixed_groups` decides a group only when every deferred
@@ -16894,12 +16924,10 @@ judgment found everything again. Rebased onto #1088
 (`tests/test_redrive_untried_targets.py`), whose rule now reads the item
 keys too: `_redrive_untried_targets` returns them as `items`, and its
 unit tests pin an item key's answer (`fixed` and `contested_reading`
-tried), its hand-back and an item handed on a reading alone attempting
-nothing. With origin/main's `leerie.py` (`df3a2506e`, past #1125) all 6 of
+tried) and its hand-back. With origin/main's `leerie.py` (`df3a2506e`, past #1125) all 6 of
 `tests/test_judge_backed_item_answered.py` fail, and 4 of the 7 of
 `tests/test_redrive_untried_targets.py`. Mutations: the re-ask gate
-ignoring item keys — 2 fail; the hand-back leaving item keys out — 3 fail;
-the attempted-nothing check reading no item key — 2 fail.
+ignoring item keys — 2 fail; the hand-back leaving item keys out — 3 fail.
 
 #1160 adds 3 tests to `tests/test_judge_backed_item_answered.py` (now 9): a
 group handed an item on two cited lines (`handed_cites`, read off the row at

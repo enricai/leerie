@@ -29,10 +29,13 @@ def test_the_group_filter_reads_open_from_the_table(
         leerie, tmp_path, monkeypatch):
     # 39c4c5ad's shape: group 0 turns lint green, and its kept measurement
     # clears the check for group 1. With the check's `open` set to
-    # `undriven` (a rule that reads no `cleared`: a check's key is never a
-    # closed solution defect), group 1 is handed it after all: the filter
-    # reads the table.
-    _set(monkeypatch, leerie, "ci_check", open="undriven")
+    # a rule that reads no `cleared`, group 1 is handed it after all: the
+    # filter reads the table.
+    real = leerie._redrive_open_at_start
+    monkeypatch.setattr(
+        leerie, "_redrive_open_at_start", lambda n, **kw: real(
+            n, **{**kw, "held": {"ci-lint"}}))
+    _set(monkeypatch, leerie, "ci_check", open="held")
     w = _lint_world(leerie, tmp_path, monkeypatch, s2_item=True)
     w.edits = [_fix_a_and_lint,
                lambda w: _write_b(w, "export const b = 2; // FIXED\n")]
@@ -54,8 +57,10 @@ def test_the_router_reads_owner_from_the_table(leerie, tmp_path, monkeypatch):
     w.run()
     g0, g1 = w.st.data["delivery_redrive"]["rounds"][0]["groups"]
     assert g1["members"] == ["s2"]
-    assert "a is fixed" in w.calls[1]["prompt"]
-    assert "b is fixed" in w.calls[1]["prompt"]
+    # Group 0 answered both, so neither is handed on: but item 0 was routed
+    # to s2's group, which `claimers` never does.
+    assert "a is fixed" in w.calls[0]["prompt"]
+    assert g1["closed"] == ["item-0", "item-1"]
 
 
 def test_the_pre_drive_check_reads_runnable_from_the_table(
@@ -130,19 +135,19 @@ def test_every_kind_a_note_is_built_as_has_a_route(leerie):
     for kind, r in leerie._REDRIVE_ROUTES.items():
         assert r["owner"] in ("defects", "touching", "claimers"), kind
         assert r["runnable"] in ("set_file", "item", None), kind
-        n = {"kind": kind, "key": "k", "file": "f", "item_index": 0}
-        assert isinstance(leerie._redrive_open_at_start(
-            n, failing={"k"}, held={"k"}, cleared=set(), closed=set(),
-            base_forms_open={"k"}, round_bf=set(),
-            keep_both_open={"k"}, round_kb=set()), bool)
+        n = {"kind": kind, "key": "k", "file": "f", "item_index": 0,
+             "reading": "r"}
+
+        def is_open(**kw) -> bool:
+            return leerie._redrive_open_at_start(n, **{
+                "failing": {"k"}, "held": {"k"}, "cleared": set(),
+                "settled": set(), "readings": {"k": "r"}, "answered": set(),
+                "keep_both_open": {"k"}, **kw})
         # Open on its own evidence, closed when that evidence says so.
-        assert leerie._redrive_open_at_start(
-            n, failing={"k"}, held={"k"}, cleared=set(), closed=set(),
-            base_forms_open={"k"}, round_bf=set(),
-            keep_both_open={"k"}, round_kb=set()), kind
-        # An item closes on its keep-both swing pending (DESIGN §8 *A
-        # keep-both swing before a reconcilable probe is contested*).
-        assert leerie._redrive_open_at_start(
-            n, failing=set(), held=set(), cleared={"k"}, closed={"k"},
-            base_forms_open=set(), round_bf={"k"},
-            keep_both_open={"keep_both:0"}, round_kb={"k"}) is False, kind
+        assert is_open() is True, kind
+        assert is_open(failing=set(), held=set(), cleared={"k"},
+                       answered={("k", "r")}) is False, kind
+        if r["open"] == "read":
+            # Read again since, or no longer read open at all.
+            assert is_open(readings={"k": "r2"}) is False, kind
+            assert is_open(readings={}) is False, kind

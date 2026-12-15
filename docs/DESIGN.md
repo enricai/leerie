@@ -19845,32 +19845,23 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    and a failed call is no attempt. What is still untried after that,
    with a probe that does not pass on the group's commit, is handed back
    once the group is kept: a defect does not join `defects_driven`, so
-   the round's later groups that hold it are handed it, and its key and an
-   untried probe's or item key's evidence key leave `defects_handed` and
-   `evidence_handed`, so rule 8's swing offers them again — once per
-   draw, the bound a group cut off before its verdict has (#1002). A kept
-   group every one of whose handed targets is a defect or an item with a
-   typed record of an attempt (a probe, or keys handed on a reading), and
-   every one untried (an item only when every record it has is), attempted
-   nothing: its members' round draw is
-   handed back too, once per draw, as a round a crash cut off is (§13).
-   The hand-back's log line says which: a group whose worker's call
-   failed — including one whose worker never started, because leerie
-   could not make its configuration — names that failure, never "attempted
-   none of the targets", which reads as the worker's choice (#1212).
-   A held-out case, a merge check, a base-form file and an item with
-   neither a probe nor a key handed on a reading have no typed record of an attempt, so a group handed one is
-   never read as having attempted nothing. Acceptance-repair and
+   when the group committed the round's later groups that hold it are handed
+   it (a turn that changed nothing closes it for the round, rule 3 *A turn
+   is taken once*), and its key and an untried probe's or item key's
+   evidence key leave `defects_handed` and `evidence_handed`, so rule 8's
+   swing offers them again — once per draw, the bound a group cut off before
+   its verdict has (#1002). The group's round is spent whatever it left
+   untried (rule 3 *A turn is taken once*). Acceptance-repair and
    final-conformer rounds hand no typed per-target answer and run no
    self-check, so the rule has nothing to read there. Measured (#1088,
    leerie 0.113.246, a TypeScript target repository): one group of ten
    subtasks was handed 9 solution defects and 6 probes; its worker made a
    one-line change for one probe, ran that probe alone, answered all 9
-   defects `not_attempted` and returned in 76 s. Leerie measured that
-   commit for ~69 min, kept it, counted all 9 defects driven — the seven
-   other groups holding one each were skipped `nothing_left` — and drew
-   every member's round, so the next round was every owner's last and
-   started from the same 7 unmet items and 9 defects.
+   defects `not_attempted` and returned in 76 s. Leerie measured that commit
+   for ~69 min, kept it, counted all 9 defects driven — the seven other
+   groups holding one each were skipped `nothing_left` — and drew every
+   member's round, so the next round was every owner's last and started from
+   the same 7 unmet items and 9 defects.
    *A fixer answers every item it is handed on a reading, typed, and only
    an attempt spends its turn* (#1104). An unmet item's evidence that is
    not a probe — the judge's reading, its untouched paths, its passing
@@ -19889,11 +19880,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    target exactly as a defect is (*Handing a round a target is not
    attempting it*, above): the group's own session is asked once more to
    attempt it before its commit is measured; still untried once the group
-   is kept, its key is handed back — out of `evidence_handed`, once per
-   draw — and counts toward a group that attempted nothing, whose members'
-   round draw is handed back too; and an item none of whose handed keys
-   was tried does not join `items_driven`, so later groups and rule 8's
-   swing still see it open. A probe passing on the commit never makes a
+   is kept, its key is handed back — out of `evidence_handed`, once per draw
+   — and an item none of whose handed keys was tried does not join
+   `items_driven`, so rule 8's swing still sees it open, and so do later
+   groups when the group committed (a turn that changed nothing closes it
+   for the round, rule 3). A probe passing on the commit never makes a
    reading tried: only the judge's re-read measures it.
    Measured (#1104, two unattended runs of TypeScript repositories, leerie
    0.113.177 → 0.113.223): four items the judge read unmet 3/3 were each
@@ -19908,7 +19899,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    that keeps both, on opus when sonnet could not*).
 2. *Who owns it.* The planner types, per subtask, the required items it
    delivers (`claims.items[] = {item_index, kind: deliverable | process}`).
-   An unmet deliverable item re-drives **every** claimer. An item no
+   An unmet deliverable item is routed to **every** claimer, and rule 3
+   decides which of their groups is handed it. An item no
    subtask claims, or none the re-drive may drive, goes to the subtasks
    the round's defect notes go to, else to every subtask the re-drive may
    drive. This is the designed
@@ -20056,35 +20048,76 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    `006`) were handed only that note, and each spent a round on it,
    about 80 seconds in all. Each reported that it could not reproduce
    the red lint and changed nothing.
-   A solution defect is re-checked the same way, by its record (rule 1):
-   once a kept group was handed it, its note goes to no later group. A
-   defect whose `where` names no subtask's file goes to every group (rule
-   2), as a plain red gate does, so the same waste was open to it. Before
-   this rule, a round's notes were built once, and every group a defect
-   was routed to was handed it, whatever an earlier group of that round
-   had done; only the next round's notes left it out. This was found by
-   reading the code while fixing the merge-check case; no recorded run
-   hit it, since every recorded re-drive started with no unfixed solution
-   defect.
-   An unmet item whose only evidence handed on is its shown confirmed
-   probe is re-checked like a red check: from the reading of that probe
-   already recorded on the group's start (`probe_results`, *A saved
-   probe's result on a commit is measured once*), which an earlier
-   group's re-run of the probe took — never run again for it. A probe
-   read passing there closes the item for that group, and its note goes
-   to no later group. Evidence the start cannot settle stays open and is
-   re-checked after the round, as before: a judge's reading, or a probe
-   with no reading on that commit. A group whose every note is closed is
-   skipped, and its members draw no round (rule 8). Before this rule, an
-   item claimed by subtasks that share no file went to each of their
-   groups whatever the earlier ones had done. In one finished run
-   (leerie 0.113.129–0.113.138) three groups in a row each started on
-   the commit where the group before had just made the item's probe
-   pass, and its ratchet had logged it passing there. Each fixer
-   reported the probe already passing; one returned `nothing_to_change`,
-   one committed a speculative change with a test of its own. About
-   4 h 9 min of the shared re-drive budget went to them, and the run
-   ended `unconverged` with two items left without a round.
+   *A turn is taken once* (#1285). A worker that was handed a target and
+   left the tree as it was has had its turn at it. The next worker would be
+   shown the same target, on the same evidence, in the same tree: it can
+   only repeat the turn. So such a turn closes everything it was handed,
+   whatever the worker said, to every later group of its round. It closes it
+   for the rest of the re-drive on that commit once `subtask_redrive_rounds`
+   such turns were taken there, however many subtasks own the target. This
+   holds for every kind: a held-out set, a merge check, an item on a probe
+   or on a reading, a solution defect, a base-form file. Until then the next
+   round asks again: over the saved runs, every re-hand that made a probe
+   pass on a tree nobody had changed was the second turn. Any commit a group
+   keeps is another tree, and what still fails there is open to the next
+   group.
+
+   Evidence of one kind closes sooner. **Executed** evidence (a held-out
+   set, a merge check, an item's confirmed probe) is measured again on each
+   group's start, and the rules above read it. **Read** evidence (the
+   judge's reading of an item, the judgment that reports a solution defect,
+   a base-form file's cases, a keep-both swing) is measured neither by the
+   fixer nor at the next group's start: until somebody reads the target
+   again, the next worker is shown what the last one was, on any commit. So
+   a note on read evidence carries the identity of its reading: the judge's
+   read, the finished judgment that reports the defect (a re-decision that
+   failed or was discarded reported nothing, so it is none), or the cases.
+   At a group's start it is open only while
+   - its reading is still its target's. A target read again during the round
+     is handed on as it reads now, and one no longer read open is handed to
+     no one; and
+   - no turn has answered that reading, on whatever commit.
+
+   A turn that changed nothing answers every reading it was handed. One that
+   committed answers those it tried (rule 1); a kept group's defects are
+   then `defects_driven`'s, until a judgment reports them again. A note that
+   carries a confirmed probe is answered only by that probe passing on the
+   group's commit. A keep-both swing drives its item's probe, so its turn is
+   the item's too. A reading answered is not a verdict: the target stays
+   unmet, and its next read (after a commit, by the recheck, by the
+   re-decision, by a resumed run's detection) is a new reading, driven like
+   any other.
+
+   What a turn is at is what it was shown. A group is shown only the cited
+   lines its members wrote (rule 2), so its turn closes those and no others;
+   and an item unmet on other evidence is another question. An escalation to
+   a stronger model asks what no earlier turn answered, so none closes it.
+   Two groups had no turn: one whose worker's call failed and left no
+   commit, whose members' draw is handed back, once per draw, the log naming
+   the failure (#1212); and one whose commit was rolled back, since the tree
+   it was asked about is back. Any other group's round is spent, also one
+   that changed nothing: handing that draw back let the next round ask
+   again. A group with no note left open is skipped and draws no round (rule
+   8), and a round is not opened for an item, a check or a defect whose
+   turns are taken.
+
+   Measured (#1285, one run on leerie 0.113.337): one round ran 19 groups in
+   about 22 minutes on one item key handed on a reading, the judge having
+   left the item uninspected; each worker found nothing to change, was
+   re-asked to attempt the untried key, and committed nothing. With six
+   subtasks claiming one item and workers that commit nothing, the rules
+   before this one drove 24 groups, whether the item was unmet on a judge's
+   reading or on a failing probe; this one drives 1 and 2.
+
+   It replaces a rule per kind, each added when one of them was seen handed
+   on: a solution defect by its record alone, a base-form file and a
+   keep-both swing by what the round had driven, an item by its probe's
+   recorded reading when it had no other evidence (#944: three groups in a
+   row were handed an item whose probe the one before had made pass, about 4
+   h 9 min of one run), and a round's draw handed back when a worker
+   attempted nothing (#1088). None covered an item on a judge's reading, a
+   failing check or probe nobody changed anything for, or a note whose
+   target had been read again since the round began.
 4. *A self-check, then a re-check.* The implementer is given a command
    that runs the shown sets against a copy of its current working tree,
    outside that tree (*A held-out set never enters a tree a worker commits
@@ -21111,11 +21144,12 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    it was handed (its probes are the ones it measures). So while an item's
    swing is scheduled and has no finished attempt, the item is handed to no
    group — not a later group of the round that scheduled it, not a group of
-   any later round: its swing is its drive. Nor, in the round the swing runs,
-   is it handed to a group after it: the swing was that round's drive, and
-   the item is re-checked after the round like any other. Only then is it
-   open again — met if the swing kept both, else back on the normal path,
-   where its next break of a pinned case contests it. Measured (#683): group
+   any later round: its swing is its drive. The swing drives the item's probe,
+   so its turn is the item's too (rule 3 *A turn is taken once*): one that
+   makes the probe pass answers the item until it is read again, and one
+   that changes nothing is a turn at that probe. Otherwise the item is back
+   on the normal path, where its next break of a pinned case contests it.
+   Measured (#683): group
    0 of a round scheduled an item's swing; group 1 of the same round, handed
    the same item, broke the same `both_can_hold` cases, and — the swing being
    already open, so not scheduled again — contested it; the run ended with
@@ -21418,8 +21452,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    is declared `unconverged`, any unmet item carrying a drivable evidence
    key, none of whose evidence keys was ever handed to a worker (no
    `"<item_index>:<key>"` of the item in
-   `delivery_redrive.evidence_handed`), gets one swing even when its owners'
-   shared counters are already spent — subordinate only to
+   `delivery_redrive.evidence_handed`) and which no turn closed (rule 3),
+   gets one swing even when its owners' shared counters are already spent —
+   subordinate only to
    `redrive_budget_sec`, never to a round count. The counter cannot stop a
    first attempt at an item no worker has seen: a round count there only
    re-creates the stop-short waste the run would otherwise defer to a whole
@@ -21735,13 +21770,11 @@ that reads it. Each kind has three settings:
 
 - **owner** (rule 2): every claimer of an item; the subtasks a failing file, a check, a defect's
   `file` or a base-form note touches; the defect notes together.
-- **open** (rule 3): whether the finding is still open at a group's start. A set file is
-  re-measured. A red check is read from the start's kept measurement. A solution defect is read
-  from its record, re-judged by the re-decision after each pass (rule 1). A base-form note is driven once a round. An item whose only evidence
-  is its shown confirmed probe is read from the probe's recorded reading on the start, closed
-  when that reads it passing; any other item evidence is re-checked after its round. An item is
-  handed to no group while its keep-both swing is scheduled and unfinished, nor after that swing
-  in the round it runs (*A keep-both swing before a reconcilable probe is contested*).
+- **open** (rule 3): whether the finding is still open at a group's start. No finding is open once
+  workers' turns closed it (*A turn is taken once*). A set file is re-measured, a red check is
+  read from the start's kept measurement, and every other finding is open while its reading is its
+  target's latest. An item is handed to no group while its keep-both swing is scheduled and
+  unfinished (*A keep-both swing before a reconcilable probe is contested*).
 - **runnable** (rule 4): what of the finding the group's self-check must reproduce before the
   group is driven. That is a set's file and an item's shown probe. A check, a defect or a
   base-form note is evidence the fixer reads, and a held-back name is neither.

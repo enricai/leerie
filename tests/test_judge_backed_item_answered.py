@@ -153,7 +153,6 @@ def test_an_item_not_attempted_beside_fixed_work_is_handed_back(
     assert g1["untried"] == {"defects": [], "probes": [],
                              "items": ["0:judge"]}
     assert g1["untried_handed_back"] == ["0:judge"]
-    assert "attempted_nothing" not in g1
     assert "zero_progress_deferred_items" not in g1
     # The next round was handed it again, attempted it, and the judge's
     # read on its own commit found it met: kept.
@@ -207,13 +206,14 @@ def test_a_group_handed_only_a_reading_is_judged_and_rolled_back_when_it_stays_u
     assert w.a_text("HEAD") == start_text
 
 
-def test_a_group_handed_only_a_reading_it_never_tries_attempted_nothing(
+def test_a_group_that_commits_without_trying_its_reading_leaves_it_open(
         leerie, tmp_path, monkeypatch):
-    """A group handed only the judge-read item answers it `not_attempted`,
-    and again when re-asked: it attempted nothing it was handed, so the
-    item's key and its member's round draw both go back, once (#1088's rule
-    over #1104's typed record); the judge's re-read of its commit then rolls
-    it back. The next round attempts it and is kept."""
+    """A group handed only the judge-read item commits something else and
+    answers it `not_attempted`, again when re-asked: the item's key goes
+    back (#1088's rule over #1104's typed record), its reading is not
+    answered, and the judge's re-read of its commit rolls it back. The next
+    round attempts it and is kept. Both rounds ran their worker, so both
+    draws stand (#1285)."""
     w = _world(leerie, tmp_path, monkeypatch, n_sets=0, replies=[
         {"text": "export const a = 1; // hedge\n",
          "answers": [{"item_key": "0:judge", "answer": "not_attempted"}]},
@@ -226,12 +226,10 @@ def test_a_group_handed_only_a_reading_it_never_tries_attempted_nothing(
     assert len(g1["untried_reasks"]) == 1 and len(w.prompts) == 3
     assert g1["untried"]["items"] == ["0:judge"]
     assert g1["untried_handed_back"] == ["0:judge"]
-    assert g1["attempted_nothing"] is True
-    assert g1["rolled_back"] is True
-    assert not g2.get("rolled_back") and "attempted_nothing" not in g2
+    assert g1["rolled_back"] is True and "answered" not in g1
+    assert not g2.get("rolled_back")
     assert rec["handed_refunds"] == ["0:judge@1"]
-    # Round 1's draw went back: only round 2's stands.
-    assert w.st.data["redrive_rounds"] == {"s1": 1}
+    assert w.st.data["redrive_rounds"] == {"s1": 2}
     assert w.st.data["delivery_gate"]["unmet_final"] == []
 
 

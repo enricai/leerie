@@ -70,13 +70,15 @@ def test_conformer_written_lines_reach_a_redrive_worker(
     prompts = {c["prompt"].split("`")[1]: c["prompt"] for c in drives}
     # The conformer's line of src/a.ts goes to s1, whose diff touches the
     # file; its line of src/z.ts, a file no subtask touched, to every
-    # routed subtask. The pre-run line goes to no one.
-    assert sorted(prompts) == ["s1", "s2"]
+    # routed subtask: s1's group answers that reading, so it is closed for
+    # s2's, which was routed it alone (DESIGN §8 rule 3 *A turn is
+    # taken once*). The pre-run line goes to no one.
+    g0, g1 = rec["rounds"][0]["groups"]
+    assert (g0["members"], g1["members"]) == (["s1"], ["s2"])
+    assert sorted(prompts) == ["s1"] and g1["closed"] == ["item-1"]
     assert ITEMS[0]["item"] in prompts["s1"]
-    assert ITEMS[0]["item"] not in prompts["s2"]
-    for sid in ("s1", "s2"):
-        assert ITEMS[1]["item"] in prompts[sid]
-        assert ITEMS[2]["item"] not in prompts[sid]
+    assert ITEMS[1]["item"] in prompts["s1"]
+    assert ITEMS[2]["item"] not in prompts["s1"]
     assert sorted(rec["items_driven"]) == [0, 1]
     assert rec["unrouted_items"] == [
         {"item_index": 2, "item": ITEMS[2]["item"],
@@ -89,8 +91,7 @@ def test_conformer_written_lines_reach_a_redrive_worker(
     assert shown == {
         "s1": {ITEMS[0]["item"]: [{"path": "src/a.ts", "start_line": 3,
                                    "end_line": 3}],
-               ITEMS[1]["item"]: z1},
-        "s2": {ITEMS[1]["item"]: z1}}
+               ITEMS[1]["item"]: z1}}
     # Only the pre-run line is stated as no code the run wrote.
     w.L._decide_outcome(w.st, any_commits=True)
     reasons = [r for r in w.st.data["outcome_reasons"]
