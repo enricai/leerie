@@ -70,7 +70,7 @@ def test_operator_relative_paths_resolve_from_where_they_stood(tmp_path):
         w, ["--no-push", "--answers", "answers.json", "--log-file",
             "../run.log", "task.md"])
     tail = argv[next(k for k, a in enumerate(argv)
-                     if a.startswith("leerie:")) + 1:]
+                     if a.startswith("leerie/")) + 1:]
     assert tail[tail.index("--answers") + 1] == "sub/answers.json", tail
     assert "sub/task.md" in tail and "task.md" not in tail, tail
     assert (w["repo"] / "run.log").exists(), out
@@ -94,6 +94,6 @@ def test_at_the_top_level_nothing_is_rewritten(tmp_path: Path):
     assert rc == 0, out
     argv = run_argv(w)
     tail = argv[next(k for k, a in enumerate(argv)
-                     if a.startswith("leerie:")) + 1:]
+                     if a.startswith("leerie/")) + 1:]
     assert "task.md" in tail and "sub/task.md" not in tail, tail
     assert _mount_of_work(argv) == str(w["repo"].resolve())

@@ -69,7 +69,8 @@ import pytest
 
 from tests.conftest import (BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE,
                             run_git_out)
-from tests.repo_image_block_extract import (NERDCTL_IMAGE_INSPECT_STUB,
+from tests.repo_image_block_extract import (BASE_IMAGE_GIVEN,
+                                            NERDCTL_IMAGE_INSPECT_STUB,
                                             extract_block,
                                             repo_build_functions)
 from tests.test_build_push_modes import _run as _build_push
@@ -244,14 +245,14 @@ def _record(tmp_path: Path, body: str, env: dict[str, str]) -> list[str]:
 
 
 def test_leeries_base_build_reuses_no_cache(tmp_path):
-    """The base build, which runs when the version's image is absent, after
+    """The base build, which runs when the base image is absent, after
     the frontend is pulled into BuildKit's namespace. Falsified: without
     `--no-cache` there (fails); without the frontend there (fails); without
     the pull before it (fails)."""
     state = tmp_path / "state"
     state.mkdir()
     builds = _record(tmp_path, "_repo_build_done() { :; }\n"
-                     + extract_block(_text(), *BASE_BLOCK), {
+                     + BASE_IMAGE_GIVEN + extract_block(_text(), *BASE_BLOCK), {
         "IMAGE_TAG": "leerie:9.9.9", "LEERIE_REPO": str(tmp_path),
         "LEERIE_STATE_HOST_DIR": str(state)})
     # Exported as an image under an export name, then moved into leerie's
@@ -476,7 +477,7 @@ def test_every_build_draws_a_fresh_cache_mount_namespace(tmp_path):
     st = tmp_path / "base"
     st.mkdir()
     _record(st, "_repo_build_done() { :; }\n"
-            + extract_block(_text(), *BASE_BLOCK), {
+            + BASE_IMAGE_GIVEN + extract_block(_text(), *BASE_BLOCK), {
                 "IMAGE_TAG": "leerie:9.9.9", "LEERIE_REPO": str(tmp_path),
                 "LEERIE_STATE_HOST_DIR": str(st)})
     seen += _namespaces((st / "nerdctl.log").read_text())
@@ -533,7 +534,7 @@ def test_every_build_prunes_its_own_cache_mount_records(tmp_path):
     st.mkdir()
     blog = tmp_path / "buildctl-base.log"
     _record(st, "_repo_build_done() { :; }\n"
-            + extract_block(_text(), *BASE_BLOCK), {
+            + BASE_IMAGE_GIVEN + extract_block(_text(), *BASE_BLOCK), {
                 "IMAGE_TAG": "leerie:9.9.9", "LEERIE_REPO": str(tmp_path),
                 "LEERIE_STATE_HOST_DIR": str(st), "BUILDCTL_LOG": str(blog)})
     assert _pruned(blog) == _namespaces((st / "nerdctl.log").read_text())
@@ -572,7 +573,7 @@ def test_the_base_builds_failed_prune_warns(tmp_path):
               + NERDCTL_IMAGE_INSPECT_STUB + _RECORD
               + "leerie_prune_cache_mounts() { return 1; }\n"
               + "_repo_build_done() { :; }\n"
-              + extract_block(_text(), *BASE_BLOCK))
+              + BASE_IMAGE_GIVEN + extract_block(_text(), *BASE_BLOCK))
     r = subprocess.run(["bash", "-c", script], capture_output=True,
                        text=True, timeout=120,
                        env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path),
@@ -614,7 +615,7 @@ def test_no_build_runs_without_a_namespace(tmp_path):
     r = subprocess.run(["bash", "-c", script], capture_output=True,
                        text=True, timeout=120,
                        env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path),
-                            "NERDCTL_LOG": str(log), "IMAGE_TAG": "l:9",
+                            "NERDCTL_LOG": str(log), "IMAGE_TAG": "leerie:9",
                             "USER_REPO": str(repo),
                             "LEERIE_STATE_HOST_DIR": str(state)})
     assert r.returncode == 1, r.stderr
@@ -1398,8 +1399,10 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # No `save` names it literally: the base's copy saves from the
     # namespace _copy_image_into_ns is given ("$_from", leerie's for the
     # base).
-    assert verbs == ["build", "image", "inspect", "kill", "ps", "rm",
-                     "run"], verbs
+    # `images`: what `_base_image_choose` finds the base's name in (DESIGN §6
+    # *What leerie keeps is keyed on what it was made from*).
+    assert verbs == ["build", "image", "images", "inspect", "kill", "ps",
+                     "rm", "run"], verbs
     # 22: `_remove_launch_container`'s bounded `rm -f`, for a runtime that
     # stopped answering after the run ended (DESIGN §6 *A launch's
     # host-side work starts when its run has ended*), is a site of its own.
@@ -1423,7 +1426,8 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # four fewer (#928).
     # 20: `_wait_run`'s kill of a container still up after its run recorded
     # its end (#1252).
-    assert len(own) == 20, own
+    # 21: `_base_image_choose`'s listing (#1258).
+    assert len(own) == 21, own
     # The run's quoted forms (macOS `script`) name it too.
     assert leerie.count(
         '_nerdctl_run_quoted="nerdctl --namespace $LEERIE_IMAGE_NS run"') == 2
@@ -1496,7 +1500,7 @@ def test_a_repository_build_is_refused_on_a_worker_that_reads_leeries(
     r = subprocess.run(["bash", "-c", script], capture_output=True,
                        text=True, timeout=120,
                        env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path),
-                            "NERDCTL_LOG": str(log), "IMAGE_TAG": "l:9",
+                            "NERDCTL_LOG": str(log), "IMAGE_TAG": "leerie:9",
                             "USER_REPO": str(repo),
                             "LEERIE_STATE_HOST_DIR": str(state),
                             "STUB_WORKER_NS": worker_ns,
@@ -2158,7 +2162,8 @@ def test_leeries_base_is_never_built_from_a_step_another_build_cached(
     ctx = tmp_path / "leerie"
     ctx.mkdir()
     (ctx / "Dockerfile").write_text(
-        "FROM leerie-test-base:1\nRUN echo \"proxy=${HTTP_PROXY:-none} "
+        "FROM leerie-test-base:1 AS software\n"
+        "RUN echo \"proxy=${HTTP_PROXY:-none} "
         f"{secrets.token_hex(4)}\" > /proxy-seen\n")
     subprocess.run([*buildkit["nc"], "build", "--buildkit-host",
                     buildkit["host"], "--build-arg",
@@ -2171,7 +2176,10 @@ def test_leeries_base_is_never_built_from_a_step_another_build_cached(
     state.mkdir()
     script = ("set -euo pipefail\n" + LOG_SH_SOURCE + FRONTEND_SH_SOURCE
               + 'remote_log() { echo "$*" >&2; }\n' + _wrapper(buildkit)
-              + _fns() + extract_block(_text(), *BASE_BLOCK))
+              + _fns() + BASE_IMAGE_GIVEN
+              + '_base_image_context() { mkdir -p "$1" && '
+                'cp "$LEERIE_REPO/Dockerfile" "$1/"; }\n'
+              + extract_block(_text(), *BASE_BLOCK))
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
                        timeout=1800,
                        env=_real_env(buildkit, IMAGE_TAG="leerie-test-r2:base",

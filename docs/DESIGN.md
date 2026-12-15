@@ -3686,7 +3686,7 @@ they are confined.
   stage is normally `FROM $BASE_IMAGE` plus the repository's packages, so
   most of it is leerie's base again. Its bytes come in two layers. The
   first is leerie's alone: the *worker-root base*,
-  `leerie-worker-root:<the base's tag>`, is `FROM <base>` and one
+  `leerie-worker-root/<the base's digest>:<its version>`, is `FROM <base>` and one
   `COPY --from=<base> / /opt/leerie-worker-root/`, holding no repository
   content, built once per base (`ensure_worker_root_base`, before a
   repository's first build, so its export ends before that build's
@@ -3932,7 +3932,7 @@ they are confined.
   - *The image store.* A `FROM`, or a `RUN --mount=…,from=`, naming an
     image the registry refuses is resolved from the image store of the
     containerd namespace BuildKit's worker reads, by its name alone. A
-    repository image's name, `leerie-repo/<input-digest>:<version>`, is
+    repository image's name, `leerie-repo/<input-digest>:<image version>`, is
     no secret: the digest is of inputs a repository's own files determine. So one repository's Dockerfile
     read another's whole worker root by naming it, with no race (below).
 
@@ -4232,15 +4232,15 @@ they are confined.
 - *A host-wide image step runs once, under a lock of its step and subject.* Leerie's base
   image, its copy in the namespace BuildKit's worker reads, the frontend
   pulled there and the sweep of an earlier leerie's images are each one
-  per host and version, whatever launch asks for them; a repository image
-  is one per set of build inputs. Each such step runs under a lock and checks again,
+  per host, whatever launch asks for them, and for an image one per set of
+  build inputs (*What leerie keeps is keyed on what it was made from*). Each such step runs under a lock and checks again,
   once it holds the lock, whether the step is still needed. The lock is
   keyed to the step and its subject: the base build under a lock per base
-  tag (`<host dir>/image-build.<key>.lock`, in the host-wide directory of
-  *A host-wide build semaphore*, `<key>` being the tag with every character
-  outside `[A-Za-z0-9_.-]` made `_`, so a tag's `:` and `/` never reach a
-  path), where a launch that waited finds the image another built; the
-  base's copy under a lock per tag (`<host dir>/image-copy.<key>.lock`),
+  image (`<host dir>/image-build.<key>.lock`, in the host-wide directory of
+  *A host-wide build semaphore*, `<key>` being the image's input digest, so
+  launches of two versions with the same inputs build one), where a launch
+  that waited finds the image another built; the
+  base's copy under a lock per base image (`<host dir>/image-copy.<key>.lock`),
   where the presence check (does the
   worker's namespace already hold the base's id?) is repeated under the
   lock and the copy skipped when it does; and a repository image's
@@ -4563,24 +4563,28 @@ they are confined.
   Rootful Linux and Colima are reasoned from the sources above, not
   measured.
 - *An image no launch can use any more is removed by leerie.* Every image
-  leerie makes in its own namespace is named for the version that made it:
-  its base `leerie:<version>`, each repository image
-  `leerie-repo/<input-digest>:<version>`. A launch uses only its
-  own version's (`IMAGE_TAG`, `resolve_repo_image_tag`), a `resume`
-  included: a run started on an older version resumes on the installed
-  version's images, and nothing reads the version a run started on to
-  choose one. So an older version's image is used only by a container that
-  still exists, or by a launch of that older version still on the host.
+  leerie makes in its own namespace is named by what it is built from
+  (*What leerie keeps is keyed on what it was made from*) and tagged with a
+  version, the *image's version*: that of the leerie that built the base. The
+  base is `leerie/<input-digest>:<image version>`; each repository image
+  built on it is `leerie-repo/<input-digest>:<image version>`. A launch uses
+  the base whose digest is its own inputs', whichever version built it, and
+  builds one, tagged with its own version, only when there is none; a
+  `resume` does the same, and nothing reads the version a run started on to
+  choose an image. So an image whose version is older than that of the base
+  this launch uses is used only by a container that still exists, or by a
+  launch, still on the host, of a leerie with other inputs.
   A container no launch owns any more is removed first, by the same launch
   (*A container a launch starts never outlives that launch*): left, it
   would keep its image "in use" for good.
   Each local launch removes, before its own image steps, every image in
-  `leerie` named `leerie:<v>` or `leerie-repo/…:<v>` whose `<v>` is an
-  older version than its own (`leerie_reap_old_images`). Nothing else is a
+  `leerie` named `leerie/<input-digest>:<v>` or `leerie-repo/…:<v>` (or
+  `leerie:<v>`, the base's name before #1258) whose `<v>` is an older version than its base
+  image's (`leerie_reap_old_images`). Nothing else is a
   candidate: no other name (the operator's images, the
   `registry.fly.io/…` names `build-push.sh --local-build` tags), no other
   namespace but the base's copies and its worker-root bases
-  (`leerie-worker-root:<v>`) where BuildKit reads (below), never
+  (`leerie-worker-root/<input-digest>:<v>`) where BuildKit reads (below), never
   BuildKit's cache. Removal is `nerdctl image rm`, never
   forced, so containerd itself refuses an image a container still uses,
   running or exited; a refusal means "in use" and the image stays, named
@@ -4591,10 +4595,17 @@ they are confined.
   missing, releases its image locks, and only later creates its
   container: between the check and the container, its images exist with
   nothing referencing them, and a launch of a newer version would remove
-  them. So each local launch takes, before its first image check, a shared
-  hold on its version's hold file (`<host dir>/image-holds/<version>.lock`,
+  them. So each local launch takes, before it relies on an image being there,
+  a shared hold on its image version's hold file
+  (`<host dir>/image-holds/<image version>.lock`,
   through `leerie_lock`'s holder process, as every image lock is held), and
-  keeps it until the launch ends; the reaper removes a version's images
+  keeps it until the launch ends. The image's version, not the launch's: a
+  launch that held its own while it used an image an earlier release built
+  would leave that image free to go (reproduced against the reaper: the
+  image was removed under the launch). The name is read to learn the version
+  to hold, so it is read again once the hold is taken, and the hold follows
+  it until both agree; and a launch that waited for another's build of the
+  same inputs takes that build, at its version. The reaper removes a version's images
   only while it holds that version's file exclusively, taken without
   waiting, and leaves the version alone when it cannot. Reapers of
   different launches run at once (no step lock orders them), so one may
@@ -4611,7 +4622,8 @@ they are confined.
   the container exists, which needs no watch of the container's creation
   and keeps nothing a live container does not already keep.
   *Older, not every other.* A host commonly runs two copies at once: the
-  installed one and a contributor's checkout, often a release ahead.
+  installed one and a contributor's checkout, often a release ahead. With
+  the same image inputs they share one base; with others, each has its own.
   Removing every other version's images would make each rebuild the
   other's on every alternation, about 18 minutes for the base alone.
   Removing only older ones lets the newest copy's images stay; an older
@@ -4627,9 +4639,12 @@ they are confined.
   Those copies are leerie's too, 2.4 GB each, and piled up the same way
   (one host's `buildkit` held `leerie:` 0.44.0 to 0.44.10). So the same
   reaper, under the same per-version holds and with the same unforced
-  `image rm`, removes from each such namespace every `leerie:<v>` whose
-  `<v>` is an older version, and nothing else there: not the pinned
-  frontend, not the operator's images, not an image with no name. It runs
+  `image rm`, removes from each such namespace every copy of a base whose
+  version is an older one, and nothing else there: not the pinned
+  frontend, not the operator's images, not an image with no name. The
+  operator's images share that namespace, and nothing stops one being called
+  `leerie/app:0.1`, so a base is known there by its whole name, the digest's
+  twelve hex characters included, never by its first part. It runs
   where those namespaces are needed anyway and the copy is made: on a
   launch whose check, before it takes its repository image's lock, finds
   that image must be built (the same check it repeats under the lock), so
@@ -4639,7 +4654,7 @@ they are confined.
   built has only removed what was already removable. Asking BuildKit for
   its workers on every launch would cost a daemon query a launch with
   nothing to build never needs, and a copy is only ever added there, so
-  each new version's copy removes the older ones. A version held by a
+  each new base's copy removes the older ones. A version held by a
   launch of it keeps its copy too: that launch
   may be about to build `FROM` it.
   *Local only.* Fly and EC2 keep their images in their own registries, on
@@ -4663,7 +4678,19 @@ they are confined.
   operator's home's, and leerie does not ask containerd whose it is.
   An older base's copy where
   BuildKit reads stays until the next launch on the host that builds a
-  repository image. `leerie prune` does not remove images: its scope is one
+  repository image. A repository image whose own inputs changed (its
+  Dockerfile, or what that reads) stays until its base is replaced: nothing
+  says that no other checkout still asks for the old inputs. It costs what
+  that image adds to the base (measured 2026-12-14: 4 MB of 4.7 GB), and the
+  host's 137 records hold six distinct sets of such inputs. A base image
+  whose own inputs were edited between releases (a contributor's checkout)
+  stays the same way, and costs a whole base each time (2.35 GB): its
+  version is not older than the base in use, so it goes only once a newer
+  version's base is in use, which can be many releases later, since a
+  release that leaves the inputs alone builds none. Another checkout on the
+  host may still have those inputs, and nothing records that none does;
+  whoever edits them removes it with `nerdctl --namespace leerie image rm
+  <name>`. `leerie prune` does not remove images: its scope is one
   repository's state, chosen by age, and the images are host-wide and need
   no age; a launch reaps them before the disk is needed, while the disk
   check that stops a launch on a full disk would stop it before any prune.
@@ -9030,12 +9057,59 @@ orchestrator is sufficient to declare "alive," making the pid file
 advisory: even a future race produces at worst a false-positive REFUSE,
 never silent corruption.
 
+### What leerie keeps is keyed on what it was made from
+
+Whatever leerie keeps to use again — an image, an installed tree's record —
+is found again by a key. *Invariant:* **the key is what the thing was made
+from: every input that can change it, and nothing else.** Which leerie made
+it, its version or its commit, is never part of a key: it is not an input,
+and the two ways of naming an input by it are both wrong. It changes when
+the input did not (every release, and every edit of a contributor's
+checkout), so finished work is thrown away; and it stays when the input did
+change (a Dockerfile edited between releases), so a stale result is used.
+Where leerie's own code is an input, the key names the part that is one: the
+files an image is built from, or an explicit format number for a way of
+making or recording something, raised by the change that changes it
+(`INSTALL_FORMAT_VERSION`, `REPO_IMAGE_LAYOUT`, the run layout). A version is
+still recorded, shown, and compared for age; it decides no reuse.
+
+*Root cause of what this replaces (#1258).* The base image was
+`leerie:<version>`, its code baked in, so each release built it again from
+nothing; a repository image was keyed on the version beside its base's id;
+and a kept tree's install record was keyed on leerie's version and commit
+and the image's id. One release therefore changed all three, and a commit or
+a local edit the last one. Measured on one host: its 137
+repository image records name 102 base images, none of them in two versions'
+records, although the repository's own inputs were the same for up to 70
+versions; and of the 319 releases tagged from 2026-12-01 to 2026-12-15, none
+touched a file the image's software is built from. Each of those releases
+cost a host that took it the image builds (18 minutes for the base on an
+idle one, #874, #1233) and every resumed run one install per kept tree
+(22–50 minutes each, #1234). Removing only the version and the commit from
+the install's key, as #1258 proposed, would have fixed the local edit and
+not the release: the image's id still changed.
+
+*What follows from it.* The software in a host's image is refreshed when the
+image's inputs change, not because leerie was released. The `claude` CLI is
+one of them, and it decides the model a worker's alias means (an older CLI
+resolves `sonnet` or `opus` to an older model), so a newer CLI is taken by
+raising the Dockerfile's floor for it: one line, which builds the image
+again, and which leerie's history already used whenever it needed a newer
+one.
+
+*The remote runtimes' images.* These have leerie's code baked in, so there
+the code is an input and a new key per release is right. EC2's AMI is found
+by a hash of every baked file beside the version, which meets the invariant
+for an edit too. Fly's is found by the version alone.
+*Residual (#1265):* after an edit between releases a Fly launch finds the
+tag already pushed and runs the older baked code.
+
 ### A launch runs only the leerie code it started with
 
 A local run's container read leerie's own code from the install
 directory itself: the launcher bind-mounted `$LEERIE_REPO` (the checkout
 `~/.local/bin/leerie` points to, `~/.leerie` by default) at
-`/opt/leerie-image` read-only, shadowing the copy baked into the image.
+`/opt/leerie-image` read-only, shadowing the copy then baked into the image.
 The orchestrator's module is read once, at start, but everything else is
 read again at every use: `scripts/landlock_exec.py` at every confined
 spawn, `scripts/worker-shell.py` and the hooks at every tool call, a
@@ -9068,10 +9142,9 @@ The mechanism:
   launch's staging directory (`$STAGE/leerie-code`), and the container
   mounts it at `/opt/leerie-image` read-only. The install directory is
   never mounted. The snapshot's `plugin.json` version must be the
-  launcher's own (`LEERIE_VERSION`, which also names the image): an
-  install that changed version since the launcher started stops the
-  launch, naming the two versions, rather than run one version's code in
-  another's image.
+  launcher's own (`LEERIE_VERSION`): an install that changed version
+  since the launcher started stops the launch, naming the two versions,
+  rather than run one version's code under another's launcher.
 - The snapshot is one state of the install, and the run records that
   state (`LEERIE_COMMIT`, `leerie_commit`), never one read at another
   moment. Each shape of install has its own snapshot:
@@ -9150,13 +9223,13 @@ The mechanism:
   F1):* it loaded `$LEERIE_REPO/orchestrator/leerie.py`, the install, so
   an install updated during the run ran the update's rebaser at this
   run's finalize.
-- Why not the image's baked copy: the image is named by version
-  (`leerie:<version>`), not by code. Every commit between two releases,
-  and a contributor's edits, carry the version of the last release, so a
-  run would silently execute the image's older code while
-  `LEERIE_COMMIT` named the checkout's. A copy per launch keeps "an edit
-  is picked up by the next launch, with no rebuild" and makes it the only
-  moment an edit is picked up.
+- The image a local run uses holds none of leerie's code: the code is the
+  launch's, mounted, and an image that held it would have to be built again
+  for every commit. So the Dockerfile's first stage, `software`, is
+  everything but the code, and it is what a local launch builds; its last
+  stage adds the code, for a machine that has no mount (Fly). A copy per
+  launch keeps "an edit is picked up by the next launch, with no rebuild"
+  and makes it the only moment an edit is picked up.
 - A resume across versions is a new launch: it runs the resuming
   leerie's code from its start to its end, and never two versions in one
   container. Whether it may continue the run directory at all is the
@@ -15136,7 +15209,7 @@ the CI parity baseline, the browser suite unable to start).
    toolchain does not resolve for the `leerie` user (rustup's homes are
    the installing user's), and Go's version lives in `go.mod`, which mise
    does not read; and `MISE_DATA_DIR` already keeps every toolchain a run
-   installs, while an image layer is rebuilt on every leerie upgrade. (c)
+   installs, while an image layer is rebuilt whenever the image is. (c)
    Caching dependency installs across runs, keyed by the recipe and its
    inputs: that is a store shared across runs, which §6 *The stores a
    view installs from are leerie's* rules out, so it is a change to that
@@ -15324,11 +15397,11 @@ hook runs as the unprivileged `leerie` user. A repo that needs such
 packages either declares them in `.leerie/config.toml` (`setup_packages`),
 or writes and commits a `.leerie/Dockerfile` of its own that extends the
 base image with `ARG BASE_IMAGE` / `FROM $BASE_IMAGE`. The launcher builds an image
-tagged `leerie-repo/<input-digest>:<version>` (where `<input-digest>`
-is a sha256 of the leerie version, `REPO_IMAGE_LAYOUT`, the base image id,
-the Dockerfile's sha and the committed context's sha; the version is also
-the tag, and no
-repo id, origin or checkout path enters the name), in leerie's containerd namespace
+tagged `leerie-repo/<input-digest>:<image version>` (where `<input-digest>`
+is a sha256 of `REPO_IMAGE_LAYOUT`, the base image id,
+the Dockerfile's sha and the committed context's sha; the tag is its base's,
+§6 *An image no launch can use any more is removed by leerie*, and no leerie
+version, repo id, origin or checkout path enters the digest), in leerie's containerd namespace
 `leerie` (§6 *No build consumes what another build left in BuildKit*), and
 uses it for all subsequent `nerdctl run` invocations. When the checkout
 holds no Dockerfile of the repository's own and `.leerie/config.toml`
@@ -15420,8 +15493,8 @@ checkout directory.
 A repository image's root is the root of every command its checkout's
 workers run, so an image must never be run unless it is what those inputs
 build. The name is a digest of the inputs (Dockerfile sha, committed-context
-sha, base image id, `REPO_IMAGE_LAYOUT` and leerie's version, which is also
-the tag), and that digest is of the very string the image's reuse record
+sha, base image id and `REPO_IMAGE_LAYOUT`; §6 *What leerie keeps is keyed on
+what it was made from*), and that digest is of the very string the image's reuse record
 stores, so the name and the staleness check are one computation and cannot
 disagree about which image is current. So two
 checkouts whose inputs are identical resolve to one image and share it
@@ -15441,9 +15514,9 @@ not the tag, so a tag moved between the check and the run changes nothing.
 Rebuild is triggered by any of: the image is absent, the sha256 of the
 Dockerfile changed, what it reads from the committed tree changed (the
 build context's digest, §6 *A repository image is the one built from what
-it reads*), the base image changed, leerie's version or the image's
+it reads*), the base image changed, or the image's
 layout (`REPO_IMAGE_LAYOUT`) changed — stored as
-`<version>:<layout>:<base image id>:<sha256>:<context sha256>` at
+`<layout>:<base image id>:<sha256>:<context sha256>` at
 `<host dir>/image-records/<input-digest>`, followed by the digest of the
 image built — or the tag names an image other than that digest. A second
 run with an unchanged Dockerfile and unchanged inputs skips the build
@@ -26950,11 +27023,19 @@ all. The record's added size is the states themselves: measured on a
 comparing them adds about 0.3 s to the walk the move already makes.
 
 The record names the toolchain it was made with, and is read only by a
-process with the same one, since the image may change between sessions:
-leerie's version and commit, the image the container runs (its id, or the
-repository image's content-addressed reference, which the launcher passes
-in) and the tool versions the run resolved. A different toolchain is a
-different install, so the tree is made afresh. Where the image cannot be
+process with the same one, since the image may change between sessions: the
+image the container runs (its id, or the repository image's
+content-addressed reference, which the launcher passes in), the tool versions
+the run resolved, and `INSTALL_FORMAT_VERSION`, the number of the way leerie
+makes an install and records it. A different toolchain is a
+different install, so the tree is made afresh. Leerie's version and commit
+are not in it (§6 *What leerie keeps is keyed on what it was made from*):
+they were, as a stand-in for that number, and so a release, or an edit of one
+comment in a contributor's checkout, dropped every kept install of every run
+resumed on it (#1258). A change to how leerie installs (the environment an
+install is given, where its stores lie) or to what the record holds raises
+the number; a test holds both to the number, so the change that forgets to
+fails. Where the image cannot be
 named (a runtime whose launcher passes none) nothing is persisted, and a
 resume rebuilds, as before.
 

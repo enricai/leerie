@@ -187,8 +187,8 @@ def test_an_upgrade_under_a_running_run_does_not_reach_it(tmp_path):
 
 
 def test_an_install_that_changed_version_stops_the_launch(tmp_path):
-    # The launcher started as 9.9.9 (its LEERIE_VERSION, which names the
-    # image); the install it copies from is already 10.0.0.
+    # The launcher started as 9.9.9 (its LEERIE_VERSION); the install it
+    # copies from is already 10.0.0.
     inst = _install(tmp_path, version="10.0.0")
     proc, _home, out = _start(tmp_path, inst, "9.9.9")
     try:

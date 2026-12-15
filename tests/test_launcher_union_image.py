@@ -159,7 +159,7 @@ def test_one_own_dockerfile_is_the_build_input_with_the_union_on_top(tmp_path):
     record = (tmp_path / "state" / "host" / "image-records" / key).read_text()
     inputs = record.split()[0]
     df_sha = hashlib.sha256(web_df.encode()).hexdigest()
-    assert re.fullmatch(rf"0\.99\.test:{re.escape(LAYOUT)}:.*:{df_sha}:[0-9a-f]{{64}}"
+    assert re.fullmatch(rf"{re.escape(LAYOUT)}:.*:{df_sha}:[0-9a-f]{{64}}"
                         r":bash,curl", inputs), inputs
     assert hashlib.sha256(inputs.encode()).hexdigest()[:12] == key
 
@@ -178,7 +178,7 @@ def test_one_own_dockerfile_and_no_packages_adds_nothing(tmp_path):
     record = (tmp_path / "state" / "host" / "image-records" / key).read_text()
     # The N=1 shape: "...:<dockerfile sha>:<context sha>", nothing after.
     df_sha = hashlib.sha256(web_df.encode()).hexdigest()
-    assert re.fullmatch(rf"0\.99\.test:{re.escape(LAYOUT)}:.*:{df_sha}:[0-9a-f]{{64}}",
+    assert re.fullmatch(rf"{re.escape(LAYOUT)}:.*:{df_sha}:[0-9a-f]{{64}}",
                         record.split()[0]), record
 
 
@@ -226,7 +226,7 @@ def test_the_union_alone_is_generated_and_is_the_images_identity(tmp_path):
     record = (tmp_path / "state" / "host" / "image-records" / key).read_text()
     inputs = record.split()[0]
     df_sha = hashlib.sha256(built).hexdigest()
-    assert re.fullmatch(rf"0\.99\.test:{re.escape(LAYOUT)}:.*:{df_sha}:[0-9a-f]{{64}}",
+    assert re.fullmatch(rf"{re.escape(LAYOUT)}:.*:{df_sha}:[0-9a-f]{{64}}",
                         inputs), inputs
     assert hashlib.sha256(inputs.encode()).hexdigest()[:12] == key
 

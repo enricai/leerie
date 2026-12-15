@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
 
 def _orchestrator_args(argv: list[str]) -> list[str]:
     """What the orchestrator is given: the argv after the image tag."""
-    i = next(k for k, a in enumerate(argv) if a.startswith("leerie:"))
+    i = next(k for k, a in enumerate(argv) if a.startswith("leerie/"))
     return argv[i + 1:]
 
 

@@ -9048,6 +9048,12 @@ KEPT_INSTALLS_NAME = "kept-installs"
 # the repository image's content-addressed reference). Part of the toolchain
 # a persisted install record is read back under; unset, nothing is persisted.
 IMAGE_ID_ENV = "LEERIE_IMAGE_ID"
+# The way leerie makes a kept tree's install and records it: the environment
+# an install's commands are given, where its stores lie, and the record's
+# shape. Raised by the change that changes one of them, so that installs made
+# the earlier way are made again; never by a release (DESIGN §6 *What leerie
+# keeps is keyed on what it was made from*).
+INSTALL_FORMAT_VERSION = 1
 
 
 def _kept_install_record_path(tree: str | Path) -> Path | None:
@@ -9075,10 +9081,10 @@ def _kept_tree_names(worktrees_dir: Path) -> set[str]:
 
 def _install_toolchain_identity(st: "State") -> str | None:
     """The toolchain an install is made with, as a resumed process compares
-    it (DESIGN §8 *A kept tree's install survives a resume*): leerie's
-    version and commit, the image the container runs (`IMAGE_ID_ENV`) and
-    the tool versions the run resolved. None when the image is not named:
-    then no install record is persisted or read."""
+    it (DESIGN §8 *A kept tree's install survives a resume*): the way leerie
+    installs (`INSTALL_FORMAT_VERSION`), the image the container runs
+    (`IMAGE_ID_ENV`) and the tool versions the run resolved. None when the
+    image is not named: then no install record is persisted or read."""
     image = os.environ.get(IMAGE_ID_ENV, "")
     if not image:
         return None
@@ -9086,8 +9092,8 @@ def _install_toolchain_identity(st: "State") -> str | None:
                  for a in _repo_aliases()} if _multi_repo()
                 else _recorded_provision(st).get("mise_versions") or {})
     return hashlib.sha256(json.dumps(
-        [_read_version(), os.environ.get("LEERIE_COMMIT", ""), image,
-         versions], sort_keys=True).encode()).hexdigest()
+        [INSTALL_FORMAT_VERSION, image, versions],
+        sort_keys=True).encode()).hexdigest()
 
 
 def _persist_kept_install(st: "State", tree_key: str) -> None:

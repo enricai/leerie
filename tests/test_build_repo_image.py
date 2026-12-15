@@ -588,8 +588,8 @@ def test_old_repository_images_are_swept_before_a_build(tmp_path, in_use):
 # ---------------------------------------------------------------------------
 
 def test_hash_file_written_on_success(tmp_path):
-    """After a successful build, .dockerfile-hash contains <version>:<sha256>
-    and the digest of the image built."""
+    """After a successful build, the image's record holds its inputs, with no
+    version of leerie's (#1258), and the digest of the image built."""
     user_repo = tmp_path / "repo"
     leerie_dir = user_repo / ".leerie"
     leerie_dir.mkdir(parents=True)
@@ -618,10 +618,10 @@ def test_hash_file_written_on_success(tmp_path):
 
     stored = hash_file.read_text().strip()
     expected_sha = hashlib.sha256(df.read_bytes()).hexdigest()
-    # <version>:<layout>:<base image id>:<sha256>:<context sha256> (the
+    # <layout>:<base image id>:<sha256>:<context sha256> (the
     # stub's base id; this Dockerfile reads nothing from the tree), then
     # the digest of the image built.
-    expected = (f"1.2.3:worker-root-3:sha256:base-id:{expected_sha}:"
+    expected = (f"worker-root-3:sha256:base-id:{expected_sha}:"
                 f"{EMPTY_CONTEXT_SHA} "
                 f"{REPO_DIGEST}")
     assert stored == expected, f"stored={stored!r}, expected={expected!r}"

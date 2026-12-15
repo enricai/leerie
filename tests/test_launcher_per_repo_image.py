@@ -14,6 +14,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests.committed_tree import commit_tree
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
 from tests.repo_image_block_extract import (BUILT_DOCKERFILE,
@@ -115,12 +117,11 @@ _HARNESS_PREFIX = (LOG_SH_SOURCE + FRONTEND_SH_SOURCE + BUILDCTL_STUB
 
 
 def _image_key(dockerfile: bytes, base_id: str = "sha256:base-id",
-               ctx: str = EMPTY_CONTEXT_SHA, layout: str = "worker-root-3",
-               version: str = "0.99.test") -> str:
+               ctx: str = EMPTY_CONTEXT_SHA, layout: str = "worker-root-3") -> str:
     """The input digest `_repo_image_key` names the image by: the sha256 of
     the record's input string (`_repo_image_inputs`)."""
     import hashlib
-    s = (f"{version}:{layout}:{base_id}:"
+    s = (f"{layout}:{base_id}:"
          f"{hashlib.sha256(dockerfile).hexdigest()}:{ctx}")
     return hashlib.sha256(s.encode()).hexdigest()[:12]
 
@@ -200,6 +201,7 @@ def test_resolve_repo_image_tag_with_dockerfile(tmp_path):
             "NERDCTL_BUILD_RC": "0",
             "FAKE_GIT_REMOTE": "https://github.com/owner/myrepo.git",
             "LEERIE_VERSION": "1.2.3",
+             "IMAGE_TAG": "leerie/0123456789ab:1.2.3",
         },
     )
     assert result.returncode == 0, result.stderr
@@ -227,6 +229,7 @@ def test_resolve_repo_image_tag_with_setup_packages_only(tmp_path):
             "NERDCTL_BUILD_RC": "0",
             "FAKE_GIT_REMOTE": "",
             "LEERIE_VERSION": "1.2.3",
+             "IMAGE_TAG": "leerie/0123456789ab:1.2.3",
         },
     )
     assert result.returncode == 0, result.stderr
@@ -245,7 +248,8 @@ def _tag_for(user_repo, remote, args="dfsha ctxsha baseid"):
     result = _run_harness(
         f'echo "tag=$(resolve_repo_image_tag {args})"',
         env={"USER_REPO": str(user_repo), "FAKE_GIT_REMOTE": remote,
-             "LEERIE_VERSION": "1.2.3"},
+             "LEERIE_VERSION": "1.2.3",
+             "IMAGE_TAG": "leerie/0123456789ab:1.2.3"},
     )
     assert result.returncode == 0, result.stderr
     return result.stdout.strip().removeprefix("tag=")
@@ -342,7 +346,7 @@ def test_rebuild_skipped_when_image_present_and_hash_matches(tmp_path):
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     version = "0.99.test"
     _seed_record(state_dir, df.read_bytes(),
-        f"{version}:worker-root-3:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+        f"worker-root-3:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     result = _run_harness(
         'echo "done"',
@@ -394,7 +398,8 @@ def test_rebuild_fires_when_hash_changed(tmp_path):
     state_dir.mkdir()
     # Store a stale hash
     _seed_record(state_dir, (leerie_dir / "Dockerfile").read_bytes(),
-                 "0.99.test:aaaaaaaaaaaaaaaa\n")
+                 f"worker-root-3:sha256:base-id:{'a' * 64}:"
+                 f"{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     result = _run_harness(
         'echo "done"',
@@ -410,8 +415,14 @@ def test_rebuild_fires_when_hash_changed(tmp_path):
     assert "building per-repo container image" in result.stderr
 
 
-def test_rebuild_fires_when_base_version_changed(tmp_path):
-    """When the base version changes (new leerie release), rebuild fires."""
+@pytest.mark.parametrize("recorded_base, version, rebuilds", [
+    ("sha256:another-base", "0.99.test", True),
+    ("sha256:base-id", "1.2.3", False),
+], ids=["another base", "another leerie version"])
+def test_a_rebuild_follows_the_base_and_never_leeries_version(
+        tmp_path, recorded_base, version, rebuilds):
+    """The image is built again when the base it was built from is another
+    image, and not when only leerie's version is another (#1258)."""
     user_repo = tmp_path / "repo"
     leerie_dir = user_repo / ".leerie"
     leerie_dir.mkdir(parents=True)
@@ -420,11 +431,10 @@ def test_rebuild_fires_when_base_version_changed(tmp_path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
 
-    # Store hash with OLD version but correct Dockerfile sha256
     import hashlib
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     _seed_record(state_dir, df.read_bytes(),
-        f"0.98.old:worker-root-3:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+        f"worker-root-3:{recorded_base}:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     result = _run_harness(
         'echo "done"',
@@ -434,11 +444,13 @@ def test_rebuild_fires_when_base_version_changed(tmp_path):
             "NERDCTL_INSPECT_RC": "0",
             "NERDCTL_BUILD_RC": "0",
             "FAKE_GIT_REMOTE": "",
-            "LEERIE_VERSION": "0.99.test",  # different from stored "0.98.old"
+            "LEERIE_VERSION": version,
         },
     )
     assert result.returncode == 0, result.stderr
-    assert "building per-repo container image" in result.stderr
+    built = "building per-repo container image" in result.stderr
+    assert built is rebuilds, result.stderr
+    assert ("per-repo image up-to-date" in result.stderr) is not rebuilds
 
 
 def test_no_dockerfile_no_setup_packages_uses_base_image(tmp_path):
@@ -591,7 +603,7 @@ def test_unrelated_file_change_no_rebuild(tmp_path):
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     version = "0.99.test"
     _seed_record(state_dir, df.read_bytes(),
-        f"{version}:worker-root-3:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+        f"worker-root-3:sha256:base-id:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
 
     # Mutate an unrelated source file — not a lockfile.
     src_dir = user_repo / "src"

@@ -45,7 +45,7 @@ fi
 #   2. Fast path: `version` answers without a container so the installer's
 #      smoke test runs the moment the symlink is in place.
 #   3. Per-OS preflight: verifies a working container runtime.
-#   4. Builds the leerie image once per version, reuses thereafter.
+#   4. Builds the leerie image once per its inputs, reuses it thereafter.
 #   5. Translates --inspect-dir paths into bind-mounts.
 #   6. Execs nerdctl run with the full mount table, adapting TTY flags
 #      ([-it] vs [-i]) to whether the launcher itself has a TTY.
@@ -450,12 +450,12 @@ _from_checkout() {
 # shellcheck disable=SC1091
 . "$LEERIE_REPO/scripts/dockerfile-frontend.sh"
 
-# Image tag = leerie:<version>. Version comes from plugin.json (single source of
-# truth — same one `leerie version` reads). The launcher only needs the value
-# for tagging, so a minimal extractor avoids needing python/jq at this stage.
+# The version comes from plugin.json (single source of truth — same one
+# `leerie version` reads). The launcher only needs the value, so a minimal
+# extractor avoids needing python/jq at this stage. It tags the base image a
+# launch builds, and never decides whether one is reused (_base_image_choose).
 LEERIE_VERSION="$(awk -F'"' '/"version"/ {print $4; exit}' \
                   "$LEERIE_REPO/.claude-plugin/plugin.json" 2>/dev/null || echo dev)"
-IMAGE_TAG="leerie:$LEERIE_VERSION"
 
 # LEERIE_COMMIT, the commit the launch runs, recorded alongside the version:
 # set by _snapshot_leerie_code below, from the one snapshot of the code the
@@ -7181,11 +7181,96 @@ _leerie_host_dir="$HOME/.leerie/.host"
 # frontend's pull. Steps that change nothing shared with another step take
 # their own lock below, keyed to the step and its subject.
 _leerie_image_lock="$_leerie_host_dir/image.lock"
-# The per-base-tag locks: the base build and the base's copy, one file per
-# step and tag (the tag's ':' and other non-filename characters become '_').
-_leerie_tag_key="$(printf '%s' "$IMAGE_TAG" | tr -c 'A-Za-z0-9._-' '_')"
-_leerie_image_build_lock="$_leerie_host_dir/image-build.$_leerie_tag_key.lock"
-_leerie_image_copy_lock="$_leerie_host_dir/image-copy.$_leerie_tag_key.lock"
+# The base image's inputs: every file its Dockerfile's `software` stage reads
+# from the checkout, the Dockerfile first. The build's context holds these and
+# nothing else (_base_image_context), so a file that stage reads and this list
+# lacks fails the build instead of leaving the image's name unchanged when it
+# changes (DESIGN §6 *What leerie keeps is keyed on what it was made from*).
+_BASE_IMAGE_INPUTS=(Dockerfile requirements.txt scripts/mise-system-config.sh)
+
+# _base_image_digest <dir> — the base image's input digest: 12 hex characters
+# of the sha256 of what the base is built from, as the files stand in <dir>:
+# each input's name, whether it is executable (COPY keeps that) and its bytes;
+# the uid and gid its user is made with; and the frontend that builds it.
+# Returns 1 when an input cannot be read.
+_base_image_digest() {
+  python3 -I -S -c 'import hashlib, os, sys
+top, args, files = sys.argv[1], sys.argv[2:5], sys.argv[5:]
+h = hashlib.sha256("\0".join(args).encode())
+for name in files:
+    path = os.path.join(top, name)
+    with open(path, "rb") as f:
+        data = f.read()
+    h.update(f"\0{name}\0{int(os.access(path, os.X_OK))}\0{len(data)}\0".encode() + data)
+print(h.hexdigest()[:12])' \
+    "$1" "$(id -u)" "$(id -g)" "$LEERIE_DOCKERFILE_FRONTEND" "${_BASE_IMAGE_INPUTS[@]}"
+}
+
+# _base_image_context <dir> — puts the base image's inputs in <dir>, the
+# build's context, and checks they are the ones the image is named by: an
+# install that changed since this launch read them stops it, as one that
+# changes under the code's snapshot does. Returns 1, with the reason logged.
+_base_image_context() {
+  local _f
+  for _f in "${_BASE_IMAGE_INPUTS[@]}"; do
+    mkdir -p "$(dirname "$1/$_f")" && cp -p "$LEERIE_REPO/$_f" "$1/$_f" || return 1
+  done
+  [ "$(_base_image_digest "$1")" = "$_base_image_key" ] || {
+    remote_log "the leerie install at $LEERIE_REPO changed while this launch built its image; launch again"
+    return 1
+  }
+}
+
+# _base_image_choose — names the base image this launch runs on ($IMAGE_TAG):
+# `leerie/<input digest>:<version>` as it is in leerie's namespace, whichever
+# leerie built it, else tagged with this launch's version, for this launch to
+# build. A local launch also takes a shared hold on that version's images
+# ($_image_hold_holder, $_image_hold_version), in place of one it held, and
+# reads the name again under it: what it read before may have been removed or
+# built since (DESIGN §6 *An image no launch can use any more is removed by
+# leerie*, *The hold*). Exits when a hold cannot be taken. A version that is
+# not a filename takes no hold: it is never a numeric version, so no reaper
+# removes its images.
+_image_hold_holder=""
+_image_hold_version=""
+_base_image_choose() {
+  local _n _v
+  while :; do
+    IMAGE_TAG="leerie/$_base_image_key:$LEERIE_VERSION"
+    while IFS= read -r _n; do
+      case "${_n#docker.io/}" in
+        "leerie/$_base_image_key:"?*) IMAGE_TAG="${_n#docker.io/}"; break ;;
+      esac
+    done <<EOF_IMAGES
+$(nerdctl --namespace "$LEERIE_IMAGE_NS" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null)
+EOF_IMAGES
+    _v="${IMAGE_TAG##*:}"
+    if [ "$RUNTIME" != local ] || [ "$_v" = "$_image_hold_version" ]; then
+      return 0
+    fi
+    leerie_unlock "$_image_hold_holder"
+    _image_hold_holder=""
+    _image_hold_version="$_v"
+    case "$_v" in
+      *[!A-Za-z0-9._-]*) ;;
+      *)
+        leerie_lock "$_leerie_host_dir/image-holds/$_v.lock" \
+          "another launch's removal of leerie $_v's images" shared \
+          || { remote_log "error: could not take this launch's hold on leerie $_v's images ($_leerie_host_dir/image-holds)"; exit 1; }
+        _image_hold_holder="$LEERIE_LOCK_HOLDER"
+        ;;
+    esac
+  done
+}
+_base_image_key="$(_base_image_digest "$LEERIE_REPO")" || {
+  echo "leerie: error: could not read what leerie's image is built from (${_BASE_IMAGE_INPUTS[*]}) in $LEERIE_REPO" >&2
+  exit 1
+}
+# The locks of the steps that make the base and copy it, one file per step
+# and image: keyed as the image is, so launches of two versions with the same
+# inputs build one.
+_leerie_image_build_lock="$_leerie_host_dir/image-build.$_base_image_key.lock"
+_leerie_image_copy_lock="$_leerie_host_dir/image-copy.$_base_image_key.lock"
 
 # Resolve skip_repo_map preference.
 # Precedence: LEERIE_SKIP_REPO_MAP env > skip_repo_map in leerie.toml > false.
@@ -7537,9 +7622,9 @@ fi
 #   the copy, and the launch stops. LEERIE_COMMIT stays empty: there is no
 #   commit. The copy-and-compare needs nothing of git, so it holds the same
 #   one-state guarantee whatever git can read.
-# The snapshot's plugin.json version must be the launcher's, which names the
-# image: an install that changed version since the launcher started stops the
-# launch rather than run one version's code in another's image.
+# The snapshot's plugin.json version must be the launcher's: an install that
+# changed version since the launcher started stops the launch rather than run
+# one version's code under another's launcher.
 _snapshot_leerie_code() {
   local _src=$1 _dst=$2 _head="" _ref _short _tree _tree2 _idx _lock _git_state
   local _d _v _gerr
@@ -7716,32 +7801,22 @@ sys.exit(check(sys.argv[4:], state_root=sys.argv[3] or None))
   ${REWRITTEN_ARGS[@]+"${REWRITTEN_ARGS[@]}"} \
   ${REWRITTEN_TAIL[@]+"${REWRITTEN_TAIL[@]}"} || exit $?
 
-# --- hold this version's images; remove older versions' ----------------
+# --- choose and hold this launch's image; remove older ones ------------
 # DESIGN §6 *An image no launch can use any more is removed by leerie*. A
-# shared hold on this version's hold file, from before the first image check
-# to this launch's end: a newer launch's reaper removes a version's images
-# only while it holds that file exclusively, so no image this launch checked
-# is removed before its container uses it. Then the images of every older
-# version no launch holds and no container uses are removed, before this
-# launch's own build needs the disk. Local only: Fly and EC2 keep their
-# images in their registries. A version that is not a filename takes no
-# hold: it is never a numeric version, so no reaper removes its images.
+# shared hold on the hold file of the image's version, from before this
+# launch relies on the image being there to its end: a newer launch's reaper
+# removes a version's images only while it holds that file exclusively, so no
+# image this launch checked is removed before its container uses it. Then the
+# images of every older version no launch holds and no container uses are
+# removed, before this launch's own build needs the disk. Local only: Fly
+# and EC2 keep their images in their registries.
 # Every EXIT trap from here on lets the hold go (leerie_unlock
 # "$_image_hold_holder"), so its holder never outlives the launch; the
 # holder's own watch of the launcher is the backstop for a SIGKILL. Letting
 # go before the container is gone is safe: containerd refuses to remove an
 # image a container uses.
-_image_hold_holder=""
+_base_image_choose
 if [ "$RUNTIME" = "local" ]; then
-  case "$LEERIE_VERSION" in
-    ''|*[!A-Za-z0-9._-]*) ;;
-    *)
-      leerie_lock "$_leerie_host_dir/image-holds/$LEERIE_VERSION.lock" \
-        "another launch's removal of leerie $LEERIE_VERSION's images" shared \
-        || { remote_log "error: could not take this launch's hold on leerie $LEERIE_VERSION's images ($_leerie_host_dir/image-holds)"; exit 1; }
-      _image_hold_holder="$LEERIE_LOCK_HOLDER"
-      ;;
-  esac
   # First the containers dead launches left: an image one of them was
   # created from is otherwise "in use" for good (DESIGN §6 *A container a
   # launch starts never outlives that launch*).
@@ -7749,20 +7824,22 @@ if [ "$RUNTIME" = "local" ]; then
   leerie_reap_old_images "$_leerie_host_dir/image-holds"
 fi
 
-# --- build image if not present (once per version) ----------------------
+# --- build image if not present (once per its inputs) -------------------
 # In leerie's containerd namespace, which no BuildKit worker reads (DESIGN §6
 # *No build consumes what another build left in BuildKit*); nerdctl exports
 # the image there. With the operator's Docker config: leerie's own
-# Dockerfile names only public images. Once per host and version: under the
-# per-tag build lock, where a launch that waited finds the image another
-# built (DESIGN §6 *A host-wide image step runs once, under a lock of its step and subject*).
+# Dockerfile names only public images. Once per host and input digest: under
+# the image's build lock, where a launch that waited chooses again and finds
+# the image another built, at that one's version (DESIGN §6 *A host-wide image
+# step runs once, under a lock of its step and subject*).
 if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/null 2>&1; then
   leerie_lock "${_leerie_image_build_lock:-}" "another launch's build of $IMAGE_TAG" \
     || { remote_log "error: could not take the build lock (${_leerie_image_build_lock:-})"; exit 1; }
   _image_lock_holder="$LEERIE_LOCK_HOLDER"
+  _base_image_choose
 fi
 if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/null 2>&1; then
-  remote_log "building container image (once per version; 18 minutes measured on a fresh host)..."
+  remote_log "building container image (once, until what it is built from changes; 18 minutes measured on a fresh host)..."
   # The pull changes the worker's namespace: under image.lock, not the
   # build lock, and only when a namespace lacks the frontend (checked again
   # under the lock by ensure_frontend_in_worker_ns), so a launch whose
@@ -7795,6 +7872,8 @@ if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/nul
     remote_log "error: could not make a build directory under $LEERIE_STATE_HOST_DIR"
     exit 1
   fi
+  _base_image_context "$_base_build_dir/context" \
+    || { remote_log "error: could not take what leerie's image is built from"; exit 1; }
   _base_ns="$(leerie_cache_mount_ns)" \
     || { remote_log "error: could not draw a cache-mount namespace for the build"; exit 1; }
   leerie_export_begin "$_leerie_host_dir" \
@@ -7805,8 +7884,9 @@ if ! nerdctl --namespace "$LEERIE_IMAGE_NS" image inspect "$IMAGE_TAG" >/dev/nul
     --build-arg BUILDKIT_CACHE_MOUNT_NS="$_base_ns" \
     --build-arg HOST_UID="$(id -u)" \
     --build-arg HOST_GID="$(id -g)" \
+    --target software \
     -o "type=image,unpack=false" -t "$LEERIE_EXPORT_NAME" \
-    "$LEERIE_REPO" \
+    "$_base_build_dir/context" \
     || { leerie_prune_cache_mounts "$_base_ns" \
            || remote_log "warning: could not remove the build's cache-mount records ($_base_ns); BuildKit's garbage collection keeps them"
          remote_log "error: container image build failed"; exit 1; }
@@ -7914,12 +7994,12 @@ _repo_image_stale() {
 # resolve_repo_image_tag <dockerfile sha> <context sha> <base image id> —
 # the per-repo image tag when a .leerie/Dockerfile is present (real or
 # auto-generated); empty string otherwise. Called after _repo_image_prepare.
-# The name is `leerie-repo/<input digest>:<version>`, the digest that of
-# the inputs the image is built from (_repo_image_inputs: leerie's version,
+# The name is `leerie-repo/<input digest>:<its base's version>`, the digest
+# that of the inputs the image is built from (_repo_image_inputs:
 # REPO_IMAGE_LAYOUT, the base image's id, the Dockerfile's sha and the
-# context's), never of the checkout that asked: checkouts with identical
-# inputs share one image, and an input that differs gives another name
-# (DESIGN §6½ *Per-repo container image*).
+# context's), never of the checkout that asked nor of the leerie that built
+# it: checkouts with identical inputs share one image, and an input that
+# differs gives another name (DESIGN §6½ *Per-repo container image*).
 resolve_repo_image_tag() {
   local dockerfile="$USER_REPO/.leerie/Dockerfile"
   # More than one repository: the caller builds only when one repository has
@@ -7945,11 +8025,11 @@ resolve_repo_image_tag() {
   fi
   local key
   key="$(_repo_image_key "$1" "$2" "$3")" || return 1
-  echo "leerie-repo/${key}:${LEERIE_VERSION}"
+  echo "leerie-repo/${key}:${IMAGE_TAG##*:}"
 }
 
 # _repo_image_inputs <dockerfile sha> <context sha> <base image id> — the
-# image's inputs as one string, "<version>:<layout>:<base id>:<dockerfile
+# image's inputs as one string, "<layout>:<base id>:<dockerfile
 # sha>:<context sha>": what its reuse record stores, and what its name is the
 # digest of (_repo_image_key). The one computation of both, so the name and
 # the staleness check cannot disagree (DESIGN §6½ *Per-repo container image*).
@@ -7957,7 +8037,7 @@ resolve_repo_image_tag() {
 # Dockerfile has installed on top of it ($_REPO_DF_PKGS) are an input too,
 # appended as ":<packages>"; with none the string is the one N=1 has.
 _repo_image_inputs() {
-  printf '%s:%s:%s:%s:%s%s' "$LEERIE_VERSION" "$REPO_IMAGE_LAYOUT" "$3" "$1" "$2" \
+  printf '%s:%s:%s:%s%s' "$REPO_IMAGE_LAYOUT" "$3" "$1" "$2" \
     "${_REPO_DF_PKGS:+:$_REPO_DF_PKGS}"
 }
 
@@ -7973,7 +8053,7 @@ print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:12])'
 #
 # The base lives in leerie's namespace ($LEERIE_IMAGE_NS), which no BuildKit
 # worker reads (DESIGN §6 *No build consumes what another build left in
-# BuildKit*), so a `FROM leerie:$VERSION` there would fall back to the
+# BuildKit*), so a `FROM $IMAGE_TAG` there would fall back to the
 # registry, where the never-pushed tag 401s ("pull access denied, repository
 # does not exist"). Copy the base into each namespace BuildKit's workers read
 # ($LEERIE_BUILDKIT_WORKER_NS, leerie_buildkit_resolve: `default` on the
@@ -8079,7 +8159,7 @@ REPO_IMAGE_LAYOUT="worker-root-3"
 # The worker-root base: leerie's base with one copy of itself at
 # /opt/leerie-worker-root, the image a repository image's final stage is
 # built FROM (_repo_image_wrap). Leerie's alone (no repository content),
-# named for the base it copies, `leerie-worker-root:<the base's tag>`, so
+# named for the base it copies, `leerie-worker-root/<the base's digest>:<its version>`, so
 # leerie_reap_old_images removes an older version's (_leerie_own_base), and
 # kept where BuildKit reads it. ensure_worker_root_base sets both:
 # WORKER_ROOT_BASE_TAG, and _WORKER_ROOT_BASE_NS, the worker namespace
@@ -8962,7 +9042,7 @@ _worker_root_base_where() {
 # (leerie_export_keep) and copied into any other worker namespace.
 ensure_worker_root_base() {
   local _auth="$1" _w _src _id _ns _rc=0 _missing=""
-  WORKER_ROOT_BASE_TAG="leerie-worker-root:${IMAGE_TAG##*:}"
+  WORKER_ROOT_BASE_TAG="leerie-worker-root${IMAGE_TAG#leerie}"
   for _w in $LEERIE_BUILDKIT_WORKER_NS; do
     _image_is_on "$_w" "$WORKER_ROOT_BASE_TAG" "$_w" "$IMAGE_TAG" || _missing="$_missing $_w"
   done
@@ -9427,8 +9507,8 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
   REPO_IMAGE_TAG="$(resolve_repo_image_tag "$_REPO_DF_SHA" "$_REPO_CTX_SHA" "$_base_id")" \
     || _repo_build_fail "could not key the repository image"
   if [ -n "$REPO_IMAGE_TAG" ]; then
-    # The image's reuse record, per image on the host, stores "<version>:
-    # <layout>:<base id>:<dockerfile sha256>:<context sha256> <image digest>":
+    # The image's reuse record, per image on the host, stores "<layout>:
+    # <base id>:<dockerfile sha256>:<context sha256> <image digest>":
     # an image is reused only when it is the one built from these inputs — the
     # digest its tag names now is the digest recorded when it was built.
     _image_key="${REPO_IMAGE_TAG#leerie-repo/}"
@@ -9480,7 +9560,7 @@ if [ "$_REPO_DF_OWN" = "true" ] || [ -n "$_REPO_DF_GEN" ]; then
       leerie_content_sharing_check || remote_log "warning: $LEERIE_CONTENT_SHARING_HINT"
       # The sweep and the frontend's pull change the worker's namespace,
       # which every launch on the host shares: once at a time, under the
-      # host's image lock. The base's copy takes its own per-tag lock.
+      # host's image lock. The base's copy takes its own per-image lock.
       leerie_lock "${_leerie_image_lock:-}" "another launch's change of BuildKit's namespace" \
         || _repo_build_fail "could not take the host's image lock (${_leerie_image_lock:-})"
       _image_lock_holder="$LEERIE_LOCK_HOLDER"

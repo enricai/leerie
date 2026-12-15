@@ -318,6 +318,55 @@ def test_another_image_installs_afresh(pin, leerie, env,
     assert rec["toolchain"] == leerie._install_toolchain_identity(st)
 
 
+@pytest.mark.parametrize("version,commit", [
+    ("0.0.1", "abc1234"), (None, "fedcba9"), (None, "abc1234-dirty.0f1e2d"),
+    ("999.0.0", "fedcba9")],
+    ids=["another release", "another commit", "a local edit", "both"])
+def test_another_leerie_keeps_the_install(pin, leerie, env, recording,
+                                          monkeypatch, capsys, version,
+                                          commit):  # noqa: F811
+    """#1258: a resume on another release or commit of leerie, or on the same
+    one with a local edit, moves the tree with its install kept: the same
+    file, no install command run, the record not dropped. Which leerie made
+    an install says nothing of how it was made. Falsified: the version or
+    the commit back in the toolchain identity (the tree is made afresh and
+    installed again, its reason `toolchain_changed`)."""
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    _status, wt = _eval(leerie, st, caps, a)
+    same = pin(wt / "node_modules" / "dep" / "index.js")
+    b = _commit(leerie, staging, {"src/a.txt": "3"})
+    _exit(leerie, st)
+    capsys.readouterr()
+    if version is not None:
+        monkeypatch.setattr(leerie, "_read_version", lambda: version)
+    monkeypatch.setenv("LEERIE_COMMIT", commit)
+    status, _wt = _eval(leerie, st, caps, b)
+    assert status == "ok"
+    assert same()
+    assert _count(wt) == 1
+    assert [r["rerun_reasons"] for r in _installs(st, wt)] == [["no_tree"]]
+    assert "dropped" not in capsys.readouterr().out
+
+
+def test_another_way_of_installing_installs_afresh(pin, leerie, env,
+                                                   monkeypatch):  # noqa: F811
+    """What is keyed instead of leerie's version: the number of the way
+    leerie installs. Raised, the installs made before are made again."""
+    st, staging, caps = env
+    a = _commit(leerie, staging, {"src/a.txt": "2"})
+    _status, wt = _eval(leerie, st, caps, a)
+    same = pin(wt / "node_modules" / "dep" / "index.js")
+    b = _commit(leerie, staging, {"src/a.txt": "3"})
+    _exit(leerie, st)
+    monkeypatch.setattr(leerie, "INSTALL_FORMAT_VERSION",
+                        leerie.INSTALL_FORMAT_VERSION + 1)
+    status, _wt = _eval(leerie, st, caps, b)
+    assert status == "ok"
+    assert not same()
+    assert _count(wt) == 1
+
+
 def test_other_tool_versions_install_afresh(pin, leerie, env):  # noqa: F811
     """The tool versions the run resolved are part of the toolchain too."""
     st, staging, caps = env

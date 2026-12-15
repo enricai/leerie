@@ -3,8 +3,8 @@ leerie launcher.
 
 Verifies Phase-2 per-repo image identity and rebuild-trigger logic:
   - empty tag when no .leerie/Dockerfile and no setup_packages
-  - tag format leerie-repo/<input digest>:<version>
-  - rebuild signals: image absent, Dockerfile hash mismatch, base version change
+  - tag format leerie-repo/<input digest>:<its base's version>
+  - rebuild signals: image absent, Dockerfile hash mismatch, a base image that changed
   - no rebuild when image present and hash matches
 
 Strategy: extract the real functions (`_repo_image_key`,
@@ -151,7 +151,7 @@ git() {
 }
 
 LEERIE_VERSION="${LEERIE_VERSION:-0.99.test}"
-IMAGE_TAG="leerie:${LEERIE_VERSION}"
+IMAGE_TAG="${IMAGE_TAG:-leerie/0123456789ab:${LEERIE_VERSION}}"
 USER_REPO="${USER_REPO:-/tmp/test-repo}"
 LEERIE_STATE_HOST_DIR="${LEERIE_STATE_HOST_DIR:-/tmp/leerie-state-test}"
 # The host-wide directory: the per-image records and locks live under it.
@@ -192,13 +192,12 @@ def _write_record(state_dir: Path, df_sha: str, content: str) -> None:
 TAG_RE = r"leerie-repo/[0-9a-f]{12}:"
 
 
-def _key(df_sha: str, ctx_sha: str, base_id: str, layout: str,
-         version: str = "0.99.test") -> str:
+def _key(df_sha: str, ctx_sha: str, base_id: str, layout: str) -> str:
     """The input digest the tag carries: 12 hex characters of the sha256 of
-    the record's input string, "<version>:<layout>:<base id>:<dockerfile
+    the record's input string, "<layout>:<base id>:<dockerfile
     sha>:<context sha>" (`_repo_image_inputs`, `_repo_image_key`); recomputed
     here from the documented form, so a change to it fails the tests."""
-    s = f"{version}:{layout}:{base_id}:{df_sha}:{ctx_sha}"
+    s = f"{layout}:{base_id}:{df_sha}:{ctx_sha}"
     return hashlib.sha256(s.encode()).hexdigest()[:12]
 
 
@@ -303,7 +302,7 @@ def test_bare_requirements_txt_without_setup_packages_returns_empty(tmp_path: Pa
 
 
 # ---------------------------------------------------------------------------
-# (b) Tag format: leerie-repo/<input digest>:<version>
+# (b) Tag format: leerie-repo/<input digest>:<its base's version>
 # ---------------------------------------------------------------------------
 
 def _tag(tmp_path: Path, name: str, remote: str, *args: str,
@@ -321,12 +320,13 @@ def _tag(tmp_path: Path, name: str, remote: str, *args: str,
     return result.stdout.strip().removeprefix("tag=")
 
 
-def test_tag_format_is_the_input_digest_and_version(tmp_path: Path):
-    """The tag is leerie-repo/<12 hex of the inputs' digest>:<version>."""
+def test_tag_format_is_the_input_digest_and_its_bases_version(tmp_path: Path):
+    """The tag is leerie-repo/<12 hex of the inputs' digest>:<the version of
+    the base it is built from>."""
     layout = LAYOUT
     tag = _tag(tmp_path, "repo", "https://github.com/myorg/myrepo.git",
                "dfsha", "ctxsha", "sha256:base", version="1.2.3")
-    assert tag == f"leerie-repo/{_key('dfsha', 'ctxsha', 'sha256:base', layout, '1.2.3')}:1.2.3", tag
+    assert tag == f"leerie-repo/{_key('dfsha', 'ctxsha', 'sha256:base', layout)}:1.2.3", tag
 
 
 def test_tag_carries_no_remote_nor_path_nor_case(tmp_path: Path):
@@ -381,10 +381,10 @@ def test_rebuild_true_when_dockerfile_hash_differs(tmp_path: Path):
     (leerie_dir / "Dockerfile").write_text("ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    # Store a hash with a wrong sha256 (but correct version).
+    # Store a hash with a wrong sha256 (but correct layout and base).
     _write_record(state_dir, hashlib.sha256(
         (leerie_dir / "Dockerfile").read_bytes()).hexdigest(),
-        "0.99.test:aaaaaaaaaaaaaaaa\n")
+        f"{LAYOUT}:{BASE_ID}:{'a' * 64}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
     result = _run_with_rebuild_decision(
         'echo "done"',
         env={
@@ -398,8 +398,10 @@ def test_rebuild_true_when_dockerfile_hash_differs(tmp_path: Path):
     assert "building per-repo container image" in result.stderr
 
 
-def test_rebuild_true_when_base_version_changed(tmp_path: Path):
-    """Rebuild fires when stored hash has an old base version prefix."""
+def _recorded_build(tmp_path: Path, base_id: str, version: str,
+                    ) -> subprocess.CompletedProcess:
+    """A launch of `version` on a base built by 0.99.test, the repository
+    image present and recorded as built from `base_id`."""
     user_repo = tmp_path / "repo"
     leerie_dir = user_repo / ".leerie"
     leerie_dir.mkdir(parents=True)
@@ -407,25 +409,45 @@ def test_rebuild_true_when_base_version_changed(tmp_path: Path):
     df.write_text("ARG BASE_IMAGE\nFROM $BASE_IMAGE\n")
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    # Correct sha but OLD version prefix — triggers version-change rebuild.
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
-    _write_record(state_dir, sha, f"0.98.old:{sha}\n")
+    _write_record(
+        state_dir, sha,
+        f"{LAYOUT}:{base_id}:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
     result = _run_with_rebuild_decision(
-        'echo "done"',
+        'echo "TAG=$REPO_IMAGE_TAG"',
         env={
             "USER_REPO": str(user_repo),
             "LEERIE_STATE_HOST_DIR": str(state_dir),
             "FAKE_GIT_REMOTE": "",
-            "LEERIE_VERSION": "0.99.test",  # differs from stored "0.98.old"
+            "LEERIE_VERSION": version,
+            "IMAGE_TAG": "leerie/0123456789ab:0.99.test",
             "NERDCTL_INSPECT_RC": "0",
         },
     )
     assert result.returncode == 0, result.stderr
+    return result
+
+
+def test_rebuild_true_when_the_base_image_changed(tmp_path: Path):
+    """Rebuild fires when the record names another base image."""
+    result = _recorded_build(tmp_path, "sha256:another-base", "0.99.test")
     assert "building per-repo container image" in result.stderr
 
 
+def test_another_leerie_version_rebuilds_nothing(tmp_path: Path):
+    """#1258: a launch of another version, on the same base image, reuses the
+    image: its name and its record hold no version of the leerie that asks.
+    On the code before, the name and the record began with the version, so
+    every release built it again."""
+    result = _recorded_build(tmp_path, BASE_ID, "1.2.3")
+    assert "per-repo image up-to-date" in result.stderr
+    assert "building per-repo container image" not in result.stderr
+    tag = [l for l in result.stdout.splitlines() if l.startswith("TAG=")][-1]
+    assert re.fullmatch("TAG=" + TAG_RE + r"0\.99\.test", tag), tag
+
+
 def test_rebuild_false_when_image_present_and_hash_matches(tmp_path: Path):
-    """No rebuild when image is present and stored hash matches current Dockerfile + version."""
+    """No rebuild when image is present and stored hash matches current Dockerfile + base."""
     user_repo = tmp_path / "repo"
     leerie_dir = user_repo / ".leerie"
     leerie_dir.mkdir(parents=True)
@@ -437,7 +459,7 @@ def test_rebuild_false_when_image_present_and_hash_matches(tmp_path: Path):
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     _write_record(
         state_dir, sha,
-        f"{version}:{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+        f"{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
     result = _run_with_rebuild_decision(
         'echo "done"',
         env={
@@ -472,7 +494,7 @@ def test_a_linked_dockerfile_is_never_read_nor_reused(tmp_path: Path):
     sha = hashlib.sha256(outside.read_bytes()).hexdigest()
     _write_record(
         state_dir, sha,
-        f"{version}:{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
+        f"{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA} {REPO_DIGEST}\n")
     result = _run_with_rebuild_decision(
         'echo "done"',
         env={
@@ -504,7 +526,7 @@ def _up_to_date_world(tmp_path: Path, stored: str) -> tuple[Path, Path]:
     sha = hashlib.sha256(df.read_bytes()).hexdigest()
     _write_record(
         state_dir, sha,
-        f"0.99.test:{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA}{stored}\n")
+        f"{LAYOUT}:{BASE_ID}:{sha}:{EMPTY_CONTEXT_SHA}{stored}\n")
     return user_repo, state_dir
 
 
@@ -562,7 +584,8 @@ def test_an_image_with_no_recorded_digest_is_rebuilt(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 def _tag_with(tmp_path: Path, name: str, *, args=("d", "c", "b"),
-              version: str = "1.0.0", layout: str | None = None) -> str:
+              version: str = "1.0.0", base_version: str = "1.0.0",
+              layout: str | None = None) -> str:
     user_repo = tmp_path / name
     (user_repo / ".leerie").mkdir(parents=True)
     (user_repo / ".leerie" / "Dockerfile").write_text(
@@ -571,6 +594,7 @@ def _tag_with(tmp_path: Path, name: str, *, args=("d", "c", "b"),
     set_layout = f'REPO_IMAGE_LAYOUT="{layout}"\n' if layout else ""
     result = _run(set_layout + f'echo "tag=$(resolve_repo_image_tag {quoted})"',
                   env={"USER_REPO": str(user_repo), "FAKE_GIT_REMOTE": "",
+                       "IMAGE_TAG": f"leerie/0123456789ab:{base_version}",
                        "LEERIE_VERSION": version})
     assert result.returncode == 0, result.stderr
     return result.stdout.strip().removeprefix("tag=")
@@ -586,20 +610,25 @@ def test_checkouts_at_different_paths_with_identical_inputs_share_a_tag(
 
 
 def test_each_build_input_changed_alone_gives_a_distinct_tag(tmp_path: Path):
-    """Dockerfile, context, base id, layout and version, each varied on its
-    own, name a different image."""
+    """Dockerfile, context, base id and layout, each varied on its own, name
+    a different image."""
     variants = {
         "base": {},
         "dockerfile": {"args": ("d2", "c", "b")},
         "context": {"args": ("d", "c2", "b")},
         "base_id": {"args": ("d", "c", "b2")},
         "layout": {"layout": "worker-root-other"},
-        "version": {"version": "2.0.0"},
     }
     tags = {k: _tag_with(tmp_path, f"r-{k}", **v) for k, v in variants.items()}
-    assert len(set(tags.values())) == len(variants), tags
+    assert len({t.split(":")[0] for t in tags.values()}) == len(variants), tags
     assert tags["layout"].split(":")[1] == tags["base"].split(":")[1]
-    # The version is an input of the digest too (`_repo_image_inputs`), and
-    # also the tag.
-    assert tags["version"].split(":")[0] != tags["base"].split(":")[0]
-    assert tags["version"].endswith(":2.0.0")
+
+
+def test_leeries_version_is_no_input_of_the_tag(tmp_path: Path):
+    """#1258: the launch's own version changes nothing of the name; the
+    version of its base is the tag, which the hold and the reaper read, and
+    no part of the digest."""
+    one = _tag_with(tmp_path, "r-one")
+    assert _tag_with(tmp_path, "r-two", version="2.0.0") == one
+    later = _tag_with(tmp_path, "r-three", base_version="3.0.0")
+    assert later.split(":") == [one.split(":")[0], "3.0.0"]

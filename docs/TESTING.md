@@ -448,7 +448,8 @@ file whose build fails stops the launch after one build, with no fallback
 checks the tag side.
 `tests/test_repo_image_keyed_by_inputs.py` runs the launcher's decision block in real bash
 with real git checkouts and `leerie_lock`: identical inputs from two checkouts share one tag
-and one build; a differing Dockerfile, context, base id or layout gives another; the record
+and one build; a differing Dockerfile, context, base id or layout gives another, and another
+leerie version does not (#1258); the record
 and lock live under the host dir; a retagged digest is rebuilt. `tests/test_dockerfile_bake_from_capture.py`: a
 config.toml still holding `language_installs`/`bake_language_deps`
 generates the same bytes as one without them, and is noted once.
@@ -15364,6 +15365,35 @@ commit installs with no reason and is the one unasked repeat. All 4 fail on the
 parent commit; without the path masking, the database-name masking, the
 discovery reason, the `new_path` reason or the never-dropped `_INSTALL_PATHS`,
 one test each fails.
+
+What leerie keeps is keyed on what it was made from (#1258; DESIGN §6 of that
+name): a release or a local edit throws no finished work away.
+`tests/test_kept_tree_survives_resume.py::test_another_leerie_keeps_the_install`
+(4 cases: another release, another commit, a local edit, both) resumes a run
+through the real kept-tree path and finds the same installed file, no install
+command and no dropped record; all 4 fail on the parent commit.
+`test_another_way_of_installing_installs_afresh` raises
+`INSTALL_FORMAT_VERSION` and gets a new install, and
+`tests/test_install_format_version.py` holds that number to the environment an
+install's command is really given and to the persisted record's shape, for a
+tree leerie alone writes and for a writer's checkout. The shape has changed
+before with nothing to say so: 244 records saved by leerie 0.113.312 and
+earlier hold three facts of an install's outputs where today's reader takes
+two.
+`tests/test_base_image_keyed_by_inputs.py` (11 functions) runs the launcher's
+own `_base_image_*` functions, its base-build block, the real `leerie_lock`
+and the real reaper over a stub image store: two releases with the same inputs
+build one image; each input (a file's bytes, its executable bit, the uid, the
+gid, the frontend) changed alone is another; the build's context holds the
+inputs only; an install that changes before the build stops the launch; a
+release that waited for another's build runs on it and holds that version; a
+name read while a reaper removes the image is read again under the hold; the
+reaper keeps the image a later release runs on. Two tests read the Dockerfile:
+the `software` stage copies the digested files and no others, and the last
+stage adds leerie's code and nothing else.
+`tests/test_old_images_reaped.py::test_a_release_with_the_same_inputs_runs_on_the_image_it_finds`
+is the same through the whole launcher: the container runs on the older
+release's image, nothing is built, and that version is held while it runs.
 
 A kept tree made afresh gives why as its install's one reason (#1214). The
 rebuild reason was a second field (`kept_rebuilt`, #810) beside the reasons

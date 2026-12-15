@@ -26,7 +26,8 @@ from pathlib import Path
 
 from tests.committed_tree import commit_tree
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
-from tests.repo_image_block_extract import (NERDCTL_IMAGE_INSPECT_STUB,
+from tests.repo_image_block_extract import (BASE_IMAGE_GIVEN,
+                                            NERDCTL_IMAGE_INSPECT_STUB,
                                             extract_block)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -191,8 +192,8 @@ def test_leeries_base_whose_export_outlasts_the_lease_is_built(tmp_path):
     state.mkdir()
     block = extract_block(_launcher(), "# --- build image if not present",
                           "# --- a repository image's build directory")
-    r = _run(tmp_path, "_code_snapshot_done() { :; }\n" + block
-             + "\n_base_build_done 2>/dev/null || true\necho DONE\n",
+    r = _run(tmp_path, "_code_snapshot_done() { :; }\n" + BASE_IMAGE_GIVEN
+             + block + "\n_base_build_done 2>/dev/null || true\necho DONE\n",
              {"LEERIE_REPO": str(tmp_path), "LEERIE_STATE_HOST_DIR": str(state),
               "STUB_EXPORT_SECONDS": "3800"})
     assert r.returncode == 0, r.stderr[-3000:]
