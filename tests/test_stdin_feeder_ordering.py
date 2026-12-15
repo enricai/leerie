@@ -157,7 +157,7 @@ def test_gather_awaits_no_stdin_task(leerie):
     """
     src = _invoke_src(leerie)
     assert "feeder, proc.wait()" not in src
-    assert call_offsets(src, "asyncio.gather", "_read_stream()",
+    assert call_offsets(src, "_gather_or_cancel", "_read_stream()",
                         "_drain_stderr()")
     assert "proc.wait()" in src
 
