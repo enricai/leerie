@@ -8,8 +8,8 @@ container): `test_launcher_stage_keepalive.py`,
 
 The stubs are built from shell builtins and absolute paths only (they never
 call a program by name, so they can never resolve to themselves), and they
-are two: `nerdctl` and `cat`. `run` records its argv, writes the cidfile, and "runs the
-container": a `sleep` whose PID it records, so `kill` can end it the way
+are three: `nerdctl`, `buildctl` and `cat`. `run` records its argv, writes
+the cidfile, and "runs the container": a `sleep` whose PID it records, so `kill` can end it the way
 `nerdctl kill` ends a container. It also keeps leerie's namespace's
 container store (`containers(w)`, `seed_container`), which `ps -a`, `inspect`
 and `rm` read: `run` puts its container there, and its `--rm` is the
@@ -17,7 +17,22 @@ client's, as nerdctl's is, so it happens only if the client is still alive
 once the container exits (`STUB_RM_LAG` delays it, `STUB_CLIENT_RM=0`
 withholds it). `rm` without `-f` refuses a running container, as nerdctl's
 does; removing a container takes one line naming its image out of the
-world's `inuse` file, when there is one.
+world's `inuse` file.
+
+The world answers every step of a launch, the image step too, so a test's
+verdict is about its subject and never about the host's BuildKit
+(docs/TESTING.md *A test's world is its own, not the host's*; #1254).
+`images.<namespace>` holds that namespace's images, one `name|size` line
+each; `make_world(images=, inuse=)` sets leerie's, by default this version's
+base alone. `images` and `image inspect`/`rm` read it. A build writes its
+result where BuildKit's worker does (the namespace the world's `buildctl`,
+conftest's BUILDCTL_STUB, names), and `pull` and `tag` move it on, so a world
+with no base builds one, moves it into leerie's namespace and runs on it.
+`STUB_BUILDCTL_RC=1` is a host with no BuildKit daemon. An image command or a
+build output the store does not model fails and names itself. The launch sees
+neither the host's runtime directory nor its `BUILDKIT_HOST` (`launch_env`):
+a rootless containerd there would run the move's stand-in registry inside the
+host's own. `tests/test_launcher_stub_run_images.py` proves each state.
 
 The world decides its own AppArmor state, not the host: the launcher's
 probes (`runtime_has_apparmor`, `runtime_apparmor_current` in
@@ -39,6 +54,7 @@ nothing behind.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -46,10 +62,15 @@ import signal
 import subprocess
 import sys
 import uuid
+from collections.abc import Iterable
 from pathlib import Path
+
+from tests.conftest import BUILDCTL_STUB
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
+VERSION = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json")
+                     .read_text())["version"]
 SLEEP = shutil.which("sleep") or "/bin/sleep"
 CAT = shutil.which("cat") or "/bin/cat"
 MV = shutil.which("mv") or "/bin/mv"
@@ -83,6 +104,33 @@ w="__WORLD__"
 printf '%s\n' "$*" >> "$w/nerdctl.calls"
 ns=""
 if [ "$1" = "--namespace" ]; then ns=$2; shift 2; fi
+if [ "$1" = "--hosts-dir" ]; then shift 2; fi
+# The image store: `images.<namespace>`, one `name|size` line per image.
+# Every image has one digest: no test tells two images' contents apart.
+DIGEST="sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+i_load() {
+  local l
+  IMGS=()
+  [ -f "$w/images.$ns" ] || return 0
+  while IFS= read -r l; do [ -z "$l" ] || IMGS+=("$l"); done < "$w/images.$ns"
+}
+i_has() {
+  local l
+  i_load
+  for l in ${IMGS[@]+"${IMGS[@]}"}; do
+    [ "${l%%|*}" != "$1" ] || { IMG_SIZE=${l#*|}; return 0; }
+  done
+  return 1
+}
+i_del() {
+  local l keep=()
+  i_load
+  for l in ${IMGS[@]+"${IMGS[@]}"}; do
+    [ "${l%%|*}" = "$1" ] || keep+=("$l")
+  done
+  printf '%s\n' ${keep[@]+"${keep[@]}"} > "$w/images.$ns"
+}
+i_put() { i_del "$1"; printf '%s\n' "$1|$2" >> "$w/images.$ns"; }
 # The container store, leerie's namespace's: one `name|id|status|pid
 # label|image` line per container, rewritten with builtins only.
 cstore="$w/containers"
@@ -123,6 +171,66 @@ c_del() {
   fi
 }
 case "$1" in
+  namespace) exit 0 ;;
+  images)
+    fmt="" prev=""
+    for a in "$@"; do [ "$prev" = --format ] && fmt=$a; prev=$a; done
+    i_load
+    for l in ${IMGS[@]+"${IMGS[@]}"}; do
+      n=${l%%|*}
+      o="${fmt//\{\{.Repository\}\}/${n%:*}}"
+      o="${o//\{\{.Tag\}\}/${n##*:}}"
+      printf '%s\n' "${o//\{\{.Size\}\}/${l#*|}}"
+    done
+    exit 0 ;;
+  image)
+    name="${!#}"
+    case "$2" in
+      rm)
+        if [ -n "${STUB_RM_FAIL:-}" ]; then
+          printf 'nerdctl: %s\n' "$STUB_RM_FAIL" >&2; exit 1
+        fi
+        while IFS= read -r l; do
+          if [ "$ns" = leerie ] && [ "$l" = "$name" ]; then
+            printf 'Error: conflict: unable to remove %s: in use by a container\n' "$name" >&2
+            exit 1
+          fi
+        done < "$w/inuse"
+        i_has "$name" || { printf 'Error: %s: not found\n' "$name" >&2; exit 1; }
+        i_del "$name"
+        exit 0 ;;
+      inspect)
+        i_has "$name" || { printf 'Error: %s: not found\n' "$name" >&2; exit 1; }
+        case "$*" in
+          *Image.Target*) printf 'application/vnd.oci.image.manifest.v1+json %s 1234\n' "$DIGEST" ;;
+          *.Id*) printf '%s\n' "$DIGEST" ;;
+        esac
+        exit 0 ;;
+    esac
+    printf 'stub nerdctl: image %s is not modelled\n' "$2" >&2; exit 1 ;;
+  build)
+    # BuildKit's image exporter (`-o type=image`): the result is an image of
+    # the namespace its worker writes, whatever namespace nerdctl was given.
+    tag="" out="" prev=""
+    for a in "$@"; do
+      [ "$prev" = -t ] && tag=$a
+      [ "$prev" = -o ] && out=$a
+      prev=$a
+    done
+    case "$out" in
+      type=image*) ;;
+      *) printf 'stub nerdctl: build -o %s is not modelled\n' "$out" >&2; exit 1 ;;
+    esac
+    ns="${STUB_WORKER_NS:-default}"
+    i_put "$tag" 2.4GB
+    exit 0 ;;
+  pull)
+    i_put "${!#}" 2.4GB
+    exit 0 ;;
+  tag)
+    i_has "$2" || { printf 'Error: %s: not found\n' "$2" >&2; exit 1; }
+    i_put "$3" "$IMG_SIZE"
+    exit 0 ;;
   run)
     { for a in "$@"; do printf '%s\n' "$a"; done; } > "$w/run.argv"
     printf '%s\n' "$ns" > "$w/run.ns"
@@ -321,10 +429,14 @@ def _kernel(world: Path, bindir: Path, apparmor: str) -> None:
     stub.chmod(0o755)
 
 
-def make_world(tmp_path: Path, *, apparmor: str = "current") -> dict:
+def make_world(tmp_path: Path, *, apparmor: str = "current",
+               images: Iterable[str] = (f"leerie:{VERSION}",),
+               inuse: Iterable[str] = ()) -> dict:
     """A git repository with a `sub/` directory, a HOME with the Claude
-    config the launcher stages, a state root, a stub `nerdctl`, and the
-    kernel's AppArmor answers (`apparmor`: one of `APPARMOR_STATES`)."""
+    config the launcher stages, a state root, a stub `nerdctl` whose leerie
+    namespace holds `images` (those in `inuse` used by a container), a
+    `buildctl` whose daemon answers, and the kernel's AppArmor answers
+    (`apparmor`: one of `APPARMOR_STATES`)."""
     world = tmp_path / "world"
     repo, home, bindir = world / "repo", world / "home", world / "bin"
     for d in (repo / "sub", home / ".claude", bindir):
@@ -343,6 +455,12 @@ def make_world(tmp_path: Path, *, apparmor: str = "current") -> dict:
                     .replace("__SLEEP__", SLEEP)
                     .replace("__MV__", MV))
     stub.chmod(0o755)
+    (bindir / "buildctl").write_text(
+        "#!/bin/bash\n" + BUILDCTL_STUB + 'buildctl "$@"\n')
+    (bindir / "buildctl").chmod(0o755)
+    (world / "images.leerie").write_text(
+        "".join(f"{n}|{i + 1}.5GB\n" for i, n in enumerate(images)))
+    (world / "inuse").write_text("".join(f"{n}\n" for n in inuse))
     _kernel(world, bindir, apparmor)
     _shim(world)
     return {"world": world, "repo": repo, "home": home, "bin": bindir,
@@ -353,7 +471,9 @@ def launch_env(w: dict, **extra: str) -> dict:
     env = dict(os.environ)
     for k in [k for k in env if k.startswith("LEERIE_")]:
         del env[k]
+    env.pop("BUILDKIT_HOST", None)
     env.update({
+        "XDG_RUNTIME_DIR": str(w["world"] / "run"),
         "PATH": f"{w['bin']}{os.pathsep}{env['PATH']}",
         "HOME": str(w["home"]),
         "LEERIE_STATE_DIR": str(w["state"]),
@@ -457,3 +577,11 @@ def reap(mark: str) -> None:
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+
+
+def images(w: dict, ns: str = "leerie") -> list[str]:
+    """The names in the stub's image store for `ns`."""
+    f = w["world"] / f"images.{ns}"
+    if not f.exists():
+        return []
+    return [l.split("|")[0] for l in f.read_text().splitlines() if l]

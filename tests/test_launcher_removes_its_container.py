@@ -24,9 +24,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.launcher_stub_run import (LAUNCHER, containers, launch, make_world,
-                                     marked_pids, reap, run_argv, run_to_end,
-                                     seed_container)
+from tests.launcher_stub_run import (LAUNCHER, containers, images, launch,
+                                     make_world, marked_pids, reap, run_argv,
+                                     run_to_end, seed_container)
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
@@ -228,7 +228,7 @@ def test_a_dead_launchs_container_no_longer_holds_its_image(tmp_path: Path):
     image in use, and the image reaper keeps it. The sweep runs before the
     reaper, so the image goes in the same launch. Falsified: the sweep
     called after `leerie_reap_old_images` (the image is kept)."""
-    from tests.test_old_images_reaped import _store, _world
+    from tests.test_old_images_reaped import _world
     dead = _dead_pid()
     old = "leerie-repo/acme-web-0123456789ab:0.0.1"
     w = _world(tmp_path, [old], inuse=[old])
@@ -236,4 +236,4 @@ def test_a_dead_launchs_container_no_longer_holds_its_image(tmp_path: Path):
     rc, out = run_to_end(w, ["--no-push", "a task"])
     assert rc == 0, out
     assert containers(w) == {}, containers(w)
-    assert old not in _store(w), out
+    assert old not in images(w), out

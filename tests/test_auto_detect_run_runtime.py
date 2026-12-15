@@ -21,22 +21,25 @@ subtask's scope note names, plus each verb's EC2 dispatch behavior: `stop`
 and `kill` have real EC2 actions wired (test-001/feat-005 and feat-006
 respectively) and so proceed past the detection gate into the action itself;
 `accept-blocked` and `finalize` still fail closed with a "does not
-support EC2 runs yet" message; `resume` fails closed with its own
-resume-specific message. None of these verbs need `LEERIE_FLY_APP`/stubbed
-`flyctl`/`aws` to reach the enum-validation and detection-promotion
-assertions, since those fire before any remote dispatch.
+support EC2 runs yet" message; `resume` goes on through the launch path to
+the EC2 arm, in `tests/launcher_stub_run.py`'s world with a stub `aws`. No
+other verb needs `LEERIE_FLY_APP`/stubbed `flyctl`/`aws` to reach the
+enum-validation and detection-promotion assertions, since those fire before
+any remote dispatch.
 """
 from __future__ import annotations
 
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from tests.conftest import HAS_JQ, run_git_repo_first as _git
 from tests.ec2_stub import run_launcher as _run_launcher_shared
+from tests.launcher_stub_run import make_world, run_argv, run_to_end
 
 REPO_ROOT_LAUNCHER = Path(__file__).resolve().parent.parent / "leerie"
 
@@ -390,36 +393,28 @@ def test_finalize_autodetects_ec2_sidecar_and_promotes(tmp_path):
     assert "does not support EC2 runs yet" not in r.stderr
 
 
-def _launcher_stderr_after_detection(args: list[str], state_dir: Path,
-                                     timeout: int = 20) -> str:
-    """Run the launcher and return whatever it wrote to stderr, even if it is
-    still going when the timeout fires.
-
-    Every other verb in this file exits promptly inside the early
-    verb-dispatch region. `resume` does not: once detection promotes the
-    runtime it falls through into the launch path, which performs an
-    unconditional local container-image build (not runtime-gated, no skip
-    flag). This file's scope is the DETECTION decision, so waiting on a build
-    irrelevant to the assertion would just make the test slow and flaky."""
-    try:
-        return subprocess.run(
-            [str(REPO_ROOT_LAUNCHER)] + args, env=_launcher_env(state_dir),
-            capture_output=True, text=True, timeout=timeout).stderr
-    except subprocess.TimeoutExpired as exc:
-        err = exc.stderr or ""
-        return err.decode(errors="replace") if isinstance(err, bytes) else err
-
-
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
 def test_resume_autodetects_ec2_sidecar_and_promotes(tmp_path):
     """The regression this replaces: the old guard exited 1 here, making the
     `RUNTIME=ec2` dispatch block's fully-implemented resume path unreachable
-    from any real invocation. See tests/test_ec2_launcher_resume.py."""
-    state_dir = tmp_path / "state"
-    _make_e2e_run(state_dir, "r1", ec2=True, with_state=True)
-    err = _launcher_stderr_after_detection(["resume", "r1"], state_dir)
-    assert "ec2-instance.json present" in err, err
-    assert "promoting --runtime to ec2" in err, err
-    assert "does not support EC2 runs yet" not in err, err
+    from any real invocation. See tests/test_ec2_launcher_resume.py.
+
+    Unlike the other verbs here, `resume` goes on into the launch path, which
+    checks leerie's base image on every runtime: in the harness's world, whose
+    store holds it, the launch reaches the EC2 arm and ends there by itself.
+    Read against the host it asked the host's BuildKit, and started a real
+    image build where one answered (#1254)."""
+    w = make_world(tmp_path)
+    (w["bin"] / "aws").write_text("#!/bin/bash\nexit 1\n")
+    (w["bin"] / "aws").chmod(0o755)
+    _make_e2e_run(w["state"], "r1", ec2=True, with_state=True)
+    rc, out = run_to_end(w, ["resume", "r1", "--no-push"])
+    assert "ec2-instance.json present" in out, out
+    assert "promoting --runtime to ec2" in out, out
+    assert "does not support EC2 runs yet" not in out, out
+    assert "remote: starting AWS EC2 instance" in out, out
+    assert rc == 1, out
+    assert run_argv(w) == [], out
 
 
 def test_resume_fly_sidecar_still_promotes_to_fly_no_regression(tmp_path):

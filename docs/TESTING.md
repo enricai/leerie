@@ -54,6 +54,18 @@ leerie's; it builds what it asserts about instead:
   `_new_private_tmp`, `/tmp/l/<random>/`) for any socket the test, or a child
   session whose HOME sits under `TMPDIR`, binds — not `tmp_path`, which a long
   `TMPDIR` or `--basetemp` pushes past 107 bytes.
+- *A launch runs to the step the test is about:* a test that runs the real
+  launcher into its launch path does so in
+  `tests/launcher_stub_run.py::make_world`, whose world answers every step on
+  the way, the image step included; never against the host's `nerdctl` or
+  BuildKit. A step before the one the test is about is never stubbed to fail;
+  a failure the test asserts is its subject, and fine. Stubbing `buildctl` to
+  fail held until a build needed BuildKit's answer (#733); then two tests of
+  image removal died at that query and guarded nothing, and
+  `test_auto_detect_run_runtime.py::test_resume_autodetects_ec2_sidecar_and_promotes`
+  asked the host's own BuildKit and read whatever 20 s of a launch had
+  printed (#1254). A step the launcher gains is answered in the world, once,
+  not in the tests it turns red.
 
 **A test pins behaviour, never an incidental shape of the code or of its
 own fixture (#1241).** Twenty-four tests went red on `main` and stopped
@@ -8058,7 +8070,11 @@ launcher's AppArmor gate: a stub `cat` answers the three files the probes
 read (the LSM list, the loaded profiles' names, the installed profile; their
 paths read from `scripts/runtime-install.sh`) from the world, and passes
 every other `cat` to the real one. `make_world(apparmor=)` is `current`
-(the default), `none` or `stale`.
+(the default), `none` or `stale`. The world decides the image step too: the
+stub `nerdctl` keeps an image store per namespace (`make_world(images=)`, by
+default this version's base), its `buildctl` is conftest's `BUILDCTL_STUB`,
+and the launch sees neither the host's `XDG_RUNTIME_DIR` nor its
+`BUILDKIT_HOST`.
 
 - `tests/test_launcher_stage_keepalive.py` (review round 26 M1): with stdout
   on a pipe, the reader gets EOF within 15 s of the launcher's exit and no
@@ -8110,6 +8126,14 @@ checkout's. Measured 2026-11-03 on a host whose loaded profile was older:
 With the stub's call removed, 3 of the 4 fail on that host (`current`,
 `none`, the refusal); the states disagree, so on any host at least two
 fail.
+
+`tests/test_launcher_stub_run_images.py` (3 tests) drives the image step the
+same way, on a host whose own `buildctl`, rootless setuptool, runtime
+directory and `BUILDKIT_HOST` would answer: no base (one build on the world's
+daemon, the result in both namespaces under the base's name alone, the run on
+it), the base present (no build), and no daemon (`STUB_BUILDCTL_RC=1`: the
+launch stops naming the world's sockets, with no build and no run). No host
+tool may be run in any of them.
 
 ## Launcher `list` / `--report` host path and bash 3.2 parse
 
