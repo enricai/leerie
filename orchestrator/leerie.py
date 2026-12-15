@@ -569,7 +569,7 @@ DEFAULT_CAPS = {
     # enrolled (by the cgroup broker — see scripts/cgroup-broker.py and
     # DESIGN §6, because the dropped-privilege orchestrator can't enroll
     # workers or set controller limits itself) in its own child
-    # cgroup `leerie-w-<sid>` (run-scoped; see _cgroup_worker_sid) under
+    # cgroup `leerie-w-<sid>` (one spawn's own; see _cgroup_worker_sid) under
     # leerie.slice on both runtimes, and the
     # broker sets the cgroup's memory.max to this value. When a worker's tool
     # subtree (vitest, tsc, webpack workers, etc.) tries to allocate past
@@ -18528,19 +18528,24 @@ def _worker_tmp(base: Path) -> Path:
 def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
                  private_tmp: bool = True) -> tuple[Path, Path]:
     """`(config, tmp)` of the worker: `<run_dir>/workers/<wid>/`, `<wid>`
-    the directories that hold the resumed session, else `sid`. `config` is
-    made when absent (in a sibling and renamed, so a crash never leaves
-    half of one): a writable copy of each of the run template's top-level
-    files (the settings, credentials and account state a worker may
-    rewrite) and a link to each of its directories (plugins, skills and the
-    like, shared rather than copied per worker, and outside its write
-    grant). `tmp` is made empty: the short private `_worker_tmp(<wid dir>)`, or
-    with `private_tmp` False (the host-side seam, which is not confined and
-    runs on the operator's host) `<wid dir>/tmp`."""
-    wid = _resumed_wid(run_dir, resume_session) or sid
-    base = Path(run_dir) / WORKERS_DIR / wid
+    the directories that hold the resumed session, else this call's own,
+    named by the call because several live calls may carry one `sid`
+    (DESIGN §6 *A path a call makes is the call's own*; #1296). `config` is
+    made for a worker that resumes none (in a sibling and renamed, so a
+    failed build leaves no half of one): a writable copy of each of the run
+    template's top-level files (the settings, credentials and account state
+    a worker may rewrite) and a link to each of its directories (plugins,
+    skills and the like, shared rather than copied per worker, and outside
+    its write grant). `tmp` is made new: the short private
+    `_worker_tmp(<wid dir>)`, or with `private_tmp` False (the host-side
+    seam, which is not confined and runs on the operator's host)
+    `<wid dir>/tmp`. Each call removes its own however it ends, so one that
+    is there is a running call's: never cleared, and the resume that met it
+    raises WorkerError."""
+    resumed = _resumed_wid(run_dir, resume_session)
+    base = Path(run_dir) / WORKERS_DIR / (resumed or _call_name(sid))
     config = base / "config"
-    if not config.is_dir():
+    if resumed is None:
         template = _claude_config_template(run_dir)
         with _scratch_beside(config) as part:
             _mkdir_private(part, Path(run_dir))
@@ -18554,21 +18559,25 @@ def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
                     os.symlink(entry, dst)
                 else:
                     _copy_file(entry, dst, add=0o600)
-            _publish_dir(part, config)
+            os.rename(part, config)
     if private_tmp:
         tmp = _worker_tmp(base)
-        _rmtree_owned(tmp)
         _own_private_dir(PRIVATE_TMP_ROOT)
-        _own_private_dir(tmp)
+    else:
+        tmp = base / "tmp"
+    try:
+        os.mkdir(tmp, 0o700)
+    except FileExistsError:
+        raise WorkerError(
+            f"cannot resume session {resume_session} for {sid}: another call "
+            f"is still running in its directories "
+            f"({_operator_path(base)})") from None
+    if private_tmp:
         # This process's until it exits, as `_private_tmp`'s are; a process
         # that hands it to another (`worker-guard.py`) gives it up.
         if not _PRIVATE_TMPS:
             atexit.register(_remove_private_tmps)
         _PRIVATE_TMPS[str(tmp)] = os.getpid()
-    else:
-        tmp = base / "tmp"
-        _rmtree_owned(tmp)
-        _mkdir_private(tmp, Path(run_dir))
     return config, tmp
 
 
@@ -30051,7 +30060,7 @@ def _get_progress(st: "State") -> tuple[int, int, int, int, int] | None:
 # --- cgroup containment for worker subtrees (via the cgroup broker) ------
 # Each `claude -p` worker (and every descendant it forks: bash children,
 # vitest pools, webpack workers, tsc, etc.) is enrolled in its own child
-# cgroup `leerie-w-<sid>` (run-scoped; see _cgroup_worker_sid). The
+# cgroup `leerie-w-<sid>` (one spawn's own; see _cgroup_worker_sid). The
 # cgroup's memory.max and pids.max bound how
 # much RAM / how many PIDs the worker subtree may consume. When it exceeds
 # memory.max the kernel OOM-kills inside that cgroup; when it exceeds
@@ -30217,43 +30226,36 @@ def _cgroup_probe() -> bool:
 
 
 def _cgroup_worker_sid(run_id: str | None, sid: str) -> str:
-    """Compose the run-scoped cgroup sid handed to the broker.
+    """The name of one spawn's own cgroup, new on every call:
+    `<run_id[:12]>-<sid>-<random>`, `sid` a worker's or a command's label.
 
-    The broker names the cgroup `leerie-w-<sid>` under the shared VM slice
-    `leerie.slice/`. With `--cgroupns=host` (required so the broker can
-    enroll worker PIDs — DESIGN §6), every concurrent run's containers share
-    that one physical slice, so a bare worker `sid` (`"classifier"`,
-    `"smoke"`, every conformer/judge sid — none are unique across runs) would
-    make two concurrent runs create/enroll/destroy the *same* cgroup. Since
-    v2 `destroy` is `cgroup.kill=1` (SIGKILLs every enrolled process), one
-    run's teardown would then SIGKILL another run's worker `claude -p` leader
-    mid-stream (reproduced live: DESIGN §6 *Memory containment*, run-scoped
-    cgroup name). Prefixing with a run-id discriminator makes each run's
-    worker cgroups unreachable by any other run's teardown.
+    The broker makes it `leerie-w-<name>` under `leerie.slice/`, which every
+    run on the host shares, and its v2 `destroy` is `cgroup.kill=1`: a name
+    two spawns share lets the first to end SIGKILL the other (DESIGN §6
+    *Memory containment*, *Each cgroup is one spawn's own*). The random part
+    tells them apart, not a pid or a `_CALL_IDS` number: the orchestrator is
+    process 1 counting from 1 in every container. The rest says whose it is.
 
-    `run_id` may be None (callers with no run context, e.g. tests) — then the
-    bare sid is returned, preserving the pre-run-scope name. The 12-char
-    prefix mirrors the existing `call_id[:8]` short-id idiom and stays well
-    within the broker's `^[A-Za-z0-9._-]+$` validation: live run ids are
+    `run_id` may be None (callers with no run context, e.g. tests). The
+    12-char prefix mirrors the existing `call_id[:8]` short-id idiom and
+    stays within the broker's `^[A-Za-z0-9._-]+$` validation: live run ids are
     container/machine ids (nerdctl 64-hex cid, Fly machine id, EC2 `i-...`
     instance id) or the literal `"replay"` — all hex/instance-id grammar,
     no `..`, no leading `-`/`.`. The launcher requires `--run-id` and
     `resolve_run_id` never synthesizes one, so no unsafe value reaches here."""
-    if not run_id:
-        return sid
-    return f"{run_id[:12]}-{sid}"
+    name = _CGROUP_NAME_UNSAFE_RE.sub("-", sid)[:80]
+    return "-".join([*([run_id[:12]] if run_id else []), name,
+                     uuid.uuid4().hex[:12]])
 
 
 def _cgroup_create(sid: str, memory_max_bytes: int,
                    pids_max: int) -> str | None:
     """Ask the broker to create a worker cgroup and set its caps. Returns
     the sid on success (the handle passed to `_cgroup_enroll`/
-    `_cgroup_destroy`), None on any failure. Idempotent — re-spawning a
-    worker with the same sid re-writes the caps.
+    `_cgroup_destroy`), None on any failure.
 
-    `sid` here is the run-scoped cgroup sid (see `_cgroup_worker_sid`), not
-    the bare worker sid — so the same worker type in two concurrent runs
-    maps to two distinct cgroups."""
+    `sid` here is the spawn's own name (`_cgroup_worker_sid`), not the bare
+    worker sid, which other live workers may carry."""
     if not _cgroup_probe():
         return None
     try:
@@ -34635,11 +34637,8 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     # the worker starts held behind the spawn gate until the broker has
     # enrolled it (DESIGN §6 *Enrollment holds the spawn*): every descendant
     # it forks then inherits the cgroup. Enrolling a free-running worker
-    # leaked 71/72 build descendants on rootful. Run-scoped name so
-    # concurrent runs sharing this VM's leerie.slice/ (the --cgroupns=host
-    # case) cannot collide on a bare worker sid — a bare name lets one run's
-    # `destroy` (v2 cgroup.kill) SIGKILL another run's worker leader
-    # mid-stream (DESIGN §6 *Memory containment*, run-scoped cgroup name).
+    # leaked 71/72 build descendants on rootful. The name is this spawn's
+    # own (`_cgroup_worker_sid`), so no other worker's teardown reaches it.
     # `run_id` is None for callers with no run context (the smoke test never
     # enters this block anyway, since it passes no memory/pids caps).
     # The broker round-trips go through `_off_loop`: inline they
@@ -42037,72 +42036,77 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     # Whose configuration template a confined worker's settings come from
     # (`_confined_cli_settings`): the one `_worker_dirs` makes below.
     _wrun_dir = _wrun if isinstance(_wrun, (str, os.PathLike)) else None
-    if isinstance(_wrun, (str, os.PathLike)):
-        own = await _off_loop(_confined_cli_env,
-                              Path(_wrun), sid, resume_session,
-                                private_tmp=not caps.get(HOST_SEAM_CAP))
-        worker_tmp = Path(own["TMPDIR"])
-        env_extra = {**(env_extra or {}), **own}
-
-    # I5: where this worker's processes may write and read (DESIGN §6 *A
-    # worker writes only where it is granted*); `_invoke` applies it. None
-    # only on the host-side seam, which is not a run worker. After the
-    # worker's own directories are named: the grants follow them.
-    if caps.get(HOST_SEAM_CAP):
-        env_extra = {**(env_extra or {}), **HOST_CLI_ENV_PIN}
-    _genv = {**os.environ, **(env_extra or {})}
-    # The worker's own CLI configuration, whose login a refused attempt is
-    # judged against (the terminal-auth check below).
-    login_config = (Path(env_extra["CLAUDE_CONFIG_DIR"])
-                    if (env_extra or {}).get("CLAUDE_CONFIG_DIR") else None)
-
-    def _stores_bound() -> contextlib.AbstractContextManager:
-        # A run's cache sets lie beside one repository's trees. A worker
-        # that belongs to none keeps its caches with the first alias's; its
-        # guard layers name every one.
-        return (_bound_repo(_repo_aliases()[0]) if repoless
-                else contextlib.nullcontext())
-
-    with _stores_bound():
-        grants = None if caps.get(HOST_SEAM_CAP) else await _off_loop(
-            _worker_grants,
-            run_dir=leerie_dir, state=st.data, schema_key=schema_key, cwd=cwd,
-            allowed_tools=allowed_tools, env=_genv,
-            notes_id=notes_id, selfcheck_dir=selfcheck_dir,
-            state_root=_checked_state_root(st), extra_reads=extra_reads,
-            checkouts=_workspace_checkouts(st),
-            reader_repo=reader_dir)
-        # The link views that grant names, held from here until the worker
-        # ends (`_hold_worker_link_views`, below: nothing awaits between).
-        link_views = ([] if grants is None
-                      else _link_provider_reads(Path(cwd).resolve()))
-    # Where its processes can write, told to a confined worker with a
-    # shell, from the grant itself (never a fixed sentence the grant can
-    # outgrow: the implementer also writes its notes directory).
-    if (grants is not None and _bash_unrestricted(allowed_tools)
-            and schema_key not in NOTICE_FREE_WORKERS):
-        user_prompt = (f"{user_prompt.rstrip()}\n"
-                       "NOTE FROM ORCHESTRATOR: "
-                       + _confined_writes_notice(grants, cwd=cwd, env=_genv))
-    # From here on the run's code is no longer only the user's: the setup
-    # hook, which runs before any worker, refuses to run after this.
-    _sdata = getattr(st, "data", None)
-    if (grants is not None and schema_key in _COMMITTING_WORKERS
-            and isinstance(_sdata, dict)
-            and not _sdata.get("committing_worker_started")):
-        _sdata["committing_worker_started"] = True
-        if callable(getattr(st, "save", None)):
-            st.save()
-
-    use_file_flag = await _off_loop(_append_system_prompt_file_supported)
     system_prompt_file: str | None = None
-    if use_file_flag:
-        system_prompt_file = _write_system_prompt_file(
-            getattr(st, "run_dir", None), system_prompt)
-
     reader_held = False
-    link_hold = _hold_worker_link_views(map(str, link_views))
+    link_hold: str | None = None
+    # From here what the call made is removed however it ends, its worker
+    # started or not: a temporary directory left here would refuse the next
+    # resume of this session (`_worker_dirs`).
     try:
+        if isinstance(_wrun, (str, os.PathLike)):
+            own = await _off_loop(_confined_cli_env,
+                                  Path(_wrun), sid, resume_session,
+                                  private_tmp=not caps.get(HOST_SEAM_CAP))
+            worker_tmp = Path(own["TMPDIR"])
+            env_extra = {**(env_extra or {}), **own}
+
+        # I5: where this worker's processes may write and read (DESIGN §6 *A
+        # worker writes only where it is granted*); `_invoke` applies it. None
+        # only on the host-side seam, which is not a run worker. After the
+        # worker's own directories are named: the grants follow them.
+        if caps.get(HOST_SEAM_CAP):
+            env_extra = {**(env_extra or {}), **HOST_CLI_ENV_PIN}
+        _genv = {**os.environ, **(env_extra or {})}
+        # The worker's own CLI configuration, whose login a refused attempt is
+        # judged against (the terminal-auth check below).
+        login_config = (Path(env_extra["CLAUDE_CONFIG_DIR"])
+                        if (env_extra or {}).get("CLAUDE_CONFIG_DIR") else None)
+
+        def _stores_bound() -> contextlib.AbstractContextManager:
+            # A run's cache sets lie beside one repository's trees. A worker
+            # that belongs to none keeps its caches with the first alias's; its
+            # guard layers name every one.
+            return (_bound_repo(_repo_aliases()[0]) if repoless
+                    else contextlib.nullcontext())
+
+        with _stores_bound():
+            grants = None if caps.get(HOST_SEAM_CAP) else await _off_loop(
+                _worker_grants,
+                run_dir=leerie_dir, state=st.data, schema_key=schema_key,
+                cwd=cwd, allowed_tools=allowed_tools, env=_genv,
+                notes_id=notes_id, selfcheck_dir=selfcheck_dir,
+                state_root=_checked_state_root(st), extra_reads=extra_reads,
+                checkouts=_workspace_checkouts(st),
+                reader_repo=reader_dir)
+            # The link views that grant names, held from here until the worker
+            # ends (`_hold_worker_link_views`, below: nothing awaits between).
+            link_views = ([] if grants is None
+                          else _link_provider_reads(Path(cwd).resolve()))
+        # Where its processes can write, told to a confined worker with a
+        # shell, from the grant itself (never a fixed sentence the grant can
+        # outgrow: the implementer also writes its notes directory).
+        if (grants is not None and _bash_unrestricted(allowed_tools)
+                and schema_key not in NOTICE_FREE_WORKERS):
+            user_prompt = (f"{user_prompt.rstrip()}\n"
+                           "NOTE FROM ORCHESTRATOR: "
+                           + _confined_writes_notice(grants, cwd=cwd,
+                                                     env=_genv))
+        # From here on the run's code is no longer only the user's: the setup
+        # hook, which runs before any worker, refuses to run after this.
+        _sdata = getattr(st, "data", None)
+        if (grants is not None and schema_key in _COMMITTING_WORKERS
+                and isinstance(_sdata, dict)
+                and not _sdata.get("committing_worker_started")):
+            _sdata["committing_worker_started"] = True
+            if callable(getattr(st, "save", None)):
+                st.save()
+
+        use_file_flag = await _off_loop(_append_system_prompt_file_supported)
+        if use_file_flag:
+            system_prompt_file = _write_system_prompt_file(
+                getattr(st, "run_dir", None), system_prompt)
+
+        link_hold = _hold_worker_link_views(map(str, link_views))
         if reader_dir is not None:
             await _reader_repo_acquire(reader_dir, cwd, reader_commits)
             reader_held = True
@@ -48277,27 +48281,9 @@ def _replan_domain_closure(plans: list[dict], targets: set[str]) -> set[str]:
 async def phase_plan(task: str, st: State, caps: dict,
                      models: dict[str, str],
                      efforts: dict[str, str | None],
-                     replan_round: int = 0,
                      domains: set[str] | None = None) -> list[dict]:
     """Phase 2: one planner per category, run in parallel (bounded by
-    max_parallel). Each returns a JSON plan of granular subtasks.
-
-    `replan_round` distinguishes a fresh top-level call (0, the default)
-    from a re-invocation via `phase_adherence_gate`/
-    `phase_planning_coverage_gate`'s `_on_feedback` (1, 2, ...). Each
-    `plan_one` worker's cgroup/log sid folds this in so a re-plan never
-    reuses the identical bare sid (e.g. `planner-documentation-s0`) a
-    prior invocation in the SAME run already created+destroyed a cgroup
-    for — see the incident this guards against: run
-    870cf82cdcd4c3df2c860b94c4608b63f4debf4f211c99cb1a2c5517c62cb9b4,
-    where `planner-documentation`'s second invocation crashed 9/9
-    attempts with `cgroup enroll rejected by broker ... ProcessLookupError`
-    immediately followed by the CLI's own 3s stdin timeout. The
-    investigation into that incident could not confirm same-run sid
-    reuse as the root mechanism (the destroy-then-create sequence is
-    provably sequential at the Python level), but it is a real,
-    verified hazard independent of whatever the actual root cause was —
-    removing it costs nothing and closes off one plausible contributor."""
+    max_parallel). Each returns a JSON plan of granular subtasks."""
     log("phase 2: planning")
     st.data["current_phase"] = "phase 2: planning"
     st.save()
@@ -48454,13 +48440,8 @@ async def phase_plan(task: str, st: State, caps: dict,
     async def plan_one(category: str, sample_idx: int = 0) -> dict | None:
         async with sem:
             prefix = f"{CATEGORY_ABBREV[category]}-"
-            # round_suffix is "" on the first (top-level) call, "-r1",
-            # "-r2", ... on re-plan invocations — see phase_plan's
-            # docstring for why this must never collide with an earlier
-            # invocation's sid within the same run.
-            round_suffix = f"-r{replan_round}" if replan_round else ""
-            sid = (f"planner-{category}-s{sample_idx}{round_suffix}"
-                   if n_samples > 1 else f"planner-{category}{round_suffix}")
+            sid = (f"planner-{category}-s{sample_idx}"
+                   if n_samples > 1 else f"planner-{category}")
             base_prompt = (
                 f"DOMAIN: {category}\nID_PREFIX: {prefix}\n\n"
                 f"CONTEXT:\n{ctx}\n\n"
@@ -53101,8 +53082,7 @@ async def phase_adherence_gate(plans: list[dict], task: str, st: State,
         #
         # If a future adherence finding DOES carry a sid, use the closure.
         cur_plans[0] = await phase_plan(
-            replan_task, st, caps, models, efforts,
-            replan_round=replan_round[0])
+            replan_task, st, caps, models, efforts)
         # Re-plans run one planner per category in parallel with no
         # cross-category tag visibility (DESIGN §5), so a re-plan can
         # reintroduce the exact cross-domain provides/requires drift
@@ -53269,7 +53249,7 @@ async def phase_planning_coverage_gate(plans: list[dict], task: str, st: State,
             "carries it, that subtask settles as a no-op.")
         retained = [p for p in cur_plans[0] if _plan_domain(p) not in scope]
         fresh = await phase_plan(replan_task, st, caps, models, efforts,
-                                 replan_round=replan_round[0], domains=scope)
+                                 domains=scope)
         new = await phase_reconcile(retained + fresh, task, st, caps, models,
                                     efforts)
         new = await phase_overlap_judge(new, task, st, caps, models, efforts)
@@ -53867,7 +53847,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
                 for s in (p.get("subtasks") or []))
         ]
         fresh = await phase_plan(replan_task, st, caps, models, efforts,
-                                 replan_round=1, domains=scope)
+                                 domains=scope)
         plans = retained + fresh
         # A re-plan invalidates every phase upstream of this one (DESIGN §5).
         # `phase_reconcile` short-circuits when nothing new is unresolved.
@@ -61286,7 +61266,7 @@ async def _measure_blt(axis: str, cmd: str, tree: str, *,
         with _command_purpose("measure"):
             ran = await _run_contained(
                 argv, grants=grants, cwd=str(tree),
-                name=f"measure-{axis}-{uuid.uuid4().hex[:8]}",
+                name=f"measure-{axis}",
                 run_id=run_id, memory_max_bytes=0, pids_max=0,
                 timeout=timeout, log_path=log_path,
                 label=f"{label_prefix}-{axis}: {cmd}", verbosity=verbosity,
@@ -68518,7 +68498,7 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                 run = await _run_contained(
                     argv, grants=await _off_loop(_measurement_grants,
                                                  st, tree, kind),
-                    cwd=str(cwd), name=f"ci-{label}"[:60], run_id=st.run_id,
+                    cwd=str(cwd), name=f"ci-{label}", run_id=st.run_id,
                     memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
                     pids_max=int(caps.get("worker_pids_max") or 0),
                     timeout=max(1.0, timeout), log_path=log_path,
@@ -79003,8 +78983,7 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
         with _command_purpose("held_out_parse_probe"):
             ran = await _run_contained(
                 argv, grants=grants, cwd=str(tree),
-                name=_CGROUP_NAME_UNSAFE_RE.sub(
-                    "-", f"probe-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                name=f"probe-{label}",
                 run_id=st.run_id, memory_max_bytes=0, pids_max=0,
                 timeout=timeout,
                 log_path=log_path, label=f"{label}-parse-probe: {cmd}",
@@ -79366,8 +79345,7 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
             with _command_purpose("held_out"):
                 ran = await _run_contained(
                     argv, grants=grants, cwd=str(tree), env=env,
-                    name=_CGROUP_NAME_UNSAFE_RE.sub(
-                        "-", f"heldout-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                    name=f"heldout-{label}",
                     run_id=st.run_id, memory_max_bytes=0, pids_max=0,
                     timeout=float(caps.get("worker_timeout_sec",
                                            DEFAULT_CAPS["worker_timeout_sec"])),
@@ -117370,7 +117348,6 @@ async def _cov_contained(argv: list[str] | str, *, tree: Path, st: "State",
     in a `working_dir` is covered too). Output goes to the subtask's
     coverage log unless `log_path` names another. `kind`: `INSTALL_KIND`
     for an install (`_install_settles`), else measured."""
-    name = _CGROUP_NAME_UNSAFE_RE.sub("-", f"cov-{sid}-{tag}")[:60]
     if log_path is None:
         log_path = _logs_dir(st.run_dir) / f"coverage-{sid}.log"
     env = {**os.environ, "CI": "1", "NO_COLOR": "1", "FORCE_COLOR": "0"}
@@ -117396,7 +117373,7 @@ async def _cov_contained(argv: list[str] | str, *, tree: Path, st: "State",
                     argv, grants=await _off_loop(_measurement_grants,
                                                  st, root, kind),
                     cwd=str(tree),
-                    name=name, run_id=st.run_id,
+                    name=f"cov-{sid}-{tag}", run_id=st.run_id,
                     memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
                     pids_max=int(caps.get("worker_pids_max") or 0),
                     timeout=max(1.0, timeout), log_path=log_path,
@@ -118451,7 +118428,6 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
     timeouts = st.data.setdefault("blt_timeouts", {})
     mem = int(caps.get("worker_memory_max_bytes") or 0)
     pids = int(caps.get("worker_pids_max") or 0)
-    name_sid = _CGROUP_NAME_UNSAFE_RE.sub("_", sid)
     at_ceiling = _at_measured_ceiling(st)
     seq = 0
 
@@ -118484,7 +118460,7 @@ async def _settle_by_execution(subtask: dict, worktree: str, st: "State",
                 with _command_purpose("verify"):
                     run = await _run_contained(
                         argv, grants=grants, cwd=worktree,
-                        name=f"exec-{name_sid}-{seq}",
+                        name=f"exec-{sid}",
                         run_id=st.run_id, memory_max_bytes=mem, pids_max=pids,
                         timeout=max(1.0, limit), log_path=log_path, label=label,
                         env=env, measure=slot)

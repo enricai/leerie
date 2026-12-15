@@ -598,7 +598,7 @@ def test_probe_sid_is_run_scoped_and_distinct_per_call(broker, monkeypatch):
     """The probe cgroup name must carry a per-probe random suffix, so two
     concurrent containers' probes never share `leerie-w-PROBE` under the
     same VM slice (the --cgroupns=host case) — the same cross-run collision
-    class the run-scoped worker cgroup name fixes. Assert (a) the sid matches
+    class a worker's own cgroup name fixes. Assert (a) the sid matches
     `PROBE-<8hex>` and passes `_valid_sid`, and (b) two probe calls use two
     DIFFERENT sids (a bare `PROBE` would fail (b))."""
     import re

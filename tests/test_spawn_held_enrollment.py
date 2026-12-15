@@ -242,8 +242,10 @@ def test_invoke_without_caps_spawns_the_worker_directly(leerie, tmp_path,
 
 def test_invoke_spawn_failure_destroys_the_precreated_cgroup(
         leerie, tmp_path, monkeypatch):
+    created: list = []
     destroyed: list = []
-    monkeypatch.setattr(leerie, "_cgroup_create", lambda sid, m, p: sid)
+    monkeypatch.setattr(leerie, "_cgroup_create",
+                        lambda sid, m, p: created.append(sid) or sid)
     monkeypatch.setattr(leerie, "_cgroup_destroy",
                         lambda sid: destroyed.append(sid))
 
@@ -262,7 +264,9 @@ def test_invoke_spawn_failure_destroys_the_precreated_cgroup(
     except OSError:
         raised = True
     assert raised
-    assert destroyed == ["deadbeef1234-planner-s0"]
+    assert len(created) == 1
+    assert created[0].startswith("deadbeef1234-planner-s0-")
+    assert destroyed == created
 
 
 def test_every_enroll_call_site_is_held(leerie):
@@ -312,9 +316,11 @@ def test_run_contained_measures_and_destroys(leerie, tmp_path, monkeypatch):
         log_path=tmp_path / "log", label="m", measure=True))
     assert out["rc"] == 0 and out["contained"]
     assert out["peak"] == {"memory_bytes": 123456, "pids": 7}
-    assert calls[0] == ("create", "abcdef123456-measure-build", 0, 0)
-    assert calls[1] == ("enroll", "abcdef123456-measure-build")
-    assert calls[-1] == ("destroy", "abcdef123456-measure-build")
+    name = calls[0][1]
+    assert name.startswith("abcdef123456-measure-build-")
+    assert calls[0] == ("create", name, 0, 0)
+    assert calls[1] == ("enroll", name)
+    assert calls[-1] == ("destroy", name)
 
 
 def test_run_contained_reports_cgroup_kills(leerie, tmp_path, monkeypatch):

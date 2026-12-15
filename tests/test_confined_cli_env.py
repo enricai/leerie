@@ -127,7 +127,8 @@ def test_the_builder_names_every_worker_env_dir(leerie, tmp_path,
     run_dir = tmp_path / "state" / "runs" / "r1"
     run_dir.mkdir(parents=True)
     env = leerie._confined_cli_env(run_dir, "w1")
-    own = run_dir / "workers" / "w1"
+    (own,) = (run_dir / "workers").iterdir()
+    assert own.name.startswith("w1-")
     tmp = leerie._worker_tmp(own)
     assert env == {var: str(own / "config" if var == "CLAUDE_CONFIG_DIR"
                             else tmp)
@@ -259,7 +260,7 @@ def test_the_smoke_test_runs_after_the_run_tmp_is_set(leerie, world,
                                  caps=dict(leerie.DEFAULT_CAPS),
                                  model="haiku", verbosity="quiet"))
     env = _assert_inside(leerie, st, log, grants)
-    own = st.run_dir / "workers" / "smoke"
+    (own,) = (st.run_dir / "workers").glob("smoke-*")
     assert env["TMPDIR"] == str(leerie._worker_tmp(own)) != str(run_tmp)
     assert env["CLAUDE_CONFIG_DIR"] == str(own / "config")
     # Its temp directory goes with the call, as a worker's does.

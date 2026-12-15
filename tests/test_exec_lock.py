@@ -278,10 +278,15 @@ def _teardown_blocked_in_destroy(leerie, monkeypatch, tmp_path):
     """A real `_invoke` of a process that exits at once, whose teardown
     blocks in its cgroup destroy until `release` is set; only the broker
     round-trips are stubbed. Returns (worker coroutine factory, entered,
-    release, destroyed)."""
+    release, created, destroyed)."""
     entered, release = threading.Event(), threading.Event()
+    created: list[str] = []
     destroyed: list[str] = []
-    monkeypatch.setattr(leerie, "_cgroup_create", lambda sid, m, p: sid)
+
+    def create(sid, _mem, _pids):
+        created.append(sid)
+        return sid
+    monkeypatch.setattr(leerie, "_cgroup_create", create)
     monkeypatch.setattr(leerie, "_cgroup_enroll", lambda sid, pid: None)
     monkeypatch.setattr(leerie, "_cgroup_stat", lambda sid: None)
 
@@ -297,7 +302,7 @@ def _teardown_blocked_in_destroy(leerie, monkeypatch, tmp_path):
             ["bash", "-c", f"echo '{RESULT}'"], str(tmp_path), 60, "w",
             tmp_path, "quiet", worker_memory_max_bytes=1 << 30,
             worker_pids_max=64, run_id="deadbeef1234", grants=None)
-    return worker, entered, release, destroyed
+    return worker, entered, release, created, destroyed
 
 
 async def _until(event: threading.Event) -> None:
@@ -321,7 +326,7 @@ def test_a_worker_cancelled_in_its_teardown_keeps_then_releases_the_lock(
     releases its hold — after the destroy has ended, never before, and
     never not at all (DESIGN §6 *A worker's hold ends with its teardown,
     however the teardown ends*)."""
-    worker, entered, release, destroyed = _teardown_blocked_in_destroy(
+    worker, entered, release, created, destroyed = _teardown_blocked_in_destroy(
         leerie, monkeypatch, tmp_path)
     seen: dict = {}
 
@@ -343,7 +348,8 @@ def test_a_worker_cancelled_in_its_teardown_keeps_then_releases_the_lock(
     asyncio.run(asyncio.wait_for(go(), 60))
     assert seen == {
         "during": (False, 1, 1),
-        "destroyed": [leerie._cgroup_worker_sid("deadbeef1234", "w")],
+        # The one cgroup it made, and no other.
+        "destroyed": created[:1],
         "after": (0, 0), "exclusive": True}
 
 
@@ -352,7 +358,7 @@ def test_a_siblings_budget_stop_leaves_no_hold_behind(leerie, tmp_path,
     """#621's sequence: a branch of a `_gather_or_cancel` stops on the worker
     budget while its sibling worker is in its teardown; the stop propagates
     and the next held-out evaluation still gets the lock."""
-    worker, entered, release, destroyed = _teardown_blocked_in_destroy(
+    worker, entered, release, created, destroyed = _teardown_blocked_in_destroy(
         leerie, monkeypatch, tmp_path)
     seen: dict = {}
 

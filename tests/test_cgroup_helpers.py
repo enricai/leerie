@@ -26,7 +26,10 @@ requires a real cgroup hierarchy the test host lacks.
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.util
+import itertools
+import re
 from pathlib import Path
 
 import pytest
@@ -391,36 +394,70 @@ def test_stat_reports_oom_kill_count(leerie, monkeypatch):
     assert leerie._cgroup_stat("feat-001") == (10, 1024, 0, 2)
 
 
-# ---- run-scoped cgroup sid (DESIGN §6 *Memory containment*, run-scoped
-#      cgroup name) — concurrent runs sharing one VM's leerie.slice/ must
-#      not collide on a bare worker sid, else one run's destroy
-#      (v2 cgroup.kill) SIGKILLs another run's worker leader. ---------------
+# ---- a cgroup is one spawn's own (DESIGN §6 *Memory containment*). Its
+#      teardown is v2 cgroup.kill, so a name two live spawns share lets the
+#      first to end SIGKILL the other: in two runs of one host, or two
+#      workers of one run given one sid (#1296). -------------------------
 
-def test_worker_sid_prefixes_with_run_id(leerie):
-    """A run id yields `<run-id[:12]>-<sid>` so two runs' same-named workers
-    map to distinct cgroups."""
-    run = "279400a6d7d79916565abba313a4df0ec9fdd8b91b7fbf73872ad475ec898c8c"
-    assert leerie._cgroup_worker_sid(run, "classifier") == \
-        "279400a6d7d7-classifier"
+RUN = "279400a6d7d79916565abba313a4df0ec9fdd8b91b7fbf73872ad475ec898c8c"
 
 
-def test_worker_sid_none_run_id_is_bare(leerie):
-    """No run context (e.g. tests / callers without a run) → bare sid,
-    preserving the pre-run-scope name."""
-    assert leerie._cgroup_worker_sid(None, "classifier") == "classifier"
-    assert leerie._cgroup_worker_sid("", "classifier") == "classifier"
+def test_one_sid_never_names_one_cgroup_twice(leerie):
+    """Asked again for the same run and sid, the name is another: what one
+    spawn destroys is never another's. It still says whose it is."""
+    names = [leerie._cgroup_worker_sid(RUN, "judge-classifier-ab")
+             for _ in range(100)]
+    assert len(set(names)) == 100
+    assert all(re.fullmatch(r"279400a6d7d7-judge-classifier-ab-[0-9a-f]{12}",
+                            n) for n in names)
 
 
-def test_worker_sid_distinct_across_concurrent_runs(leerie):
-    """The load-bearing property: the same worker sid in two different runs
-    produces two DIFFERENT cgroup names — so one run's cgroup.kill cannot
-    reach the other run's worker. This is the regression that reproduced as
-    the sibling-service/summarizer classifier collision."""
-    a = leerie._cgroup_worker_sid("aaaaaaaaaaaa1111", "classifier")
-    b = leerie._cgroup_worker_sid("bbbbbbbbbbbb2222", "classifier")
-    assert a != b
-    assert a == "aaaaaaaaaaaa-classifier"
-    assert b == "bbbbbbbbbbbb-classifier"
+def test_a_restarted_count_gives_no_cgroup_name_again(leerie, monkeypatch):
+    """Every container's orchestrator is process 1 counting calls from 1,
+    and all share one slice: the name comes from neither."""
+    monkeypatch.setattr(leerie.os, "getpid", lambda: 1)
+    names = []
+    for _container in range(2):
+        monkeypatch.setattr(leerie, "_CALL_IDS", itertools.count(1))
+        names.append(leerie._cgroup_worker_sid("replay", "replay-classifier"))
+    assert names[0] != names[1]
+
+
+def test_worker_sid_without_a_run_is_the_label_and_its_own_part(leerie):
+    for run in (None, ""):
+        assert re.fullmatch(r"classifier-[0-9a-f]{12}",
+                            leerie._cgroup_worker_sid(run, "classifier"))
+
+
+def test_two_commands_of_one_name_run_in_two_cgroups(leerie, tmp_path,
+                                                     monkeypatch):
+    """The real `_run_contained` twice at once under one `name`: each
+    destroys the cgroup it made, and neither the other's."""
+    made, destroyed = [], []
+
+    def create(sid, _mem, _pids):
+        made.append(sid)
+        return sid
+    monkeypatch.setattr(leerie, "_cgroup_create", create)
+    monkeypatch.setattr(leerie, "_cgroup_destroy", destroyed.append)
+    monkeypatch.setattr(leerie, "_cgroup_kills", lambda _sid: (0, 0, 0))
+    monkeypatch.setattr(leerie, "_cgroup_stat", lambda _sid: (0, 0, 0, 0))
+
+    async def streamed(*_a, **_kw):
+        await asyncio.sleep(0)
+        return 0, ""
+    monkeypatch.setattr(leerie, "_run_streaming", streamed)
+
+    async def both():
+        await asyncio.gather(*(leerie._run_contained(
+            ["true"], grants=leerie.WorkerGrants((), ()), cwd=str(tmp_path),
+            name="heldout-a/b c", run_id=RUN, memory_max_bytes=0, pids_max=0,
+            timeout=5, log_path=tmp_path / "x.log", label="x")
+            for _ in range(2)))
+    asyncio.run(both())
+    assert len(set(made)) == 2 and sorted(made) == sorted(destroyed)
+    broker = _load_broker()
+    assert all(broker._valid_sid(n) for n in made)
 
 
 def test_worker_sid_passes_broker_validation(leerie):

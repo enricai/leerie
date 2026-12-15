@@ -648,7 +648,10 @@ fails with the check removed) (review round 29, execution L2).
 Worker cgroup containment (DESIGN §6 *Memory containment*) is tested in
 two files: `tests/test_cgroup_helpers.py` covers the orchestrator-side
 broker clients (`_cgroup_probe`/`_cgroup_create`/`_cgroup_enroll`/
-`_cgroup_destroy` via a stubbed socket round-trip) and the fail-closed
+`_cgroup_destroy` via a stubbed socket round-trip), that no two spawns get
+one cgroup name — asked twice for one run and `sid`, from two containers
+whose orchestrators are both process 1, or by two `_run_contained` of one
+name at once (#1296) — and the fail-closed
 `_enforce_and_record_cgroup_containment`; `tests/test_cgroup_broker.py`
 covers the root broker (`scripts/cgroup-broker.py`) — protocol dispatch,
 sid validation, v1/v2 path selection, and the startup **orphan sweep** —
@@ -8977,7 +8980,7 @@ is removed before the checkout is made there. Mutation-checked: the path
 back to `_helper_worktree_path(st, name)` fails all three.
 `tests/test_delivery_gate.py` reads the judge's `cwd` as the numbered
 `delivery-judge-<n>` path.
-`tests/test_call_owned_paths.py` (11 tests, DESIGN §6 *A path a call makes
+`tests/test_call_owned_paths.py` (14 tests, DESIGN §6 *A path a call makes
 is the call's own*, #1186; the numbers above now come from the shared
 `_CALL_IDS`) drives the real `_claude_config_template` and `_worker_dirs`
 from eight threads released together, five rounds each, against a fixture
@@ -8985,7 +8988,13 @@ configuration: every builder of one run's template gets the complete
 published copy (marker, settings, all 200 skill files) and raises nothing,
 and no scratch is left beside it; eight workers of distinct ids starting at
 once with no template yet (a resume's shape) each get their configuration,
-linked to the one template. `_publish_dir` keeps what another call
+linked to the one template. Two more hold a worker's directories to its
+call, not its `sid` (#1296): eight threads given one `sid` get eight
+configurations and eight temporary directories, all there once every call
+has made its own; and a resume of a session whose call still runs is
+refused with that call's temporary directory as it was, then runs in the
+session's configuration once the call has returned (both seams'
+temporary directories). `_publish_dir` keeps what another call
 published and removes its own scratch; `_scratch_beside` never repeats a
 name in one process; a stopped builder's `.claude-config.tmp-*` (a copy of
 the credentials) goes with `_remove_worker_dirs`; and no f-string in
@@ -8993,7 +9002,7 @@ the credentials) goes with `_remove_worker_dirs`; and no f-string in
 Those six fail on the code before #1186's fix (the two thread tests with
 `FileExistsError(17)`). Mutation-checked: a name of the process alone fails
 three, and a publish that removes `dest` before its rename fails three.
-The other five (DESIGN §6 *What calls share is made once*, #1276) drive the
+The last five (DESIGN §6 *What calls share is made once*, #1276) drive the
 real `_measure_dir_at` on worktrees of a real run repository: eight threads
 on a tree with no measurement id, the first two made to find none together,
 get one directory, with one sidecar, whose reports and private temp
@@ -9075,7 +9084,7 @@ tests): a child's entry (`_require_confinement`) passes on such a host, and a
 
 ## A worker cannot change another worker's environment
 
-`tests/test_worker_config_isolation.py` (6 tests, DESIGN §6 *Each worker's
+`tests/test_worker_config_isolation.py` (9 tests, DESIGN §6 *Each worker's
 own configuration and temporary directories*) drives the real `claude_p`
 and `_invoke` against a stub `claude` that acts as the CLI does where it
 matters: no credentials in its configuration directory means no session,
@@ -9087,10 +9096,17 @@ and settings from their own copies of the run's template, which leaves out
 per-session state; the template's directories reach each worker as links
 to one read-only copy, which a worker cannot write; each worker has its
 own `TMPDIR`, gone once the call returns; a `--resume` runs in the
-directories that hold its session; and `_remove_worker_dirs`
+directories that hold its session, and a resume that fails before its
+worker starts leaves no temporary directory, so the next resume of that
+session runs; a later call of one `sid` starts on a clean configuration,
+without the hook the earlier one planted; the real
+`_heal_baseline`, judging one record four times at once under one `sid`,
+gives each judge a configuration and a temporary directory of its own, its
+scratch file kept while all four run (#1296); and `_remove_worker_dirs`
 removes them all and the template. Falsified, each turning a test red: one
 shared `<wid>`, `CLAUDE_CONFIG_DIR` or `TMPDIR` left unset, the resume
-lookup bypassed, the `tmp` removal dropped, an empty `_CLAUDE_CONFIG_READS` allowlist,
+lookup bypassed, the `tmp` removal dropped or begun only once the worker
+is about to start, an empty `_CLAUDE_CONFIG_READS` allowlist,
 directories copied instead of linked, the template left writable, and the
 template kept at finalize.
 

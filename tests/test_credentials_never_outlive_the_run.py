@@ -427,7 +427,8 @@ def test_the_next_owner_never_reuses_a_dead_owners_credentials(
     run = state_root / "runs" / "r634"
     left = run / leerie.CLAUDE_CONFIG_TEMPLATE / ".credentials.json"
     assert SECRET in left.read_text(), "the dead owner left its snapshot"
-    assert (run / "workers" / "impl-s1" / "config").is_dir()
+    (dead,) = (run / "workers").glob("impl-s1-*")
+    assert (dead / "config").is_dir()
     # The operator logs in again while the run is down.
     fresh = "OPERATOR-FRESH-LOGIN"
     (home / ".claude" / ".credentials.json").write_text(
@@ -438,7 +439,7 @@ def test_the_next_owner_never_reuses_a_dead_owners_credentials(
     assert json.loads((tpl / ".credentials.json").read_text()) == \
         {"claudeAiOauth": {"accessToken": fresh}}
     # The dead owner's other copies and scratch went with its template.
-    assert not (run / "workers" / "impl-s1").exists()
+    assert not dead.exists()
     assert not (run / leerie.MEASURE_DIRNAME).exists()
     config, _tmp = leerie._worker_dirs(run, "impl-s1", None)
     assert json.loads((config / ".credentials.json").read_text()) == \

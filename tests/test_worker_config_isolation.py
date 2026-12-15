@@ -5,8 +5,9 @@ Every worker used to share `~/.claude` and `/tmp`. The configuration
 directory runs hooks: measured on the host (CLI 2.1.312, haiku), hooks a
 `settings.json` there carries ran in the next session. So each worker now
 gets `<run-dir>/workers/<wid>/config/` (`CLAUDE_CONFIG_DIR`, a copy of the
-run's snapshot of the operator's configuration) and `.../tmp/` (`TMPDIR`),
-the latter removed when the call returns.
+run's snapshot of the operator's configuration) and a `TMPDIR` of its own,
+the latter removed when the call returns. `<wid>` is the call's, never its
+`sid` alone: two calls may carry one (#1296).
 
 Driven through the real `claude_p` and `_invoke`, with a stub `claude` on
 PATH that behaves as the CLI does where it matters here: it fails without
@@ -19,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -52,7 +54,17 @@ session = resume or os.environ.get("STUB_SESSION", "s-default")
 proj = cfg / "projects" / "-enc-cwd"
 proj.mkdir(parents=True, exist_ok=True)
 (proj / f"{session}.jsonl").write_text("{}\n")
-tempfile.mkstemp(prefix="stub-scratch-", dir=tmp)
+mine = tempfile.mkstemp(prefix="stub-scratch-", dir=tmp)[1]
+# STUB_TOGETHER=<n>: run on until n sessions are in theirs (20 s at most).
+together = int(os.environ.get("STUB_TOGETHER") or 0)
+if together:
+    import time
+    here = pathlib.Path(os.environ["STUB_LOG"] + ".here")
+    here.mkdir(exist_ok=True)
+    (here / str(os.getpid())).touch()
+    end = time.monotonic() + 20
+    while len(list(here.iterdir())) < together and time.monotonic() < end:
+        time.sleep(0.02)
 if "PLANT" in prompt:
     log = os.environ["STUB_LOG"]
     settings.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [
@@ -67,6 +79,8 @@ if "SKILL" in prompt:      # into a directory the template shares
         planted_skill = type(e).__name__
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write(json.dumps({"config": str(cfg), "tmp": str(tmp),
+                        "scratch_kept": os.path.exists(mine),
+                        "beside": len(os.listdir(tmp)),
                         "skill": planted_skill,
                         "skills": sorted(os.listdir(cfg / "skills"))
                         if (cfg / "skills").is_dir() else None,
@@ -124,6 +138,14 @@ def _call(leerie, st, sid, prompt="hello", resume=None):
         model="haiku", sid=sid, resume_session=resume))
 
 
+def _own(st, sid: str) -> Path:
+    """The one worker directory of the one call given `sid`: named by the
+    call, `<sid>-<pid>-<n>`."""
+    (d,) = [d for d in (st.run_dir / "workers").iterdir()
+            if re.fullmatch(re.escape(sid) + r"-\d+-\d+", d.name)]
+    return d
+
+
 def _lines(log: Path) -> list:
     return [json.loads(x) if x.startswith("{") else x
             for x in log.read_text().splitlines()]
@@ -139,7 +161,7 @@ def test_a_hook_one_worker_plants_never_runs_in_another(leerie, world,
     a, b = _lines(log)
     assert "PLANTED_HOOK_RAN" not in log.read_text()
     assert a["config"] != b["config"]
-    assert a["config"] == str(st.run_dir / "workers" / "worker-a" / "config")
+    assert a["config"] == str(_own(st, "worker-a") / "config")
     # The operator's own settings and credentials reached both copies; the
     # planted settings stayed in worker-a's, and the operator's config and
     # the run's template are as they were.
@@ -152,8 +174,7 @@ def test_a_hook_one_worker_plants_never_runs_in_another(leerie, world,
     assert (tmpl / ".claude.json").is_file()
     assert not (tmpl / "projects").exists()       # per-session state skipped
     assert "hooks" in json.loads(
-        (st.run_dir / "workers" / "worker-a" / "config" / "settings.json"
-         ).read_text())
+        (_own(st, "worker-a") / "config" / "settings.json").read_text())
 
 
 def test_directories_are_shared_read_only_not_copied(leerie, world,
@@ -167,10 +188,10 @@ def test_directories_are_shared_read_only_not_copied(leerie, world,
     a, b = _lines(log)
     assert a["skill"] == "PermissionError"
     assert a["skills"] == b["skills"] == ["op.md"]
-    skills = st.run_dir / "workers" / "worker-a" / "config" / "skills"
+    skills = _own(st, "worker-a") / "config" / "skills"
     assert skills.is_symlink()
     assert skills.resolve() == (st.run_dir / "claude-config" / "skills")
-    settings = st.run_dir / "workers" / "worker-a" / "config" / "settings.json"
+    settings = _own(st, "worker-a") / "config" / "settings.json"
     assert not settings.is_symlink() and os.access(settings, os.W_OK)
 
 
@@ -180,8 +201,7 @@ def test_each_worker_has_its_own_tmpdir_removed_after_the_call(
     _call(leerie, st, "worker-a")
     _call(leerie, st, "worker-b")
     a, b = _lines(log)
-    assert a["tmp"] == str(leerie._worker_tmp(
-        st.run_dir / "workers" / "worker-a"))
+    assert a["tmp"] == str(leerie._worker_tmp(_own(st, "worker-a")))
     assert a["tmp"] != b["tmp"]
     # The stub wrote a scratch file there; the directory is gone now.
     assert not Path(a["tmp"]).exists() and not Path(b["tmp"]).exists()
@@ -195,7 +215,79 @@ def test_a_resume_runs_in_the_directories_that_hold_its_session(
     _call(leerie, st, "worker-a-clean1", resume="sess-a")
     a, again = _lines(log)
     assert again["config"] == a["config"]
-    assert not (st.run_dir / "workers" / "worker-a-clean1").exists()
+    assert list((st.run_dir / "workers").iterdir()) == [_own(st, "worker-a")]
+
+
+def test_a_call_that_fails_before_its_worker_starts_frees_its_session(
+        leerie, world, monkeypatch):
+    """What is in a session's temporary directory is a running call's, so a
+    call that leaves its own behind refuses every later resume of that
+    session (#1296). Here the first resume fails after its directories are
+    made and before its worker starts."""
+    st, log, _home = world
+    monkeypatch.setenv("STUB_SESSION", "sess-a")
+    _call(leerie, st, "worker-a")
+    tmp = leerie._worker_tmp(_own(st, "worker-a"))
+    made = []
+
+    def failing(**_kw):
+        made.append(tmp.is_dir())
+        raise OSError("no grant")
+    with monkeypatch.context() as m:
+        m.setattr(leerie, "_worker_grants", failing)
+        with pytest.raises(OSError, match="no grant"):
+            _call(leerie, st, "worker-a-clean1", resume="sess-a")
+    assert made == [True]
+    assert not tmp.exists()
+    _call(leerie, st, "worker-a-clean2", resume="sess-a")
+    first, again = _lines(log)
+    assert (again["config"], again["tmp"]) == (first["config"], first["tmp"])
+
+
+def test_a_later_call_of_one_sid_starts_on_a_clean_configuration(
+        leerie, world, monkeypatch):
+    """A retry or another round carries the earlier call's `sid`; it is
+    another worker, and the hook the earlier one planted is not its."""
+    st, log, _home = world
+    monkeypatch.setenv("STUB_SESSION", "sess-1")
+    _call(leerie, st, "worker-a", prompt="PLANT a hook")
+    monkeypatch.setenv("STUB_SESSION", "sess-2")
+    _call(leerie, st, "worker-a")
+    assert "PLANTED_HOOK_RAN" not in log.read_text()
+    first, second = _lines(log)
+    assert first["config"] != second["config"]
+    assert second["op"] == 1
+
+
+def test_heal_samples_judged_at_once_each_keep_their_own_directories(
+        leerie, world, tmp_path, monkeypatch):
+    """#1296: `_heal_baseline` judges one record n times at once, every
+    judge under one `sid`. Each judge's start removed the temporary
+    directory another was running in, and the heal died with `No such file
+    or directory`. The real `_heal_baseline`, `_judge_capture`, `claude_p`
+    and `_invoke`; only the replay is stubbed."""
+    n = 4
+    st, log, _home = world
+    monkeypatch.setenv("STUB_TOGETHER", str(n))
+
+    async def replayed(record, **_kw):
+        return {"result": "r", "is_error": False}, {}
+    monkeypatch.setattr(leerie, "_replay_capture", replayed)
+    record = {"call_id": "c0ffee00-1", "call_type": "classifier",
+              "system_prompt": "s", "user_content": "u",
+              "response_content": "r"}
+    caps = {**leerie.DEFAULT_CAPS, "max_parallel": n}
+    asyncio.run(leerie._heal_baseline(
+        "classifier", [record], n, tmp_path / "heal", caps, st,
+        {"judge": "haiku"}, {}))
+    judges = _lines(log)
+    assert len(judges) == n
+    assert len({j["tmp"] for j in judges}) == n
+    assert len({j["config"] for j in judges}) == n
+    # While all n ran, each one's scratch file was there, and alone.
+    assert [(j["scratch_kept"], j["beside"]) for j in judges] == [
+        (True, 1)] * n
+    assert not any(Path(j["tmp"]).exists() for j in judges)
 
 
 def test_auth_fails_without_credentials_in_the_config(leerie, world):
@@ -211,7 +303,7 @@ def test_auth_fails_without_credentials_in_the_config(leerie, world):
 def test_finalize_removes_every_workers_directories(leerie, world):
     st, _log, _home = world
     _call(leerie, st, "worker-a")
-    assert (st.run_dir / "workers" / "worker-a" / "config").is_dir()
+    assert (_own(st, "worker-a") / "config").is_dir()
     leerie._remove_worker_dirs(st.run_dir)
     assert not (st.run_dir / "workers").exists()
     # The template holds the credentials, read-only: it goes too.

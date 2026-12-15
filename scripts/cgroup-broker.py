@@ -830,7 +830,7 @@ def _handle(line: str) -> str:
         # (the --cgroupns=host case). Without it, one container's probe
         # `destroy` (v2 cgroup.kill) could SIGKILL another's probe child
         # or rmdir its cgroup mid-probe — the same cross-run collision
-        # class the run-scoped worker cgroup name fixes (see leerie.py
+        # class a worker's own cgroup name fixes (see leerie.py
         # `_cgroup_worker_sid`). os.urandom is unique regardless of PID
         # namespace (a container's PIDs reset from 1, so a PID suffix
         # would not be); `PROBE-<8hex>` passes `_valid_sid`.
