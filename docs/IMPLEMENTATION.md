@@ -23294,14 +23294,26 @@ find what is already covered:
 
 | Workflow | Coverage |
 |----------|----------|
+| `.github/workflows/test.yml` | The whole suite on Python 3.10, 3.11 and 3.12, each split into the matrix's `shard` list (`1/4` … `4/4`): one job runs `pytest tests/ -n 4 --timeout=600 --shard=<i>/<n>`. `--shard` (`tests/conftest.py`) keeps the tests whose node id hashes to shard `i`, so which shard runs a test depends on that test alone and every test runs in exactly one. A `coverage` job combines every shard's data into one report. |
 | `.github/workflows/syntax.yml` | AST-parses every Python file under the repo plus `tests/`; runs `pytest tests/test_no_undefined_names.py` for the undefined-name scan (one implementation, not reimplemented in the workflow). Path-filtered to the Python source trees. |
 | `.github/workflows/shellcheck.yml` | `shellcheck -x scripts/*.sh`. Path-filtered to `scripts/**/*.sh`. |
 | `.github/workflows/release.yml` | On a `chore(release): X.Y.Z` commit landing on `main`, creates the `vX.Y.Z` tag and matching GitHub Release, or fails loudly if either is missing at job end; both idempotency checks gate independently. |
 
-Most workflows carry a `concurrency:` block keyed on `github.ref` with
-`cancel-in-progress: true`; `release.yml` is the exception
-(`cancel-in-progress: false`, since cancelling mid-release is worse than
-letting it finish). Dependabot tracks the GitHub-Actions ecosystem weekly.
+**A run on `main` ends with its checks' verdict.** Nothing but its own checks
+ends it: neither a later push nor a time bound the suite has outgrown.
+
+- Every workflow's `concurrency:` block is keyed on `github.ref` and cancels a
+  run in progress only for a pull request
+  (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`), whose newer
+  push replaces what the older one was measuring. `release.yml`, which runs only
+  on `main`, never cancels (`false`). On `main` a later push waits; at most one run
+  waits, and a newer push takes its place, so what is measured next is the
+  newest tree.
+- `test.yml`'s `timeout-minutes` is the bound on a job that hangs, about twice
+  what a shard needs. A suite that nears it gets another shard (an entry of the matrix's
+  `shard` list), not a larger bound.
+
+Dependabot tracks the GitHub-Actions ecosystem weekly.
 
 **Not tested.** No worker has run against a live `claude -p` as part of
 automated CI. The flag contract in §3 is from CLI documentation, not

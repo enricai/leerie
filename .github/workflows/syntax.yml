@@ -35,7 +35,9 @@ on:
 
 concurrency:
   group: syntax-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main is never cancelled: its verdict is the only report of what
+  # that push broke (#1257).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   syntax:
