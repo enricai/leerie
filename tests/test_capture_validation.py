@@ -176,11 +176,9 @@ def test_apply_logs_the_change_as_a_diff(tmp_path, capsys):
 
 def test_nothing_in_a_runs_exit_or_fetch_applies_a_capture():
     """The run's own exit paths name the capture; only `config
-    --apply-capture` applies it (the E2 proof's auto-apply path)."""
+    --apply-capture` applies it (the E2 proof's auto-apply path). That an
+    exit applies none is run by tests/test_every_launch_exit.py."""
     text = LAUNCHER.read_text()
-    trap = next(l for l in text.splitlines() if "_bring_back_ran_run ||" in l
-                and l.lstrip().startswith("trap "))
-    assert "_note_ran_run_captures" in trap and "apply" not in trap
     assert "_apply_ran_run_captures" not in text
     calls = [l for l in text.splitlines()
              if "host_apply_captured_deps" in l

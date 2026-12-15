@@ -117,6 +117,13 @@ subtask branch. Each shape has one owner:
   `tests/test_calls_are_found_by_what_they_call.py` (`repo_guard`, no
   exceptions): each earlier change mended the tests that were red and left
   the rest, and the next respelling turned three more red (#1267).
+- What a shell does when it ends: run the exit. Every exit of a local launch
+  is run by `tests/test_every_launch_exit.py`; where a script only sets the
+  traps another function serves, bash is asked which it holds (`trap -p`).
+  Searching a shell script for its `trap` line is refused over every test by
+  the same guard (`test_no_test_finds_a_trap_by_its_spelling`): nine files
+  did, and the launcher moving one step of a trap into a function turned one
+  of them red on `main` with every exit unchanged (#1297).
 - Records: assert the fields the test is about.
 - Injected failures: key them to the step they are for (the evaluation's
   label: `test_acceptance_gate.py::_failing_installs`), never a count.
@@ -376,9 +383,9 @@ the install checkout).
   machine/instance is left running after a failed sync, and an INT pass
   alone keeps STAGE — a Ctrl-C the launcher survives must not strip the
   credentials seeding still needs. `tests/test_teardown_trap_registration.py`
-  drives the real `provision_machine` / `provision_instance` and reads the
-  traps they leave: EXIT is `decide_*teardown exit`, INT and TERM the bare
-  form; the two resume paths carry the same split.
+  drives the real `provision_machine` / `provision_instance` and
+  `resume_machine` / `resume_instance` and reads the traps bash holds after
+  each: EXIT is `decide_*teardown exit`, INT and TERM the bare form.
   `tests/test_ec2_launch_env.py` runs the launcher's real `_launch_done`
   under `set -euo pipefail` with nothing staged, and as an EXIT trap with a
   helper already gone and every other step failing (bash 3.2 used to end
@@ -8223,13 +8230,20 @@ and the launch sees neither the host's `XDG_RUNTIME_DIR` nor its
   after `nerdctl kill`, with the client gone and the cidfile removed. A
   TERM in the created window (the cidfile written, the task not started)
   ends the launcher with 143 within 5 s, and the container never starts.
+- `tests/test_every_launch_exit.py` (#1297; `HAS_JQ`): the real launcher,
+  ended in six ways: the run ends, the run fails, INT, TERM, HUP, and the
+  `nerdctl` client killed with its container still running, where only the
+  launcher's own end can stop it. Each exits with its status (0, 3, 130, 143,
+  129, 137); kills the container and then removes it, by the cidfile's ID;
+  brings the run's branch back; names its dependency capture and applies
+  none; and leaves no cidfile, run-id file, staged credentials or process.
 - `tests/test_launcher_removes_its_container.py` (2026-11-05: seven
   Ctrl-C'd launches left four `Created` containers pinning about 15 GB of
   older versions' images): the stub's container store, whose `--rm` is the
   client's. INT, TERM and HUP during a run leave no container and no marked
   process; a run that ends leaves none, with the client's `--rm` or without
-  it; the EXIT trap removes after the kill and before the cidfile goes, by
-  the cidfile's ID or else the name; the skip line still names the run the
+  it; a container whose ID never reached the cidfile is removed by its name;
+  the skip line still names the run the
   run-id file named. The next launch removes, before its run, only
   leerie-named, matching-labelled, `Created`/`Exited` containers whose
   launcher is dead, with `rm` never forced, and the image such a container
@@ -9631,9 +9645,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   a writable `/work` (its mount-table read, four shapes); capture inside the
   container records into the run directory and leaves the checkout alone,
   every in-container seam passes `record_in`, the host apply merges against
-  the user's current config once and keeps an unreadable file, and both
-  `host_apply_captured_deps` and the launcher's EXIT-trap function apply the
-  ran run's capture only; phase 1½'s hook and `mise` run in a removed
+  the user's current config once and keeps an unreadable file,
+  `host_apply_captured_deps` applies the ran run's capture only, the
+  launcher's end names it and applies none; phase 1½'s hook and `mise` run in a removed
   throwaway checkout; the checkout snapshot never rewrites the user's index;
   with no run repository the prune and the abnormal-exit clean-up write
   nothing in the cwd's `.git`.
@@ -9730,8 +9744,8 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   against `run.json` `brought_back_sha`, so the user's own change to the ref
   (one run.json does not record as leerie's) is never undone, and only as a
   fast-forward (round 17 H1). The launcher's post-exit steps read only the run the container
-  named (two runs: the older one, which it ran, is finalized), and its own
-  traps bring the branch back under SIGINT (round 17 M2). Real git, real
+  named (two runs: the older one, which it ran, is finalized). That every
+  exit brings the branch back is `tests/test_every_launch_exit.py`. Real git, real
   bash, `jq`.
 - `tests/test_bring_back_after_finalize_rebase.py` (4 tests, `HAS_JQ`, #757):
   a move leerie makes in the user's checkout is recorded as leerie's. Real
@@ -11218,8 +11232,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   builtins-only `nerdctl`) leaves no build directory, and the shell dies
   of the signal (2). A SIGTERM to the launcher's PID alone, then the
   blocked build released to export its layout: nothing writes the build
-  directory again, and the build's process is gone. Both EXIT traps set
-  later, as written, remove a live build directory on a TERM.
+  directory again, and the build's process is gone. The launch's
+  end set with `$STAGE` removes a live build directory on a TERM, and the
+  stage with it.
   `_build_job` with the launcher's EXIT trap, on a pty (`setsid --ctty`)
   unless stated, under bash and, with `LEERIE_TEST_BASH32=<path>`, a bash
   3.2 (12): the terminal's ^C, a SIGTERM and a SIGHUP to the launcher's

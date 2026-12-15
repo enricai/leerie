@@ -24,7 +24,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.launcher_argv_extract import launch_done_function
 from tests.launcher_stub_run import (LAUNCHER, containers, images, launch,
                                      make_world, marked_pids, reap, run_argv,
                                      run_to_end, seed_container)
@@ -120,25 +119,13 @@ def test_a_launch_that_ends_leaves_no_container(tmp_path: Path, client_rm):
     assert "--namespace leerie rm -f stubcid" in calls, calls
 
 
-def test_the_exit_trap_removes_before_the_cidfile_goes(tmp_path: Path):
+def test_a_container_with_no_id_is_removed_by_its_name(tmp_path: Path):
     """No ID in the cidfile (a client stopped before nerdctl wrote it): the
-    launcher removes its container by the name it gave it. And the EXIT
-    trap removes the container after its kill and before the cidfile, the
-    ID it removes by, is deleted; the bring-back, which reads the state
-    root and never the container, follows. Falsified: the name fallback
-    dropped (`rm -f` never names the container)."""
+    launcher removes its container by the name it gave it. That the removal
+    follows the kill and precedes the cidfile's is
+    `tests/test_every_launch_exit.py`. Falsified: the name fallback dropped
+    (`rm -f` never names the container)."""
     src = LAUNCHER.read_text()
-    exit_trap = [ln for ln in src.splitlines()
-                 if ln.strip().startswith("trap '") and ln.endswith("' EXIT")
-                 and "_remove_launch_container" in ln]
-    assert len(exit_trap) == 1
-    t = exit_trap[0]
-    assert (t.index("_kill_container_from_cidfile")
-            < t.index("_remove_launch_container")
-            < t.index("_bring_back_ran_run")
-            < t.index("_launch_done")), t
-    # The cidfile goes in the launch's end, which is last.
-    assert 'rm -f "${_cidfile:-}"' in launch_done_function()
     start = src.index("  _remove_launch_container() {\n")
     fn = src[start:src.index("\n  }\n", start) + len("\n  }\n")]
     stub = tmp_path / "nerdctl"

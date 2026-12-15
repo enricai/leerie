@@ -69,7 +69,7 @@ import pytest
 
 from tests.conftest import (BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE,
                             run_git_out)
-from tests.launcher_argv_extract import launch_done_function, launch_helpers_span
+from tests.launcher_argv_extract import launch_helpers_span, launch_stage_span
 from tests.repo_image_block_extract import (BASE_IMAGE_GIVEN,
                                             NERDCTL_IMAGE_INSPECT_STUB,
                                             extract_block,
@@ -1292,30 +1292,29 @@ def _leftover_groups(tmp_path: Path) -> list[int]:
     return sorted(groups)
 
 
-def test_the_traps_set_after_it_remove_a_live_build_directory_too(tmp_path):
-    """Every EXIT trap that replaces the first one (`$STAGE`'s, and the local
-    run's) removes the build directory on a TERM, as written: the first is
-    live during a Fly launch's `ensure_image`, and the local run's keeps the
-    rule for any build placed later (review round 35, claims R1). Falsified:
-    `_repo_build_done` dropped from `_launch_done` (fails for both)."""
-    text = _text()
-    traps = [line.strip() for line in text[text.index("_launch_done() {"):]
-             .splitlines()
-             if line.strip().startswith("trap ") and line.endswith(" EXIT")]
-    assert len(traps) == 2, traps
-    for i, trap in enumerate(traps):
-        st = tmp_path / f"s{i}"
-        st.mkdir()
-        script = ('remote_log() { :; }\n'
-                  + _fns() + launch_done_function()
-                  + f'\nSTAGE="{st}/stage"; mkdir "$STAGE"\n'
-                  + trap + "\n_repo_build_dir\n"
-                  'kill -TERM $$\n/usr/bin/sleep 5\n')
-        subprocess.run(["bash", "-c", script], capture_output=True,
-                       timeout=60, env={"PATH": "/usr/bin:/bin",
-                                        "LEERIE_STATE_HOST_DIR": str(st)})
-        assert not list((st / ".image-build").glob("b.*")), trap
-        assert not (st / "stage").exists()
+def test_the_end_set_with_the_stage_removes_a_live_build_directory_too(
+        tmp_path):
+    """The launch's end set where `$STAGE` is made replaces the first EXIT
+    trap, and is live during a Fly launch's `ensure_image`: a TERM with a
+    build directory open leaves neither it nor the stage (review round 35,
+    claims R1). The local run's exits end with that same end
+    (tests/test_every_launch_exit.py). Falsified: `_repo_build_done` dropped
+    from `_launch_done`."""
+    home, state = tmp_path / "home", tmp_path / "state"
+    (home / ".cache/leerie").mkdir(parents=True)
+    state.mkdir()
+    r = subprocess.run(
+        ["bash", "-c", "remote_log() { :; }\nleerie_unlock() { :; }\n"
+         + _fns() + launch_stage_span()
+         + '_repo_build_dir\necho "$_REPO_BUILD_DIR"\necho "$STAGE"\n'
+         "kill -TERM $$\n/usr/bin/sleep 5\n"],
+        capture_output=True, text=True, timeout=60,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(home),
+             "LEERIE_STATE_HOST_DIR": str(state)})
+    build, stage = map(Path, r.stdout.splitlines())
+    assert r.returncode == -signal.SIGTERM, r.stderr
+    assert build.parent == state / ".image-build" and not build.exists()
+    assert stage.parent == home / ".cache/leerie" and not stage.exists()
 
 
 # --- review round 37, isolation I3: no build names an image of leerie's ------

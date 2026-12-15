@@ -1,4 +1,4 @@
-"""No test finds a call of leerie's by how the call is spelled.
+"""No test finds a call of leerie's, or a shell's trap, by how it is spelled.
 
 A test that searches leerie's source for `f(st, x)` holds the spelling, not
 the call: moving the call off the event loop (`_off_loop(f, st, x)`) or
@@ -9,6 +9,13 @@ next change (#1267). So the rule is held over every test: a call in leerie's
 source is found by what it calls (`tests/source_calls.py`), or, better, run.
 A call is one of a function or class leerie defines, or of a function of a
 module it imports (`shutil.rmtree`).
+
+What the launcher and its scripts do when they end is held the same way: a
+search of a shell script for its `trap` line holds which words the handler
+has, so a step moved into a function turned a right launcher red (#1297),
+and a handler whose words stay may do nothing. The exits are run
+(`tests/test_every_launch_exit.py`), or bash is asked for the traps it holds
+(`trap -p`, `tests/test_teardown_trap_registration.py`).
 
 A search is a membership test, a `str` search method or a regular expression.
 What it searches is followed back to leerie's source, and what it searches
@@ -291,6 +298,28 @@ def _spelling(node: ast.AST) -> bool | None:
     return None
 
 
+# A shell's trap in a string or a pattern: the command and its argument, the
+# word alone, a quoted handler and its signal, or the EXIT only a trap names.
+_TRAP = re.compile(
+    r"""(?:^|\\b|[\s;&|({])trap(?:\\b|\\s|\s+(?:['"$_-]|$)|$)"""
+    r"""|['"]\s(?:EXIT|INT|TERM|HUP)\b|^\W*EXIT\W*$""")
+
+
+def _is_a_shell_script(node: ast.AST) -> bool | None:
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+        return False  # a directory, as above
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and (
+            node.value == "leerie" or node.value.endswith((".sh", "/leerie")))
+    return None
+
+
+def _trap_spelling(node: ast.AST) -> bool | None:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and bool(_TRAP.search(node.value))
+    return None
+
+
 def _searches(node: ast.AST) -> Iterator[tuple[ast.AST, ast.AST]]:
     """Each (what is searched for, what is searched) of `node`."""
     if isinstance(node, ast.Compare):
@@ -325,11 +354,12 @@ def _with_imported_helpers(source: str) -> ast.Module:
     return tree
 
 
-def _spelled_calls(source: str) -> list[int]:
-    """The lines of `source`, a test module, that search leerie's source for
-    a call by its spelling."""
+def _spelled(source: str, spelling: Callable[[ast.AST], bool | None],
+             searched: Callable[[ast.AST], bool | None]) -> list[int]:
+    """The lines of `source`, a test module, that search what `searched`
+    knows for what `spelling` does."""
     own = ast.parse(source)
-    if not any(_spelling(n) for n in ast.walk(own)):
+    if not any(spelling(n) for n in ast.walk(own)):
         return []
     n_own = len(own.body)
     tree = _with_imported_helpers(source)
@@ -337,20 +367,45 @@ def _spelled_calls(source: str) -> list[int]:
     return sorted({
         node.lineno for stmt in tree.body[:n_own] for node in ast.walk(stmt)
         for needle, text in _searches(node)
-        if flow.holds(needle, _spelling, building=True)
-        and flow.holds(text, _is_leeries_source)})
+        if flow.holds(needle, spelling, building=True)
+        and flow.holds(text, searched)})
+
+
+def _spelled_calls(source: str) -> list[int]:
+    """The lines that search leerie's source for a call by its spelling."""
+    return _spelled(source, _spelling, _is_leeries_source)
+
+
+def _spelled_traps(source: str) -> list[int]:
+    """The lines that search a shell script for a trap by its spelling."""
+    return _spelled(source, _trap_spelling, _is_a_shell_script)
+
+
+def _in_every_test(rule: Callable[[str], list[int]]) -> list[str]:
+    return [f"{path.relative_to(TESTS.parent)}:{line}"
+            for path in sorted(TESTS.rglob("*.py"))
+            for line in rule(path.read_text())]
 
 
 @pytest.mark.repo_guard
 def test_no_test_finds_a_call_by_its_spelling() -> None:
-    found = [f"{path.relative_to(TESTS.parent)}:{line}"
-             for path in sorted(TESTS.rglob("*.py"))
-             for line in _spelled_calls(path.read_text())]
+    found = _in_every_test(_spelled_calls)
     assert not found, (
         "these tests search leerie's source for a call by its spelling, "
         "which a designed change respells (`f(a)` -> `_off_loop(f, a)`). "
         "Run the behaviour, or find the call by what it calls: "
         "tests/source_calls.py (docs/TESTING.md *A test pins behaviour*):\n"
+        + "\n".join(found))
+
+
+@pytest.mark.repo_guard
+def test_no_test_finds_a_trap_by_its_spelling() -> None:
+    found = _in_every_test(_spelled_traps)
+    assert not found, (
+        "these tests search a shell script for its `trap` line, whose words "
+        "a designed change moves into a function. Run the exit "
+        "(tests/test_every_launch_exit.py), or ask bash which traps it holds "
+        "(`trap -p`; docs/TESTING.md *A test pins behaviour*):\n"
         + "\n".join(found))
 
 
@@ -488,3 +543,60 @@ def test_a_spelled_call_is_found(shape: str) -> None:
 @pytest.mark.parametrize("shape", _NOT_SPELLED)
 def test_nothing_else_is_taken_for_one(shape: str) -> None:
     assert _spelled_calls(_HEAD + _NOT_SPELLED[shape]) == [], shape
+
+
+_SHELL_HEAD = """\
+import re, subprocess
+from pathlib import Path
+REPO = Path("repo")
+LAUNCHER = REPO / "leerie"
+LIB = REPO / "scripts" / "remote" / "lib.sh"
+"""
+
+_SPELLED_TRAPS = {
+    "its arms": """
+def t():
+    assert "_end; exit 130' INT" in LAUNCHER.read_text()""",
+    "the line it is on": """
+def t():
+    lines = LAUNCHER.read_text().splitlines()
+    ln = [l for l in lines if l.strip().startswith("trap '")][0]""",
+    "a line by its signal": """
+def t():
+    lines = LAUNCHER.read_text().splitlines()
+    ln = [l for l in lines if "_end" in l and "EXIT" in l][0]""",
+    "a built line": """
+def t():
+    for fn in ("a", "b"):
+        assert f"trap '{fn} exit' EXIT" in LIB.read_text()""",
+    "a pattern": r"""
+def t():
+    body = re.search("x", LIB.read_text()).group(0)
+    assert not re.search(r"\btrap\b.*\bEXIT\b", body)""",
+}
+
+_NOT_SPELLED_TRAPS = {
+    "the traps bash holds": """
+def t():
+    r = subprocess.run(["bash", "-c", f". {LIB}; trap -p"], text=True)
+    assert r.stdout.startswith("trap -- ")""",
+    "a script that sets one": """
+def t():
+    subprocess.run(["bash", "-c", "trap 'x' EXIT; " + LIB.read_text()])""",
+    "prose": """
+def t():
+    assert "the trap that a run sets" in LAUNCHER.read_text()""",
+    "another file": """
+def t():
+    assert "trap '" in (REPO / "docs" / "DESIGN.md").read_text()""",
+}
+
+
+@pytest.mark.parametrize("shape", _SPELLED_TRAPS)
+def test_a_spelled_trap_is_found(shape: str) -> None:
+    assert _spelled_traps(_SHELL_HEAD + _SPELLED_TRAPS[shape]), shape
+
+
+@pytest.mark.parametrize("shape", _NOT_SPELLED_TRAPS)
+def test_no_other_search_is_taken_for_one(shape: str) -> None:
+    assert _spelled_traps(_SHELL_HEAD + _NOT_SPELLED_TRAPS[shape]) == [], shape
