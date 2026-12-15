@@ -9,7 +9,7 @@ CPU seconds; each file starts two. This file: a classifier's claim the no-work
 judge disputes, and one it confirms. `test_false_no_work_empty_implementer.py`:
 an implementer that commits nothing on a fixed repository, and the satisfied
 probe's drop. `test_false_no_work_python_probe.py`: a failing probe of a
-no-work claim (a strict xfail).
+no-work claim.
 """
 from __future__ import annotations
 

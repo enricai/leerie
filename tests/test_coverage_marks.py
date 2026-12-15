@@ -114,11 +114,6 @@ def test_a_mark_it_cannot_read_raises(tmp_path, source):
     ("@pytest.mark.skip(reason='later')", False),
     ("@pytest.mark.skipif(True, reason='x')", False),
     ("@pytest.mark.skipif(sys.platform == 'x', reason='x')", True),
-    ("@pytest.mark.xfail", False),
-    ("@pytest.mark.xfail(strict=True)", False),
-    ("@pytest.mark.xfail(reason='')", False),
-    ("@pytest.mark.xfail(reason='x', run=False)", False),
-    ("@pytest.mark.xfail(strict=True, reason='a real defect')", True),
 ])
 def test_live_only_drops_disabled_tests(tmp_path, source, live):
     (tmp_path / "test_synthetic.py").write_text(

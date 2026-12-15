@@ -548,6 +548,13 @@ inventory itself.
   did not include it. A new test of that shape carries the marker where it is
   written, and an older one found without it gets it; the marker, not a
   list, is the selection.
+- **A known defect is a strict xfail that names its open issue**
+  (`xfail(strict=True, raises=..., reason="... #N ...")`), and the change that
+  fixes the defect lifts it. Every xfail is in the `repo_guard` selection, so a
+  fixed defect's marker is red there, and
+  `tests/test_known_defect_markers.py` fails on one whose issue a commit on
+  the branch closes (#1263: a marker outlived its defect, red on `main`
+  unseen).
 - **A targeted test selection is not evidence — a defect class's guard lives
   where the repo put it, not next to your diff.** `--skip-classification-check`
   shipped seeded only under `if args.resume:`, so it was inert on every fresh

@@ -38,7 +38,7 @@ def test_every_check_has_a_live_behaviour_test(expected, marked, live):
     uncovered, _ = coverage_marks.coverage_gaps(
         _PREFIX, expected, set(marked), live)
     assert not uncovered, (
-        f"no behaviour test (skip and reasonless xfail do not count): "
+        f"no behaviour test (a skipped test does not count): "
         f"{uncovered}")
 
 
