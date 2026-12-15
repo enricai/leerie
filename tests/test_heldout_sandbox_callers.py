@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.source_calls import call_sites
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, pytestmark, run)
 
@@ -390,9 +391,7 @@ def test_leerie_never_starts_a_server_or_runs_prisma_itself():
                      and isinstance(e.value, str)}
             assert not words & tools, ast.unparse(node)[:120]
             assert not ({"db", "push"} <= words), ast.unparse(node)[:120]
-    wraps = [c for c in ast.walk(module) if isinstance(c, ast.Call)
-             and getattr(c.func, "id", None) == "_test_db_argv"]
-    assert len(wraps) >= 4
+    assert len(call_sites(module, "_test_db_argv")) >= 4
 
 
 def _real_pg() -> Path | None:

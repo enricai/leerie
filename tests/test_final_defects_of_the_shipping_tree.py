@@ -77,9 +77,13 @@ def _redrive_fixes(env) -> str:  # noqa: F811
 
 
 def _redecide(env):  # noqa: F811
-    return asyncio.run(env["leerie"]._redecide_final_defects(
-        env["run_dir"], env["st"], env["caps"], env["models"],
-        env["efforts"]))
+    """`_run_phases`' order after the last step that commits: the existing
+    tests' base forms on the tree that ships (the final pass took its own
+    record of an earlier tree, #1083), then the re-decision."""
+    args = (env["run_dir"], env["st"], env["caps"], env["models"],
+            env["efforts"])
+    asyncio.run(env["leerie"]._check_existing_behaviour(*args))
+    return asyncio.run(env["leerie"]._redecide_final_defects(*args))
 
 
 def _outcome(env) -> tuple[str, list[str]]:  # noqa: F811
@@ -121,8 +125,8 @@ def test_a_defect_the_redrive_fixed_does_not_veto_the_tree_that_ships(
         "Run the post-integration whole-tree conformance phase")
     assert f"DIFF_BASE: {st.repo_get('base_sha')}" in call["user_prompt"]
     assert call["sid"] == "final-conformer-shipped"
-    assert rec == {"sha": shipping, "tree": tree, "result": rec["result"],
-                   "residual_defects": []}
+    assert (rec["sha"], rec["tree"], rec["residual_defects"]) == (
+        shipping, tree, [])
     assert st.data["conformance"]["_shipped"] is rec
     out, reasons = _outcome(env)
     assert _defect_reasons(reasons) == [], reasons

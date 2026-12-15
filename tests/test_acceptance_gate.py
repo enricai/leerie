@@ -3235,23 +3235,25 @@ def test_a_repair_that_breaks_the_install_is_rolled_back(
     assert gate["residual"]["failing_sets"] == 5
 
 
-def _counted_recipe(leerie, monkeypatch, st, fail_from: int, fail_to: int):
-    """An install that fails on calls fail_from..fail_to (1-based), counted
-    at leerie's own launch: every evaluation installs in a fresh tree, and a
-    confined install keeps nothing across trees (DESIGN §6 *Leerie's runs of
-    the repository's commands are confined too*)."""
+def _failing_installs(leerie, monkeypatch, st, fails) -> None:
+    """The install of each evaluation whose label `fails(label)` fails, by
+    the evaluation it is for — never by how many installs ran before it: a
+    kept view moved to a tip whose install inputs are unchanged runs no
+    install (DESIGN §8 *A view moves to the next tip when the install's
+    inputs are unchanged*), so a launch count says nothing of which
+    evaluation it is. Every evaluation passes through its tree's install
+    step (`_prepare_eval_tree` → `_ensure_worktree_deps`) whether its install
+    is kept or run; a failed one is `deps_failed`."""
     st.data["provision"] = {"recipe": [{"kind": "install",
                                         "command": ["true"]}]}
-    real = leerie._run_streaming
-    calls = {"n": 0}
+    real = leerie._ensure_worktree_deps
 
-    async def counted(argv, **kw):
-        if (kw.get("label") or "").endswith("-install: true"):
-            calls["n"] += 1
-            if fail_from <= calls["n"] <= fail_to:
-                return 1, "install failed"
-        return await real(argv, **kw)
-    monkeypatch.setattr(leerie, "_run_streaming", counted)
+    async def failing(tree, st_, caps, *, label_prefix="baseline", **kw):
+        label = label_prefix.removeprefix("acceptance-")
+        if label != label_prefix and fails(label):
+            return False
+        return await real(tree, st_, caps, label_prefix=label_prefix, **kw)
+    monkeypatch.setattr(leerie, "_ensure_worktree_deps", failing)
 
 
 def test_a_one_off_install_failure_keeps_a_correct_repair(
@@ -3262,7 +3264,8 @@ def test_a_one_off_install_failure_keeps_a_correct_repair(
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     staging = _staging(st, repo)
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5)}
-    _counted_recipe(leerie, monkeypatch, st, 2, 2)       # the round-1 evaluation fails
+    _failing_installs(leerie, monkeypatch, st,           # the round-1 evaluation fails
+                      lambda label: label == "gate-r1")
     _run_gate(leerie, monkeypatch, st, _commit_fix,
               measured=[{"passed": True, "measured": True},
                         {"passed": True, "measured": True}])
@@ -3280,7 +3283,8 @@ def test_a_lasting_environment_failure_keeps_the_repair(
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     staging = _staging(st, repo)
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5)}
-    _counted_recipe(leerie, monkeypatch, st, 2, 99)      # every later install fails
+    _failing_installs(leerie, monkeypatch, st,           # every later install fails
+                      lambda label: label != "gate-initial")
     _run_gate(leerie, monkeypatch, st, _commit_fix,
               measured=[{"passed": True, "measured": True},
                         {"passed": True, "measured": True}])
@@ -3441,11 +3445,11 @@ def test_a_one_off_install_failure_mid_loop_keeps_the_next_round(
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     _staging(st, repo)
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5)}
-    # Call 2 is staging's committed view (the gate's test IDs); call 3 is
-    # round 1's evaluation. The round commits, so its evaluation is of a
-    # commit nothing measured yet: the pre-repair commit's result would be
-    # taken from the record (#1089).
-    _counted_recipe(leerie, monkeypatch, st, 3, 3)       # round 1's evaluation fails
+    # The round commits, so its evaluation is of a commit nothing measured
+    # yet: the pre-repair commit's result would be taken from the record
+    # (#1089).
+    _failing_installs(leerie, monkeypatch, st,           # round 1's evaluation fails
+                      lambda label: label == "gate-r1")
     calls = _run_gate(leerie, monkeypatch, st, lambda p: _git(
         p, "commit", "-q", "--allow-empty", "-m", "conformer: no fix"),
                       measured=[{"passed": True, "measured": True}])
@@ -3463,7 +3467,8 @@ def test_a_commit_already_retried_in_the_loop_is_not_retried_again(
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     _staging(st, repo)
     st.data["acceptance"] = {"sets": _make_sets(leerie, st, 5)}
-    _counted_recipe(leerie, monkeypatch, st, 2, 99)      # every later install fails
+    _failing_installs(leerie, monkeypatch, st,           # every later install fails
+                      lambda label: label != "gate-initial")
     labels = []
     real = leerie._evaluate_acceptance_sets_inner
 
@@ -3578,32 +3583,29 @@ def test_fixers_cannot_read_the_sets(leerie, tmp_path, fixer):
 
 
 def test_wiring_order_in_run_phases(leerie):
-    src = inspect.getsource(leerie._run_phases)
+    from tests.source_calls import call_sites, first_call, source_tree
+    fn = source_tree(leerie._run_phases)
     # Two write sites (DESIGN §8 *Done is a fixed bar per task*, §6
     # *Held-out sets at N>1*): the settled bar's, first, only when every
     # repository's bar holds at its own start (`_settled_bar_holds_first`) —
     # it records `acceptance` and ends the run before the registry or the
     # audit — and the ordinary held-out write, after the audit and before
     # the plan.
-    write = "await _acceptance_write_every_repo("
-    assert src.count(write) == 2
-    i_bar = src.index("await _settled_bar_holds_first(")
-    i_early = src.index(write)
+    writes = call_sites(fn, "_acceptance_write_every_repo")
+    assert len(writes) == 2
     assert '.get("status") != "holds"' in inspect.getsource(
         leerie._settled_bar_holds_first)
-    i_registry = src.index("await phase_artifact_registry(")
-    i_audit = src.index("await phase_defect_scope_audit(")
-    i_scope = src.index("await _off_loop(_settle_scope_reading, st)")
-    i_write = src.rindex(write)
-    i_plan = src.index("plans = await phase_plan(")
-    assert (i_bar < i_early < i_registry < i_audit < i_scope < i_write
-            < i_plan)
-    i_recheck = src.index("await _run_delivery_recheck(")
-    i_gate = src.index("await _run_acceptance_gate(")
+    order = [first_call(fn, "_settled_bar_holds_first"), writes[0],
+             first_call(fn, "phase_artifact_registry"),
+             first_call(fn, "phase_defect_scope_audit"),
+             first_call(fn, "_settle_scope_reading", "st"), writes[-1],
+             first_call(fn, "phase_plan")]
+    assert order == sorted(order)
     # The delivering path's finalize, the last: a run of several
     # repositories finalizes earlier, on its own path.
-    i_final = src.rindex("await phase_finalize(")
-    assert i_recheck < i_gate < i_final
+    assert (first_call(fn, "_run_delivery_recheck")
+            < first_call(fn, "_run_acceptance_gate")
+            < call_sites(fn, "phase_finalize")[-1])
 
 
 # --- per-round rollback: a repair round that fixes nothing (DESIGN §8 *A

@@ -20,7 +20,6 @@ stub also does what the CLI does at start, and the spawn succeeds.
 """
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import os
@@ -33,35 +32,13 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import needs_landlock, skip_without_landlock, REPO_ROOT
+from tests.source_calls import callers
 
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
 GUARD_PY = REPO_ROOT / "scripts" / "worker-guard.py"
 
 
 # --- the rule --------------------------------------------------------------
-
-def _callers(path: Path, name: str) -> set[str]:
-    """The outermost function (or `<module>`) of every call to `name`."""
-    tree = ast.parse(path.read_text())
-    out: set[str] = set()
-
-    def walk(node: ast.AST, owner: str) -> None:
-        for child in ast.iter_child_nodes(node):
-            own = owner
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) \
-                    and owner == "<module>":
-                own = child.name
-            if isinstance(child, ast.Call):
-                f = child.func
-                called = (f.id if isinstance(f, ast.Name) else
-                          f.attr if isinstance(f, ast.Attribute) else None)
-                if called == name:
-                    out.add(own)
-            walk(child, own)
-
-    walk(tree, "<module>")
-    return out
-
 
 def _sources() -> list[Path]:
     return [LEERIE_PY, *sorted((REPO_ROOT / "scripts").rglob("*.py"))]
@@ -73,9 +50,10 @@ def test_every_confined_cli_spawn_takes_its_environment_from_the_builder():
     builder, so none can hand a CLI an environment built another way."""
     missing, sites = [], set()
     for src in _sources():
-        spawners = (_callers(src, "_worker_grants")
-                    | _callers(src, "_contained_claude_argv"))
-        builders = _callers(src, "_confined_cli_env")
+        code = src.read_text()
+        spawners = (callers(code, "_worker_grants", outermost=True)
+                    | callers(code, "_contained_claude_argv", outermost=True))
+        builders = callers(code, "_confined_cli_env", outermost=True)
         for fn in spawners:
             sites.add((src.name, fn))
             if fn not in builders:
@@ -90,9 +68,9 @@ def test_every_confined_cli_spawn_takes_its_environment_from_the_builder():
 
 
 def test_only_the_builder_makes_a_cli_s_own_directories():
-    callers = {(src.name, fn) for src in _sources()
-               for fn in _callers(src, "_worker_dirs")}
-    assert callers == {("leerie.py", "_confined_cli_env")}, callers
+    got = {(src.name, fn) for src in _sources()
+           for fn in callers(src.read_text(), "_worker_dirs", outermost=True)}
+    assert got == {("leerie.py", "_confined_cli_env")}, got
 
 
 def test_a_unix_socket_binds_in_a_workers_tmpdir(leerie, tmp_path,

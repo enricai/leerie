@@ -57,16 +57,16 @@ def _with_item1_falsifier(leerie, r: Replay, monkeypatch) -> None:
         if kw["schema_key"] == "delivery_judge":
             out = await inner(**kw)
             now = (r.staging / "calc.py").read_text()
-            if BUGGY_MUL in now:
-                for v in out["verdicts"]:
-                    if v["item_index"] == 1:
-                        v["met"] = False
-                        for part in v["parts"]:
-                            part["status"] = "unmet"
-                            part["cites"] = [{
-                                "path": "calc.py", "line_start": 1,
-                                "line_end": len(now.splitlines()),
-                                "quote": "def mul(a, b):"}]
+            lines = now.splitlines()
+            n = lines.index("def mul(a, b):") + 2
+            for v in out["verdicts"]:
+                if v["item_index"] == 1:
+                    v["met"] = BUGGY_MUL not in now
+                    for part in v["parts"]:
+                        part["status"] = "met" if v["met"] else "unmet"
+                        part["cites"] = [{
+                            "path": "calc.py", "line_start": n,
+                            "line_end": n, "quote": lines[n - 1]}]
             return out
         if (kw["schema_key"] == "falsifier"
                 and ITEM1 in _falsifier_checked_item(kw["user_prompt"])):

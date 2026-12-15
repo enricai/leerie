@@ -21,7 +21,6 @@ import contextvars
 import os
 import random
 import time
-import types
 from pathlib import Path
 
 import pytest
@@ -118,12 +117,11 @@ def _events_env(leerie, tmp_path, monkeypatch, *, lanes: int,
         return {"reach_src": ["expect(add(2, 3)).toBe(5)"]}
     monkeypatch.setattr(leerie, "_probe_case_facts_placed", facts)
 
-    st = types.SimpleNamespace(
-        state_root=tmp_path / "state",
-        run_dir=tmp_path / "state" / "runs" / "r", repo_root=tmp_path,
-        run_id="r",
-        data={"task": "t", "acceptance": {"sets": []}},
-        save=lambda: None, bump_workers=lambda caps: None)
+    # The run's real `State`, so every method the code under test calls on
+    # it is the one a run has.
+    st = leerie.State(tmp_path / "state", "r")
+    st.repo_root = tmp_path
+    st.data = {"task": "t", "acceptance": {"sets": []}}
     (st.run_dir / "logs").mkdir(parents=True)
     caps = dict(leerie.DEFAULT_CAPS)
     caps.update(max_parallel=lanes, falsifier_samples=1,

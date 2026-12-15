@@ -244,58 +244,37 @@ def test_detect_no_work_empty_plans_returns_none(leerie):
 
 # ----- source-text coupling: pin the call site -----------------------------
 
-def test_orchestrate_calls_detect_no_work_between_reconcile_and_schedule():
+def test_orchestrate_calls_detect_no_work_between_reconcile_and_schedule(
+        leerie):
     """The cleared-but-empty short-circuit (DESIGN §8) must run after
     phase_reconcile (so the reconciler has had its chance to add
     subtasks via `added_subtasks`) and before _schedule (which would
     otherwise hit the all-blocked die() path or proceed with an empty
     plan). Pin the order so a refactor that moves the check elsewhere
     fails this test instead of silently breaking the no-work flow.
-
-    Mirrors test_orchestrate_call_sites.py's source-text coupling
-    pattern."""
-    from pathlib import Path
-    body = (Path(__file__).resolve().parent.parent
-            / "orchestrator" / "leerie.py").read_text()
-    # Restrict to the _run_phases body the way the other coupling
-    # tests do — find the function and bound by the next top-level
-    # def.
-    start = body.find("async def _run_phases(")
-    assert start >= 0, "_run_phases function not found in leerie.py"
-    rest = body[start:]
-    end = rest.find("\nasync def ", 1)
-    if end < 0:
-        end = rest.find("\ndef ", 1)
-    fn = rest[:end if end > 0 else len(rest)]
-    reconcile_idx = fn.find("await phase_reconcile(")
-    detect_idx = fn.find("_detect_no_work(")
-    schedule_idx = fn.find("_schedule(\n                plans")
-    assert reconcile_idx >= 0
-    assert detect_idx >= 0, (
-        "_run_phases must call _detect_no_work() — without it, a run "
-        "where every planner returns status=ready with empty subtasks "
-        "dies on 'planners produced no subtasks' instead of exiting "
-        "cleanly. See DESIGN §8 *The cleared-but-empty terminal "
-        "state*.")
-    assert schedule_idx >= 0
-    assert reconcile_idx < detect_idx < schedule_idx, (
-        "ordering must be: phase_reconcile → _detect_no_work → "
-        "_schedule. _detect_no_work must come after the reconciler "
-        "(so any added_subtasks land in the plan first) and before "
-        "_schedule (which would otherwise die on empty subtasks).")
-    # And the branch must call _finish_no_work_run + return on the
-    # no-work path. A `_detect_no_work` call whose result is ignored
-    # would not short-circuit phase_execute.
-    finish_idx = fn.find("_finish_no_work_run(")
-    return_idx = fn.find("return", detect_idx)
-    assert finish_idx > detect_idx, (
-        "_run_phases must call _finish_no_work_run() to record the "
-        "no-work outcome and write finished_at — otherwise leerie list "
-        "won't show the run as done.")
-    assert return_idx > detect_idx, (
-        "_run_phases must return after _finish_no_work_run() so "
-        "phase_execute / phase_finalize are skipped — they would "
-        "otherwise try to set up and push a non-existent run branch.")
+    Read off the AST (`tests/source_calls.py`), so a call moved off the
+    event loop is still the same call."""
+    import ast
+    from tests.source_calls import first_call
+    fn = leerie._run_phases
+    reconcile = first_call(fn, "phase_reconcile")
+    # Ordering: phase_reconcile → _detect_no_work → _schedule.
+    # _detect_no_work comes after the reconciler (so any added_subtasks
+    # land in the plan first) and before _schedule (which would otherwise
+    # die on empty subtasks), else a run where every planner returns
+    # status=ready with empty subtasks dies on 'planners produced no
+    # subtasks' instead of exiting cleanly (DESIGN §8 *The cleared-but-
+    # empty terminal state*).
+    detect = first_call(fn, "_detect_no_work", after=reconcile)
+    first_call(fn, "_schedule", "plans", after=detect)
+    # The no-work branch records the outcome (`_finish_no_work_run` writes
+    # finished_at, or `leerie list` won't show the run as done) with the
+    # map `_detect_no_work` returned, and returns at once, so
+    # phase_execute / phase_finalize — which would try to set up and push
+    # a non-existent run branch — are skipped.
+    finish = first_call(fn, "_finish_no_work_run", "st", "no_work_map",
+                        after=detect)
+    assert isinstance(finish.next, ast.Return), ast.unparse(finish.next)
 
 
 def test_orchestrate_resume_guard_for_no_work_required():

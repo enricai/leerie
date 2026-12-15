@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.source_calls import callers
 
 SRC = REPO_ROOT / "orchestrator" / "leerie.py"
 
@@ -1089,18 +1090,12 @@ def _charged_counters(tree) -> set[str]:
     return out
 
 
-def _callers(tree, name: str) -> list[str]:
-    return sorted({fn.name for fn in _funcs(tree) for n in ast.walk(fn)
-                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                   and n.func.id == name})
-
-
 _TREE = ast.parse(SRC.read_text())
 
 
 def test_every_round_counter_draw_records_its_charge():
     bad = [f"{fn}:{line} raises `{key}` (reached from "
-           f"{', '.join(_callers(_TREE, fn)) or 'nowhere'})"
+           f"{', '.join(sorted(callers(_TREE, fn))) or 'nowhere'})"
            for fn, line, key, recorded in _draws(_TREE) if not recorded]
     assert not bad, (
         "a round counter drawn ahead of its round without a charge record "

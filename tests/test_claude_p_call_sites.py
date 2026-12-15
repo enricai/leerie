@@ -25,27 +25,15 @@ import pathlib
 
 import pytest
 
+from tests.source_calls import Call, call_sites
+
 MODULE = (pathlib.Path(__file__).resolve().parents[1] /
           "orchestrator" / "leerie.py")
 
 
-def _call_sites() -> list[ast.Call]:
-    tree = ast.parse(MODULE.read_text())
-    out = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        f = node.func
-        name = (f.id if isinstance(f, ast.Name)
-                else f.attr if isinstance(f, ast.Attribute) else None)
-        if name == "claude_p":
-            out.append(node)
-    return out
-
-
 @pytest.fixture(scope="module")
-def sites() -> list[ast.Call]:
-    found = _call_sites()
+def sites() -> list[Call]:
+    found = call_sites(MODULE.read_text(), "claude_p")
     assert found, "no claude_p call sites found — the scan is broken"
     return found
 
@@ -60,7 +48,7 @@ class TestEveryCallSiteIsWellFormed:
         """The shipped bug. `claude_p`'s first two params are
         (user_prompt, system_prompt), so a positional worker-name binds to
         `user_prompt` and collides with an explicit `system_prompt=`."""
-        bad = [(n.lineno, len(n.args)) for n in sites if n.args]
+        bad = [(n.at[0], len(n.args)) for n in sites if n.args]
         assert not bad, (
             f"claude_p called with positional args at lines {bad}; every "
             "call site must be all-keyword")
@@ -75,12 +63,12 @@ class TestEveryCallSiteIsWellFormed:
                 continue
             missing = req - {k.arg for k in n.keywords if k.arg}
             if missing:
-                bad.append((n.lineno, sorted(missing)))
+                bad.append((n.at[0], sorted(missing)))
         assert not bad, f"claude_p call sites missing required params: {bad}"
 
     def test_no_call_site_passes_an_unknown_keyword(self, sites, leerie):
         known = set(inspect.signature(leerie.claude_p).parameters)
-        bad = [(n.lineno, sorted({k.arg for k in n.keywords if k.arg} - known))
+        bad = [(n.at[0], sorted({k.arg for k in n.keywords if k.arg} - known))
                for n in sites]
         bad = [b for b in bad if b[1]]
         assert not bad, f"claude_p call sites passing unknown kwargs: {bad}"
@@ -98,7 +86,7 @@ class TestEveryCallSiteIsWellFormed:
                 if (k.arg == "model" and isinstance(v, ast.Call)
                         and isinstance(v.func, ast.Attribute)
                         and v.func.attr == "get" and len(v.args) == 1):
-                    bad.append((n.lineno, ast.unparse(v)))
+                    bad.append((n.at[0], ast.unparse(v)))
         assert not bad, (
             f"model=<dict>.get(k) with no fallback at {bad}; use "
             "`.get(k, MODEL_DEFAULT)`")
@@ -119,8 +107,7 @@ class TestTheScanItselfWorks:
         broken.write_text(
             'claude_p("task_coverage_judge", "prompt", '
             'system_prompt=s, schema_key="k")\n')
-        tree = ast.parse(broken.read_text())
-        call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call))
+        (call,) = call_sites(broken.read_text(), "claude_p")
         assert call.args, "the synthetic bad call must have positionals"
         missing = _required(leerie) - {k.arg for k in call.keywords if k.arg}
         assert missing, "the synthetic bad call must omit required params"

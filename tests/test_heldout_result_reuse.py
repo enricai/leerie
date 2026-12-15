@@ -16,6 +16,7 @@ import asyncio
 import inspect
 from pathlib import Path
 
+from tests.source_calls import callers
 from tests.test_acceptance_gate import (  # noqa: F401  (fixtures by name)
     FAILING_CONTROL, FIXED, _caps, _clear_deps_memo, _confirm_at_once, _git,
     _make_sets, _no_set_audit, _repo, _st, _staging)
@@ -299,17 +300,6 @@ def test_the_gates_environment_control_measures_afresh(leerie, tmp_path,
     assert (kept["passed"], kept["sha"]) == (True, x)
 
 
-def _callers(tree, name: str) -> set[str]:
-    out: set[str] = set()
-    for fn in ast.walk(tree):
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for n in ast.walk(fn):
-                if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                        and n.func.id == name):
-                    out.add(fn.name)
-    return out
-
-
 def test_every_set_evaluation_goes_through_the_lookup(leerie):
     """Derivation guard (#1089): a set is run on a commit only through
     `_evaluate_acceptance_sets`, whose lookup serves what is recorded
@@ -318,9 +308,9 @@ def test_every_set_evaluation_goes_through_the_lookup(leerie):
     which no evaluation records. The one evaluation that skips the lookup
     is the acceptance gate's pre-repair control."""
     tree = ast.parse(inspect.getsource(leerie))
-    assert _callers(tree, "_evaluate_acceptance_sets_inner") == {
+    assert callers(tree, "_evaluate_acceptance_sets_inner") == {
         "_evaluate_acceptance_sets"}
-    assert _callers(tree, "_acceptance_run_placed") == {
+    assert callers(tree, "_acceptance_run_placed") == {
         "_evaluate_acceptance_sets_inner", "_acceptance_audit_and_rewrite"}
     no_reuse = {fn.name for fn in ast.walk(tree)
                 if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
