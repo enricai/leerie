@@ -7,19 +7,17 @@ stopped by leerie's own disk check. The `leerie` namespace held every
 version's images (`leerie:0.44.0` … `0.44.8` at 2.4 GB each, repository
 images at 4.76 and 5.9 GB each) and nothing ever removed one.
 
-The real launcher runs against a stub `nerdctl` whose image store is a file
-in the world (`images`: `name|size` lines, the `leerie` namespace's) and
-whose `image rm` refuses each name listed in `inuse`, as containerd refuses
-an image a container uses. Each launch takes a shared hold on its version's
-file under `<host dir>/image-holds/` before its first image check and keeps
-it to its end; a reaper removes a version's images only while it holds that
+The real launcher runs in `tests/launcher_stub_run.py`'s world, whose stub
+`nerdctl` keeps an image store and whose `image rm` refuses each name listed
+in `inuse`, as containerd refuses an image a container uses. Each launch takes
+a shared hold on its version's file under `<host dir>/image-holds/` before its
+first image check and keeps it to its end; a reaper removes a version's images only while it holds that
 version's file exclusively. Here the test itself plays the other launch,
 taking the hold a launch of another version, or a newer launch's reaper,
 would take, so each side of the window is exercised deterministically."""
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import subprocess
 import sys
@@ -30,62 +28,14 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import FRONTEND_SH_SOURCE
-from tests.launcher_stub_run import SLEEP, _STUB, launch, make_world, reap, run_argv
+from tests.launcher_stub_run import VERSION as CUR
+from tests.launcher_stub_run import (images, launch, make_world, reap,
+                                     run_argv)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CUR = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json")
-                 .read_text())["version"]
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
-
-# The image store's commands, put in front of the harness stub's `run`,
-# `kill`, `info` and `version`. Builtins and absolute paths only.
-_STORE_CASES = r'''
-  images)
-    fmt="" prev=""
-    for a in "$@"; do [ "$prev" = --format ] && fmt=$a; prev=$a; done
-    [ "$ns" = leerie ] || exit 0
-    while IFS='|' read -r n s; do
-      [ -n "$n" ] || continue
-      o="${fmt//\{\{.Repository\}\}/${n%:*}}"
-      o="${o//\{\{.Tag\}\}/${n##*:}}"
-      o="${o//\{\{.Size\}\}/$s}"
-      printf '%s\n' "$o"
-    done < "$w/images"
-    exit 0 ;;
-  image)
-    name="${!#}"
-    case "$2" in
-      rm)
-        if [ -n "${STUB_RM_FAIL:-}" ]; then
-          printf 'nerdctl: %s\n' "$STUB_RM_FAIL" >&2; exit 1
-        fi
-        while IFS= read -r l; do
-          if [ "$l" = "$name" ]; then
-            printf 'Error: conflict: unable to remove %s: in use by a container\n' "$name" >&2
-            exit 1
-          fi
-        done < "$w/inuse"
-        keep=() found=""
-        while IFS= read -r l; do
-          if [ "${l%%|*}" = "$name" ]; then found=1; else keep+=("$l"); fi
-        done < "$w/images"
-        [ -n "$found" ] || { printf 'Error: %s: not found\n' "$name" >&2; exit 1; }
-        printf '%s\n' ${keep[@]+"${keep[@]}"} > "$w/images"
-        exit 0 ;;
-      inspect)
-        [ "$ns" = leerie ] || exit 1
-        while IFS= read -r l; do [ "${l%%|*}" = "$name" ] && exit 0; done < "$w/images"
-        exit 1 ;;
-    esac
-    exit 0 ;;
-  build)
-    tag="" prev=""
-    for a in "$@"; do [ "$prev" = -t ] && tag=$a; prev=$a; done
-    [ -z "$tag" ] || printf '%s|2.4GB\n' "$tag" >> "$w/images"
-    exit 0 ;;
-'''
 
 _FAIL_STUB = "#!/bin/bash\nexit 1\n"
 
@@ -105,30 +55,18 @@ FOREIGN = [
 ]
 
 
-def _world(tmp_path: Path, images: list[str], inuse: list[str] = ()) -> dict:
-    w = make_world(tmp_path)
-    stub = _STUB.replace('case "$1" in\n', 'case "$1" in\n' + _STORE_CASES, 1)
-    assert stub != _STUB
-    (w["bin"] / "nerdctl").write_text(stub.replace("__WORLD__", str(w["world"]))
-                                      .replace("__SLEEP__", SLEEP))
-    # No real buildctl, flyctl or ssh-agent is ever reached.
-    for name in ("buildctl", "flyctl", "fly", "ssh-agent", "ssh-add"):
+def _world(tmp_path: Path, stored: list[str], inuse: list[str] = ()) -> dict:
+    w = make_world(tmp_path, images=stored, inuse=inuse)
+    # A `--runtime fly` launch reaches no real flyctl or ssh-agent.
+    for name in ("flyctl", "fly", "ssh-agent", "ssh-add"):
         (w["bin"] / name).write_text(_FAIL_STUB)
         (w["bin"] / name).chmod(0o755)
-    (w["world"] / "images").write_text(
-        "".join(f"{n}|{i + 1}.5GB\n" for i, n in enumerate(images)))
-    (w["world"] / "inuse").write_text("".join(f"{n}\n" for n in inuse))
     return w
 
 
 def _calls(w: dict) -> list[str]:
     f = w["world"] / "nerdctl.calls"
     return f.read_text().splitlines() if f.exists() else []
-
-
-def _store(w: dict) -> list[str]:
-    return [l.split("|")[0] for l in
-            (w["world"] / "images").read_text().splitlines() if l]
 
 
 def _rms(w: dict) -> list[str]:
@@ -164,7 +102,10 @@ def _hold(path: Path, mode: int) -> int:
     return fd
 
 
-def _wait_for(pred, timeout: float = 30) -> None:
+def _wait_for(pred, timeout: float = 120) -> None:
+    """`timeout` is `_run`'s own bound on a launch: every caller's `pred`
+    also ends when the launcher does, so a shorter one could only judge how
+    fast a loaded host starts it."""
     end = time.monotonic() + timeout
     while not pred():
         assert time.monotonic() < end, "timed out"
@@ -183,7 +124,7 @@ def test_older_versions_unused_images_are_removed_and_nothing_else(tmp_path):
     rc, out = _run(w, ["--no-push", "a task"])
     assert rc == 0, out
     assert run_argv(w), out
-    assert sorted(_store(w)) == sorted(OWN_KEPT + FOREIGN)
+    assert sorted(images(w)) == sorted(OWN_KEPT + FOREIGN)
     assert sorted(_rms(w)) == sorted(
         f"--namespace leerie image rm {n}" for n in OWN_OLD)
     assert "removed images of older leerie versions: " in out, out
@@ -207,7 +148,7 @@ def test_an_image_a_container_uses_is_kept_and_the_launch_runs(tmp_path):
     rc, out = _run(w, ["--no-push", "a task"])
     assert rc == 0, out
     assert run_argv(w), out
-    assert sorted(_store(w)) == sorted([used, f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted([used, f"leerie:{CUR}"])
     assert f"kept images of older leerie versions a container still uses: {used}" in out, out
 
 
@@ -219,7 +160,7 @@ def test_a_failing_image_rm_is_tolerated(tmp_path):
                    env={"STUB_RM_FAIL": "something else"})
     assert rc == 0, out
     assert run_argv(w), out
-    assert sorted(_store(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
     assert "removed images" not in out, out
 
 
@@ -236,7 +177,7 @@ def test_a_version_another_launch_holds_is_left_alone(tmp_path):
         os.close(fd)
     assert rc == 0, out
     held = [n for n in OWN_OLD if n.endswith(":0.0.1")]
-    assert sorted(_store(w)) == sorted(held + [f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted(held + [f"leerie:{CUR}"])
     assert not [c for c in _rms(w) if c.endswith(":0.0.1")], _rms(w)
     assert "kept leerie 0.0.1's images: a launch of leerie 0.0.1 is using them" in out, out
 
@@ -261,7 +202,7 @@ def test_a_launch_told_another_host_dir_removes_no_held_version(tmp_path):
         os.close(fd)
     assert rc == 1, out
     assert "LEERIE_HOST_DIR is not a setting" in out, out
-    assert sorted(_store(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
     assert not _rms(w), _calls(w)
     assert not [c for c in _calls(w) if " image" in f" {c}"], _calls(w)
     assert not bench.exists()
@@ -286,7 +227,7 @@ def test_a_launch_waits_for_a_removal_of_its_versions_images(tmp_path):
                       in log.read_text(errors="replace") or p.poll() is not None)
             assert p.poll() is None, log.read_text(errors="replace")
             assert not [c for c in _calls(w) if " image" in f" {c}"], _calls(w)
-            (w["world"] / "images").write_text("")
+            (w["world"] / "images.leerie").write_text("")
             with open(w["world"] / "nerdctl.calls", "a") as f:
                 f.write(marker + "\n")
         finally:
@@ -298,8 +239,9 @@ def test_a_launch_waits_for_a_removal_of_its_versions_images(tmp_path):
     assert marker in calls, calls
     before = calls[:calls.index(marker)]
     assert not [c for c in before if " image" in f" {c}"], calls
-    assert any(c.startswith("--namespace leerie build ") and f"-t leerie:{CUR}" in c
-               for c in calls[calls.index(marker):]), calls
+    after = calls[calls.index(marker):]
+    assert sum(c.startswith("--namespace leerie build ") for c in after) == 1, calls
+    assert images(w) == [f"leerie:{CUR}"], calls
     assert f"leerie:{CUR}" in run_argv(w)
 
 
@@ -356,7 +298,7 @@ def test_a_fly_launch_reaps_nothing_and_holds_nothing(tmp_path):
     assert f"--namespace leerie image inspect leerie:{CUR}" in calls, calls
     assert not [c for c in calls if " images " in f" {c} "], calls
     assert not _rms(w), calls
-    assert sorted(_store(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
     assert not _holds(w).exists()
 
 
@@ -619,7 +561,7 @@ def test_a_slow_base_copy_removal_holds_no_lock_another_launch_waits_on(
     host = tmp_path / "host"
     try:
         _wait_for(lambda: (w["store"] / "rm-started").exists()
-                  or a.poll() is not None, timeout=120)
+                  or a.poll() is not None)
         assert a.poll() is None, a.communicate()[1][-3000:]
         builds = sorted((host / "image-builds").glob("*.lock"))
         held = [p.name for p in [host / "image.lock", *builds]
