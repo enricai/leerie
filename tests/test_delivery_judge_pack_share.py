@@ -8,6 +8,12 @@ the small items' re-samples were refused at the read's bound, every pack
 ended refused, a refusal in the contract pack was raised as a gate crash,
 and the pre-judge kept no verdict at all.
 
+Nor can packs wait for each other for ever (#1255): the shares never reserve
+more calls than the read can still make, so a pack within its share never
+waits and the packs a waiter waits on always finish. Measured: every open
+pack of a final read waited for another's share, and the run stood still
+with no worker alive until it was killed.
+
 Driven through the real gate (`_delivery_judge_unmet`) and the real
 pre-judge (`_run_delivery_prejudge`) over real git trees; only `claude_p` is
 stubbed.
@@ -16,7 +22,10 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
 import re
+
+import pytest
 
 from tests.conftest import per_repo, run_git_out
 from tests.stub_helpers import _delivery_tree, _judge_verdict
@@ -257,3 +266,84 @@ def test_the_pre_judge_keeps_the_verdicts_a_refused_read_reached(
         "the delivery judge's read was refused at its bound")
     assert gate["routed_before"]["refused"] == [0]
     assert not [ln for ln in lines if "gate skipped" in ln]
+
+
+# A read that ends takes a second or two; one that outlasts this stands still.
+_STANDS_STILL_SEC = 60
+
+
+def _read_one_item_packs(leerie, tmp_path, monkeypatch, max_workers: int,
+                         fails: int | None = None):
+    """One read of five items judged in packs of one, each flagged unmet, so
+    each pack wants three samples. The five enumerator calls come first.
+    `fails` names an item whose judge call fails. Returns (outcome, judge
+    calls per item)."""
+    tree, base = _tree(tmp_path, 1)
+    items = [{"item": f"behaviour {i} holds", "verifiability": "tree"}
+             for i in range(5)]
+    st = _state(leerie, tmp_path, base, items)
+    asked = dict.fromkeys(range(5), 0)
+
+    async def fake(**kw):
+        await asyncio.sleep(0)
+        if kw["schema_key"] == "delivery_enumerator":
+            return {"sets": []}
+        i = int(re.search(r'"item_index": (\d+)',
+                          kw["user_prompt"]).group(1))
+        asked[i] += 1
+        if i == fails:
+            raise leerie.WorkerError("the judge's call failed")
+        return {"verdicts": [_judge_verdict(i, False, f"gap {i}")]}
+    monkeypatch.setattr(leerie, "claude_p", fake)
+    caps = {**leerie.DEFAULT_CAPS, "max_total_workers": max_workers,
+            "d1_pack_items": 1, "max_parallel": 3}
+
+    async def read():
+        return await asyncio.wait_for(leerie._delivery_judge_unmet(
+            "t", items, tree, st, caps, MODELS, EFFORTS, "pre"),
+            _STANDS_STILL_SEC)
+    try:
+        return asyncio.run(read()), asked
+    except leerie.WorkerError as e:
+        return e, asked
+
+
+@pytest.mark.parametrize("max_workers,left", [
+    (17, 2),    # bound 6.8: fewer calls than packs, so no share at all
+    (25, 5),    # bound 10.0: exactly one call a pack
+    (30, 7),    # bound 12.0: a share of 1 and two calls left over
+    (38, 11)])  # bound 15.2: a share of 2 and one call left over
+def test_packs_that_outrun_the_read_are_refused_and_never_wait_for_ever(
+        leerie, tmp_path, monkeypatch, max_workers, left):
+    """Every pack wants more than its share of a read too small for them
+    all: the read spends every call it can make, each pack gets at least its
+    whole-call share, and the read ends refused. A share cut as a fraction
+    reserved calls no pack could make, and every pack waited for it."""
+    got, asked = _read_one_item_packs(leerie, tmp_path, monkeypatch,
+                                      max_workers)
+    assert isinstance(got, leerie.DeliveryJudgeBudgetExceeded), repr(got)
+    assert got.calls == math.ceil(got.bound) == 5 + left
+    assert sum(asked.values()) == left
+    assert min(asked.values()) >= left // 5
+
+
+def test_a_failed_call_ends_the_read_while_other_packs_hold_shares(
+        leerie, tmp_path, monkeypatch):
+    """A failed call spends the read (#1229), so what the open packs had not
+    spent is no longer there to wait for: with calls to spare, the read ends
+    with that failure. The shares outlived it, and the four other packs
+    waited for each other's."""
+    got, asked = _read_one_item_packs(leerie, tmp_path, monkeypatch, 200,
+                                      fails=0)
+    assert type(got) is leerie.WorkerError, repr(got)
+    assert str(got) == "the judge's call failed"
+    assert asked[0] == 1
+
+
+def test_five_packs_that_fit_the_read_finish(leerie, tmp_path, monkeypatch):
+    got, asked = _read_one_item_packs(leerie, tmp_path, monkeypatch, 200)
+    unmet, samples, contract = got
+    assert [(u["item_index"], u["evidence"]) for u in unmet] == [
+        (i, f"gap {i}") for i in range(5)]
+    assert (samples, contract) == (15, None)
+    assert set(asked.values()) == {3}

@@ -36947,12 +36947,26 @@ nothing. The rule above, that a refused pack ends and the others finish,
 cannot hold when one pack's spend refuses the others.
 
 So once a read's packs are cut, each is guaranteed an equal share of what
-the read has left. A pack spends past its share only from calls no other
-unfinished pack's share still holds. A call that would need them waits,
-holding no worker slot, until a pack finishes and frees what it did not
-spend; it is refused only at the read's own bound. A pack within its share
-never waits and is never refused, so the packs another waits on always
-finish. A read that fits its bound spends exactly what it did before; a
+the read has left, in whole calls: the calls it can still make divided by
+its packs, rounded down. What the division leaves over is no pack's, and
+goes to whichever asks first. A pack spends past its share only from calls
+no other unfinished pack's share still holds. A call that would need them
+waits, holding no worker slot, until a pack finishes and frees what it did
+not spend; it is refused only at the read's own bound.
+
+A call waits only for calls the read can still make. The shares never
+reserve more than that, so a pack within its share never waits, and it is
+never refused unless a failure has spent the read (above). The packs
+another waits on therefore always finish, and no set of packs can wait on
+each other. Once the read is spent, by its calls or by a failure, the
+shares hold nothing: a call asked then is refused at once, whatever another
+pack had not spent, because no pack's finish can free a call that does not
+exist. Measured in #1255: every unfinished pack of a final read waited for
+another's share, and the read stood still with no worker running until it
+was killed. Two things do that: shares cut as fractions, which reserve calls
+no pack can make, and shares that outlive the failure that spent the read.
+
+A read that fits its bound spends exactly what it did before; a
 read that runs away refuses only the packs that ran away.
 
 Each reader then keeps what the finished packs reached and reads the

@@ -2053,18 +2053,24 @@ and per-entry follow-up).
 
 Each pack's share of the read (DESIGN §13 *One pack cannot spend another
 pack's share of a read*): right after `_delivery_repack`, the gate sets
-`share = (read["bound"] - read["calls"]) / len(packs)` and marks every pack
-open. `_one_check` and `_ask` take their worker slot through `_slot(p)`,
+`share = (ceil(read["bound"]) - read["calls"]) // len(packs)` (a call is
+admitted while `calls < bound`, so `ceil(bound)` is the calls the read can
+make; a whole number, 0 with more packs than calls left) and marks every
+pack open. `_one_check` and `_ask` take their worker slot through `_slot(p)`,
 which waits on an `asyncio.Event` (holding no `max_parallel` slot) while
 pack `p` would need calls another open pack's share still holds (`held`,
-the sum over the other open packs of `max(0, share - spent)`, is positive
-and `read["calls"] + held >= read["bound"]`), then takes the slot,
+the sum over the other open packs of `max(0, share - spent)`:
+`read["calls"] < read["bound"] <= read["calls"] + held`), then takes the slot,
 re-checks, and charges `_bump_delivery_judge_workers(st, caps, read)` with
 no await in between, counting the call to `p`'s spend; so a call is
-refused only when no other open pack's share holds anything and the read's
-bound is spent. `_judge_pack` closes its pack when it returns or is
-refused, releasing its unspent share and waking the waiters. `_enumerate`
-runs before the packs' shares exist and charges directly.
+refused only when the read's bound is spent, and then at once, whatever the
+other shares still held (`_gather` lowers the bound to the calls made when a
+part fails). `calls` plus every open pack's unspent share never passes
+`ceil(bound)` while the bound stands, so only a pack past its share waits,
+and always on one still within its own, which never does.
+`_judge_pack` closes its pack when it returns or is refused, releasing its
+unspent share and waking the waiters. `_enumerate` runs before the packs'
+shares exist and charges directly.
 
 A refusal is never handled as a failed call:
 the per-entry follow-up's and the uninspected re-ask's `WorkerError`
