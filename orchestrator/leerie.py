@@ -7904,7 +7904,7 @@ async def _interrupt_proc_group(proc: asyncio.subprocess.Process,
     with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
         os.killpg(proc.pid, signal.SIGINT)
     with contextlib.suppress(asyncio.TimeoutError):
-        await asyncio.wait_for(asyncio.gather(drain(), proc.wait()),
+        await asyncio.wait_for(_gather_or_cancel(drain(), proc.wait()),
                                timeout=_INTERRUPT_GRACE_SEC)
 
 
@@ -15007,29 +15007,17 @@ async def _off_loop(fn: Callable[..., _T], /, *args: object,
         return fn(*args, **kwargs)
 
     _OFF_LOOP_WORK[id(work)] = work
-    cancelled: asyncio.CancelledError | None = None
     try:
         # A future, not a task: nothing but this function waits on it, and
-        # shutting the loop down cancels every task. `asyncio.wait` never
-        # cancels what it waits on.
-        fut = loop.run_in_executor(None, functools.partial(
-            contextvars.copy_context().run, run))
-        while not fut.done():
-            try:
-                await asyncio.wait({fut})
-            except asyncio.CancelledError as e:
-                cancelled = cancelled or e
+        # shutting the loop down cancels every task.
+        return await _finish_despite_cancel(loop.run_in_executor(
+            None, functools.partial(contextvars.copy_context().run, run)))
     finally:
         del _OFF_LOOP_WORK[id(work)]
         if work["named"]:
             log(f"  done: {work['label']} after "
                 f"{(time.monotonic() - work['started']) / 60:.1f} min off "
                 "the loop")
-    if cancelled is not None:
-        if not fut.cancelled():
-            fut.exception()     # the cancellation is what the caller gets
-        raise cancelled
-    return fut.result()
 
 
 async def _run_proc(cmd: list[str], *, cwd: str | None = None,
@@ -15934,10 +15922,10 @@ async def _run_streaming(
 
             try:
                 if timeout is None:
-                    await asyncio.gather(read_loop(), proc.wait())
+                    await _gather_or_cancel(read_loop(), proc.wait())
                 else:
                     await asyncio.wait_for(
-                        asyncio.gather(read_loop(), proc.wait()),
+                        _gather_or_cancel(read_loop(), proc.wait()),
                         timeout=timeout,
                     )
             except asyncio.TimeoutError:
@@ -16069,46 +16057,77 @@ async def _run_confined_capture(cmd: list[str], *, grants: WorkerGrants,
     return r
 
 
-async def _gather_or_cancel(*aws):
-    """Like asyncio.gather, but on the first exception cancel every other
-    in-flight task and await its finalization before re-raising. Paired with
-    _run_proc's child-killing exception handler, this terminates in-flight
-    `claude -p` subprocesses immediately on a failed-run abort instead of
-    letting them burn the worker budget for up to worker_timeout_sec."""
-    tasks = [asyncio.ensure_future(a) for a in aws]
-    try:
-        return await asyncio.gather(*tasks)
-    except BaseException:
-        for t in tasks:
-            if not t.done():
-                t.cancel()
-        try:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        except BaseException:
-            # If the cleanup itself is cancelled or errors, drop that
-            # secondary exception so the bare `raise` below re-raises the
-            # original — the user wants the real failure cause, not noise
-            # from the cleanup phase.
-            pass
-        raise
-
-
-async def _finish_despite_cancel(aw: Awaitable[object]) -> object:
+async def _finish_despite_cancel(aw: Awaitable[_T]) -> _T:
     """Await `aw` to its end even when the calling task is cancelled
-    meanwhile, then re-raise that cancellation; its result otherwise. For a
-    bounded teardown step whose end something else waits on: a worker's
-    cgroup destroy, which its execution-lock release follows (DESIGN §6 *A
-    worker's hold ends with its teardown, however the teardown ends*)."""
+    meanwhile, then re-raise that cancellation, `aw`'s own failure read;
+    its result otherwise. The one place leerie waits for work whose end
+    something else rests on (DESIGN §14 *A fan-out owns every task it
+    starts*)."""
     fut = asyncio.ensure_future(aw)
     cancelled: asyncio.CancelledError | None = None
     while not fut.done():
         try:
-            await asyncio.shield(fut)
+            # `wait` never cancels what it waits on.
+            await asyncio.wait({fut})
         except asyncio.CancelledError as e:
-            cancelled = e
+            cancelled = cancelled or e
     if cancelled is not None:
+        if not fut.cancelled():
+            fut.exception()     # the cancellation is what the caller gets
         raise cancelled
     return fut.result()
+
+
+async def _end_tasks(tasks: Iterable[asyncio.Future]) -> list:
+    """Cancel `tasks`, once each, and return only when every one has ended:
+    how each did, its result or its exception (DESIGN §14 *A fan-out owns
+    every task it starts*)."""
+    tasks = list(tasks)
+    for t in tasks:
+        t.cancel()
+    return await _finish_despite_cancel(
+        asyncio.gather(*tasks, return_exceptions=True))
+
+
+@contextlib.asynccontextmanager
+async def _owned_tasks() -> AsyncIterator[
+        Callable[[Awaitable[_T]], asyncio.Future[_T]]]:
+    """Yields `start(aw)`, which starts a task of this block: however the
+    block is left, every task it started has ended by then, and how it ended
+    has been read (DESIGN §14 *A fan-out owns every task it starts*)."""
+    tasks: list[asyncio.Future] = []
+
+    def start(aw: Awaitable[_T]) -> asyncio.Future[_T]:
+        tasks.append(asyncio.ensure_future(aw))
+        return tasks[-1]
+    try:
+        yield start
+    finally:
+        await _end_tasks(tasks)
+
+
+async def _gather_or_cancel(*aws: Awaitable,
+                            on_failure: Callable[[], None] | None = None
+                            ) -> list:
+    """The results of `aws`, run side by side, in order. The first failure
+    cancels the others, so a failed run's `claude -p` workers stop at once
+    instead of burning the worker budget, or calls `on_failure` in place of
+    the cancel and lets them finish. It is raised once every one has ended;
+    a cancellation of the caller always cancels them all (DESIGN §14 *A
+    fan-out owns every task it starts*)."""
+    async with _owned_tasks() as start:
+        tasks = [start(a) for a in aws]
+        if tasks:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        failed = next((t.exception() for t in tasks
+                       if t.done() and not t.cancelled()
+                       and t.exception() is not None), None)
+        if failed is None:
+            return [t.result() for t in tasks]
+        if on_failure is not None:
+            on_failure()
+            await asyncio.wait(tasks)
+        raise failed
 
 
 # Backstop for `_run_script` invocations of the bundled worktree scripts
@@ -26319,8 +26338,8 @@ async def _backstop_capture_prior_runs(
                 record_in=record_in,
             )
         # TerminalAuthFailure / RateLimitedExit subclass BaseException (so they
-        # propagate through asyncio.gather and worker `except Exception` blocks);
-        # capture_repo_deps -> claude_p can raise them, and a bare
+        # propagate through `_gather_or_cancel` and worker `except Exception`
+        # blocks); capture_repo_deps -> claude_p can raise them, and a bare
         # `except Exception` would let them escape this best-effort call and
         # abort the backstop loop (or, in main()'s exit handlers, skip the
         # EXIT_LOCKED pause). Catch them here so capture stays non-fatal.
@@ -29486,7 +29505,7 @@ class _EgressProxy:
     async def _splice(r1: asyncio.StreamReader, w1: asyncio.StreamWriter,
                       r2: asyncio.StreamReader,
                       w2: asyncio.StreamWriter) -> None:
-        await asyncio.gather(_egress_pipe(r1, w2), _egress_pipe(r2, w1))
+        await _gather_or_cancel(_egress_pipe(r1, w2), _egress_pipe(r2, w1))
         for w in (w1, w2):
             with contextlib.suppress(Exception):
                 w.close()
@@ -34369,7 +34388,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     lets `claude_p` switch which subscription token a worker authenticates
     with per-invocation, with no container restart. Passed explicitly
     rather than mutated via ambient `os.environ` because the orchestrator
-    runs many `claude -p` workers concurrently (`asyncio.gather` under
+    runs many `claude -p` workers concurrently (`_gather_or_cancel` under
     `Semaphore(max_parallel)`); mutating process-global env would race.
 
     **This entry point BYPASSES memory admission.** `_invoke_admitted`
@@ -35169,8 +35188,8 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                 # No stdin task to await: the prompt was staged to a file
                 # before the spawn, so there is nothing left to deliver by
                 # the time this gather runs.
-                asyncio.gather(_read_stream(), _drain_stderr(),
-                               proc.wait()),
+                _gather_or_cancel(_read_stream(), _drain_stderr(),
+                                  proc.wait()),
                 timeout=timeout)
         except asyncio.TimeoutError:
             # Cancel the watchdog BEFORE the termination awaits so it
@@ -35262,8 +35281,7 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
                 # (DESIGN §6 *A worker's hold ends with its teardown, however
                 # the teardown ends*). It is bounded by the broker client's
                 # timeout; the cancellation is re-raised once it returns.
-                await _finish_despite_cancel(
-                    _off_loop(_cgroup_destroy, cgroup_sid))
+                await _off_loop(_cgroup_destroy, cgroup_sid)
             finally:
                 _cpu_worker_live(-1)
 
@@ -45986,7 +46004,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     n_forbid = int(caps.get("forbidden_command_samples",
                             DEFAULT_CAPS["forbidden_command_samples"]))
     # The samples run beside the classifier: no wall time added.
-    (result, gate_warnings), *forbid_samples = await asyncio.gather(
+    (result, gate_warnings), *forbid_samples = await _gather_or_cancel(
         _run_checked_loop(
             invoke=_invoke,
             check=_check,
@@ -69536,16 +69554,9 @@ async def _cancel_ci_parity_baseline(st: State) -> None:
     ended in an error no reader awaited has it logged, as a reader would."""
     tasks = [_CI_PARITY_BASELINE_TASKS.pop(k)
              for k in _ci_parity_baseline_keys(st)]
-    running = [t for t in tasks if not t.done()]
-    for task in running:
-        task.cancel()
-    if running:
-        # `wait`, not `await task`: a cancellation of the caller itself
-        # still propagates.
-        await asyncio.wait(running)
-    for task in tasks:
-        err = None if task.cancelled() else task.exception()
-        if err is not None:
+    for err in await _end_tasks(tasks):
+        if (isinstance(err, BaseException)
+                and not isinstance(err, asyncio.CancelledError)):
             log(f"phase 4: CI parity baseline errored "
                 f"({type(err).__name__}: {err}); proceeding without it")
 
@@ -75583,8 +75594,9 @@ async def _delivery_judge_unmet(
                     await _off_loop(_keep, dv, chunk)
                     return dv
 
-                got = await _gather([_one(c, ch)
-                                     for c, ch in enumerate(chunks)])
+                got = await _gather_or_cancel(
+                    *(_one(c, ch) for c, ch in enumerate(chunks)),
+                    on_failure=_spend_read)
                 for chunk, nv in zip(chunks, got):
                     verdict = await _off_loop(_delivery_merge_entries,
                                               verdict, nv, chunk,
@@ -75714,8 +75726,9 @@ async def _delivery_judge_unmet(
                         v if isinstance(v, bool) else None,
                         why.strip() if isinstance(why, str) else "")
 
-            got = await _gather([_one_check(n, b, e)
-                                 for n, (b, e) in enumerate(breaks)])
+            got = await _gather_or_cancel(
+                *(_one_check(n, b, e) for n, (b, e) in enumerate(breaks)),
+                on_failure=_spend_read)
             checks = {k: v for k, v, _ in got if v is not None}
             reasons = {k: why for k, v, why in got if v is not None}
             yes = sum(1 for v in checks.values() if v)
@@ -75769,31 +75782,13 @@ async def _delivery_judge_unmet(
                 samples.append(await _sample(k))
         return samples
 
-    async def _gather(coros: list) -> list:
+    def _spend_read() -> None:
         # A read ends at its calls, never inside one (DESIGN §13): a part's
         # failure spends the read, so the others' next calls are refused,
         # while a call already admitted finishes and keeps its answer —
         # cancelled, it would lose it at whatever await separates its
-        # return from `_keep`. Only a stop from outside cancels.
-        tasks = [asyncio.ensure_future(c) for c in coros]
-        if not tasks:
-            return []
-        try:
-            done, _ = await asyncio.wait(
-                tasks, return_when=asyncio.FIRST_EXCEPTION)
-            failed = [t for t in tasks if t in done and not t.cancelled()
-                      and t.exception() is not None]
-            if failed:
-                read["bound"] = min(read["bound"], read["calls"])
-                await asyncio.wait(tasks)
-        except BaseException:
-            for t in tasks:
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-        if failed:
-            raise failed[0].exception()
-        return [t.result() for t in tasks]
+        # return from `_keep`.
+        read["bound"] = min(read["bound"], read["calls"])
 
     # The worker calls each item's verdict rests on: its packs' enumerator
     # and judge calls, every sample, chunk, re-ask and break check among
@@ -75842,8 +75837,9 @@ async def _delivery_judge_unmet(
                                          staging=staging) as cwd:
         judge_cwd[0] = cwd
         enum_at[0] = _epoch_key(await _whole_change_head(st, staging) or "")
-        await _gather([_enumerate_limited(p, pack)
-                       for p, pack in enumerate(packs)])
+        await _gather_or_cancel(
+            *(_enumerate_limited(p, pack) for p, pack in enumerate(packs)),
+            on_failure=_spend_read)
         # An item a set was listed for is judged alone
         # (`_delivery_repack`).
         packs = _delivery_repack(packs, checklists, contract_ctx is not None)
@@ -75852,8 +75848,9 @@ async def _delivery_judge_unmet(
         shares["share"] = ((math.ceil(read["bound"]) - read["calls"])
                            // max(1, len(packs)))
         shares["open"] = set(range(len(packs)))
-        per_pack = await _gather([_judge_pack(p, pack)
-                                  for p, pack in enumerate(packs)])
+        per_pack = await _gather_or_cancel(
+            *(_judge_pack(p, pack) for p, pack in enumerate(packs)),
+            on_failure=_spend_read)
     human: dict[int, dict] = {}
     unread: dict[int, str] = {}
     item_votes: dict[int, list[dict]] = {}
@@ -89755,7 +89752,8 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                     d["same_reading_as"] = same
                 return d
 
-            draws = await asyncio.gather(*[_draw(n) for n in range(samples)])
+            draws = await _gather_or_cancel(
+                *(_draw(n) for n in range(samples)))
     except (WorkerError, subprocess.TimeoutExpired) as e:
         draws = [{"error": _brief_worker_exc(e)}]
     if all("error" in d for d in draws):
@@ -93851,8 +93849,8 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
         return res if isinstance(res, dict) else {}
     # Every fact a pair is decided on is the one a strict majority of the
     # draws taken gives, never one draw's (DESIGN §8 point 7, #1025).
-    answers = await asyncio.gather(*[_one(n) for n in
-                                     range(PROBE_TRADEOFF_SAMPLES)])
+    answers = await _gather_or_cancel(
+        *(_one(n) for n in range(PROBE_TRADEOFF_SAMPLES)))
     if all(isinstance(r_, str) for r_ in answers):
         out["error"] = answers[0]
         verdicts.append(out)
@@ -94466,10 +94464,8 @@ async def _falsify_items_holding(
     # while a resume's samples are replayed, every lane once the samples
     # left to draw size the pool. The commands' slots and the host's CPU
     # budget already bound how many run together.
-    confirm_prep = asyncio.ensure_future(_prepare_confirm())
-    lanes: list[asyncio.Future] = []
-    n_lanes = 0
-    try:
+    async with _owned_tasks() as begin:
+        confirm_prep = begin(_prepare_confirm())
         await _gather_or_cancel(*[_replay(i) for i in todo])
         # Every sample still to draw, an item's first before any item's
         # second (DESIGN §8 *A free lane takes any item's next sample*).
@@ -94483,14 +94479,14 @@ async def _falsify_items_holding(
         # samples to draw (DESIGN §8 *A free lane takes any item's next
         # sample*).
         n_lanes = min(int(caps.get("max_parallel") or 1), len(queue))
-        lanes = [asyncio.ensure_future(_lane(n)) for n in range(n_lanes)]
+        lanes = [begin(_lane(n)) for n in range(n_lanes)]
         confirm_tree, skipped = await confirm_prep
         if confirm_tree is None:
             # A lane already being prepared finishes, serving nothing: its
             # checkout is kept, so its install is the next call's.
             serve = False
             start.set()
-            await asyncio.gather(*lanes)
+            await _gather_or_cancel(*lanes)
             return {"enabled": False, "skipped": skipped}
         for i in todo:
             if not items[i]["left"]:
@@ -94501,14 +94497,13 @@ async def _falsify_items_holding(
             return {"enabled": True, "lanes": 0}
         # Samples start once one lane is ready; the call is skipped only
         # when every lane's preparation failed.
-        waiter = asyncio.ensure_future(a_lane_ready.wait())
+        waiter = begin(a_lane_ready.wait())
         pending = {waiter, *lanes}
         while not a_lane_ready.is_set() and pending - {waiter}:
             ended, pending = await asyncio.wait(
                 pending, return_when=asyncio.FIRST_COMPLETED)
             for t in ended:
                 t.result()
-        waiter.cancel()
         if not ready:
             return {"enabled": False, "skipped": "no falsifier checkout "
                     "could be prepared"}
@@ -94533,18 +94528,13 @@ async def _falsify_items_holding(
         leads = (_regression_leads(st, own, await _off_loop(_regression_hunks,
                                                             st, own, sha))
                  if regression else "")
-    except BaseException:
-        for t in (confirm_prep, *lanes):
-            t.cancel()
-        await asyncio.gather(confirm_prep, *lanes, return_exceptions=True)
-        raise
-    start.set()
-    log(f"  delivery detection: falsifier on {len(todo)} item(s), up to "
-        f"{k} sample(s) each, {len(ready)} of {n_lanes} checkout(s) "
-        "ready")
-    # A lane still being prepared serves when it is ready; the call ends
-    # once it has, whether or not a sample was left for it.
-    await _gather_or_cancel(*lanes)
+        start.set()
+        log(f"  delivery detection: falsifier on {len(todo)} item(s), up to "
+            f"{k} sample(s) each, {len(ready)} of {n_lanes} checkout(s) "
+            "ready")
+        # A lane still being prepared serves when it is ready; the call ends
+        # once it has, whether or not a sample was left for it.
+        await _gather_or_cancel(*lanes)
     _settle_readings()
     return {"enabled": True, "lanes": n_lanes}
 
@@ -94846,8 +94836,8 @@ async def _observability_record(st: "State", caps: dict, models: dict,
             log(f"  delivery detection: observability judge sample {n} "
                 f"failed ({_brief_worker_exc(e)}) — counted as observable")
             return None
-    samples = await asyncio.gather(*[_one(n)
-                                     for n in range(OBSERVABILITY_SAMPLES)])
+    samples = await _gather_or_cancel(
+        *(_one(n) for n in range(OBSERVABILITY_SAMPLES)))
     found = await _off_loop(_observability_unobservable,
                             list(samples), payload, tree)
     rec = {"sha": sha, "samples": sum(1 for s in samples if s is not None),
@@ -98731,8 +98721,8 @@ async def _probe_objection_ruling(st: "State", caps: dict, models: dict,
         except (WorkerError, subprocess.TimeoutExpired) as e:
             return _brief_worker_exc(e)
         return res if isinstance(res, dict) else {}
-    answers = await asyncio.gather(*[_one(n) for n in
-                                     range(PROBE_OBJECTION_SAMPLES)])
+    answers = await _gather_or_cancel(
+        *(_one(n) for n in range(PROBE_OBJECTION_SAMPLES)))
     rulings[:] = [v for v in rulings
                   if not (isinstance(v, dict) and v.get("key") == key)]
     if all(isinstance(a, str) for a in answers):

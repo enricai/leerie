@@ -17028,6 +17028,24 @@ Five of the six fail on the pre-fix code; the red-run pin passes on both.
 `_run_streaming`'s `(rc, tail)` contract, since `_capture_failing_test_ids`
 reads the exit code.
 
+**A fan-out owns every task it starts** (DESIGN §14, #1298).
+`tests/test_fan_out_owns_its_tasks.py` (24) runs each helper
+(`_gather_or_cancel`, with and without `on_failure`; `_owned_tasks`;
+`_finish_despite_cancel`) through a failure, a cancelled caller, a second
+cancellation and a cancellation during the cleanup of a failure, and asserts
+what the caller got, which siblings finished their teardown, that no task was
+left running and that asyncio reported none. Four real callers: a delivery
+read refused at its bound (84 unread failures before), a falsifier pool one of
+whose lanes raises before any is ready, the CI-parity baselines' stop cut
+short by a cancellation, and three judge draws of which the worker budget
+refuses the last (the other two ran on before). The guard reads `leerie.py`
+and names every `gather`, `asyncio.wait`, `as_completed` and `TaskGroup`,
+every `from asyncio import`, and every task started in a loop, a
+comprehension or by handing the starter on; only the helpers' and the
+falsifier pool's wait are allowed. Ten synthetic bodies pin what it reads. A
+test that counts asyncio's unread failures must drop the raised exception
+first: its traceback holds the tasks.
+
 **Nothing waits on the event loop's thread** (DESIGN §14, #1163).
 `tests/test_no_blocking_call_on_the_event_loop.py` (21) replaces three
 narrower guards of the same class it deleted — the blocking worktree add

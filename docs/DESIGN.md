@@ -37342,9 +37342,11 @@ admitted finishes and keeps what it answered. A cancellation lands
 wherever its task waits, and a returned call's answer is recorded after
 waits of its own (its breaks are checked, its verdict decided, its entries
 kept), so cancelling the parts beside a failure throws away calls the read
-has already paid for. Measured in #1229: a read refused at its fourth call
-had three calls' answers in hand, and the next read asked all of them
-again. Only a stop from outside the read cancels its calls.
+has already paid for (§14 *A fan-out owns every task it starts*: the read
+chooses how its parts stop, and still waits for each). Measured in #1229: a
+read refused at its fourth call had three calls' answers in hand, and the
+next read asked all of them again. Only a stop from outside the read cancels
+its calls.
 
 **One pack cannot spend another pack's share of a read.** The packs of a
 read run side by side, and one item can cost thousands of calls where
@@ -37847,6 +37849,45 @@ the re-drive's ownership reading keeps, per repository and commit, the
 first-parent integration merges and the commits of a range, instead of
 reading them again for every subtask and every item. Only what git read is
 kept: a read that failed is no history, and is read again.
+
+### A fan-out owns every task it starts
+
+Work that runs side by side (a wave's subtasks, a judge's samples, the parts
+of a delivery read, a command's output reader beside its exit) is several
+tasks with one caller. The caller has to start them, notice the first
+failure, stop the others, wait for them, and read how each ended. Written out
+at each site, every copy missed a different step, and what it missed was
+invisible there: a task left running goes on spending workers or writing a
+tree after its caller has reported the failure, a teardown cut short leaves
+what it was tearing down, and an outcome nobody reads surfaces only as
+asyncio's "Task exception was never retrieved", far from its cause and beside
+real failures (#1298: 84 of them in one test file, all from failures of a
+read that had already been reported).
+
+So the rule is one: **a fan-out ends only once every task it started has
+ended and how each ended has been read.** Four things follow:
+
+- **The first failure is the fan-out's.** It stops the others, and it is what
+  the caller gets. The others' failures are read and dropped: they are its
+  consequence, or would each have ended the fan-out the same way.
+- **How the others stop is the caller's to choose.** They are cancelled,
+  unless the caller has a gentler end: a delivery read spends its bound, so
+  each part ends at its next call (§13 *A read ends at its calls, never
+  inside one*). Either way they are waited for.
+- **A cancellation from outside stops every task, and is what the caller
+  gets,** also when it arrives while a failure is being cleaned up: a stopped
+  caller that received the failure instead would handle it and carry on.
+- **A task is asked to stop once, and its teardown then runs to its end.** A
+  second cancellation of the caller is kept until the tasks have ended, never
+  passed on to a teardown already under way. Work off the loop (above) and a
+  worker's teardown (§6 *A worker's hold ends with its teardown, however the
+  teardown ends*) are waited for by the same rule, in the same place.
+
+One place in the orchestrator starts a group of tasks and ends it; a test
+over the whole module refuses any other. A background loop beside its one
+owner (a worker's idle watchdog, the zombie reaper) is no fan-out: it has no
+result and no sibling, it handles its own errors, and its owner's end is what
+stops it.
 
 ### Every run leaves one report, derived from its records
 
