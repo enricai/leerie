@@ -13308,7 +13308,9 @@ environment limit*.
   `_build_sem_dir(st)` is its `build-slots`.
   `_acquire_build_slot(st, *, label, cmd=None, sleep=None) -> _BuildClaim | None`
   claims `_build_claim_peak(st, cmd)` (`cmd`'s own peak in `_host_peaks`,
-  else the largest there, else `_WORKER_BUILD_PEAK_BYTES`) against the
+  else `_BUILD_PEAK_BYTES` = `int(4.16 * 1024**3)`, the measured peak of a
+  build command alone — never another command's peak, nor
+  `_WORKER_BUILD_PEAK_BYTES`, a worker's) against the
   budget read once per call; `_host_build_slot` and `_build_class_slot`
   pass `cmd` through.
   Its first statement reads `arrival = time.monotonic_ns()`, before

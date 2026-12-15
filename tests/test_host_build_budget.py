@@ -144,7 +144,7 @@ async def main():
             account(False)
             emit("REL", k=k)
         if cfg["mode"] == "new":
-            async with L._host_build_slot(st, label="m1"):
+            async with L._host_build_slot(st, label="m1", cmd="build"):
                 await body()
         else:
             await legacy_hold(body)
@@ -334,7 +334,7 @@ def test_admitted_peaks_never_exceed_the_budget_and_a_kill_frees_its_share(
     async def _never(sec):
         raise AssertionError(f"waited {sec}s for a budget nothing holds")
     claim = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 48), label="x",
-                                            sleep=_never))
+                                            cmd="build", sleep=_never))
     assert claim is not None and claim.ahead == 0
     leerie._release_build_claim(claim)
 
@@ -351,7 +351,7 @@ L._mem_total_bytes = lambda *a: total
 st = types.SimpleNamespace(run_dir=Path(host).parent / "runs" / "k",
                            data={"blt_peak": {"host": L._host_identity(),
                                  "commands": {"build": {"memory_bytes": 1 << 50}}}})
-claim = asyncio.run(L._acquire_build_slot(st, label="k"))
+claim = asyncio.run(L._acquire_build_slot(st, label="k", cmd="build"))
 print(claim.path.name, flush=True)
 time.sleep(60)
 """
@@ -381,7 +381,7 @@ def test_a_sigkilled_holders_share_returns_with_no_cleanup(
                 holder.wait()
             await asyncio.sleep(0)
         claim = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 48), label="x",
-                                                sleep=_sleep))
+                                                cmd="build", sleep=_sleep))
         try:
             # It waited while the holder lived, and got in on the first
             # attempt after the kill; the dead claim is gone.
@@ -454,16 +454,16 @@ def test_a_claim_waits_only_on_claims_before_it(leerie, tmp_path,
     async def main() -> tuple[bool, list[str]]:
         order: list[str] = []
         held = await leerie._acquire_build_slot(_st(leerie, tmp_path, 40, "a"),
-                                                label="40")
+                                                label="40", cmd="build")
         small = await asyncio.wait_for(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, 3, "b"), label="3"), 1)
+            _st(leerie, tmp_path, 3, "b"), label="3", cmd="build"), 1)
         alone = small is not None and small.ahead == 1
         leerie._release_build_claim(small)
 
         async def take(units: int, name: str, after: float) -> None:
             await asyncio.sleep(after)
             async with leerie._host_build_slot(_st(leerie, tmp_path, units, name),
-                                               label=name):
+                                               label=name, cmd="build"):
                 order.append(name)
                 await asyncio.sleep(0.05)
         big = asyncio.ensure_future(take(48, "big", 0))
@@ -491,16 +491,16 @@ def test_a_cancelled_wait_leaves_no_claim(leerie, tmp_path, monkeypatch):
 
     async def main() -> tuple[list[str], bool]:
         held = await leerie._acquire_build_slot(_st(leerie, tmp_path, 40, "a"),
-                                                label="held")
+                                                label="held", cmd="build")
         waiter = asyncio.ensure_future(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, 40, "b"), label="waits"))
+            _st(leerie, tmp_path, 40, "b"), label="waits", cmd="build"))
         await asyncio.sleep(0.1)
         queued = _claims(d)
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
         small = await asyncio.wait_for(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, 8, "c"), label="after"), 1)
+            _st(leerie, tmp_path, 8, "c"), label="after", cmd="build"), 1)
         ok = small is not None and small.ahead == 1
         leerie._release_build_claim(small)
         leerie._release_build_claim(held)
@@ -542,15 +542,15 @@ def test_a_stalled_maker_holds_up_no_other_claim(leerie, tmp_path,
 
     async def main() -> tuple[bool, float | None, bool, bool]:
         held = await leerie._acquire_build_slot(_st(leerie, tmp_path, 40, "a"),
-                                                label="held")
+                                                label="held", cmd="build")
         waiter = asyncio.ensure_future(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, 40, "b"), label="waits"))
+            _st(leerie, tmp_path, 40, "b"), label="waits", cmd="build"))
         await asyncio.sleep(10 * POLL)
         queued = len(_claims(d)) == 2 and not waiter.done()
         holder = await asyncio.to_thread(_stalled_maker, d)
         try:
             later = asyncio.ensure_future(leerie._acquire_build_slot(
-                _st(leerie, tmp_path, 4, "c"), label="later"))
+                _st(leerie, tmp_path, 4, "c"), label="later", cmd="build"))
             await asyncio.sleep(10 * POLL)
             made = len(_claims(d)) == 4 and not later.done()
             leerie._release_build_claim(held)
@@ -608,7 +608,7 @@ def test_a_dead_claim_another_probe_holds_still_counts_for_nothing(
 
         async def main():
             return await asyncio.wait_for(leerie._acquire_build_slot(
-                _st(leerie, tmp_path, 40), label="x"), 1.0)
+                _st(leerie, tmp_path, 40), label="x", cmd="build"), 1.0)
         try:
             claim = _run(main())
         except asyncio.TimeoutError:
@@ -637,7 +637,7 @@ def test_a_dead_claim_file_goes_and_a_live_one_is_locked(
     try:
         async def main() -> tuple[list[str], bool, int]:
             claim = await asyncio.wait_for(leerie._acquire_build_slot(
-                _st(leerie, tmp_path, 4), label="x"), 1.0)
+                _st(leerie, tmp_path, 4), label="x", cmd="build"), 1.0)
             after = sorted(os.listdir(d))
             fd = os.open(str(claim.path), os.O_RDONLY)
             try:
@@ -678,7 +678,7 @@ st = types.SimpleNamespace(run_dir=Path(host).parent / "runs" / "k",
                            data={"blt_peak": {"host": L._host_identity(),
                                  "commands": {"build": {
                                      "memory_bytes": int(sys.argv[4])}}}})
-claim = asyncio.run(L._acquire_build_slot(st, label="k"))
+claim = asyncio.run(L._acquire_build_slot(st, label="k", cmd="build"))
 print(claim.path.name, flush=True)
 sys.stdin.readline()
 L._release_build_claim(claim)
@@ -710,7 +710,7 @@ def test_a_release_or_a_death_wakes_the_claim_waiting_on_it(
 
         async def main() -> tuple[bool, float | None, object]:
             waiter = asyncio.ensure_future(leerie._acquire_build_slot(
-                _st(leerie, tmp_path, 8), label="x"))
+                _st(leerie, tmp_path, 8), label="x", cmd="build"))
             await asyncio.sleep(0.5)
             waiting = not waiter.done()
             t0 = time.monotonic()
@@ -774,11 +774,11 @@ def test_a_claims_place_is_its_arrival_not_when_its_file_is_made(
 
     def take(name: str, units: int) -> None:
         got[name] = asyncio.run(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, units, name), label=name))
+            _st(leerie, tmp_path, units, name), label=name, cmd="build"))
         order.append(name)
 
     held = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 48, "h"),
-                                           label="h"))
+                                           label="h", cmd="build"))
     a = threading.Thread(target=take, args=("a41", 41))
     b = threading.Thread(target=take, args=("b40", 40))
     a.start()
@@ -834,7 +834,7 @@ def test_two_claims_that_counted_each_other_out_never_both_hold(
 
     async def main() -> tuple[bool, float | None, object]:
         mine = asyncio.ensure_future(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, 40), label="x"))
+            _st(leerie, tmp_path, 40), label="x", cmd="build"))
         await asyncio.sleep(0.5)
         held_apart = not mine.done()
         # The other one counts again: an earlier claim holds, so it goes
@@ -927,7 +927,8 @@ def test_a_holding_claim_goes_back_for_an_earlier_queued_one_and_wakes_it(
 
     def take(name: str, units: int) -> None:
         got[name] = (asyncio.run(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, units, name), label=name)), time.monotonic())
+            _st(leerie, tmp_path, units, name), label=name, cmd="build")),
+            time.monotonic())
 
     a = threading.Thread(target=take, args=("a41", 41), daemon=True)
     b = threading.Thread(target=take, args=("b40", 40), daemon=True)
@@ -982,7 +983,7 @@ def test_a_live_claim_that_cannot_be_opened_is_never_left_uncounted(
     monkeypatch.setattr(leerie, "log", lambda m, *a, **k: logged.append(m))
     try:
         claim = _run(asyncio.wait_for(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, 40), label="x"), 5))
+            _st(leerie, tmp_path, 40), label="x", cmd="build"), 5))
     finally:
         monkeypatch.setattr(os, "open", real_open)
         leerie._release_build_claim(held)
@@ -1002,7 +1003,8 @@ def test_a_later_admission_opens_no_slot_file(leerie, tmp_path,
     count needs too, was most of an admission's time on a loaded host
     (#504, measured on the code judged on #545)."""
     d = _pin(leerie, monkeypatch, tmp_path)
-    first = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 4), label="x"))
+    first = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 4), label="x",
+                                            cmd="build"))
     leerie._release_build_claim(first)
     assert _legacy_free_slots(d, 64) == list(range(64))
     real_open = os.open
@@ -1013,7 +1015,8 @@ def test_a_later_admission_opens_no_slot_file(leerie, tmp_path,
             opened.append(str(path))
         return real_open(path, *a, **k)
     monkeypatch.setattr(os, "open", counting_open)
-    claim = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 4), label="y"))
+    claim = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 4), label="y",
+                                            cmd="build"))
     monkeypatch.setattr(os, "open", real_open)
     try:
         assert claim is not None
@@ -1046,7 +1049,7 @@ def _claim_in(leerie, monkeypatch, tmp_path: Path,
     host.mkdir()
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
     claim = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 4, name=name),
-                                            label=name))
+                                            label=name, cmd="build"))
     assert claim is not None and claim.fence
     return claim, host / "build-slots"
 
@@ -1073,7 +1076,7 @@ def test_claims_in_one_directory_after_another_keep_one_set_of_slot_files(
         return real_open(path, *a, **k)
     monkeypatch.setattr(os, "open", counting_open)
     again = _run(leerie._acquire_build_slot(_st(leerie, tmp_path, 4, name="h4"),
-                                            label="again"))
+                                            label="again", cmd="build"))
     monkeypatch.setattr(os, "open", real_open)
     leerie._release_build_claim(again)
     assert opened == []
@@ -1131,7 +1134,8 @@ def test_an_admitted_claim_shuts_out_an_older_releases_run(
     d = _pin(leerie, monkeypatch, tmp_path)
 
     async def main() -> list[int]:
-        async with leerie._host_build_slot(_st(leerie, tmp_path, 4), label="x"):
+        async with leerie._host_build_slot(_st(leerie, tmp_path, 4), label="x",
+                                           cmd="build"):
             return await asyncio.to_thread(_legacy_free_slots, d, 70)
     assert _run(main()) == list(range(64, 70))
     assert _legacy_free_slots(d, 16) == list(range(16))
@@ -1165,7 +1169,8 @@ def test_a_claim_waits_while_an_older_releases_run_holds_a_slot(
                     holder.wait()
             await asyncio.sleep(0)
         claim = _run(asyncio.wait_for(leerie._acquire_build_slot(
-            _st(leerie, tmp_path, 4), label="x", sleep=_sleep), 10))
+            _st(leerie, tmp_path, 4), label="x", cmd="build",
+            sleep=_sleep), 10))
         try:
             assert claim is not None and claim.ahead == 0
             assert len(polls) == 5
