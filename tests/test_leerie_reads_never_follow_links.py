@@ -594,7 +594,7 @@ def _raw_readers() -> dict[str, set[str]]:
             if base == "os":
                 return (f"os.{f.attr}" if f.attr in
                         {"walk", "fwalk", "listdir", "scandir"} else None)
-            if base in ("json", "tomllib") and f.attr == "load":
+            if base in ("json", "tomli") and f.attr == "load":
                 return f"{base}.load"
             if base == "ast":
                 return None

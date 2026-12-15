@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-import tomllib
+import tomli
 
 LINK_FIELDS = ("consumer_dir", "ecosystem", "package", "provider_repo",
                "provider_subdir")
@@ -180,7 +180,7 @@ def _consumer_dependency_names(consumer_root: Path, ecosystem: str,
             if m and not line.lstrip().startswith(("#", "-")):
                 names.add(m.group(1))
         try:
-            py = tomllib.loads(read("pyproject.toml"))
+            py = tomli.loads(read("pyproject.toml"))
         except ValueError:
             py = {}
         deps = list((py.get("project") or {}).get("dependencies") or [])
@@ -199,7 +199,7 @@ def _consumer_dependency_names(consumer_root: Path, ecosystem: str,
             names.add(m.group(1))
     elif ecosystem == "cargo":
         try:
-            ct = tomllib.loads(read("Cargo.toml"))
+            ct = tomli.loads(read("Cargo.toml"))
         except ValueError:
             ct = {}
         for sect in ("dependencies", "dev-dependencies",
@@ -229,9 +229,9 @@ def published_packages(root: Path, ecosystem: str, *,
             d = json.loads(text)
             name = d.get("name") if isinstance(d, dict) else None
         elif ecosystem in ("uv", "pip"):
-            name = (tomllib.loads(text).get("project") or {}).get("name")
+            name = (tomli.loads(text).get("project") or {}).get("name")
         elif ecosystem == "cargo":
-            name = (tomllib.loads(text).get("package") or {}).get("name")
+            name = (tomli.loads(text).get("package") or {}).get("name")
         elif ecosystem == "go":
             m = re.search(r"^module\s+(\S+)", text, re.M)
             name = m.group(1) if m else None
@@ -339,7 +339,7 @@ CRATES_IO_SOURCES = ("registry+https://github.com/rust-lang/crates.io-index",
 
 def _toml(read: Reader, path: Path) -> dict:
     try:
-        return tomllib.loads(_text(read, path))
+        return tomli.loads(_text(read, path))
     except ValueError:
         return {}
 

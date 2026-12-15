@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import tomli
 
 from tests.conftest import register_worker_transcript, transcript_path
 
@@ -370,13 +371,9 @@ class TestTomlValue:
         assert leerie._toml_value(v) == "'[{\"manager\":\"pip\"}]'"
 
     def test_round_trips_through_toml_parser(self, leerie):
-        try:
-            import tomllib
-        except ImportError:  # pragma: no cover
-            import tomli as tomllib
         v = '[{"manager":"pip","command":"pip install -r requirements.txt"}]'
         line = f"some_key = {leerie._toml_value(v)}\n"
-        assert tomllib.loads(line)["some_key"] == v
+        assert tomli.loads(line)["some_key"] == v
 
 # ---------------------------------------------------------------------------
 # Helpers shared by capture_repo_deps tests

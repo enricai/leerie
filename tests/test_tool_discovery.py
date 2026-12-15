@@ -15,26 +15,10 @@ import os
 from pathlib import Path
 
 import pytest
+import tomli
 
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, pytestmark as _landlock_mark, run)
-
-def _tools_toml(text: str) -> dict:
-    """The `[tools]` table of a tools file, read line by line (the file is
-    `"<name>" = "<version>"` lines; `tomllib` is not in Python 3.10)."""
-    out: dict = {}
-    section = None
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("["):
-            section = line.strip("[]")
-            out.setdefault(section, {})
-            continue
-        k, v = (x.strip().strip('"') for x in line.split("=", 1))
-        out[section][k] = v
-    return out
 
 
 async def _registry(*_a, **_k):
@@ -81,7 +65,7 @@ def test_tools_file_holds_registry_names_first_wins(leerie):
          {"tool": "zig", "version": ">=0.13", "evidence": "a range"}],
         REGISTRY)
     assert entries == {"go": "1.22.3", "uv": "latest"}
-    assert _tools_toml(leerie._mise_tools_toml(
+    assert tomli.loads(leerie._mise_tools_toml(
         {"go": "1.22.3", "uv": "0.9.1"})) == {
             "tools": {"go": "1.22.3", "uv": "0.9.1"}}
 
@@ -136,7 +120,7 @@ def test_discovery_asks_again_and_writes_only_known_tools(
     assert len(prompts) == 2 and "pyhton" in prompts[1]
     path = st.run_dir / leerie.MISE_TOOLS_NAME
     assert asked == ["python@3", "uv@latest"]
-    assert _tools_toml(path.read_text()) == {
+    assert tomli.loads(path.read_text()) == {
         "tools": {"python": "3.15.2", "uv": "0.9.1"}}
     assert os.environ["MISE_GLOBAL_CONFIG_FILE"] == str(path)
     prov = st.data["provision"]
@@ -165,7 +149,7 @@ def test_the_tools_file_holds_the_exact_version_mise_resolves(
     monkeypatch.setattr(leerie, "_mise_latest", _fake_latest(asked))
     asyncio.run(leerie._discover_tools(st, dict(leerie.DEFAULT_CAPS), {}, {}))
     text = (st.run_dir / leerie.MISE_TOOLS_NAME).read_text()
-    assert _tools_toml(text) == {"tools": {
+    assert tomli.loads(text) == {"tools": {
         "python": "3.15.2", "poetry": "2.1.4", "go": "1.22.3"}}
     assert asked == ["python@3", "poetry@latest", "go@1.22.3"]
     # The worker's answer is recorded as it stated it.

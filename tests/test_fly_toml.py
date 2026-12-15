@@ -1,32 +1,21 @@
 """Structural tests for fly.toml.
 
-Ensures the file is valid TOML (parseable by Python's tomllib / tomli),
+Ensures the file is valid TOML (parseable by `tomli`),
 declares the required keys, and enforces the zero-warm-pool requirement
 (min_machines_running = 0, no [[services]] stanza).
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-import pytest
+import tomli
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FLY_TOML = REPO_ROOT / "fly.toml"
 
 
 def _load_fly_toml() -> dict:
-    if sys.version_info >= (3, 11):
-        import tomllib
-        with FLY_TOML.open("rb") as f:
-            return tomllib.load(f)
-    else:
-        try:
-            import tomli  # type: ignore[import]
-            with FLY_TOML.open("rb") as f:
-                return tomli.load(f)
-        except ImportError:
-            pytest.skip("tomli not installed and Python < 3.11")
+    return tomli.loads(FLY_TOML.read_text(encoding="utf-8"))
 
 
 def test_fly_toml_exists():
