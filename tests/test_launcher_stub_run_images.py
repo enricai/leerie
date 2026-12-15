@@ -21,14 +21,11 @@ from pathlib import Path
 
 import pytest
 
-from tests.launcher_stub_run import (VERSION, images, make_world, run_argv,
+from tests.launcher_stub_run import (BASE, images, make_world, run_argv,
                                      run_to_end)
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
-
-BASE = f"leerie:{VERSION}"
-
 
 @pytest.fixture
 def host(tmp_path: Path, monkeypatch) -> Path:

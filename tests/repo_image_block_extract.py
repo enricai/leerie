@@ -9,6 +9,10 @@ deliberately not consolidated here.
 from __future__ import annotations
 
 import hashlib
+import subprocess
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def extract_block(text: str, start_marker: str, end_marker: str) -> str:
@@ -44,6 +48,11 @@ def fly_repo_hash(dockerfile: bytes, context_sha: str = EMPTY_CONTEXT_SHA
     `<Dockerfile sha256>:<context sha256>` (`_set_fly_per_repo_image`)."""
     df = hashlib.sha256(dockerfile).hexdigest()
     return hashlib.sha256(f"{df}:{context_sha}".encode()).hexdigest()[:12]
+# For a harness that runs the launcher's base-build block on an $IMAGE_TAG of
+# its own: what names that image and fills its build context, the launch's
+# own functions being `tests/test_base_image_keyed_by_inputs.py`'s subject.
+BASE_IMAGE_GIVEN = ('_base_image_choose() { :; }\n'
+                    '_base_image_context() { mkdir -p "$1"; }\n')
 NERDCTL_IMAGE_INSPECT_STUB = r'''
 # The build is recorded in a file, as an image store would hold it: the
 # launcher runs `nerdctl build` in a pipeline (its output through the
@@ -164,7 +173,7 @@ containerd-rootless-setuptool.sh() {
   exec "$@"
 }
 # _stub_worker_root_base <tag> — 0 when <tag> is the worker-root base
-# (`leerie-worker-root:<v>`, DESIGN §6 *A repository image costs its own
+# (`leerie-worker-root/<digest>:<v>`, DESIGN §6 *A repository image costs its own
 # additions*). It is there from the start, as on a host that built it for an
 # earlier repository image, unless `$STUB_NO_WORKER_ROOT_BASE` is 1: then
 # only once a build of leerie's rootbase/Dockerfile ran (`_stub_build_done`);
@@ -172,6 +181,7 @@ containerd-rootless-setuptool.sh() {
 _stub_worker_root_base() {
   case "$1" in
     leerie-worker-root:*|docker.io/library/leerie-worker-root:*) ;;
+    leerie-worker-root/*|docker.io/leerie-worker-root/*) ;;
     *) return 1 ;;
   esac
   if [ "${STUB_NO_WORKER_ROOT_BASE:-0}" = 1 ] && [ ! -e "$_STUB_BUILT.rootbase" ]; then
@@ -216,6 +226,28 @@ _stub_image_inspect() {
   esac
 }
 '''
+
+
+def base_image_functions(launcher: str) -> str:
+    """The launcher's base-image helpers, verbatim: `_BASE_IMAGE_INPUTS`,
+    `_base_image_digest`, `_base_image_context`, `_base_image_choose`, and
+    the key and locks it takes from them. They read `$LEERIE_REPO` and
+    scripts/dockerfile-frontend.sh's constants."""
+    return extract_block(launcher, "# The base image's inputs:",
+                         "# Resolve skip_repo_map preference.")
+
+
+def base_image_key(checkout: Path = REPO_ROOT) -> str:
+    """The input digest the launcher names its base image by, for the files
+    of `checkout`, as this host's user."""
+    r = subprocess.run(
+        ["bash", "-c", 'set -euo pipefail\nLEERIE_REPO="$1"\n'
+         '_leerie_host_dir=/nonexistent\n'
+         + (REPO_ROOT / "scripts" / "dockerfile-frontend.sh").read_text()
+         + base_image_functions((REPO_ROOT / "leerie").read_text())
+         + '\nprintf %s "$_base_image_key"', "x", str(checkout)],
+        capture_output=True, text=True, timeout=60, check=True)
+    return r.stdout
 
 
 def repo_build_functions(launcher: str) -> str:

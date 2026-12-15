@@ -147,6 +147,11 @@ SECTION6_TESTS: dict[str, list[str]] = {
     "Single owner per run dir": [
         "tests/test_state_per_run.py::test_state_lock_blocks_second_instance",
         "tests/test_state_per_run.py::test_state_lock_released_on_subprocess_exit"],
+    "What leerie keeps is keyed on what it was made from": [
+        "tests/test_base_image_keyed_by_inputs.py::test_two_releases_with_the_same_inputs_build_one_image",
+        "tests/test_kept_tree_survives_resume.py::test_another_leerie_keeps_the_install",
+        "tests/test_resolve_repo_image_tag.py::test_another_leerie_version_rebuilds_nothing",
+        "tests/test_install_format_version.py::test_the_way_leerie_installs_is_the_one_its_number_names"],
     "A launch runs only the leerie code it started with": [
         "tests/test_launch_runs_its_own_code.py::test_an_upgrade_under_a_running_run_does_not_reach_it",
         "tests/test_launch_runs_its_own_code.py::test_an_install_that_changed_version_stops_the_launch"],

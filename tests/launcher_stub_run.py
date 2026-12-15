@@ -23,8 +23,8 @@ The world answers every step of a launch, the image step too, so a test's
 verdict is about its subject and never about the host's BuildKit
 (docs/TESTING.md *A test's world is its own, not the host's*; #1254).
 `images.<namespace>` holds that namespace's images, one `name|size` line
-each; `make_world(images=, inuse=)` sets leerie's, by default this version's
-base alone. `images` and `image inspect`/`rm` read it. A build writes its
+each; `make_world(images=, inuse=)` sets leerie's, by default this
+checkout's base (`BASE`) alone. `images` and `image inspect`/`rm` read it. A build writes its
 result where BuildKit's worker does (the namespace the world's `buildctl`,
 conftest's BUILDCTL_STUB, names), and `pull` and `tag` move it on, so a world
 with no base builds one, moves it into leerie's namespace and runs on it.
@@ -66,11 +66,16 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from tests.conftest import BUILDCTL_STUB
+from tests.repo_image_block_extract import base_image_key
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
 VERSION = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json")
                      .read_text())["version"]
+# The base image this checkout's launch runs on, as a leerie of this version
+# builds it: named by what it is built from (DESIGN §6 *What leerie keeps is
+# keyed on what it was made from*).
+BASE = f"leerie/{base_image_key()}:{VERSION}"
 SLEEP = shutil.which("sleep") or "/bin/sleep"
 CAT = shutil.which("cat") or "/bin/cat"
 MV = shutil.which("mv") or "/bin/mv"
@@ -432,7 +437,7 @@ def _kernel(world: Path, bindir: Path, apparmor: str) -> None:
 
 
 def make_world(tmp_path: Path, *, apparmor: str = "current",
-               images: Iterable[str] = (f"leerie:{VERSION}",),
+               images: Iterable[str] = (BASE,),
                inuse: Iterable[str] = ()) -> dict:
     """A git repository with a `sub/` directory, a HOME with the Claude
     config the launcher stages, a state root, a stub `nerdctl` whose leerie

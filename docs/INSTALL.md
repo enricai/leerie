@@ -332,8 +332,8 @@ truth for run cost and structure.
   else `--dangerously-allow-uncapped` (DESIGN §6).
 - **"$HOME/.claude not found"** — run `claude --version` once first.
 - **Permission denied on `.leerie/`** — UID mismatch after copying the
-  image elsewhere; `nerdctl --namespace leerie image rm leerie:<version>`
-  and re-run.
+  image elsewhere; `nerdctl --namespace leerie image rm` the `leerie/…`
+  name that `nerdctl --namespace leerie images` lists, and re-run.
 - **Slow `npm install`/`vitest` on macOS** — confirm `--mount-type
   virtiofs`; see *bind-mount scope* above if a path appears empty.
 - **`gh: command not found` on push** — `~/.gitconfig`'s helper hard-codes

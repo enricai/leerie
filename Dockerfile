@@ -1,23 +1,25 @@
 # leerie container image — see docs/IMPLEMENTATION.md §0.5 "Container shape".
 #
-# Built locally on first `leerie` run; tagged `leerie:<VERSION>` so a leerie upgrade
-# rebuilds once and reuses layers thereafter.
+# Two stages (DESIGN §6 *What leerie keeps is keyed on what it was made from*):
 #
-# LOCAL MODE: the launcher mounts its launch's own copy of the install's code
-# at /opt/leerie-image:ro (never the install itself: DESIGN §6 *A launch runs
-# only the leerie code it started with*), shadowing the baked-in COPY layers.
-# Editing orchestrator/leerie.py on the host takes effect on the next launch
-# without an image rebuild, and never on a run already running.
+# `software` — everything but leerie's own code. LOCAL MODE builds this stage,
+# once per its inputs (`leerie/<input digest>:<version that built it>`), and
+# reuses it across leerie's releases and edits: the launcher mounts its
+# launch's own copy of the install's code at /opt/leerie-image:ro (never the
+# install itself: DESIGN §6 *A launch runs only the leerie code it started
+# with*). Its build context holds only `_BASE_IMAGE_INPUTS` (leerie), the
+# files that digest names, so a COPY here of any other file fails the local
+# build: add the file there.
 #
-# REGISTRY / FLY MODE: the COPY instructions below bake orchestrator/,
-# scripts/, prompts/, and .claude-plugin/ into /opt/leerie-image/ so the
-# image is self-contained without a bind-mount. An image rebuild IS required
-# after source changes.
+# The last stage, REGISTRY / FLY MODE — `software` with orchestrator/,
+# scripts/, prompts/, and .claude-plugin/ baked into /opt/leerie-image/, so
+# the image is self-contained without a bind-mount. An image rebuild IS
+# required after source changes.
 #
 # Lives at /opt/leerie-image/ (NOT /work/.leerie-image/) so the remote-seed
 # phase can `rm -rf /work` without clobbering the orchestrator code.
 
-FROM debian:13-slim
+FROM debian:13-slim AS software
 
 # Base tools leerie + claude -p + typical worker tasks need.
 # build-essential + dev libraries cover native-extension compilation:
@@ -355,16 +357,22 @@ ENV PATH=/opt/leerie-vendor/bin:/leerie-toolchains/mise/shims:/usr/local/share/m
 # backoff is the second line of defense, not the only one. The runtime floor
 # is deliberately NOT bumped to 219 — a resilience nicety must not hard-die a
 # valid older host CLI the way the --json-schema hard requirement does.
-# The install floor is now 2.1.289: on 2.1.280, --dangerously-force-strict-output
+# It was then raised to 2.1.289: on 2.1.280, --dangerously-force-strict-output
 # let leaked tool-call markup be decoded into a worker's string field and
 # emptied the rest of its answer (DESIGN §7 *Forcing constrained decoding*;
 # enforced for that flag only by MIN_CLAUDE_CLI_STRICT_OUTPUT).
+# This floor is also how leerie takes a newer CLI, and with it the model a
+# worker's alias names (an older CLI resolves `sonnet` or `opus` to an older
+# model): a local image is built again when its inputs change, never because
+# leerie was released, so raise it to move every host (DESIGN §6 *What leerie
+# keeps is keyed on what it was made from*). 2.1.346 is the CLI the local
+# images held when that became the rule.
 # Installs globally against the LTS Node — lands at
 # /usr/local/share/mise/installs/node/lts-current/lib/node_modules
 # with a bin link at .../bin/claude, linked into /opt/leerie-vendor/bin,
 # first on PATH (above), so `claude` is this install whatever version a
 # repository pins.
-RUN npm install -g '@anthropic-ai/claude-code@>=2.1.289' \
+RUN npm install -g '@anthropic-ai/claude-code@>=2.1.346' \
     && mkdir -p /opt/leerie-vendor/bin \
     && ln -s /usr/local/share/mise/installs/node/lts-current/bin/claude /opt/leerie-vendor/bin/claude \
     && test -x /opt/leerie-vendor/bin/claude
@@ -478,24 +486,17 @@ RUN chown -R leerie: /tmp/.cache \
     && chmod -R a+rwX /tmp/.cache \
     && chmod 1777 /tmp/.cache
 
-# Bake the orchestrator source into the image at /opt/leerie-image/ so the
-# image is self-contained on Fly.io Machines (no host bind mount available).
-# Lives OUTSIDE /work so the remote-seed phase can `rm -rf /work` without
-# clobbering the orchestrator code. Local runs mount the launch's copy of the
-# host leerie code at /opt/leerie-image:ro (see launcher) — same path inside the
-# container, so /opt/leerie-image/orchestrator/leerie.py works identically
-# in both modes. COPY runs as root; chown transfers ownership to leerie.
-COPY orchestrator/ /opt/leerie-image/orchestrator/
-COPY scripts/ /opt/leerie-image/scripts/
-COPY prompts/ /opt/leerie-image/prompts/
-COPY .claude-plugin/ /opt/leerie-image/.claude-plugin/
-RUN chown -R leerie:"${HOST_GID}" /opt/leerie-image
+# Where leerie's own code is: mounted there by a local launch, baked there by
+# the last stage. Outside /work so the remote-seed phase can `rm -rf /work`
+# without clobbering the orchestrator code.
+RUN mkdir -p /opt/leerie-image
+
 # The orchestrator's bytecode, for the scripts that import it: the hook runs
 # before every Bash call of every acting worker, and none of them can write
 # bytecode beside the read-only code (DESIGN §9 *A script that imports the
 # orchestrator never compiles it*). Empty here: the orchestrator fills it at
 # run time with its own interpreter (`_ensure_orchestrator_bytecode`). Beside
-# /opt/leerie-image, not in it, since a local run mounts its code over that.
+# /opt/leerie-image, not in it, since a local run mounts its code there.
 # Root-owned, never chowned to leerie here: rootless maps outer root to the
 # orchestrator's inner leerie, and leerie's image uid to nobody. The rootful
 # guard in container-entry.sh chowns it to leerie at run time.
@@ -521,3 +522,16 @@ RUN mkdir -p /work && chown leerie:"${HOST_GID}" /work
 WORKDIR /work
 
 ENTRYPOINT ["/opt/leerie-image/scripts/container-entry.sh"]
+
+# Bake the orchestrator source into the image at /opt/leerie-image/ so the
+# image is self-contained on Fly.io Machines (no host bind mount available):
+# the same path a local launch mounts its copy at, so
+# /opt/leerie-image/orchestrator/leerie.py works identically in both modes.
+# COPY runs as root; chown transfers ownership to leerie.
+FROM software
+ARG HOST_GID=20
+COPY orchestrator/ /opt/leerie-image/orchestrator/
+COPY scripts/ /opt/leerie-image/scripts/
+COPY prompts/ /opt/leerie-image/prompts/
+COPY .claude-plugin/ /opt/leerie-image/.claude-plugin/
+RUN chown -R leerie:"${HOST_GID}" /opt/leerie-image

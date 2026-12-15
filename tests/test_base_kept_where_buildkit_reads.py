@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
-from tests.repo_image_block_extract import (extract_block,
+from tests.repo_image_block_extract import (BASE_IMAGE_GIVEN, extract_block,
                                             repo_build_functions)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -139,6 +139,7 @@ def _run(tmp_path: Path) -> tuple[subprocess.CompletedProcess, list[str],
         + 'echo "default $LEERIE_DOCKERFILE_FRONTEND sha256:frontend" '
           '>> "$STORE"\n'
         + "_code_snapshot_done() { :; }\n"
+        + BASE_IMAGE_GIVEN
         + extract_block(text, "# --- build image if not present",
                         "# --- a repository image's build directory")
         + repo_build_functions(text)

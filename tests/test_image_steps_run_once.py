@@ -24,7 +24,7 @@ from pathlib import Path
 
 from tests.committed_tree import commit_tree
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
-from tests.repo_image_block_extract import extract_block
+from tests.repo_image_block_extract import BASE_IMAGE_GIVEN, extract_block
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 N = 5
@@ -187,7 +187,7 @@ def test_concurrent_launches_build_leeries_base_once(tmp_path):
             f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_build_lock="{tmp_path}/host/image-build.lock"\n'
             f'_leerie_host_dir="{tmp_path}/host"\n'
-            + extract_block(_launcher(), *BASE_BLOCK))
+            + BASE_IMAGE_GIVEN + extract_block(_launcher(), *BASE_BLOCK))
     procs = [_launch(tmp_path, body, {"LEERIE_REPO": str(tmp_path),
                                       "LEERIE_STATE_HOST_DIR": str(tmp_path)})
              for _ in range(N)]
@@ -401,7 +401,7 @@ def test_a_launch_with_its_base_present_does_not_wait_for_another_tags_build(
               f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
               f'_leerie_image_build_lock="{tmp_path}/host/image-build.A.lock"\n'
               f'_leerie_host_dir="{tmp_path}/host"\n'
-              + extract_block(_launcher(), *BASE_BLOCK) + '\necho DONE\n')
+              + BASE_IMAGE_GIVEN + extract_block(_launcher(), *BASE_BLOCK) + '\necho DONE\n')
     script = ("set -euo pipefail\n" + LOG_SH_SOURCE + FRONTEND_SH_SOURCE
               + BUILDCTL_STUB + 'remote_log() { echo "$*" >&2; }\n'
               + slow + a_body)
@@ -488,7 +488,7 @@ def _base_body(tmp_path: Path) -> str:
             f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_build_lock="{tmp_path}/host/image-build.lock"\n'
             f'_leerie_host_dir="{tmp_path}/host"\n'
-            + extract_block(_launcher(), *BASE_BLOCK) + '\necho DONE\n')
+            + BASE_IMAGE_GIVEN + extract_block(_launcher(), *BASE_BLOCK) + '\necho DONE\n')
 
 
 def test_a_base_build_whose_frontend_is_present_never_waits_on_the_image_lock(

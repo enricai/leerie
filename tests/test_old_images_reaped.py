@@ -10,9 +10,10 @@ images at 4.76 and 5.9 GB each) and nothing ever removed one.
 The real launcher runs in `tests/launcher_stub_run.py`'s world, whose stub
 `nerdctl` keeps an image store and whose `image rm` refuses each name listed
 in `inuse`, as containerd refuses an image a container uses. Each launch takes
-a shared hold on its version's file under `<host dir>/image-holds/` before its
-first image check and keeps it to its end; a reaper removes a version's images only while it holds that
-version's file exclusively. Here the test itself plays the other launch,
+a shared hold on the file of the version its base was built by, under
+`<host dir>/image-holds/`, before its first image check and keeps it to its
+end; a reaper removes a version's images only while it holds that version's
+file exclusively. Here the test itself plays the other launch,
 taking the hold a launch of another version, or a newer launch's reaper,
 would take, so each side of the window is exercised deterministically."""
 from __future__ import annotations
@@ -29,7 +30,7 @@ import pytest
 
 from tests.conftest import FRONTEND_SH_SOURCE
 from tests.launcher_stub_run import VERSION as CUR
-from tests.launcher_stub_run import (images, launch, make_world, reap,
+from tests.launcher_stub_run import (BASE, images, launch, make_world, reap,
                                      run_argv)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -40,18 +41,21 @@ pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
 _FAIL_STUB = "#!/bin/bash\nexit 1\n"
 
 OWN_OLD = [  # images of leerie's own, of versions older than any release
-    "leerie:0.0.1", "leerie:0.0.2",
+    # `leerie:<v>`: a base from before bases were named by their inputs.
+    "leerie:0.0.1", "leerie/0123456789ab:0.0.2",
     "leerie-repo/acme-web-0123456789ab:0.0.1",
     "leerie-repo/acme-web-0123456789ab:0.0.2",
 ]
 OWN_KEPT = [
-    f"leerie:{CUR}", f"leerie-repo/acme-web-0123456789ab:{CUR}",
+    BASE, f"leerie:{CUR}", f"leerie-repo/acme-web-0123456789ab:{CUR}",
     "leerie:999.0.0",               # a newer version than this launch's
     "leerie:dev",                   # not a version: never older
 ]
 FOREIGN = [
     "postgres:0.0.1", "registry.fly.io/acme:0.0.1", "leerie-other:0.0.1",
     "acme/leerie:0.0.1", "leerie-repo:0.0.1", "<none>:<none>",
+    # An operator's, under a name of leerie's: no input digest follows it.
+    "leerie/app:0.0.1", "docker.io/leerie/0123456789abc:0.0.1",
 ]
 
 
@@ -132,7 +136,7 @@ def test_older_versions_unused_images_are_removed_and_nothing_else(tmp_path):
         assert f"{n} ({i + 1}.5GB)" in out, out
     calls = _calls(w)
     first_inspect = next(i for i, c in enumerate(calls)
-                         if c == f"--namespace leerie image inspect leerie:{CUR}")
+                         if c == f"--namespace leerie image inspect {BASE}")
     listing = calls.index(
         "--namespace leerie images --format {{.Repository}}:{{.Tag}}|{{.Size}}")
     assert listing < first_inspect, calls
@@ -144,23 +148,23 @@ def test_an_image_a_container_uses_is_kept_and_the_launch_runs(tmp_path):
     launch runs. Falsified: the refusal made fatal (the launch exited 1
     before its container)."""
     used = "leerie-repo/acme-web-0123456789ab:0.0.1"
-    w = _world(tmp_path, OWN_OLD + [f"leerie:{CUR}"], inuse=[used])
+    w = _world(tmp_path, OWN_OLD + [BASE], inuse=[used])
     rc, out = _run(w, ["--no-push", "a task"])
     assert rc == 0, out
     assert run_argv(w), out
-    assert sorted(images(w)) == sorted([used, f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted([used, BASE])
     assert f"kept images of older leerie versions a container still uses: {used}" in out, out
 
 
 def test_a_failing_image_rm_is_tolerated(tmp_path):
     """Any refusal, not only a container's: every image stays and the
     launch still runs."""
-    w = _world(tmp_path, OWN_OLD + [f"leerie:{CUR}"])
+    w = _world(tmp_path, OWN_OLD + [BASE])
     rc, out = _run(w, ["--no-push", "a task"],
                    env={"STUB_RM_FAIL": "something else"})
     assert rc == 0, out
     assert run_argv(w), out
-    assert sorted(images(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted(OWN_OLD + [BASE])
     assert "removed images" not in out, out
 
 
@@ -169,7 +173,7 @@ def test_a_version_another_launch_holds_is_left_alone(tmp_path):
     this launch removes 0.0.2's images and none of 0.0.1's, not even asking.
     Falsified: the reaper's `try` lock's refusal ignored (0.0.1's images
     removed)."""
-    w = _world(tmp_path, OWN_OLD + [f"leerie:{CUR}"])
+    w = _world(tmp_path, OWN_OLD + [BASE])
     fd = _hold(_holds(w) / "0.0.1.lock", fcntl.LOCK_SH)
     try:
         rc, out = _run(w, ["--no-push", "a task"])
@@ -177,7 +181,7 @@ def test_a_version_another_launch_holds_is_left_alone(tmp_path):
         os.close(fd)
     assert rc == 0, out
     held = [n for n in OWN_OLD if n.endswith(":0.0.1")]
-    assert sorted(images(w)) == sorted(held + [f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted(held + [BASE])
     assert not [c for c in _rms(w) if c.endswith(":0.0.1")], _rms(w)
     assert "kept leerie 0.0.1's images: a launch of leerie 0.0.1 is using them" in out, out
 
@@ -192,7 +196,7 @@ def test_a_launch_told_another_host_dir_removes_no_held_version(tmp_path):
     and nothing is made under the directory it was given. Falsified: the
     launcher reading `LEERIE_HOST_DIR` again (it reaped from the given
     directory's empty `image-holds/` and removed 0.0.1's images)."""
-    w = _world(tmp_path, OWN_OLD + [f"leerie:{CUR}"])
+    w = _world(tmp_path, OWN_OLD + [BASE])
     bench = w["world"] / "bench-host"
     fd = _hold(_holds(w) / "0.0.1.lock", fcntl.LOCK_SH)
     try:
@@ -202,7 +206,7 @@ def test_a_launch_told_another_host_dir_removes_no_held_version(tmp_path):
         os.close(fd)
     assert rc == 1, out
     assert "LEERIE_HOST_DIR is not a setting" in out, out
-    assert sorted(images(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted(OWN_OLD + [BASE])
     assert not _rms(w), _calls(w)
     assert not [c for c in _calls(w) if " image" in f" {c}"], _calls(w)
     assert not bench.exists()
@@ -212,12 +216,12 @@ def test_a_launch_told_another_host_dir_removes_no_held_version(tmp_path):
 def test_a_launch_waits_for_a_removal_of_its_versions_images(tmp_path):
     """The window, from the launch's side: a newer launch's reaper holds this
     version's file exclusively (the test) and removes this version's base
-    while it does. This launch makes no image call until the reaper lets go,
-    then finds the base gone and builds it, and runs on it: it never checked
+    while it does. This launch checks no image until the reaper lets go,
+    then reads what there is again, finds the base gone and builds it, and runs on it: it never checked
     an image that was then removed under it. Falsified: the launch's shared
     hold removed (its image check ran while the reaper held the file, found
     the base, and its container would run on a removed image)."""
-    w = _world(tmp_path, [f"leerie:{CUR}"])
+    w = _world(tmp_path, [BASE])
     fd = _hold(_holds(w) / f"{CUR}.lock", fcntl.LOCK_EX)
     marker = "--test-- the reaper lets go"
 
@@ -226,7 +230,7 @@ def test_a_launch_waits_for_a_removal_of_its_versions_images(tmp_path):
             _wait_for(lambda: f"waiting for another launch's removal of leerie {CUR}'s images"
                       in log.read_text(errors="replace") or p.poll() is not None)
             assert p.poll() is None, log.read_text(errors="replace")
-            assert not [c for c in _calls(w) if " image" in f" {c}"], _calls(w)
+            assert not [c for c in _calls(w) if " image " in f" {c}"], _calls(w)
             (w["world"] / "images.leerie").write_text("")
             with open(w["world"] / "nerdctl.calls", "a") as f:
                 f.write(marker + "\n")
@@ -238,11 +242,46 @@ def test_a_launch_waits_for_a_removal_of_its_versions_images(tmp_path):
     calls = _calls(w)
     assert marker in calls, calls
     before = calls[:calls.index(marker)]
-    assert not [c for c in before if " image" in f" {c}"], calls
+    assert not [c for c in before if " image " in f" {c}"], calls
     after = calls[calls.index(marker):]
     assert sum(c.startswith("--namespace leerie build ") for c in after) == 1, calls
-    assert images(w) == [f"leerie:{CUR}"], calls
-    assert f"leerie:{CUR}" in run_argv(w)
+    assert images(w) == [BASE], calls
+    assert BASE in run_argv(w)
+
+
+def test_a_release_with_the_same_inputs_runs_on_the_image_it_finds(tmp_path):
+    """#1258: the host has this launch's base, built by an older leerie. The
+    launch builds nothing, runs on that image, holds the version that built
+    it until it ends (not its own), and removes only what is older than that
+    version: the image it runs on and that version's repository images stay.
+    Falsified: the base named by the launch's version (it builds); the hold
+    taken on the launch's version (0.0.5 is free to remove while it runs)."""
+    key = BASE.split("/")[1].split(":")[0]
+    base, repo = f"leerie/{key}:0.0.5", "leerie-repo/0123456789ab:0.0.5"
+    w = _world(tmp_path, OWN_OLD + [base, repo])
+    seen = {}
+
+    def probe(p, log):
+        _wait_for(lambda: bool(run_argv(w)) or p.poll() is not None)
+        assert p.poll() is None, log.read_text(errors="replace")
+        for v in ("0.0.5", CUR):
+            path = _holds(w) / f"{v}.lock"
+            if not path.exists():
+                seen[v] = False
+                continue
+            fd = os.open(path, os.O_RDWR)
+            try:
+                seen[v] = not _try_ex(fd)
+            finally:
+                os.close(fd)
+
+    rc, out = _run(w, ["--no-push", "a task"],
+                   env={"STUB_RUN_SECONDS": "3"}, before=probe)
+    assert rc == 0, out
+    assert base in run_argv(w)
+    assert not [c for c in _calls(w) if " build " in f" {c} "], _calls(w)
+    assert sorted(images(w)) == sorted([base, repo])
+    assert seen == {"0.0.5": True, CUR: False}
 
 
 def test_a_launch_holds_its_version_until_it_ends(tmp_path):
@@ -251,7 +290,7 @@ def test_a_launch_holds_its_version_until_it_ends(tmp_path):
     launcher has exited (its EXIT trap lets the hold go, so no holder
     outlives the launch). Falsified: the shared hold removed (taken at
     once); the EXIT traps' release removed (still held after the exit)."""
-    w = _world(tmp_path, [f"leerie:{CUR}"])
+    w = _world(tmp_path, [BASE])
     path = _holds(w) / f"{CUR}.lock"
     seen = {}
 
@@ -288,17 +327,17 @@ def _try_ex(fd: int) -> bool:
 
 def test_a_fly_launch_reaps_nothing_and_holds_nothing(tmp_path):
     """`--runtime fly`: the launch reaches the base image check (so it is
-    past where a local launch reaps) and lists, removes and holds nothing.
+    past where a local launch reaps) and removes and holds nothing.
     Falsified: the block's `RUNTIME=local` guard removed (the old images
     were removed)."""
-    w = _world(tmp_path, OWN_OLD + [f"leerie:{CUR}"])
+    w = _world(tmp_path, OWN_OLD + [BASE])
     _run(w, ["--runtime", "fly", "--no-push", "a task"],
          env={"LEERIE_FLY_APP": "acme"})
     calls = _calls(w)
-    assert f"--namespace leerie image inspect leerie:{CUR}" in calls, calls
-    assert not [c for c in calls if " images " in f" {c} "], calls
+    assert f"--namespace leerie image inspect {BASE}" in calls, calls
+    assert not [c for c in calls if "{{.Size}}" in c], calls  # the reaper's
     assert not _rms(w), calls
-    assert sorted(images(w)) == sorted(OWN_OLD + [f"leerie:{CUR}"])
+    assert sorted(images(w)) == sorted(OWN_OLD + [BASE])
     assert not _holds(w).exists()
 
 
@@ -381,10 +420,13 @@ nerdctl() {
 }
 '''
 
-WORKER_OLD = ["leerie:0.0.1", "docker.io/library/leerie:0.0.2"]
+WORKER_OLD = ["leerie:0.0.1", "docker.io/library/leerie:0.0.2",
+              "leerie/0123456789ab:0.0.1",
+              "docker.io/leerie-worker-root/0123456789ab:0.0.2"]
 WORKER_KEPT = [f"leerie:{W_CUR}", "leerie:999.0.0", "leerie:dev",
                "docker/dockerfile:1", "postgres:0.0.1", "acme/leerie:0.0.1",
-               "<none>:<none>"]
+               "<none>:<none>", "leerie/app:0.0.1",
+               "docker.io/leerie/app:0.0.1", "leerie-worker-root/app:0.0.1"]
 LEERIE_NS = ["leerie:0.0.1", "leerie-repo/acme-web-0123456789ab:0.0.1"]
 
 
@@ -500,8 +542,8 @@ def test_a_held_versions_base_copy_stays(tmp_path):
     finally:
         os.close(fd)
     assert r.returncode == 0, r.stderr[-3000:]
-    assert sorted(_ns_store(w, "default")) == sorted(
-        ["leerie:0.0.1"] + WORKER_KEPT)
+    held = [n for n in WORKER_OLD if n.endswith(":0.0.1")]
+    assert sorted(_ns_store(w, "default")) == sorted(held + WORKER_KEPT)
     assert "kept leerie 0.0.1's images: a launch of leerie 0.0.1 is using them" in r.stderr
 
 
@@ -585,7 +627,9 @@ def test_a_slow_base_copy_removal_holds_no_lock_another_launch_waits_on(
     removed = [l for l in err.splitlines()
                if l.startswith("removed images of older leerie versions: ")]
     assert removed == ["removed images of older leerie versions: "
-                       "leerie:0.0.1 in default (1.4GB)"], err[-2000:]
+                       "leerie:0.0.1 in default (1.4GB), "
+                       "leerie/0123456789ab:0.0.1 in default (3.4GB)"], \
+        err[-2000:]
     assert "a container still uses" not in err, err[-2000:]
     assert sorted(_ns_store(w, "default")) == sorted(WORKER_KEPT)
     assert sorted(_ns_store(w, "leerie")) == sorted(LEERIE_NS)

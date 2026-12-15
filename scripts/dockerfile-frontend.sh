@@ -365,49 +365,64 @@ _leerie_version_older() {
   return 1
 }
 
+# _leerie_base_named <name> <repository> — returns 0 when <name>
+# (`<repository>:<tag>`, as `nerdctl images` lists it) is a base of leerie's
+# under <repository>: `<repository>/<input digest>:<v>`, the digest exactly the
+# 12 hex characters the launcher names it by (_base_image_digest), or
+# `<repository>:<v>` from a leerie before #1258; with or without the
+# `docker.io/` (`docker.io/library/` for the second) nerdctl may show. Any
+# other name under `<repository>/` is the operator's, never leerie's.
+_leerie_base_named() {
+  local _h='[0-9a-f]'
+  _h="$_h$_h$_h$_h"
+  _h="$_h$_h$_h"
+  # shellcheck disable=SC2254  # the digest is matched as the pattern it is
+  case "${1%:*}" in
+    "$2"|"docker.io/library/$2") return 0 ;;
+    "$2"/$_h|"docker.io/$2"/$_h) return 0 ;;
+  esac
+  return 1
+}
+
 # _leerie_own_image <name> — returns 0 when <name> (`<repository>:<tag>`,
 # as `nerdctl images` lists it) is one leerie makes in $LEERIE_IMAGE_NS: its
-# base `leerie:<v>` or a repository image `leerie-repo/…:<v>`, with or
+# base (_leerie_base_named) or a repository image `leerie-repo/…:<v>`, with or
 # without the `docker.io/` nerdctl may show.
 _leerie_own_image() {
   case "${1%:*}" in
-    leerie|docker.io/library/leerie|leerie-repo/?*|docker.io/leerie-repo/?*) return 0 ;;
+    leerie-repo/?*|docker.io/leerie-repo/?*) return 0 ;;
   esac
-  return 1
+  _leerie_base_named "$1" leerie
 }
 
 # _leerie_own_base <name> — returns 0 when <name> (`<repository>:<tag>`) is
-# leerie's base, `leerie:<v>`, or its worker-root base,
-# `leerie-worker-root:<v>`, with or without the `docker.io/library/`
-# nerdctl may show: the only names leerie puts in a namespace BuildKit's
-# workers read (ensure_base_in_worker_ns, ensure_worker_root_base).
+# leerie's base or its worker-root base (`leerie-worker-root`), as
+# _leerie_base_named reads a name: the only names leerie puts in a namespace
+# BuildKit's workers read (ensure_base_in_worker_ns, ensure_worker_root_base),
+# which the operator's own images share.
 _leerie_own_base() {
-  case "${1%:*}" in
-    leerie|docker.io/library/leerie) return 0 ;;
-    leerie-worker-root|docker.io/library/leerie-worker-root) return 0 ;;
-  esac
-  return 1
+  _leerie_base_named "$1" leerie || _leerie_base_named "$1" leerie-worker-root
 }
 
 # leerie_reap_old_images <hold dir> [worker] — removes every image of
-# leerie's own whose tag is a version older than $LEERIE_VERSION
-# (_leerie_version_older), and nothing else (DESIGN §6 *An image no launch
-# can use any more is removed by leerie*). Without `worker`, from
-# $LEERIE_IMAGE_NS, the names _leerie_own_image accepts; with it, from each
-# namespace in $LEERIE_BUILDKIT_WORKER_NS (set by leerie_buildkit_resolve,
-# which this never calls) but $LEERIE_IMAGE_NS, the base's copies and its
-# worker-root bases only
-# (_leerie_own_base). A version's images are removed only while this launch
-# holds <hold dir>/<version>.lock exclusively, taken without waiting
-# (leerie_lock … try): a launch of that version holds it shared from before
-# its first image check to its end, and its images are then left alone.
-# Under the hold each name listed is looked up again (`nerdctl image
-# inspect`): one another launch's reaper removed since the listing is
-# neither removed nor kept. `nerdctl image rm`, never forced: containerd
-# refuses an image a container uses, and a refusal keeps the image. Logs each name removed with the size
-# `nerdctl images` lists, each kept, and each version a launch holds.
-# Returns 0 always: a listing that fails leaves that namespace's images for
-# a later launch. Needs remote_log.
+# leerie's own whose tag is a version older than that of the base this launch
+# runs on, $IMAGE_TAG's (_leerie_version_older), and nothing else (DESIGN §6
+# *An image no launch can use any more is removed by leerie*). Without
+# `worker`, from $LEERIE_IMAGE_NS, the names _leerie_own_image accepts; with
+# it, from each namespace in $LEERIE_BUILDKIT_WORKER_NS (set by
+# leerie_buildkit_resolve, which this never calls) but $LEERIE_IMAGE_NS, the
+# base's copies and its worker-root bases only (_leerie_own_base). A
+# version's images are removed only while this launch holds <hold
+# dir>/<version>.lock exclusively, taken without waiting (leerie_lock … try):
+# a launch of that version holds it shared from before its first image check
+# to its end, and its images are then left alone. Under the hold each name
+# listed is looked up again (`nerdctl image inspect`): one another launch's
+# reaper removed since the listing is neither removed nor kept. `nerdctl
+# image rm`, never forced: containerd refuses an image a container uses, and
+# a refusal keeps the image. Logs each name removed with the size `nerdctl
+# images` lists, each kept, and each version a launch holds. Returns 0
+# always: a listing that fails leaves that namespace's images for a later
+# launch. Needs remote_log.
 leerie_reap_old_images() {
   local _dir="${1:-}" _where="${2:-}" _nss _ns _out _n _size _t _e
   local _tags="" _cands="" _removed="" _kept=""
@@ -427,7 +442,7 @@ leerie_reap_old_images() {
       else
         _leerie_own_image "$_n" || continue
       fi
-      _leerie_version_older "${_n##*:}" "$LEERIE_VERSION" || continue
+      _leerie_version_older "${_n##*:}" "${IMAGE_TAG##*:}" || continue
       _cands="$_cands$_ns|$_n|$_size
 "
       case " $_tags " in *" ${_n##*:} "*) ;; *) _tags="$_tags ${_n##*:}" ;; esac

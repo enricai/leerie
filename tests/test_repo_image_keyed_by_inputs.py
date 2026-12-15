@@ -113,17 +113,16 @@ def test_the_base_image_id_changes_the_tag(tmp_path: Path):
     assert one != two and one == again, (one, two, again)
 
 
-def test_the_layout_and_the_version_change_the_tag(tmp_path: Path):
-    """Through the launcher's own `_repo_image_key`: REPO_IMAGE_LAYOUT and
-    leerie's version are inputs."""
+def test_the_layout_changes_the_key_and_the_version_does_not(tmp_path: Path):
+    """Through the launcher's own `_repo_image_key`: REPO_IMAGE_LAYOUT is an
+    input, leerie's version is not (#1258)."""
     def key(layout: str, version: str) -> str:
         r = T._run(f'REPO_IMAGE_LAYOUT={layout}\nLEERIE_VERSION={version}\n'
                    'echo "K=$(_repo_image_key dfsha ctxsha sha256:b)"')
         assert r.returncode == 0, r.stderr
         return r.stdout.strip().removeprefix("K=")
-    keys = {key("l1", "1.0.0"), key("l2", "1.0.0"), key("l1", "1.0.1")}
-    assert len(keys) == 3, keys
-    assert key("l1", "1.0.0") == key("l1", "1.0.0")
+    assert key("l1", "1.0.0") == key("l1", "1.0.1")
+    assert key("l1", "1.0.0") != key("l2", "1.0.0")
 
 
 def test_the_name_is_the_digest_of_the_record_it_is_checked_against(
@@ -145,7 +144,7 @@ def test_the_name_is_the_digest_of_the_record_it_is_checked_against(
         rec = tmp_path / "host" / "image-records" / key
         inputs = rec.read_text().split()[0]
         assert T.hashlib.sha256(inputs.encode()).hexdigest()[:12] == key
-        assert inputs.split(":")[0] == "0.99.test"
+        assert inputs.split(":")[0] == T.LAYOUT
         seen.add(key)
     assert len(seen) == 4, seen
 
