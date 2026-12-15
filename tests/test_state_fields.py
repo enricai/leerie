@@ -20,12 +20,6 @@ import ast
 import re
 from pathlib import Path
 
-import pytest
-
-# A repo-wide guard: `pytest -m repo_guard` runs it before every change
-# (CLAUDE.md *Testing*).
-pytestmark = pytest.mark.repo_guard
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
 IMPL_MD = REPO_ROOT / "docs" / "IMPLEMENTATION.md"
@@ -236,8 +230,11 @@ def test_state_init_branch_walk_is_not_vacuous(leerie):
 
 def test_state_fields_matches_spec_table(leerie):
     """STATE_FIELDS and the IMPLEMENTATION.md field table must list the
-    same names. Symmetric: catches drift in either direction."""
+    same names, each once. Symmetric: catches drift in either direction."""
     code = set(leerie.STATE_FIELDS)
+    assert len(code) == len(leerie.STATE_FIELDS), (
+        f"STATE_FIELDS contains duplicates: "
+        f"{sorted(f for f in code if leerie.STATE_FIELDS.count(f) > 1)}")
     spec = _spec_fields()
 
     missing_from_spec = code - spec
@@ -264,16 +261,6 @@ def test_every_st_data_write_is_declared(leerie):
         f"leerie.py writes state keys that are not in STATE_FIELDS: "
         f"{sorted(undeclared)}. Add them to STATE_FIELDS and to the "
         f"IMPLEMENTATION.md §8 field table in the same change."
-    )
-
-
-def test_state_fields_has_no_duplicates(leerie):
-    """STATE_FIELDS is a tuple, so a stray duplicate would not be caught
-    by the set-equality test above. Check explicitly."""
-    fields = leerie.STATE_FIELDS
-    assert len(fields) == len(set(fields)), (
-        f"STATE_FIELDS contains duplicates: "
-        f"{sorted(f for f in fields if fields.count(f) > 1)}"
     )
 
 

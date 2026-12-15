@@ -20,12 +20,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
-# A repo-wide guard: `pytest -m repo_guard` runs it before every change
-# (CLAUDE.md *Testing*).
-pytestmark = pytest.mark.repo_guard
-
 TESTS_DIR = Path(__file__).resolve().parent
 CONFTEST = TESTS_DIR / "conftest.py"
 

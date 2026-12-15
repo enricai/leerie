@@ -279,7 +279,6 @@ def test_a_missing_input_is_no_key(tmp_path):
     assert "requirements.txt" in r.stderr
 
 
-@pytest.mark.repo_guard
 def test_every_file_the_dockerfile_copies_is_an_input():
     """The converse of the key: a file the image is built from that
     LEERIE_SOURCE_PATHS lacks would fail every remote build."""

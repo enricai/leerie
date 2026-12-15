@@ -126,7 +126,6 @@ def _runs_on(event: str) -> set[str]:
             if re.search(rf"^  {event}:", p.read_text(), re.M)}
 
 
-@pytest.mark.repo_guard
 def test_no_run_on_main_is_cancelled_by_a_later_push():
     on_push = _runs_on("push")
     assert {"test.yml", "syntax.yml", "shellcheck.yml",

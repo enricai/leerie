@@ -104,7 +104,6 @@ def test_minitems_survives_at_one_but_is_clamped_above(leerie):
     assert props["b"]["minItems"] == 1
 
 
-@pytest.mark.repo_guard
 def test_every_real_schema_survives_the_transform(leerie):
     """All 23 shipped schemas come out clean under the transform's own rules.
 
@@ -183,7 +182,6 @@ def test_every_object_shape_is_hardened(leerie, node, why):
     assert n.get("additionalProperties") is False, f"unhardened: {why}"
 
 
-@pytest.mark.repo_guard
 def test_no_schema_has_an_unhardened_object_shape(leerie):
     """The whole-corpus form of the test above, using an *independent*
     object-detection rule rather than re-reading `_strictify_schema`'s own.
@@ -609,7 +607,6 @@ def test_a_bad_score_cannot_clear_the_fit_threshold(leerie):
     assert bogus < threshold, "an uninterpretable score cleared the fit gate"
 
 
-@pytest.mark.repo_guard
 def test_every_documented_range_guard_is_wired(leerie):
     """Source-coupling: the helper is inert if a call site reads the raw value
     again. There are exactly three numeric bounds in `SCHEMAS`, and the docs
@@ -659,7 +656,6 @@ _RECHECKED_BOUNDS = {
 }
 
 
-@pytest.mark.repo_guard
 def test_every_numeric_bound_is_rechecked_in_python(leerie):
     """Anti-drift: strict mode strips every `minimum`/`maximum`, so each one
     in `SCHEMAS` is named here with the Python that re-checks it. A new bound
@@ -729,7 +725,6 @@ def test_recipe_timeout_rejects_a_negative_but_keeps_a_sane_value(leerie):
     assert leerie._recipe_timeout_s({"timeout_s": 3000, "command": ["x"]}, 100) == default
 
 
-@pytest.mark.repo_guard
 def test_no_recipe_timeout_consumer_bypasses_the_guard(leerie):
     """The guard is worthless if any consumer still reads the raw field.
 

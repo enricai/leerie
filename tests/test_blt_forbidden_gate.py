@@ -51,7 +51,6 @@ def _is_shell_list(node: ast.AST) -> bool:
             and b.value.startswith("-") and "c" in b.value[1:])
 
 
-@pytest.mark.repo_guard
 def test_no_shell_launch_outside_the_gate():
     tree = _tree()
     owner = _enclosing(tree)
@@ -208,7 +207,6 @@ def _repo_command_launches_outside_the_gate(tree: ast.Module
     return bad
 
 
-@pytest.mark.repo_guard
 def test_no_repo_command_launch_outside_the_gate():
     """Every process leerie starts either has a literal argv led by a
     program leerie chose, or an argv bound from `_blt_shell_argv` in the
@@ -222,7 +220,6 @@ def test_no_repo_command_launch_outside_the_gate():
         f"command the task forbids (DESIGN §9): {bad}")
 
 
-@pytest.mark.repo_guard
 def test_the_exempt_list_names_live_launchers():
     """The converse: an EXEMPT entry whose function no longer launches
     anything is a stale hole a new launcher could hide behind."""
@@ -266,7 +263,6 @@ def _empty(node: ast.AST | None) -> bool:
         isinstance(node, ast.Constant) and not node.value)
 
 
-@pytest.mark.repo_guard
 def test_every_gate_call_carries_the_task_forbidden_list():
     tree = _tree()
     gate = call_sites(tree, "_blt_shell_argv")

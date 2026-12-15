@@ -20,14 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, os.path.dirname(__file__))
 from test_redrive_test_id_diff_refresh import _git  # noqa: E402
-
-# A repo-wide guard: `pytest -m repo_guard` runs it before every change
-# (CLAUDE.md *Testing*).
-pytestmark = pytest.mark.repo_guard
 
 SRC = Path(__file__).resolve().parent.parent / "orchestrator" / "leerie.py"
 # Wrappers whose positional args after the first are git's argv.

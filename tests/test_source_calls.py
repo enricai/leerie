@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 from tests.source_calls import (
-    assigned_to, call_at, call_offsets, code_only, has_code, if_testing,
-    raises)
+    assigned_to, call_at, call_offsets, has_code, if_testing, raises)
+from tests.source_strip import without_text
 
 LEERIE_PY = Path(__file__).resolve().parent.parent / "orchestrator/leerie.py"
 
@@ -115,8 +115,8 @@ def test_leeries_own_source_reads_the_same_text_and_tree() -> None:
                 held[called.id].add(offset(awaited.get(n, n)))
     for name, offsets in held.items():
         assert offsets and call_offsets(src, name) == sorted(offsets), name
-    whole = code_only(src)
+    whole = without_text(src)
     for fn in tree.body:
         if isinstance(fn, ast.FunctionDef) and fn.lineno % 20 == 0:
             a, b = starts[fn.lineno - 1], starts[fn.end_lineno]
-            assert code_only(src[a:b]) == whole[a:b], fn.name
+            assert without_text(src[a:b]) == whole[a:b], fn.name

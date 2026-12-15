@@ -352,7 +352,6 @@ _MODE_REPAIRS = {"_add_dir_bits_beneath", "_own_private_dir",
 _SHUTIL_METADATA = {"copy", "copy2", "copytree", "copystat", "copymode"}
 
 
-@pytest.mark.repo_guard
 def test_leerie_changes_no_mode_of_what_it_makes():
     """No mode change outside the repairs, no `shutil` copy that ends in one,
     and no git command that writes a config key by key. Falsified: any site

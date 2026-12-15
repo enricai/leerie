@@ -115,7 +115,6 @@ def _raw_state_path_interpolations(src: str) -> list[str]:
     return offenders
 
 
-@pytest.mark.repo_guard
 def test_operator_messages_use_the_helper(leerie):
     """The sweep: no operator message may interpolate a raw run-dir path."""
     src = (REPO_ROOT / "orchestrator" / "leerie.py").read_text()

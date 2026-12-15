@@ -154,7 +154,6 @@ def _stand_ins(paths: list[Path], rule: re.Pattern = _STAND_IN) -> list[str]:
                      and s.lstrip().startswith("LEERIE_LAUNCHER_CWD=$(pwd -P)"))]
 
 
-@pytest.mark.repo_guard
 def test_no_host_file_works_out_a_stand_in_for_a_workspace_fact() -> None:
     """The class: no `${USER_REPO:-$PWD}`-style fallback in either direction,
     no `$(pwd)` or `$PWD` outside the launcher's prologue, no bare
@@ -163,7 +162,6 @@ def test_no_host_file_works_out_a_stand_in_for_a_workspace_fact() -> None:
     assert _stand_ins(_host_files()) == []
 
 
-@pytest.mark.repo_guard
 def test_no_script_puts_a_default_for_a_workspace_fact() -> None:
     """The half of the class that holds off the host too, where a script may
     read its own working directory: the scripts of the container and of a
@@ -242,7 +240,6 @@ def _py_stand_ins(src: str) -> tuple[int, list[int]]:
     return n, sorted(hits)
 
 
-@pytest.mark.repo_guard
 def test_no_python_reader_puts_a_stand_in_for_a_workspace_fact() -> None:
     """The same class in the Python that reads these facts: `log()`'s label
     had a `?` and a flat run.json's entry an alias `repo` (#1289)."""
@@ -266,7 +263,6 @@ def test_the_python_rule_catches_a_stand_in() -> None:
         'os.environ.get("HOME") or "/"\n') == (6, [2, 3, 4, 5])
 
 
-@pytest.mark.repo_guard
 def test_the_log_label_is_resolved_in_one_place() -> None:
     """Assigned only where the launcher resolves the workspace (its two
     adjacent lines there), so no seam is handed one."""

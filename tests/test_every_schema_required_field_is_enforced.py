@@ -26,11 +26,8 @@ import tests.claude_cli_stub as cli_stub
 from tests.claude_cli_stub import ClaudeCliStub, run_claude_p
 from tests.conftest import HAS_JSONSCHEMA
 
-# A repo-wide guard (`pytest -m repo_guard`, CLAUDE.md *Testing*), over
-# every worker schema.
-pytestmark = [pytest.mark.skipif(
-    not HAS_JSONSCHEMA, reason="the CLI stub validates with jsonschema"),
-    pytest.mark.repo_guard]
+pytestmark = pytest.mark.skipif(
+    not HAS_JSONSCHEMA, reason="the CLI stub validates with jsonschema")
 
 IMPLEMENTATION_MD = (Path(__file__).resolve().parent.parent / "docs"
                      / "IMPLEMENTATION.md")

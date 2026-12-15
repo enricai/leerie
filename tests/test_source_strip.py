@@ -148,7 +148,13 @@ def test_shell_stripper_leaves_a_parameter_expansion_alone():
 # Single owner
 # ===========================================================================
 
-def _definers() -> list[str]:
+def _strippers() -> set[str]:
+    """The owner's public functions: the names no other file may define."""
+    return {n.name for n in ast.parse(OWNER.read_text()).body
+            if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")}
+
+
+def _definers(strippers: set[str]) -> list[str]:
     """Test files defining their own stripper instead of importing one."""
     out = []
     for path in sorted((REPO_ROOT / "tests").glob("*.py")):
@@ -166,8 +172,7 @@ def _definers() -> list[str]:
             continue
         for node in ast.walk(tree):
             if (isinstance(node, ast.FunctionDef)
-                    and node.name.lstrip("_") in
-                    ("code_only", "strip_comments", "shell_code_only")):
+                    and node.name.lstrip("_") in strippers):
                 out.append(f"{path.name}:{node.lineno}:{node.name}")
     return out
 
@@ -176,7 +181,9 @@ def test_no_test_file_defines_its_own_stripper():
     """Two copies of a RULE drift the way two copies of a list do, and this
     rule's drift is invisible: a broken copy returns the unstripped input and
     every assertion built on it passes."""
-    offenders = _definers()
+    strippers = _strippers()
+    assert "code_only" in strippers, strippers
+    offenders = _definers(strippers)
     assert not offenders, (
         "import from tests.source_strip instead:\n  " + "\n  ".join(offenders))
 
@@ -199,4 +206,4 @@ def test_the_scan_can_find_a_definition(tmp_path, monkeypatch):
     monkeypatch.setattr("tests.test_source_strip.REPO_ROOT", tmp_path)
     monkeypatch.setattr("tests.test_source_strip.OWNER",
                         tmp_path / "tests" / "source_strip.py")
-    assert _definers() == ["test_x.py:1:_code_only"]
+    assert _definers({"code_only"}) == ["test_x.py:1:_code_only"]
