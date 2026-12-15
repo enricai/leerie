@@ -37691,10 +37691,23 @@ Three properties keep work off the loop as correct as it was on it:
   changed on the loop, after the work. A removal that a later holder could
   race keeps its entry until the removal ends, so a new holder waits for it
   rather than building where it is being deleted.
-- **A save is one save at a time.** Off the loop, a function may write the
-  run's state while a coroutine does; each save writes the whole state
-  through one temporary file, so saves are serialised by a lock, and two
-  never share the file.
+- **The run's state is the loop's.** A save reads the whole state, key by
+  key, and a coroutine reads any part of it between two awaits; a thread that
+  adds one key meanwhile ends either with "changed size during iteration", or
+  persists half a change (#1273: a delivery read died in the save of a
+  sibling's call, while another call's answers were being kept). A lock
+  around the save protects the file, never the state: what changes it does
+  not hold the lock. So the state is changed, and saved, only on the loop's
+  thread, where a change and its save are one turn nothing interleaves.
+  Work off the loop computes, and hands the change back: the function that
+  makes it runs on the loop (`_on_loop`, the mirror of `_off_loop`) while the
+  thread waits for it, with every read the change is decided on inside it.
+  The loop is always there to run it, since the caller waits for its thread,
+  cancelled or not, and nothing the loop runs waits for one. And off the
+  loop the state is only read, at any moment of the loop's changes: a dict of
+  it is walked over a copy taken in one step, never over a live view. A
+  second test reads the same call graph for both, following an object of the
+  state through names, arguments and closures.
 
 And what is read again is read once: history over a commit cannot change, so
 the re-drive's ownership reading keeps, per repository and commit, the

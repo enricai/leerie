@@ -19,6 +19,7 @@ import ast
 import asyncio
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -406,6 +407,39 @@ def test_an_event_the_append_never_reached_is_appended_by_the_next_save(
     assert evs[1]["outcome"] == "interrupted" and evs[1]["begin"] == 1
 
 
+def test_a_stop_while_a_decided_round_ends_leaves_it_decided(
+        leerie, tmp_path, monkeypatch):
+    """The round's verdict is in before its end commit is read, off the loop:
+    a sibling's failure cancels that read, and the marker still goes, so the
+    resume does not undo a decided round (#707)."""
+    st = _state(leerie, tmp_path / "root")
+    n = leerie._consume_redrive(st, "s1")
+    leerie._mark_redrive_in_flight(st, "s1", "blocked", "a", n, "blocked")
+    st.data["subtask_status"] = {"s1": "complete"}
+    reading, go = threading.Event(), threading.Event()
+
+    def branch_sha(_st, _sid):
+        reading.set()
+        assert go.wait(10)
+        return "b"
+    monkeypatch.setattr(leerie, "_subtask_branch_sha", branch_sha)
+
+    async def main() -> None:
+        task = asyncio.ensure_future(leerie._end_redrive_in_flight(st, "s1"))
+        assert await leerie._off_loop(reading.wait, 10)
+        task.cancel()
+        await asyncio.sleep(0)
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    asyncio.run(main())
+    disk = json.loads(st.path.read_text())
+    assert "redrive_in_flight" not in disk and "round_charges" not in disk
+    assert [(e["event"], e.get("outcome"), e.get("end_sha"))
+            for e in _events(st.run_dir)] == [
+        ("begin", None, None), ("end", "kept", "")]
+
+
 def test_a_round_run_again_under_its_label_is_a_new_attempt(leerie, tmp_path):
     """A round a crash cut off runs again under the same label (its counter
     handed back): two attempts, each `end` naming its own `begin`."""
@@ -418,7 +452,7 @@ def test_a_round_run_again_under_its_label_is_a_new_attempt(leerie, tmp_path):
     assert n2 == n
     leerie._mark_redrive_in_flight(st2, "s1", "blocked", "a", n2, "blocked")
     st2.data["subtask_status"] = {"s1": "complete"}
-    leerie._clear_redrive_in_flight(st2, "s1")
+    leerie._clear_redrive_in_flight(st2, "s1", "b")
     evs = _saved(st2)
     rid = "blocked re-drive s1 round 1"
     assert [(e["event"], e["round"], e["seq"], e.get("begin")) for e in evs] == [

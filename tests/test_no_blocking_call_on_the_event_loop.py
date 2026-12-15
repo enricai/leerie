@@ -162,6 +162,8 @@ class _CallGraph:
                     grew = True
         return [(d.name, call.lineno, ast.unparse(call.func))
                 for d in self.defs if isinstance(d, ast.AsyncFunctionDef)
+                or any(getattr(x, "id", None) == "_on_loop"
+                       for x in d.decorator_list)
                 for call, k, t in ev[d] if self._waits(k, t, waiting)]
 
 
@@ -224,6 +226,10 @@ def test_one_way_off_the_loop(leerie):
      "    fcntl.flock(fd, fcntl.LOCK_UN)\n", []),
     ("async def c(fd):\n    fcntl.flock(fd, fcntl.LOCK_EX)\n",
      [("c", 2, "fcntl.flock")]),
+    # What work off the loop hands back to it runs there.
+    ("@_on_loop\ndef p():\n    time.sleep(1)\n"
+     "def w():\n    p()\n"
+     "async def c():\n    await _off_loop(w)\n", [("p", 3, "time.sleep")]),
     # A thread of its own is off the loop.
     ("def rm():\n    shutil.rmtree('x')\n"
      "async def c():\n    threading.Thread(target=rm).start()\n", []),

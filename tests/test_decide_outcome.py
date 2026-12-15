@@ -129,11 +129,14 @@ def test_an_unmeasured_held_out_set_is_not_done(leerie, st):
 
 
 def test_decide_outcome_is_the_only_writer_of_outcome():
+    # A write belongs to the outermost function it is in: the decider's own
+    # `_on_loop` step is the decider (DESIGN §14 *The run's state is the
+    # loop's*).
     tree = ast.parse(LEERIE_PY.read_text())
+    outermost = [n for top in tree.body
+                 for n in (top.body if isinstance(top, ast.ClassDef) else [top])]
     writers = set()
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
+    for fn in outermost:
         for node in ast.walk(fn):
             if (isinstance(node, ast.Subscript)
                     and isinstance(node.ctx, ast.Store)
@@ -141,7 +144,7 @@ def test_decide_outcome_is_the_only_writer_of_outcome():
                     and node.slice.value == "outcome"
                     and isinstance(node.value, ast.Attribute)
                     and node.value.attr == "data"):
-                writers.add(fn.name)
+                writers.add(getattr(fn, "name", f"line {fn.lineno}"))
     assert writers == {"_decide_outcome"}
 
 

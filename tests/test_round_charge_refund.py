@@ -377,8 +377,7 @@ def _settle(leerie, env, st, *, resume: bool, clear: bool = True):
         if clear:
             # What `phase_execute`'s `settle_one` does once the attempt
             # returns: its completeness re-drive is decided.
-            leerie._clear_redrive_in_flight(st, env["sid"])
-            st.save()
+            await leerie._end_redrive_in_flight(st, env["sid"])
         return res
     return asyncio.run(go())
 
@@ -426,6 +425,32 @@ def test_a_completeness_round_killed_once_is_handed_back_and_rerun(
     assert st2.data["redrive_rounds"][sid] == 1
     assert not st2.data.get("round_charges")
     st2.release_lock()
+
+
+def test_what_a_completeness_redrive_runs_is_its_rounds(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    """The round opens in the coroutine whose work it is (`_ROUND`): opened
+    off the loop, its scope stayed in the thread's context and its ledger
+    `end` listed no command (DESIGN §14 *Nothing waits on the event loop's
+    thread*, *The round ledger*)."""
+    ctl, _log, _reviews = _completeness(leerie, env, monkeypatch, tmp_path)
+    ctl["kill"] = False
+    run = leerie._run_implementer
+
+    async def implementer(*a, **k):
+        leerie._round_note({"what": "ran", "label": "pytest -q", "rc": 0})
+        return await run(*a, **k)
+    monkeypatch.setattr(leerie, "_run_implementer", implementer)
+    st, sid = env["st"], env["sid"]
+    assert _settle(leerie, env, st, resume=False)["status"] == "complete"
+    evs = [json.loads(ln) for ln in
+           (st.run_dir / "rounds.ndjson").read_text().splitlines()]
+    ends = [e for e in evs if e["event"] == "end"]
+    assert [(e["round"], e["outcome"]) for e in ends] == [
+        (f"completeness re-drive {sid} round 1", "kept")]
+    # The first attempt's command is no round's; the re-drive's is this one's.
+    assert [c["label"] for c in ends[0]["commands"]] == ["pytest -q"]
+    st.release_lock()
 
 
 def test_a_completeness_round_killed_every_time_ends(

@@ -284,8 +284,9 @@ the rest of the family stay denied.
   `State.save()` writes a temp file then `os.replace()`s it for atomicity. The orchestrator runs on a single asyncio
   event loop: coroutines only interleave at `await` points and never inside
   a `st.data[k] = v; st.save()` pair. A function run off the loop
-  (`_off_loop`) may save beside a coroutine, so the save itself holds
-  `State._save_lock`.
+  (`_off_loop`) only reads state, walking a dict of it over a copy
+  (`list(d.items())`); it changes it in an `@_on_loop` function, which the
+  loop runs. Enforced by `tests/test_run_state_is_the_loops.py` (DESIGN §14).
 - **Nothing waits on the event loop's thread.** A coroutine reaches a child
   process run to its end, a sleep, a blocking lock or a directory walk,
   copy or removal only through `_off_loop` (or the async spawn path), never

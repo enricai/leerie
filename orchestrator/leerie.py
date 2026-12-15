@@ -79,7 +79,7 @@ from collections.abc import (AsyncIterator, Awaitable, Callable, Collection,
                              Sequence)
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import NamedTuple, NoReturn, TextIO, TypeVar
+from typing import NamedTuple, NoReturn, ParamSpec, TextIO, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # tenacity is imported lazily inside claude_p() (its sole use site), not at
@@ -10876,7 +10876,7 @@ def _format_pr_end_state_section(state: dict) -> str:
     records = _dict("unconverged_subtasks")
     unconverged = {s: (records.get(s) if isinstance(records.get(s), dict)
                        else {})
-                   for s, v in statuses.items() if v == "unconverged"}
+                   for s, v in list(statuses.items()) if v == "unconverged"}
     if state.get("outcome") == "unconverged":
         lines += ["This PR is a draft: the run did not finish its work.", ""]
         reasons = state.get("outcome_reasons")
@@ -10969,7 +10969,7 @@ def _format_pr_end_state_section(state: dict) -> str:
 
     lines = []
     register = _dict("risk_register")
-    for sid, entries in register.items():
+    for sid, entries in list(register.items()):
         for e in entries if isinstance(entries, list) else []:
             if (isinstance(e, dict)
                     and e.get("kind") == "integration_content_loss"):
@@ -14938,6 +14938,37 @@ def resolve_heal_success_threshold(repo_root: Path,
 
 
 _T = TypeVar("_T")
+_P = ParamSpec("_P")
+
+# The loop that owns the run's state, named by `_off_loop` for the thread it
+# starts: where an `@_on_loop` function runs. Unset, nothing is off the loop.
+_STATE_LOOP: contextvars.ContextVar[asyncio.AbstractEventLoop | None] = (
+    contextvars.ContextVar("_STATE_LOOP", default=None))
+
+
+def _on_loop(fn: Callable[_P, _T]) -> Callable[_P, _T]:
+    """`fn` always runs on the loop's thread: called from work off it, the
+    loop runs it while the thread waits, and its result or exception is the
+    caller's. The one way work off the loop changes the run's state (DESIGN
+    §14 *Nothing waits on the event loop's thread*). `fn` never waits, and
+    a context variable it sets is not the caller's."""
+    @functools.wraps(fn)
+    def owned(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        loop = _STATE_LOOP.get()
+        # No error where no loop runs, as `get_running_loop` would raise.
+        if loop is None or asyncio._get_running_loop() is loop:
+            return fn(*args, **kwargs)
+        done: concurrent.futures.Future[_T] = concurrent.futures.Future()
+
+        def turn() -> None:
+            try:
+                done.set_result(fn(*args, **kwargs))
+            except BaseException as e:  # `die()` too: the caller's to raise
+                done.set_exception(e)
+
+        loop.call_soon_threadsafe(turn)
+        return done.result()
+    return owned
 
 
 def _off_loop_label(fn: Callable[..., object], args: tuple) -> str:
@@ -14971,6 +15002,10 @@ async def _off_loop(fn: Callable[..., _T], /, *args: object,
 
     def run() -> _T:
         work["thread"] = threading.current_thread()
+        # The outermost loop owns the state: one `asyncio.run` in a thread
+        # starts is not it.
+        if _STATE_LOOP.get() is None:
+            _STATE_LOOP.set(loop)
         return fn(*args, **kwargs)
 
     _OFF_LOOP_WORK[id(work)] = work
@@ -16411,7 +16446,14 @@ def _repo_record(data: dict, alias: str | None = None) -> dict:
     *Per-repo state*)."""
     if not _multi_repo():
         return data
-    return data.setdefault("repos", {}).setdefault(alias or _repo_alias(), {})
+    alias = alias or _repo_alias()
+    rec = (data.get("repos") or {}).get(alias)
+    return _repo_record_made(data, alias) if rec is None else rec
+
+
+@_on_loop
+def _repo_record_made(data: dict, alias: str) -> dict:
+    return data.setdefault("repos", {}).setdefault(alias, {})
 
 
 def _repo_holders(data: object) -> list[tuple[str | None, dict]]:
@@ -17411,8 +17453,14 @@ def _ensure_run_repo(st: "State") -> Path:
     a crash left behind are removed (creation holds the run's flock, so
     none is live; round 17 L2). Raises RunRepoError; the callers die()."""
     repo = _run_repo_path(Path(st.run_dir))
-    record = _repo_record(st.data)
-    if record.get("run_repo"):
+
+    @_on_loop
+    def made() -> Path:
+        _repo_record(st.data)["run_repo"] = repo.name
+        st.save()
+        return repo
+
+    if _repo_record(st.data).get("run_repo"):
         why = _run_repo_unusable(st, repo)
         if why:
             raise RunRepoError(
@@ -17432,9 +17480,7 @@ def _ensure_run_repo(st: "State") -> Path:
                 f"recorded repository ({why}); leerie will not delete it — "
                 "move it aside to start the run's repository afresh")
         _take_settings(repo, fresh=False)
-        record["run_repo"] = repo.name
-        st.save()
-        return repo
+        return made()
     user = Path(st.repo_root).resolve()
     fmt = _object_format(user)
     with _scratch_beside(repo) as tmp:
@@ -17444,9 +17490,7 @@ def _ensure_run_repo(st: "State") -> Path:
         _refresh_run_repo_base(st, tmp)
         os.rename(tmp, repo)
         _take_settings(repo, fresh=True)
-    record["run_repo"] = repo.name
-    st.save()
-    return repo
+    return made()
 
 
 async def _ensure_run_repo_or_die(st: "State") -> Path:
@@ -35771,7 +35815,7 @@ def _verdict_projection(data: dict) -> dict[str, dict]:
         task("no_work",
              "no_work" if data.get("no_work_required") else "work_required",
              {"reasons": {str(k): _verdict_text(v)
-                          for k, v in reasons.items()}}
+                          for k, v in list(reasons.items())}}
              if isinstance(reasons, dict) and reasons else {})
     # An entry with no verdict yet is no verdict: never an event.
     return {k: v for k, v in out.items() if v["verdict"] is not None}
@@ -42707,16 +42751,15 @@ class State:
     replaced, so the lock fd stays valid for the process lifetime.
 
     No async-side lock: coroutines interleave only at `await` points,
-    which never fall inside a `st.data[k] = v; st.save()` pair. A function
-    run off the loop (`_off_loop`) may save beside a coroutine, so the save
-    itself is serialised by `_save_lock`.
+    which never fall inside a `st.data[k] = v; st.save()` pair, and a
+    function run off the loop (`_off_loop`) changes and saves it only on the
+    loop (`_on_loop`; DESIGN §14 *Nothing waits on the event loop's
+    thread*).
 
     Per-run scope: every State instance is anchored at
     `leerie_root / "runs" / run_id / state.json`. Two State instances
     with different run_ids share no on-disk state. See DESIGN.md §6
     and §10."""
-
-    _save_lock = threading.Lock()
 
     # What the verdict ledger holds and how many events it has, seeded from
     # it on this process's first save (`_record_verdict_transitions`).
@@ -42779,11 +42822,13 @@ class State:
         self.config_root: Path = value
 
     @property
+    @_on_loop
     def repos(self) -> dict:
         """`st.data["repos"]`: {alias: {root, working_branch,
         pr_base_branch, base_sha}}, one entry per repository."""
         return self.data.setdefault("repos", {})
 
+    @_on_loop
     def repo_entry(self, alias: str | None = None) -> dict:
         alias = alias or _repo_alias()
         e = self.repos.setdefault(alias, {})
@@ -42797,6 +42842,7 @@ class State:
         *Per-repo state*): held only there, never flat."""
         return _repo_field(self.data, key, alias)
 
+    @_on_loop
     def repo_set(self, key: str, value: str,
                  alias: str | None = None) -> None:
         self.repo_entry(alias)[key] = value
@@ -42868,6 +42914,7 @@ class State:
             return True
         return False
 
+    @_on_loop
     def save(self) -> None:
         """Atomic write via temp-file rename.
 
@@ -42891,31 +42938,27 @@ class State:
         patches the `os` module's `replace` attribute afterward does not
         affect what `Path.replace()` actually calls — only Python 3.12's
         rewritten pathlib looks it up dynamically. Calling `os.replace()`
-        explicitly keeps the ENOSPC-catch behavior version-independent.
+        explicitly keeps the ENOSPC-catch behavior version-independent."""
+        tmp = self.path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(self.data, indent=2))
+            # Atomic on POSIX; best-effort on Windows.
+            os.replace(tmp, self.path)
+        except OSError as e:
+            if e.errno in _OUT_OF_SPACE_ERRNOS:
+                raise DiskLowSpace(
+                    f"State.save() failed: {os.strerror(e.errno)} writing "
+                    f"{self.path}"
+                ) from e
+            raise
+        # Every verdict this save persists is an event in the ledger,
+        # here and nowhere else (DESIGN §14 *The verdict ledger*); then
+        # the round events it carries (DESIGN §14 *The round ledger*),
+        # which the verdict events name.
+        _record_verdict_transitions(self)
+        _flush_round_events(self)
 
-        One save at a time: a function run off the loop may save while a
-        coroutine does, and both write the one temporary file (DESIGN §14
-        *Nothing waits on the event loop's thread*)."""
-        with self._save_lock:
-            tmp = self.path.with_suffix(".tmp")
-            try:
-                tmp.write_text(json.dumps(self.data, indent=2))
-                # Atomic on POSIX; best-effort on Windows.
-                os.replace(tmp, self.path)
-            except OSError as e:
-                if e.errno in _OUT_OF_SPACE_ERRNOS:
-                    raise DiskLowSpace(
-                        f"State.save() failed: {os.strerror(e.errno)} writing "
-                        f"{self.path}"
-                    ) from e
-                raise
-            # Every verdict this save persists is an event in the ledger,
-            # here and nowhere else (DESIGN §14 *The verdict ledger*); then
-            # the round events it carries (DESIGN §14 *The round ledger*),
-            # which the verdict events name.
-            _record_verdict_transitions(self)
-            _flush_round_events(self)
-
+    @_on_loop
     def bump_workers(self, caps: dict) -> None:
         self.data["worker_count"] = self.data.get("worker_count", 0) + 1
         count = self.data["worker_count"]
@@ -42926,6 +42969,7 @@ class State:
                 "State saved; re-run with resume after raising --max-workers."
             )
 
+    @_on_loop
     def add_telemetry(self, envelope: dict) -> None:
         """Accumulate run-weight signals from a worker envelope. On a
         subscription the dollar figure is not billed, but it and the token
@@ -45374,7 +45418,7 @@ def _sweep_enumerate_cached(tree: "str | Path | Mapping[str, str]",
                             rev: str = "HEAD") -> dict:
     tree = _sweep_tree(tree, sweep)
     key = (str(tree), rev, json.dumps(
-        {k: v for k, v in sweep.items() if k != "part"}, sort_keys=True))
+        {k: v for k, v in list(sweep.items()) if k != "part"}, sort_keys=True))
     if cache is not None and key in cache:
         return cache[key]
     got = _sweep_enumerate(tree, sweep, rev)
@@ -45396,7 +45440,7 @@ def _sweep_derived(out: list, got: dict, sweep: dict, text: str,
     by_file: dict[str, list[dict]] = {}
     for inst in got["instances"]:
         by_file.setdefault(inst["file"], []).append(inst)
-    spec = {k: v for k, v in sweep.items() if k != "part"}
+    spec = {k: v for k, v in list(sweep.items()) if k != "part"}
     made: list[int] = []
     for f in sorted(by_file):
         insts = by_file[f]
@@ -46555,18 +46599,24 @@ def _settle_scope_reading(st: State) -> None:
     # sweep's instances are items*), appended after the classifier's.
     items, site_rec = _derive_site_sweep_items(
         st.data.get("required_items") or [], scope, _planning_sweep_tree(st))
+
+    @_on_loop
+    def settle() -> None:
+        if site_rec:
+            st.data["required_items"] = items
+            st.data["sweeps"] = [r for r in st.data.get("sweeps") or []
+                                 if "site_id" not in r] + site_rec
+        st.data["scope_reading"] = rec
+        st.save()
+
     if site_rec:
-        st.data["required_items"] = items
-        st.data["sweeps"] = [r for r in st.data.get("sweeps") or []
-                             if "site_id" not in r] + site_rec
         for r in site_rec:
             log(f"  sweep on site {r['site_id']} ({r['pattern']}): "
                 f"{r['instances']} instance(s) in {r['files']} file(s) — "
                 f"{len(r['derived'])} derived item(s)"
                 + (f"; enumeration failed: {r['error']}" if r["error"]
                    else ""))
-    st.data["scope_reading"] = rec
-    st.save()
+    settle()
 
 
 def _defer_questions(st: State, pending: list[dict]) -> None:
@@ -53938,13 +53988,13 @@ def _build_predecessor_graph(
     and surface as preconditions in `plan.json` instead.
     """
     providers: dict[str, list[str]] = {}
-    for sid, s in subtasks.items():
+    for sid, s in list(subtasks.items()):
         for cap in s.get("provides", []):
             providers.setdefault(cap, []).append(sid)
 
     preds: dict[str, set[str]] = {sid: set() for sid in subtasks}
     edge_sources: dict[tuple[str, str], str] = {}
-    for sid, s in subtasks.items():
+    for sid, s in list(subtasks.items()):
         for dep in s.get("depends_on", []):
             if dep in subtasks:
                 preds[sid].add(dep)
@@ -54526,7 +54576,7 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
         # subtask that did not converge is reported, not a veto*). Otherwise
         # it still vetoes: a run that left work unfinished is never
         # `no_work`, and otherwise nothing read what it was for.
-        unconverged = sorted(s for s, v in statuses.items()
+        unconverged = sorted(s for s, v in list(statuses.items())
                              if v == "unconverged")
         if unconverged:
             reasons.append(f"{len(unconverged)} subtask(s) unconverged: "
@@ -54754,18 +54804,24 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
         outcome = "no_work"
     else:
         outcome = "done"
-    st.data["outcome"] = outcome
-    st.data["outcome_reasons"] = reasons
-    # This decision read every held-out case the operator accepted so far
-    # (DESIGN §8 *An operator accepts a held-out case the task does not
-    # require*).
-    for _alias, holder in _acceptance_holders(st.data):
-        acc = holder.get("acceptance")
-        for s_ in (acc.get("sets") or []) if isinstance(acc, dict) else []:
-            rec = s_.get("operator_accepted") if isinstance(s_, dict) else None
-            if isinstance(rec, dict):
-                rec.pop("pending", None)
-    st.save()
+
+    @_on_loop
+    def decided() -> None:
+        st.data["outcome"] = outcome
+        st.data["outcome_reasons"] = reasons
+        # This decision read every held-out case the operator accepted so
+        # far (DESIGN §8 *An operator accepts a held-out case the task does
+        # not require*).
+        for _alias, holder in _acceptance_holders(st.data):
+            acc = holder.get("acceptance")
+            for s_ in (acc.get("sets") or []) if isinstance(acc, dict) else []:
+                rec = (s_.get("operator_accepted") if isinstance(s_, dict)
+                       else None)
+                if isinstance(rec, dict):
+                    rec.pop("pending", None)
+        st.save()
+
+    decided()
     if outcome == "done":
         # The task's settled bar, when it has none yet (DESIGN §8 *Done is a
         # fixed bar per task, not re-sampled each run*).
@@ -54822,19 +54878,30 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
                      "status=ready with zero subtasks"))
     for domain, basis in no_work_map.items():
         log(f"  {domain}: no work (basis: {basis!r})")
-    if reset_plan_state:
+
+    @_on_loop
+    def unplanned() -> None:
         st.data["waves"] = []
         st.data["subtask_status"] = {}
+
+    if reset_plan_state:
+        unplanned()
     # Nothing to push either way; whether that is "no work" or unfinished
     # work is the decider's call, not this path's (DESIGN §6).
     outcome = _decide_outcome(st, any_commits=False)
-    st.data["no_work_required"] = outcome == "no_work"
-    st.data["no_work_reasons"] = dict(no_work_map)
-    st.data["finished_at"] = now()
-    st.data["current_phase"] = (
-        f"{_NOTHING_TO_PUSH_PHASE} no work required" if outcome == "no_work"
-        else f"{_NOTHING_TO_PUSH_PHASE} {outcome}, nothing to push")
-    st.save()
+
+    @_on_loop
+    def finished() -> None:
+        st.data["no_work_required"] = outcome == "no_work"
+        st.data["no_work_reasons"] = dict(no_work_map)
+        st.data["finished_at"] = now()
+        st.data["current_phase"] = (
+            f"{_NOTHING_TO_PUSH_PHASE} no work required"
+            if outcome == "no_work"
+            else f"{_NOTHING_TO_PUSH_PHASE} {outcome}, nothing to push")
+        st.save()
+
+    finished()
     # Reap the judgment worktree. This path reaches neither `cleanup.sh` (see
     # the docstring) nor `_cleanup_on_abnormal_exit` — it returns normally, so
     # `abnormal` stays False and main()'s finally-block never fires. That was
@@ -54846,7 +54913,7 @@ def _finish_no_work_run(st: State, no_work_map: dict[str, str],
     # it terminates *during* planning.
     recorded = (st.data.get("planning_worktrees") or {} if _multi_repo()
                 else {_repo_alias(): st.data.get("planning_worktree")})
-    for alias, _wt in recorded.items():
+    for alias, _wt in list(recorded.items()):
         if not (_wt and os.path.isdir(_wt)):
             continue
         try:
@@ -54982,7 +55049,7 @@ def _repo_dependency_graph(
     """{repo: repos it depends on}: every edge of the predecessor graph whose
     two subtasks differ in repository (DESIGN §6 *The workspace*)."""
     graph: dict[str, set[str]] = {
-        _subtask_repo(s): set() for s in subtasks.values()}
+        _subtask_repo(s): set() for s in list(subtasks.values())}
     for sid, deps in preds.items():
         consumer = _subtask_repo(subtasks[sid])
         graph[consumer].update(
@@ -55248,6 +55315,7 @@ def check_budget_feasibility(st: State, caps: dict,
     )
 
 
+@_on_loop
 def _repair_prescribed_commands(plans: list[dict], prescribed: dict,
                                reserved_ids: frozenset[str] = frozenset()
                                ) -> str | None:
@@ -62246,7 +62314,7 @@ def _unlinked_shipping_pairs(st: "State") -> list[list[str]]:
                  else shipping) if branches.get(consumer) != "-" else "")
         keys = [tree, "-"] if tree else list(by_sha)
         provs = sorted({p for k in keys
-                        for ps in (by_sha.get(k) or {}).values()
+                        for ps in list((by_sha.get(k) or {}).values())
                         for p in ps})
         out += [[p, consumer] for p in provs]
     return out
@@ -63589,10 +63657,10 @@ def _test_ledger(st: "State") -> dict[str, dict[str, bool]]:
     if not isinstance(led, dict):
         return {}
     if not any(isinstance(v, dict) and isinstance(v.get("tree"), str)
-               for v in led.values()):
+               for v in list(led.values())):
         return led
     by_tree: dict[str, dict[str, bool]] = {}
-    for f, e in led.items():
+    for f, e in list(led.items()):
         if isinstance(e, dict) and isinstance(e.get("tree"), str):
             by_tree.setdefault(e["tree"], {})[f] = bool(e.get("passed"))
     return by_tree
@@ -64360,6 +64428,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     return results
 
 
+@_on_loop
 def _replace_gaps(st: "State", source: str, new: Iterable[dict] = (), *,
                   match: Callable[[dict], bool] | None = None,
                   save: str = "on_change", raise_on_save: bool = False,
@@ -68204,7 +68273,8 @@ def _with_ci_env(env: dict[str, str] | None,
     entry) keeps the run's value."""
     if not ci_env:
         return env
-    own = {k: v for k, v in (env or {}).items() if os.environ.get(k) != v}
+    own = {k: v for k, v in list((env or {}).items())
+           if os.environ.get(k) != v}
     return {**os.environ, **ci_env, **own}
 
 
@@ -70958,7 +71028,7 @@ def _acceptance_counted_files(set_: dict) -> set[str] | None:
     counted = scope.get("counted_cases")
     if not isinstance(counted, dict):
         return set()
-    return {rel for rel, ids in counted.items() if ids}
+    return {rel for rel, ids in list(counted.items()) if ids}
 
 
 def _acceptance_file_has_work(set_: dict, rel: str,
@@ -73019,7 +73089,7 @@ def _delivery_part_spans(node: object) -> Iterator[dict]:
     if isinstance(node, dict):
         if isinstance(node.get("path"), str):
             yield node
-        for v in node.values():
+        for v in list(node.values()):
             if isinstance(v, (dict, list)):
                 yield from _delivery_part_spans(v)
     elif isinstance(node, list):
@@ -74151,7 +74221,7 @@ def _delivery_norm_item(item: object) -> dict:
         # from the text: the positional index is authoritative, and
         # echoing a contradicting number into the judge payload
         # invites misaligned verdicts (round 5).
-        body = {k: v for k, v in item.items() if k != "item_index"}
+        body = {k: v for k, v in list(item.items()) if k != "item_index"}
         return {**item, "item": json.dumps(body, sort_keys=True)}
     text = item["item"]
     if not isinstance(text, str):
@@ -75453,21 +75523,34 @@ async def _delivery_judge_unmet(
                                         _delivery_entry_places(e))):
                                 own.setdefault(e["checklist_index"],
                                                []).append(p)
+                # Entry key -> what is kept for it now, None for nothing.
+                kept: dict[str, dict | None] = {}
                 for ci, ps in own.items():
                     e = by_ci[ci]
                     if not e.get("addition"):
                         continue
                     key = _delivery_entry_key(e)
                     if ci not in chunk:
-                        mine.pop(key, None)
+                        kept[key] = None
                         continue
                     if ci not in answered:
                         continue
                     basis = _delivery_entry_basis(ps, e, staging,
                                                   exec_digest, cite_cache)
                     if basis is not None:
-                        mine[key] = {"basis": basis, "parts": ps}
-                st.save()
+                        kept[key] = {"basis": basis, "parts": ps}
+
+                @_on_loop
+                def keep() -> None:
+                    for key, got in kept.items():
+                        if got is None:
+                            mine.pop(key, None)
+                        else:
+                            mine[key] = got
+                    st.save()
+
+                keep()
+
             r = 0
             size = max(1, bound)
             while pending and r < bound:
@@ -75973,6 +76056,7 @@ def _settle_untyped_sites(st: "State", untyped: list[dict],
     voted `resolved` with at least one citation, every one verified
     against HEAD (`_verify_delivery_cite`). Replaces the row's earlier
     settlement: the last tree judged decides."""
+    settled: list[dict] = []
     for row in untyped:
         votes, evidence = 0, ""
         for smp in samples:
@@ -75997,10 +76081,17 @@ def _settle_untyped_sites(st: "State", untyped: list[dict],
                             "did not finish" if "absent_unmeasured" in got
                             else "claimed resolved, but its citations do not "
                             "verify on the tree")
-        row["settlement"] = {"settled": 2 * votes > len(samples),
-                             "votes": votes, "samples": len(samples),
-                             "evidence": evidence[:600]}
-    st.save()
+        settled.append({"settled": 2 * votes > len(samples),
+                        "votes": votes, "samples": len(samples),
+                        "evidence": evidence[:600]})
+
+    @_on_loop
+    def settle() -> None:
+        for row, settlement in zip(untyped, settled):
+            row["settlement"] = settlement
+        st.save()
+
+    settle()
 
 
 # --- held-out acceptance tests (DESIGN §8 *Held-out acceptance tests*) ----
@@ -76154,7 +76245,7 @@ def _js_resolve(spec: str, importer: str, files: set[str],
                 aliases: dict[str, str]) -> str | None:
     """The repo file an import specifier names, or None (a package)."""
     cand = None
-    for prefix, d in aliases.items():
+    for prefix, d in list(aliases.items()):
         if prefix and spec.startswith(prefix):
             cand = d + spec[len(prefix):]
             break
@@ -81821,7 +81912,7 @@ def _acceptance_unmeasured_lines_of(acc: object) -> list[str]:
         parts = []
         if r.get("unmeasured_reason") in why:
             parts.append(why[r["unmeasured_reason"]])
-        parts += [f"{_pr_code(f)} {why[c]}" for f, c in per.items()
+        parts += [f"{_pr_code(f)} {why[c]}" for f, c in list(per.items())
                   if c in why]
         shown = files(set_)
         out.append(f"- [ ] held-out set {_pr_entry(str(r.get('index')))}"
@@ -83694,7 +83785,7 @@ def _record_settled_bar(st: "State") -> dict | None:
         bar.pop("change", None)
     bar["task_sha256"] = _task_fingerprint(task)
     _save_settled_bar(root, key, bar)
-    n = sum(len(ids) for e in entries for ids in e["defect"].values())
+    n = sum(len(ids) for e in entries for ids in list(e["defect"].values()))
     log(f"  settled bar: recorded {n} passing counted case(s) from "
         f"{len(entries)} set(s)"
         + (f" and this run's change ({len(change['patches'])} file(s), "
@@ -83713,10 +83804,15 @@ def _record_settled_bar_safely(st: "State") -> None:
     except Exception as e:
         log(f"  settled bar: not recorded ({type(e).__name__}: {e})")
         return
-    acc = _repo_record(st.data).get("acceptance")
-    if got and isinstance(acc, dict):
-        acc["settled_bar_recorded"] = got
-        st.save()
+
+    @_on_loop
+    def recorded() -> None:
+        acc = _repo_record(st.data).get("acceptance")
+        if got and isinstance(acc, dict):
+            acc["settled_bar_recorded"] = got
+            st.save()
+
+    recorded()
 
 
 async def _run_settled_bar_file(st: "State", caps: dict, wt: Path,
@@ -84135,9 +84231,17 @@ def _settled_bar_settles_run(st: "State") -> bool:
              and all(s_ == "holds" for s_ in statuses))
     status = ("holds" if holds else "regressed" if "regressed" in statuses
               else None)
-    if status == "holds":
+
+    @_on_loop
+    def overruled(verdict: dict, dispute: dict | None = None) -> None:
         st.data.pop("no_work_pending", None)
-        st.data["no_work_acceptance"] = {"verdict": "settled_bar_holds"}
+        st.data["no_work_acceptance"] = verdict
+        if dispute is not None:
+            st.data["no_work_dispute"] = dispute
+        st.save()
+
+    if status == "holds":
+        overruled({"verdict": "settled_bar_holds"})
         changes = [ch for _acc, bar in bars
                    if isinstance(ch := bar.get("change"), dict)
                    and ch.get("landed")]
@@ -84159,20 +84263,17 @@ def _settled_bar_settles_run(st: "State") -> bool:
                 continue
             by_index = {s_.get("index"): s_ for s_ in acc.get("sets") or []}
             cases += [str(c) for i in bar.get("injected") or []
-                      for ids in ((by_index.get(i) or {}).get("scope") or {})
-                      .get("counted_cases", {}).values() for c in ids]
+                      for ids in list((
+                          (by_index.get(i) or {}).get("scope") or {})
+                          .get("counted_cases", {}).values()) for c in ids]
             cases += [str(c) for c in bar.get("change_failed") or []]
         conf = st.data.get("no_work_confirmation") or {}
-        st.data.pop("no_work_pending", None)
-        st.data["no_work_acceptance"] = {"verdict": "settled_bar_regressed",
-                                         "cases": cases[:20]}
-        st.data["no_work_dispute"] = {
+        overruled({"verdict": "settled_bar_regressed", "cases": cases[:20]}, {
             "classifier_evidence": conf.get("classifier_evidence", ""),
             "judge_evidence": ("Tests that passed when an earlier run of "
                                "this task ended done now fail on HEAD: "
                                + "; ".join(cases[:20])),
-            "checked": []}
-        st.save()
+            "checked": []})
         log(f"  settled bar: {len(cases)} accepted case(s) regressed — "
             "planning the work")
     return False
@@ -86193,7 +86294,7 @@ def _epoch_load(value, *, aliases: tuple[str, ...] | None = None
     shas dropped) or the N=1 form, a bare SHA string, taken as the one
     repository's tip. Anything else (None, "") is the empty epoch."""
     if isinstance(value, Mapping):
-        return {str(a): str(v) for a, v in value.items() if v}
+        return {str(a): str(v) for a, v in list(value.items()) if v}
     if isinstance(value, str) and value:
         names = aliases if aliases is not None else _repo_aliases()
         if len(names) == 1:
@@ -87288,9 +87389,14 @@ def _warn_site_token_leaks(st: "State", leerie_dir: Path) -> list[dict]:
             "advisory):")
         for h in hits[:10]:
             log(f"    • {h['token']!r} in {h['file']}")
-    _repo_record(st.data)["site_token_warnings"] = hits
-    st.save()
-    return hits
+
+    @_on_loop
+    def recorded() -> list[dict]:
+        _repo_record(st.data)["site_token_warnings"] = hits
+        st.save()
+        return hits
+
+    return recorded()
 
 
 def _site_token_hits_of(state: dict) -> list[dict]:
@@ -88024,7 +88130,7 @@ def _check_contract_literals(st: "State", leerie_dir: Path) -> list[dict]:
                  f"{sha}^1", sha], capture_output=True, text=True,
                 check=False).stdout.split())
 
-        flagged: list[dict] = []
+        verdicts: list[tuple[dict, bool, str]] = []
         for key in sorted(records):
             rec = records[key]
             ext = rec.get("extracted")
@@ -88056,10 +88162,16 @@ def _check_contract_literals(st: "State", leerie_dir: Path) -> list[dict]:
                 own_files=(set() if _multi_repo()
                            else files[rec["owner_sid"]]),
                 cp_added=added.get(cp) if cp else None)
-            rec["flag"], rec["why"] = flag, why
-            if flag:
-                flagged.append(rec)
-        st.save()
+            verdicts.append((rec, flag, why))
+
+        @_on_loop
+        def checked() -> None:
+            for rec, flag, why in verdicts:
+                rec["flag"], rec["why"] = flag, why
+            st.save()
+
+        checked()
+        flagged = [rec for rec, flag, _why in verdicts if flag]
         if flagged:
             log(f"  contract literals: {len(flagged)} worker-flagged "
                 "contract(s) not honoured by their counterpart (evidence "
@@ -88521,6 +88633,7 @@ def _record_pr_review_shown_multi(st: "State") -> None:
     src = next(((k, r) for k in ("pr_review_shipped", "pr_review")
                 if isinstance(r := st.data.get(k), dict) and "error" not in r),
                None)
+    shown: dict | None = None
     if src is not None and commits:
         key, rec = src
         found, gone = [], 0
@@ -88547,7 +88660,7 @@ def _record_pr_review_shown_multi(st: "State") -> None:
         reviewed = {a: _commit_tree_in(st, a, (head or {}).get(a)
                                        if isinstance(head, dict) else None)
                     for a in commits}
-        st.data["pr_review_shown"] = {
+        shown = {
             "source": key, "reviewed": head if isinstance(head, str) else "",
             "reviewed_tree": "" if reviewed != trees else trees,
             "commit": ", ".join(f"{a} {c[:12]}" for a, c in commits.items()),
@@ -88556,6 +88669,16 @@ def _record_pr_review_shown_multi(st: "State") -> None:
         if gone:
             log(f"pr review: {gone} finding(s) of `{key}` not listed "
                 "(quote gone or repository unknown)")
+    _pr_review_shown_set(st, shown)
+
+
+@_on_loop
+def _pr_review_shown_set(st: "State", shown: dict | None) -> None:
+    """`pr_review_shown` as the last check found it, absent for None."""
+    if shown is None:
+        st.data.pop("pr_review_shown", None)
+    else:
+        st.data["pr_review_shown"] = shown
     st.save()
 
 
@@ -88575,7 +88698,6 @@ def _record_pr_review_shown(st: "State") -> None:
     ones whose quote is there, `line_ok` of that file — or removes it when
     there is no such review or the run branch cannot be read. Runs in
     `phase_finalize` after the outcome; the only reader is `_pr_advisory`."""
-    st.data.pop("pr_review_shown", None)
     if _multi_repo() and _BOUND_REPO.get() is None:
         _record_pr_review_shown_multi(st)
         return
@@ -88583,6 +88705,7 @@ def _record_pr_review_shown(st: "State") -> None:
     src = next(((k, r) for k in ("pr_review_shipped", "pr_review")
                 if isinstance(r := st.data.get(k), dict) and "error" not in r),
                None)
+    shown: dict | None = None
     if src is not None and commit and tree:
         key, rec = src
         found, gone = [], 0
@@ -88599,7 +88722,7 @@ def _record_pr_review_shown(st: "State") -> None:
                 found.append({**f, "line_ok": line_ok})
             else:
                 gone += 1
-        st.data["pr_review_shown"] = {
+        shown = {
             "source": key, "reviewed": rec.get("head"),
             "reviewed_tree": _commit_tree(st, rec.get("head")),
             "commit": commit, "tree": tree, "findings": found,
@@ -88607,7 +88730,7 @@ def _record_pr_review_shown(st: "State") -> None:
         if gone:
             log(f"pr review: {gone} finding(s) of `{key}` quote code the run "
                 f"branch's head {commit[:12]} no longer has — not listed")
-    st.save()
+    _pr_review_shown_set(st, shown)
 
 
 def _pr_review_test_results(st: "State", trees: Mapping[str | None, str],
@@ -88626,11 +88749,11 @@ def _pr_review_test_results(st: "State", trees: Mapping[str | None, str],
     for alias, tree in trees.items():
         with (_bound_repo(alias) if alias is not None
               else contextlib.nullcontext()):
-            for measured, results in _test_ledger(st).items():
+            for measured, results in list(_test_ledger(st).items()):
                 if (alias is not None and measured != tree
                         and not _run_repo_rev(st, f"{measured}^{{tree}}")):
                     continue
-                for f, ok in results.items():
+                for f, ok in list(results.items()):
                     newest[(alias, f)] = (bool(ok), measured == tree)
     held = {(a, f) for a, fs in paths.items() for f in fs}
     shown = sorted((k for k in newest if k in held),
@@ -90051,8 +90174,8 @@ def _finding_decided(st: "State", finding: dict,
     code*; #1164)."""
     want = _set_aside_finding_content(finding)
     reasons = sorted({str(ctx.get("reason_kind") or "")
-                      for q in (st.data.get("intent_questions")
-                                or {}).values()
+                      for q in list((st.data.get("intent_questions")
+                                     or {}).values())
                       if isinstance(q, dict) and q.get("source") == "set_aside"
                       and isinstance(ctx := q.get("context"), dict)
                       and _set_aside_finding_content(ctx.get("finding"))
@@ -96692,35 +96815,40 @@ def _redrive_redecide_contests(st: "State", rec: dict, *,
             _git_blob_text(repo, str(v["rev"]), rel) == text
             for v in run_settled[cid])
 
-    kept: list = []
-    lifted: list[int] = []
-    for c in contests:
-        if not isinstance(c, dict) or c.get("kind") or not c.get("tests"):
-            kept.append(c)
-            continue
-        tests = [t for t in c["tests"] if isinstance(t, dict)]
-        gone = [t for t in tests if is_settled(t)]
-        if not gone:
-            kept.append(c)
-            continue
-        left = [t for t in tests if t not in gone]
-        if left:
-            c["tests"] = left
-            kept.append(c)
-            continue
-        rec.setdefault("contests_lifted", []).append({
-            "item_index": c.get("item_index"),
-            "probe_test_file": c.get("probe_test_file"),
-            "cases": [str(t.get("id")) for t in gone],
-            "round": c.get("round"), "group": c.get("group"),
-            "lifted_round": rnd, "lifted_group": gi})
-        lifted.append(c.get("item_index"))
-        log(f"  delivery re-drive: contest of item {c.get('item_index')}'s "
-            "probe lifted — every case it named is task-required: driven "
-            "again")
-    if len(kept) != len(contests):
-        rec["contested_probes"] = kept
-    return sorted(i for i in lifted if isinstance(i, int))
+    decided = [(c, [t for t in c["tests"]
+                    if isinstance(t, dict) and is_settled(t)])
+               for c in contests
+               if isinstance(c, dict) and not c.get("kind") and c.get("tests")]
+
+    @_on_loop
+    def lift() -> list[int]:
+        lifted: list[dict] = []
+        for c, gone in decided:
+            if not gone:
+                continue
+            left = [t for t in c["tests"]
+                    if isinstance(t, dict) and t not in gone]
+            if left:
+                c["tests"] = left
+                continue
+            rec.setdefault("contests_lifted", []).append({
+                "item_index": c.get("item_index"),
+                "probe_test_file": c.get("probe_test_file"),
+                "cases": [str(t.get("id")) for t in gone],
+                "round": c.get("round"), "group": c.get("group"),
+                "lifted_round": rnd, "lifted_group": gi})
+            lifted.append(c)
+            log(f"  delivery re-drive: contest of item {c.get('item_index')}'s"
+                " probe lifted — every case it named is task-required: "
+                "driven again")
+        if lifted:
+            rec["contested_probes"] = [
+                c for c in rec["contested_probes"]
+                if not any(c is x for x in lifted)]
+        return sorted(i for c in lifted
+                      if isinstance(i := c.get("item_index"), int))
+
+    return lift()
 
 
 def _redrive_objections_by_item(raw: object) -> dict[int, list[dict]]:
@@ -101050,7 +101178,7 @@ def _ratchet_watch(st: "State") -> dict[int, list[dict]]:
     saved probe are skipped; an item left with none is absent. The single
     entry a state written before #799 carries is that item's one probe."""
     out: dict[int, list[dict]] = {}
-    for k, es in (_ratchet_record(st).get("watch") or {}).items():
+    for k, es in list((_ratchet_record(st).get("watch") or {}).items()):
         if not str(k).isdigit():
             continue
         kept = [e for e in (es if isinstance(es, list) else [es])
@@ -101073,6 +101201,7 @@ def _ratchet_watch_save(st: "State", watch: dict[int, list[dict]]) -> None:
     st.save()
 
 
+@_on_loop
 def _ratchet_watch_join(st: "State", passed: dict[int, dict], sha: str,
                         since: str) -> list[int]:
     """Add to the watched set every item of `passed` (item_index -> the
@@ -101544,6 +101673,7 @@ def _set_ratchet_unverified_gap(st: "State") -> None:
         "after it failed, so these were not read on the shipping commit")
 
 
+@_on_loop
 def _ratchet_mark_unverified(st: "State", items: list[int], sha: str,
                              label: str) -> None:
     """Record `items` unverified on `sha` (`delivery_ratchet.unverified`):
@@ -105629,8 +105759,8 @@ def _redrive_defect_introduced_by(st: "State", rec: dict, row: dict,
                         and ((ge.get("defect_answers") or {}).get(k)
                              or {}).get("answer") == "fixed"],
                     "keep_items": sorted(
-                        int(i) for i, v in (ge.get("probes_after")
-                                            or {}).items()
+                        int(i) for i, v in list((ge.get("probes_after")
+                                                 or {}).items())
                         if v == "pass"),
                     **({"in_round": True} if ge.get("in_round") else {})})
     return out
@@ -105648,6 +105778,7 @@ def _redecision_introduced_by(st: "State", rec: dict, rows: list[dict],
     path at all — "no group wrote it" and "leerie cannot tell" stay apart
     (#1176)."""
     out: dict[str, list[dict] | str] = {}
+    introduced: dict[str, list[dict]] = {}
     for d in rows:
         k = _solution_defect_key(d)
         if k in standing:
@@ -105657,9 +105788,16 @@ def _redecision_introduced_by(st: "State", rec: dict, rows: list[dict],
             continue
         made = _redrive_defect_introduced_by(st, rec, d, commit)
         if made:
-            rec.setdefault("defects_introduced", {})[k] = made
+            introduced[k] = made
             out[k] = [{"round": a["round"], "group": a["group"],
                        "keep_items": a["keep_items"]} for a in made]
+
+    @_on_loop
+    def recorded() -> None:
+        rec.setdefault("defects_introduced", {}).update(introduced)
+
+    if introduced:
+        recorded()
     return out
 
 
@@ -105679,7 +105817,7 @@ def _redrive_defect_introducers(rec: dict, key: str) -> list[dict]:
             continue
         if a.get("in_round"):
             a = {**a, "post_sha": ge["post_sha"], "keep_items": sorted(
-                int(i) for i, v in (ge.get("probes_after") or {}).items()
+                int(i) for i, v in list((ge.get("probes_after") or {}).items())
                 if v == "pass")}
         out.append(a)
     return out
@@ -109150,6 +109288,7 @@ async def _repo_acceptance_item_flips(leerie_dir: Path, st: "State",
     return True
 
 
+@_on_loop
 def _resettle_test_outcome_rows(st: "State",
                                 tree_sha: str | Mapping[str, str] | None
                                 ) -> None:
@@ -109227,6 +109366,17 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
         if tree_sha is not None:
             _resettle_test_outcome_rows(st, tree_sha)
         return
+    _item_verdicts_applied(st, verdicts, sha, _stamp_epoch(st, sha)["tree"],
+                           tree_sha)
+
+
+@_on_loop
+def _item_verdicts_applied(st: "State", verdicts: dict[int, dict], sha: str,
+                           recheck_tree: object,
+                           tree_sha: str | None) -> None:
+    """`_redrive_apply_item_verdicts`' change of the state, on the rows as
+    they are when it is made. `recheck_tree`: the tree of `sha`
+    (`_stamp_epoch`)."""
     gate = dict(st.data.get("delivery_gate") or {})
     unmet = []
     for u in gate.get("unmet_final") or []:
@@ -109267,7 +109417,6 @@ def _redrive_apply_item_verdicts(st: "State", verdicts: dict[int, dict],
                           **({"locations": list(v["locations"])}
                              if v.get("locations") else {})})
     rows = []
-    recheck_tree = _stamp_epoch(st, sha)["tree"]
     for r in gate.get("items") or []:
         if isinstance(r, dict) and r.get("item_index") in verdicts:
             v = verdicts[r["item_index"]]
@@ -112001,15 +112150,21 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             _redrive_unrouted_entries(notes, records),
             rec["evidence_handed"], rec["items_budget_skipped"],
             stopped_on_budget, seen=seen_keys)
+
+        @_on_loop
+        def recorded() -> None:
+            if unrouted:
+                rec["unrouted_items"] = unrouted
+            else:
+                rec.pop("unrouted_items", None)
+
+        recorded()
         if unrouted:
-            rec["unrouted_items"] = unrouted
             log("  WARNING: delivery re-drive: "
                 f"{len(unrouted)} unmet item(s) reached no worker — "
                 + "; ".join(f"item {u['item_index']} ({u['reason']})"
                             for u in unrouted)
                 + " — recorded as unrouted_item; the run stays unconverged")
-        else:
-            rec.pop("unrouted_items", None)
 
     def open_checks() -> list[dict]:
         allf = sorted({f for fs in subfiles.values() for f in fs})
@@ -116266,10 +116421,30 @@ def _mark_redrive_in_flight(st: "State", sid: str, kind: str, pre_sha: str,
         scope=scope)
 
 
-def _clear_redrive_in_flight(st: "State", sid: str) -> None:
+def _subtask_branch_sha(st: "State", sid: str) -> str:
+    """The commit `sid`'s branch is on in the run's repository, "" when it
+    has none."""
+    return _run_repo_rev(
+        st, f"refs/heads/{_compute_subtask_branch(st.run_id, sid)}")
+
+
+async def _end_redrive_in_flight(st: "State", sid: str) -> None:
+    """`_clear_redrive_in_flight` on the commit `sid`'s branch is on, saved.
+    Run by the round's own coroutine, whose scope it closes (`_ROUND`). The
+    round is decided before this is called: a stop during the read leaves it
+    decided, its end commit unread."""
+    end_sha = ""
+    try:
+        end_sha = await _off_loop(_subtask_branch_sha, st, sid)
+    finally:
+        _clear_redrive_in_flight(st, sid, end_sha)
+        st.save()
+
+
+def _clear_redrive_in_flight(st: "State", sid: str, end_sha: str) -> None:
     """The round on `sid` is decided: its marker and its charges close, and
-    its ledger round ends on the subtask branch's commit, with the subtask's
-    status now (`_close_round`)."""
+    its ledger round ends on `end_sha`, the subtask branch's commit, with the
+    subtask's status now (`_close_round`)."""
     reg = st.data.get("redrive_in_flight")
     if isinstance(reg, dict):
         m = reg.pop(sid, None)
@@ -116278,27 +116453,28 @@ def _clear_redrive_in_flight(st: "State", sid: str) -> None:
         if not reg:
             st.data.pop("redrive_in_flight", None)
         if isinstance(m, dict):
-            _close_redrive_round(st, sid, m)
+            _close_redrive_round(st, sid, m, end_sha)
 
 
-def _close_redrive_round(st: "State", sid: str, m: dict) -> None:
+def _close_redrive_round(st: "State", sid: str, m: dict,
+                         end_sha: str) -> None:
     """End the ledger round of the subtask re-drive marker `m` on `sid`."""
     _close_round(
         st, f"{m.get('kind')} re-drive", f"{sid} round {m.get('round')}",
-        end_sha=_run_repo_rev(
-            st, f"refs/heads/{_compute_subtask_branch(st.run_id, sid)}"),
+        end_sha=end_sha,
         items={f"subtask:{sid}": str((st.data.get("subtask_status") or {})
                                      .get(sid))})
 
 
 def _open_completeness_flight(st: "State", sid: str, pre_sha: str,
-                              n: int) -> None:
+                              n: int, branch_sha: str) -> None:
     """A completeness re-drive just drew count `n` on `sid` (DESIGN §6 *A
     re-drive interrupted mid-round is undone, never integrated*). Inside a
     wave-end round its draw joins that round's marker, undone with it. On
     its own, the attempt's marker starts at `pre_sha`, the commit the
     re-drive starts from: a previous completeness re-drive of this attempt
-    reached its verdict (the gate ran again), so its charge closes. Its
+    reached its verdict (the gate ran again), so its charge closes, its
+    round ending on `branch_sha`, the commit `sid`'s branch is on. Its
     record is undecided only while `sid` is still `in_progress`."""
     ident = _redrive_draw_id(sid, n)
     m = (st.data.get("redrive_in_flight") or {}).get(sid)
@@ -116313,7 +116489,7 @@ def _open_completeness_flight(st: "State", sid: str, pre_sha: str,
             _close_round_charge(st, old)
         # The previous completeness re-drive of this attempt reached its
         # verdict: the gate ran again on what it left.
-        _close_redrive_round(st, sid, m)
+        _close_redrive_round(st, sid, m, branch_sha)
     rec = (st.data.get("round_charges") or {}).get(ident)
     if isinstance(rec, dict):
         rec["undecided"] = {"path": ["subtask_status", sid],
@@ -116347,8 +116523,7 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                     != "in_progress":
                 # Its settle wrote the attempt's verdict; only the clear was
                 # lost. Decided: nothing is undone, its charge stays spent.
-                await _off_loop(_clear_redrive_in_flight, st, sid)
-                st.save()
+                await _end_redrive_in_flight(st, sid)
                 continue
             pre = str(m.get("pre_sha") or "")
             ok = False
@@ -116400,8 +116575,7 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
                 + (f"rolled back to {pre[:12]}, status {statuses.get(sid)}"
                    if ok else "no commit to roll its branch back to; the "
                    "attempt re-runs"))
-            await _off_loop(_clear_redrive_in_flight, st, sid)
-            st.save()
+            await _end_redrive_in_flight(st, sid)
 
 
 def _open_redrive_clock(st: "State", sid: str) -> None:
@@ -116613,8 +116787,7 @@ async def _redrive_blocked_subtasks(
             # meanwhile undoes a settled round (DESIGN §6 *A re-drive
             # interrupted mid-round is undone, never integrated*).
             results[s] = await settle(s, notes[s])
-            await _off_loop(_clear_redrive_in_flight, st, s)
-            st.save()
+            await _end_redrive_in_flight(st, s)
 
         with _worker_clock() as clock:
             await _gather_or_cancel(*(
@@ -116717,7 +116890,7 @@ def _case_evidence_view(entry: dict) -> dict[str, str]:
     admit = bool(entry.get("base_load_error"))
     view = {c: ("new_on_head" if admit and v == "not_run"
                 and head.get(c) == "passes" else v)
-            for c, v in cases.items()}
+            for c, v in list(cases.items())}
     view.update((c, "unchanged") for c in entry.get("unchanged") or ())
     return view
 
@@ -117979,13 +118152,12 @@ async def _redrive_uncovered_subtasks(
                 f"{records[s]['rounds'][-1]['gaps_open']} typed gap(s) open")
         st.save()
 
-        def finish(s: str, keep: bool) -> bool:
+        async def finish(s: str, keep: bool) -> bool:
             # This round's verdict is recorded: its marker ends now, not
             # when the slowest sibling does, or a stop meanwhile undoes a
             # decided round (DESIGN §6 *A re-drive interrupted mid-round is
             # undone, never integrated*).
-            _clear_redrive_in_flight(st, s)
-            st.save()
+            await _end_redrive_in_flight(st, s)
             return keep
 
         async def decide(s: str) -> bool:
@@ -117993,7 +118165,7 @@ async def _redrive_uncovered_subtasks(
             previous[s] = recs[s]
             if r.get("status") == "complete":
                 results[s] = r
-                return await _off_loop(finish, s, True)
+                return await finish(s, True)
             # Adding tests must never cost finished work: back to the
             # commit the subtask completed at, and its earlier result.
             tree = _subtask_worktree_path(leerie_dir, s)
@@ -118024,7 +118196,7 @@ async def _redrive_uncovered_subtasks(
             log(f"  {s}: coverage re-drive ended {r.get('status')} — "
                 f"rolled back to {pre[s][:12] or '?'}; the subtask stays "
                 "complete")
-            return await _off_loop(finish, s, False)
+            return await finish(s, False)
 
         with _worker_clock() as clock:
             keeps = await _gather_or_cancel(*(
@@ -120609,12 +120781,13 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                     st.data.setdefault("subtask_status", {})[sid] = \
                         "in_progress"
                     pre_retry = await _branch_head_sha(worktree)
+                    branch_sha = await _off_loop(_subtask_branch_sha, st, sid)
                     n_retry = _consume_redrive(st, sid)
                     # Written ahead like a wave-end round: a crash in it is
                     # rolled back to `pre_retry` and its draw handed back
                     # once (DESIGN §6, §13).
-                    await _off_loop(_open_completeness_flight,
-                                    st, sid, pre_retry, n_retry)
+                    _open_completeness_flight(st, sid, pre_retry, n_retry,
+                                              branch_sha)
                     _open_redrive_clock(st, sid)
                     continuation = True
                     note = _format_solution_defects(solution_defects)
@@ -122874,8 +123047,7 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
                     # decides it).
                     if ((st.data.get("redrive_in_flight") or {}).get(sid)
                             or {}).get("kind") == "completeness":
-                        await _off_loop(_clear_redrive_in_flight, st, sid)
-                        st.save()
+                        await _end_redrive_in_flight(st, sid)
                     if r.get("status") == "complete":
                         await _record_settled_head(st, leerie_dir, sid)
                         # The coverage re-drive's next evaluation, made now in
@@ -124127,11 +124299,16 @@ def _record_unmet_evidence(st: "State",
     except Exception as e:
         log(f"unmet evidence: not recorded ({type(e).__name__}: {e})")
         rec = None
-    if rec:
-        st.data["unmet_evidence"] = rec
-    else:
-        st.data.pop("unmet_evidence", None)
-    st.save()
+
+    @_on_loop
+    def recorded() -> None:
+        if rec:
+            st.data["unmet_evidence"] = rec
+        else:
+            st.data.pop("unmet_evidence", None)
+        st.save()
+
+    recorded()
     lines = _pr_unmet_evidence_lines(st.data)
     if lines and rec:
         _write_run_json(st.run_dir, unmet_evidence={
