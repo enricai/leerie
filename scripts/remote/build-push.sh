@@ -12,13 +12,20 @@
 #
 #   --app NAME            fly.io app name (default: LEERIE_FLY_APP env, required)
 #   --registry REG        registry prefix (default: registry.fly.io/<APP>)
-#   --tag TAG             override the full image tag (default: <REGISTRY>:<VERSION>);
-#                         the image is pushed under exactly this tag, so the
-#                         remote builder takes only registry.fly.io/<APP>:<label>
-#   --dockerfile PATH     Dockerfile to build (default: $LEERIE_REPO/Dockerfile)
+#   --tag TAG             override the full image tag (default:
+#                         <REGISTRY>:<VERSION>-<KEY>, KEY naming what leerie's
+#                         image is built from, scripts/leerie-source.sh: the
+#                         tag a launch of this checkout looks for); the image
+#                         is pushed under exactly this tag, so the remote
+#                         builder takes only registry.fly.io/<APP>:<label>
+#   --dockerfile PATH     Dockerfile to build (default: the context's own)
 #   --build-arg KEY=VAL   build argument forwarded to flyctl/nerdctl (repeatable)
-#   --context DIR         build context (default: $LEERIE_REPO); the launcher
-#                         passes the committed tree for a repository image
+#   --context DIR         build context (default: a snapshot of leerie's
+#                         sources taken from this checkout); the launcher
+#                         passes its launch's snapshot for leerie's own image
+#                         and the committed tree for a repository image
+#                         --dockerfile, --build-arg and --context need --tag:
+#                         the default tag names leerie's own image only
 #   --no-run              never start a container from the built image (the
 #                         repository's own stage, which only ever runs as a
 #                         confined process's root, DESIGN §6 *One image, two
@@ -51,7 +58,7 @@
 # Most leerie users should NOT pass --local-build.
 #
 # Verification after push (either mode):
-#   flyctl machine run registry.fly.io/<APP>:<VERSION> \
+#   flyctl machine run <the tag this script printed> \
 #     --app <APP> \
 #     -- python3 /opt/leerie-image/orchestrator/leerie.py version
 #
@@ -83,10 +90,11 @@ LEERIE_REPO="$(cd -P "$(dirname "$SRC")/../.." && pwd)"
 # nerdctl.
 # shellcheck disable=SC1091
 . "$LEERIE_REPO/scripts/dockerfile-frontend.sh"
-
-# --- version (single source of truth: .claude-plugin/plugin.json) --------
-LEERIE_VERSION="$(awk -F'"' '/"version"/ {print $4; exit}' \
-                  "$LEERIE_REPO/.claude-plugin/plugin.json" 2>/dev/null || echo dev)"
+# remote_log, for _snapshot_leerie_code.
+# shellcheck disable=SC1091
+. "$LEERIE_REPO/scripts/remote/_log.sh"
+# shellcheck disable=SC1091
+. "$LEERIE_REPO/scripts/leerie-source.sh"
 
 # --- defaults -------------------------------------------------------------
 FLY_APP="${LEERIE_FLY_APP:-}"
@@ -135,7 +143,7 @@ while [ "$#" -gt 0 ]; do
     --build-arg=*)
       BUILD_ARGS+=("${1#--build-arg=}") ;;
     --context)
-      shift; CONTEXT_DIR="$1" ;;
+      shift; CONTEXT_DIR="$(cd "$1" && pwd)" ;;
     --no-run)
       NO_RUN=true ;;
     --digest-file)
@@ -179,10 +187,25 @@ fi
 if [ -z "$REGISTRY" ]; then
   REGISTRY="registry.fly.io/$FLY_APP"
 fi
-if [ -z "$TAG_OVERRIDE" ]; then
-  IMAGE_TAG="$REGISTRY:$LEERIE_VERSION"
-else
-  IMAGE_TAG="$TAG_OVERRIDE"
+if [ -z "$TAG_OVERRIDE" ] \
+   && [ -n "$DOCKERFILE_OVERRIDE$CONTEXT_DIR${BUILD_ARGS[*]+set}" ]; then
+  echo "build-push: --dockerfile, --context and --build-arg need --tag: the default tag names leerie's own image, built from this checkout" >&2
+  exit 1
+fi
+# Leerie's own image is built from one snapshot of the checkout, which its tag
+# names, never from the checkout itself, which may change under the build
+# (DESIGN §6½ *A remote image is found by what it is built from*).
+if [ -z "$CONTEXT_DIR" ]; then
+  CONTEXT_DIR="$(mktemp -d -t leerie-source.XXXXXX)"
+  trap 'rm -rf "$CONTEXT_DIR"' EXIT
+  _snapshot_leerie_code "$LEERIE_REPO" "$CONTEXT_DIR" || {
+    echo "build-push: could not take leerie's sources from $LEERIE_REPO" >&2
+    exit 1
+  }
+fi
+IMAGE_TAG="$TAG_OVERRIDE"
+if [ -z "$IMAGE_TAG" ]; then
+  IMAGE_TAG="$REGISTRY:$(leerie_image_label "$CONTEXT_DIR")"
 fi
 
 # Fly's remote builder pushes registry.fly.io/<APP>:<label> and nothing else
@@ -203,7 +226,6 @@ if { [ -n "$DIGEST_FILE" ] || [ -n "$LAYOUT_BASE" ]; } && [ "$PUSH" = "false" ];
   exit 1
 fi
 
-echo "[build-push] leerie version: $LEERIE_VERSION"
 echo "[build-push] image tag:    $IMAGE_TAG"
 echo "[build-push] build mode:   $BUILD_MODE"
 echo "[build-push] push:         $PUSH"
@@ -273,7 +295,7 @@ _build_push_remote() {
   # `--no-cache` empties a cache mount only when the build's steps are
   # loaded, so each build gets a namespace of its own (leerie_cache_mount_ns).
   #
-  # We run from a subshell with cwd=$LEERIE_REPO because `flyctl deploy`
+  # We run from a subshell with cwd=$CONTEXT_DIR because `flyctl deploy`
   # uses the cwd (or the directory containing --dockerfile) as the
   # build context, and the Dockerfile's COPY instructions reference
   # paths relative to that context (orchestrator/, scripts/, etc.).
@@ -281,7 +303,7 @@ _build_push_remote() {
   # && leerie ... --runtime fly`) would upload the user's repo as the
   # build context instead of leerie's, and the build fails with
   # "orchestrator: not found".
-  local dockerfile="${DOCKERFILE_OVERRIDE:-$LEERIE_REPO/Dockerfile}"
+  local dockerfile="${DOCKERFILE_OVERRIDE:-$CONTEXT_DIR/Dockerfile}"
   local build_arg_flags=(--build-arg "BUILDKIT_SYNTAX=$LEERIE_DOCKERFILE_FRONTEND" \
                          --build-arg "BUILDKIT_CACHE_MOUNT_NS=$ns")
   for arg in "${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}"; do
@@ -290,7 +312,7 @@ _build_push_remote() {
 
   local rc=0
   (
-    cd "${CONTEXT_DIR:-$LEERIE_REPO}"
+    cd "$CONTEXT_DIR"
     run flyctl deploy \
       --build-only --push --remote-only --depot=false --no-cache \
       --app "$FLY_APP" \
@@ -378,7 +400,7 @@ _build_push_local() {
     "${dockerfile_flags[@]+"${dockerfile_flags[@]}"}" \
     "${build_arg_flags[@]+"${build_arg_flags[@]}"}" \
     -t "$IMAGE_TAG" \
-    "${CONTEXT_DIR:-$LEERIE_REPO}" || build_rc=$?
+    "$CONTEXT_DIR" || build_rc=$?
   # The build's cache-mount records are dead once it ends (no build can
   # name its namespace); docker and a dry run have no daemon to prune.
   if [ -n "${bk_flags[*]+set}" ] && ! leerie_prune_cache_mounts "$ns"; then

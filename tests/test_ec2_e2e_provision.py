@@ -265,6 +265,8 @@ def run_ec2_dispatch(env: dict, *, run_provision: bool = True,
         "USER_REPO=${USER_REPO:-$PWD}",
         'LEERIE_STATE_HOST_DIR="${LEERIE_STATE_HOST_DIR:-$USER_REPO}"',
         "container_rc=0",
+        # The launch's snapshot of leerie's sources.
+        '_code_dir="$LEERIE_REPO"',
         extract_aws_creds_args_tokens_fn(),
     ]
     if extra_preamble:
@@ -317,9 +319,9 @@ def _build_stub_transport_repo(dest: Path) -> Path:
 
     Every OTHER script (ec2-lib.sh, ec2-provision.sh,
     ec2-resume-instance.sh, ec2-fetch-branch.sh, _log.sh,
-    scripts/terminal-text.py, and scripts/host-finalize.sh, which
-    ec2-fetch-branch.sh sources for `host_publish_fetched_run_branch`) is a
-    real copy —
+    scripts/terminal-text.py, scripts/host-finalize.sh, which
+    ec2-fetch-branch.sh sources for `host_publish_fetched_run_branch`, and
+    scripts/leerie-source.sh, which ec2-ami.sh sources) is a real copy —
     only the three transport-heavy scripts are swapped, so
     provision_instance()/resume_instance()/decide_ec2_teardown() and the
     credential-ordering assertions all still exercise the genuine code.
@@ -341,8 +343,9 @@ def _build_stub_transport_repo(dest: Path) -> Path:
     # (`_terminal_relay`), real.
     (dest / "scripts" / "terminal-text.py").write_text(
         (REPO_ROOT / "scripts" / "terminal-text.py").read_text())
-    (dest / "scripts" / "host-finalize.sh").write_text(
-        (REPO_ROOT / "scripts" / "host-finalize.sh").read_text())
+    for name in ("host-finalize.sh", "leerie-source.sh"):
+        (dest / "scripts" / name).write_text(
+            (REPO_ROOT / "scripts" / name).read_text())
     (dest_remote_dir / "ec2-seed-auth.sh").write_text(
         "ec2_seed_auth() { remote_log \"stub: ec2_seed_auth\"; return 0; }\n"
     )
@@ -409,6 +412,21 @@ def test_preflight_precedes_run_instances_by_call_index(tmp_path):
     assert len(state["instances"]) == 1
     (_iid, rec), = state["instances"].items()
     assert rec["state"] == "running"
+
+
+def test_the_ami_is_found_and_baked_from_the_launchs_snapshot(tmp_path):
+    """`ensure_ami`, called three scripts below the launcher, gets the
+    launch's own snapshot of leerie's sources (DESIGN §6½ *A remote image is
+    found by what it is built from*), never a second one taken later, nor an
+    ambient value."""
+    env = stub_aws_env(tmp_path / "bin", extra={
+        **REQUIRED_PROVISION_ENV, "LEERIE_EC2_AMI_ROOT": "/ambient"})
+    with (Path(env["LEERIE_REPO"]) / "scripts/remote/ec2-ami.sh").open("a") as f:
+        f.write(f'\nensure_ami() {{ echo "$LEERIE_EC2_AMI_ROOT" > '
+                f'"{tmp_path}/root"; echo ami-x; }}\n')
+    result = run_ec2_dispatch(env, extra_preamble="_code_dir=/launch/code")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "root").read_text() == "/launch/code\n"
 
 
 def test_successful_provision_leaves_exactly_one_instance_and_no_orphaned_volume(tmp_path):

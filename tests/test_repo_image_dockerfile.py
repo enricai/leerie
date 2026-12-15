@@ -486,7 +486,7 @@ def test_the_local_key_and_the_fly_tag_carry_the_context():
             ' "$_base_id")"') in text
     fly = text[text.index("_set_fly_per_repo_image() {"):]
     fly = fly[:fly.index("\n}\n")]
-    assert '"$_REPO_DF_SHA:$_REPO_CTX_SHA"' in fly
+    assert '"$REPO_IMAGE_LAYOUT:$_REPO_DF_SHA:$_REPO_CTX_SHA"' in fly
 
 
 @pytest.mark.parametrize("copy, paths", [

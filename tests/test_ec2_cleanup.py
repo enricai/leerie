@@ -214,21 +214,19 @@ def test_untagged_iam_role_is_left_alone(tmp_path):
 def test_keep_current_spares_matching_ami_only(tmp_path):
     aws_dir, _, env = _world(tmp_path)
     r = run_bash(f"""source {CLEANUP_SH}
-ec2_ami_version() {{ echo v1; }}
 ec2_ami_source_hash() {{ echo h1; }}
 ec2_cleanup --apply --keep-current""", env=env)
     assert r.returncode == 0, r.stderr
     state = read_state(aws_dir)
-    # neither carries version/hash tags, so neither matches v1/h1: both go
+    # neither carries a hash tag, so neither matches h1: both go
     assert state["images"]["ami-tagged"]["state"] == "deregistered"
     state["images"]["ami-tagged2"]["state"] = "available"
-    state["images"]["ami-tagged2"]["tags"].update({"leerie:version": "v1", "leerie:source-hash": "h1"})
+    state["images"]["ami-tagged2"]["tags"].update({"leerie:version": "another", "leerie:source-hash": "h1"})
     (aws_dir / STATE_FILENAME).write_text(json.dumps(state))
     r = run_bash(f"""source {CLEANUP_SH}
-ec2_ami_version() {{ echo v1; }}
 ec2_ami_source_hash() {{ echo h1; }}
 ec2_cleanup --apply --keep-current""", env=env)
-    assert "skip AMI ami-tagged2 (current version+hash AMI kept)" in r.stdout
+    assert "skip AMI ami-tagged2 (current source hash's AMI kept)" in r.stdout
     assert read_state(aws_dir)["images"]["ami-tagged2"]["state"] == "available"
 
 

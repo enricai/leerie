@@ -26,6 +26,9 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
+from tests.conftest import SOURCE_SH_SOURCE
 from tests.launcher_argv_extract import LAUNCHER, extract_run_argv
 
 OLD_SHIM = "# the shim this run started with\n"
@@ -33,8 +36,9 @@ NEW_SHIM = "# the shim an upgrade installed\n"
 
 
 def _snapshot_span() -> str:
-    """The launcher's snapshot of its code: `_snapshot_leerie_code` and the
-    directory it is taken into, before the command line is checked."""
+    """The launcher's snapshot of its code: the call of
+    `_snapshot_leerie_code` (scripts/leerie-source.sh) and the directory it is
+    taken into, before the command line is checked."""
     src = LAUNCHER.read_text()
     start = src.index("# --- the leerie code this launch runs ---")
     end = src.index("# --- refuse a command line before any image step")
@@ -62,6 +66,7 @@ def _harness() -> str:
         "RUNTIME=local\n"
         'remote_log() { printf \'LOG: %s\\n\' "$*" >&2; }\n'
         "_repo_build_done() { :; }\n"
+        + SOURCE_SH_SOURCE
         + _snapshot_span()
         + _staging_span()
         + """
@@ -112,6 +117,8 @@ def _install(root: Path, version: str = "9.9.9") -> Path:
     inst = root / "install"
     for d in ("orchestrator", "scripts", "prompts", ".claude-plugin"):
         (inst / d).mkdir(parents=True)
+    (inst / "Dockerfile").write_text("FROM debian:13\n")
+    (inst / "requirements.txt").write_text("x==1\n")
     (inst / "orchestrator" / "leerie.py").write_text("# orchestrator\n")
     (inst / "scripts" / "landlock_exec.py").write_text(OLD_SHIM)
     (inst / "prompts" / "implementer.md").write_text("prompt\n")
@@ -198,6 +205,34 @@ def test_an_install_that_changed_version_stops_the_launch(tmp_path):
     assert proc.returncode == 1
     assert not (out / "mount-src").exists(), "a container started"
     assert "9.9.9, now 10.0.0" in stderr, stderr
+
+
+@pytest.mark.parametrize("runtime", ["local", "fly", "ec2"])
+def test_every_runtime_keeps_the_launchs_copy_with_the_launch(
+        tmp_path, runtime):
+    """A remote image is named by and built from the launch's copy, so a Fly
+    or EC2 launch keeps it beside the files it stages, as a local one does,
+    and it ends with the launch."""
+    inst = _install(tmp_path)
+    (tmp_path / "home/.cache/leerie").mkdir(parents=True)
+    script = ("set -euo pipefail\n"
+              f'HOME="{tmp_path}/home"; LEERIE_REPO="{inst}"; '
+              f"LEERIE_VERSION=9.9.9; RUNTIME={runtime}\n"
+              "remote_log() { echo \"$*\" >&2; }\n"
+              "_repo_build_done() { :; }\nleerie_unlock() { :; }\n"
+              + SOURCE_SH_SOURCE + _snapshot_span() + _staging_span()
+              + 'printf "%s\\n" "$STAGE" "$_code_dir" "$_code_dir"/{.[!.],}*\n')
+    r = subprocess.run(["/bin/bash", "-c", script], capture_output=True,
+                       text=True, timeout=60,
+                       env={"PATH": "/usr/bin:/bin",
+                            "GIT_CEILING_DIRECTORIES": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    stage, code, *held = r.stdout.splitlines()
+    assert code == f"{stage}/leerie-code"
+    assert [Path(p).name for p in held] == [
+        ".claude-plugin", "Dockerfile", "orchestrator", "prompts",
+        "requirements.txt", "scripts"]
+    assert not Path(stage).exists()
 
 
 def _bring_back_fn() -> str:

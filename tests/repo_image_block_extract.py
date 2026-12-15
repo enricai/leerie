@@ -9,6 +9,7 @@ deliberately not consolidated here.
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -42,12 +43,53 @@ REPO_DIGEST = "sha256:" + "a" * 64
 EMPTY_CONTEXT_SHA = hashlib.sha256(b"").hexdigest()
 
 
-def fly_repo_hash(dockerfile: bytes, context_sha: str = EMPTY_CONTEXT_SHA
-                  ) -> str:
-    """The 12 hex characters of a per-repo Fly tag: the sha256 of
-    `<Dockerfile sha256>:<context sha256>` (`_set_fly_per_repo_image`)."""
+REPO_IMAGE_LAYOUT = re.search(
+    r'^REPO_IMAGE_LAYOUT="([^"]+)"',
+    (REPO_ROOT / "leerie").read_text(),
+    re.M).group(1)
+
+
+def fly_repo_hash(dockerfile: bytes, context_sha: str = EMPTY_CONTEXT_SHA,
+                  layout: str = REPO_IMAGE_LAYOUT) -> str:
+    """The 12 hex characters that end a per-repo Fly tag: the sha256 of
+    `<layout>:<Dockerfile sha256>:<context sha256>`
+    (`_set_fly_per_repo_image`)."""
     df = hashlib.sha256(dockerfile).hexdigest()
-    return hashlib.sha256(f"{df}:{context_sha}".encode()).hexdigest()[:12]
+    return hashlib.sha256(
+        f"{layout}:{df}:{context_sha}".encode()).hexdigest()[:12]
+
+
+def _code_files(version: str) -> dict[str, bytes]:
+    """The smallest snapshot of leerie's sources: a file for every path of
+    LEERIE_SOURCE_PATHS (scripts/leerie-source.sh)."""
+    return {
+        "Dockerfile": b"FROM debian:13\n", "requirements.txt": b"x==1\n",
+        "orchestrator/leerie.py": b"# code\n", "scripts/a.sh": b"# a\n",
+        "prompts/planner.md": b"plan\n",
+        ".claude-plugin/plugin.json":
+            b'{\n  "version": "%s"\n}\n' % version.encode()}
+
+
+def write_code_snapshot(dest: Path, version: str) -> Path:
+    """Write `_code_files(version)` under `dest`, the `$_code_dir` of a
+    launch; returns `dest`."""
+    for rel, data in _code_files(version).items():
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dest / rel).write_bytes(data)
+    return dest
+
+
+def fly_base_label(version: str) -> str:
+    """The label of leerie's own image built from `write_code_snapshot`'s
+    files, computed here, not by the script: `<version>-<12 hex>`, the hex of
+    the sha256 over each file's path, executable bit, length and bytes
+    (`leerie_files_digest`)."""
+    h = hashlib.sha256()
+    for rel, data in sorted(_code_files(version).items()):
+        h.update(f"\0{rel}\0{0}\0{len(data)}\0".encode() + data)
+    return f"{version}-{h.hexdigest()[:12]}"
+
+
 # For a harness that runs the launcher's base-build block on an $IMAGE_TAG of
 # its own: what names that image and fills its build context, the launch's
 # own functions being `tests/test_base_image_keyed_by_inputs.py`'s subject.
@@ -231,19 +273,23 @@ _stub_image_inspect() {
 def base_image_functions(launcher: str) -> str:
     """The launcher's base-image helpers, verbatim: `_BASE_IMAGE_INPUTS`,
     `_base_image_digest`, `_base_image_context`, `_base_image_choose`, and
-    the key and locks it takes from them. They read `$LEERIE_REPO` and
+    the key and locks it takes from them. They read the launch's snapshot
+    (`$_code_snapshot`), scripts/leerie-source.sh and
     scripts/dockerfile-frontend.sh's constants."""
-    return extract_block(launcher, "# The base image's inputs:",
-                         "# Resolve skip_repo_map preference.")
+    return (extract_block(launcher, "# The base image's inputs:",
+                          "# Resolve skip_repo_map preference.")
+            + extract_block(launcher, "# The local base image's name, and",
+                            "# --- choose and hold this launch's image"))
 
 
 def base_image_key(checkout: Path = REPO_ROOT) -> str:
     """The input digest the launcher names its base image by, for the files
     of `checkout`, as this host's user."""
     r = subprocess.run(
-        ["bash", "-c", 'set -euo pipefail\nLEERIE_REPO="$1"\n'
+        ["bash", "-c", 'set -euo pipefail\n_code_snapshot="$1"\n'
          '_leerie_host_dir=/nonexistent\n'
          + (REPO_ROOT / "scripts" / "dockerfile-frontend.sh").read_text()
+         + (REPO_ROOT / "scripts" / "leerie-source.sh").read_text()
          + base_image_functions((REPO_ROOT / "leerie").read_text())
          + '\nprintf %s "$_base_image_key"', "x", str(checkout)],
         capture_output=True, text=True, timeout=60, check=True)

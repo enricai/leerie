@@ -46,6 +46,9 @@ LOG_SH_SOURCE = f'. "{REPO_ROOT}/scripts/remote/_log.sh"\n'
 # a harness that runs an extracted block holding a build sources it the same
 # way.
 FRONTEND_SH_SOURCE = f'. "{REPO_ROOT}/scripts/dockerfile-frontend.sh"\n'
+# And scripts/leerie-source.sh (LEERIE_SOURCE_PATHS, _snapshot_leerie_code,
+# leerie_image_label); a harness's stub of one is defined after this line.
+SOURCE_SH_SOURCE = f'. "{REPO_ROOT}/scripts/leerie-source.sh"\n'
 # A bash `buildctl` stub for a harness that runs a repository build, defined
 # after FRONTEND_SH_SOURCE: leerie_buildkit_resolve asks BuildKit which
 # containerd namespaces its workers read (DESIGN §6 *No build consumes what

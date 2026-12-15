@@ -9098,11 +9098,17 @@ again, and which leerie's history already used whenever it needed a newer
 one.
 
 *The remote runtimes' images.* These have leerie's code baked in, so there
-the code is an input and a new key per release is right. EC2's AMI is found
-by a hash of every baked file beside the version, which meets the invariant
-for an edit too. Fly's is found by the version alone.
-*Residual (#1265):* after an edit between releases a Fly launch finds the
-tag already pushed and runs the older baked code.
+the code is an input and a new key per release is right. Both are found by a
+digest of every file they are built from (§6½ *A remote image is found by
+what it is built from*).
+
+*The key is of what the build reads.* A name taken from the install, and a
+build that reads the install later, are two readings, and an edit between
+them puts in an image what its name does not say. So the key of each of
+leerie's own images, local or remote, is a digest of the launch's one
+snapshot (*A launch runs only the leerie code it started with*), and the
+build's context is made from that snapshot. One function takes every such
+digest (`leerie_files_digest`).
 
 ### A launch runs only the leerie code it started with
 
@@ -9134,21 +9140,24 @@ Upgrading or editing the install never changes a running run.
 
 The mechanism:
 
-- The launcher takes one snapshot of its own code, the four directories
-  the image bakes (`orchestrator/`, `scripts/`, `prompts/`,
+- The launcher takes one snapshot of its own sources, every file the image
+  is built from (the `Dockerfile`, `requirements.txt` and the four
+  directories of code it bakes: `orchestrator/`, `scripts/`, `prompts/`,
   `.claude-plugin/`), before any image step and before it checks the
   command line (which loads the snapshot's orchestrator, *A command line
   is refused before any image step*). The snapshot moves into the
-  launch's staging directory (`$STAGE/leerie-code`), and the container
-  mounts it at `/opt/leerie-image` read-only. The install directory is
-  never mounted. The snapshot's `plugin.json` version must be the
-  launcher's own (`LEERIE_VERSION`): an install that changed version
-  since the launcher started stops the launch, naming the two versions,
-  rather than run one version's code under another's launcher.
+  launch's staging directory (`$STAGE/leerie-code`). A local run's container
+  mounts it at `/opt/leerie-image` read-only, and every image of leerie's
+  own is named by it and built from it (*What leerie keeps is keyed on what
+  it was made from*). The install directory is never mounted, and no build
+  reads it. The snapshot's `plugin.json` version must be the launcher's own
+  (`LEERIE_VERSION`): an install that changed version since the launcher
+  started stops the launch, naming the two versions, rather than run one
+  version's code under another's launcher.
 - The snapshot is one state of the install, and the run records that
   state (`LEERIE_COMMIT`, `leerie_commit`), never one read at another
   moment. Each shape of install has its own snapshot:
-  - A git checkout with nothing changed in those directories (an
+  - A git checkout with nothing changed in those files (an
     `install.sh` install): `git archive` of the commit `HEAD` names, read
     once. `LEERIE_COMMIT` is that commit. An update that rewrites the
     checkout meanwhile cannot tear it, because a commit's objects never
@@ -14317,10 +14326,10 @@ of the same three dispositions (stop / destroy / leave-alone).
 
 **Image delivery — how the leerie image reaches the instance.** Fly's
 `ensure_image()` pushes a self-contained image to
-`registry.fly.io/$APP:$VERSION[-$HASH]` and `flyctl machine run <tag>`
-pulls it. EC2 has no registry-pull equivalent for an *instance* — it
-boots from an AMI (a full disk-image snapshot). The target is Fly
-parity: `leerie "task" --runtime ec2 --aws-profile X` must work on a
+`registry.fly.io/$APP:$VERSION-$KEY[-$HASH]` and a machine started from
+its digest pulls it. EC2 has no registry-pull equivalent for an
+*instance* — it boots from an AMI (a full disk-image snapshot). The target
+is Fly parity: `leerie "task" --runtime ec2 --aws-profile X` must work on a
 fresh AWS account with no operator-built artifact. Three strategies:
 
 1. **Bake on first use (`ensure_ami()`, the EC2 analog of
@@ -14381,12 +14390,14 @@ fresh AWS account with no operator-built artifact. Three strategies:
      serve*). Root on a real host is the rootful case, so the slice sits
      at the top of the cgroup hierarchy exactly as it does in a rootful
      container.
-   - **Tag and rebake rule.** The AMI is tagged with the leerie version
-     and a source hash (over the files baked in: orchestrator, scripts,
-     prompts, plugin manifest, `requirements.txt`, the bake script).
-     Lookup is by those tags plus a leerie ownership tag. A hit is
-     reused; a version or hash change misses and rebakes. Older tagged
-     AMIs are left for `leerie prune` (below), never silently deleted.
+   - **Tag and rebake rule.** The AMI is tagged with its source key (§6½
+     *A remote image is found by what it is built from*). Lookup is by that
+     tag plus a leerie ownership tag. A hit is reused; a key change misses
+     and rebakes. The AMI also carries the leerie version, for a reader of
+     the account's list; it decides nothing. What is shipped to the bake
+     instance is the launch's snapshot, the files the key was taken over.
+     Older tagged AMIs are left for `leerie prune` (below), never silently
+     deleted.
    - **Teardown guarantee.** The bake instance is terminated on every
      exit path — success, bake-script failure, timeout, and
      Ctrl-C/SIGTERM (EXIT/INT/TERM trap). It carries a per-bake nonce tag,
@@ -14491,7 +14502,7 @@ and EC2's `decide_ec2_teardown` alike):
 `kill`/teardown where appropriate cover leerie-tagged AMIs and their
 snapshots, key pairs, and security groups. Deletion is **tag-scoped**:
 a resource without leerie's ownership tag is never listed or deleted,
-and the AMI matching the current version+hash is kept unless
+and the AMI matching the current source key is kept unless
 explicitly pruned.
 
 **IAM actions required.** Beyond per-run needs, baking and defaults
@@ -15526,10 +15537,62 @@ The `nerdctl run` image argument uses `${REPO_IMAGE_REF:-$IMAGE_TAG}`
 (`REPO_IMAGE_REF` is the recorded digest), so the base image is used
 transparently when no repo Dockerfile is present.
 
+**A remote image is found by what it is built from.** A machine on Fly or
+EC2 has no mount of the operator's install: leerie's code is baked into its
+image, so the code is one of the image's inputs, like the `Dockerfile`. By
+the general rule (§6 *What leerie keeps is keyed on what it was made from*)
+the image is found again by its *source key*, a digest of every file it is
+built from: the `Dockerfile`, `requirements.txt` and the four directories of
+code (each file's path, whether it is executable, and its bytes; bytecode
+left out, since it is made from the rest). Four rules hold the key to the
+image:
+
+1. *One list, one key.* Fly's base tag (`$VERSION-$KEY`, `$KEY` the key's
+   first 12 hex characters), `build-push.sh`'s default tag and EC2's AMI tag
+   are the same function of the same files (`scripts/leerie-source.sh`), so
+   the tag an operator publishes is the tag a launch looks for. The version
+   in Fly's tag is for a reader of the registry; it is in the key already,
+   as `plugin.json` is baked.
+2. *The key is of a snapshot, and the build reads that snapshot and nothing
+   else.* The launch's one snapshot (§6 *A launch runs only the leerie code
+   it started with*) is what the key is taken over, the Fly build's context
+   and what EC2 ships to its bake instance, so an image cannot hold an edit
+   its key does not name, and `LEERIE_COMMIT` names the code that runs. A
+   file the `Dockerfile` copies that the list lacks fails the build. A file
+   git ignores in the checkout is in neither the snapshot nor the key.
+3. *What leerie builds on top follows.* A repository image's tag is its
+   base's tag with the digest of its own inputs, and the worker-root base's
+   is the base's with the layout. `REPO_IMAGE_LAYOUT` is one of those
+   inputs: it numbers how leerie's own Dockerfiles for the two are written,
+   which no file of the snapshot shows (they are the launcher's).
+4. *A name a caller gives is the caller's.* `LEERIE_EC2_AMI` is used as
+   given. So is `LEERIE_FLY_IMAGE`, which names leerie's own image: a launch
+   with a repository image (its Dockerfile the repository's or generated)
+   runs on that one, and sets the variable to its tag whatever it held.
+   `build-push.sh` asked to build with another `Dockerfile`, context or
+   build argument must be given its `--tag`: the default tag names leerie's
+   own image only.
+
+*Root cause of what this replaces (#1265).* The base tag was
+`registry.fly.io/$APP:$VERSION`, and the version names the code only at a
+release. After a commit or an edit between two releases the tag was already
+published, so the machine ran the code of the first push while
+`LEERIE_COMMIT` named the checkout's. Both runtimes also read the live
+checkout when they built, minutes after the launch named its code: on EC2,
+whose hash was already of every baked file, an edit made while the bake
+instance booted was shipped into an AMI tagged with the hash from before it,
+and every later launch of the unedited code found that AMI. And a Fly
+repository image's tag left out the layout, which only this host's
+`published-tags.txt` recorded, so a launch that publishes nothing
+(`--no-auto-publish`) could start from an image in another layout.
+*Cost:* the first launch after any edit of those files builds an image, and
+the images of earlier keys stay in the app's registry, as those of earlier
+versions did.
+
 **Fly runtime variant.** On `--runtime fly` the same `.leerie/Dockerfile`
-triggers a derived image at `registry.fly.io/$APP:$VERSION-$HASH` where
-`$HASH` is the first 12 hex characters of the sha256 of the Dockerfile's
-sha256 and the build context's (`<df>:<context>`). Before
+triggers a derived image at `registry.fly.io/$APP:$VERSION-$KEY-$HASH` where
+`$HASH` is the first 12 hex characters of the sha256 of the layout, the
+Dockerfile's sha256 and the build context's (`<layout>:<df>:<context>`). Before
 `resolve_fly_image_tag()` is called, `_set_fly_per_repo_image()` detects the
 Dockerfile, computes the hash, and sets `LEERIE_FLY_IMAGE` to the per-repo
 tag — the existing override hook in `resolve_fly_image_tag()` picks it up
@@ -15566,11 +15629,11 @@ replacing it. Four rules close it:
    else overwrote since is never run. A line that records no digest is
    not a hit.
 3. A repository image is built `FROM` the base's digest, and is reused only
-   while the base digest it was built on is the one recorded now and its
-   layout (`REPO_IMAGE_LAYOUT`) is the current one (review round 29,
-   execution L2: the cache ignored the layout, so an image in the layout
-   before the worker root was reused, and the orchestrator ran in a root
-   the repository shaped).
+   while the base digest it was built on is the one recorded now. Its
+   layout is in its tag (*A remote image is found by what it is built
+   from*), so one in another layout is never found (review round 29,
+   execution L2: an image in the layout before the worker root was reused,
+   and the orchestrator ran in a root the repository shaped).
 4. Before a pushed repository image is recorded, the registry's copy is
    checked to be the worker-root base's layers plus exactly one, and the
    worker-root base, before it is recorded, the base's plus exactly one,
