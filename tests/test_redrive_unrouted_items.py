@@ -35,6 +35,10 @@ def _world(leerie, tmp_path, monkeypatch, status: str):
               unmet=[dict(u) for u in UNMET],
               claims={"s1": [{"item_index": 0, "kind": "deliverable"}]})
     w.st.data["subtask_status"] = {"s1": status, "s2": "complete"}
+    w.st.data["delivery_gate"]["items"] = [
+        {"item_index": 0, "item": UNMET[0]["item"], "verdict": "unmet",
+         "by": ["judge"]}]
+    w.st.save()
     w.install(monkeypatch)
 
     async def still_unmet(*a, **k):

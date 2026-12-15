@@ -302,12 +302,15 @@ def test_a_process_items_probe_no_diff_imports_goes_to_every_changed_subtask(
     w.run()
     rec = w.st.data["delivery_redrive"]
     # s1's diff is src/a.ts, s2's src/b.ts: both changed something, neither
-    # what the probe imports. Each is driven in round 1, its note carrying
-    # the probe (no fixer changes anything here, so later rounds drive it
-    # again).
+    # what the probe imports. Both are routed it, and the first is handed it,
+    # its note carrying the probe. It changed nothing, so its turn is the
+    # round's (DESIGN §8 rule 3 *A turn is taken once*; #1285).
     drives = [c for c in _drives(w)
               if c["sid"].startswith("delivery-redrive-r1-")]
-    assert [c["prompt"].split("`")[1] for c in drives] == ["s1", "s2"]
+    assert [c["prompt"].split("`")[1] for c in drives] == ["s1"]
+    g0, g1 = rec["rounds"][0]["groups"]
+    assert (g0["members"], g0["no_change"]) == (["s1"], True)
+    assert (g1["members"], g1["closed"]) == (["s2"], ["item-0"])
     for c in drives:
         work, _files = _note_work_and_selfcheck(c["prompt"])
         assert [(x["item"], x["probe"]["test_file"]) for x in work] == [

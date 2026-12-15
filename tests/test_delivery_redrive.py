@@ -982,7 +982,7 @@ def test_worse_round_rolls_back_then_recurring_trade_is_a_conflict(
     assert reason in w.st.data["outcome_reasons"]
 
 
-def test_items_go_to_every_claimer_process_items_never(
+def test_items_are_routed_to_every_claimer_process_items_never(
         leerie, tmp_path, monkeypatch):
     items = [{"item": "a does X", "span": "S1", "verifiability": "tree"},
              {"item": "run lint", "span": "S2", "verifiability": "tree"}]
@@ -1019,12 +1019,16 @@ def test_items_go_to_every_claimer_process_items_never(
     monkeypatch.setattr(leerie, "_delivery_typed_evidence",
                         lambda *a, **k: ([], {}))
     w.run()
-    assert [c["sid"] for c in w.calls] == ["delivery-redrive-r1-g0",
-                                           "delivery-redrive-r1-g1"]
-    assert w.calls[0]["prompt"].startswith("Execute subtask `s1`.")
-    assert w.calls[1]["prompt"].startswith("Execute subtask `s2`.")
-    for c in w.calls:
-        assert "a does X" in c["prompt"] and "run lint" not in c["prompt"]
+    # Both claimers' groups are routed the item; the first one's commit is
+    # read met, so it is handed to no second worker (DESIGN §8 rule 3 *A
+    # turn is taken once*).
+    g0, g1 = w.st.data["delivery_redrive"]["rounds"][0]["groups"]
+    assert (g0["members"], g1["members"]) == (["s1"], ["s2"])
+    assert g1["closed"] == ["item-0"] and g1["skipped"] == "nothing_left"
+    [c] = w.calls
+    assert c["sid"] == "delivery-redrive-r1-g0"
+    assert c["prompt"].startswith("Execute subtask `s1`.")
+    assert "a does X" in c["prompt"] and "run lint" not in c["prompt"]
     # The round re-judges the routed item; met now, it leaves unmet_final.
     # The process item, routed nowhere, is re-judged on the commit the
     # re-drive ends on, the only read its verdict there may rest on (DESIGN
@@ -1579,9 +1583,8 @@ def test_every_set_file_a_note_names_is_in_its_selfcheck(leerie, tmp_path,
               "by": ["judge"]}]
     w = _ddd383ea_world(leerie, tmp_path, monkeypatch, unmet=unmet)
     w.run()
-    # One drive per round the item stays unmet (the stub changes nothing).
-    assert [c["sid"] for c in w.calls] == ["delivery-redrive-r1-g0",
-                                           "delivery-redrive-r2-g0"]
+    # The stub changes nothing: the one reading it was handed is answered.
+    assert [c["sid"] for c in w.calls] == ["delivery-redrive-r1-g0"]
     for c in w.calls:
         work, selfcheck = _note_work_and_selfcheck(c["prompt"])
         assert sorted(selfcheck) == sorted([DEFECT, CONTROL])   # set 2's

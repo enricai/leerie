@@ -327,36 +327,45 @@ def test_keep_both_open_offers_until_one_finished_attempt(leerie):
     assert leerie._redrive_keep_both_open(rec) == []
 
 
+def _open(leerie, n, *, readings, answered=(), keep_both_open=()):
+    return leerie._redrive_open_at_start(
+        n, failing=(), held=(), cleared=(), settled=(), readings=readings,
+        answered=set(answered), keep_both_open=set(keep_both_open))
+
+
 def test_route_table_and_open_rule(leerie):
     r = leerie._REDRIVE_ROUTES["keep_both_case"]
-    assert r == {"owner": "claimers", "open": "keep_both", "runnable": None}
-    n = {"kind": "keep_both_case", "key": "keep_both:0"}
-    assert leerie._redrive_open_at_start(
-        n, failing=(), held=(), cleared=(), closed=(), base_forms_open=(),
-        round_bf=(), keep_both_open={"keep_both:0"}, round_kb=()) is True
-    # Driven this round: no longer open.
-    assert leerie._redrive_open_at_start(
-        n, failing=(), held=(), cleared=(), closed=(), base_forms_open=(),
-        round_bf=(), keep_both_open={"keep_both:0"},
-        round_kb={"keep_both:0"}) is False
+    assert r == {"owner": "claimers", "open": "read", "runnable": None}
+    n = {"kind": "keep_both_case", "key": "keep_both:0", "item_index": 0,
+         "reading": "swing"}
+    assert _open(leerie, n, readings={"keep_both:0": "swing"},
+                 keep_both_open={"keep_both:0"}) is True
+    # Its one attempt finished: no longer offered, so no longer open.
+    assert _open(leerie, n, readings={}) is False
 
 
-def test_an_item_is_not_open_while_its_swing_is_pending_or_driving(leerie):
-    """`unswung`: an item's note is open at a group's start unless its
-    keep-both swing is scheduled and unfinished (`keep_both_open`) or was
-    this round's drive (`round_kb`) — only another item's swing leaves it
-    open."""
-    assert leerie._REDRIVE_ROUTES["unmet_item"]["open"] == "unswung"
-    n = {"kind": "unmet_item", "key": "item-0", "item_index": 0}
-
-    def is_open(kb_open, round_kb):
-        return leerie._redrive_open_at_start(
-            n, failing=(), held=(), cleared=(), closed=(), base_forms_open=(),
-            round_bf=(), keep_both_open=kb_open, round_kb=round_kb)
-    assert is_open(set(), set()) is True
-    assert is_open({"keep_both:1"}, {"keep_both:1"}) is True
-    assert is_open({"keep_both:0"}, set()) is False
-    assert is_open(set(), {"keep_both:0"}) is False
+def test_an_item_waits_for_its_pending_swing(leerie):
+    """An item's note is not open while its own keep-both swing is scheduled
+    and unfinished (`keep_both_open`); another item's swing leaves it open,
+    and a swing that answered it closes it."""
+    n = {"kind": "unmet_item", "key": "item-0", "item_index": 0,
+         "reading": "r1"}
+    now = {"item-0": "r1"}
+    assert _open(leerie, n, readings=now) is True
+    assert _open(leerie, n, readings=now,
+                 keep_both_open={"keep_both:1"}) is True
+    assert _open(leerie, n, readings=now,
+                 keep_both_open={"keep_both:0"}) is False
+    ge = {"probes_after": {"0": "pass"}}
+    leerie._redrive_record_turn(ge, [
+        {"kind": "keep_both_case", "key": "keep_both:0", "item_index": 0,
+         "reading": "swing", "probe": {"file": "p"},
+         "item_asks": {"item-0": "r1"}}])
+    assert ge["answered"]["item-0"] == "r1"
+    assert _open(leerie, n, readings=now,
+                 answered=leerie._redrive_answered(
+                     {"rounds": [{"round": 1, "groups": [ge]}]}, "A", 2)
+                 ) is False
 
 
 def test_probe_sets_collects_keep_both_notes(leerie):

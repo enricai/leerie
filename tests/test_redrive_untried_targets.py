@@ -12,8 +12,10 @@ for ~69 min, and spent every member's round on targets it never touched.
 
 Now its own session is asked once to attempt what it left untried before
 anything is measured; what is still untried is handed back — the round's
-later groups get it — and a group that attempted nothing hands its round
-back, each once per draw.
+later groups get it — once per draw. The group's round is spent whatever it
+left untried, and a group that left the tree as it was has answered the
+defect: no other group is handed the same reading (rule 3 *A turn is
+taken once*, #1285).
 
 Drives the real `_run_delivery_redrive` on the World of
 tests/test_solution_defect_driven_once.py (real git, the real group loop,
@@ -91,17 +93,17 @@ def test_an_untried_defect_is_reasked_then_handed_to_the_next_group(
     assert not g0.get("rolled_back")
     assert "defects_driven" not in g0
     assert g0["untried_handed_back"] == [key]
-    assert g0["attempted_nothing"] is True
+    assert "answered" not in g0
     # Group 1 was handed it, fixed it, and drove it.
-    assert "defects_closed" not in g1 and "skipped" not in g1
+    assert "closed" not in g1 and "skipped" not in g1
     assert DEFECT_NOTE in seen[2]["prompt"] and CASE in seen[2]["prompt"]
     assert g1["defects_driven"] == [key]
     assert "untried_reasks" not in g1
     assert rec["defects_driven"] == [key]
     assert rec["defects_handed"] == [key]
     assert rec["handed_refunds"] == [f"{key}@1"]
-    # Group 0 attempted nothing: its member's round went back, once.
-    assert w.st.data["redrive_rounds"] == {"s1": 0, "s2": 1}
+    # Each group ran its worker: each round stands.
+    assert w.st.data["redrive_rounds"] == {"s1": 1, "s2": 1}
 
 
 def test_a_missing_answer_is_untried_like_not_attempted(
@@ -110,7 +112,8 @@ def test_a_missing_answer_is_untried_like_not_attempted(
     w = _two_groups(leerie, tmp_path, monkeypatch)
     key = _key(leerie, w.st)
     seen = _fixer(leerie, monkeypatch, w, [None, None, "fixed"])
-    w.edits = [None, None,
+    w.edits = [lambda w: w.write("export const a = 1; // other\n", "other"),
+               None,
                lambda w: w.write("export const a = 1; // guard\n", "guard")]
     w.run()
     g0, g1 = w.st.data["delivery_redrive"]["rounds"][0]["groups"]
@@ -136,9 +139,8 @@ def test_a_reask_that_attempts_it_drives_it_in_the_same_group(
     assert asked["answers"] == {key: {"answer": "fixed"}}
     assert g0["defect_answers"][key]["answer"] == "fixed"
     assert "untried" not in g0 and "untried_handed_back" not in g0
-    assert "attempted_nothing" not in g0
     assert g0["defects_driven"] == [key]
-    assert g1["defects_closed"] == [key] and g1["skipped"] == "nothing_left"
+    assert g1["closed"] == [key] and g1["skipped"] == "nothing_left"
     assert w.st.data["redrive_rounds"] == {"s1": 1}
 
 
@@ -216,9 +218,8 @@ def test_hand_back_refunds_untried_keys_once_per_draw(leerie):
                       "probes": [{"item_index": 4, "file": "a"},
                                  {"item_index": 7, "file": "b"}]},
           "probes_after": {"7": "pass", "4": "fail"}}
-    back, nothing = leerie._redrive_untried_hand_back(rec, ge, LIVE, charge)
+    back = leerie._redrive_untried_hand_back(rec, ge, LIVE, charge)
     assert back == ["4:falsifier:abc", "d2", "d3"]
-    assert nothing is False   # d1 was fixed, item 7's probe passes
     assert rec["defects_handed"] == ["d1"]
     assert rec["evidence_handed"] == ["4:judge:x", "7:falsifier:def"]
     assert sorted(rec["handed_refunds"]) == [
@@ -227,45 +228,23 @@ def test_hand_back_refunds_untried_keys_once_per_draw(leerie):
     charge2 = leerie._redrive_charge_handed(rec, LIVE)
     assert {c["key"]: c["n"] for c in charge2} == {
         "4:falsifier:abc": 1, "d2": 1, "d3": 1}
-    back2, _n = leerie._redrive_untried_hand_back(rec, ge, LIVE, charge2)
+    back2 = leerie._redrive_untried_hand_back(rec, ge, LIVE, charge2)
     assert back2 == []
     assert rec["defects_handed"] == ["d1", "d2", "d3"]
 
 
-def test_nothing_attempted_only_when_every_target_is_untried(leerie):
-    live = LIVE[1:3] + LIVE[3:4]
-    ge = {"untried": {"defects": ["d2", "d3"],
-                      "probes": [{"item_index": 4, "file": "a"}],
-                      "items": ["4:judge:x"]}}
-    rec = {"defects_handed": [], "evidence_handed": []}
-    assert leerie._redrive_untried_hand_back(rec, ge, live, [])[1] is True
-    # Item 4 carries a reading too (#1104): its reading key answered, it
-    # attempted something even with its probe never run.
-    ge_read = {"untried": {**ge["untried"], "items": []}}
-    assert leerie._redrive_untried_hand_back(rec, ge_read, live, [])[1] \
-        is False
-    # An item handed on a reading alone, its key untried: nothing; answered,
-    # something (#1104).
+def test_an_item_handed_on_a_reading_alone_is_handed_back(leerie):
+    """Its untried reading key goes back; an answered one stays (#1104)."""
     reading = [{"kind": "unmet_item", "item_index": 9,
                 "evidence_keys": ["judge"]}]
-    rec9 = {"defects_handed": [], "evidence_handed": ["9:judge"]}
-    charge9 = leerie._redrive_charge_handed(
+    rec = {"defects_handed": [], "evidence_handed": ["9:judge"]}
+    charge = leerie._redrive_charge_handed(
         {"evidence_handed": [], "defects_handed": []}, reading)
-    rec9["handed_draws"] = {c["key"]: c["n"] for c in charge9}
+    rec["handed_draws"] = {c["key"]: c["n"] for c in charge}
     assert leerie._redrive_untried_hand_back(
-        rec9, {"untried": {"items": ["9:judge"]}}, reading, charge9) == (
-        ["9:judge"], True)
-    assert rec9["evidence_handed"] == []
-    assert rec9["handed_refunds"] == ["9:judge@1"]
+        rec, {"untried": {"items": ["9:judge"]}}, reading,
+        charge) == ["9:judge"]
+    assert rec["evidence_handed"] == []
+    assert rec["handed_refunds"] == ["9:judge@1"]
     assert leerie._redrive_untried_hand_back(
-        {"evidence_handed": ["9:judge"]}, {}, reading, []) == ([], False)
-    # The probe passes on its commit: it attempted something.
-    ge_pass = {**ge, "probes_after": {"4": "pass"}}
-    assert leerie._redrive_untried_hand_back(rec, ge_pass, live, [])[1] \
-        is False
-    # A held-out case has no typed record of an attempt: never "nothing".
-    case = {"kind": "shown_fail", "key": "0:t.test.ts", "set_index": 0}
-    assert leerie._redrive_untried_hand_back(
-        rec, ge, [*live, case], [])[1] is False
-    # Nothing handed, nothing to refund.
-    assert leerie._redrive_untried_hand_back(rec, {}, [], [])[1] is False
+        {"evidence_handed": ["9:judge"]}, {}, reading, []) == []

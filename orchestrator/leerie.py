@@ -95761,46 +95761,6 @@ def _redrive_ci_record_handed(rec: dict, notes: Iterable[dict]) -> None:
                              | {str(k) for k in n["diagnostics"]})
 
 
-def _redrive_items_passing_at(st: "State", notes: Iterable[dict],
-                              sha: str) -> set[str]:
-    """The keys of the `unmet_item` notes of `notes` closed at a group's
-    start `sha` (DESIGN §8 *Delivery re-drive* rule 3): a note whose only
-    evidence (`by`) is its shown confirmed probe, whose confirmed sample
-    (the `delivery_gate.items` row's, matching the note's probe) has a
-    `pass` reading of its case on `sha` in `probe_results` — the reading an
-    earlier group's re-run of the probe recorded there (DESIGN §8 *A saved
-    probe's result on a commit is measured once*). Nothing is run: no
-    reading, or evidence the start cannot settle (a judge's), leaves the
-    note open."""
-    rows = {r.get("item_index"): r for r in (
-        st.data.get("delivery_gate") or {}).get("items") or []
-        if isinstance(r, dict)}
-    out: set[str] = set()
-    for n in notes:
-        if n.get("kind") != "unmet_item" or list(n.get("by") or []) != [
-                "falsifier"]:
-            continue
-        probes = _redrive_probe_sets([n])
-        smp = (_redrive_handed_sample(rows.get(n.get("item_index")),
-                                      probes[0]) if probes else None)
-        if smp is None:
-            continue
-        saved = smp["probe_saved"]
-        d = Path(str(saved["dir"]))
-        try:
-            body = _read_beneath(d, d / str(saved["file"]),
-                                 limit=READ_LIMIT_TEXT)
-        except OSError:
-            continue
-        channel = ("browser_suite" if smp.get("via_browser_suite")
-                   and _browser_suite(st) is not None else "tests")
-        got = _probe_result_get(st, _probe_result_key(
-            body, str(smp["case_id"]), channel, sha))
-        if got is not None and got["verdict"] == "pass":
-            out.add(n["key"])
-    return out
-
-
 # The delivery re-drive's one routing table (DESIGN §8 *Delivery re-drive*,
 # *One routing table*): per note kind, its `owner` (`defects`: every defect
 # note together, to the subtasks whose files meet any defect file's
@@ -95819,65 +95779,150 @@ _REDRIVE_ROUTES: dict[str, dict] = {
                            "runnable": "set_file"},
     "held_defect": {"owner": "defects", "open": "held", "runnable": None},
     "held_control": {"owner": "touching", "open": "held", "runnable": None},
-    "unmet_item": {"owner": "claimers", "open": "unswung", "runnable": "item"},
+    "unmet_item": {"owner": "claimers", "open": "read", "runnable": "item"},
     "ci_check": {"owner": "touching", "open": "uncleared", "runnable": None},
-    "solution_defect": {"owner": "touching", "open": "undriven",
+    "solution_defect": {"owner": "touching", "open": "read",
                         "runnable": None},
-    "base_form_case": {"owner": "touching", "open": "base_form",
+    "base_form_case": {"owner": "touching", "open": "read",
                        "runnable": None},
-    "keep_both_case": {"owner": "claimers", "open": "keep_both",
+    "keep_both_case": {"owner": "claimers", "open": "read",
                        "runnable": None},
 }
 
 
 def _redrive_open_at_start(n: dict, *, failing: Iterable[str],
                            held: Iterable[str], cleared: Iterable[str],
-                           closed: Iterable[str],
-                           base_forms_open: Iterable[str],
-                           round_bf: Iterable[str],
-                           keep_both_open: Iterable[str] = (),
-                           round_kb: Iterable[str] = (),
-                           passing: Iterable[str] = (),
-                           settled: Iterable[str] = ()) -> bool:
-    """Whether a routed note is still open at its group's start, by its
-    kind's `open` rule (`_REDRIVE_ROUTES`): a shown set's file still
-    failing (`failing`, the keys of F; a control only with a set file), a
-    held-back one still failing (`held`, the keys of H), a red check not
-    cleared by the start's kept measurement (`cleared`) and not settled
-    there as no kept change can close it (`settled`,
-    `_redrive_ci_unclosable`), a solution defect
-    no earlier kept group drove (`closed`), a base-form note still open and
-    not yet driven this round (`base_forms_open`, `round_bf`), a keep-both
-    note still open and not yet driven this round (`keep_both_open`,
-    `round_kb`), or an item unless its confirmed probe reads passing on the
-    start (`passing`, `_redrive_items_passing_at`: closed, handed to no later
-    group, DESIGN §8 *Delivery re-drive* rule 3) or its keep-both swing is
-    scheduled and not finished (in `keep_both_open`) or was this round's
-    drive (in `round_kb`): no other group is handed it, so none contests it
-    before its one swing (DESIGN §8 *A keep-both swing before a reconcilable
-    probe is contested*); evidence the start cannot settle is re-checked
-    after the round."""
+                           settled: Iterable[str], readings: dict[str, str],
+                           answered: set[tuple[str, str | None]],
+                           keep_both_open: Iterable[str]) -> bool:
+    """Whether a routed note is still open at its group's start (DESIGN §8
+    *Delivery re-drive* rule 3): no worker's turn closed it (`answered`), and
+    its kind's `open` rule (`_REDRIVE_ROUTES`) holds, read from the keys still
+    failing of the shown sets (`failing`) and the held-back ones (`held`), the
+    checks `cleared` or `settled` there (`_redrive_ci_unclosable`), or the
+    targets' latest `readings`. An item whose keep-both swing is scheduled
+    (`keep_both_open`) waits for it."""
     rule = (_REDRIVE_ROUTES.get(n["kind"]) or {}).get("open")
     key = n["key"]
+    if _redrive_is_answered(n, answered):
+        return False
     if rule == "failing":
         return key in failing
     if rule == "failing_file":
+        # A note that names no set file (a run-written case broken by an
+        # earlier group) rides along; it never keeps a group alive.
         return bool(n.get("file")) and key in failing
     if rule == "held":
         return key in held
-    if rule == "unswung":
-        kb = _keep_both_key(n.get("item_index"))
-        return (key not in passing and kb not in keep_both_open
-                and kb not in round_kb)
     if rule == "uncleared":
         return key not in cleared and key not in settled
-    if rule == "undriven":
-        return key not in closed
-    if rule == "base_form":
-        return key in base_forms_open and key not in round_bf
-    if rule == "keep_both":
-        return key in keep_both_open and key not in round_kb
-    return False
+    return rule == "read" and readings.get(key) == n["reading"] and not (
+        n["kind"] == "unmet_item"
+        and _keep_both_key(n["item_index"]) in keep_both_open)
+
+
+def _redrive_asks(n: dict) -> list[str]:
+    """What note `n` asks, the unit a turn closes: its target on its evidence
+    — an escalation's is its own — or each cited line it shows, a group being
+    shown only its members' (#772)."""
+    key = ":".join([n["key"], *sorted(n.get("evidence_keys") or ()),
+                    *(["escalation"] if n.get("escalation") else [])])
+    return [f"{key}@{_redrive_digest(x)}"
+            for x in n.get("locations") or ()] or [key]
+
+
+def _redrive_own_note(n: dict, members: list[str]) -> dict:
+    """`n` as a group of `members` is handed it: only the located lines one
+    of them wrote (DESIGN §8 *Delivery re-drive* rule 2)."""
+    if not n.get("locations"):
+        return n
+    own = [(x, o) for x, o in zip(n["locations"],
+                                  n.get("location_owners") or [])
+           if set(o) & set(members)]
+    c = {k: v for k, v in n.items()
+         if k not in ("locations", "location_owners")}
+    return {**c, "locations": [x for x, _o in own],
+            "location_owners": [o for _x, o in own]} if own else c
+
+
+def _redrive_latest_note(n: dict, current: dict[str, dict],
+                         members: list[str]) -> dict:
+    """Routed note `n` as its target reads now: its note in `current` when it
+    was read again since the round began. One no longer read open, no longer
+    these `members`', or scheduled as an escalation (the next round's) keeps
+    `n`, whose reading is then stale and so closed
+    (`_redrive_open_at_start`)."""
+    cur = current.get(n["key"])
+    if (cur is None or cur["reading"] == n["reading"]
+            or cur.get("escalation")
+            or (cur.get("claimed_by")
+                and not set(cur["claimed_by"]) & set(members))):
+        return n
+    return _redrive_own_note(cur, members)
+
+
+def _redrive_digest(*parts: object) -> str:
+    """The identity of a re-drive target's reading: what was read, hashed."""
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str)
+                          .encode()).hexdigest()[:16]
+
+
+def _redrive_answered(rec: dict, at: str, turns: int, rnd: int | None = None
+                      ) -> set[tuple[str, str | None]]:
+    """What turns closed (`_redrive_record_turn`) for a group starting on
+    commit `at`: each `(ask, reading)` answered, and `(ask, None)` for an ask
+    whose turns left `at` as it was: one in round `rnd`, or `turns` in all."""
+    out: set[tuple[str, str | None]] = set()
+    unmoved: dict[str, list] = {}
+    for rd in rec.get("rounds") or []:
+        for ge in rd.get("groups") or []:
+            out |= set((ge.get("answered") or {}).items())
+            if ge.get("pre_sha") == at:
+                for a in ge.get("unmoved") or ():
+                    unmoved.setdefault(a, []).append(rd.get("round"))
+    return out | {(a, None) for a, r in unmoved.items()
+                  if rnd in r or len(r) >= turns}
+
+
+def _redrive_is_answered(n: dict,
+                         answered: set[tuple[str, str | None]]) -> bool:
+    """Whether everything note `n` asks is closed (`_redrive_answered`)."""
+    return all((a, None) in answered or (
+        "reading" in n and (a, n["reading"]) in answered)
+        for a in _redrive_asks(n))
+
+
+def _redrive_record_turn(ge: dict, live: list[dict]) -> None:
+    """Record on `ge` what its worker's turn closed of what it was handed
+    (DESIGN §8 *Delivery re-drive* rule 3 *A turn is taken once*): every ask
+    when it left the tree as it was (`unmoved`), and the readings it answered
+    (`answered`) — with a commit only those it tried, a defect then being
+    `defects_driven`'s (#1121), and none when it was rolled back. A confirmed
+    probe is answered only by passing on the commit; a keep-both swing's turn
+    is its item's too (`item_asks`)."""
+    moved = not ge.get("no_change")
+    if moved and ge.get("rolled_back"):
+        return
+    probes = ge.get("probes_after") or {}
+    untried = set((ge.get("untried") or {}).get("items") or ())
+    unmoved: set[str] = set()
+    answered: dict[str, str] = {}
+    for n in live:
+        asks = {a: n.get("reading") for a in _redrive_asks(n)
+                } | (n.get("item_asks") or {})
+        if not moved:
+            unmoved |= set(asks)
+        if ("reading" not in n
+                or (isinstance(n.get("probe"), dict)
+                    and probes.get(str(n["item_index"])) != "pass")
+                or (moved and (n["kind"] == "solution_defect"
+                               or untried & set(_redrive_answer_keys(n))))):
+            continue
+        answered |= asks
+    if unmoved:
+        ge["unmoved"] = sorted(unmoved)
+    if answered:
+        ge["answered"] = answered
 
 
 def _redrive_route(notes: list[dict], subfiles: dict[str, list[str]], *,
@@ -95938,29 +95983,15 @@ def _redrive_route(notes: list[dict], subfiles: dict[str, list[str]], *,
         seen: set[str] = set()
         gnotes: list[dict] = []
 
-        def own_locs(n: dict, members: list[str] = members) -> dict:
-            if not n.get("locations"):
-                return n
-            lo = n.get("location_owners") or []
-            keep = [i for i in range(len(n["locations"]))
-                    if i < len(lo) and set(lo[i]) & set(members)]
-            c = dict(n)
-            if keep:
-                c["locations"] = [n["locations"][i] for i in keep]
-                c["location_owners"] = [lo[i] for i in keep]
-            else:
-                c.pop("locations", None)
-                c.pop("location_owners", None)
-            return c
         for m in members:
             for n in targets[m]:
                 if n["key"] not in seen:
                     seen.add(n["key"])
-                    gnotes.append(own_locs(n))
+                    gnotes.append(_redrive_own_note(n, members))
         for n in pending:
             if n["key"] not in seen:
                 seen.add(n["key"])
-                gnotes.append(own_locs(n))
+                gnotes.append(_redrive_own_note(n, members))
         groups.append({"members": members,
                        "files": sorted(set().union(*[set(subfiles[m])
                                                      for m in members])),
@@ -104378,19 +104409,14 @@ def _redrive_untried_after(ge: dict) -> dict[str, list]:
 
 
 def _redrive_untried_hand_back(rec: dict, ge: dict, live: list[dict],
-                               charge: Iterable[dict] | None
-                               ) -> tuple[list[str], bool]:
+                               charge: Iterable[dict] | None) -> list[str]:
     """A kept group's untried targets go back (DESIGN §8 rule 1 *Handing a
     round a target is not attempting it*; #1088): of `charge` (its
     `in_flight.handed`), each untried defect's key, each untried probe's
     falsifier evidence keys (`"<item>:falsifier:…"`) and each untried item
     key handed on a reading (`"<item>:<key>"`; #1104) are handed back
-    through `_redrive_refund_handed` — once per draw. Returns `(keys,
-    nothing)`: the keys handed back, and whether the group attempted nothing
-    at all — every note in `live` a defect or an item with a typed record of
-    an attempt (a probe, or keys handed on a reading), each one untried, an
-    item only when every record it has is — which hands its members' round
-    back too (`_settle_redrive_group(refund=…)`)."""
+    through `_redrive_refund_handed` — once per draw. Returns the keys
+    handed back."""
     u = _redrive_untried_after(ge)
     probe_items = {p_["item_index"] for p_ in u["probes"]}
     keys = set(u["defects"]) | set(u["items"]) | {
@@ -104398,24 +104424,8 @@ def _redrive_untried_hand_back(rec: dict, ge: dict, live: list[dict],
         if n.get("kind") == "unmet_item" and n.get("item_index") in probe_items
         for k in n.get("evidence_keys") or ()
         if str(k).startswith("falsifier:")}
-    back = _redrive_refund_handed(
-        rec, [c for c in charge or () if c["key"] in keys], untried=True)
-
-    def has_probe(n: dict) -> bool:
-        return isinstance(n.get("probe"), dict)
-
-    def untried(n: dict) -> bool:
-        if n.get("kind") == "solution_defect":
-            return n["key"] in u["defects"]
-        return ((not has_probe(n) or n.get("item_index") in probe_items)
-                and set(_redrive_answer_keys(n)) <= set(u["items"]))
-    targets = [n for n in live
-               if n.get("kind") == "solution_defect"
-               or (n.get("kind") in ("unmet_item", "keep_both_case")
-                   and (has_probe(n) or _redrive_answer_keys(n)))]
-    nothing = bool(live) and len(targets) == len(live) and all(
-        untried(n) for n in targets)
-    return sorted(back), nothing
+    return sorted(_redrive_refund_handed(
+        rec, [c for c in charge or () if c["key"] in keys], untried=True))
 
 
 # --- An existing test that pins text the run moved to the message files ------
@@ -105394,7 +105404,7 @@ def _redrive_base_form_unkept(rec: dict, rnd: int, group: int,
 def _keep_both_key(item_index: object) -> str:
     """The key of an item's keep-both swing: its `keep_both_case` note's, its
     `keep_both_driven` record's, and what closes its `unmet_item` note while
-    the swing is pending (`_redrive_open_at_start`'s `unswung`)."""
+    the swing is pending (`_redrive_open_at_start`)."""
     return f"keep_both:{item_index}"
 
 
@@ -111120,13 +111130,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         st, caps, models, efforts, staging, rec, vrec, ge, basis,
         rnd=rnd, gi=gi)
     F = _redrive_apply_set_ruling(F, ge)
-    nothing_tried = False
     if not ge.get("rolled_back"):
         # Only an attempt spends a target's turn (DESIGN §8 rule 1 *Handing
         # a round a target is not attempting it*; #1088): a defect its
         # worker left untried is not driven — the round's later groups that
-        # hold it are handed it — and its key, with an untried probe's, is
-        # handed back.
+        # hold it are handed it if this one committed (rule 3) — and its
+        # key, with an untried probe's, is handed back.
         untried = set(_redrive_untried_after(ge)["defects"])
         handed = [n["key"] for n in live
                   if n["kind"] == "solution_defect"
@@ -111139,18 +111148,22 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         handed = _redrive_judged_in_round(ge, handed)
         rec["defects_driven"] += [
             k for k in handed if k not in rec["defects_driven"]]
-        back, nothing_tried = _redrive_untried_hand_back(
+        back = _redrive_untried_hand_back(
             rec, ge, live, (rec.get("in_flight") or {}).get("handed"))
         if back:
             ge["untried_handed_back"] = back
-        if nothing_tried:
-            ge["attempted_nothing"] = True
+    # A worker whose call failed and left no commit had no turn: it answered
+    # nothing, and its members' round goes back (rule 3 *A turn is taken
+    # once*). Any other group's round is spent, whatever it did.
+    failed = ((ge.get("implementer") or {}).get("error")
+              if ge.get("no_change") else None)
+    if not failed:
+        _redrive_record_turn(ge, live)
     _charge_redrive_time(st, _worker_seconds() - w0)
     await _settle_redrive_group(
         st, rec, staging, rnd, gi, _redrive_group_items(
             live, after_fail, ge.get("probes_after"), ge),
-        refund=nothing_tried,
-        error=(ge.get("implementer") or {}).get("error"))
+        failed=failed)
     _settle(st, "redrive")
     _save()
     return result()
@@ -111203,22 +111216,18 @@ def _redrive_group_items(live: list[dict], failing: dict | None,
 async def _settle_redrive_group(st: "State", rec: dict, staging: Path,
                                 rnd: int, gi: int,
                                 items: dict[str, str], *,
-                                refund: bool = False,
-                                error: str | None = None) -> None:
+                                failed: str | None = None) -> None:
     """A delivery re-drive group reached its verdict: its in-flight record
     and charge close, and its ledger round ends on staging's HEAD (DESIGN
-    §14 *The round ledger*). The caller's save writes both. `refund`: a
-    kept group that attempted nothing it was handed
-    (`_redrive_untried_hand_back`) hands its members' round back, once per
-    draw, rather than closing it spent (DESIGN §8 rule 1 *Handing a round a
-    target is not attempting it*; #1088). `error`: its worker's call failed
-    — it never chose to attempt nothing — and the log says why (#1212)."""
+    §14 *The round ledger*). The caller's save writes both. `failed`: its
+    worker's call failed with this error and left no commit, so the round
+    never ran: it is handed back, once per draw, rather than closed spent
+    (DESIGN §8 rule 3 *A turn is taken once*)."""
     charge = (rec.pop("in_flight", None) or {}).get("charge")
-    if refund:
+    if failed:
         _refund_round_charge(st, charge, reason=(
-            f"(delivery re-drive r{rnd}g{gi}) "
-            + (f"failed to run its worker: {error}" if error
-               else "attempted none of the targets it was handed")))
+            f"(delivery re-drive r{rnd}g{gi}) failed to run its worker: "
+            f"{failed}"))
     else:
         _close_round_charge(st, charge)
     _close_round(st, "delivery re-drive", f"r{rnd}g{gi}",
@@ -112161,9 +112170,17 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         watched = _ratchet_watch(st)
         shown_ = {s_.get("index") for s_ in shown}
         suite_ = _browser_suite(st)
+        rows_ = {r.get("item_index"): r for r in (
+            st.data.get("delivery_gate") or {}).get("items") or []
+            if isinstance(r, dict)}
         for n in notes:
             n.update(_redrive_item_history(
                 n, rec, watched.get(n["item_index"]) or [], shown_, suite_))
+            # The judge's read itself: a later read is another reading even
+            # of the same evidence, a reused one is the same.
+            row = rows_.get(n["item_index"]) or {}
+            n["reading"] = _redrive_digest(
+                row.get("redrive_recheck") or row.get("judge"))
         return notes
 
     def unreproducible_items() -> list[dict]:
@@ -112173,11 +112190,17 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # confirmed after the last round (`_redrive_unrouted_items`).
     seen_keys: set[str] = set()
 
-    def record_unrouted() -> None:
-        notes, records = item_split()
+    def record_unrouted(at: str) -> None:
+        notes, records = open_items(), unreproducible_items()
+        # What a worker's turn closed reached one, its key handed back or not.
+        done = _redrive_answered(rec, at, 1)
         unrouted = _redrive_unrouted_items(
             _redrive_unrouted_entries(notes, records),
-            rec["evidence_handed"], rec["items_budget_skipped"],
+            {*rec["evidence_handed"],
+             *(f"{n['item_index']}:{k}" for n in notes
+               if _redrive_is_answered(n, done)
+               for k in n.get("evidence_keys") or ())},
+            rec["items_budget_skipped"],
             stopped_on_budget, seen=seen_keys)
 
         @_on_loop
@@ -112290,6 +112313,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 n["previous_rollback"] = {"pre_sha": last["pre_sha"],
                                           "commit": last["commit"],
                                           "reason": last["reason"]}
+            # The finished judgment that reports it, and the decision on the
+            # test its lines are in.
+            n["reading"] = _redrive_digest(
+                got[0].get("sha"), got[1], got[0].get("result"),
+                n.get("run_test"))
             out.append(n)
         return out
 
@@ -112326,10 +112354,19 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         _save()
 
     def open_base_forms() -> list[dict]:
-        return _redrive_base_form_open(rec)
+        return [{**n, "reading": _redrive_digest(n["cases"],
+                                                 n.get("escalation"))}
+                for n in _redrive_base_form_open(rec)]
 
     def open_keep_both() -> list[dict]:
-        return _redrive_keep_both_open(rec)
+        return [{**n, "reading": "swing"} for n in
+                _redrive_keep_both_open(rec)]
+
+    async def current_notes() -> dict[str, dict]:
+        # Every read target's note as it stands now, by note key.
+        return {n["key"]: n for n in (
+            await _off_loop(open_items) + await _off_loop(open_defects)
+            + open_base_forms() + open_keep_both())}
 
     async def judge_defects() -> None:
         # The re-decision is the re-drive's judgment of solution defects, on
@@ -112352,8 +112389,15 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             await _branch_head_sha(str(staging)))
         _save()
 
-    def never_handed(notes: list[dict]) -> bool:
-        return _redrive_never_handed(notes, rec["evidence_handed"],
+    async def unanswered(notes: list[dict]) -> list[dict]:
+        # The notes a next round's group could still be handed.
+        done = _redrive_answered(rec, await _branch_head_sha(str(staging)),
+                                 cap)
+        return [n for n in notes if not _redrive_is_answered(n, done)]
+
+    async def never_handed(notes: list[dict]) -> bool:
+        return _redrive_never_handed(await unanswered(notes),
+                                     rec["evidence_handed"],
                                      rec["defects_handed"])
 
     async def measure(subset: list[dict], label: str
@@ -112383,7 +112427,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             or await _off_loop(open_defects) or open_base_forms()
             or open_keep_both()):
         # An item no fixer could reproduce is still recorded (rule 4).
-        await _off_loop(record_unrouted)
+        await _off_loop(record_unrouted,
+                        await _branch_head_sha(str(staging)))
         rec["done"] = True
         _save()
         return
@@ -112469,6 +112514,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 reason if (r_, g_) == (r0, g0)
                 else f"built on {label}, rolled back: {reason}")
             _redrive_base_form_unkept(rec, r_, g_, ge_["rollback_reason"])
+            if not ge_.get("no_change"):
+                ge_.pop("answered", None)
             # A kept held-back round undone for harm elsewhere did not fail
             # at the held-back cases it made pass (rule 6; #1017).
             if _redrive_held_rollback_reprieve(
@@ -112671,8 +112718,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 break
             rnd += 1
             if (_redrive_rounds_spent(rec) >= max_rounds
-                    and not never_handed(await _off_loop(open_items)
-                                         + await _off_loop(open_defects))
+                    and not await never_handed(
+                        await _off_loop(open_items)
+                        + await _off_loop(open_defects))
                     and not _redrive_escalation_open(open_base_forms()
                                                      + open_keep_both())):
                 # Every round counted here drew a member's counter, and only
@@ -112707,11 +112755,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             items_open = await _off_loop(open_items)
             seen_keys.update(f"{n['item_index']}:{k}" for n in items_open
                              for k in n.get("evidence_keys") or ())
-            checks_open = open_checks()
+            items_open = await unanswered(items_open)
+            checks_open = await unanswered(open_checks())
             # A fixer's `in_run_test` answer, and the earlier groups'
             # commits, are this round's start (#1108).
             await decide_run_tests()
-            defects_open = await _off_loop(open_defects)
+            defects_open = await unanswered(await _off_loop(open_defects))
             base_forms_open = open_base_forms()
             keep_both_open = open_keep_both()
             if not held_mode and not (F_open or items_open or checks_open
@@ -112752,12 +112801,9 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             rec["rounds"].append(entry_round)
             _save()
             drove = False
-            # A base-form note routed to several groups is driven by the first:
-            # its next attempt is the next round's, routed afresh.
-            round_bf: set[str] = set()
-            round_kb: set[str] = set()
             routed_items: set[int] = set()
             routed_checks = False
+            current: dict[str, dict] | None = None
             for gi, g in enumerate(groups):
                 ge: dict = {"group": gi, "members": g["members"]}
                 entry_round["groups"].append(ge)
@@ -112770,10 +112816,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 cleared: set[str] = set()
                 settled: set[str] = set()
                 gchecks = [n for n in g["notes"] if n["kind"] == "ci_check"]
-                gitems = [n for n in g["notes"] if n["kind"] == "unmet_item"]
-                # The group's start, read once for the checks and the items.
-                at = (await _branch_head_sha(str(staging))
-                      if gchecks or gitems else "")
+                at = await _branch_head_sha(str(staging))
                 if gchecks:
                     base_ci = (_repo_record(st.data).get("ci_parity") or {}).get(
                         "base_sha") or ""
@@ -112828,34 +112871,36 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if settled:
                     ge["checks_settled"] = sorted(
                         n["id"] for n in gchecks if n["key"] in settled)
-                # A solution defect is re-checked by its record (rules 1,
-                # 3): an earlier kept group of this round may have driven it.
-                closed = sorted(n["key"] for n in g["notes"]
-                                if n["kind"] == "solution_defect"
-                                and n["key"] in rec["defects_driven"])
+                # A note is its target's as it reads now, and one a worker's
+                # turn closed is handed to no other group (rule 3). Only a
+                # drive changes what the targets read, so they are built after
+                # one.
+                if current is None:
+                    current = await current_notes()
+                kb_open = {k for k, n in current.items()
+                           if n["kind"] == "keep_both_case"}
+                readings_now = {k: n["reading"] for k, n in current.items()}
+                answered = _redrive_answered(rec, at, cap, rnd)
+                live = [n for n in (
+                    _redrive_latest_note(n, current, g["members"])
+                    for n in g["notes"]) if _redrive_open_at_start(
+                        n, failing=F, held=H, cleared=cleared,
+                        settled=settled, readings=readings_now,
+                        answered=answered, keep_both_open=kb_open)]
+                closed = sorted({n["key"] for n in g["notes"]
+                                 if "reading" in n
+                                 or _redrive_is_answered(n, answered)}
+                                - {n["key"] for n in live})
                 if closed:
-                    ge["defects_closed"] = closed
-                    log(f"  delivery re-drive r{rnd} g{gi}: solution "
-                        f"defect(s) {', '.join(closed)} driven by an earlier "
-                        "kept group — not handed on")
-                # An item whose only evidence is its confirmed probe is
-                # re-checked like a check (rule 3): from the probe's reading
-                # an earlier group's re-run recorded on this group's start —
-                # never run again for it.
-                passing = (_redrive_items_passing_at(st, gitems, at)
-                           if gitems and at else set())
-                if passing:
-                    ge["items_closed"] = sorted(passing)
-                    log(f"  delivery re-drive r{rnd} g{gi}: item(s) "
-                        f"{', '.join(ge['items_closed'])} — confirmed probe "
-                        "passes on its start — not handed on")
-                bf_open = {x["key"] for x in open_base_forms()}
-                kb_open = {x["key"] for x in open_keep_both()}
-                live = [n for n in g["notes"] if _redrive_open_at_start(
-                    n, failing=F, held=H, cleared=cleared, closed=closed,
-                    base_forms_open=bf_open, round_bf=round_bf,
-                    keep_both_open=kb_open, round_kb=round_kb,
-                    passing=passing, settled=settled)]
+                    ge["closed"] = closed
+                    log(f"  delivery re-drive r{rnd} g{gi}: "
+                        f"{', '.join(closed)} closed by an earlier group's "
+                        "turn, or no longer read open — not handed on")
+                for n in live:
+                    if n["kind"] == "keep_both_case" and (
+                            it := current.get(f"item-{n['item_index']}")):
+                        n["item_asks"] = {
+                            a: it["reading"] for a in _redrive_asks(it)}
                 # A pair a rollback earlier in this round recorded is read at
                 # the group's start (rule 8; #1001).
                 live = [x for x in (_redrive_defect_note_paired(rec, n)
@@ -112913,7 +112958,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                if _redrive_allowed(st, caps, m)]
                 if (not members and not escalation_group
                         and _redrive_time_left(st, caps)
-                        and never_handed(live)):
+                        and await never_handed(live)):
                     # Its owners' shared counters are spent, but it still
                     # holds a drivable evidence key of an item no worker was
                     # handed any evidence of: one swing before the run is
@@ -112989,6 +113034,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 # brought back*).
                 _unsettle(st, "redrive", pre_sha)
                 drove_this_pass = True   # a drive is committed; it charges time
+                current = None
                 if not escalation_group:
                     # The group's one charge record, its members' draws in
                     # the same save (DESIGN §13 *A round a crash interrupted
@@ -113002,9 +113048,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         dict(c) for c in st.data["round_charges"][
                             rec["in_flight"]["charge"]]["cells"]]
                 bf_live = [n for n in live if n["kind"] == "base_form_case"]
-                round_bf |= {n["key"] for n in bf_live}
                 kb_live = [n for n in live if n["kind"] == "keep_both_case"]
-                round_kb |= {n["key"] for n in kb_live}
                 _open_round(st, "delivery re-drive", f"r{rnd}g{gi}",
                             start_sha=pre_sha, group=list(members),
                             items=_redrive_group_items(
@@ -113415,15 +113459,17 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         # driven within its owners' counters, so the pass re-enters for it
         # only while one of them has a round left (rule 8; #1033).
         if (_redrive_time_left(st, caps) and drove_this_pass
-                and (never_handed(await _off_loop(open_items)
-                                  + await _off_loop(open_defects))
+                and (await never_handed(
+                        await _off_loop(open_items)
+                        + await _off_loop(open_defects))
                      or _redrive_continuation_open(
-                         st, caps, rec, await _off_loop(open_defects)))):
+                         st, caps, rec, await unanswered(
+                             await _off_loop(open_defects))))):
             reread = True
             continue
         break
     rec["final_sha"] = await _whole_change_head(st, staging)
-    await _off_loop(record_unrouted)
+    await _off_loop(record_unrouted, await _branch_head_sha(str(staging)))
     rec["done"] = True
     _save()
     log("  delivery re-drive: done"
@@ -116318,9 +116364,9 @@ def _refund_round_charge(st: "State", ident: str | None, *,
     Idempotent: a record already settled is gone. Returns the draws handed
     back; the caller saves. `reason`, when given, is why a round that
     reached its verdict is handed back by the same once-per-draw bound (a
-    kept delivery re-drive group that attempted nothing, DESIGN §8 rule 1
-    *Handing a round a target is not attempting it*; #1088): it words the
-    log in place of the interruption."""
+    delivery re-drive group whose worker's call failed, DESIGN §8 rule 3 *A
+    turn is taken once*): it words the log in place of the
+    interruption."""
     charges = st.data.get("round_charges")
     rec = charges.get(ident) if ident and isinstance(charges, dict) else None
     if not isinstance(rec, dict):

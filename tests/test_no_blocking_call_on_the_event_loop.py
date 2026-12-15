@@ -327,8 +327,9 @@ def test_the_loop_runs_while_the_redrives_ownership_reading_waits(
     assert loop_ran == [True]
     # And the routing it serves is unchanged (the run-path test of #772).
     drives = [c for c in w.calls if c["sid"].startswith("delivery-redrive-")]
-    assert sorted({c["prompt"].split("`")[1] for c in drives}) == [
-        "s1", "s2"]
+    assert [c["prompt"].split("`")[1] for c in drives] == ["s1"]
+    [g0, g1] = w.st.data["delivery_redrive"]["rounds"][0]["groups"]
+    assert g1["members"] == ["s2"] and g1["closed"] == ["item-1"]
 
 
 def test_history_over_a_commit_is_read_once(leerie, tmp_path, monkeypatch):

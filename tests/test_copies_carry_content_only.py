@@ -118,8 +118,7 @@ def test_scratch_beside_removes_only_on_failure(leerie, tmp_path):
 def test_a_group_whose_worker_failed_says_so(leerie, tmp_path, monkeypatch):
     """The issue's re-drive shape: the implementer never runs (the
     configuration it needs could not be made). The group hands its round
-    back, and the log names the failure, never "attempted none of the
-    targets", which reads as the worker's choice."""
+    back, and the log names the failure."""
     w = _world(leerie, tmp_path, monkeypatch, where="src/elsewhere.ts:3",
                file="src/elsewhere.ts")
     inner = leerie.claude_p
@@ -139,10 +138,9 @@ def test_a_group_whose_worker_failed_says_so(leerie, tmp_path, monkeypatch):
     w.run()
     g0 = w.st.data["delivery_redrive"]["rounds"][0]["groups"][0]
     assert "Operation not permitted" in g0["implementer"]["error"]
-    assert g0["attempted_nothing"] is True
+    assert "answered" not in g0
     refunds = [m for m in lines if "(delivery re-drive r1g0)" in m
                and "charge" in m]
     assert refunds, lines
     assert all("failed to run its worker: Error: " in m
                and "Operation not permitted" in m for m in refunds), refunds
-    assert not any("attempted none of the targets" in m for m in refunds)

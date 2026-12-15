@@ -99,9 +99,10 @@ def test_a_routed_item_is_rejudged_only_on_a_changed_tree(
     monkeypatch.setattr(leerie, "_delivery_typed_evidence",
                         lambda *a, **k: ([], {}))
     w.run()
-    # Unchanged, the item stays open and s1 is driven until its budget is
-    # spent; no round re-judges a tree its verdict was made on.
-    assert len(w.calls) == (1 if changes else 2)
+    # Unchanged, the item stays unmet and no round re-judges a tree its
+    # verdict was made on; that reading was answered, so it is handed to no
+    # second worker (DESIGN §8 rule 3 *A turn is taken once*).
+    assert len(w.calls) == 1
     left = w.st.data["delivery_gate"]["unmet_final"]
     if changes:
         # Re-judged on the new tree, once, by the whole vote: the end of
