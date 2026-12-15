@@ -169,6 +169,7 @@ RAISE = {
     "rate_limit_exec": lambda: m.RateLimitedExit(None, "limit"),
     "interrupt": lambda: KeyboardInterrupt(),
     "signal": lambda: m.InterruptedBySignal("SIGTERM"),
+    "budget_exhausted": lambda: m.WorkerBudgetExhausted("cap"),
     "unhandled": lambda: RuntimeError("boom"),
 }
 
@@ -217,7 +218,9 @@ finally:
 # main()'s handled exits, by the exception its top-level `try` catches:
 # every arm is driven (a new arm fails the derivation test below).
 ARMS = {
-    "WorkerError": ["worker_error"], "ContextOverflow": ["context_overflow"],
+    "WorkerError": ["worker_error"],
+    "WorkerBudgetExhausted": ["budget_exhausted"],
+    "ContextOverflow": ["context_overflow"],
     "ConfinementRefused": ["confinement_refused"],
     "DiskLowSpace": ["disk_low"], "TerminalAuthFailure": ["auth"],
     "RateLimitedExit": ["out_of_credits", "rate_limit_exec"],
@@ -240,7 +243,11 @@ def _mains_handled_exits() -> set[str]:
                 isinstance(c, ast.Call)
                 and getattr(c.func, "id", None) == "_orchestrate"
                 for b in node.body for c in ast.walk(b)):
-            return {ast.unparse(h.type) for h in node.handlers if h.type}
+            # Each exception a handler names is an exit of its own: a
+            # tuple handler names several.
+            return {ast.unparse(t) for h in node.handlers if h.type
+                    for t in (h.type.elts if isinstance(h.type, ast.Tuple)
+                              else [h.type])}
     raise AssertionError("main() has no try around _orchestrate")
 
 

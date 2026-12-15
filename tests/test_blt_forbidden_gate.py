@@ -17,6 +17,7 @@ import pytest
 
 from tests.conftest import measured_tmp_files
 from tests.conftest import run_git_out  # noqa: E402
+from tests.source_calls import Call, call_sites
 
 PYTEST = "python3 -m pytest -q -p no:cacheprovider"
 SRC = Path(__file__).resolve().parents[1] / "orchestrator" / "leerie.py"
@@ -252,9 +253,8 @@ def test_the_guard_flags_an_argv_launch_of_a_repo_command():
     assert sorted(b[1] for b in bad) == ["captured", "ci", "deps", "raw"]
 
 
-def _calls(tree: ast.Module, name: str) -> list[ast.Call]:
-    return [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Name) and n.func.id == name]
+def _keyword(c: Call, name: str) -> ast.expr | None:
+    return next((k.value for k in c.keywords if k.arg == name), None)
 
 
 def _empty(node: ast.AST | None) -> bool:
@@ -265,17 +265,15 @@ def _empty(node: ast.AST | None) -> bool:
 
 def test_every_gate_call_carries_the_task_forbidden_list():
     tree = _tree()
-    gate = _calls(tree, "_blt_shell_argv")
+    gate = call_sites(tree, "_blt_shell_argv")
     assert len(gate) >= 4      # _measure_blt, capture, acceptance, probe
     for c in gate:
-        forb = c.args[1] if len(c.args) > 1 else next(
-            (k.value for k in c.keywords if k.arg == "forbidden"), None)
-        assert not _empty(forb), f"line {c.lineno}: empty forbidden list"
-    for c in _calls(tree, "_measure_blt"):
-        forb = next((k.value for k in c.keywords if k.arg == "forbidden"),
-                    None)
-        assert not _empty(forb), (
-            f"line {c.lineno}: _measure_blt needs the task's forbidden list")
+        forb = (ast.parse(c.args[1], mode="eval").body if len(c.args) > 1
+                else _keyword(c, "forbidden"))
+        assert not _empty(forb), f"line {c.at[0]}: empty forbidden list"
+    for c in call_sites(tree, "_measure_blt"):
+        assert not _empty(_keyword(c, "forbidden")), (
+            f"line {c.at[0]}: _measure_blt needs the task's forbidden list")
 
 
 def test_the_gate_refuses_a_hit_and_builds_a_plain_shell(leerie):

@@ -149,10 +149,18 @@ def test_phase_timed_out_axis_adds_no_conformer_round_and_runs_once(
     c = env["leerie"]
     sub = {"id": "s-1", "title": "t", "intent": "i",
            "success_criteria_seed": "x", "files_likely_touched": ["src.py"]}
+    # The subtask's own worktree, on its own branch in the run's repository,
+    # where a subtask's conformance runs: a round it rolls back resets that
+    # branch (DESIGN §6 *A reset that does not land is pending*).
+    tree = c._subtask_worktree_path(env["run_dir"], "s-1")
+    subprocess.run(["git", "-C", str(c._run_repo(env["st"])), "worktree",
+                    "add", "-q", "-b",
+                    c._compute_subtask_branch(env["st"].run_id, "s-1"),
+                    str(tree), env["run_branch"]], check=True)
 
     def phase():
         asyncio.run(c._run_conformance_phase(
-            "s-1", env["run_dir"], str(env["staging"]), sub, env["caps"],
+            "s-1", env["run_dir"], str(tree), sub, env["caps"],
             env["st"], env["models"], env["efforts"]))
     counters.declare("true", scoped=True)
     phase()

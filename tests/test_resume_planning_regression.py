@@ -360,6 +360,10 @@ def test_budget_check_resume_reruns_only_budget_check_under_raised_cap(
         "plans_after_filters": persisted_plans,
         "plan_snapshot": {
             "subtasks": snapshot_subtasks, "waves": snapshot_waves},
+        # The wiring gate passed before the stop (`_run_phases` keys its
+        # skip on this record, written only on a pass): only the budget
+        # check is left to run on resume.
+        "wiring_gate": {"repairs": []},
     })
     st_seed.release_lock()
 

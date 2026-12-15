@@ -76,12 +76,12 @@ FOREIGN_PROJECT_MARKERS = (
 # Adding an entry here is the deliberate act rule 1 exists to force.
 GENERIC_PLACEHOLDERS = frozenset({
     # External tooling / OS surface a prompt may legitimately name.
-    "EISDIR", "Justfile", "flake.nix", "default.nix", "rerere",
+    "Justfile", "flake.nix", "default.nix", "rerere",
     # Claude Code's own env var, set by the plugin host, not by this repo.
     "CLAUDE_PLUGIN_ROOT",
     # Schema field paths — the leaf names exist; the dotted form does not.
     "confidence.contradictions_reconciled", "confidence.falsifiers_tested",
-    "confidence.fit", "template.path", "template.truncated",
+    "template.path", "template.truncated",
     # Invented names for the worked examples in plan_overlap_judge.md. A
     # collision example has to be concrete to teach anything, and these
     # replaced identifiers lifted from a real frontend project (2026-08-01
@@ -93,9 +93,6 @@ GENERIC_PLACEHOLDERS = frozenset({
     # own and an exemption here would be dead weight.)
     "Callout", "MetricTile", "TrendLine", "SectionPanel",
     "Panel.tsx", "overview.tsx",
-    # intent_resolver.md's direct answers (`Yes.`, `No.`), the wording bench
-    # B2 measured: English, not a symbol of any codebase.
-    "No.",
     # contradiction_judge.md's generic name for any test framework's
     # assertion call (beside `expect(...)`), in the contradiction_judge prompt
     # (lane B3's plus the 2026-11-23 cross-invocation-state carve-out,

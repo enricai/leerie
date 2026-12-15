@@ -153,10 +153,11 @@ def test_the_redrive_tail_refreshes_and_resettles(leerie):
     """Structure, paired with the two consumer tests above: the re-drive's
     end-of-pass block refreshes the diff before re-checking the items, and
     re-settles every row on the final tree."""
-    import inspect
-    src = inspect.getsource(leerie._run_delivery_redrive)
-    i_ref = src.index("_redrive_refresh_test_id_diff(")
+    from tests.source_calls import first_call
+    fn = leerie._run_delivery_redrive
+    ref = first_call(fn, "_redrive_refresh_test_id_diff")
     # The final read's epoch (`final_ep`: the workspace's at several).
-    i_app = src.index("_redrive_apply_read(st, ver, final_ep,")
-    i_res = src.index("_resettle_test_outcome_rows(st, final_tree)")
-    assert i_ref < i_app < i_res
+    app = first_call(fn, "_redrive_apply_read", "st", "ver", "final_ep",
+                     after=ref)
+    first_call(fn, "_resettle_test_outcome_rows", "st", "final_tree",
+               after=app)

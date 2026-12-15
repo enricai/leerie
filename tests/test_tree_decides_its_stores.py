@@ -43,6 +43,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import call_sites
 from tests.test_run_stores import GOOD, _dep_tarball
 from tests.test_worker_confinement import (  # noqa: F401  (fixtures)
     _St, _grants, pytestmark, run)
@@ -225,21 +226,12 @@ def test_every_checkout_names_who_writes_it(leerie):
         assert p.kind is p.KEYWORD_ONLY and p.default is p.empty
     tree = ast.parse(inspect.getsource(leerie))
     got: dict[str, set] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        args = [*node.args]
-        name = getattr(node.func, "id", getattr(node.func, "attr", ""))
-        if name == "_off_loop" and args:
-            name = getattr(args[0], "id", "")
-            args = args[1:]
-        if name not in ("_acceptance_writer_checkout",
-                        "_falsifier_kept_checkout"):
-            continue
-        kw = {k.arg: k.value for k in node.keywords}
-        assert "writer" in kw, ast.unparse(node)
-        label = ast.unparse(args[1]) if len(args) > 1 else "?"
-        got.setdefault(ast.unparse(kw["writer"]), set()).add(label)
+    for name in ("_acceptance_writer_checkout", "_falsifier_kept_checkout"):
+        for c in call_sites(tree, name):
+            kw = dict(c.kwargs)
+            assert "writer" in kw, (name, c.at)
+            label = c.args[1] if len(c.args) > 1 else "?"
+            got.setdefault(kw["writer"], set()).add(label)
     # The kept tree's rebuild passes `writer` on (it has a default there,
     # for the trees no worker writes): every writer's checkout it makes
     # names its writer at the call.

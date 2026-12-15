@@ -26,8 +26,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
-from tests.stub_helpers import (_attempted_items, _falsifier_checked_item,
-                                _prompt_checklists)
+from tests.stub_helpers import (_attempted_items, _checklist_verdicts,
+                                _falsifier_checked_item)
 from tests.test_delivery_detection import (PROBE_REL, PROBE_SRC, _claim,
                                            _facts_for, _placed, _st, _staging)
 
@@ -156,23 +156,20 @@ class Replay:
                 if replay.drove and judge_crash_after_drive and \
                         '"item_index": 0' in kw["user_prompt"]:
                     raise leerie.WorkerError("judge down")
-                # A judge that reads item 1 off the tree: mul multiplies.
-                # One part per checklist entry (DESIGN §8 *An item is
-                # judged on its declared parts*).
+                # A judge that reads item 1 off the tree — mul multiplies —
+                # citing mul's body, and item 0 citing add's definition.
                 now = (replay.staging / "calc.py").read_text()
-                return {"verdicts": [{
-                    "item_index": i, "evidence": "read",
-                    "met": not (judge_reads_tree and i == 1
-                                and FIXED_MUL not in now),
-                    "parts": [{"requirement": "r", "kind": "static",
-                               "status": "met", "checklist_index": j,
-                               "cites": [{
-                                   "path": "calc.py", "line_start": 1,
-                                   "line_end": 1,
-                                   "quote": "def add(a, b):"}]}
-                              for j in entries]}
-                    for i, entries in sorted(
-                        _prompt_checklists(kw["user_prompt"]).items())]}
+                lines = now.splitlines()
+
+                def read(i):
+                    if judge_reads_tree and i == 1:
+                        n = lines.index("def mul(a, b):") + 2
+                        met = FIXED_MUL in now
+                    else:
+                        n, met = 1, True
+                    return met, [{"path": "calc.py", "line_start": n,
+                                  "line_end": n, "quote": lines[n - 1]}]
+                return _checklist_verdicts(kw["user_prompt"], read)
             if key == "probe_tradeoff_judge":
                 # No pair judged: decides nothing, the sample stays confirmed
                 # (DESIGN §8 *A new probe that pulls against a kept probe is a
@@ -240,9 +237,11 @@ def test_a_kept_group_that_undoes_a_met_item_is_falsified_on_its_tree(
     # The stamp names the tree it read and the calls that read it (the
     # verdict ledger's record, DESIGN §14); the judge here is a stub
     # that records no call.
-    assert row0["redrive_recheck"] == {
-        "sha": final, "tree": _git(r.staging, "rev-parse", f"{final}^{{tree}}"),
-        "call_ids": [], "not_inspected": False}
+    stamp = row0["redrive_recheck"]
+    assert (stamp["sha"], stamp["tree"], stamp["call_ids"],
+            stamp["unmet_parts"], stamp["not_inspected"]) == (
+        final, _git(r.staging, "rev-parse", f"{final}^{{tree}}"), [], [],
+        False)
     assert 0 not in [u["item_index"] for u in gate["unmet_final"]]
 
 
@@ -263,9 +262,11 @@ def test_a_kept_group_that_keeps_the_met_item_leaves_it_met_on_final(
     # The stamp names the tree it read and the calls that read it (the
     # verdict ledger's record, DESIGN §14); the judge here is a stub
     # that records no call.
-    assert row0["redrive_recheck"] == {
-        "sha": final, "tree": _git(r.staging, "rev-parse", f"{final}^{{tree}}"),
-        "call_ids": [], "unmet_parts": [], "not_inspected": False}
+    stamp = row0["redrive_recheck"]
+    assert (stamp["sha"], stamp["tree"], stamp["call_ids"],
+            stamp["unmet_parts"], stamp["not_inspected"]) == (
+        final, _git(r.staging, "rev-parse", f"{final}^{{tree}}"), [], [],
+        False)
     assert gate["unmet_final"] == []
     assert gate["final_sha"] == final
 

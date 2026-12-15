@@ -250,28 +250,26 @@ def test_invoke_finally_reaps_before_destroying_cgroup(leerie):
     Source-coupled rather than behavioral: driving `_invoke` end-to-end
     requires a real/stubbed subprocess and cgroup, which is exercised by the
     in-container reproduction, not this unit suite."""
-    import inspect
-    import re
+    import ast
 
-    src = inspect.getsource(leerie._invoke)
+    from tests.source_calls import call_sites, first_call, source_tree
+
+    fn = source_tree(leerie._invoke)
     # `stop_and_reap()` is also called on the timeout/abort exception paths
-    # above the success-path `finally:` block — scope the search to the text
-    # from `final_stat`'s read onward so this pins the finally-block instance
-    # specifically, not an earlier one.
-    finally_idx = src.index("\n    finally:")
-    final_stat_idx = src.index("final_stat = _cgroup_stat(cgroup_sid)")
-    tail = src[final_stat_idx:]
-    reap_match = re.search(r"await descendant_tracker\.stop_and_reap\(\)", tail)
-    # Matches both the direct call and the `_off_loop(...)` dispatch it is
-    # made through (N18: destroy blocks for the broker's whole drain —
-    # seconds — so it must not sit on the event loop). The ordering
-    # invariant this test exists for is unchanged by that.
-    destroy_match = re.search(
-        r"_off_loop\(\s*_cgroup_destroy,\s*cgroup_sid\s*\)", tail)
-    assert reap_match is not None, "stop_and_reap() call not found after final_stat read in _invoke"
-    assert destroy_match is not None, "_cgroup_destroy(cgroup_sid) call not found after final_stat read in _invoke"
-    assert finally_idx < final_stat_idx
-    assert reap_match.start() < destroy_match.start()
+    # above the success-path `finally:` block — start from `final_stat`'s
+    # read, inside that block, so this pins the finally-block instance.
+    (final_stat,) = [c for c in call_sites(fn, "_cgroup_stat")
+                     if isinstance(c.stmt, ast.Assign)
+                     and ast.unparse(c.stmt.targets[0]) == "final_stat"]
+    assert any(final_stat.stmt in ast.walk(ast.Module(body=t.finalbody,
+                                                       type_ignores=[]))
+               for t in ast.walk(fn) if isinstance(t, ast.Try)
+               ), "final_stat is not read in a finally: block of _invoke"
+    reap = first_call(fn, "stop_and_reap", after=final_stat)
+    # Direct or through `_off_loop` (N18: destroy blocks for the broker's
+    # whole drain — seconds — so it must not sit on the event loop): the
+    # same call either way.
+    first_call(fn, "_cgroup_destroy", "cgroup_sid", after=reap)
 
 
 # ---- fail-closed gate + recording (unified) -------------------------------

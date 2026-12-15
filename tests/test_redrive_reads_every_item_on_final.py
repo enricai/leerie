@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out as _git
-from tests.stub_helpers import _prompt_checklists
+from tests.stub_helpers import _checklist_verdicts, _prompt_checklists
 from tests.test_delivery_detection import (_claim, _facts_for, _placed, _st,
                                            _staging)
 from tests.test_met_items_refalsified_after_kept_rounds import (
@@ -94,23 +94,21 @@ def _replay(leerie, tmp_path, monkeypatch, *, item2_met_when_fixed: bool):
         if key == "delivery_enumerator":
             return {"sets": []}             # no item quantifies over a set
         if key == "delivery_judge":
-            # One part per checklist entry (DESIGN §8 *An item is judged on
-            # its declared parts*).
-            lists = _prompt_checklists(kw["user_prompt"])
-            asked = sorted(lists)
-            judged.append((now, asked))
-            fixed = FIXED_MUL in (staging / "calc.py").read_text()
-            return {"verdicts": [{
-                "item_index": i, "evidence": "read",
-                "met": (i == 0 or (fixed and (
-                    i == 1 or item2_met_when_fixed))),
-                "parts": [{"requirement": "r", "kind": "static",
-                           "status": "met", "checklist_index": j,
-                           "cites": [{
-                               "path": "calc.py", "line_start": 1,
-                               "line_end": 1, "quote": "def add(a, b):"}]}
-                          for j in lists[i]]}
-                for i in asked]}
+            judged.append((now, sorted(_prompt_checklists(
+                kw["user_prompt"]))))
+            text = (staging / "calc.py").read_text()
+            lines = text.splitlines()
+            fixed = FIXED_MUL in text
+
+            def read(i):
+                # Item 1 by mul's body. Items 0 and 2 by add's definition,
+                # the base's: item 2 is a process constraint whose evidence
+                # names no line a subtask wrote (`no_code_target`).
+                n = lines.index("def mul(a, b):") + 2 if i == 1 else 1
+                met = i == 0 or (fixed and (i == 1 or item2_met_when_fixed))
+                return met, [{"path": "calc.py", "line_start": n,
+                              "line_end": n, "quote": lines[n - 1]}]
+            return _checklist_verdicts(kw["user_prompt"], read)
         if key == "probe_tradeoff_judge":
             # No pair judged: decides nothing, the sample stays confirmed
             # (DESIGN §8 *A new probe that pulls against a kept probe is a
@@ -157,14 +155,19 @@ def test_an_unrouted_item_is_read_on_the_tree_the_verdict_is_keyed_to(
     assert gate["final_sha"] == final
     assert gate["final_tree"] == _git(staging, "rev-parse", "HEAD^{tree}")
     row2 = _row(gate, 2)
-    # Its judge typed no part unmet (DESIGN §8 *A re-check keeps what its
-    # judge showed*).
     # The stamp names the tree it read and the calls that read it (the
     # verdict ledger's record, DESIGN §14); the judge here is a stub
     # that records no call.
-    assert row2["redrive_recheck"] == {
-        "sha": final, "tree": _git(staging, "rev-parse", "HEAD^{tree}"),
-        "call_ids": [], "unmet_parts": [], "not_inspected": False}
+    stamp = row2["redrive_recheck"]
+    assert (stamp["sha"], stamp["tree"], stamp["call_ids"],
+            stamp["not_inspected"]) == (
+        final, _git(staging, "rev-parse", "HEAD^{tree}"), [], False)
+    # It keeps the part its judge typed unmet, with the line it cited
+    # (DESIGN §8 *A re-check keeps what its judge showed*); a met read
+    # keeps none.
+    assert [(p["requirement"], [c["quote"] for c in p["cites"]])
+            for p in stamp["unmet_parts"]] == (
+        [] if item2_met_when_fixed else [("r", ["def add(a, b):"])])
     assert row2["verdict"] == ("met" if item2_met_when_fixed else "unmet")
     assert ([u["item_index"] for u in gate["unmet_final"]]
             == ([] if item2_met_when_fixed else [2]))

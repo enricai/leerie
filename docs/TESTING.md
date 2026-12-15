@@ -55,6 +55,43 @@ leerie's; it builds what it asserts about instead:
   session whose HOME sits under `TMPDIR`, binds — not `tmp_path`, which a long
   `TMPDIR` or `--basetemp` pushes past 107 bytes.
 
+**A test pins behaviour, never an incidental shape of the code or of its
+own fixture (#1241).** Twenty-four tests went red on `main` and stopped
+guarding their areas when designed changes moved a shape they had pinned
+in place of the behaviour: a call found by its text, which a move off the
+event loop respells; a whole record compared by `==`, which a new field
+breaks; an install failure injected at the nth launch, which a kept view
+no longer makes; a hand-built fake `State` missing a method the code now
+calls; stub judges answering an older contract; a shipping tree that
+carries a faked record of an earlier one; a per-subtask phase run with no
+subtask branch. Each shape has one owner:
+
+- Call sites: `tests/source_calls.py` (`call_sites`, `first_call`,
+  `callers`) reads them off the AST, `f(a)` and `_off_loop(f, a)` alike.
+  The per-file `_callers` copies, the AST finders
+  `test_blt_forbidden_gate.py::_calls` and
+  `test_claude_p_call_sites.py::_call_sites`, and the hand-made `_off_loop`
+  regex, unwrap and reference count it replaced are gone.
+- Records: assert the fields the test is about.
+- Injected failures: key them to the step they are for (the evaluation's
+  label: `test_acceptance_gate.py::_failing_installs`), never a count.
+- Handled exits: each exception a handler names, a tuple's one by one
+  (`test_credentials_never_outlive_the_run.py`).
+- Fake state: the real `State` (`test_falsifier_exec_queue.py::_events_env`).
+- Stub judges: `tests/stub_helpers.py::_checklist_verdicts`. It gives one
+  part per checklist entry by `checklist_index`, an unmet verdict names its
+  unmet part, and each part cites the lines that show its verdict. A stub
+  citing one unchanged line for met and unmet makes an intent split.
+- The tree that ships: a test deciding an outcome runs the steps
+  `_run_phases` runs on that tree before the decision (the existing
+  tests' base forms, `_check_existing_behaviour`), as `_finalize_tail` in
+  `test_defect_standing_from_shipped_tree.py` and the `_redecide` helpers
+  of `test_standing_defect_incorrect_adjudicated.py` and
+  `test_final_defects_of_the_shipping_tree.py` do. It never restamps an
+  earlier tree's record onto it.
+- A per-subtask phase: run it on a real subtask worktree and branch
+  (`test_measurement_timeout_final_conformance.py`).
+
 ## Launcher AWS / EC2 knobs
 
 The `--aws-region`/`--aws-profile` knobs (which region/profile leerie

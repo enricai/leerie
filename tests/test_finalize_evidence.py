@@ -520,13 +520,17 @@ def test_run_phases_order(leerie):
     """After integration: site tokens, contract extraction, the delivery
     gate's first half, the review, then the final conformer it feeds —
     each wrapped so it cannot abort the run."""
-    src = inspect.getsource(leerie._run_phases)
-    order = [src.index(s) for s in (
-        "await phase_execute(", "_warn_site_token_leaks(st, leerie_dir)",
-        "await _extract_contract_literals(", "await _run_delivery_prejudge(",
-        "await _run_pr_review(", "await _run_final_conformance(")]
-    assert order == sorted(order)
-    window = src[order[0]:order[-1]]
+    from tests.source_calls import first_call
+    calls = [first_call(leerie._run_phases, name) for name in (
+        "phase_execute", "_extract_contract_literals",
+        "_run_delivery_prejudge", "_run_pr_review",
+        "_run_final_conformance")]
+    leaks = first_call(leerie._run_phases, "_warn_site_token_leaks", "st",
+                       "leerie_dir", after=calls[0])
+    calls.insert(1, leaks)
+    assert calls == sorted(calls)
+    src = inspect.getsource(leerie._run_phases).splitlines()
+    window = "\n".join(src[calls[0].at[0] - 1:calls[-1].at[0]])
     assert window.count("except Exception") >= 4
 
 

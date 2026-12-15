@@ -65,6 +65,10 @@ def _world(leerie, tmp_path, monkeypatch, shipped_review=None):
 
 
 def _redecide(leerie, w, m, e) -> dict:
+    """`_run_phases`' order after the last step that commits: the existing
+    tests' base forms on the tree that ships (the final pass took its own
+    record of an earlier tree, #1083), then the re-decision."""
+    asyncio.run(leerie._check_existing_behaviour(w.dir, w.st, w.caps, m, e))
     asyncio.run(leerie._redecide_final_defects(w.dir, w.st, w.caps, m, e))
     return w.st.data["conformance"]["_shipped"]
 

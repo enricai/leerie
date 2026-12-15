@@ -10,6 +10,7 @@ record kept only met items' evidence, and the note carried the item alone.
 """
 from __future__ import annotations
 
+from tests.stub_helpers import _checklist_verdicts
 from tests.test_delivery_redrive import World
 
 ITEM = "a keeps its guard"
@@ -44,15 +45,14 @@ def test_the_next_round_is_told_what_the_judge_found_unmet(
         if drives["n"] > 1:
             return {"verdicts": [{"item_index": 0, "met": True, "parts": [],
                                   "evidence": "e", "evidence_files": []}]}
-        return {"verdicts": [{
-            "item_index": 0, "met": False, "evidence": "the guard is gone",
-            "evidence_files": ["src/a.ts"],
-            "parts": [{"requirement": REQUIREMENT, "kind": "static",
-                       "status": "unmet", "cites": [
-                           {"path": "src/a.ts", "line_start": 1,
-                            "line_end": 1, "quote": BROKEN},
-                           {"path": "src/a.ts", "line_start": 1,
-                            "line_end": 1, "quote": INVENTED}]}]}]}
+        return _checklist_verdicts(
+            kw["user_prompt"], lambda i: (False, [
+                {"path": "src/a.ts", "line_start": 1, "line_end": 1,
+                 "quote": BROKEN},
+                {"path": "src/a.ts", "line_start": 1, "line_end": 1,
+                 "quote": INVENTED}]),
+            requirement=REQUIREMENT, evidence="the guard is gone",
+            evidence_files=["src/a.ts"])
     monkeypatch.setattr(leerie, "claude_p", workers)
     w.edits = [lambda w: w.write(BROKEN + "\n"),
                lambda w: w.write("export const a = 1; // FIXED\n")]

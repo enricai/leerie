@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import first_call, is_call_of
+
 
 def _st(leerie, tmp_path, *, scoped=True, **data):
     repo = tmp_path / "repo"
@@ -655,9 +657,7 @@ def test_run_phases_wiring(leerie):
 def test_both_other_no_work_exits_mark_the_dispute_unacted(leerie):
     """Each `_finish_no_work_run` reached from the empty-plans and the
     sweep exits is immediately preceded by `_mark_dispute_unacted`."""
-    lines = [l.strip() for l in
-             inspect.getsource(leerie._run_phases).splitlines()]
-    for exit_ in ("_finish_no_work_run(st, no_work_map)",
-                  "_finish_no_work_run(st, satisfied_no_work)"):
-        i = lines.index(exit_)
-        assert lines[i - 1] == "_mark_dispute_unacted(st)", exit_
+    for plans_map in ("no_work_map", "satisfied_no_work"):
+        exit_ = first_call(leerie._run_phases, "_finish_no_work_run", "st",
+                           plans_map)
+        assert is_call_of(exit_.prev, "_mark_dispute_unacted"), plans_map

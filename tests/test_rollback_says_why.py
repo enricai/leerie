@@ -50,7 +50,10 @@ def _commit_new(w, rel: str, text: str) -> None:
 def test_a_group_voided_by_the_span_check_says_so_everywhere(
         leerie, tmp_path, monkeypatch):
     """The d7c06fe3 shape: the group fixed what it was sent to fix and is
-    voided only by a span of a shown set's source in its commits."""
+    voided only by a span of a shown set's source in its commits — a breach
+    its own commit decides, so it is read, and the group voided, at that
+    commit, before anything measures it (DESIGN §8 *A breach the group's own
+    commit made is decided, and given back, at once*; #936)."""
     logged = _logged(leerie, monkeypatch)
     w = World(leerie, tmp_path)
     w.install(monkeypatch)
@@ -63,9 +66,20 @@ def test_a_group_voided_by_the_span_check_says_so_everywhere(
         fix_with_a_copy.head = _git(w.staging, "rev-parse", "HEAD")
     w.edits = [fix_with_a_copy]
     w.caps["subtask_redrive_rounds"] = 1
+    measured: list[str] = []
+    real_eval = leerie._evaluate_acceptance_sets
+
+    async def evaluate(st, caps, tree, sets, label, *, rev="HEAD", **kw):
+        measured.append(_git(w.staging, "rev-parse", rev))
+        return await real_eval(st, caps, tree, sets, label, rev=rev, **kw)
+    monkeypatch.setattr(leerie, "_evaluate_acceptance_sets", evaluate)
     w.run()
     ge = _group(w)
-    assert ge["fixed_cases"] and not ge["worse"] and not ge["zero_progress"]
+    # Decided at the commit: the breach is read there, and no held-out set
+    # is measured on the commit it voids.
+    assert [b["breaches"] for b in ge["commit_breach_reasks"]] == [
+        {"committed_staged": ["src/mine.test.ts"]}]
+    assert fix_with_a_copy.head not in measured
     assert ge["committed_staged"] == ["src/mine.test.ts"]
     assert ge["rolled_back"] is True
     assert _git(w.staging, "rev-parse", "HEAD") == start

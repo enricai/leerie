@@ -168,10 +168,14 @@ def test_finish_no_work_run_planning_time_is_no_work(leerie, st):
 def test_phase_finalize_normal_path_decides_with_commits(leerie):
     """Structure paired with the value tests above: the normal finalize path
     calls the decider with `any_commits=True` before recording finished_at."""
-    import inspect
-    src = inspect.getsource(leerie.phase_finalize)
-    i = src.index("_decide_outcome(st, any_commits=True)")
-    assert i < src.index('st.data["finished_at"] = now()')
+    import ast
+    from tests.source_calls import first_call, source_tree
+    decide = first_call(leerie.phase_finalize, "_decide_outcome", "st",
+                        any_commits="True")
+    (finished,) = [n.lineno for n in ast.walk(source_tree(
+        leerie.phase_finalize)) if isinstance(n, ast.Assign)
+        and ast.unparse(n.targets[0]) == "st.data['finished_at']"]
+    assert decide.at[0] < finished
 
 
 @pytest.mark.parametrize("statuses,expected", [

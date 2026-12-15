@@ -213,17 +213,44 @@ def _judge_verdict(index: int, met: bool, evidence: str = "e") -> dict:
 
 
 def _prompt_checklists(user_prompt: str) -> dict[int, list[int]]:
-    """The `checklist_index` values of each REQUIRED ITEMS entry of a
-    delivery-judge prompt, by `item_index` (DESIGN §8 *An item is judged on
-    its declared parts*): what a stub judge must answer for its verdict to
-    count. Parses the JSON the prompt embeds, never its prose."""
+    """The `checklist_index` values of each item entry of a delivery-judge
+    prompt (its REQUIRED ITEMS) or a ratchet-judge prompt (its PREVIOUSLY
+    VERIFIED ITEMS), by `item_index` (DESIGN §8 *An item is judged on its
+    declared parts*, *The ratchet reads an item on its declared parts*):
+    what a stub judge must answer for its verdict to count. Parses the JSON
+    the prompt embeds, never its prose."""
     import json
-    head = user_prompt.index("REQUIRED ITEMS (")
-    start = user_prompt.index("\n", head) + 1
+    heads = [i for i in (user_prompt.find("REQUIRED ITEMS ("),
+                         user_prompt.find("PREVIOUSLY VERIFIED ITEMS ("))
+             if i >= 0]
+    start = user_prompt.index("\n", min(heads)) + 1
     entries, _ = json.JSONDecoder().raw_decode(user_prompt, start)
     return {e["item_index"]: [c["checklist_index"]
                               for c in e.get("checklist") or []]
             for e in entries}
+
+
+def _checklist_verdicts(user_prompt: str, read, *, requirement: str = "r",
+                        evidence: str = "read", **fields) -> dict:
+    """A stub delivery or ratchet judge's reply in the judge's contract
+    (DESIGN §8 *An item is judged on its declared parts*): for each item the
+    prompt lists, one part per checklist entry, answering it by
+    `checklist_index` (#1035), typed `met` or `unmet` as the verdict is — an
+    unmet vote names the part that fails (#688) — and citing the lines
+    `read(item_index)` returns with the verdict, `(met, cites)`: the lines
+    that show it, as a judge cites what it read. A stub that cites one
+    unchanged line for met and unmet alike shows leerie an unmet and a met
+    read of identical code, which is a split on intent (#1094), not a
+    verdict. `fields` go on every verdict as given."""
+    out = []
+    for i, entries in sorted(_prompt_checklists(user_prompt).items()):
+        met, cites = read(i)
+        out.append({"item_index": i, "evidence": evidence, "met": met,
+                    **fields, "parts": [{"requirement": requirement, "kind": "static",
+                               "status": "met" if met else "unmet",
+                               "checklist_index": j, "cites": cites}
+                              for j in entries]})
+    return {"verdicts": out}
 
 
 def _falsifier_checked_item(user_prompt: str) -> str:

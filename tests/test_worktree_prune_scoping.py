@@ -541,17 +541,14 @@ def test_the_orchestrator_has_a_scoped_helper():
     """Anti-vacuity for the sweep: passing because the calls were deleted
     outright would be a different (worse) outcome — the prune is what clears
     the stale metadata a SIGKILLed run leaves behind."""
+    from tests.source_calls import call_sites
     src = (REPO_ROOT / "orchestrator" / "leerie.py").read_text()
     assert "def _prune_leerie_worktrees(" in src
-    # Count REFERENCES, not call syntax: one of the three sites goes through
-    # `_off_loop(_prune_leerie_worktrees, leerie_dir)`, which passes
-    # the function by reference and therefore has no `(` after the name.
-    # _reset_subtask_worktree and _prune_subtask_worktree share that
-    # `_off_loop` reference via `_rmtree_fallback_and_prune` (one textual
-    # occurrence, two functional call sites) rather than each inlining it.
-    refs = len(re.findall(r"\b_prune_leerie_worktrees\b", _code_only(src)))
-    assert refs >= 4, (
-        f"the definition plus its three call sites; found {refs}")
+    # Its calls, direct or through `_off_loop` (`tests/source_calls.py`).
+    # _reset_subtask_worktree and _prune_subtask_worktree share one site via
+    # `_rmtree_fallback_and_prune` rather than each inlining it.
+    calls = call_sites(src, "_prune_leerie_worktrees")
+    assert len(calls) >= 3, f"its three call sites; found {len(calls)}"
 
 
 @pytest.mark.parametrize("path,pattern", [
