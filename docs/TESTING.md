@@ -8427,7 +8427,8 @@ and the caps take the largest; run A's saved record (12.73 GB, measured on a
 claim nor a cap on a 6-vCPU / 15.6 GiB host, and make no kill an environment
 limit; this host's first measurement replaces such a record; through the
 real `_acquire_build_slot`, a lint's claim file carries the lint's peak, the
-build's the build's, and an unmeasured command the largest here; a capped
+build's the build's, and an unmeasured command the build-alone
+`_BUILD_PEAK_BYTES` (#1248), never another command's; a capped
 command's peak sizes its claim and, recorded three times at the cap, raises
 no cap. Each of the three parts of the rule, undone alone (no host check, no
 per-command claim, capped peaks raising caps), fails exactly its own test;

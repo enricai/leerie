@@ -123,7 +123,7 @@ def test_a_peak_another_host_measured_sizes_no_claim_and_no_cap(
         leerie, tmp_path, monkeypatch):
     """#1213 as saved: on the second host every claim was 11.9 GiB of an
     11.6 GiB budget and the ceiling 16.2 GB. A peak this host never measured
-    sizes nothing: the claim is the measured-constant one, the caps stay as
+    sizes nothing: the claim is the build-alone one, the caps stay as
     this host resolved them, and a kill is no environment limit."""
     _second_host(leerie, monkeypatch)
     for rec in (dict(_RUN_A),
@@ -133,9 +133,9 @@ def test_a_peak_another_host_measured_sizes_no_claim_and_no_cap(
         st = _St(tmp_path / str(len(rec)), {"blt_peak": rec})
         assert leerie._host_build_budget() < 12 * GIB
         assert leerie._build_claim_peak(st, "pnpm knip") == \
-            leerie._WORKER_BUILD_PEAK_BYTES
+            leerie._BUILD_PEAK_BYTES
         assert leerie._build_claim_peak(st, "pnpm run build") == \
-            leerie._WORKER_BUILD_PEAK_BYTES
+            leerie._BUILD_PEAK_BYTES
         caps = {"worker_memory_max_bytes": 6 * GIB, "worker_pids_max": 2048}
         leerie._apply_blt_peak(st, caps)
         assert caps == {"worker_memory_max_bytes": 6 * GIB,
@@ -160,8 +160,9 @@ def test_this_hosts_measurement_replaces_another_hosts_record(
 
 def test_each_command_claims_its_own_peak(leerie, tmp_path, monkeypatch):
     """A lint claims what the lint took, not the build's peak; a command
-    never measured here claims the largest this host recorded. Through the
-    real claim: the claim file says the peak."""
+    never measured here, and a claim of no single command, claim the
+    build-alone peak, never another command's (#1248). Through the real
+    claim: the claim file says the peak."""
     host = tmp_path / "host"
     host.mkdir()
     monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
@@ -180,7 +181,61 @@ def test_each_command_claims_its_own_peak(leerie, tmp_path, monkeypatch):
         finally:
             leerie._release_build_claim(claim)
     assert got == {"pnpm knip": 2 * GIB, "pnpm run build": 11 * GIB,
-                   "pnpm lint": 11 * GIB, None: 11 * GIB}
+                   "pnpm lint": int(4.16 * GIB), None: int(4.16 * GIB)}
+
+
+def test_a_build_measured_after_only_a_lint_claims_no_lints_peak(
+        leerie, tmp_path):
+    """The converse of a lint claiming the build's peak (#1213): with only a
+    0.3 GiB lint recorded here, an unmeasured build claims the build-alone
+    peak, not the lint's."""
+    st = _St(tmp_path)
+    leerie._note_peak(st, "pnpm lint", {"memory_bytes": int(0.3 * GIB),
+                                        "pids": 10}, {}, capped=True)
+    assert leerie._build_claim_peak(st, "pnpm lint") == int(0.3 * GIB)
+    assert leerie._build_claim_peak(st, "pnpm run build") == \
+        int(4.16 * GIB)
+
+
+def test_unmeasured_commands_of_two_runs_overlap_on_a_16_gib_host(
+        leerie, tmp_path, monkeypatch):
+    """#1248 as saved: four runs resumed on a 15.6 GiB host (budget 11.6
+    GiB), each with its first host's record and nothing measured here. Every
+    claim was a worker's 6.3 GiB, so the host admitted one command at a time
+    and a 2 h test suite held every other run. An unmeasured claim is a
+    build command's alone (4.16 GiB): through the real `_acquire_build_slot`
+    two are admitted beside each other, and the third waits for them."""
+    _second_host(leerie, monkeypatch)
+    host = tmp_path / "host"
+    host.mkdir()
+    monkeypatch.setenv(leerie._HOST_DIR_ENV, str(host))
+
+    class _Waits(Exception):
+        pass
+
+    async def _no_wait(_sec):
+        raise _Waits
+
+    held, outcome = [], []
+    try:
+        for i, cmd in enumerate(("pnpm run test", "pnpm knip",
+                                 "pnpm run build")):
+            st = _St(tmp_path / f"run{i}", {"blt_peak": dict(_RUN_A)})
+            try:
+                claim = _run(leerie._acquire_build_slot(
+                    st, label=f"run{i}", cmd=cmd, sleep=_no_wait))
+            except _Waits:
+                outcome.append((cmd, "waits"))
+                continue
+            held.append(claim)
+            outcome.append((cmd, claim.peak))
+    finally:
+        for claim in held:
+            leerie._release_build_claim(claim)
+    assert leerie._host_build_budget() == int(15.6 * GIB) - 4 * GIB
+    assert outcome == [("pnpm run test", int(4.16 * GIB)),
+                       ("pnpm knip", int(4.16 * GIB)),
+                       ("pnpm run build", "waits")]
 
 
 def test_a_capped_peak_sizes_its_claim_and_raises_no_cap(leerie, tmp_path):
@@ -549,7 +604,7 @@ def test_a_merge_check_claims_its_own_peak_across_labels_and_db_wrappers(
     assert [a[0][:2] for a in ran] == [["db-wrap", "ci-redrive-r1-post-knip"],
                                        ["db-wrap", "ci-redrive-r2-post-knip"]]
     assert all(m is True for _, m in ran)
-    assert claims == [("pnpm knip", leerie._WORKER_BUILD_PEAK_BYTES),
+    assert claims == [("pnpm knip", leerie._BUILD_PEAK_BYTES),
                       ("pnpm knip", 2 * GIB)]
     assert list(leerie._host_peaks(st)) == ["pnpm knip"]
     assert leerie._host_peaks(st)["pnpm knip"]["capped"] is True

@@ -752,7 +752,8 @@ def test_an_evaluation_takes_a_host_slot_once_it_holds_the_lock(
 
         async def other_run():
             # Another run's holder: the slot alone, not this run's lock.
-            async with leerie._host_build_slot(st, label="other run"):
+            async with leerie._host_build_slot(st, label="other run",
+                                               cmd="build"):
                 started.set()
                 await release.wait()
         h = asyncio.ensure_future(other_run()) if slot_taken else None

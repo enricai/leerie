@@ -12554,6 +12554,11 @@ def _is_node_repo(cwd: str) -> bool:
 # ceiling is now the run's share of the slice, floored at this peak (DESIGN
 # §6 *A worker's share of the CPUs and of the memory is one share*).
 _WORKER_BUILD_PEAK_BYTES = int(6.3 * 1024**3)
+# The same measurement's build alone, without the resident `claude`: what an
+# unmeasured command claims on the host build budget, whose reserve already
+# holds the workers (`_build_claim_peak`; DESIGN §6 *Each command claims its
+# own peak*).
+_BUILD_PEAK_BYTES = int(4.16 * 1024**3)
 _WORKER_MEMORY_ADMISSION_POLL_SEC = 5.0
 _WORKER_MEMORY_ADMISSION_MAX_WAIT_SEC = 600.0
 # `_await_worker_memory_admission` reserves one build peak per worker that
@@ -60295,13 +60300,10 @@ def _note_peak(st: "State", cmd: str, peak: dict | None, caps: dict, *,
 
 def _build_claim_peak(st: "State", cmd: str | None = None) -> int:
     """The size of a claim on the host budget: `cmd`'s own peak on this
-    host, else the largest any command recorded here, else the
-    measured-constant build peak."""
-    here = _host_peaks(st)
-    own = int((here.get(cmd) or {}).get("memory_bytes") or 0) if cmd else 0
-    return own or max((int(p.get("memory_bytes") or 0)
-                       for p in here.values()),
-                      default=0) or _WORKER_BUILD_PEAK_BYTES
+    host, else the measured peak of a build command alone — never another
+    command's peak, nor a worker's."""
+    own = (_host_peaks(st).get(cmd) or {}).get("memory_bytes")
+    return int(own or 0) or _BUILD_PEAK_BYTES
 
 
 def _host_shared_dir(st: "State") -> Path:

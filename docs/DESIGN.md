@@ -12892,8 +12892,18 @@ is the host build slot the rules above speak of.
 - *Each command claims its own peak.* A claim's size is the peak its own
   command recorded on this host (*A peak is its command's, on the host that
   measured it*); a command with none yet, or a claim that is no single
-  command (a held-out evaluation), claims the largest peak any command
-  recorded on this host, and before any, the measured-constant build peak. A claim is admitted when the claims ahead of
+  command (a held-out evaluation), claims the measured peak of a build
+  command alone (4.16 GiB, *Memory containment*) — never another
+  command's peak, and never a worker's. Another command's peak says
+  nothing of this one in either direction: a lint claimed the build's
+  peak (#1213), and a build measured after only a lint claimed the lint's.
+  A worker's peak (build plus resident `claude`, 6.3 GiB) counts the
+  resident `claude` twice, since the workers live in the reserve (below).
+  *Designed 2026-12-15 (#1248):* with the worker's figure as every
+  unmeasured claim, a 15.6 GiB host (budget 11.6 GiB) admitted one
+  unmeasured command at a time, host-wide, so a run's first full test
+  suite held the host for 2 h 13 min while three runs waited with 11.8 GiB
+  free; the build-alone figure admits two. A claim is admitted when the claims ahead of
   it in line and its own peak fit the budget, or when none is ahead of it:
   a build larger than the whole budget still runs, alone, rather than
   deadlocking. So the admitted claims' peaks never sum past the budget,
