@@ -17360,6 +17360,27 @@ sync-before-destroy (`tests/test_decide_teardown_auto_finalize.py`,
 `tests/test_pause_on_failure.py`), and each `scripts/remote/*` file by its
 own test file.
 
+## No git works on the caller's repository (#1269)
+
+`tests/test_git_never_takes_the_callers_repository.py` runs each place leerie
+starts from a caller (DESIGN §6 *Never the caller's either*) with git's
+repository variables naming a bystander repository, once with `GIT_DIR` alone
+(what `git bisect run` hands over) and once with eleven of them: the real
+launcher over the stub `nerdctl`, `cleanup.sh --branches` run by hand,
+`build-push.sh --dry-run` on an install of its own, install.sh's clone-or-update step and a child pytest session. Each must act on
+the repository it was pointed at and leave every byte of the bystander. The
+list itself is checked against `git rev-parse --local-env-vars` of the git
+installed, so a variable a later git adds is a red test.
+
+| mutation | goes red |
+|---|---|
+| `leerie` does not source `git-caller-env.sh` | `test_the_launcher_runs_on_the_checkout_it_stands_in`, both forms |
+| `worktree-lib.sh` does not source it | `test_a_script_run_by_hand_cleans_the_repository_it_stands_in`, both forms |
+| `build-push.sh` does not source it | `test_an_image_build_run_by_hand_snapshots_its_own_checkout`, both forms |
+| `install.sh` without its `unset` line | `test_the_installer_updates_its_own_checkout`, both forms, and `test_the_installer_carries_the_one_list` |
+| conftest does not call `_drop_the_callers_repository` | `test_a_session_git_started_writes_only_its_tests_repositories`, both forms |
+| the file lists only `GIT_DIR` and `GIT_WORK_TREE` (the three test helpers' list before) | `test_every_variable_git_names_a_repository_by_is_dropped`, `test_the_installer_carries_the_one_list`, and the launcher, script and session tests in their every-variable form |
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12

@@ -87,10 +87,8 @@ def _fixture(tmp_path: Path) -> tuple[Path, types.SimpleNamespace, list]:
 
 
 def _run(cmd: str, *args: str, cwd: Path) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("GIT_DIR", "GIT_WORK_TREE")}
     return subprocess.run([cmd, *args], cwd=cwd, capture_output=True,
-                          text=True, env=env, timeout=300)
+                          text=True, timeout=300)
 
 
 def test_the_real_command_checks_the_working_tree_from_outside_it(

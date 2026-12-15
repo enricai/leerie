@@ -71,6 +71,10 @@ while [ -L "$SRC" ]; do
   esac
 done
 LEERIE_REPO="$(cd -P "$(dirname "$SRC")" && pwd)"
+# Before any git: the checkout is the one the operator named or stands in,
+# never the one a git command that started leerie was working on.
+# shellcheck disable=SC1091
+. "$LEERIE_REPO/scripts/git-caller-env.sh"
 # Where the operator started leerie, recorded by the prologue above before
 # it left for `/`; and the checkout, the top level of the repository that
 # directory is in (DESIGN §6 *The host never runs a program the checkout

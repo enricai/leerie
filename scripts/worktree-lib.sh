@@ -36,6 +36,10 @@
 # container using this `.git`; and the prune re-checks each entry immediately
 # before deleting it.
 
+# A script run by hand may be started by git too.
+# shellcheck source=scripts/git-caller-env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/git-caller-env.sh"
+
 # leerie_repo_git <git args...>
 #
 # A script's repository-level git (refs, branches, the worktree registry):

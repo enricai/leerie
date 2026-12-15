@@ -556,9 +556,7 @@ def _selfcheck(w, *args: str) -> subprocess.CompletedProcess:
     """The fixer's self-check, as its shell runs it: the command the note
     names, with the PATH and environment the drive gave the worker."""
     kw = w.kw
-    env = {k: v for k, v in os.environ.items()
-           if k not in ("GIT_DIR", "GIT_WORK_TREE")}
-    env.update(kw.get("env_extra") or {})
+    env = {**os.environ, **(kw.get("env_extra") or {})}
     cmd = str(Path(kw["selfcheck_dir"]) / "bin" / "leerie-selfcheck")
     assert f"  {cmd}\n" in kw["user_prompt"]
     return subprocess.run([cmd, *args], cwd=kw["cwd"], capture_output=True,

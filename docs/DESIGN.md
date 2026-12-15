@@ -2420,6 +2420,34 @@ above is unchanged.
   setting: `-C <bare>` is refused, while `--git-dir` fetch, `worktree add`,
   `bundle`, a commit in a linked worktree, `clone --shared <bare path>` and
   `fetch <bare path>` all work.
+- *Never the caller's either* (#1269). A git command tells what it starts (a
+  hook, an alias, `git bisect run`, `git rebase --exec`) which repository it
+  is working on, through the environment: `GIT_DIR`, `GIT_INDEX_FILE` and the
+  rest. git obeys those over the working directory and `-C`, so leerie
+  started that way took the caller's repository for the one it was pointed
+  at: the launcher resolved the wrong checkout, a cleanup deleted the
+  caller's branch, and the test suite set `core.bare` in the developer's
+  checkout. So a process of leerie's drops every such variable where it
+  starts from a caller, before its first git, and everything it starts
+  inherits that. The caller's environment enters in five places, and nowhere
+  else:
+  - the launcher, which starts everything else that runs on the host;
+  - a worktree script run by hand;
+  - an image build run by hand (`build-push.sh`), which takes a snapshot of
+    leerie's own checkout;
+  - the installer;
+  - the test session.
+
+  The orchestrator is not one: no caller's environment reaches it. It has the
+  container's, or on Fly and EC2 the machine's, and the variables the launcher
+  adds to that by name, with no `GIT_*` among them. Dropping them at each git
+  call instead would be a list of calls to keep, and leerie itself passes
+  `GIT_DIR` and `GIT_INDEX_FILE` to a git on purpose.
+
+  What goes is what names a repository or a part of one. The operator's
+  settings stay: the `git -c` values, `GIT_CONFIG_GLOBAL`, an identity. An
+  operator who used `GIT_DIR` to say which checkout to run on starts leerie
+  in it, or names it with `--repo`.
 - *What the fetch brings.* The fetch copies objects, so the run's repository
   is self-contained: it has no alternates and no `origin` remote of the user
   repository. What it brings:

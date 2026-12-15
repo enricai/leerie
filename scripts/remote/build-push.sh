@@ -83,6 +83,10 @@ while [ -L "$SRC" ]; do
   esac
 done
 LEERIE_REPO="$(cd -P "$(dirname "$SRC")/../.." && pwd)"
+# Run by hand too: the snapshot below is this checkout's, never that of a git
+# command that started this script.
+# shellcheck disable=SC1091
+. "$LEERIE_REPO/scripts/git-caller-env.sh"
 # LEERIE_DOCKERFILE_FRONTEND: every build below is given it as
 # BUILDKIT_SYNTAX, and a fresh leerie_cache_mount_ns as
 # BUILDKIT_CACHE_MOUNT_NS, ahead of the caller's --build-args, on both
