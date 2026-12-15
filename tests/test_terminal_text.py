@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import BUILDCTL_STUB, REPO_ROOT
+from tests.launcher_argv_extract import launch_helpers_span
 from tests.repo_image_block_extract import NERDCTL_IMAGE_INSPECT_STUB
 
 FILTER = REPO_ROOT / "scripts" / "terminal-text.py"
@@ -190,7 +191,7 @@ def _bash(script: str, env: dict | None = None,
 
 
 # Both relays below run their producer through the launcher's _build_job.
-_BUILD_JOB = ('_BUILD_JOB_PID=""\n' + _launcher_fn("_build_job")
+_BUILD_JOB = (launch_helpers_span() + '_BUILD_JOB_PID=""\n' + _launcher_fn("_build_job")
               + _launcher_fn("_build_job_end"))
 
 

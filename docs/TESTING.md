@@ -370,8 +370,8 @@ the install checkout).
   reader of `run.json.no_push` (whose skip `tests/test_remote_push_choice.py`
   drives). `tests/test_ec2_provision.py` pins that `provision_instance`
   writes no push field into `ec2-instance.json`.
-- Both teardown files also pin the launcher's STAGE-cleanup hook
-  (`_remote_launcher_exit_cleanup`): it runs once, last, on the `exit`
+- Both teardown files also pin the launcher's own end
+  (`_launch_done`): it runs once, last, on the `exit`
   pass (after an INT-style pass that skips it), also when the
   machine/instance is left running after a failed sync, and an INT pass
   alone keeps STAGE — a Ctrl-C the launcher survives must not strip the
@@ -379,13 +379,12 @@ the install checkout).
   drives the real `provision_machine` / `provision_instance` and reads the
   traps they leave: EXIT is `decide_*teardown exit`, INT and TERM the bare
   form; the two resume paths carry the same split.
-  `tests/test_ec2_launch_env.py` executes the launcher's real hook — the
-  keepalive is killed and STAGE removed — runs it under `set -u` with
-  nothing staged, and as an EXIT trap under `set -euo pipefail` with the
-  keepalive already gone (bash 3.2 used to end the trap on the failed
-  `kill` and leak STAGE); the launcher's three STAGE traps each tolerate
-  a failed `kill`. Without it every remote run leaked a
-  `cfg-*` dir of staged credentials (DESIGN §6 *Finalization parity*).
+  `tests/test_ec2_launch_env.py` runs the launcher's real `_launch_done`
+  under `set -euo pipefail` with nothing staged, and as an EXIT trap with a
+  helper already gone and every other step failing (bash 3.2 used to end
+  the trap on a failed `kill` and leak STAGE). Without it every remote run
+  leaked a `cfg-*` dir of staged credentials (DESIGN §6 *Finalization
+  parity*).
 - `tests/test_ec2_launch_env.py` also pins that the shared launch suffix
   forwards the orchestrator argv unchanged (no `--no-push` of its own, so
   `resume <run-id>` keeps the verb first — a leading flag once made a real
@@ -8202,8 +8201,23 @@ and the launch sees neither the host's `XDG_RUNTIME_DIR` nor its
 
 - `tests/test_launcher_stage_keepalive.py` (review round 26 M1): with stdout
   on a pipe, the reader gets EOF within 15 s of the launcher's exit and no
-  marked process is left. The keepalive as shipped, sent TERM, takes its
-  `sleep` with it.
+  marked process is left. The keepalive as shipped, ended as the launcher
+  ends it, takes its `sleep` with it.
+- `tests/test_launch_helpers_end_first.py` (#1291): a launch's helpers have
+  ended before what they write is removed (DESIGN §6 *Nothing the launcher
+  starts outlives it, writes after it or keeps its output open*). The orders
+  that used to lose are forced by a stand-in on PATH, not raced for. A
+  `touch "$STAGE"` held until its launcher has exited makes no `cfg-*` again,
+  on the local EXIT trap, on both real remote teardowns' exit pass, and
+  through the whole launcher (the last fails on the launcher before #1291).
+  The relay's rename, held until the removal has deleted the login it
+  replaces, leaves no login and no stage. The relay leaves no reject-reason
+  file. Each exit kills every helper's group, waits for its shell and then
+  until `ps` (a stand-in that reports a live member twice, then a zombie)
+  shows none running, and only then removes; a build job is ended the same
+  way. A `STAGE` the operator exported is never removed.
+  A repo guard refuses a background job in the launcher whose PID is not
+  taken, which no exit could end.
 - `tests/test_launcher_signal_stops_run.py` (review round 27 O1): TERM and
   INT to the launcher during a 300 s container exit 143 / 130 within 20 s,
   after `nerdctl kill`, with the client gone and the cidfile removed. A
@@ -11204,8 +11218,8 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   builtins-only `nerdctl`) leaves no build directory, and the shell dies
   of the signal (2). A SIGTERM to the launcher's PID alone, then the
   blocked build released to export its layout: nothing writes the build
-  directory again, and the build's process is gone. All three `$STAGE`
-  EXIT traps, as written, remove a live build directory on a TERM.
+  directory again, and the build's process is gone. Both EXIT traps set
+  later, as written, remove a live build directory on a TERM.
   `_build_job` with the launcher's EXIT trap, on a pty (`setsid --ctty`)
   unless stated, under bash and, with `LEERIE_TEST_BASH32=<path>`, a bash
   3.2 (12): the terminal's ^C, a SIGTERM and a SIGHUP to the launcher's

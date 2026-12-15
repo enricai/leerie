@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.launcher_argv_extract import launch_done_function, launch_helpers_span
+
 ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = (ROOT / "leerie").read_text()
 
@@ -132,50 +134,36 @@ def test_launch_argv_parses_as_resume_in_the_orchestrator(tmp_path, leerie):
     assert run_id == "i-0abc" and rest == ["--runtime", "ec2"]
 
 
-def test_remote_launcher_exit_cleanup_kills_the_keepalive_and_removes_stage(tmp_path):
-    # Executes the launcher's own hook: the staged credentials must go.
-    body = re.search(r"\n_remote_launcher_exit_cleanup\(\) \{\n.*?\n\}\n", LAUNCHER, re.S).group(0)
-    stage = tmp_path / "cfg-x"
-    (stage / ".claude").mkdir(parents=True)
-    (stage / ".claude" / ".credentials.json").write_text("{}")
-    script = (f"( while :; do sleep 1; done ) & _stage_keepalive_pid=$!; STAGE={stage}\n"
-              + body + "\n_remote_launcher_exit_cleanup; sleep 0.2; "
-              "kill -0 $_stage_keepalive_pid 2>/dev/null && echo alive || echo gone")
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
-    assert r.stdout.strip() == "gone"
-    assert not stage.exists()
+# The launcher functions `_launch_done` calls, which have their own tests.
+_DONE_STUBS = ("_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
+               "leerie_unlock() { :; }\n")
 
 
-def test_remote_launcher_exit_cleanup_is_safe_with_nothing_staged():
-    # Under the launcher's `set -u`, an unset keepalive pid or STAGE must not
-    # turn a clean teardown into an unbound-variable failure.
-    body = re.search(r"\n_remote_launcher_exit_cleanup\(\) \{\n.*?\n\}\n", LAUNCHER, re.S).group(0)
-    r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + body + "\n_remote_launcher_exit_cleanup; echo ok"],
+def test_launch_done_is_safe_with_nothing_staged():
+    # Under the launcher's `set -u`, no helper and no STAGE must not turn a
+    # clean teardown into an unbound-variable failure.
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\nSTAGE=\n" + _DONE_STUBS
+                        + launch_helpers_span() + launch_done_function()
+                        + "_launch_done; echo ok"],
                        capture_output=True, text=True)
-    assert r.returncode == 0 and r.stdout.strip() == "ok", r.stderr
+    assert (r.returncode, r.stdout, r.stderr) == (0, "ok\n", "")
 
 
-def test_launcher_exit_cleanup_removes_stage_when_the_keepalive_is_already_gone(tmp_path):
+def test_launch_done_removes_stage_when_every_step_before_it_fails(tmp_path):
     # Under the launcher's set -euo pipefail, a failed kill inside the EXIT
     # trap used to end the trap before STAGE (staged credentials) was removed
-    # — reproduced on bash 3.2. The keepalive here has already exited.
-    body = re.search(r"\n_remote_launcher_exit_cleanup\(\) \{\n.*?\n\}\n", LAUNCHER, re.S).group(0)
+    # — reproduced on bash 3.2. The helper here has already exited, and the
+    # other steps fail.
     stage = tmp_path / "cfg-y"
     (stage / ".claude").mkdir(parents=True)
-    script = ("set -euo pipefail\n"
-              f"STAGE={stage}\n( exit 0 ) & _stage_keepalive_pid=$!; wait $_stage_keepalive_pid\n"
-              + body + "\ntrap _remote_launcher_exit_cleanup EXIT\necho done")
+    script = ("set -euo pipefail\n" + _DONE_STUBS.replace(":;", "return 1;")
+              + launch_helpers_span() + launch_done_function()
+              + f"STAGE={stage}\n_launch_helper true; wait $_LAUNCH_HELPERS\n"
+              "trap _launch_done EXIT\necho done")
     r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "done"
     assert not stage.exists()
-
-
-def test_launchers_own_stage_traps_tolerate_a_gone_keepalive(tmp_path):
-    # The early STAGE trap and the local-runtime traps share the kill-first
-    # shape: each kill must be followed by `|| true`.
-    traps = re.findall(r"""trap 'kill "\$_stage_keepalive_pid" 2>/dev/null([^;]*);""", LAUNCHER)
-    assert len(traps) == 3 and all(t == " || true" for t in traps), traps
 
 
 def test_rendering_the_child_env_heredoc_runs_no_stray_command():

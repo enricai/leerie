@@ -69,6 +69,7 @@ import pytest
 
 from tests.conftest import (BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE,
                             run_git_out)
+from tests.launcher_argv_extract import launch_done_function, launch_helpers_span
 from tests.repo_image_block_extract import (BASE_IMAGE_GIVEN,
                                             NERDCTL_IMAGE_INSPECT_STUB,
                                             extract_block,
@@ -120,8 +121,11 @@ _LEERIE_BUILD = re.compile(
 def _fns() -> str:
     # The launcher sources scripts/dockerfile-frontend.sh before these
     # functions, which call its helpers (`_repo_build_done` ends a build's
-    # export, `leerie_export_end`).
-    return FRONTEND_SH_SOURCE + repo_build_functions(_text())
+    # export, `leerie_export_end`), and defines its helpers and the code
+    # snapshot's clean-up, which the EXIT trap set beside them runs.
+    return (FRONTEND_SH_SOURCE + launch_helpers_span()
+            + _launcher_fn("_code_snapshot_done")
+            + repo_build_functions(_text()))
 
 
 def _launcher_fn(name: str) -> str:
@@ -224,10 +228,11 @@ nerdctl() {
 }
 # The launcher's host directory, which holds each build export's lock
 # (`leerie_export_begin`), and the code snapshot's cleanup the base build's
-# EXIT trap calls: both defined before these blocks in the launcher.
+# EXIT trap calls, and the helpers the launch starts beside itself: defined
+# before these blocks in the launcher.
 _leerie_host_dir="$TMPDIR/host"
 _code_snapshot_done() { :; }
-'''
+''' + launch_helpers_span()
 
 
 def _record(tmp_path: Path, body: str, env: dict[str, str]) -> list[str]:
@@ -775,13 +780,14 @@ def test_every_launch_sweeps_before_it_builds(tmp_path):
     (ib / f"b.{_dead_pid()}.aaaaaa").mkdir()
     block = extract_block(_text(), "# --- a repository image's build",
                           BASE_BLOCK[1])
-    subprocess.run(["bash", "-c", "_repo_build_done() { :; }\n" + block],
+    subprocess.run(["bash", "-c", "_repo_build_done() { :; }\n"
+                    "_code_snapshot_done() { :; }\n" + launch_helpers_span()
+                    # The launch goes on while the sweep runs beside it.
+                    + block + 'while [ -n "$(ls "$LEERIE_STATE_HOST_DIR'
+                    '/.image-build")" ]; do sleep 0.05; done\n'],
                    check=True, timeout=60,
                    env={"PATH": "/usr/bin:/bin",
                         "LEERIE_STATE_HOST_DIR": str(tmp_path)})
-    deadline = time.monotonic() + 20
-    while list(ib.iterdir()) and time.monotonic() < deadline:
-        time.sleep(0.1)
     assert not list(ib.iterdir())
 
 
@@ -1286,23 +1292,24 @@ def _leftover_groups(tmp_path: Path) -> list[int]:
     return sorted(groups)
 
 
-def test_the_stage_traps_remove_a_live_build_directory_too(tmp_path):
-    """Every EXIT trap that replaces the first one (after `$STAGE` is made,
-    before `nerdctl run`, and the local run's) removes the build directory
-    on a TERM, as written: the first two are live during a Fly launch's
-    `ensure_image`, and the local run's keeps the rule for any build placed
-    later (review round 35, claims R1). Falsified: `_repo_build_done`
-    dropped from any one (fails for it)."""
-    traps = [line.strip() for line in _text().splitlines()
-             if line.strip().startswith("trap ")
-             and line.endswith(" EXIT") and 'rm -rf "$STAGE"' in line]
-    assert len(traps) == 3, traps
+def test_the_traps_set_after_it_remove_a_live_build_directory_too(tmp_path):
+    """Every EXIT trap that replaces the first one (`$STAGE`'s, and the local
+    run's) removes the build directory on a TERM, as written: the first is
+    live during a Fly launch's `ensure_image`, and the local run's keeps the
+    rule for any build placed later (review round 35, claims R1). Falsified:
+    `_repo_build_done` dropped from `_launch_done` (fails for both)."""
+    text = _text()
+    traps = [line.strip() for line in text[text.index("_launch_done() {"):]
+             .splitlines()
+             if line.strip().startswith("trap ") and line.endswith(" EXIT")]
+    assert len(traps) == 2, traps
     for i, trap in enumerate(traps):
         st = tmp_path / f"s{i}"
         st.mkdir()
-        script = ('remote_log() { :; }\n' + _fns()
+        script = ('remote_log() { :; }\n'
+                  + _fns() + launch_done_function()
                   + f'\nSTAGE="{st}/stage"; mkdir "$STAGE"\n'
-                  '_stage_keepalive_pid=""\n' + trap + "\n_repo_build_dir\n"
+                  + trap + "\n_repo_build_dir\n"
                   'kill -TERM $$\n/usr/bin/sleep 5\n')
         subprocess.run(["bash", "-c", script], capture_output=True,
                        timeout=60, env={"PATH": "/usr/bin:/bin",

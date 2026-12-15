@@ -81,6 +81,7 @@ def _extracted_block() -> str:
         _extract_line('_REPO_CTX_SHA=""'),
         _extract_fn("_repo_build_dir() {"),
         _extract_fn("_repo_build_prepare() {"),
+        _extract_fn("_group_end() {"),
         _extract_line('_BUILD_JOB_PID=""'),
         _extract_fn("_build_job() {"),
         _extract_fn("_build_job_end() {"),

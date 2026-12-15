@@ -2628,8 +2628,9 @@ above is unchanged.
     is (a clean exit, a failed run, `--no-push`, Ctrl-C or TERM; review
     round 17 M2). The INT and TERM traps used to exit before the
     bring-back. Every step of that trap tolerates failure: under `set -e`
-    a failing step ends the trap, and a keepalive that had already exited
-    (`kill` returning 1) skipped the bring-back after it;
+    a failing step ends the trap, and the steps after it are skipped. The
+    launch's own removal (`_launch_done`) comes last, since the bring-back
+    runs the launch's copy of the code, which is in `$STAGE`;
   - at the start of every `host_finalize`;
   - in `leerie finalize <id>`;
   - in `prune`, before a run directory is deleted. A refused swap while the
@@ -12482,27 +12483,53 @@ says why. So the runtime's report is not what the host side waits for.
   log, with the command that removes it later. The container's record, and
   the image it holds, stay until the runtime answers.
 
-**Nothing the launcher starts outlives it or keeps its output open.** A
-reader of the launcher's output (`leerie … | tee`, `$(leerie …)`, a CI
-log capture) gets end-of-file only when every process holding the write
-end has exited. The `$STAGE` keepalive's `sleep 3600` inherited the
+**Nothing the launcher starts outlives it, writes after it or keeps its
+output open.** A reader of the launcher's output (`leerie … | tee`,
+`$(leerie …)`, a CI log capture) gets end-of-file only when every process
+holding the write end has exited. The `$STAGE` keepalive's `sleep 3600`
+inherited the
 launcher's stdout and stderr. The EXIT trap killed the keepalive's shell,
 but not the `sleep` that shell was running, so the `sleep` held the pipe
-for up to an hour after the launcher had exited (review round 26 M1). So a
-helper the launcher leaves in the background holds none of the
-launcher's stdio, and stopping it stops its children. The keepalive
-`wait`s for its `sleep` and kills it on TERM. It also ends by itself once
-the launcher is gone, which bounds the case where no trap ran (SIGKILL)
-to one interval.
+for up to an hour after the launcher had exited (review round 26 M1).
+
+A helper that is only signalled is not over either. Its shell acts on a
+TERM after the command it is running, and that command finishes its write.
+The EXIT trap signalled the keepalive and removed `$STAGE`, and the
+keepalive's `touch "$STAGE"`, still running, made the path again: a 0-byte
+`cfg-*` file that outlived the launch (#1291, seen on CI; 4 of 400 runs of
+the remote cleanup on a busy host). The relay that keeps the staged login
+current has the same window: its rename, landing between two of `rm`'s
+deletions, leaves the host's new login in a stage `rm` then cannot remove
+(shown with that order forced: 8 of 60 exits; never seen at natural speed).
+
+So there is one rule for every helper the launcher leaves beside itself,
+whatever it does. It is started one way (`_launch_helper`): in a process
+group of its own, holding none of the launcher's stdio. It is ended one way
+(`_launch_helpers_end`), before the launcher removes anything: the group is
+killed whole, whatever command it is in, and the launcher waits until no
+process of it is left (`_group_end`). The shell's `wait` alone is not that:
+it returns when the helper's own shell has ended, and a command it was
+running is no child of the launcher's. Measured on a loaded host with
+eight stand-in helpers that touch and rename in a loop (the real ones mostly
+sleep): right after the `wait`, 107 of 200 exits still had a process of a
+helper's group, 3 of them a running one. A zombie counts as gone, since it can write
+nothing. The wait needs no bound: a killed process always becomes one or
+the other. No helper needs a handler of its own, and a helper added later
+is ended by being started. A build job is ended by the same function (*A
+repository image's build directory lives only as long as its launch*). A
+helper that loops
+also ends by itself once the launcher is gone, which bounds the case where
+no trap ran (SIGKILL) to one interval.
 
 **A staged copy of the credentials lives only as long as its launch.**
 `$STAGE` (`~/.cache/leerie/cfg-<launcher pid>-<random>`) holds copies of
 the Claude credentials, `~/.ssh`, `~/.gnupg` and, on EC2, `~/.aws`. Every
-exit path that runs any code removes it: the EXIT trap, set right after
-the directory is made, which bash also runs on INT, TERM and HUP, and on
-the remote runtimes the teardown's exit pass (*Finalization parity*).
-What no trap survives — SIGKILL, an out-of-memory kill, a host crash —
-is left to the next launch's sweep, which removes every `cfg-*` entry
+exit path that runs any code removes it, through one function
+(`_launch_done`) that first ends the launch's helpers (above): the EXIT
+trap, set before the directory is made, which bash also runs on INT, TERM
+and HUP, and on the remote runtimes the teardown's exit pass (*Finalization
+parity*). What no trap survives — SIGKILL, an out-of-memory kill, a host
+crash — is left to the next launch's sweep, which removes every `cfg-*` entry
 whose launch is over: one whose name carries a launcher PID that no
 longer runs, whatever its age; and, for a name with no PID (a launcher
 from before this rule) or a PID reused by a live process, one not
@@ -12510,9 +12537,9 @@ touched for a day (`-mmin +1440`; a live launch's keepalive touches its
 directory hourly). Every entry type is swept, a regular file or a link
 named `cfg-*` included. Measured on the host of the 0.43.0 barnacle
 runs: 21 `cfg-*` entries, among them a 0-byte regular file from
-2026-08-03 the old sweep (`-type d`) skipped forever, and directories
-from the 2026-11-02 host crash its `-mtime +1` (more than 48 h, not the
-day it documented) had not reached yet.
+2026-08-03 (the shape #1291's keepalive leaves) the old sweep (`-type d`)
+skipped forever, and directories from the 2026-11-02 host crash its
+`-mtime +1` (more than 48 h, not the day it documented) had not reached yet.
 
 **A repository image's build directory lives only as long as its launch.**
 `.image-build/b.<launcher pid>.<random>` under the state root holds the
@@ -12534,7 +12561,8 @@ No build of a repository image outlives the launch that started it. Each
 build, local or through `build-push.sh`, runs as a background job in a
 process group of its own (`_build_job`), which the launcher waits on.
 Removing the directory (`_repo_build_done`) first kills that group and
-waits for it, so no build is left to write the directory again once it is
+waits until no process of it is left (`_group_end`, as for the launcher's
+helpers above), so no build is left to write the directory again once it is
 gone. Ctrl-C at the terminal signals the launcher's group, not the
 build's, and the EXIT trap then ends the build's. The group is there only
 to be killed whole: it holds nerdctl's own children too (the `buildctl`
@@ -14582,15 +14610,16 @@ and EC2's `decide_ec2_teardown` alike):
   field and no launcher variable is a second owner of the choice.
 - **The teardown trap keeps the launcher's exit duties.** Provisioning
   replaces the launcher's EXIT trap with the teardown function, so the
-  teardown's exit pass ends by running the launcher's own cleanup:
-  killing the `$STAGE` keepalive and removing `$STAGE`, which holds
+  teardown's exit pass ends by running the launcher's own cleanup, the
+  same `_launch_done` a local run's exit ends with: it ends the launch's
+  helpers and removes `$STAGE`, which holds
   copies of `~/.ssh`, `~/.aws` and the Claude credentials. Without it
   every remote run leaked that directory, and the orphaned keepalive kept
   it fresh enough to escape the one-day sweep. Only the exit pass runs it:
   the same function also handles INT/TERM, which the launcher can
   survive, and deleting `$STAGE` there would strip the credentials from
   the rest of the run (seeding still needs them). The cleanup must also
-  tolerate a keepalive that is already gone; under the launcher's
+  tolerate a helper that is already gone; under the launcher's
   `set -e` a failed `kill` would otherwise end the trap before `$STAGE`
   is removed.
 

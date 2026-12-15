@@ -882,9 +882,8 @@ sys.stdout.write(raw)'
 # staged copy. $STAGE is mounted read-only into the container, so the
 # orchestrator sees each replacement and hands it to its workers
 # (_renew_worker_login). A host credential that does not resolve leaves the
-# staged one as it is. Same lifecycle as _stage_keepalive: no stdio, its
-# `sleep` a background child its TERM trap kills, and it ends once the
-# launcher's PID is gone.
+# staged one as it is. A launch helper (_launch_helper), so it is gone before
+# $STAGE is removed; it also ends once the launcher's PID is gone.
 LOGIN_RELAY_SEC=60
 # The relay's effective cadence, in seconds: LEERIE_LOGIN_RELAY_SEC when a
 # positive integer, else LOGIN_RELAY_SEC. The container is handed it too
@@ -897,19 +896,16 @@ _login_relay_sec() {
   printf '%s' "$_every"
 }
 _login_relay() {
-  local _launcher=$1 _sleep="" _every _creds _dst _next
+  local _launcher=$1 _every _creds _dst _next
+  # Read by nobody here, and a file outside $STAGE would outlive the launch.
+  _CLAUDE_CREDS_REJECT_REASON_FILE=/dev/null
   _every="$(_login_relay_sec)"
   _dst="$STAGE_CLI/.claude/.credentials.json"
   _next="$_dst.next"
-  trap '[ -z "$_sleep" ] || kill "$_sleep" 2>/dev/null; rm -f "$_next"; exit 0' TERM
   while kill -0 "$_launcher" 2>/dev/null; do
-    sleep "$_every" &
-    _sleep=$!
-    wait "$_sleep" || true
-    _sleep=""
+    sleep "$_every"
     kill -0 "$_launcher" 2>/dev/null || break
     _creds="$(_extract_claude_credentials_json)" || _creds=""
-    rm -f "$_CLAUDE_CREDS_REJECT_REASON_FILE"
     [ -n "$_creds" ] || continue
     _creds="$(_claude_creds_for_container "$_creds")" || continue
     [ "$_creds" = "$(cat "$_dst" 2>/dev/null)" ] && continue
@@ -7565,6 +7561,48 @@ if [ "$NO_PUSH" = "true" ] \
   REWRITTEN_ARGS+=("--no-push")
 fi
 
+# --- what the launch leaves running beside itself ------------------------
+# DESIGN §6 *Nothing the launcher starts outlives it, writes after it or keeps
+# its output open*.
+# _launch_helper <function> [args...] — starts one, in a process group of its
+# own (`set -m`, off again at once, as _build_job) and holding none of the
+# launcher's stdio. _launch_helpers_end ends them all, before anything a
+# helper writes is removed: one only signalled finishes the command it is in,
+# and made $STAGE again after its removal (#1291).
+#
+# _group_end <pid>... — ends the background jobs the <pid>s lead process
+# groups for: kills each group whole, whatever command it is in, and returns
+# once no process of any can write. `wait` covers the leaders alone; a command
+# one was running is no child of the launcher's, so `ps` is asked until none is
+# left but zombies (with no `ps`, the pipeline is false and the wait is all).
+_group_end() {
+  local _p
+  for _p in "$@"; do
+    kill -KILL -- "-$_p" 2>/dev/null || true
+  done
+  for _p in "$@"; do
+    wait "$_p" 2>/dev/null || true
+  done
+  while ps -A -o pgid= -o stat= 2>/dev/null \
+        | awk -v g=" $* " 'index(g, " " $1 " ") && $2 !~ /^Z/ { f = 1 }
+                           END { exit !f }'; do
+    sleep 0.05
+  done
+}
+_LAUNCH_HELPERS=""
+_launch_helper() {
+  set -m
+  ( "$@" ) </dev/null >/dev/null 2>&1 &
+  _LAUNCH_HELPERS="$_LAUNCH_HELPERS $!"
+  set +m
+}
+_launch_helpers_end() {
+  [ -n "$_LAUNCH_HELPERS" ] || return 0
+  # shellcheck disable=SC2086  # a list of PIDs
+  _group_end $_LAUNCH_HELPERS
+  _LAUNCH_HELPERS=""
+}
+
 # --- the leerie code this launch runs ----------------------------------
 # The launch's one snapshot of leerie's own sources (_snapshot_leerie_code,
 # scripts/leerie-source.sh), taken before any image step and before the command
@@ -7784,12 +7822,12 @@ unset _image_lock_holder
 # its launch*). The EXIT trap
 # below removes it on every exit that runs code, and bash runs it on TERM and
 # HUP too, at once (a TERM trap would wait for the foreground build to end);
-# the $STAGE traps that replace it later call _repo_build_done as well. What
+# the EXIT traps that replace it later call _repo_build_done as well. What
 # no trap survives (SIGKILL, an OOM kill, a host crash) the next launch's
 # sweep removes: a b.<pid>.* whose launcher no longer runs, at once, and any
 # entry untouched for a day (a name without a PID, from before this rule, or
-# a PID a live process reuses). Backgrounded, holding none of the launcher's
-# stdio, like _sweep_stale_stages, whose rule this is.
+# a PID a live process reuses). A launch helper, like _sweep_stale_stages,
+# whose rule this is.
 _sweep_stale_builds() {
   local _e _n _pid
   for _e in "$LEERIE_STATE_HOST_DIR/.image-build"/b.*; do
@@ -7810,8 +7848,8 @@ _sweep_stale_builds() {
   done
   return 0
 }
-( _sweep_stale_builds ) </dev/null >/dev/null 2>&1 &
-trap '_repo_build_done; [ -z "${_code_snapshot:-}" ] || rm -rf "$_code_snapshot"; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
+_launch_helper _sweep_stale_builds
+trap '_launch_helpers_end; _repo_build_done; _code_snapshot_done; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
 
 # --- per-repo derived image (local nerdctl) -----------------------------
 # When the repo supplies .leerie/Dockerfile (or setup_packages in
@@ -8042,7 +8080,7 @@ _WORKER_ROOT_BASE_NS=""
 # output through the relay (DESIGN §6 *No text leerie did not write reaches
 # the operator's terminal as a control sequence*), as a background job in a
 # process group of its own, and waits for it; returns <cmd>'s own status.
-# _build_job_end kills that group and waits, and _repo_build_done calls it
+# _build_job_end ends that group (_group_end), and _repo_build_done calls it
 # before it removes the build directory: no build outlives the launch that
 # started it, so none writes the directory again once it is gone (DESIGN §6
 # *A repository image's build directory lives only as long as its launch*).
@@ -8129,8 +8167,7 @@ _build_job_stop() {
 }
 _build_job_end() {
   [ -n "${_BUILD_JOB_PID:-}" ] || return 0
-  kill -KILL -- "-$_BUILD_JOB_PID" 2>/dev/null || true
-  wait "$_BUILD_JOB_PID" 2>/dev/null || true
+  _group_end "$_BUILD_JOB_PID"
   _BUILD_JOB_PID=""
 }
 
@@ -9608,7 +9645,7 @@ fi
 mkdir -p "$HOME/.cache/leerie"
 
 # Sweep of the staging dirs whose launch is over (DESIGN §6 *A staged copy
-# of the credentials lives only as long as its launch*). The EXIT trap below
+# of the credentials lives only as long as its launch*). _launch_done below
 # removes $STAGE on every exit that runs code; a SIGKILL, an OOM kill or a
 # host crash leaves it, with its copies of the credentials. A stage is named
 # cfg-<launcher pid>-<random>: one whose launcher no longer runs goes at
@@ -9619,8 +9656,8 @@ mkdir -p "$HOME/.cache/leerie"
 # NOT bump it (the container no longer writes there at all: it copies the
 # stage, DESIGN §6 *Every confined process has its own home*) — so the keepalive below `touch`es a live $STAGE hourly. Every
 # entry type goes: a 0-byte regular `cfg-*` file sat beside the dirs for
-# months under the old `-type d`. Backgrounded so a backlog never delays a
-# launch; holds none of the launcher's stdio, like the keepalive below.
+# months under the old `-type d`. A launch helper, so a backlog never delays a
+# launch.
 _sweep_stale_stages() {
   local _e _n _pid
   for _e in "$HOME/.cache/leerie"/cfg-*; do
@@ -9641,52 +9678,49 @@ _sweep_stale_stages() {
   done
   return 0
 }
-( _sweep_stale_stages ) </dev/null >/dev/null 2>&1 &
+_launch_helper _sweep_stale_stages
 
-# The $STAGE keepalive, started below. It holds none of the launcher's
-# stdio, and stopping it stops its `sleep` (DESIGN §6 *Nothing the launcher
-# starts outlives it or keeps its output open*): a `sleep 3600` left holding the launcher's stdout kept a reader of
-# it (`leerie … | tee`, `$(leerie …)`) waiting up to an hour after the
-# launcher exited. The `sleep` is a background child the subshell `wait`s
-# for, because a trap interrupts `wait` but not a foreground command; and
-# the loop ends once the launcher is gone, so a SIGKILLed launcher leaves it
+# The $STAGE keepalive, a launch helper started below: touches $STAGE hourly,
+# so a live but long-running dir never looks stale to the sweep above (see the
+# -mmin note). The 3600s interval is far tighter than the 1-day sweep floor,
+# so a live dir's mtime stays comfortably fresh even across an auto-resume
+# re-exec (each re-exec is a fresh launcher-less orchestrator process, but the
+# container — and this host-side keepalive — persist for the run's lifetime).
+# The loop ends once the launcher is gone, so a SIGKILLed launcher leaves it
 # for one interval at most.
 _stage_keepalive() {
-  local _launcher=$1 _sleep=""
-  trap '[ -z "$_sleep" ] || kill "$_sleep" 2>/dev/null; exit 0' TERM
+  local _launcher=$1
   while kill -0 "$_launcher" 2>/dev/null; do
     touch "$STAGE" 2>/dev/null || exit 0
-    sleep 3600 &
-    _sleep=$!
-    wait "$_sleep" || true
-    _sleep=""
+    sleep 3600
   done
 }
+# _launch_done — the launch's end, on every exit of every runtime: the EXIT
+# trap from here on, the last step of the local run's, and of the remote
+# teardowns' exit pass (decide_teardown / decide_ec2_teardown, which replace
+# the trap). The helpers end first, since they write in $STAGE. Each step
+# tolerates failure: under set -e a failing one would end the trap before
+# $STAGE — staged credentials — is removed. Registered before $STAGE is made,
+# so no exit leaks it; set empty first, so an inherited $STAGE is never removed.
+_launch_done() {
+  _launch_helpers_end
+  _repo_build_done 2>/dev/null || true
+  _code_snapshot_done || true
+  [ -z "$STAGE" ] || rm -rf "$STAGE" || true
+  rm -f "${_cidfile:-}" "${_run_id_file:-}" 2>/dev/null || true
+  leerie_unlock "${_image_hold_holder:-}" || true
+}
+STAGE=""
+trap '_launch_done' EXIT
 STAGE="$(mktemp -d "$HOME/.cache/leerie/cfg-$$-XXXXXX")"
-# Keepalive: touch $STAGE hourly so a live-but-long-running dir never looks
-# stale to the sweep above (see the -mmin note). Backgrounded; killed by the
-# EXIT trap below (so it never outlives the run and leak a `touch` loop). The
-# 3600s interval is far tighter than the 1-day sweep floor, so a live dir's
-# mtime stays comfortably fresh even across an auto-resume re-exec (each re-exec
-# is a fresh launcher-less orchestrator process, but the container — and this
-# host-side keepalive — persist for the run's lifetime).
-( _stage_keepalive "$$" ) </dev/null >/dev/null 2>&1 &
-_stage_keepalive_pid=$!
-# Register STAGE removal + keepalive kill immediately — BEFORE the ~250 lines of
-# stage assembly below (which includes an `exit 1` on bad config) and before the
-# container-arm EXIT trap is set. Bash keeps only the last EXIT trap per scope;
-# the container arm re-sets it (adding container-kill) and still removes $STAGE
-# + kills the keepalive, so this early trap only matters for exits before that.
-trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true; rm -rf "$STAGE" 2>/dev/null' EXIT
-# `|| true`: under set -e a failed kill (keepalive already gone) would end
-# the trap before $STAGE — staged credentials — is removed.
+_launch_helper _stage_keepalive "$$"
 # Each file is staged by its purpose (DESIGN §6 *A repository command gets
 # nothing the operator handed leerie for itself*): STAGE_CLI the CLI's own
 # login and settings, the workers' alone; STAGE_HOME what the repository's
 # commands may use too. The entry builds each home from its classes, so a
 # file staged here later lands in a class by construction. Each class maps
-# to paths beneath the home. Defined after the EXIT trap so the trap stays
-# next to the mktemp: the trap removes $STAGE whole, these subdirs with it.
+# to paths beneath the home. _launch_done removes $STAGE whole, these subdirs
+# with it.
 STAGE_CLI="$STAGE/cli"
 STAGE_HOME="$STAGE/home"
 mkdir -p "$STAGE_CLI" "$STAGE_HOME"
@@ -9701,16 +9735,6 @@ mv "$_code_snapshot" "$_code_dir" || {
   exit 1
 }
 _code_snapshot=""
-
-# The same duty as a named hook: the remote runtimes replace the EXIT trap
-# with their teardown (decide_teardown / decide_ec2_teardown), which calls
-# this last on the exit pass so the keepalive and the staged credentials
-# still go away. Each step tolerates failure (see the trap above).
-_remote_launcher_exit_cleanup() {
-  { [ -n "${_stage_keepalive_pid:-}" ] && kill "$_stage_keepalive_pid" 2>/dev/null; } || true
-  { [ -n "${STAGE:-}" ] && rm -rf "$STAGE" 2>/dev/null; } || true
-  return 0
-}
 
 # -- .claude.json: copy with projects[] stripped. --
 # The projects[] block stores prior-session per-project state
@@ -9843,8 +9867,7 @@ if _CLAUDE_CREDS_JSON="$(_extract_claude_credentials_json)" \
   # The container is told the relay's cadence, and only when one runs: a
   # login refused in the relay's lag is run again on the host's later one.
   if [ "$RUNTIME" = "local" ] && [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-    ( _login_relay "$$" ) </dev/null >/dev/null 2>&1 &
-    _login_relay_pid=$!
+    _launch_helper _login_relay "$$"
     AUTH_MOUNTS+=(-e "LEERIE_LOGIN_RELAY_EVERY_SEC=$(_login_relay_sec)")
   fi
 else
@@ -10087,10 +10110,6 @@ fi
 # concurrent workers: N19). `cli/` is what seed-auth.sh / ec2-seed-auth.sh
 # tar-copy to Fly/EC2.
 AUTH_MOUNTS+=(-v "$STAGE:/opt/leerie-home-src:ro")
-
-# Best-effort host cleanup. Container is --rm; its writes inside the
-# mounts vanish with the container. This removes the host scratch.
-trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; rm -rf "$STAGE"; rm -f "${_cidfile:-}" 2>/dev/null; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
 
 # --- finalize-phase auth is host-side now -------------------------------
 # Previous versions of leerie bind-mounted ~/.config/gh, ~/.git-credentials,
@@ -11610,9 +11629,9 @@ else
   #   reaper on the next `resume` (Fix E) is the backstop for a running
   #   orphan, and the next launch's `_reap_dead_launch_containers` for one
   #   left Created or Exited.
-  # The EXIT arm reorders vs the outer host-scratch trap (set earlier) so the
-  # kill happens BEFORE the cidfile is removed; it then chains the original
-  # cleanup so $STAGE and the cidfile are still removed.
+  # The EXIT arm kills the container and brings the run's branch back first,
+  # and ends with _launch_done: the kill reads the cidfile and the bring-back
+  # runs the launch's copy of the code, both of which that removes.
   _kill_container_from_cidfile() {
     # Its processes are gone, and a kill would wait on the runtime that
     # stopped answering (`_wait_run`).
@@ -11736,9 +11755,9 @@ else
       _run_log=""
     fi
   }
-  # Every step tolerates failure (`|| true`): under `set -e` a failing
-  # command ends the trap, so a keepalive that had already exited — `kill`
-  # returning 1 — skipped the bring-back and the clean-up after it.
+  # Every step of the EXIT trap tolerates failure (`|| true`): under `set -e`
+  # a failing one ends the trap, and the bring-back or the clean-up after it
+  # is skipped.
   # The container client never runs in the foreground (DESIGN §6 *container
   # boundary's hidden precondition*, mechanism 2): bash runs a trap only
   # once the foreground command returns, so a TERM sent to the launcher
@@ -11953,7 +11972,7 @@ else
       _kill_container_from_cidfile || true
     fi
   }
-  trap 'kill "$_stage_keepalive_pid" 2>/dev/null || true; { [ -z "${_login_relay_pid:-}" ] || kill "$_login_relay_pid" 2>/dev/null; } || true; _repo_build_done 2>/dev/null || true; _reap_tail || true; _kill_container_from_cidfile || true; _remove_launch_container || true; _bring_back_ran_run || true; _note_ran_run_captures || true; rm -rf "$STAGE" || true; rm -f "${_cidfile:-}" "${_run_id_file:-}" 2>/dev/null || true; leerie_unlock "${_image_hold_holder:-}" || true' EXIT
+  trap '_reap_tail || true; _kill_container_from_cidfile || true; _remove_launch_container || true; _bring_back_ran_run || true; _note_ran_run_captures || true; _launch_done' EXIT
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 130' INT
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 143' TERM
   trap '_stop_run; _reap_tail; _kill_container_from_cidfile; exit 129' HUP

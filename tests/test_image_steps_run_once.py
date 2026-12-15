@@ -24,6 +24,7 @@ from pathlib import Path
 
 from tests.committed_tree import commit_tree
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
+from tests.launcher_argv_extract import launch_helpers_span
 from tests.repo_image_block_extract import BASE_IMAGE_GIVEN, extract_block
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -184,6 +185,7 @@ def test_concurrent_launches_build_leeries_base_once(tmp_path):
     base builds)."""
     _setup(tmp_path)
     body = ("_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
+            + launch_helpers_span() +
             f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_build_lock="{tmp_path}/host/image-build.lock"\n'
             f'_leerie_host_dir="{tmp_path}/host"\n'
@@ -398,6 +400,7 @@ def test_a_launch_with_its_base_present_does_not_wait_for_another_tags_build(
         '      case "$_t"')
     assert slow != _STORE_NERDCTL
     a_body = ("_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
+              + launch_helpers_span() +
               f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
               f'_leerie_image_build_lock="{tmp_path}/host/image-build.A.lock"\n'
               f'_leerie_host_dir="{tmp_path}/host"\n'
@@ -485,6 +488,7 @@ def test_no_launch_sees_a_half_copied_base_and_the_rest_wait_not_rebuild(
 
 def _base_body(tmp_path: Path) -> str:
     return ("_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
+            + launch_helpers_span() +
             f'_leerie_image_lock="{tmp_path}/host/image.lock"\n'
             f'_leerie_image_build_lock="{tmp_path}/host/image-build.lock"\n'
             f'_leerie_host_dir="{tmp_path}/host"\n'

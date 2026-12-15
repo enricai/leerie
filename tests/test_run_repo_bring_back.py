@@ -19,6 +19,8 @@ import leerie  # noqa: E402
 
 from tests.conftest import HAS_JQ
 from tests.conftest import run_git_out  # noqa: E402
+from tests.launcher_argv_extract import (launch_done_function,  # noqa: E402
+                                         launch_helpers_span)
 
 pytestmark = pytest.mark.skipif(
     not HAS_JQ,
@@ -185,8 +187,11 @@ def test_every_launcher_path_calls_the_bring_back():
                  if ln.strip().startswith("trap '") and ln.endswith("' EXIT")
                  and "_kill_container_from_cidfile" in ln]
     assert len(exit_trap) == 1
+    # The launch's end removes the run-id file and the launch's code, which
+    # the bring-back reads.
     assert exit_trap[0].index("_bring_back_ran_run") < exit_trap[0].index(
-        'rm -f "${_cidfile:-}" "${_run_id_file:-}"')
+        "_launch_done")
+    assert 'rm -f "${_cidfile:-}" "${_run_id_file:-}"' in launch_done_function()
     assert 'host_bring_back_run_branch "$_fin_run_dir"' in src
     assert "host_bring_back_run_branch \"$2\"" in src          # prune
     hf = HOST_FINALIZE_SH.read_text()
@@ -485,9 +490,9 @@ def test_ctrl_c_still_brings_the_branch_back(run, tmp_path):
     ready = tmp_path / "ready"
     script = ("set -euo pipefail\nRUNTIME=local\n"
               f'_run_id_file="{rid}"\n_cidfile=""\nSTAGE="{tmp_path}/stage"\n'
-              # A keepalive that already exited: `kill` fails, and under
-              # `set -e` that must not end the trap before the bring-back.
-              "_stage_keepalive_pid=999999\n"
+              "_repo_build_done() { :; }\n_code_snapshot_done() { :; }\n"
+              "leerie_unlock() { :; }\n"
+              + launch_helpers_span() + launch_done_function() +
               "_reap_tail() { :; }\n_kill_container_from_cidfile() { :; }\n"
               "_remove_launch_container() { :; }\n"
               "_stop_run() { :; }\n"

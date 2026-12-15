@@ -325,7 +325,7 @@ def test_a_checkout_git_cannot_read_is_copied_with_gits_reason(tmp_path):
 def _sweep() -> str:
     src = LAUNCHER.read_text()
     return src[src.index("_sweep_stale_stages() {"):
-               src.index("( _sweep_stale_stages )")]
+               src.index("_launch_helper _sweep_stale_stages")]
 
 
 @pytest.mark.parametrize("sig", ["SIGINT", "SIGTERM", "SIGKILL"])

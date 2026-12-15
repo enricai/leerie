@@ -36,6 +36,7 @@ from pathlib import Path
 
 from tests.conftest import LOG_SH_SOURCE
 from tests.fly_stub import make_fake_flyctl
+from tests.launcher_argv_extract import launch_helpers_span
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -59,7 +60,8 @@ def _extract_ensure_image() -> str:
     # repository image's build directory lives only as long as its launch*).
     job = src.index('_BUILD_JOB_PID=""\n_build_job() {')
     job_end = src.index("\n}\n", src.index("_build_job_end() {", job)) + 3
-    return src[job:job_end] + src[start:end]
+    # `_build_job_end` ends the job through `_group_end`.
+    return launch_helpers_span() + src[job:job_end] + src[start:end]
 
 
 # Bash harness wrapping the REAL ensure_image() extracted above.

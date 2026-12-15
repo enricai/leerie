@@ -92,7 +92,7 @@ export LEERIE_RUN_ID=rid-001
 export USER_REPO={user_repo} LEERIE_STATE_HOST_DIR={user_repo}/.leerie
 export LEERIE_REPO={leerie_repo}
 NO_PUSH={no_push_env}
-{'_remote_launcher_exit_cleanup() { echo "[stub] launcher cleanup called"; }' if launcher_hook else ''}
+{'_launch_done() { echo "[stub] launcher cleanup called"; }' if launcher_hook else ''}
 # The INT/TERM registration (no arg), then the EXIT one — the order a
 # Ctrl-C followed by the launcher's own exit produces.
 decide_teardown

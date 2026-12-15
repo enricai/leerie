@@ -29,7 +29,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import SOURCE_SH_SOURCE
-from tests.launcher_argv_extract import LAUNCHER, extract_run_argv
+from tests.launcher_argv_extract import (LAUNCHER, extract_run_argv,
+                                         launch_helpers_span)
 
 OLD_SHIM = "# the shim this run started with\n"
 NEW_SHIM = "# the shim an upgrade installed\n"
@@ -67,6 +68,7 @@ def _harness() -> str:
         'remote_log() { printf \'LOG: %s\\n\' "$*" >&2; }\n'
         "_repo_build_done() { :; }\n"
         + SOURCE_SH_SOURCE
+        + launch_helpers_span()
         + _snapshot_span()
         + _staging_span()
         + """
@@ -147,7 +149,7 @@ def _start(tmp_path: Path, inst: Path, version: str
 
 def _end(proc: subprocess.Popen) -> None:
     """A launch that did not end by itself: TERM its whole process group,
-    so the launcher's EXIT trap ends its `$STAGE` keepalive and nothing it
+    so the launcher's EXIT trap ends its helpers and nothing it
     started outlives the test."""
     if proc.poll() is None:
         with contextlib.suppress(ProcessLookupError):
@@ -220,7 +222,8 @@ def test_every_runtime_keeps_the_launchs_copy_with_the_launch(
               f"LEERIE_VERSION=9.9.9; RUNTIME={runtime}\n"
               "remote_log() { echo \"$*\" >&2; }\n"
               "_repo_build_done() { :; }\nleerie_unlock() { :; }\n"
-              + SOURCE_SH_SOURCE + _snapshot_span() + _staging_span()
+              + SOURCE_SH_SOURCE + launch_helpers_span() + _snapshot_span()
+              + _staging_span()
               + 'printf "%s\\n" "$STAGE" "$_code_dir" "$_code_dir"/{.[!.],}*\n')
     r = subprocess.run(["/bin/bash", "-c", script], capture_output=True,
                        text=True, timeout=60,
