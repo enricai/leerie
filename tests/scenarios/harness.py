@@ -85,8 +85,8 @@ class RunRecord:
     commands: list[dict]
     rounds: list[dict]
     calls: list[dict]
-    """Read at `main()`'s return: the workers' directories that hold the log
-    are removed when the process exits (DESIGN §6)."""
+    """The worker calls of this invocation, none of an earlier one's that it
+    resumed."""
 
     @property
     def outcome(self) -> str | None:
@@ -104,7 +104,9 @@ class RunRecord:
 
     @property
     def unanswered(self) -> list[tuple[str, str]]:
-        """`(worker type, error)` of each call the script did not answer."""
+        """`(worker type, error)` of each call the script did not answer. A
+        record with no call at all shows nothing about them."""
+        assert self.calls, "the run has no worker call on record"
         return [(c["key"], c["error"]) for c in self.calls if c["error"]]
 
 
@@ -137,6 +139,8 @@ def run_leerie(leerie, monkeypatch, tmp_path: Path, repo: SyntheticRepo,
                            "with harness.MARKS")
     state_root = tmp_path / "state"
     run_dir = state_root / "runs" / run_id
+    # A resumed run's transcripts hold its earlier invocations' calls too.
+    earlier = len(scripted_claude.calls(leerie, run_dir))
     with monkeypatch.context() as m:
         # `main()` writes `os.environ` and rebinds the terminal streams;
         # both are the test process's again afterwards.
@@ -178,7 +182,7 @@ def run_leerie(leerie, monkeypatch, tmp_path: Path, repo: SyntheticRepo,
         verdicts=_ndjson(run_dir / leerie.VERDICT_LEDGER),
         commands=_ndjson(run_dir / leerie.COMMANDS_RECORD_NAME),
         rounds=_ndjson(run_dir / leerie.ROUNDS_STREAM),
-        calls=scripted_claude.calls(run_dir))
+        calls=scripted_claude.calls(leerie, run_dir)[earlier:])
 
 
 def run_together(leerie, tmp_path: Path,
