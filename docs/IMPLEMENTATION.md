@@ -2940,6 +2940,17 @@ record*): one line per confined repository command, at
 - The held-out discovery repeats (`_acceptance_discover`) run each file
   inside `_command_purpose(reason="discovery_repeat")`, as B\*'s
   (`_intermittent_discovery`) do.
+- The reason the records give: `_record_command` appends
+  `previous_<outcome>` to the declared reasons when the latest run of the
+  same command that had ended by this one's `start` has an outcome other
+  than `exited`. "The same command" is `_command_key(record)`, the one key
+  `_report_commands` groups by too: the JSON of (`_record_identity`,
+  `tree`, `placed`, `replaced`), None unless `tree` is set and `dirty` is
+  `false`. The earlier runs are `_commands_ended(run_dir)`, `{key: [(end,
+  outcome)]}` in the order they ended, read from the run's
+  `commands.ndjson` at the process's first use (`_COMMANDS_ENDED`, by run
+  directory) and extended by `_record_command` after each append, so a
+  resumed run reads the process before it.
 - The identity: `_command_identity(argv, run_dir)`, called by
   `_record_command`. Every span of an argv token from `<run_dir
   resolved>/measure/` to the next whitespace or quote becomes
@@ -2953,11 +2964,11 @@ record*): one line per confined repository command, at
 | `ts` | ISO-8601 end time |
 | `run_id` | the run directory's name |
 | `purpose` | `setup_hook`, `toolchain_install`, `corepack_enable`, `toolchain_query`, `install`, `measure`, `failing_ids`, `ci_parity`, `held_out`, `held_out_parse_probe`, `coverage`, `verify`, `test_db_check`, `falsifier_facts`, `ast_script` |
-| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat` (B\*'s and the held-out sets'), `calibrate`, `unloaded_rerun`, `ratchet_watch`, `report_run` (`_attach_failing_ids`' report run), `kept_outputs`, `install_retry`, a kept tree's rebuild reason (`no_tree`, `no_record`, `toolchain_changed`, `cache_set_differs`, `not_a_clone`, `inputs_changed`, `move_refused`: `_reuse_or_rebuild_kept_tree` made it afresh rather than moved — nothing at its path, no install record in this process or persisted, a persisted record made under another `_install_toolchain_identity`, a writer's checkout whose `_CLONE_CACHES` entry is not the writer's, one that fell back to a worktree, an install key at the tip that differs or cannot be read, `_move_view` returning False), `new_path`; `[]` for a command nothing asked to repeat |
+| `rerun_reasons` | outermost first, from `confirm` (`_confirm_new_failures`' reruns), `discovery_repeat` (B\*'s and the held-out sets'), `calibrate`, `unloaded_rerun`, `ratchet_watch`, `report_run` (`_attach_failing_ids`' report run), `kept_outputs`, `install_retry`, a kept tree's rebuild reason (`no_tree`, `no_record`, `toolchain_changed`, `cache_set_differs`, `not_a_clone`, `inputs_changed`, `move_refused`: `_reuse_or_rebuild_kept_tree` made it afresh rather than moved — nothing at its path, no install record in this process or persisted, a persisted record made under another `_install_toolchain_identity`, a writer's checkout whose `_CLONE_CACHES` entry is not the writer's, one that fell back to a worktree, an install key at the tip that differs or cannot be read, `_move_view` returning False), `new_path`; last, from the run's records, `previous_timeout`, `previous_killed` or `previous_error` (the latest earlier run of the same command gave no result); `[]` for a command nothing asked to repeat |
 | `label`, `argv`, `cwd` | as started (argv before the shim's wrapping); no environment value |
 | `identity` | `_command_identity(argv, run_dir)`: the argv with leerie's own output locations and test-database name replaced by `"<leerie>"` |
 | `start`, `end`, `duration_sec` | wall times (ISO-8601) and monotonic seconds |
-| `outcome`, `rc` | `exited` with its status; `timeout` or `error` with `rc` null |
+| `outcome`, `rc` | `exited` with its status; `killed` with its non-zero status (`_resource_killed` over the cgroup's kill counters, `_run_streaming(killed=)`, else over the output of a caller that passed `kill_lines`); `timeout` or `error` with `rc` null |
 | `tree`, `dirty` | `_committed_tree_sha(cwd)` and `_tree_dirt(cwd, rehash=False) != []` (I1's reading without `_fresh_status`), read inside the execution lock just before the spawn; null when git cannot say |
 | `install_key`, `install_reused` | the key of the install `cwd` holds (`_KEPT_INSTALLS`) and `_INSTALL_REUSED` (the install is one a moved view kept: not run again, `_DEPS_REUSED`, or run again over its outputs, `_DEPS_KEPT`); null for a tree with no recorded install. For a recipe entry (purpose `install`), the values `_command_install` declared instead: the held key and `true` for a kept install, `null` and `false` for a fresh one |
 | `placed`, `replaced`, `removed` | held-out sandbox only: `{rel: sha256}` of each placed / replacing file, the removed paths |
@@ -6155,9 +6166,15 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
   reason when the broker refused to enroll the process (the command still
   runs, outside its cgroup). `_run_contained(…, kill_lines=None,
   report_into=None)` passes `kill_lines` and `report_into` through and always
-  passes an `enroll_failure` list; when it is non-empty, it reads nothing
-  from the cgroup (only destroys it) and the result is an uncontained
-  one's — `contained` False, `oom_kill`/`pids_denied` 0, `killed` and
+  passes an `enroll_failure` list and `killed`, its reader of the kill
+  counters' verdict (`_run_streaming(…, killed: Callable[[], bool | None] |
+  None = None)` asks it off the loop once the command exited non-zero, and
+  records the outcome `killed` when `_resource_killed({"killed": <its
+  answer>}, text)` holds, `text` being `"\n".join([*kill_lines, *tail])`, or
+  empty without `kill_lines`; the counters are read once and the result's
+  `killed` is the same answer); when the `enroll_failure` list is non-empty,
+  it reads nothing from the cgroup (only destroys it) and the result is an
+  uncontained one's — `contained` False, `oom_kill`/`pids_denied` 0, `killed` and
   `peak` None: what the cgroup reports is not the command's (DESIGN §9 *A
   kill is read from the cgroup's kill counters*).
   Its three readers — `_measure_blt`, `_run_acceptance_file` and
@@ -13257,7 +13274,8 @@ environment limit*.
   measure=False, sandbox=None, kill_lines=None, report_into=None) -> dict` —
   create `_cgroup_worker_sid(run_id, name)` (limits of 0: uncapped), read
   `_cgroup_kills` once before the spawn, `_run_streaming(...,
-  cgroup_sid=…)`, read `_cgroup_stat` and `_cgroup_kills` again (and with
+  cgroup_sid=…, killed=…)`, read `_cgroup_stat` and, once, `_cgroup_kills`
+  again (as the command ends when it exited non-zero, for its record; and with
   `measure`, `_cgroup_peak` plus a `pids.current` poll every `_PEAK_POLL_SEC`
   = 1 s, the v1 pids peak), destroy. Returns `{rc, tail, timed_out,
   contained, oom_kill, pids_denied, killed, peak}`; uncontained when
@@ -23086,7 +23104,7 @@ anywhere else and nothing adds to it while the run goes on.
 | `_report_rounds(rounds, events)` | From `rounds.ndjson`: one attempt per `begin` (by `seq`); its outcome is its `end`'s (`end.begin` names it), `open` with none; a `rollback` with `round_open: false` turns the latest attempt of that round id that ended `kept` into `kept_then_rolled_back` with the rollback's `causes`/`reason`. `per_item`: attempts whose `begin.items` name each key. With no `rounds.ndjson`: `source` `verdicts.ndjson`, `per_item` the number of distinct `round` values on each `item:`/`subtask:` key's events, `by_outcome`/`not_kept` null. |
 | `_report_loop_stalls(records)` | Pure. `{stalls, blocked_sec}`: the number of distinct `stall` values over `start`/`end` records, and the sum over them of each stall's largest `blocked_sec` (so a stall the run died in still counts), rounded to 0.1 s. |
 | `_report_is_no_work(body)` | Pure. Whether a folded verdict is a no-work decision: kind `task` or `satisfied`, or kind `subtask` with a check other than `operator` (its `dropped_subtasks` reason: a subtask dropped before it ran). |
-| `_report_commands(records)` | `count`, `seconds`, `by_purpose` `{purpose: {count, seconds}}`, `by_outcome`; `redundant`: records grouped by (`identity` — `argv` for a record written before it existed —, `tree`, `placed`, `replaced`) when `tree` is set and `dirty` is `false`; every record after the first by `start` is redundant — `count`, `seconds`, split `asked` (non-empty `rerun_reasons`) / `unasked`, and `commands` `[{argv, tree, purposes, runs, redundant_seconds}]` (`argv` the group's identity), most redundant time first. |
+| `_report_commands(records)` | `count`, `seconds`, `by_purpose` `{purpose: {count, seconds}}`, `by_outcome`; `redundant`: records grouped by `_command_key` (`identity` — `argv` for a record written before it existed —, `tree`, `placed`, `replaced`; a record with no `tree`, or whose `dirty` is not `false`, is in no group); every record after the first by `start` is redundant — `count`, `seconds`, split `asked` (non-empty `rerun_reasons`) / `unasked`, and `commands` `[{argv, tree, purposes, runs, redundant_seconds}]` (`argv` the group's identity), most redundant time first. |
 
 Report fields:
 

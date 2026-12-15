@@ -33082,7 +33082,9 @@ the broker refuses to enroll it, it runs where it was spawned, uncounted, and
 its own cgroup's counters stay at zero whatever killed it — so a refused
 enrollment is an uncontained run: nothing its cgroup reports (kill counters,
 peak) is read as the command's, and the text decides the kill. All
-three readers decide a kill at one point, so a kill is never read two ways.
+three readers, and the command's record (§14 *Every repository command
+leaves one record*), decide a kill at one point, so a kill is never read two
+ways.
 The rule names no tool: the counters are the kernel's.
 
 A RED base is surfaced loudly (`log()` warning plus `run.json.health.base_suite`)
@@ -37217,8 +37219,11 @@ fsynced like every telemetry line, and carries:
   command as is what it runs and measures, never where leerie collects its
   output. It is read from the argv tokens leerie wrote, the same for every
   language;
-- start and end time and how it ended (`exited` with its status, `timeout`,
-  or `error`);
+- start and end time and how it ended: `exited` with its status; or, with
+  no result, `timeout`, `killed` — it failed and the container's limits
+  killed it, as §9 *A kill is read from the cgroup's kill counters* decides
+  for its verdict, its status kept beside it — or `error` (it never started,
+  or the run stopped while it ran);
 - the tree it ran on as a measurement's memo names it — `HEAD^{tree}` of
   its working directory — and whether that tree was dirty, both read as
   it starts. Dirty is I1's reading (*A worker leaves its tree clean*)
@@ -37241,7 +37246,9 @@ fsynced like every telemetry line, and carries:
   not kept;
 - for a held-out file, the SHA-256 of every file placed or replaced in its
   sandbox, so a held-out rerun is told from a new evaluation by content;
-- for a deliberate re-run, every reason it is one, outermost first (a B\*
+- for a warranted re-run, every reason it is one: the decisions that asked
+  for it, outermost first, then what the run's records say. The decisions
+  are the ones only the code that repeats a command can tell (a B\*
   confirm, a discovery repeat — B\*'s and the held-out sets' alike — or
   calibration, an unloaded file measured again, a ratchet watch, an
   install's recipe run again over a moved view's kept install or retried
@@ -37253,10 +37260,20 @@ fsynced like every telemetry line, and carries:
   it), and any other tree's install at a path the run's process has not
   installed at before, which §8 *A view moves to the next tip when the
   install's inputs are unchanged* requires — a tree at another path
-  installs on its own — even when another path holds the same tree). A
-  re-run with none is one nothing asked for: a tree that is no kept tree,
-  made again at a path already installed, on the same commit, installs
-  again with no reason, and is counted.
+  installs on its own — even when another path holds the same tree). What
+  the records say is how the earlier run ended: when the latest run of the
+  same command on the same clean tree (the report's own "same", *Every run
+  leaves one report, derived from its records*) that had ended when this
+  one started gave no result, this one is asked for by that, as
+  `previous_timeout`, `previous_killed` or `previous_error`. It is read by
+  the writer of the record, never declared: the code that starts a command
+  does not know that an earlier one was cut off, least of all after a
+  resume, and the records do. Measured (#1253): a full test suite run again
+  for 2 h 38 min after a timeout, and in another run one cut off and run
+  again, each counted as a re-run nothing asked for. A re-run with no reason
+  is one nothing asked for: a tree that is no kept tree, made again at a
+  path already installed, on the same commit, installs again with no reason,
+  and is counted.
 
 What leerie reads for a record is leerie's, never the command's: it is read
 before an install's opens are watched (*A view moves to the next tip when
@@ -37265,11 +37282,11 @@ never become the install's inputs, and a record that cannot be written
 never hides a confinement refusal (*A confinement failure stops the run; it
 is never a result*).
 
-The purpose and reasons are declared where the run decides them, carried to
-the spawner by the context the command runs in, and every start of a
-repository command lies inside such a declaration — checked over the source,
-not hoped for. The record holds no environment value. It is written for the
-run whose entry passed the confinement check (*Fail closed, on every
+The purpose and the decided reasons are declared where the run decides them,
+carried to the spawner by the context the command runs in, and every start of
+a repository command lies inside such a declaration — checked over the
+source, not hoped for. The record holds no environment value. It is written
+for the run whose entry passed the confinement check (*Fail closed, on every
 entry*), so a resumed run appends to the same file, and it outlives the
 process that wrote it: what a run measured is a query over its records,
 never over memory a resume threw away.

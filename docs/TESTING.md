@@ -15276,6 +15276,27 @@ same within one process for `cache_set_differs`. The three earlier
 of the file fail; with the rebuild reason not used as the rerun reason the
 same 6 fail, and without the log line the toolchain test does.
 
+A rerun whose latest run on the same tree gave no result says so (#1253). Only
+the code that repeats a command declared why, and it does not know that an
+earlier run was cut off, so a whole suite run again after a timeout read
+`rerun_reasons: []`. `tests/test_rerun_after_no_result.py` (16 tests) drives
+the real spawners on real git trees: after a timeout the rerun records
+`["previous_timeout"]` and the one after it `[]`, in one process and with the
+index dropped as a resume drops it; a cancelled run gives `previous_error`; a
+failing command whose kill counter rose (a fake broker under the real
+`_run_contained`), or whose counters cannot say where the output its caller
+reads does, is recorded `killed` with its status, as `_resource_killed` reads
+it for the verdict, and its rerun says `previous_killed`, while no rise, a
+pass, or an output nobody reads for a kill stays `exited`; another command,
+tree, dirty tree or placed content, and a run that started before the other was
+cut off, get none; a declared `confirm` comes first; and the real
+`_measure_axes`, timed out and run again under the larger budget, reads as
+asked for in the real report. 12 of the 16 fail on the parent commit. Each
+alone turns tests red: no lookup (12), an index not read from the file (3) or
+not extended (10), no start-time comparison (1), no `killed` outcome (3), the
+output never read for a kill (2) or always (1), a key without the placed
+content (1) or with dirty trees (1).
+
 The run log says the run is working while it works (#834, #1234): a
 held-out discovery reran quiet commands every ~40 s for 1.1 h, and a resumed
 run removed and re-added a kept tree whose install record it dropped for
