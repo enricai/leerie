@@ -25,25 +25,10 @@ from tests.conftest import worker_exit
 from tests.conftest import per_repo
 from tests.conftest import REPO_ROOT, _run
 from tests.conftest import run_git_out  # noqa: E402
+from tests.vitest_stub import VITEST_CLI  # noqa: E402
 
-FAKE_VITEST = r'''#!/usr/bin/env python3
-import json, os, pathlib, re, sys
-args = sys.argv[1:]
-if args and args[0] == "run":
-    args = args[1:]
-out = cov = None
-inc, tests, covon = [], [], False
-for a in args:
-    if a.startswith("--outputFile="):
-        out = a.split("=", 1)[1]
-    elif a.startswith("--coverage.reportsDirectory="):
-        cov = a.split("=", 1)[1]
-    elif a.startswith("--coverage.include="):
-        inc.append(a.split("=", 1)[1])
-    elif a == "--coverage.enabled=true":
-        covon = True
-    elif not a.startswith("-"):
-        tests.append(a)
+FAKE_VITEST = VITEST_CLI + r'''
+import json, os, pathlib, re
 hits = {}
 for f in inc:
     p = pathlib.Path(f)

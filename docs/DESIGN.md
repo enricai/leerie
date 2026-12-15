@@ -33154,7 +33154,12 @@ is for a command the request cannot reach as written — a script with a
 `pre`/`post` hook, whose body is what takes the flags and would lose the
 hook, or a merge check's own job read back without a report — and it is a
 declared re-run (`report_run`), never an unasked one (§14 *Every repository
-command leaves one record*). A final ID that did
+command leaves one record*). That one way is also written in one place, and
+every command leerie builds for a runner takes its report request from there,
+the coverage measurement's (*Changed lines no test executes are re-driven*)
+among them. A second spelling goes on working until the first one changes, and
+whatever reads only one of the two then gets no report and no error (#1256).
+A final ID that did
 not fail on the base is only a *candidate*: one failing run is not evidence
 under load. Benched (Q9), "failed twice" — today's informal rule — labelled
 17 of 17 clean trials as having a new failure under sustained host load

@@ -44,6 +44,7 @@ import pytest
 from tests.conftest import REPO_ROOT, per_repo, worker_exit
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_acceptance_gate import _st, _staging
+from tests.vitest_stub import VITEST_CLI
 
 BUGGY = "def add(a, b):\n    return a - b\n"
 FIXED = "def add(a, b):\n    return a + b\n"
@@ -849,27 +850,8 @@ def test_a_load_error_naming_no_file_admits_nothing(leerie):
 # <file>:<line>` is one case, passing when its tree's `src/a.ts` holds
 # `<token>`; a passing case executes `<file>:<line>`. `-t` selects cases by
 # full name, as vitest's does.
-FAKE_VITEST = r'''#!/usr/bin/env python3
-import json, os, pathlib, re, sys
-args = sys.argv[1:]
-if args and args[0] == "run":
-    args = args[1:]
-out = cov = pat = None
-inc, tests, covon = [], [], False
-it = iter(args)
-for a in it:
-    if a.startswith("--outputFile="):
-        out = a.split("=", 1)[1]
-    elif a.startswith("--coverage.reportsDirectory="):
-        cov = a.split("=", 1)[1]
-    elif a.startswith("--coverage.include="):
-        inc.append(a.split("=", 1)[1])
-    elif a == "--coverage.enabled=true":
-        covon = True
-    elif a == "-t":
-        pat = next(it)
-    elif not a.startswith("-"):
-        tests.append(a)
+FAKE_VITEST = VITEST_CLI + r'''
+import json, os, pathlib, re
 hits = {}
 for f in inc:
     p = pathlib.Path(f)
@@ -1371,13 +1353,13 @@ PARSE_TEST = ("import { expect, test } from 'vitest';\n"
 
 def _vitest_report(leerie, tree: Path, files: list[str],
                    pattern: str | None = None) -> dict[str, str]:
-    """A real vitest's JSON report over `files`, read by leerie's own
-    report reader: `{case id: status}`."""
+    """A real vitest's JSON report over `files`, asked for as leerie's
+    coverage runs ask and read by leerie's own report reader: `{case id:
+    status}`."""
     out = tree / ".leerie-report.json"
-    argv = [str(tree / "node_modules" / ".bin" / "vitest"), "run",
-            "--reporter=json", f"--outputFile={out}", *files]
-    if pattern is not None:
-        argv += ["-t", pattern]
+    argv = leerie._vitest_argv(
+        tree / "node_modules" / ".bin" / "vitest", files, [], report=out,
+        covdir="", coverage=False, name_pattern=pattern)
     subprocess.run(argv, cwd=tree, capture_output=True, text=True,
                    env={**os.environ, "CI": "1"}, timeout=120)
     cases = leerie._runner_report_cases("jest-json", out.read_bytes(), str(tree))

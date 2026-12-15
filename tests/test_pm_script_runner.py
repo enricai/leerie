@@ -25,6 +25,7 @@ import pytest
 
 from tests.conftest import (needs_landlock,
                             skip_without_landlock)
+from tests.vitest_stub import VITEST_CLI
 
 BARNACLE_SCRIPTS = {
     "test": "vitest run",
@@ -95,11 +96,8 @@ def test_the_replay_command_now_names_vitest(leerie, tmp_path):
         "pnpm vitest run", None)
 
 
-FAKE_VITEST = r'''#!/usr/bin/env python3
-import json, os, sys
-out = next(a.split("=", 1)[1] for a in sys.argv
-           if a.startswith("--outputFile.json="))
-assert "--reporter=json" in sys.argv, sys.argv
+FAKE_VITEST = VITEST_CLI + r'''
+import json, os
 root = os.getcwd()
 json.dump({"testResults": [{
     "name": os.path.join(root, "src/password.test.ts"),
