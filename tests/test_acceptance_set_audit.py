@@ -447,6 +447,24 @@ def test_an_empty_rewrite_is_asked_once_more_then_the_original_is_kept(
     assert final == _failing()
 
 
+def test_a_rewrite_that_was_not_measured_says_so_and_keeps_the_original(
+        leerie, tmp_path, monkeypatch, capsys):
+    """Not "declared no defect file": the writer never answered (#1281)."""
+    repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)
+
+    def died(kw):
+        raise leerie.WorkerError("no result event")
+    w = Workers(audit=lambda kw, n: _typed(kw), rewrite=died)
+    _run(leerie, st, staging, sha, w, monkeypatch)
+    s = st.data["acceptance"]["sets"][0]
+    assert s["rewrite"]["outcome"] == "kept_original"
+    assert s["rewrite"]["reason"] == "WorkerError: no result event"
+    assert s["defect_files"] == ["acc/test_defect_1.py"]
+    out = capsys.readouterr().out
+    assert "was not measured (WorkerError: no result event)" in out
+    assert "declared no defect file" not in out
+
+
 def test_a_rewrite_that_still_fails_and_is_retyped_is_broken(
         leerie, tmp_path, monkeypatch):
     repo, head, st, staging, sha = _setup(leerie, tmp_path, OVERSPECIFIED)

@@ -202,22 +202,27 @@ def test_a_held_out_file_the_limits_killed_is_no_verdict(
     assert _held_out(leerie, tmp_path, SILENT_RED) is None
 
 
-@pytest.mark.parametrize("kills,reason", [
-    ([ZERO], "failed before reaching the parse check"),
-    (["OK 0 0 0", "OK 2 0 0"],
+@pytest.mark.parametrize("kills,killed,reason", [
+    ([ZERO], False, "failed before reaching the parse check"),
+    (["OK 0 0 0", "OK 2 0 0"], True,
      "the test command was killed by the container's limits"),
 ], ids=["genuine-eagain", "oom-killed"])
 def test_the_parse_probe_reads_the_kill_from_the_counters(
-        leerie, tmp_path, monkeypatch, kills, reason):
+        leerie, tmp_path, monkeypatch, kills, killed, reason):
     _fake_broker(leerie, monkeypatch, kills)
     repo, head = _repo(tmp_path)
     (repo / ".leerie" / "config.toml").write_text(
         f'test_scoped = "{EAGAIN_RED}; ' + '{test_files}"\n')
     st = _acc_st(leerie, tmp_path, repo, head)
     (repo / "test_probe_me.py").write_text("x = 1\n")
-    got, why = asyncio.run(leerie._acceptance_parse_probe(
+    probe = leerie._acceptance_parse_probe(
         st, _caps(leerie, 1), str(repo), "test_probe_me.py",
-        ["test_probe_me.py"], st.run_dir / "logs" / "p.log", "p"))
+        ["test_probe_me.py"], st.run_dir / "logs" / "p.log", "p")
+    if killed:
+        with pytest.raises(leerie.WorkerError, match=reason):
+            asyncio.run(probe)
+        return
+    got, why = asyncio.run(probe)
     assert got is None
     assert reason in why
 

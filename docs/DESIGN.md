@@ -26772,7 +26772,48 @@ before its tree is made or any file runs, at every pass of the validation
 ran, so no file the pass would have lacked decides its reason, and no
 defect file passing on base sends it to the writer's retry.
 
-**A validity tree that could not be built is a measurement failure, never a verdict.** `_validity_tree` makes the tree the set is measured in: a detached worktree at the own start, then the dependency install (`_ensure_worktree_deps`), kept and shared by every set validated there (*The validity tree is kept, one per commit*, below). The disposable trees `_acceptance_tree` makes fall under the same rule. It used to yield `None` for every way that could fail, and each caller read `None` as "no evidence about the set" — so a held-out set was discarded, or a defect read as already *fixed on head*, because of something that happened to the build, with the error recorded nowhere. The paths that yielded `None` were: `worktree add` exiting non-zero (a lock-wait that falls through included), and the install returning False (non-zero exit, timeout, or exception). Neither says anything about the set. The rule: a tree that cannot be BUILT raises a typed `AcceptanceTreeError(WorkerError)` (infrastructure, not a verdict; it is handled by the writer, collector and phase directly, not through `_INFRASTRUCTURE_FAILURE_KINDS`), carrying the failing step and its error text. The build is retried a bounded number of times, with the tree torn down between tries and the memoised install result cleared, and never back to back: each retry waits twice as long as the one before (`tree_build_backoff_sec`, then double), so the attempts span a window longer than the host-wide events the evidence shows (disk, pids, memory: every discard of one run landed in the same minute); only a failure that persists over that window is raised. The writer, the collector and the phase each handle it as infrastructure: the set is recorded as *unmeasured* (`{index, error}` in the unmeasured list of `phase_acceptance_write`), not as discarded, invalid or fixed on head; the error is surfaced in the gate result and in the human-verification lines of the PR; and a set that was never measured never counts toward, or against, the gate. The writer's own checkout and its dependency install are trees the set is built in too, retried over the same window: when either still fails, the writer records the failure as infrastructure and the set is unmeasured the same way, as it does when the writer worker itself times out. A runner that times out on the validity base is not covered by this rule: it is a verdict, a defect file failing there, since the task's own defect can be a hang. A runner that crashed or was starved of forks still returns None and is discarded as `could not run <file> on the validity base`.
+**A set is valid or discarded only on what was observed of it.** Everything
+else that stops a set is a measurement that did not happen: the set is
+*unmeasured*, with the reason typed, and measured again (*An unmeasured
+held-out set is unfinished work, and resume measures it*, below). That is the
+default, not a list of causes. The reasons to discard are the closed list, and
+each is a fact about the set: it names another repository, it edits a tracked
+file, one of its files cannot be read out of the writer's checkout or takes a
+path the tree already has, it declares no defect file, no test command takes
+one of its files or the task forbids the run, the runner says a file ran no
+test or did not load, a control fails, no control passes, or no defect case
+fails. A writer that never returned a set, a worktree whose status git could
+not read, a tree that could not be built, an error of leerie's own at any step,
+a command the shell could not run, and a kill by the container's limits are
+none of them. It used to be the other way round: the causes known to be
+infrastructure were listed, one per incident (a tree that could not be built
+#486, a timeout #506, a kill #533 and #549, a run with no test on the `tests`
+axis #559), and whatever was not on the list fell through to a discard, so each
+new cause silently left the run one held-out set fewer (#1281: leerie had
+removed the directory a running validation measured in, and set 3 was
+"discarded: FileNotFoundError").
+
+The same holds for what a run says. *A runner asked for its report and giving
+none has said nothing.* Its exit code says the command failed, not that a test
+did, whatever the code: pytest, jest and vitest exit 1 both for a failing test
+and when they cannot write the report, and each writes one when a file's tests
+pass, fail, all skip, or the file holds none (measured, #1281). So such a run is
+unmeasured, as a red run of the `tests` axis with no report is (§9 *A test run
+whose report records no test is no verdict*). Read by its exit code, it had kept
+a set valid on a defect file nobody saw fail: no case recorded, so nothing
+bounded what the set demanded. Only a runner leerie cannot ask (*Asking*, below)
+is judged by its exit code. The same run no longer drops a settled bar's case as
+one that "no longer runs": measured, a bar whose runs all lost their reports
+dropped every case for good and then read as holding, which ends a run as no
+work. The cost is stated: where a repository's own runner configuration is broken
+at the own start, every set stays unmeasured and the run ends `unconverged`
+naming it, as its `tests` axis already does.
+
+One thing that looks like a failed measurement is a verdict: a file that times
+out on the validity base is a defect file failing there, since the task's own
+defect can be a hang.
+
+**A validity tree that could not be built is a measurement failure, never a verdict.** `_validity_tree` makes the tree the set is measured in: a detached worktree at the own start, then the dependency install (`_ensure_worktree_deps`), kept and shared by every set validated there (*The validity tree is kept, one per commit*, below). The disposable trees `_acceptance_tree` makes fall under the same rule. It used to yield `None` for every way that could fail, and each caller read `None` as "no evidence about the set" — so a held-out set was discarded, or a defect read as already *fixed on head*, because of something that happened to the build, with the error recorded nowhere. The paths that yielded `None` were: `worktree add` exiting non-zero (a lock-wait that falls through included), and the install returning False (non-zero exit, timeout, or exception). Neither says anything about the set. The rule: a tree that cannot be BUILT raises a typed `AcceptanceTreeError(WorkerError)` (infrastructure, not a verdict; it reaches the writer's one handler, not `_INFRASTRUCTURE_FAILURE_KINDS`), carrying the failing step and its error text. The build is retried a bounded number of times, with the tree torn down between tries and the memoised install result cleared, and never back to back: each retry waits twice as long as the one before (`tree_build_backoff_sec`, then double), so the attempts span a window longer than the host-wide events the evidence shows (disk, pids, memory: every discard of one run landed in the same minute); only a failure that persists over that window is raised. The set is then unmeasured like any set something other than itself stopped (*A set is valid or discarded only on what was observed of it*, above): it is recorded as `{index, error}` in the unmeasured list of `phase_acceptance_write`; the error is surfaced in the gate result and in the human-verification lines of the PR; and a set that was never measured never counts toward, or against, the gate. The writer's own checkout and its dependency install are trees the set is built in too, retried over the same window.
 
 **The validity tree is kept, one per commit.** Every set is validated at
 the run's own start, and each used to get a tree of its own there
@@ -26871,7 +26912,7 @@ falsifier's checkouts are kept too*) — it used to be removed and cloned
 again on every call, its install with it, even at the same commit. The
 install stays bound to its path; what is shared is the tree.
 
-**An unmeasured held-out set is unfinished work, and resume measures it.** A set left unmeasured is no verdict, so the record that holds it is not finished: the acceptance record is a resume checkpoint by its content, not by its presence. Every `resume` of a run whose record lists unmeasured sets writes and validates again exactly those indices, at the run's own start, wherever the run is: before planning, after it, and on a run that has finalized. Nothing else of the record moves: a set already measured, valid or discarded, is kept as it is, never re-written or re-validated, and the settled bar taken at the run's own start stands (a run whose bar held wrote no set, so it has none to measure). A set that now validates joins the valid sets; one discarded by its own verdict joins the discards; one whose tree still cannot be built stays unmeasured with the new error in place of the old. No count of resumes limits this and no state carries a retry counter: what carries the set from one invocation to the next is that it is unfinished. A switch that turns the check off, or a repository with no scoped test command, makes the resume measure nothing, and the record stays exactly as it was, its unmeasured sets included, so they still keep the run from `done`: no early return replaces a record that exists.
+**An unmeasured held-out set is unfinished work, and resume measures it.** A set left unmeasured is no verdict, so the record that holds it is not finished: the acceptance record is a resume checkpoint by its content, not by its presence. Every `resume` of a run whose record lists unmeasured sets writes and validates again exactly those indices, at the run's own start, wherever the run is: before planning, after it, and on a run that has finalized. Nothing else of the record moves: a set already measured, valid or discarded, is kept as it is, never re-written or re-validated, and the settled bar taken at the run's own start stands (a run whose bar held wrote no set, so it has none to measure). A set that now validates joins the valid sets; one discarded by its own verdict joins the discards; one that still could not be measured stays unmeasured with the new error in place of the old. No count of resumes limits this and no state carries a retry counter: what carries the set from one invocation to the next is that it is unfinished. A switch that turns the check off, or a repository with no scoped test command, makes the resume measure nothing, and the record stays exactly as it was, its unmeasured sets included, so they still keep the run from `done`: no early return replaces a record that exists.
 
 **A held-out set that is written is kept, whatever stops the phase.** Each set is its own unit of finished work, not a share of the phase's. The moment a writer's set is settled — valid, discarded on its own verdict, or unmeasured — it is recorded in run state, with the commit it was validated at, before any other writer finishes. A pause (a rate limit, an authentication failure), a crash or a cancelled writer therefore loses only the sets still being written: an invocation that writes held-out sets at that same commit writes only the indices with no verdict recorded, and takes every recorded verdict — valid, or discarded on its own verdict — exactly as it was recorded, never writing, installing or validating that set again, the way a resume keeps a set already measured. A set recorded unmeasured is no verdict, so it is unfinished and written again like any set with no record; a set recorded at another commit is no evidence there and is written afresh. The steps taken over the whole list — the scope judgement, whether the report's base reproduces it — run once every index has a record, over the full list (the settled bar ran before any set was written, and a regressed bar's set joins the list after them); the per-set records are dropped in the same save that records the whole acceptance record, or a re-measure's merge into it; a re-measure that fails leaves the record as it was and the per-set records with it, so the next resume keeps the sets it finished. No cap, retry or counter is involved: what carries a set across an interruption is that it is finished.
 
@@ -27189,7 +27230,10 @@ evidence against it — at the cost that a transient build failure reads as
 the fix failing). Every other non-zero exit fails, including a
 missing-file defect whose failure prints "No such file or directory", and
 including a file that no longer loads: it ran on the base, so the fix is
-what stopped it. A set that cannot even be placed is no verdict, never an
+what stopped it. A clean exit is a pass only when a case ran: where the
+runner was asked for its report (below), an exit 0 whose report is missing or
+shows no case that ran (every one skipped) is no verdict, since nothing of
+the set passed. A set that cannot even be placed is no verdict, never an
 error that skips the rollback check below.
 
 Validating a set on the base asks more, because a defect file that never
@@ -27302,7 +27346,10 @@ runner that collected or selected no test) or after it (a teardown, a
 coverage threshold) says nothing about it. A check that
 did not reach its body proves nothing, and the declaration is not
 honoured either; the log says which, with the exit code where the
-command ran.
+command ran. A check that could not be made at all (the command could not be
+run, was killed or timed out, or leerie failed to start it) says nothing of the
+declaration either, and the set is unmeasured: not honouring it would discard
+the set for a load failure its writer had declared.
 That is checked only where it can be checked reliably, in Python; a
 declared import defect in any other language is dropped on its own,
 leaving the rest of its set (`node
@@ -27311,10 +27358,9 @@ run through babel, and TypeScript has no parser check short of a build).
 Reading the report to know which case applies is the writer's job, never
 Python's (§12); the price is that a writer who declares a guessed import
 produces a test no fix can pass, which costs two repair rounds and a
-residual, never the run. Without a readable report (a runner with none
-known, a report that was not written, or a runner the test command starts
-inside another container, which is never asked for one) validation falls
-back to the runner's own "ran no test" exits where they exist (pytest's), and
+residual, never the run. Where the runner cannot be asked for a report (one
+with none known, a command its flags cannot be placed in, or a runner the test
+command starts inside another container) validation falls back to the runner's own "ran no test" exits where they exist (pytest's), and
 otherwise to the exit code alone — so on `go test`, a file that ran
 nothing reads as passing: it cannot become a defect file (it does not
 fail on the base), but it can be accepted as a control that proves
@@ -27415,7 +27461,8 @@ non-resource reason is the reported defect showing, however rarely. So:
    signature, which makes the file failing. Discovery always leaves a
    record on the set's result when it had files to rerun, found or not,
    with how many rounds ran of how many required and, when it stopped
-   short, why (the budget ran out): "held cases rerun ten times clean"
+   short, why (the budget ran out, or a rerun gave no verdict: a rerun that
+   did not happen is not a round run): "held cases rerun ten times clean"
    must never read the same as "held cases never rerun". A set whose
    discovery stopped short is logged `discovery_incomplete` and listed in
    the PR's advisory section. Discovery the operator turned off
