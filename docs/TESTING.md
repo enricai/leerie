@@ -13052,7 +13052,12 @@ fresh `State` loaded from disk: one kill hands the round back and reruns it
 and draws the same count again, #1174), a kill every time runs each count at
 most twice and ends, and a kill after
 the verdict keeps the charge; a guard derives the round counters from the
-code's own cap checks and fails on a draw that records no charge (#505).
+code's own cap checks and fails on a draw that records no charge (#505),
+counting only a `+ 1` written, under its own key, to the run's state — a
+capped tally in a dict the call made and stores nowhere the state reaches is
+no round, a copy stored back into the state is one, and a row's sibling key
+names no counter (`test_a_tally_the_process_holds_is_no_round_counter`,
+#1238).
 Its delivery group undone in process
 (`test_a_delivery_group_undone_in_process_hands_back_its_round_and_keys`)
 pins that the real `_resolve_in_flight_redrive` hands back both of the

@@ -12490,8 +12490,19 @@ completeness re-drive too (once, every time, and cut off in-process) —
 replays the rule, and derives every round
 counter from the cap checks (a persisted per-owner count compared against a
 `caps` value) to fail on any `+ 1` of one outside a function that records
-the draw in `round_charges`. `tests/test_round_charge_pause.py` drives
-`main()`'s `TerminalAuthFailure` and `RateLimitedExit` arms and the real
+the draw in `round_charges`. Persisted means the `+ 1` is written to the
+run's state: its target's access path — subscripts, `.get`/`.setdefault`,
+and a name's assignments and the targets it is stored at — reaches
+`<state>.data`, or a parameter, whose origin is the caller's. A tally in a
+dict the call itself made and stores nowhere the state reaches dies with
+its process, so no crash can spend it and it is no round counter, whatever
+its key is named; and the counter a `+ 1` raises is the key on its own
+path, never a sibling key of the dict literal the tally lives in. So
+`_confirm_against_base`'s kept-rerun tally (`consumed`, `consumed_final`)
+and the vote count `_delivery_judge_unmet` tallies in each item's row
+before handing the finished row to its caller's `item_details` are not
+rounds (#1238).
+`tests/test_round_charge_pause.py` drives `main()`'s `TerminalAuthFailure` and `RateLimitedExit` arms and the real
 delivery re-drive through repeated account pauses: a marked draw is handed
 back each time, never recorded in `round_refunds` or `handed_refunds`, and a
 resume's repeated loads log the hand-back once (#639).
