@@ -18,7 +18,10 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ORCH = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -67,10 +70,13 @@ def test_log_prints_the_resolved_name(tmp_path):
         assert m.group("body") == "hello"
 
 
-def test_log_never_takes_the_name_from_its_surroundings(tmp_path):
-    """A process leerie's launcher did not start has no name: `?`, not its
-    working directory's nor a checkout's."""
+@pytest.mark.parametrize("name", [None, ""])
+def test_a_line_with_no_resolved_name_has_no_label(tmp_path, name):
+    """A process leerie's launcher did not start has no name, and nothing
+    stands in for it: no token, not its working directory's name, not a
+    checkout's (#1289)."""
     cwd = tmp_path / "work"
     cwd.mkdir()
-    m = PREFIX_RE.match(_invoke_log("hi", name=None, cwd=cwd))
-    assert m and m.group("repo") == "?"
+    stamp, _, rest = _invoke_log("hi", name=name, cwd=cwd).partition(" ")
+    assert datetime.fromisoformat(stamp).tzinfo is not None
+    assert rest == "[leerie] hi"

@@ -8149,14 +8149,18 @@ every log line carries is such a fact: the one repository's directory name, or
 with more than one the workspace's name. It is exported as `LEERIE_LOG_NAME`,
 and the launcher, the host library, every host process that loads the
 orchestrator and the orchestrator in its container or on its machine label
-their lines with it; a process leerie's launcher did not start has none and
-shows `?`. Before this, each place derived the label from the checkout's path:
-the container's and Fly's read `work`, their working directory; six host seams
-were each handed the path and a seventh was not; and with more than one
-repository, where there is no one path, every host line read `?` (#1270). A
-fact that has no value is absent, not guessed: with more than one repository
-there is no checkout, and a step that needs one is told which (*The union
-image*).
+their lines with it. Before this, each place derived the label from the
+checkout's path: the container's and Fly's read `work`, their working
+directory; six host seams were each handed the path and a seventh was not; and
+with more than one repository, where there is no one path, every host line read
+`?` (#1270). A fact that has no value is absent: it is neither guessed nor
+given a token in its place, since whoever reads the token takes it for the
+fact (#1289: a `?` label read as a question, and an alias `repo` that no
+launcher resolved became a repository's entry in `run.json`). So a line
+printed by a process leerie's launcher did not start carries no label, and a
+step that cannot do its work without the fact says so and stops. With more
+than one repository there is no checkout, and a step that needs one is told
+which (*The union image*).
 
 A manifest is trusted under *Workspace manifest is operator authority*. A repo named
 without an alias (`--repo path`, or the git toplevel) takes its directory's

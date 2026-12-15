@@ -1319,16 +1319,23 @@ the checkout chose*), each proof inverted and live-falsified:
   Fly stub `flyctl` in `tests/test_seed_repo_sh.py` saving each submodule
   bundle with the closing `'` of `sh -c 'cat > …'` in its name, which the
   old machine script hid by cloning the still-reachable source URL.
-- `tests/test_host_reads_name_the_checkout.py` (9 tests: 8 functions; exec
-  M1, L1, L3, #1270; DESIGN §6 *The workspace*): run from `/` with the identity
+- `tests/test_host_reads_name_the_checkout.py` (12 tests: 11 functions; exec
+  M1, L1, L3, #1270, #1289; DESIGN §6 *The workspace*): run from `/` with the identity
   only in the repository, Fly's `seed_auth` and EC2's `ec2_seed_auth` ship the
   repository's identity. A rule over every host file forbids a stand-in for a
-  fact the launcher resolved, in either direction: the working directory or
-  another value in place of `USER_REPO`, `_REPO_DF_ROOT`, `LEERIE_LOG_NAME` or
-  the state root (`LEERIE_STATE_HOST_DIR`), or one of those or
-  `WORKSPACE_PATHS[0]` in place of a missing value, or a state path beneath
-  the checkout. A second finds `LEERIE_LOG_NAME` assigned only where the
-  workspace is resolved.
+  fact the launcher resolved, in either direction: anything in place of
+  `USER_REPO`, `_REPO_DF_ROOT`, `LEERIE_LOG_NAME`, the aliases
+  (`LEERIE_REPO_ALIAS`, `LEERIE_REPO_ALIASES`) or the state root
+  (`LEERIE_STATE_HOST_DIR`), whether another value or a word of the script's
+  own (`${LEERIE_LOG_NAME:-?}`), or one of those or `WORKSPACE_PATHS[0]` in
+  place of a missing value, or a state path beneath the checkout. Its first
+  half, a default in the fact's place, holds over every `scripts/**/*.sh`, the
+  container's and the machines' included. The same rule reads the environment
+  reads of `orchestrator/leerie.py` and `scripts/**/*.py` from their syntax
+  tree. Another finds `LEERIE_LOG_NAME` assigned only where the workspace is
+  resolved. What a missing fact gives instead: a line with no label
+  (`tests/test_orchestrator_log.py`, `tests/test_remote_log.py`), and no
+  per-repository field written (`tests/test_multi_repo_pr_text.py`).
   The real launcher, with one repository and with two, labels its own lines
   and its container with the run's name. It refuses a deleted working
   directory. The host seams are driven through the real `leerie finalize` in
@@ -10869,7 +10876,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   per provider PR, the merge and revert order and the compatibility note
   below the original body, replaces rather than stacks on a rerun, and is
   skipped for a no-push run or a single changed repository (needs `jq`).
-- `tests/test_multi_repo_pr_text.py` (5 tests; IMPLEMENTATION §0.5 *Stage 4:
+- `tests/test_multi_repo_pr_text.py` (7 tests; IMPLEMENTATION §0.5 *Stage 4:
   delivery*, **PR text**, **The `repos` map**), three real repositories with
   run repositories and staging, only `claude_p` stubbed: the real
   `_compose_pr_via_llm` runs `pr_writer` once per changed repository, bound
@@ -10878,7 +10885,10 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   repository's subtask titles; a flat delivery field is no repository's
   entry at N>1, in `_run_json_repos` and in the host's
   `_host_finalize_upgrade_run_json`, while a run of one repository still
-  has its flat fields moved under its alias.
+  has its flat fields moved under its alias. A run whose repository nothing
+  names (no alias in `run.json`, `state.json` or the environment) gets no
+  entry under a made-up one: the host says so and writes nothing,
+  `_run_json_repos` raises, and run-level fields are still written (#1289).
 - `tests/test_multi_repo_remote_refusal.py` (IMPLEMENTATION §0.5 *Stage 2:
   the boundary at N>1*), the launcher at N>1: `--runtime` fly or ec2, from
   the flag, the environment or any one of conflicting flags, `chain` and
