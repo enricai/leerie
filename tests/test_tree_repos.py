@@ -81,7 +81,7 @@ def test_each_committing_tree_has_its_own_repository(leerie, env):
     # The run repository never prunes while the run lives.
     for key, value in (("gc.auto", "0"), ("gc.pruneExpire", "never"),
                        ("maintenance.auto", "false")):
-        assert _git(run_repo, "config", key) == value
+        assert _git(run_repo, "config", "--local", key) == value
 
 
 def test_a_config_with_no_final_newline_is_still_the_trees(leerie, env):

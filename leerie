@@ -72,7 +72,9 @@ while [ -L "$SRC" ]; do
 done
 LEERIE_REPO="$(cd -P "$(dirname "$SRC")" && pwd)"
 # Before any git: the checkout is the one the operator named or stands in,
-# never the one a git command that started leerie was working on.
+# never the one a git command that started leerie was working on; and no git
+# started from here leaves maintenance running (DESIGN §6 *Done when it
+# returns*).
 # shellcheck disable=SC1091
 . "$LEERIE_REPO/scripts/git-caller-env.sh"
 # Where the operator started leerie, recorded by the prologue above before

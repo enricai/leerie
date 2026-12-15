@@ -9566,9 +9566,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
 - `tests/test_leerie_git_runs_no_hooks.py` (7 tests, DESIGN §6½ *Hooks
   off*): every git process leerie starts runs with hooks off through the
   environment entry `main()` installs before anything spawns
-  (`_git_hooks_off`; it round-trips and keeps the operator's own
+  (`_own_git_settings`; it round-trips and keeps the operator's own
   `GIT_CONFIG_*` entries), and only a worker's spawn takes it back out
-  (`_git_hooks_on` in `_invoke`). The order is checked as the property, not
+  (`_without_own_git_settings` in `_invoke`). The order is checked as the property, not
   a position: the call precedes `_become_subreaper`, and nothing before it
   in `main()` reaches a process-starting call through the module's
   functions (the position pin broke when `_guard_terminal_streams()` went
@@ -17524,9 +17524,35 @@ installed, so a variable a later git adds is a red test.
 | `worktree-lib.sh` does not source it | `test_a_script_run_by_hand_cleans_the_repository_it_stands_in`, both forms |
 | `build-push.sh` does not source it | `test_an_image_build_run_by_hand_snapshots_its_own_checkout`, both forms |
 | `install.sh` without its `unset` line | `test_the_installer_updates_its_own_checkout`, both forms, and `test_the_installer_carries_the_one_list` |
-| conftest does not call `_drop_the_callers_repository` | `test_a_session_git_started_writes_only_its_tests_repositories`, both forms |
+| conftest does not call `_take_the_git_environment` | `test_a_session_git_started_writes_only_its_tests_repositories`, both forms |
 | the file lists only `GIT_DIR` and `GIT_WORK_TREE` (the three test helpers' list before) | `test_every_variable_git_names_a_repository_by_is_dropped`, `test_the_installer_carries_the_one_list`, and the launcher, script and session tests in their every-variable form |
 
+## No git leaves maintenance behind (#1290)
+
+`tests/test_git_is_done_when_it_returns.py` runs the places a leerie process
+starts from (DESIGN §6 *Done when it returns*) in an operator's environment,
+without the session's own protection, and asserts on git's trace
+(`GIT_TRACE2_EVENT`) that each ran the git commands that start `git
+maintenance` by default and started none: install.sh's update, the real
+launcher from an install behind its upstream, the chain's merge, the
+rebaser's repository, `integrate.sh` run by hand, the orchestrator's
+environment, and the test session itself (a push to a local repository
+included). A worker's and a repository command's environment, and a push's
+hook, are shown to be the operator's. The trace makes it independent of the
+lock file's timing and of the git version: the lock outlives a commit only
+from git 2.55.
+
+| mutation | goes red |
+|---|---|
+| `leerie` does not source `git-caller-env.sh` | `test_the_launcher_leaves_none` |
+| `worktree-lib.sh` does not source it | `test_a_worktree_script_run_by_hand_leaves_none` |
+| `git-caller-env.sh` without its `export` line | eight of the file's twelve, and in `tests/test_git_never_takes_the_callers_repository.py` `test_the_installer_carries_the_one_list` and `test_the_operators_settings_are_kept` |
+| `install.sh` without its `export` line | `test_the_installers_update_leaves_none` and `test_the_installer_carries_the_one_list` |
+| `_OWN_GIT_SETTINGS` without `maintenance.auto` | `test_the_orchestrators_git_leaves_none_and_a_workers_is_its_own` and, in `tests/test_leerie_git_runs_no_hooks.py`, the round trip |
+| `_without_own_git_settings` takes nothing out | the same two, and `test_a_worker_spawn_gets_the_hooks_back` |
+| conftest takes only what the file drops | `test_the_sessions_git_leaves_none_under_a_tests_own_config` |
+| the session HOME's `.gitconfig` without `maintenance.auto` | `test_the_sessions_git_leaves_none` (the push's receiver) |
+| `_repo_git_push` keeps leerie's setting | `test_a_pushs_hook_gets_the_operators_settings`, both forms |
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12

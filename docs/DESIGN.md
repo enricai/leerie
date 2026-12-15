@@ -2465,6 +2465,25 @@ above is unchanged.
   settings stay: the `git -c` values, `GIT_CONFIG_GLOBAL`, an identity. An
   operator who used `GIT_DIR` to say which checkout to run on starts leerie
   in it, or names it with `--repo`.
+- *Done when it returns* (#1290). leerie reads, copies, compares and deletes
+  a repository as soon as the git command that wrote it has returned. A
+  commit, merge, fetch, pull or `am` is not over then: it starts `git
+  maintenance run --auto --detach`, which goes on writing the repository in
+  the background, and from git 2.55 holds `objects/maintenance.lock` while it
+  does. Measured on git 2.56: the lock was there right after the commit in 2
+  of 200 repositories. So no git of leerie's starts maintenance.
+  `maintenance.auto=false` is in the environment of every process of leerie's,
+  from where it starts: the places the caller's environment enters (above),
+  and the orchestrator, beside its hooks-off setting (§6½ *Hooks off*). A flag
+  on each fetch, as it was, is a list to keep: it left out the installer's
+  update, the chain's merges, the fetches of a remote run's branch and the
+  rebaser's repository, which is deleted as soon as the rebase is over.
+
+  What is not leerie's git keeps the repository's own settings: a worker's,
+  a repository command's, and the operator's hook a push runs. What the first
+  two leave running ends with their confinement (*A confined command's
+  processes end with it*). A host-side worker (*Outside the container*) has no
+  confinement to end what its git leaves, so it keeps the launcher's setting.
 - *What the fetch brings.* The fetch copies objects, so the run's repository
   is self-contained: it has no alternates and no `origin` remote of the user
   repository. What it brings:
@@ -2560,7 +2579,7 @@ above is unchanged.
   is on Fly (`fetch_branch`). The launcher fetches
   `refs/heads/leerie/runs/<id>` from `<state-root>/runs/<id>/repo` into the
   user's repository:
-  - hooks off, no `FETCH_HEAD`, no auto-maintenance;
+  - hooks off, no `FETCH_HEAD`;
   - only when the user's ref is absent or still where leerie last left it,
     so a move the user made is never undone;
   - and only as a fast-forward of what was brought back: the run's new tip
@@ -2833,7 +2852,7 @@ r16 H2's two scenarios):
 - *M1.* The run repository carries the user's hooks on purpose, so
   leerie's own git there must still run with the hooks off. It does,
   through the environment every git process leerie starts inherits (§6½
-  *Hooks off*, `_git_hooks_off`); the per-call `GIT_NO_HOOKS` flag M1 was
+  *Hooks off*, `_own_git_settings`); the per-call `GIT_NO_HOOKS` flag M1 was
   first fixed with is gone (a344b0c).
 - *The explicit channel: the user's checkout is mounted read-only.* I4
   removed the implicit reach, where every git verb landed in the user's
@@ -8010,7 +8029,7 @@ Nothing else of the run repository's refs is there, and whatever other
 refs a worker makes in its own repository never leave it.
 
 **Taking a tree's branch (`_take_tree_branch`).** `git --git-dir
-<run-dir>/repo fetch --no-tags --no-write-fetch-head --no-auto-maintenance
+<run-dir>/repo fetch --no-tags --no-write-fetch-head
 <tree-repo> +refs/heads/<branch>:refs/heads/<branch>`: it copies the new
 objects into the run repository and moves exactly that tree's branch.
 leerie takes it:
@@ -8060,8 +8079,8 @@ object a tree repository still reaches through the alternates — a commit a
 back-out made unreachable while staging's tree repository still has it. So
 the run repository never prunes while the run lives: `_seal_run_repo_config`
 sets `gc.auto=0`, `gc.pruneExpire=never`, `gc.worktreePruneExpire=never` and
-`maintenance.auto=false` there, after the carried user config, and leerie's
-own fetches into it pass `--no-auto-maintenance`. A worker cannot run `gc`
+`maintenance.auto=false` there, after the carried user config, so it holds
+for a git that is not leerie's too. A worker cannot run `gc`
 on the run repository: it has no write grant there. Everything goes with the
 run directory.
 
@@ -14894,7 +14913,8 @@ as "a leerie bug").
   `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (appended to
   any the operator set, which config files cannot override), so every git
   it runs — directly, through a helper or through a script — inherits it.
-  Two kinds of spawn take it back out, because neither is leerie's own
+  `maintenance.auto=false` goes in with it (§6 *Done when it returns*).
+  Two kinds of spawn take both back out, because neither is leerie's own
   git. A worker's: its git commands are the worker's and keep the
   repository's hooks. And every command of the repository's that leerie
   runs — the recipe's install and build, a measured build/lint/test axis,

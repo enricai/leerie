@@ -420,7 +420,7 @@ def test_no_env_override_when_leerie_worker_debug_unset(leerie, leerie_dir,
 
     env = captured.get("env")
     base = leerie._worker_cache_env(
-        leerie._git_hooks_on(os.environ), leerie_dir)
+        leerie._without_own_git_settings(os.environ), leerie_dir)
     assert env == {**base,
         # A confined worker's commands run nested in its CLI's domain
         # (DESIGN §6 *A worker's commands cannot reach its CLI*), and its

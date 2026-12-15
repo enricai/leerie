@@ -159,7 +159,7 @@ def test_no_hooks_path_points_at_the_users_hooks_even_with_hooks_off(
     """`main()` puts leerie's hooks-off entry in the environment; the carry
     must read the user's real hooks path, not that entry."""
     env = dict(os.environ)
-    leerie._git_hooks_off(env)
+    leerie._own_git_settings(env)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     user = _user_repo(tmp_path)

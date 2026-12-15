@@ -256,7 +256,16 @@ _repo_git_from_root() {
 # git itself would have started it — so only the operator's hook starts in
 # the checkout (DESIGN §6 *The host never runs a program the checkout chose*,
 # part 2). `--no-verify` still skips them: git then runs no pre-push hook.
-_repo_git_push() {
+# That environment is the operator's, so leerie's own setting (the launcher's
+# git-caller-env.sh) is taken out for the push, which needs none: it starts
+# no maintenance in the repository it pushes from. Hence the subshell.
+_repo_git_push() (
+  if [ -n "${OWN_GIT_SETTING:-}" ]; then
+    unset "GIT_CONFIG_KEY_$OWN_GIT_SETTING" "GIT_CONFIG_VALUE_$OWN_GIT_SETTING"
+    GIT_CONFIG_COUNT="$OWN_GIT_SETTING"
+    [ "$GIT_CONFIG_COUNT" != 0 ] || unset GIT_CONFIG_COUNT
+    unset OWN_GIT_SETTING
+  fi
   local _rp_repo="$1" _rp_top
   shift
   _rp_top="$(git -C "$_rp_repo" rev-parse --show-toplevel 2>/dev/null)" \
@@ -267,7 +276,7 @@ _repo_git_push() {
     LEERIE_HOOK_GCP="${GIT_CONFIG_PARAMETERS-}" \
     _repo_git_from_root "$_rp_repo" \
       -c "core.hooksPath=$_HOST_FINALIZE_PUSH_HOOKS" push "$@"
-}
+)
 
 # _host_finalize_is_auth_or_network_push_error <stderr> — is this push
 # failure git's own auth/network problem, rather than a hook that failed?
@@ -639,10 +648,10 @@ _host_settled_tip() {
 # the run's own repository (the `run_repo` its state.json records,
 # `<run-dir>/repo.<alias>` from run layout 5, DESIGN §6 *The run's own
 # repository*) into $USER_REPO: the one ref of the run the user receives.
-# leerie's own git, so hooks off, no FETCH_HEAD and no auto-maintenance in
-# the user's repository. A compare-and-swap: the user's ref is moved only
-# when it is absent and nothing was ever brought back, or when it is still
-# where leerie last left it: the commit leerie last brought back (`run.json`
+# leerie's own git, so hooks off and no FETCH_HEAD in the user's repository.
+# A compare-and-swap: the user's ref is moved only when it is absent and
+# nothing was ever brought back, or when it is still where leerie last left
+# it: the commit leerie last brought back (`run.json`
 # `brought_back_sha`), or finalize's rebase of that commit (`rebased_sha`,
 # rebased from `rebased_from_sha`; with nothing new it stays) — so the
 # user's own change to the ref is never undone — and only as a
@@ -864,7 +873,7 @@ _host_bring_back_repo() {
   fi
   local incoming="refs/leerie/incoming/$run_id"
   if ! git -C "$user_repo" -c core.hooksPath=/dev/null fetch --quiet --no-tags \
-      --no-write-fetch-head --no-auto-maintenance --no-recurse-submodules \
+      --no-write-fetch-head --no-recurse-submodules \
       "$repo" "+refs/heads/$branch:$incoming"; then
     echo "[leerie] bring-back: could not fetch $(_terminal_safe "$branch") from $repo" >&2
     return 1
@@ -1322,7 +1331,7 @@ PY
         echo "[leerie] finalize: $tag: rebaser python seam failed (rc=$_rc); skipping rebase" >&2
       fi
       git -C "$USER_REPO" -c core.hooksPath=/dev/null fetch \
-        --no-write-fetch-head --no-auto-maintenance --no-recurse-submodules \
+        --no-write-fetch-head --no-recurse-submodules \
         "$wt" "HEAD:$scratch_ref" --force >/dev/null 2>&1 || true
       rm -rf "$scratch" 2>/dev/null || true
       case "$_status" in
@@ -2085,7 +2094,7 @@ PY
       # scratch refs are deleted below.
       local _rebase_scratch_ref="refs/leerie-rebase-scratch/${run_id}"
       git -C "$USER_REPO" -c core.hooksPath=/dev/null fetch \
-        --no-write-fetch-head --no-auto-maintenance --no-recurse-submodules \
+        --no-write-fetch-head --no-recurse-submodules \
         "$_rebase_worktree" \
         "HEAD:$_rebase_scratch_ref" --force >/dev/null 2>&1 || true
       # The PR base as the rebaser fetched it: the one remote-tracking ref
@@ -2095,7 +2104,7 @@ PY
            rev-parse --verify -q "refs/remotes/origin/$pr_base_branch" \
            >/dev/null 2>&1; then
         git -C "$USER_REPO" -c core.hooksPath=/dev/null fetch --quiet \
-          --no-tags --no-write-fetch-head --no-auto-maintenance \
+          --no-tags --no-write-fetch-head \
           --no-recurse-submodules \
           "$_rebase_repo" \
           "+refs/remotes/origin/$pr_base_branch:refs/remotes/origin/$pr_base_branch" \

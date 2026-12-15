@@ -51,7 +51,7 @@ def leerie_env(leerie, monkeypatch):
         if k.startswith(("GIT_CONFIG_", "LEERIE_GIT_HOOKS")):
             monkeypatch.delenv(k)
     env: dict[str, str] = {}
-    leerie._git_hooks_off(env)
+    leerie._own_git_settings(env)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
 

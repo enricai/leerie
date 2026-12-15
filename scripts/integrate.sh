@@ -41,7 +41,7 @@ STAGING_REPO="$(leerie_tree_common "$STAGING" || true)"
 [ -n "$STAGING_REPO" ] || { echo "integrate: cannot locate staging's repository" >&2; exit 2; }
 if [ "$STAGING_REPO" != "$RUN_REPO" ]; then
   leerie_tgit "$STAGING" fetch --quiet --no-tags --no-write-fetch-head \
-    --no-auto-maintenance "$RUN_REPO" "+refs/heads/${BRANCH}:refs/heads/${BRANCH}"
+    "$RUN_REPO" "+refs/heads/${BRANCH}:refs/heads/${BRANCH}"
 fi
 _take_staging() {
   if [ "$STAGING_REPO" != "$RUN_REPO" ]; then

@@ -384,10 +384,12 @@ fi
 # --- 3. clone or update --------------------------------------------------
 
 # The repository of a git command that started the installer is not the one
-# it updates: scripts/git-caller-env.sh's line, word for word
+# it updates, and no git here leaves one of its own running:
+# scripts/git-caller-env.sh's two lines, word for word
 # (tests/test_git_never_takes_the_callers_repository.py), since no checkout
 # exists to source it from.
 unset GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_COMMON_DIR GIT_CONFIG GIT_DIR GIT_GRAFT_FILE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE GIT_INTERNAL_SUPER_PREFIX GIT_NAMESPACE GIT_NO_REPLACE_OBJECTS GIT_OBJECT_DIRECTORY GIT_PREFIX GIT_QUARANTINE_PATH GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_WORK_TREE
+export "GIT_CONFIG_KEY_${GIT_CONFIG_COUNT:-0}=maintenance.auto" "GIT_CONFIG_VALUE_${GIT_CONFIG_COUNT:-0}=false" "OWN_GIT_SETTING=${GIT_CONFIG_COUNT:-0}" "GIT_CONFIG_COUNT=$((${GIT_CONFIG_COUNT:-0} + 1))"
 
 if [ -d "$PREFIX/.git" ]; then
   log "updating existing Leerie checkout at $PREFIX"

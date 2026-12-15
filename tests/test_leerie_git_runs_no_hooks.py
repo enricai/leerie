@@ -6,8 +6,8 @@ round 16 (claims H1, exec M1) measured that a path checkout fires
 `post-checkout` and even `git status` fires `post-index-change`, and two
 leerie paths in measured trees ran one with hooks on. So hooks are off for
 every git process leerie starts, through the environment they all inherit
-(`_git_hooks_off`), and only a worker's spawn takes the entry back out
-(`_git_hooks_on` in `_invoke`). These run real git with every hook
+(`_own_git_settings`), and only a worker's spawn takes the entry back out
+(`_without_own_git_settings` in `_invoke`). These run real git with every hook
 installed."""
 from __future__ import annotations
 
@@ -74,23 +74,25 @@ def hooks_off(leerie, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_KEY_0", "color.ui")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "never")
     env = dict(os.environ)
-    leerie._git_hooks_off(env)
+    leerie._own_git_settings(env)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
 
 
 def test_the_entry_round_trips_and_keeps_the_operators(leerie, hooks_off):
     env = dict(os.environ)
-    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert env["GIT_CONFIG_COUNT"] == "3"
     assert (env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]) == (
         "core.hooksPath", "/dev/null")
+    assert (env["GIT_CONFIG_KEY_2"], env["GIT_CONFIG_VALUE_2"]) == (
+        "maintenance.auto", "false")
     before = dict(env)
-    leerie._git_hooks_off(env)                     # idempotent
+    leerie._own_git_settings(env)                     # idempotent
     assert env == before
-    back = leerie._git_hooks_on(env)
+    back = leerie._without_own_git_settings(env)
     assert back["GIT_CONFIG_COUNT"] == "1"
     assert back["GIT_CONFIG_KEY_0"] == "color.ui"
-    assert not any(k.endswith("_1") and k.startswith("GIT_CONFIG_")
+    assert not any(k.endswith(("_1", "_2")) and k.startswith("GIT_CONFIG_")
                    for k in back)
     assert "LEERIE_GIT_HOOKS_OFF" not in back
 
@@ -128,7 +130,7 @@ def test_every_git_form_leerie_uses_fires_no_hook(leerie, tmp_path,
         (r / "snap.txt").write_text("v2\n")
         _git(r, *f)
     assert not fired.exists()
-    clean = leerie._git_hooks_on(os.environ)
+    clean = leerie._without_own_git_settings(os.environ)
     (r / "snap.txt").write_text("v2\n")
     _git(r, "checkout", "--", "snap.txt", env=clean)
     assert "post-checkout" in fired.read_text()
@@ -161,7 +163,7 @@ def test_a_script_run_outside_the_orchestrator_fires_no_hook(leerie,
     """integrate.sh's merge and setup-run/new-worktree's adds with no
     hooks-off entry in the caller's environment (the collection's case)."""
     r, fired = _hooked_repo(tmp_path)
-    env = leerie._git_hooks_on(os.environ)
+    env = leerie._without_own_git_settings(os.environ)
     env["LEERIE_STATE_DIR"] = str(tmp_path / "state")
 
     def sh(name, *a):
@@ -217,7 +219,7 @@ def test_main_turns_hooks_off_before_anything_spawns(leerie):
     module = ast.parse(Path(leerie.__file__).read_text())
     body = ast.parse(inspect.getsource(leerie.main)).body[0].body
     at = next(i for i, s in enumerate(body)
-              if has_code(s, "_git_hooks_off(os.environ)"))
+              if has_code(s, "_own_git_settings(os.environ)"))
     assert at < next(i for i, s in enumerate(body)
                      if is_call_of(s, "_become_subreaper"))
     before = {c.func.id for s in body[:at] for c in ast.walk(s)
