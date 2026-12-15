@@ -48,8 +48,12 @@ def _seeded(**extra) -> dict:
     return data
 
 
-def _drive_to_finalize(leerie, monkeypatch, run_dirs, *, conformance_raises):
-    calls: dict = {}
+def _drive_to_finalize(leerie, monkeypatch, run_dirs, *, conformance_raises,
+                       calls: dict | None = None):
+    """Run `_run_phases` to the stubbed finalize. `calls` counts each stubbed
+    step, its keys in the order the steps first ran; a caller that stubs a
+    further step passes its own and counts into it."""
+    calls = {} if calls is None else calls
     _stub_common(leerie, monkeypatch, calls)
 
     async def _execute(*a, **kw):

@@ -1601,19 +1601,14 @@ def _no_real_planning_worktree(request, monkeypatch):
     monkeypatch.setattr(leerie, "_ensure_planning_worktree", _stub)
 
 
-@pytest.fixture(autouse=True)
-def _test_tmp_readable_by_measurements(request, monkeypatch):
-    """Let a measured command read the test's own `tmp_path`, outside its
-    state root. pytest's `tmp_path` is under the host's `/tmp`, which no
-    grant names — an isolated command's `/tmp` is its own (DESIGN §6 *Every
-    confined process has its own `/tmp`, `/dev/shm` and IPC*) — so a fake
-    runner or installer a test puts there could not even be executed. In
-    production no tool lives in `/tmp`. Never the state root or the host
-    directory (`_apart`), never the rest of `/tmp`."""
-    if "tmp_path" not in request.fixturenames:
-        return
-    leerie = request.getfixturevalue("leerie")
-    tmp = request.getfixturevalue("tmp_path")
+def readable_by_measurements(leerie, monkeypatch, tmp: Path) -> None:
+    """Let a measured command read `tmp`, the directory a test builds its
+    world in, outside its state root. pytest's directories are under the
+    host's `/tmp`, which no grant names — an isolated command's `/tmp` is its
+    own (DESIGN §6 *Every confined process has its own `/tmp`, `/dev/shm` and
+    IPC*) — so a fake runner or installer a test puts there could not even be
+    executed. In production no tool lives in `/tmp`. Never the state root or
+    the host directory (`_apart`), never the rest of `/tmp`."""
     real = leerie._measurement_grants
 
     def grants(st, tree, kind=leerie.MEASURE_KIND, **kw):
@@ -1623,6 +1618,17 @@ def _test_tmp_readable_by_measurements(request, monkeypatch):
                       if p not in g.rw + g.ro)
         return g._replace(ro=g.ro + extra)
     monkeypatch.setattr(leerie, "_measurement_grants", grants)
+
+
+@pytest.fixture(autouse=True)
+def _test_tmp_readable_by_measurements(request, monkeypatch):
+    """`readable_by_measurements` for a test's own `tmp_path`. A test that
+    builds its world in another directory (`tmp_path_factory`) calls it for
+    that one."""
+    if "tmp_path" in request.fixturenames:
+        readable_by_measurements(request.getfixturevalue("leerie"),
+                                 monkeypatch,
+                                 request.getfixturevalue("tmp_path"))
 
 
 HELDOUT_SANDBOX_EMULATOR = REPO_ROOT / "tests" / "heldout_sandbox_emulator.py"

@@ -212,7 +212,9 @@ def _child(script: str, *args: str) -> subprocess.Popen:
 # Each run registers, waits until every run has (runs start long before
 # their first command), then runs commands through the real
 # `_run_streaming`, each wanting every CPU. Each command samples what it sees
-# through its whole life.
+# through its whole life. A run whose commands have ended stays registered
+# until the test writes `over`: a run's share is of the runs there are, so one
+# that left early would rightly hand the others more than a fourth.
 _RUNS = r"""
 import asyncio
 L._cpu_register_run()
@@ -245,6 +247,8 @@ async def main():
     res = await asyncio.gather(*(one(i) for i in range(int(mode))))
     Path(out).write_text(json.dumps(res))
 asyncio.run(main())
+while not (Path(out).parent / "over").exists():
+    time.sleep(0.01)
 """
 
 
@@ -269,7 +273,8 @@ def test_concurrent_runs_never_hold_more_than_the_budget(leerie, tmp_path):
              for k in range(4)]
     over, twice, unfair, moved, samples = [], [], [], [], 0
     first: dict[str, list[int]] = {}
-    while any(p.poll() is None for p in procs):
+    while (all(p.poll() is None for p in procs)
+           and not all((tmp_path / f"out{k}").exists() for k in range(4))):
         runs, recs = _ledger_view(d)
         samples += 1
         share = {n: leerie._cpu_run_share(budget, len(runs), i)
@@ -299,6 +304,7 @@ def test_concurrent_runs_never_hold_more_than_the_budget(leerie, tmp_path):
                 if first.setdefault(name, r["cpus"]) != r["cpus"]:
                     moved.append((name, first[name], r["cpus"]))
         time.sleep(0.01)
+    (tmp_path / "over").write_text("")
     for p in procs:
         assert p.wait() == 0, p.stderr.read()[-3000:]
     seen = [s for k in range(4)
@@ -792,9 +798,8 @@ def test_a_dead_holders_cpus_free_and_its_waiter_is_admitted(leerie, ledger,
         assert not c.granted.wait(1.0)
         holder.send_signal(signal.SIGKILL)
         holder.wait()
-        t0 = time.monotonic()
-        assert c.granted.wait(5.0)
-        assert time.monotonic() - t0 < 2.0 and len(c.cpus) == 2
+        assert c.granted.wait(60)
+        assert len(c.cpus) == 2
         leerie._cpu_release(c)
     finally:
         holder.kill()

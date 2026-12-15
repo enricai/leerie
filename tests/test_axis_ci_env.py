@@ -336,7 +336,8 @@ def _digest(leerie, tmp_path, base: dict, final: dict) -> str:
 
 
 FAILED = {"command": "make build", "ran": True, "measured": True,
-          "passed": False, "summary": "config: APP_MODE is missing"}
+          "passed": False, "summary": "config: APP_MODE is missing",
+          "output_sha": "a" * 64}
 
 
 def test_a_failure_the_base_shares_is_shown_as_the_bases(leerie, tmp_path):
@@ -347,8 +348,8 @@ def test_a_failure_the_base_shares_is_shown_as_the_bases(leerie, tmp_path):
 
 
 @pytest.mark.parametrize("base, tail", [
-    ({**FAILED, "summary": "other"}, " — the base failed this command too, "
-     "with different output — config"),
+    ({**FAILED, "output_sha": "b" * 64},
+     " — the base failed this command too, with different output — config"),
     ({**FAILED, "passed": True}, " — config"),
     ({**FAILED, "command": "make all"}, " — config"),
     ({**FAILED, "measured": False, "passed": None}, " — config"),

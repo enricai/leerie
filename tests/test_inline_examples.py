@@ -14,17 +14,17 @@ planner, and the site-token check runs against a real git repository.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 
 import pytest
 
 from tests.conftest import init_git_repo
 from tests.conftest import run_git_cwd_first_stdout as _git
-from tests.source_calls import call_at
 from tests.test_defect_scope_audit import (AUDIT, EFFORTS, MODELS, _caps,
                                            _drive_phase_plan, _patch_auditor,
                                            _state)
+from tests.test_run_phases_finalize_tail import (  # noqa: F401  (fixture)
+    _drive_to_finalize, run_dirs)
 
 _EXAMPLE = {
     "literal": "Below the summary panel, click the 'Export' button",
@@ -224,13 +224,24 @@ def test_no_examples_means_no_check(leerie, tmp_path):
     assert "site_token_warnings" not in st.data
 
 
-def test_check_runs_after_execute_and_before_the_delivery_gate(leerie):
+def test_check_runs_after_execute_and_before_the_delivery_gate(
+        leerie, monkeypatch, run_dirs):  # noqa: F811
     """Order is the contract: after integration (there is a diff to read),
-    before the gate. Advisory: wrapped so it can never abort the run."""
-    src = inspect.getsource(leerie._run_phases)
-    i_exec = call_at(src, "phase_execute")
-    i_warn = call_at(src, "_warn_site_token_leaks", "st", "leerie_dir")
-    i_gate = call_at(src, "_run_delivery_prejudge")
-    assert i_exec < i_warn < i_gate
-    window = src[i_exec:i_gate]
-    assert "except Exception" in window
+    before the gate. Advisory: a check that raises never ends the run."""
+    calls: dict = {}
+
+    def check(st, leerie_dir):
+        calls["site_token_check"] = calls.get("site_token_check", 0) + 1
+        raise RuntimeError("boom from the site-token check")
+
+    async def gate(*a, **kw):
+        calls["delivery_gate"] = calls.get("delivery_gate", 0) + 1
+        return []
+    monkeypatch.setattr(leerie, "_warn_site_token_leaks", check)
+    monkeypatch.setattr(leerie, "_run_delivery_prejudge", gate)
+    _drive_to_finalize(leerie, monkeypatch, run_dirs,
+                       conformance_raises=False, calls=calls)
+    steps = ["phase_execute", "site_token_check", "delivery_gate",
+             "phase_finalize"]
+    assert [c for c in calls if c in steps] == steps
+    assert [calls[s] for s in steps] == [1, 1, 1, 1]

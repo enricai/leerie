@@ -409,6 +409,28 @@ def test_a_re_decided_outcome_refreshes_each_repos_own_pr(tmp_path):
         "https://github.com/o/api/pull/1", "https://github.com/o/web/pull/1"]
 
 
+def test_a_run_stopped_mid_wave_is_refused_with_the_resume_hint(tmp_path):
+    """The refusal is one repository's (`_host_finalize_unfinished_waves`),
+    and nothing is pushed; once every wave has integrated it delivers."""
+    ws = _workspace(tmp_path, ["api", "web"], order=["api", "web"])
+    state_json = ws["run_dir"] / "state.json"
+    state = json.loads(state_json.read_text())
+    state_json.write_text(json.dumps(
+        {**state, "waves": [["a"], ["b"], ["c"]], "completed_waves": 1}))
+    r = _finalize(ws)
+    run_id = ws["run_dir"].name
+    assert r.returncode == 1
+    assert f"refusing to finalize run {run_id}: only 1 of 3 waves" in r.stderr
+    assert f"leerie resume {run_id}" in r.stderr
+    for a in ("api", "web"):
+        assert not _run_json(ws)["repos"][a].get("pushed_at")
+    state_json.write_text(json.dumps(
+        {**state, "waves": [["a"], ["b"], ["c"]], "completed_waves": 3}))
+    assert _finalize(ws).returncode == 0
+    for a in ("api", "web"):
+        assert _run_json(ws)["repos"][a].get("pushed_at")
+
+
 def _outcome_of(ws: dict) -> str:
     return subprocess.run(
         ["jq", "-r", _launcher_outcome_line({}), str(ws["run_dir"] / "run.json")],

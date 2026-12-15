@@ -22,10 +22,11 @@ import json
 import pytest
 
 FINAL = {"command": "pytest -q", "ran": True, "measured": True, "passed": False,
-         "summary": "1 failed: test_total"}
+         "summary": "1 failed: test_total", "output_sha": "a" * 64}
 SAME = " — the base failed this command too, with the same output " \
        "(pre-existing, not this run's)"
 OTHER = " — the base failed this command too, with different output"
+UNKNOWN = " — the base failed this command too"
 
 
 @pytest.mark.parametrize("base,want", [
@@ -38,11 +39,12 @@ OTHER = " — the base failed this command too, with different output"
     ({**FINAL, "passed": True}, ""),
     # Another command: nothing to compare.
     ({**FINAL, "command": "pytest -q tests/other"}, ""),
-    # The same command failed on the base: same output or not, as strings
-    # (surrounding whitespace aside).
-    ({**FINAL, "command": " pytest -q ", "summary": FINAL["summary"] + "\n"},
-     SAME),
-    ({**FINAL, "summary": "2 failed: test_total, test_tax"}, OTHER),
+    # The same command failed on the base: same output or not, by the digest
+    # each measurement recorded, never by the display summary.
+    ({**FINAL, "command": " pytest -q ", "summary": "shown otherwise"}, SAME),
+    ({**FINAL, "output_sha": "b" * 64}, OTHER),
+    # A record of an earlier release holds no digest: no claim of sameness.
+    ({k: v for k, v in FINAL.items() if k != "output_sha"}, UNKNOWN),
 ])
 def test_what_the_base_said_of_a_failed_axis(leerie, base, want):
     assert leerie._base_shares_failure(FINAL, base) == want

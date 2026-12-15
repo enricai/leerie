@@ -1454,7 +1454,7 @@ $end_state"
   local url
   url="$(printf '%s' "$pr_output" | tail -n 1)"
   _host_record_repo_fields "$run_json" "$alias" "pr_url=$url" "pr_error=" || true
-  echo "[leerie] finalize: $tag: opened PR $url" >&2
+  echo "[leerie] finalize: $tag: opened PR $(_terminal_safe "$url")" >&2
   return 0
 }
 
@@ -1552,6 +1552,39 @@ $section"
   return 0
 }
 
+# _host_finalize_unfinished_waves <run-dir> — the completion gate (DESIGN §6
+# *finished_at is a discovery sentinel, not a completion signal*): 0, with the
+# refusal printed, when the run stopped before all its waves integrated; else
+# 1. run.json's finished_at is stamped by the die-path SystemExit handler on
+# ANY mid-wave abort (needed for run discovery), so it does NOT mean the
+# run's waves all integrated, and pushing such a run opens a PR of only the
+# waves that finished before the crash (the PR-#22 incident). Every host-side
+# push (the auto-finalize block, the finalize verb, and Fly decide_teardown)
+# goes through host_finalize, which asks this for one repository and for
+# several. The signal lives in state.json (run.json never carries
+# completed_waves/waves); this mirrors _derive_run_status case 6½. An absent
+# state.json or non-numeric wave fields refuse nothing: a complete run must
+# never be refused over an unreadable file. The cleared-but-empty terminal
+# state (waves==[]) is `0 < 0`, so it is not refused.
+_host_finalize_unfinished_waves() {
+  local state_json="$1/state.json" run_id no_work completed total
+  [ -f "$state_json" ] || return 1
+  run_id="$(basename "$1")"
+  no_work="$(jq -r '.no_work_required // false' "$state_json" 2>/dev/null)"
+  completed="$(jq -r '.completed_waves // 0' "$state_json" 2>/dev/null)"
+  total="$(jq -r '.waves | length' "$state_json" 2>/dev/null)"
+  case "$completed:$total" in
+    :*|*:|*[!0-9:]*) return 1 ;;
+  esac
+  if [ "$no_work" = "true" ] || [ "$completed" -ge "$total" ]; then
+    return 1
+  fi
+  echo "leerie: error — refusing to finalize run $(_terminal_safe "$run_id"): only" \
+       "$(_terminal_safe "$completed") of $(_terminal_safe "$total") waves" \
+       "integrated (run crashed mid-wave). Resume to finish:" \
+       "leerie resume $(_terminal_safe "$run_id")" >&2
+}
+
 # _host_finalize_workspace <run-dir> — host_finalize for a run over more than
 # one repository, up to the bring-back: every run branch is brought back from
 # its own run repository (`$run_dir/repo.<alias>`), a repository whose run
@@ -1577,21 +1610,9 @@ _host_finalize_workspace() {
     fi
     [ "$_np" != "true" ] || no_push=true
   fi
-  # A run that stopped mid-wave is not published as PRs (the same refusal
-  # as one repository's finalize).
-  local _wc _wt _nw
-  _nw="$(jq -r '.no_work_required // false' "$run_dir/state.json" 2>/dev/null)"
-  _wc="$(jq -r '.completed_waves // 0' "$run_dir/state.json" 2>/dev/null)"
-  _wt="$(jq -r '.waves | length' "$run_dir/state.json" 2>/dev/null)"
-  case "$_wc:$_wt" in
-    *[!0-9:]*) : ;;
-    *)
-      if [ "$no_push" != "true" ] && [ "$_nw" != "true" ] \
-          && [ "$_wc" -lt "$_wt" ]; then
-        echo "leerie: error — refusing to finalize run $run_id: only $_wc of $_wt waves completed" >&2
-        return 1
-      fi ;;
-  esac
+  if [ "$no_push" != "true" ] && _host_finalize_unfinished_waves "$run_dir"; then
+    return 1
+  fi
   while IFS=$'\t' read -r alias name <&3; do
     if [ -z "$name" ] || ! _host_workspace_names_ok "$alias" "$name"; then
       continue
@@ -1855,37 +1876,8 @@ host_finalize() {
     # we can fast-forward. Fall through to the completion gate + re-push.
   fi
 
-  # Completion gate (DESIGN §6 *finished_at is a discovery sentinel, not a
-  # completion signal*). run.json's finished_at is stamped by the die-path
-  # SystemExit handler on ANY mid-wave abort (needed for run discovery), so
-  # it does NOT mean the run's waves all integrated. Pushing such a run
-  # opens a PR containing only the waves that finished before the crash
-  # (the PR-#22 incident). This is the single chokepoint every host-side
-  # push path funnels through (the auto-finalize block, the finalize
-  # verb, and Fly decide_teardown all call host_finalize), so gating here
-  # covers them all. The signal lives in state.json (run.json never carries
-  # completed_waves/waves); this mirrors _derive_run_status case 6½.
-  # Fail-open: if state.json is absent or its wave fields are non-numeric,
-  # do NOT block — a legitimately complete run must never be refused over a
-  # missing/unreadable file. The cleared-but-empty terminal state
-  # (waves==[]) normally returns at the no_push gate above; when it reaches
-  # here, `0 < len([])` is false, so it is not blocked.
-  if [ -f "$state_json" ]; then
-    local _no_work _completed _wave_total
-    _no_work="$(jq -r '.no_work_required // false' "$state_json" 2>/dev/null)"
-    _completed="$(jq -r '.completed_waves // 0' "$state_json" 2>/dev/null)"
-    _wave_total="$(jq -r '.waves | length' "$state_json" 2>/dev/null)"
-    case "$_completed:$_wave_total" in
-      *[!0-9:]*) : ;;  # non-numeric (jq error / null) → fail-open, skip gate
-      *)
-        if [ "$_no_work" != "true" ] && [ "$_completed" -lt "$_wave_total" ]; then
-          echo "leerie: error — refusing to finalize run ${run_dir##*/}: only" \
-               "$_completed of $_wave_total waves integrated (run crashed" \
-               "mid-wave). Resume to finish: leerie resume ${run_dir##*/}" >&2
-          return 1
-        fi
-        ;;
-    esac
+  if _host_finalize_unfinished_waves "$run_dir"; then
+    return 1
   fi
 
   local run_id run_branch working_branch pr_base_branch
@@ -2592,6 +2584,6 @@ $end_state"
   local pr_url
   pr_url="$(printf '%s' "$pr_output" | tail -n 1)"
   _host_finalize_update_run_json "$run_json" "pr_url=$pr_url" "pr_error="
-  echo "[leerie] finalize: opened PR $pr_url" >&2
+  echo "[leerie] finalize: opened PR $(_terminal_safe "$pr_url")" >&2
   return 0
 }
