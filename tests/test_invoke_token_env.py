@@ -87,7 +87,7 @@ class TestActiveTokenEnvThreading:
         never gets (DESIGN §6½ *Hooks off*), and with its own stores and
         caches (DESIGN §6 *The stores a view installs from are leerie's*)."""
         env0 = dict(os.environ)
-        leerie._git_hooks_off(env0)             # what main() does
+        leerie._own_git_settings(env0)          # what main() does
         for k, v in env0.items():
             monkeypatch.setenv(k, v)
         monkeypatch.setenv("LEERIE_PROBE_MARK", "inherited")
@@ -107,7 +107,7 @@ class TestActiveTokenEnvThreading:
         asyncio.run(run())
         env = captured[0]
         base = leerie._worker_cache_env(
-            leerie._git_hooks_on(os.environ), tmp_path)
+            leerie._without_own_git_settings(os.environ), tmp_path)
         assert env == {**base,
             # Confined: its commands run nested in its CLI's domain (DESIGN
             # §6 *A worker's commands cannot reach its CLI*), and its CLI's

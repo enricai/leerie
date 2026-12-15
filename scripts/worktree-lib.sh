@@ -193,9 +193,10 @@ leerie_worktree_name() {
 # off*): even `git status` fires post-index-change, so it is not a
 # per-command flag. Appends `core.hooksPath=/dev/null` to the environment's
 # git config entries (GIT_CONFIG_COUNT/KEY/VALUE), once, keeping any already
-# set — the same entry `_git_hooks_off` puts in the orchestrator's
+# set — the hooks entry `_own_git_settings` puts in the orchestrator's
 # environment, so a script run outside it (the subtree collection over
-# `flyctl ssh`) holds the rule too.
+# `flyctl ssh`) holds the rule too. The other one, maintenance off, is there
+# from git-caller-env.sh, sourced above.
 leerie_git_hooks_off() {
   [ -n "${LEERIE_GIT_HOOKS_OFF:-}" ] && return 0
   local n="${GIT_CONFIG_COUNT:-0}"
@@ -620,7 +621,7 @@ leerie_take_tree_branch() {
   local tr="${1:?usage: leerie_take_tree_branch <tree-repo> <branch>}"
   local branch="${2:?usage: leerie_take_tree_branch <tree-repo> <branch>}"
   leerie_repo_git fetch --quiet --no-tags --no-write-fetch-head \
-    --no-auto-maintenance "$tr" "+refs/heads/$branch:refs/heads/$branch"
+    "$tr" "+refs/heads/$branch:refs/heads/$branch"
 }
 
 # leerie_tree_branch_of <run-id> <tree-name>
@@ -733,7 +734,7 @@ leerie_tree() {
     cp -R "$settings/info" "$tr/info"
   fi
   git --git-dir="$tr" fetch --quiet --no-tags --no-write-fetch-head \
-    --no-auto-maintenance "$run_repo" "+refs/heads/$branch:refs/heads/$branch" \
+    "$run_repo" "+refs/heads/$branch:refs/heads/$branch" \
     || return 1
   git --git-dir="$tr" worktree add --quiet "$wt" "$branch"
 }

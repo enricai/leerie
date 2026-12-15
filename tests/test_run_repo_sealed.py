@@ -57,7 +57,8 @@ def test_the_seal_wins_over_the_users_own_settings(leerie, env):
     got = {key: _all(cfg, key) for key in SEALED}
     assert got == {key: [value] for key, value in SEALED.items()}
     # The user's own repository keeps its own values.
-    assert {k: _git(repo, "config", "--get", k) for k in USER_OWN} == USER_OWN
+    assert {k: _git(repo, "config", "--local", "--get", k)
+            for k in USER_OWN} == USER_OWN
 
 
 def test_a_seal_that_cannot_be_written_leaves_no_run_repository(

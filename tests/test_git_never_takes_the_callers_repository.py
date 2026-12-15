@@ -102,7 +102,10 @@ def test_the_operators_settings_are_kept() -> None:
            "GIT_CONFIG_GLOBAL": "/x/gitconfig", "GIT_AUTHOR_NAME": "op",
            "GIT_SSH_COMMAND": "ssh -v"}
     left = _left_set({**env, "GIT_DIR": "/x"})
-    assert {k: v for k, v in left.items() if k.startswith("GIT_")} == env
+    # Leerie's own setting goes after them (*Done when it returns*).
+    assert {k: v for k, v in left.items() if k.startswith("GIT_")} == {
+        **env, "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_1": "maintenance.auto",
+        "GIT_CONFIG_VALUE_1": "false"}
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
@@ -194,10 +197,12 @@ def test_the_installer_updates_its_own_checkout(
 
 def test_the_installer_carries_the_one_list() -> None:
     """It runs before any checkout exists, so it cannot source the file."""
-    lines = lambda text: [s for s in text.splitlines()  # noqa: E731
-                          if s.startswith("unset ")]
-    assert len(lines(CALLER_ENV.read_text())) == 1
-    assert lines(_install_step()) == lines(CALLER_ENV.read_text())
+    shipped = [s for s in CALLER_ENV.read_text().splitlines()
+               if s and not s.startswith("#")]
+    assert [s.split()[0] for s in shipped] == ["unset", "export"]
+    step = _install_step().splitlines()
+    at = step.index(shipped[0])
+    assert step[at:at + 2] == shipped
 
 
 _INNER = '''

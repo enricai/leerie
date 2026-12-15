@@ -32,23 +32,27 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _drop_the_callers_repository() -> None:
-    """Drop from the session's environment what scripts/git-caller-env.sh
-    drops from leerie's (DESIGN §6 *Never the caller's either*): a session
-    git started (`git bisect run`, a hook) otherwise runs every test's git
-    in that git's repository (#1269: it set `core.bare` in the developer's
-    checkout). The file itself is run, so there is one list."""
+def _take_the_git_environment() -> None:
+    """Give the session's git the environment scripts/git-caller-env.sh
+    gives leerie's. A session git started (`git bisect run`, a hook)
+    otherwise runs every test's git in that git's repository (DESIGN §6
+    *Never the caller's either*, #1269: it set `core.bare` in the
+    developer's checkout), and a test that measures a repository it just
+    committed to finds git's maintenance still writing it (*Done when it
+    returns*, #1290). The file itself is run, so there is one list."""
     kept = json.loads(subprocess.run(
         ["/bin/sh", "-c", '. "$0" && exec "$1" -I -c '
-         "'import json, os; print(json.dumps(list(os.environ)))'",
+         "'import json, os; print(json.dumps(dict(os.environ)))'",
          str(REPO_ROOT / "scripts" / "git-caller-env.sh"), sys.executable],
         check=True, capture_output=True, text=True).stdout)
     for name in [n for n in os.environ
                  if n.startswith("GIT_") and n not in kept]:
         del os.environ[name]
+    os.environ.update({n: v for n, v in kept.items()
+                       if n.startswith("GIT_CONFIG_")})
 
 
-_drop_the_callers_repository()
+_take_the_git_environment()
 os.environ.setdefault("LEERIE_REPO_ALIAS", "app")
 os.environ.setdefault("LEERIE_REPO_ALIASES", os.environ["LEERIE_REPO_ALIAS"])
 from _pytest import outcomes as _pytest_outcomes
@@ -108,8 +112,12 @@ if os.environ.get("PYTEST_LEERIE_TEST_HOME") and \
 else:
     REAL_HOME = os.environ.get("HOME", "")
     _TEST_HOME = Path(tempfile.mkdtemp(prefix="leerie-test-home-"))
+    # Maintenance off here too: git drops the environment's settings when it
+    # enters another repository, so the one a test pushes to, on this host,
+    # reads only its files.
     (_TEST_HOME / ".gitconfig").write_text(
-        "[user]\n\temail = ci@leerie.invalid\n\tname = Leerie CI\n")
+        "[user]\n\temail = ci@leerie.invalid\n\tname = Leerie CI\n"
+        "[maintenance]\n\tauto = false\n")
     os.environ["HOME"] = str(_TEST_HOME)
     for _var, _rel in XDG_BASE_DIRS.items():
         # The user's own value, so a test can be checked against it.
@@ -927,6 +935,7 @@ def _container_script() -> str:
         "set -u\n"
         "cp -a /src /w || exit 2\n"
         "cd /w || exit 2\n"
+        ". ./scripts/git-caller-env.sh || exit 2\n"
         "git_() { git -c safe.directory=/w -c user.email=t@t "
         "-c user.name=t \"$@\"; }\n"
         "if [ ! -d .git ]; then rm -f .git && git_ init -q && "
@@ -1885,7 +1894,7 @@ def _restore_git_hooks_env():
     """Put the git config environment back after every test.
 
     `main()` turns leerie's hooks off by appending `core.hooksPath` to
-    `os.environ`'s `GIT_CONFIG_*` entries (`_git_hooks_off`, DESIGN §6½
+    `os.environ`'s `GIT_CONFIG_*` entries (`_own_git_settings`, DESIGN §6½
     *Hooks off*). A test that drives the real `main()` would leave that on
     the pytest process, and every later test's git would then run no hook
     — silently, depending on collection order (the same shape as the

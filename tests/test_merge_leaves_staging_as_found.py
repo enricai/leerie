@@ -122,5 +122,5 @@ def test_a_post_merge_hook_does_not_run_on_leeries_merge(leerie, tmp_path,
     subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "m",
                     _git(wt, "rev-parse", "HEAD")],
                    cwd=staging, check=True, capture_output=True,
-                   env=leerie._git_hooks_on(os.environ))
+                   env=leerie._without_own_git_settings(os.environ))
     assert (staging / ".last-sync").is_file() and ran.exists()

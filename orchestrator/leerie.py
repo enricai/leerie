@@ -8233,27 +8233,34 @@ def _helper_worktree_path(st: "State", name: str) -> Path:
                                                         name)
 
 
-# No git command of leerie's own runs a repository hook (DESIGN §6½ *Hooks
-# off*): even `git status` fires `post-index-change` and a path checkout
-# `post-checkout`, so it cannot be a per-subcommand flag. The entry rides in
-# the environment every git child inherits (git's GIT_CONFIG_COUNT/KEY/VALUE,
-# which no config file overrides); `_invoke` takes it back out for a worker.
-# `_GIT_HOOKS_OFF_MARK` holds the index of leerie's entry.
+# The settings every git of leerie's own runs with: no repository hook
+# (DESIGN §6½ *Hooks off*: even `git status` fires `post-index-change` and a
+# path checkout `post-checkout`, so it cannot be a per-subcommand flag) and no
+# background maintenance left writing a repository after the command returned
+# (DESIGN §6 *Done when it returns*). They ride in the environment every git
+# child inherits (git's GIT_CONFIG_COUNT/KEY/VALUE, which no config file
+# overrides); `_invoke` takes them back out for a worker.
+_OWN_GIT_SETTINGS = (("core.hooksPath", "/dev/null"),
+                     ("maintenance.auto", "false"))
+# The index of the first of them; a script that already turned hooks off
+# (`leerie_git_hooks_off`) set it, and carries the maintenance entry from
+# git-caller-env.sh.
 _GIT_HOOKS_OFF_MARK = "LEERIE_GIT_HOOKS_OFF"
 
 
-def _git_hooks_off(env: MutableMapping[str, str]) -> None:
-    """Append `core.hooksPath=/dev/null` to `env`'s git config entries,
-    once (idempotent), keeping any the operator set."""
+def _own_git_settings(env: MutableMapping[str, str]) -> None:
+    """Append `_OWN_GIT_SETTINGS` to `env`'s git config entries, once
+    (idempotent), keeping any the operator set."""
     if _GIT_HOOKS_OFF_MARK in env:
         return
     try:
         n = int(env.get("GIT_CONFIG_COUNT") or 0)
     except ValueError:
         n = 0
-    env[f"GIT_CONFIG_KEY_{n}"] = "core.hooksPath"
-    env[f"GIT_CONFIG_VALUE_{n}"] = "/dev/null"
-    env["GIT_CONFIG_COUNT"] = str(n + 1)
+    for i, (key, value) in enumerate(_OWN_GIT_SETTINGS, n):
+        env[f"GIT_CONFIG_KEY_{i}"] = key
+        env[f"GIT_CONFIG_VALUE_{i}"] = value
+    env["GIT_CONFIG_COUNT"] = str(n + len(_OWN_GIT_SETTINGS))
     env[_GIT_HOOKS_OFF_MARK] = str(n)
 
 
@@ -8261,37 +8268,26 @@ def _repo_command_env(env: Mapping[str, str] | None = None
                       ) -> dict[str, str]:
     """The environment of a command of the repository's that leerie runs
     (install, build, lint, tests, verify, acceptance, self-check): `env`
-    (default `os.environ`) without leerie's hooks-off entry. That entry is
-    git's command scope, so inherited it turned hooks off in repositories
-    the code under test makes for itself (DESIGN §6½ *Hooks off*; review
-    round 17 M4)."""
-    return _git_hooks_on(env if env is not None else os.environ)
+    (default `os.environ`) without leerie's git settings. They are git's
+    command scope, so inherited they turned hooks off in repositories the
+    code under test makes for itself (DESIGN §6½ *Hooks off*; review round
+    17 M4)."""
+    return _without_own_git_settings(env if env is not None else os.environ)
 
 
-def _git_hooks_on(env: Mapping[str, str]) -> dict[str, str]:
-    """A copy of `env` without leerie's hooks-off entry: a worker's own git
-    commands keep the repository's hooks. Entries the operator set stay."""
+def _without_own_git_settings(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of `env` without leerie's git settings, which are the last
+    entries: a worker's own git commands keep the repository's hooks.
+    Entries the operator set stay."""
     out = dict(env)
     mark = out.pop(_GIT_HOOKS_OFF_MARK, None)
-    if mark is None or not mark.isdigit():
+    if mark is None:
         return out
-    i = int(mark)
-    try:
-        n = int(out.get("GIT_CONFIG_COUNT") or 0)
-    except ValueError:
-        return out
-    if i >= n:
-        return out
-    for j in range(i, n - 1):          # keep the list contiguous
-        out[f"GIT_CONFIG_KEY_{j}"] = out.get(f"GIT_CONFIG_KEY_{j + 1}", "")
-        out[f"GIT_CONFIG_VALUE_{j}"] = out.get(f"GIT_CONFIG_VALUE_{j + 1}",
-                                               "")
-    out.pop(f"GIT_CONFIG_KEY_{n - 1}", None)
-    out.pop(f"GIT_CONFIG_VALUE_{n - 1}", None)
-    if n - 1:
-        out["GIT_CONFIG_COUNT"] = str(n - 1)
-    else:
-        out.pop("GIT_CONFIG_COUNT", None)
+    for i in range(int(mark), int(out.pop("GIT_CONFIG_COUNT", mark))):
+        out.pop(f"GIT_CONFIG_KEY_{i}", None)
+        out.pop(f"GIT_CONFIG_VALUE_{i}", None)
+    if int(mark):
+        out["GIT_CONFIG_COUNT"] = mark
     return out
 
 
@@ -16823,8 +16819,8 @@ def _take_tree_repo(tr: Path) -> str | None:
     run_repo = _repo_of_tree(tr)
     f = _git_sync(["--git-dir", str(run_repo), "fetch", "--quiet",
                    "--no-tags", "--no-write-fetch-head",
-                   "--no-auto-maintenance", str(tr),
-                   f"+refs/heads/{branch}:refs/heads/{branch}"], timeout=300)
+                   str(tr), f"+refs/heads/{branch}:refs/heads/{branch}"],
+                  timeout=300)
     if f.returncode != 0:
         raise RunRepoError(f"take {branch} from {tr}: "
                            f"{f.stderr.strip()[:300]}")
@@ -16931,8 +16927,7 @@ def _bring_commit_from(run_repo: Path, tr: Path | None, sha: str) -> None:
     if tr is None:
         raise RunRepoError(f"{sha} is in no repository leerie can take from")
     f = _git_sync([*at, "fetch", "--quiet", "--no-tags",
-                   "--no-write-fetch-head", "--no-auto-maintenance",
-                   "--upload-pack",
+                   "--no-write-fetch-head", "--upload-pack",
                    "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
                    str(tr), f"+{sha}:refs/leerie/kept/{sha}"], timeout=300)
     if f.returncode != 0:
@@ -17013,7 +17008,7 @@ def _carry_repo_config(user: Path, repo: Path) -> None:
     leerie's hooks-off entry removed: it would otherwise be what `git
     config core.hooksPath` answers. Mechanical: key names only."""
     cfg = str(Path(repo) / "config")
-    env = _git_hooks_on(os.environ)
+    env = _without_own_git_settings(os.environ)
     own = _git_sync(["config", "-f", cfg, "--list", "--name-only"])
     already = {k.strip().lower() for k in own.stdout.splitlines() if k.strip()}
     r = _git_sync([*_tree_git_args(user), "config", "--local", "--list", "-z"],
@@ -32603,8 +32598,7 @@ def _make_reader_repo(cwd: str | Path, commits: list[str], dest: Path) -> None:
         tree_at = [*at, "--work-tree", str(cwd), *_GIT_VIEW_PINS]
         steps = [
             [*at, "fetch", "--quiet", "--depth=1", "--no-tags",
-             "--no-write-fetch-head", "--no-auto-maintenance",
-             "--upload-pack",
+             "--no-write-fetch-head", "--upload-pack",
              "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
              str(src), *commits],
             [*at, "update-ref", "--no-deref", "HEAD", commits[0]],
@@ -34475,8 +34469,8 @@ async def _invoke(cmd: list[str], cwd: str, timeout: int,
     # A worker's own git commands are the worker's: they keep the
     # repository's hooks, which leerie's own are run without (DESIGN §6½
     # *Hooks off*).
-    worker_env = _git_hooks_on(worker_env if worker_env is not None
-                               else os.environ)
+    worker_env = _without_own_git_settings(
+        worker_env if worker_env is not None else os.environ)
     # Its stores and caches are its own, never leerie's (DESIGN §6 *The
     # stores a view installs from are leerie's*).
     worker_env = _worker_cache_env(
@@ -126613,8 +126607,9 @@ def main() -> int | None:
     # Must precede every spawn — including _become_subreaper's descendants.
     _restore_sigchld_default()
     # Before any git runs: no git command of leerie's own fires a repository
-    # hook (DESIGN §6½ *Hooks off*); `_invoke` gives a worker them back.
-    _git_hooks_off(os.environ)
+    # hook (DESIGN §6½ *Hooks off*) or outlives its return (§6 *Done when it
+    # returns*); `_invoke` gives a worker the repository's settings back.
+    _own_git_settings(os.environ)
     # The cgroup broker's descriptor, before anything is started that could
     # inherit it (DESIGN §6 *No leerie service is reachable by a path from a
     # process it does not serve*).
