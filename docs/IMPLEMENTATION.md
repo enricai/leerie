@@ -3116,7 +3116,8 @@ write.
   — a name or a lambda whose body would wait — to a synchronous call or to
   `add_done_callback`/`call_soon`/`call_later`/`call_at`. Arguments of a
   call of `_off_loop`, `run_in_executor` or `threading.Thread` are off the
-  loop. The test fails naming each coroutine body that does any of those,
+  loop. The test fails naming each body of a coroutine, or of an `@_on_loop`
+  function (below), that does any of those,
   and on any `asyncio.to_thread` in the module. A function handed to a
   coroutine is not followed: that coroutine runs it off the loop
   (`_run_checked_loop`: `await _off_loop(check, last_res)`).
@@ -3133,8 +3134,40 @@ write.
   directory through `_off_loop(_rmtree_owned)`, then drops the entry if it
   is still the key's); `_reader_repo_acquire` awaits a `removing` entry
   before building again.
-- `State.save` holds `State._save_lock` (`threading.Lock`) around the
-  temporary file's write, its `os.replace` and the ledger flushes.
+- The run's state is the loop's. `@_on_loop` is the one way back: a decorated
+  function called from a thread `_off_loop` runs is run on the loop
+  (`call_soon_threadsafe`, in a copy of the thread's context) while the
+  thread waits, and its result or exception is the caller's; called on the
+  loop's own thread, or where no `_off_loop` is above it, it is called as it
+  is. `_off_loop` names the loop in `_STATE_LOOP` (a context variable, so a
+  nested call sees it); the outermost loop stays the one named, so a
+  coroutine run by `asyncio.run` in a thread (`_command_facts_sync`) hands
+  back to the run's loop, not its own. `State.save`, and every `State` method
+  that changes `data`, is `@_on_loop`. A function that computes off the loop
+  and changes state makes the change in a nested `@_on_loop` function, after
+  what waits; one that never waits is decorated whole. A contextvar an
+  `@_on_loop` function sets stays in its copy of the context, so a round's
+  scope (`_ROUND`) is opened and closed by the coroutine it belongs to, with
+  the commit it needs read off the loop first (`_subtask_branch_sha`).
+- The guard's second reading, in `tests/test_run_state_is_the_loops.py`, is of
+  the same call graph. An object of the run's state is `st.data`, `st.repos`, and
+  whatever is reached from them through subscripts, `.get`/`.setdefault`/
+  `.pop`, iteration, names, closures, arguments and returns; an object
+  stored into one is one from then on. A copy (`dict`, `list`, a display, a
+  comprehension) is not, though what it holds still is; `copy.deepcopy`'s
+  result is not. In a function reached off the loop (handed to `_off_loop`,
+  `run_in_executor` or `threading.Thread`, or called by one that is) outside
+  an `@_on_loop` one — a function that hands over its own parameter hands over
+  what each caller gives for it, so a check given to `_run_checked_loop` is
+  read too — the test fails on a change of such an object (a
+  subscript assigned or deleted, a mutating method, a `State` method that
+  changes `data` undecorated) and on a `for` or a comprehension over its live
+  `.items()`, `.values()` or `.keys()`. An `@_on_loop` function's waiting is
+  a coroutine's, so the first reading names it; and a bare
+  `threading.Thread` reaches none, since no `_off_loop` names its loop. It
+  does not see a method other than `State`'s, nor a state object carried by a
+  context variable (`_ROUND`'s command list: only coroutines reach
+  `_round_note`), nor tell a dict from a list in a bare `for x in d`.
 - History read once: `_integration_commit(staging, sid)` reads
   `_integration_merges(git_args, head)` — `{sid: newest first-parent
   "leerie: integrate <sid>" merge}` from one `git log --first-parent` —
@@ -10356,11 +10389,17 @@ each due sid's settle runs in its own `decide` coroutine, which clears and
 saves the moment its settle returns (in the coverage re-drive, after its
 keep-or-roll-back), never once the round's `_gather_or_cancel` ends — a
 stop while a sibling still runs then undoes only the rounds with no verdict
-(#707). The
+(#707). `_end_redrive_in_flight(st, sid)` is that step, in the round's own
+coroutine: it reads the subtask branch's commit off the loop
+(`_subtask_branch_sha`), then clears (`_clear_redrive_in_flight(st, sid,
+end_sha)`) and saves — in a `finally`, so a round decided before a stop
+cancels the read stays decided, its end commit empty. The
 completeness re-drive in `_settle_subtask` sets `subtask_status[sid] =
-"in_progress"`, reads the worktree HEAD, draws (`_consume_redrive`) and
-calls `_open_completeness_flight(st, sid, pre_sha, n)`: inside a wave-end
-round (a marker of another kind) the draw's id joins that marker's
+"in_progress"`, reads the worktree HEAD and the branch's commit, draws
+(`_consume_redrive`) and calls
+`_open_completeness_flight(st, sid, pre_sha, n, branch_sha)`, on the loop, so
+the round's scope is this coroutine's: inside a wave-end round (a marker of
+another kind) the draw's id joins that marker's
 `charges`; otherwise an earlier completeness marker's charges close (its
 re-drive reached the gate again) and the marker becomes `{kind:
 "completeness", pre_sha, round: n, status: "in_progress", charges}`, the

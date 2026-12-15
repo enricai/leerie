@@ -16912,7 +16912,7 @@ Five of the six fail on the pre-fix code; the red-run pin passes on both.
 reads the exit code.
 
 **Nothing waits on the event loop's thread** (DESIGN §14, #1163).
-`tests/test_no_blocking_call_on_the_event_loop.py` (20) replaces three
+`tests/test_no_blocking_call_on_the_event_loop.py` (21) replaces three
 narrower guards of the same class it deleted — the blocking worktree add
 (#296, `tests/test_helper_worktree_lock.py`), the cgroup broker calls (#198,
 `tests/test_stdin_feeder_ordering.py`) and the provider-tip reads
@@ -16920,7 +16920,7 @@ narrower guards of the same class it deleted — the blocking worktree add
 graph and fails naming every coroutine that reaches a waiting call
 (`subprocess.run` and its kin, `time.sleep`, `os.walk`, `shutil.rmtree`/
 `copytree`, a blocking `flock`) except through `_off_loop`, transitively and
-through callbacks handed to synchronous calls or loop callbacks; eleven
+through callbacks handed to synchronous calls or loop callbacks; twelve
 synthetic sources pin what the reading sees (a nested `def`, a lambda, a
 `LOCK_NB` flock, an `_off_loop` argument), and any `asyncio.to_thread` fails
 it. Behaviour: a cancelled `_off_loop` caller returns only once its thread
@@ -16933,6 +16933,31 @@ commit is there; `_kept_teardown` and `_remove_acceptance_checkout`
 cancelled mid-removal still drop the tree's install record. Six of the
 first seventeen fail on the pre-fix code; undoing the removal-records
 `finally` fails two, memoising a failed read fails one.
+
+**The run's state is the loop's** (DESIGN §14, #1273).
+`tests/test_run_state_is_the_loops.py` (33) reads the same call graph for what
+work off the loop does to the run's state. It follows every object reached
+from `st.data` through names, branches, closures, arguments and returns, and
+fails naming each function reached off the loop that changes one outside an
+`@_on_loop` function, or walks its live `.items()`/`.values()`/`.keys()`; on
+the pre-fix code that is 34 functions and 32 walks. Twenty-three synthetic
+sources pin what the reading sees, the issue's shape among them (a fresh dict
+stored in the state, then grown by a closure) and a check given to the
+coroutine that runs it off the loop, and what it leaves alone (a thread's
+own copy, a value not yet stored). Behaviour: an `@_on_loop` function runs on
+the loop's thread with its caller's context, result and exception (`SystemExit`
+too), hands back to the run's loop from a loop of a thread's own, and lands
+though the caller was cancelled. On the run path, the real delivery judge's
+save is stopped in the middle of the kept answers while the thread about to
+keep one is let go, and the real `_ratchet_watch` reads while the loop adds an
+item: both raise "dictionary changed size during iteration" on the pre-fix
+code. The real adherence gate's check runs in a thread, and the plan it repairs
+is changed on the loop's. The save test turns the C JSON encoder off: Python
+3.14 encodes an indented document in one C call no thread interrupts, so on a
+3.14 host the race never shows, while 3.10 to 3.13 (CI's, the image's) encode
+it in Python.
+`tests/test_round_charge_refund.py` pins that a completeness re-drive's
+commands are in its own round's ledger `end`.
 
 ## A decision on a finding binds every later round that reads the same code (#1164)
 
