@@ -407,7 +407,6 @@ def test_the_limit_is_exact(leerie, tmp_path):
 _LIMITED = {"_read_beneath", "_read_text_beneath", "_read_head_beneath"}
 
 
-@pytest.mark.repo_guard
 def test_every_read_beneath_states_its_limit():
     """Every call of the readers passes `limit=`, and every copy read beneath
     a `src_anchor` does too: no read of a repository's file is unbounded
@@ -622,7 +621,6 @@ def _raw_readers() -> dict[str, set[str]]:
     return out
 
 
-@pytest.mark.repo_guard
 def test_every_raw_read_is_classified():
     found = _raw_readers()
     known = _PRIMITIVES | _LEERIE_OWN | _SYSTEM | _OPERATOR | _NAMES_ONLY
@@ -675,7 +673,6 @@ def _following_probes() -> dict[str, set[str]]:
     return out
 
 
-@pytest.mark.repo_guard
 def test_the_converted_sites_read_only_beneath():
     """The functions that read a repository's content — the checkout, a
     worker's tree, a tree repository, a measurement's output — use no raw

@@ -33,7 +33,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.source_calls import _name, code_only
+from tests.source_calls import _name
+from tests.source_strip import without_text
 
 TESTS = Path(__file__).resolve().parent
 LEERIE_PY = TESTS.parent / "orchestrator" / "leerie.py"
@@ -75,7 +76,7 @@ def _leerie_names() -> tuple[frozenset[str], frozenset[str], frozenset[str],
                   if isinstance(n, _FUNCTIONS)),
         frozenset(a.asname or a.name for n in ast.walk(tree)
                   if isinstance(n, ast.Import) for a in n.names),
-        re.sub(r"\s+", "", code_only(source)))
+        re.sub(r"\s+", "", without_text(source)))
 
 
 # A call in a string or in a pattern (`f\(`, `f\s*\(`); a `def` or a
@@ -98,7 +99,7 @@ def _spells_a_call(text: str) -> bool:
                 dot and receiver in modules):
             return True
         if name in every:
-            bare = code_only(text)
+            bare = without_text(text)
             if f"{name}(" in bare and re.sub(r"\s+", "", bare) in code:
                 return True
     return False
@@ -387,7 +388,6 @@ def _in_every_test(rule: Callable[[str], list[int]]) -> list[str]:
             for line in rule(path.read_text())]
 
 
-@pytest.mark.repo_guard
 def test_no_test_finds_a_call_by_its_spelling() -> None:
     found = _in_every_test(_spelled_calls)
     assert not found, (
@@ -398,7 +398,6 @@ def test_no_test_finds_a_call_by_its_spelling() -> None:
         + "\n".join(found))
 
 
-@pytest.mark.repo_guard
 def test_no_test_finds_a_trap_by_its_spelling() -> None:
     found = _in_every_test(_spelled_traps)
     assert not found, (

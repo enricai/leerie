@@ -626,7 +626,6 @@ def _flow(leerie) -> _StateFlow:
     return _StateFlow(Path(inspect.getsourcefile(leerie)).read_text())
 
 
-@pytest.mark.repo_guard
 def test_off_the_loop_the_state_is_only_read(leerie):
     """On the commit before this rule, 34 functions reached off the loop
     changed the run's state there."""
@@ -639,7 +638,6 @@ def test_off_the_loop_the_state_is_only_read(leerie):
     assert len(keep) == 1 and flow.changes[keep[0]]
 
 
-@pytest.mark.repo_guard
 def test_every_state_method_that_changes_it_does_on_the_loop(leerie):
     """`load` is the one that replaces it, before anything runs."""
     flow = _flow(leerie)

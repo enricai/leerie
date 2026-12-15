@@ -34,10 +34,6 @@ import pytest
 from tests.conftest import HAS_JQ, fake_claude_on_path, init_git_repo
 from tests.source_calls import call_sites
 
-# A repo-wide guard: `pytest -m repo_guard` runs it before every change
-# (CLAUDE.md *Testing*).
-pytestmark = pytest.mark.repo_guard
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
 LAUNCHER = REPO_ROOT / "leerie"

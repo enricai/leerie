@@ -582,7 +582,6 @@ def _raw_writers() -> dict[str, set[str]]:
     return out
 
 
-@pytest.mark.repo_guard
 def test_every_raw_write_is_classified():
     found = _raw_writers()
     known = _PRIMITIVES | _LEERIE_ONLY | _CONFINED
@@ -597,7 +596,6 @@ def test_every_raw_write_is_classified():
     assert sorted(known - set(found)) == []
 
 
-@pytest.mark.repo_guard
 def test_the_converted_sites_write_only_beneath():
     """The functions that write where confined code writes — a tree, a tree
     repository, a measurement directory — use no raw write primitive."""

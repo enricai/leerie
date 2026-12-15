@@ -114,7 +114,7 @@ subtask branch. Each shape has one owner:
   source for the spelling (`"f(st, x)" in src`, `src.index(...)`, a pattern)
   of a call of leerie's own function or class, or of a function of a module
   it imports (`shutil.rmtree(`), is refused over every test by
-  `tests/test_calls_are_found_by_what_they_call.py` (`repo_guard`, no
+  `tests/test_calls_are_found_by_what_they_call.py` (a repo-wide guard, no
   exceptions): each earlier change mended the tests that were red and left
   the rest, and the next respelling turned three more red (#1267).
 - What a shell does when it ends: run the exit. Every exit of a local launch
@@ -146,17 +146,48 @@ subtask branch. Each shape has one owner:
 
 ### Repo-wide guards: `pytest -m repo_guard`
 
-A repo-wide guard asserts one rule over the whole of `orchestrator/leerie.py`,
-`scripts/`, `SCHEMAS`, `prompts/`, `tests/` or the docs (every removal owner-aware,
-every git command naming its repository, every raw write classified, every
-schema bound re-checked, no dead function, no blocking call on the event
-loop, no duplicated test helper, …). Such a guard carries
-`@pytest.mark.repo_guard` (a module's `pytestmark` when every test in it is
-one), so `pytest -m repo_guard tests/` runs every guard so marked without the
-rest of the suite; one found without the marker gets it. Issue #1237: eleven guards were red on `main` at once, each turned red
-by a change whose test selection — the files it touched, or a hand-kept guard
-list kept outside the repo — did not include it; the marker is now the one
-selection, kept where each guard is written.
+A repo-wide guard asserts one rule over a whole surface of this repository
+(every removal owner-aware, every git command naming its repository, every raw
+write classified, every schema bound re-checked, no dead function, no blocking
+call on the event loop, no duplicated test helper, …), so any change can break
+it while no file named after the change notices. `pytest -m repo_guard tests/`
+runs them all without the rest of the suite.
+
+Nothing marks a guard. `tests/repo_guards.py` reads each test's code, with the
+fixtures and helpers it reaches, and a test is a guard when it
+
+- reads leerie.py's source, whole or one function's, or every name of its
+  module (`vars(leerie)`), or reads `DESIGN.md` or `IMPLEMENTATION.md`;
+- scans the whole text of another file of the repository (its lines, every
+  match of a pattern, its parse, the absence of a string or a pattern) — a
+  test that cuts a block out of a script to run it tests that block and is
+  none;
+- lists a directory of the repository (`tests/fixtures` is data, not a
+  surface);
+- reads `SCHEMAS` other than one schema by its key.
+
+`tests/conftest.py` (`pytest_itemcollected`) puts those in the selection when
+`-m` names `repo_guard`. No test is run to find them: names are followed,
+through fixtures, functions and objects, to the paths, texts and leerie objects
+they may hold, and a tree a test builds under `tmp_path` is none of these. When
+a test reaches a surface in a way the reading does not follow, the reading is
+extended, with the shape in `tests/test_repo_guards_are_derived.py` — one test
+per way of reaching a surface, one per near miss, and pytest's own selection
+over the real files.
+
+The scenarios (`tests/scenarios/`) are in it: their scripted worker checks its
+answers against every worker's schema, so a field a schema starts to require
+turns them red. On 2026-12-15 the selection was about 1,800 tests and took 33
+min, collection included, as `--shard=1/2` and `--shard=2/2` one after the
+other with `-n 6` on a loaded host. Run it with `-n`: serially it takes hours.
+
+The selection was kept by hand before, and each form left guards out: a list
+outside the repo (#1237: eleven red on `main` at once), then this marker
+written on each guard (#1257: a rule of `test_source_segments.py` red for
+days; #1288: `test_source_strip.py`'s, red since the change that broke it ran
+the marked guards and saw green). When the reading replaced the marks, about
+260 test functions carried one; about 1,000 more that read a whole surface did
+not.
 
 ### A known defect is a strict xfail that names its open issue
 
@@ -171,7 +202,7 @@ The marker stands only while the defect does, and two rules lift it in the
 change that fixes the defect (`tests/test_known_defect_markers.py`, #1263):
 
 - **The marked test is in the `repo_guard` selection**
-  (`tests/conftest.py`, `pytest_collection_modifyitems`). Once the defect is
+  (`tests/conftest.py`, `pytest_itemcollected`). Once the defect is
   fixed it passes, which strict reports as a failure, whatever the change's
   own test selection or commit message says.
 - **The issue is open.** A guard fails on a marker whose issue a commit on
@@ -11750,7 +11781,7 @@ What that silence hid: `tests/test_source_segments.py`'s rule above had been red
 on `main` for days, over two `ast.get_source_segment` loops in
 `tests/test_each_repository_its_own_record.py` that hit the 600 s bound on every
 3.10 and 3.11 leg that finished after the first. They split once now, and the
-rule carries `repo_guard`.
+rule is in the `repo_guard` selection.
 
 Two suite-wide autouse fixtures in `tests/conftest.py` came with the per-test
 bound, both measured on the first full local run under `--timeout=600`:

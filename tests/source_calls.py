@@ -22,8 +22,9 @@ import inspect
 import re
 import textwrap
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Any
+
+from tests.source_strip import without_text
 
 # The dispatchers a call is made through: the called function is their first
 # argument, its own arguments follow.
@@ -170,75 +171,6 @@ def callers(where: Any, name: str, *, outermost: bool = False) -> set[str]:
     return out
 
 
-# What opens a comment, a string (its prefix, its quote) or ends a run of
-# code inside an f-string's replacement field.
-_TOKEN = re.compile(
-    r"#[^\n]*|(?<!\w)([A-Za-z]{0,2})('''|\"\"\"|'|\")|[()\[\]{}!:]")
-
-
-@lru_cache(maxsize=32)
-def code_only(text: str) -> str:
-    """`text` with its comments and the text of its strings blanked, every
-    offset and line kept. An f-string's replacement fields are code and
-    stay: `f"{g(x)} run(s)"` calls `g` and nothing named `run`. Any slice of
-    source that starts outside a string reads as it does in the whole."""
-    out = list(text)
-
-    def blank(start: int, end: int) -> None:
-        for i in range(start, min(end, len(text))):
-            if text[i] != "\n":
-                out[i] = " "
-
-    def code(i: int, in_field: bool) -> int:
-        """Past the code from `i`: to the end, or to what ends the
-        replacement field it is in (its `}`, `!r` or `:spec`)."""
-        depth = 0
-        while m := _TOKEN.search(text, i):
-            i, token = m.end(), m[0]
-            if token[0] == "#":
-                blank(m.start(), i)
-            elif m[2]:
-                blank(m.start(), i)
-                i = string(i, m[2], "f" in m[1].lower())
-            elif token in "([{":
-                depth += 1
-            elif depth and token in ")]}":
-                depth -= 1
-            elif in_field and not depth and (
-                    token in "}:" or token == "!" and text[i:i + 1] != "="):
-                return m.start()
-        return len(text)
-
-    def string(i: int, quote: str, f: bool, in_spec: bool = False) -> int:
-        """Past the string opened by `quote` whose text starts at `i`, or,
-        `in_spec`, to the `}` that ends a format spec."""
-        while i < len(text):
-            if in_spec and text[i] == "}":
-                return i
-            if not in_spec and text.startswith(quote, i):
-                blank(i, i + len(quote))
-                return i + len(quote)
-            if f and text[i] == "{" and (in_spec or text[i + 1:i + 2] != "{"):
-                i = code(i + 1, True)
-                if text[i:i + 1] == "!":
-                    i += 2
-                if text[i:i + 1] == ":":
-                    i = string(i + 1, quote, True, in_spec=True)
-                i += 1
-                continue
-            # A backslash keeps its next character from ending the string;
-            # a doubled brace is one character of an f-string's text.
-            width = 2 if text[i] == "\\" and not (
-                f and text[i + 1:i + 2] in ("{", "}")) or (
-                f and text[i:i + 2] == "{{") else 1
-            blank(i, i + width)
-            i += width
-        return i
-
-    code(0, False)
-    return "".join(out)
-
-
 def _matches(call: str, args: tuple[str, ...], kwargs: dict[str, str]
              ) -> bool:
     """Whether the call expression `call` passes `args` first and `kwargs`
@@ -261,7 +193,7 @@ def call_offsets(text: str, name: str, *args: str, start: int = 0,
     `args` and `kwargs` as `first_call`'s. A comment, a string's text, a `def`
     and a `class` are no call; a call the slice cuts short has no arguments to
     match."""
-    code = code_only(text)
+    code = without_text(text)
     name = re.escape(name)
     direct = rf"(?:\w+(?:\(\))?\.)*{name}(?=\s*\()"
     through = (rf"(?:{'|'.join(sorted(DISPATCHERS))})\(\s*(?:\w+\.)*"

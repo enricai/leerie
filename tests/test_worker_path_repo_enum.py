@@ -54,7 +54,6 @@ def _row_name(row):
     return ".".join(out)
 
 
-@pytest.mark.repo_guard
 def test_every_path_property_is_scoped_or_exempt(leerie):
     # No worker is deferred any more (stage 3): every path a worker returns
     # names its repository, or is exempt with a reason.

@@ -29,8 +29,6 @@ from typing import Iterator
 
 import pytest
 
-pytestmark = pytest.mark.repo_guard
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FLOOR = (3, 10)
 

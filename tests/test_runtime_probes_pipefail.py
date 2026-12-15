@@ -303,7 +303,6 @@ def test_the_rule_passes_constructs_that_read_to_eof(snippet):
     assert _violations(snippet) == []
 
 
-@pytest.mark.repo_guard
 def test_no_pipefail_script_pipes_into_an_early_exit_consumer():
     """Every pipeline in a pipefail shell reads to EOF, so its status is its
     producers' real status. Test a value with `case`, or feed `grep -q` by

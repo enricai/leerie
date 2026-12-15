@@ -312,7 +312,6 @@ def test_an_inherited_stage_is_never_removed(tmp_path):
         reap(mark)
 
 
-@pytest.mark.repo_guard
 def test_a_helper_is_started_one_way():
     """Nothing in the launcher is left beside it without `_launch_helper`: a
     background job whose PID the launcher does not take is a helper no exit

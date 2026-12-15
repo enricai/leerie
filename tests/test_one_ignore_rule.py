@@ -21,10 +21,6 @@ import pytest
 from tests.conftest import run_git_out  # noqa: E402
 from tests.conftest import PerRepoFields, per_repo
 
-# A repo-wide guard: `pytest -m repo_guard` runs it before every change
-# (CLAUDE.md *Testing*).
-pytestmark = pytest.mark.repo_guard
-
 ROOT = Path(__file__).resolve().parents[1]
 LEERIE_PY = ROOT / "orchestrator" / "leerie.py"
 LIB = ROOT / "scripts" / "worktree-lib.sh"

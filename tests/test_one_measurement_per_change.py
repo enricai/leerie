@@ -694,7 +694,6 @@ def test_a_coverage_run_asks_for_its_report_as_every_vitest_run_does(
     assert argv[-2:] == ["--coverage.include=a.ts", "a.test.ts"]
 
 
-@pytest.mark.repo_guard
 def test_a_report_request_is_spelled_only_in_the_runner_table(leerie):
     """The option that names a runner's report file is written in
     `_RUNNER_REPORTS` and nowhere else in leerie.py, as a word of a command

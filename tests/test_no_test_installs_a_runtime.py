@@ -30,13 +30,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import pytest
-
 from tests.conftest import REPO_ROOT, run_bash
-
-# A repo-wide guard: `pytest -m repo_guard` runs it before every change
-# (CLAUDE.md *Testing*).
-pytestmark = pytest.mark.repo_guard
 
 LIB_SH = REPO_ROOT / "scripts" / "remote" / "lib.sh"
 

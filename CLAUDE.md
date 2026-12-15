@@ -538,17 +538,18 @@ inventory itself.
   untested `resume=False` branch that killed every non-resume run. A
   key-presence AST walk passed against the broken code: presence of a dict
   key says nothing about whether its value expression evaluates.
-- **A repo-wide guard carries `@pytest.mark.repo_guard`, and
-  `pytest -m repo_guard tests/` runs every guard so marked** (whole-suite
-  collection, ~2 min, plus the guards: ~11 min on 2026-12-15). A guard
-  asserts one rule over the whole of `orchestrator/leerie.py`, `scripts/`,
-  `SCHEMAS`, `prompts/`, `tests/` or the docs, so any change can break it
-  while no file named after the change notices: on
-  2026-12-14 eleven of them were red on `main` at once (#1237), each turned red
-  by a change whose selection — or a hand-kept guard list outside the repo —
-  did not include it. A new test of that shape carries the marker where it is
-  written, and an older one found without it gets it; the marker, not a
-  list, is the selection.
+- **`pytest -m repo_guard tests/` runs every repo-wide guard, and a test is
+  one for what it reads, never for a mark.** A guard asserts one rule over a
+  whole surface — `orchestrator/leerie.py`, `scripts/`, `SCHEMAS`, `prompts/`,
+  `tests/`, the docs — so any change can break it while no file named after
+  the change notices. `tests/repo_guards.py` finds them by reading each test's
+  code (it reads leerie.py's source or a spec document, scans another file
+  whole, lists a directory, or reads `SCHEMAS` whole), and `tests/conftest.py`
+  puts them in the selection: write the guard and mark nothing. Run it with
+  `-n 4` or more (33 min at `-n 6` on a loaded host, 2026-12-15). A hand-kept
+  list, then a hand-placed marker, each left guards out that were red on
+  `main` unseen (#1237, #1257, #1288). A way of reaching a surface that the
+  reading misses is added to the reading.
 - **A known defect is a strict xfail that names its open issue**
   (`xfail(strict=True, raises=..., reason="... #N ...")`), and the change that
   fixes the defect lifts it. Every xfail is in the `repo_guard` selection, so a
@@ -663,7 +664,7 @@ Before marking a change complete:
       described there.
 - [ ] Update `DESIGN.md` only if the architecture itself changed.
 - [ ] `pytest tests/` — all pass.
-- [ ] `pytest -m repo_guard tests/` — every repo-wide guard (see *Testing*),
+- [ ] `pytest -m repo_guard -n 4 tests/` — every repo-wide guard (see *Testing*),
       when a full run is not on the table; never a hand-kept list of them.
 - [ ] `python3 -c "import ast; ast.parse(open('orchestrator/leerie.py').read())"`
       as a static check.

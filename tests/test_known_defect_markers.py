@@ -88,7 +88,6 @@ def _stale(tests_dir: Path, closed: dict[int, str]) -> list[str]:
     return problems
 
 
-@pytest.mark.repo_guard
 def test_every_xfail_waits_on_an_open_issue():
     closed = _closed_by(_REPO_ROOT)
     assert closed, "read no closed issue; the guard would pass on nothing"

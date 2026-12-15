@@ -57,6 +57,8 @@ os.environ.setdefault("LEERIE_REPO_ALIAS", "app")
 os.environ.setdefault("LEERIE_REPO_ALIASES", os.environ["LEERIE_REPO_ALIAS"])
 from _pytest import outcomes as _pytest_outcomes
 
+from tests.repo_guards import is_repo_guard
+
 # The launcher's logging and terminal-filter helpers (`remote_log`,
 # `_terminal_relay`, `_terminal_safe`), sourced by a harness that runs an
 # extracted launcher block: the block prints text a repository or a machine
@@ -1046,12 +1048,20 @@ def pytest_keep_shard(config, items) -> None:
         items[:] = kept
 
 
-@pytest.hookimpl(tryfirst=True)  # before `-m` deselects
-def pytest_collection_modifyitems(config, items):
-    """Put every known defect (`xfail`) in the `repo_guard` selection, so the
-    change that fixes it meets its red marker (#1263).
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """When `-m` asks for `repo_guard`, put in that selection every test whose
+    code reads a whole surface of the repository (`tests/repo_guards.py`) and
+    every known defect (`xfail`), so the change that fixes it meets its red
+    marker (#1263). Read only then: the reading costs about a minute over the
+    whole suite."""
+    if "repo_guard" in item.config.getoption("markexpr") and (
+            item.get_closest_marker("xfail") is not None
+            or is_repo_guard(item)):
+        item.add_marker(pytest.mark.repo_guard)
 
-    Hand every `needs_landlock` test to the container where this kernel
+
+def pytest_collection_modifyitems(config, items):
+    """Hand every `needs_landlock` test to the container where this kernel
     has no Landlock, and every `needs_isolation` test where this host cannot
     build the isolation, when an image is configured; skip a
     `needs_isolation` test that can run in neither, naming why.
@@ -1072,8 +1082,6 @@ def pytest_collection_modifyitems(config, items):
                "container runtime (`nerdctl version` must answer) and it "
                "runs there instead")
     for item in items:
-        if item.get_closest_marker("xfail") is not None:
-            item.add_marker(pytest.mark.repo_guard)
         if _runs_in_container(item):
             item.setup = _landlock_container_setup(item)  # type: ignore[method-assign]
         elif (ISOLATION_ERROR is not None
