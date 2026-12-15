@@ -445,7 +445,7 @@ leerie_restore_settings() {
   fi
   if ! diff -r --no-dereference -q -- "$s/info" "$common/info" >/dev/null 2>&1; then
     leerie_rm_owned "$common/info" || return 1
-    if [ -d "$s/info" ]; then cp -a -- "$s/info" "$common/info" || return 1; fi
+    if [ -d "$s/info" ]; then cp -R -- "$s/info" "$common/info" || return 1; fi
   fi
   return 0
 }
@@ -676,7 +676,7 @@ leerie_rm_owned() {
 # tree of the run repository itself at that path (a run made before tree
 # repositories) is deregistered and removed; a stale <tree-repo> has its
 # branch taken first (work a crash left there survives the remake) and is
-# removed; then the tree repository is made — `init --bare`, the run
+# removed; then the tree repository is made — an empty one, the run
 # repository's objects through `objects/info/alternates`, `config` and
 # `info/` from the run's settings copy (`<run-dir>/repo-settings`, or
 # `repo-settings.<alias>` in a run of several repositories; the run directory
@@ -687,7 +687,7 @@ leerie_tree() {
   local tr="${1:?usage: leerie_tree <tree-repo> <branch> <worktree>}"
   local branch="${2:?usage: leerie_tree <tree-repo> <branch> <worktree>}"
   local wt="${3:?usage: leerie_tree <tree-repo> <branch> <worktree>}"
-  local run_repo settings fmt parent
+  local run_repo settings parent
   run_repo="$(leerie_repo_git rev-parse --path-format=absolute --git-common-dir)" || return 1
   if [ -f "$tr/HEAD" ] && [ -d "$wt" ] \
       && [ "$(leerie_tree_location "$wt" | sed -n 1p)" = "$tr" ]; then
@@ -708,18 +708,21 @@ leerie_tree() {
   fi
   leerie_drop_tree "$tr" "$wt"
   mkdir -p "${tr%/*}"
-  fmt="$(leerie_repo_git rev-parse --show-object-format)" || return 1
-  git init --quiet --bare --template= --object-format="$fmt" "$tr" || return 1
-  mkdir -p "$tr/objects/info"
+  # An empty repository, written rather than `git init`ed: git writes its
+  # config key by key, changing a mode each time, which a filesystem may
+  # refuse (DESIGN §6 *A git config file is written whole, by leerie*). Its
+  # config, object format included, is the copy below.
+  mkdir -p "$tr/objects/info" "$tr/objects/pack" "$tr/refs/heads" "$tr/refs/tags" || return 1
+  printf 'ref: refs/heads/main\n' > "$tr/HEAD" || return 1
   printf '%s\n' "$run_repo/objects" > "$tr/objects/info/alternates"
   parent="${tr%/*}"
   settings="${parent%/*}/$(leerie_per_repo_name repo-settings "${parent##*/tree-repos.}")"
   cp "$settings/config" "$tr/config" 2>/dev/null || {
     # No settings copy (a repository leerie did not make, as in a test):
-    # the repository's own config, as a bare repository's.
+    # the repository's own config, as a bare repository's, on a line of its
+    # own whatever that file ends with.
     settings="$run_repo"
-    cp "$settings/config" "$tr/config"
-    git config -f "$tr/config" core.bare true
+    { cat "$settings/config"; printf '\n[core]\n\tbare = true\n'; } > "$tr/config"
   }
   leerie_rm_owned "$tr/info" || return 1
   if [ -d "$settings/info" ]; then

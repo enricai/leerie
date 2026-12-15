@@ -2129,7 +2129,10 @@ The owner is the process's exit itself (`_release_owned_run_dirs`, an
 `atexit` handler), not each way out of it: a run directory is registered
 when the process takes the run's `State` lock — the orchestrator, and the
 host-side rebaser, which opens the `State` — and at exit every run
-directory the process registered is released, under the run's lock. Only
+directory the process registered is released, under the run's lock. An
+invocation that records its run's end releases just before that record (*A
+launch's host-side work starts when its run has ended*); the handler is for
+every other exit and owner. Only
 the run's owner registers. A process that makes copies for another to use
 leaves them to that one: the collection's guard helper
 (`scripts/worker-guard.py`) makes each integrator's configuration from the
@@ -2195,7 +2198,7 @@ fails a guard whatever it removes. A run counts as removed only when its
 directory is.
 
 *What a config directory holds.* It is made from the run's configuration
-template, `<run-dir>/claude-config/`: a read-only snapshot, taken once
+template, `<run-dir>/claude-config/`: a snapshot, taken once
 when the run's first worker starts and kept for the run, of the
 operator's CLI configuration (`$CLAUDE_CONFIG_DIR`, else `~/.claude`)
 holding only what the CLI reads, derived as an allowlist and not as a
@@ -2221,10 +2224,13 @@ authenticates the way it did — `.credentials.json` in its copy, or
 `CLAUDE_CODE_OAUTH_TOKEN` in its environment, which the token rotation
 sets per call and which wins over the file — and still sees the
 operator's own settings, plugins and skills, but every write it can make
-lands in its own directory. The template's read-only mode stops the CLI
-and an ordinary write. A worker running as the template's owner could
-change the mode back; the write grant (I5), which grants no part of the
-template, is what stops that.
+lands in its own directory. The write grant (I5), which grants no part of
+the template, is what stops a worker's write there. The template's files
+are also made read-only; its directories keep their owner's write bit,
+since a directory has to be writable to be filled and leerie changes no
+mode afterwards (*A thing leerie makes has its mode from the start*). A
+host-side worker has no grant (*Outside the container*), so it can add a
+file to the run's copy, never to the operator's own configuration.
 Leerie's own controls do not live there at all: the PreToolUse hook and
 its deny rules travel on the argv (`--settings`, `--disallowedTools`) and
 the system prompt as a file in the run directory, so they apply to every
@@ -2265,9 +2271,34 @@ any of them: on a macOS host through colima's virtiofs mount, setting the
 times of one directory of the operator's synced skills raised `Operation
 not permitted`, and a copy that carried them abandoned the whole
 configuration template over one directory's timestamps, so five delivery
-re-drive groups across two runs started no worker (#1212). A copy of
-content asks the destination only for what every filesystem leerie writes
-to gives its owner: files, their modes, links and directories.
+re-drive groups across two runs started no worker (#1212).
+
+*A thing leerie makes has its mode from the start.* A file or a directory
+leerie makes is created with the mode it is to have (less the umask), and
+its mode is never changed afterwards. Changing the mode of something that
+exists is a separate request, and a filesystem may refuse it where it
+allowed the creation: on a macOS host, colima's virtiofs mount refused a
+`chmod` now and then, each time on a different file, and three of four
+resumes ended on one (#1252). So leerie asks a filesystem only to create,
+write, rename, link and remove. The one exception is a repair: a directory
+whose owner's bits something else took away is given them back, because
+there the mode is what is wrong.
+
+*A git config file is written whole, by leerie.* `git config` changes one
+key at a time: it writes the file again beside itself, changes the copy's
+mode to the file's, and renames it, and a refused mode change is an error.
+`git init` and `git clone` write their config the same way. Copying the
+operator's configuration was one such process, lock and mode change per key
+of it, on the run directory's mount. So leerie renders the whole file from
+the keys and writes it once, and makes a repository by writing what one is
+(its `HEAD`, its empty object and ref stores, its config) rather than
+through `git init` or `git clone`. What git would have tried out on the
+filesystem, leerie reads off what it just made: whether a file keeps its
+executable bit (`core.filemode`), and whether a name is found in another
+case (`core.ignorecase`). Measured on git 2.53.0 with every mode change
+refused: `init`, `clone` and a `config` edit fail, while `fetch`,
+`worktree add`, `update-ref` and `pack-refs` succeed, so nothing else of
+git's that leerie runs in a run directory depends on one.
 
 *`HOME` is not written.* With `CLAUDE_CONFIG_DIR`, `TMPDIR` and
 `--strict-mcp-config` set — which every worker carries — a measured
@@ -2298,7 +2329,7 @@ user's.** Almost every tree leerie hands a worker is a *linked* worktree of
 the user's repository: planning, staging, a subtask, each helper and judge
 checkout, the post-run replay's checkout and the host-side rebase tree.
 Only the acceptance writer, the surrogate and the falsifier get a ref-less
-`--shared` clone. A linked worktree shares the common
+clone, which borrows the repository's objects. A linked worktree shares the common
 directory with the user's own checkout: every branch and tag, `refs/stash`,
 the repository config, `info/exclude`, the hooks, the worktree registry and
 the object store. So every git verb a worker runs in its own tree acts on
@@ -2349,7 +2380,8 @@ above is unchanged.
 - *The run's repository* is `<run-dir>/repo`, a bare repository leerie
   makes once per run, at run start, before the planning worktree (on Fly and
   EC2, `/work/.leerie/runs/<id>/repo` on the volume):
-  - `git init --bare` in the user's object format;
+  - a bare repository in the user's object format, written by leerie (*A
+    git config file is written whole, by leerie*);
   - a `fetch` from the user's repository of the working branch, kept under
     the same name, and the user's HEAD commit as the bare repository's
     detached HEAD. leerie's own git, hooks off.
@@ -2433,9 +2465,9 @@ above is unchanged.
     (which clone the run's repository).
 
   The post-run replay is not a run's tree: it re-runs a captured call
-  against the user's checkout as it is now, through a ref-less `--shared`
-  clone of the *user's* repository (`_ref_less_clone`), which shares no
-  ref, stash, config or hook with it.
+  against the user's checkout as it is now, through a ref-less clone
+  of the *user's* repository (`_ref_less_clone`), which borrows its objects
+  and shares no ref, stash, config or hook with it.
 
   A helper worktree is only ever added there, after `_run_phases` has
   made the repository, so its absence at an add is leerie's own bug, not
@@ -2701,7 +2733,7 @@ above is unchanged.
 borrows the user's object store through `objects/info/alternates`. It is
 fast:
 
-| | `--shared` clone | self-contained (`init --bare` + `fetch`) |
+| | `--shared` clone | self-contained (an empty bare repository + `fetch`) |
 |---|---|---|
 | funeralworks copy | 0.068 s, 172 KB | 1.19 s / 1.21 s, 9.7 MB |
 | barnacle copy | 0.10 s, 184 KB | 2.68 s / 2.76 s, 8.4–8.9 MB |
@@ -7884,7 +7916,9 @@ rounds and re-drives in a subtask tree; the integrators, the
 acceptance-repair and final conformers and the delivery re-drive implementer
 in staging), as they take turns in the tree. The scripts make it with the
 tree (`leerie_tree_repo`, worktree-lib.sh):
-- `git init --bare`, the run repository's object format;
+- a bare repository, written by the script (*A git config file is written
+  whole, by leerie*): its config, object format included, is the settings
+  copy's below;
 - `objects/info/alternates` naming `<run-dir>/repo/objects`: every object
   of the run is readable through it, none is copied (measured on this
   repository, 21 MB and 1053 commits: 0.03 s and 88 KB; the `worktree add`
@@ -7956,7 +7990,7 @@ own fetches into it pass `--no-auto-maintenance`. A worker cannot run `gc`
 on the run repository: it has no write grant there. Everything goes with the
 run directory.
 
-**Cost.** Per committing tree, one `git init` and one local fetch of a ref
+**Cost.** Per committing tree, one empty repository and one local fetch of a ref
 whose objects are already readable (milliseconds, under 100 KB). Per take,
 one local fetch (0.08 s measured) that copies the tree's new objects once,
 so those objects are on disk twice until the run directory goes.
@@ -9904,13 +9938,12 @@ to both `state.json` and `run.json` (best-effort, guarded by `st is not
 None`; `state.json` additionally guarded by `st.data.get("task")` so the
 handler firing before state was loaded — e.g. a failed `resume` against
 incomplete host-side state — never poisons the file with a bare
-`{"finished_at": …}` stub) before re-raising, and writes the exit code to
-`orchestrator.exit_code` so the tail wrapper can propagate it to
+`{"finished_at": …}` stub) before re-raising. The exit code goes to
+`orchestrator.exit_code`, from which the tail wrapper propagates it to
 `decide_teardown` (absent that file, the wrapper falls back to exit 0 and
-`decide_teardown` takes the clean-exit branch). `main()` removes the file when it
-takes the run, so it is always the last invocation's end, never one an
-earlier invocation of a resumed run left (*A launch's host-side work starts
-when its run has ended*). `fetch_branch` needs the
+`decide_teardown` takes the clean-exit branch), last of all and not eagerly
+(*A launch's host-side work starts when its run has ended*); the wrapper
+reads it only once the orchestrator has exited. `fetch_branch` needs the
 `finished_at` write to discover the run at all — without it, every
 post-setup `die()` triggers the sync-failure banner. The value is
 idempotent on `resume`: `phase_finalize` overwrites it with the real
@@ -12208,15 +12241,27 @@ Other shims on that host went unanswering for over an hour the same day.
 The shim logged nothing, and nothing an unprivileged launcher can read
 says why. So the runtime's report is not what the host side waits for.
 
-- *The run's end is the orchestrator's record.* `main()` writes the
-  run's exit code to `orchestrator.exit_code` on every exit it reaches. It
-  removes that file when it takes the run, before it names the run in the
-  run-id file (*Which run the container ran*). So a record the launcher
+- *The run's end is the orchestrator's record, and the last thing it
+  writes.* The owner of `main()`'s exit writes the run's exit code to
+  `orchestrator.exit_code` on every exit of an invocation that took the
+  run: a return, a `die()`, an interrupt, an unhandled exception (1). It is
+  written once, by that one writer, when nothing of the run is left to do:
+  after the abnormal-exit cleanup, the death record, the report and the
+  removal of what the process made for its own use (*No copy of the
+  credentials outlives its run's process*), and with the run's lock still
+  held, so no other process has taken the run by then. Every exit used to
+  record its end earlier: a `die()` before its cleanup, the others before
+  the report and the removal of the run's stores. A run that was still
+  removing trees and package stores, for many minutes on a virtiofs mount,
+  then read as ended while its container was up and its lock held, and the
+  next `resume` was refused with `EXIT_LOCKED` (#1252).
+  `main()` removes the file when it takes the run, before it names the run in
+  the run-id file (*Which run the container ran*). So a record the launcher
   finds for the run the file names is this launch's, never one a resumed
   run's earlier invocation left. If the file cannot be removed, the run
   stops. The launch finishes with the recorded code whatever code the
-  runtime reports. With no record (a crash, SIGKILL, an OOM kill, an exit
-  before the run was named), the runtime's code stands, as before.
+  runtime reports. With no record (SIGKILL, an OOM kill, an exit
+  before the run was taken), the runtime's code stands, as before.
 - *Ended, then a grace, then proof.* While the client runs, the launcher
   checks every two seconds whether its run has recorded its end. From then
   on it gives the client `LEERIE_RUN_END_GRACE_S` (60 s) to return. Past
@@ -12231,7 +12276,14 @@ says why. So the runtime's report is not what the host side waits for.
   and waits for them. So when the shim has no child, or has only a zombie
   with no thread left, no process of the container is left. The launcher
   then stops the client and does its finalize from the run directory,
-  which is on the host. Until then it waits, and says once why.
+  which is on the host.
+
+  Without the proof, the container is still up, or the host cannot tell.
+  The record is the last thing the run writes, so nothing in that container
+  is the run's work any more: the launcher kills it, once, says so, and
+  waits for the client to report its exit, which is proof of the same
+  thing. The kill runs beside the wait, so a runtime that does not answer
+  it holds up neither a signal nor a proof that comes later.
 - *No generic timeout.* Nothing bounds a run that has not recorded its
   end. A 20-hour run is waited on for 20 hours. A container that ends
   without a record (a crash) keeps the old behaviour: the launcher waits for
@@ -12241,8 +12293,8 @@ says why. So the runtime's report is not what the host side waits for.
   user can read. On macOS the container runs in Colima's VM, and the host
   has no `/proc`. A Linux host whose `/proc` hides other users' processes
   (`hidepid`) cannot read them either. In both cases the proof is
-  unavailable, so the launcher waits for the runtime as before and says
-  so. The recorded code still decides how the launch finishes. Fly and EC2
+  unavailable, so the launcher kills the container and waits for the
+  runtime. The recorded code still decides how the launch finishes. Fly and EC2
   start no local container, so none of this applies to them.
 - *Cleanup as far as the runtime allows.* Once the launcher has stopped
   waiting on a runtime that did not answer, its EXIT trap does not `kill`
@@ -13785,12 +13837,12 @@ when the orchestrator finishes. The reclassified table:
 | any other non-zero | worker/orchestrator failure (`die()`, etc.) | **pause: stop machine, write sidecar, notify** |
 
 The tail wrapper reads the orchestrator's exit code from
-`orchestrator.exit_code` (written by `main()`'s `except SystemExit`
-handler) and uses it as its own exit code. When the file is absent (OOM,
-SIGKILL, or a crash before the handler ran), the wrapper falls back to
-exit 0, so uncontrolled exits still route through the clean-exit branch
-where `fetch_branch` bundles whatever is on the run branch before
-destroying.
+`orchestrator.exit_code` (written as the orchestrator exits, §6 *A launch's
+host-side work starts when its run has ended*) and uses it as its own exit
+code. When the file is absent (OOM, SIGKILL, or an exit before the run was
+taken), the wrapper falls back to exit 0, so uncontrolled exits still route
+through the clean-exit branch where `fetch_branch` bundles whatever is on
+the run branch before destroying.
 
 The Ctrl-C row is load-bearing. Earlier versions treated rc=130 as
 "user cancelled, destroy the machine" — but with the detach, rc=130
@@ -23190,7 +23242,7 @@ the inputs the record itself carries, and the heal loop's
 `patch_generator` edits the prompt text it is handed, so both run the
 same way, payload-only. A replay re-runs one captured call, which may
 have read the repository when it first ran, so it gets a read of the
-repository — a ref-less `--shared` clone of the user's repository at its
+repository — a ref-less clone of the user's repository at its
 HEAD (`_ref_less_clone`, §6 *The run's own repository*), made in the
 replay's temporary directory and removed with whatever it made — never
 the checkout itself.
@@ -26787,7 +26839,7 @@ worker set on a tracked file survives, and nothing it wrote is read to
 decide. Leerie's status of the moved tree never enters a submodule's
 path, whose configuration would be no commit's, and a move of any kept tree
 refuses one whose submodule path holds anything. Only then is the clone's own `.git`
-made again — detached at the new commit, every ref and the remote deleted —
+made again — detached at the new commit, with no ref and no remote —
 exactly as a fresh clone's would be. Anything else, a step that times out
 included, remakes the checkout and installs afresh, as does a writer's
 checkout that fell back to a worktree when no clone could be made (the
@@ -37464,7 +37516,9 @@ its first worker call, or a run made before that stream existed — is named
 of a run's invocation (*A run that died says so*, §6) writes it, after that
 death record, so a run that completed, stopped unconverged, found no work,
 paused, was interrupted, `die()`d or raised leaves a report whose status is
-the one `leerie list` shows. A process killed outright writes nothing; the
+the one `leerie list` shows. The run's end record comes after it (*A launch's
+host-side work starts when its run has ended*, §6), so the writer hands the
+report the exit code that record will hold. A process killed outright writes nothing; the
 run's next invocation writes its report when it ends. It lives in the run
 directory, beside the streams it is derived from, so it travels with them
 when a run is wrapped or archived.

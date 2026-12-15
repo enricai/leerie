@@ -11792,11 +11792,20 @@ else
   # watches for the run's own end record while the client runs, and once
   # the run has ended gives the client `_run_end_grace_s` to return. Past
   # that it stops waiting only when the host's /proc proves no process of
-  # the container is left to write the run directory. Nothing bounds a run
-  # that has not ended.
+  # the container is left to write the run directory. Without that proof it
+  # kills the container, once, and waits for the client to report its exit:
+  # the record is the last thing the run writes, so nothing in there is the
+  # run's work any more (#1252). Nothing bounds a run that has not ended.
   _run_end_grace_s="${LEERIE_RUN_END_GRACE_S:-60}"
   case "$_run_end_grace_s" in ''|*[!0-9]*) _run_end_grace_s=60 ;; esac
   _run_end_code=""
+  # The kill `_wait_run` sends a container still up after its run ended; a
+  # runtime that never answered it leaves it running.
+  _end_kill_pid=""
+  _end_kill_done() {
+    [ -z "$_end_kill_pid" ] || kill "$_end_kill_pid" 2>/dev/null || true
+    _end_kill_pid=""
+  }
   # Set once the launcher stopped waiting on a runtime that did not answer:
   # the EXIT trap then neither kills the container (its processes are gone,
   # and a kill waits on that runtime) nor waits unbounded on its removal.
@@ -11917,13 +11926,19 @@ else
         if _launch_container_is_empty; then
           _launch_note "run ended (exit $_run_end_code) $((SECONDS - _ended_at))s ago and no process of its container ${_container_name:-} is left, but the container runtime has not reported the exit; finishing from the run directory"
           _abandon_run_client
+          _end_kill_done
           container_rc=$_run_end_code
           _runtime_unanswered=1
           _run_pid=""
           return 0
         elif [ -z "$_said" ]; then
-          _launch_note "run ended (exit $_run_end_code) $((SECONDS - _ended_at))s ago, but the container runtime has not reported its container ${_container_name:-} exited, and this host cannot show that none of the container's processes is left; waiting for the runtime"
+          _launch_note "run ended (exit $_run_end_code) $((SECONDS - _ended_at))s ago, but the container runtime has not reported its container ${_container_name:-} exited, and this host cannot show that none of the container's processes is left; stopping the container and waiting for the runtime"
           _said=1
+          # Beside the wait: a runtime that does not answer the kill holds
+          # up neither a signal's trap nor a proof that comes later.
+          nerdctl --namespace "$LEERIE_IMAGE_NS" kill "$(cat "$_cidfile" 2>/dev/null)" \
+            </dev/null >/dev/null 2>&1 &
+          _end_kill_pid=$!
         fi
       fi
       # In the background, so a signal interrupts the `wait` and its trap
@@ -11936,6 +11951,7 @@ else
     done
     wait "$_run_pid" || container_rc=$?
     _run_pid=""
+    _end_kill_done
   }
   # From the INT/TERM traps: kill the container, and stop and wait for its
   # client, so the client neither outlives the launcher nor leaves behind a
@@ -11952,6 +11968,7 @@ else
   _stop_run() {
     local _n=0
     [ -z "${_poll_pid:-}" ] || kill "$_poll_pid" 2>/dev/null || true
+    _end_kill_done
     _kill_container_from_cidfile || true
     if [ -n "${_run_pid:-}" ]; then
       kill -TERM "$_run_pid" 2>/dev/null || true

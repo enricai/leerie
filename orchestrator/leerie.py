@@ -11191,12 +11191,13 @@ def _record_run_died(run_dir: Path) -> None:
         log(f"warning: could not record the run's failure in run.json: {e}")
 
 
-def _record_run_report(run_dir: Path) -> None:
-    """Write the run's report as its invocation ends (`_write_run_report`).
+def _record_run_report(run_dir: Path, exit_code: int) -> None:
+    """Write the run's report as its invocation ends with `exit_code`
+    (`_write_run_report`).
     Best-effort, like every exit-arm write: a report that cannot be written
     never replaces the exit it summarises."""
     try:
-        _write_run_report(run_dir)
+        _write_run_report(run_dir, exit_code)
     except Exception as e:  # noqa: BLE001 — an exit arm must not raise
         log(f"warning: could not write the run's report "
             f"{_operator_path(Path(run_dir) / RUN_REPORT_NAME)}: "
@@ -11270,6 +11271,50 @@ def _own_the_run_death_record(run_dir: Path) -> None:
     _RUN_DEATH_OWNER = run_dir
 
 
+# The `State` of the run whose end record the running `main()` owns, from
+# where it took the run. The state itself, not its directory: it holds the
+# run's lock, and until the record is written no other process may take the
+# run, or this end would read as that one's.
+_RUN_END_OWNER: "State | None" = None
+
+
+def _own_the_run_end_record(st: "State") -> None:
+    """The run's end record is this invocation's from here: a resumed run's
+    `orchestrator.exit_code` is an earlier invocation's, and the launcher
+    reads that file as this launch's run having ended (DESIGN §6 *A launch's
+    host-side work starts when its run has ended*). One that cannot be
+    cleared stops the run rather than let an earlier end read as this
+    one's."""
+    global _RUN_END_OWNER
+    record = st.run_dir / "orchestrator.exit_code"
+    try:
+        record.unlink(missing_ok=True)
+    except OSError as e:
+        die(f"could not clear the run's previous end record "
+            f"{_operator_path(record)}: {e}")
+    _RUN_END_OWNER = st
+
+
+def _record_run_end(run_dir: Path, code: int) -> None:
+    """Record that the run has ended, with `code`: the last write of the
+    invocation, made when nothing of the run is left to do (DESIGN §6 *A
+    launch's host-side work starts when its run has ended*). Best-effort,
+    like every exit-arm write: without it the runtime's code stands."""
+    try:
+        (run_dir / "orchestrator.exit_code").write_text(f"{code}\n")
+    except OSError as e:
+        log(f"warning: could not record the run's end: {e}")
+
+
+def _exit_status(exc: BaseException) -> int:
+    """The status this process exits with when `exc` leaves `main()`."""
+    if isinstance(exc, SystemExit):
+        if exc.code is None:
+            return 0
+        return exc.code if isinstance(exc.code, int) else 1
+    return 130 if isinstance(exc, KeyboardInterrupt) else 1
+
+
 def _is_a_death(exc: BaseException) -> bool:
     """Whether an exception leaving `main()` is the invocation's death. A
     `die()` is, at every code but 0 and the deferred clarification's; so is
@@ -11284,30 +11329,41 @@ def _is_a_death(exc: BaseException) -> bool:
 def _records_the_run_death(
         main_fn: Callable[[], int | None]) -> Callable[[], None]:
     """The one owner of the run's death record (DESIGN §6 *A run that died
-    says so*). It wraps the whole of `main()`, so no statement after the run
-    is armed (`_own_the_run_death_record`) can exit unseen — the death the
-    exit arms around `_orchestrate` missed when the record was theirs, a
-    `die()` at the confinement entry or in a resolver before the `try:`.
+    says so*) and of its end record. It wraps the whole of `main()`, so no
+    statement after the run is armed (`_own_the_run_death_record`) can exit
+    unseen — the death the exit arms around `_orchestrate` missed when the
+    record was theirs, a `die()` at the confinement entry or in a resolver
+    before the `try:`.
     `main()` returns a pause's, an interrupt's or a completion's exit code
     and raises only for a death, an interrupt or a deferred clarification
     (`EXIT_NEEDS_ANSWERS`), so the code it returns is
     exited with here. Every exit it sees of an armed invocation, after the
     death record, writes the run's report (`_write_run_report`; DESIGN §14
-    *Every run leaves one report, derived from its records*)."""
+    *Every run leaves one report, derived from its records*). Every exit of
+    an invocation that took the run (`_own_the_run_end_record`) then removes
+    what the process made there for its own use, and last records the run's
+    end (DESIGN §6 *A launch's host-side work starts when its run has
+    ended*)."""
     @functools.wraps(main_fn)
     def owner() -> None:
-        global _RUN_DEATH_OWNER
-        _RUN_DEATH_OWNER = None
+        global _RUN_DEATH_OWNER, _RUN_END_OWNER
+        _RUN_DEATH_OWNER = _RUN_END_OWNER = None
+        status = 0
         try:
             code = main_fn()
+            status = code or 0
         except BaseException as e:
+            status = _exit_status(e)
             if _RUN_DEATH_OWNER is not None and _is_a_death(e):
                 _record_run_died(_RUN_DEATH_OWNER)
             raise
         finally:
             if _RUN_DEATH_OWNER is not None:
-                _record_run_report(_RUN_DEATH_OWNER)
-            _RUN_DEATH_OWNER = None
+                _record_run_report(_RUN_DEATH_OWNER, status)
+            if _RUN_END_OWNER is not None:
+                _release_owned_run_dirs()
+                _record_run_end(_RUN_END_OWNER.run_dir, status)
+            _RUN_DEATH_OWNER = _RUN_END_OWNER = None
         if code:
             sys.exit(code)
     return owner
@@ -16838,10 +16894,73 @@ def _bring_commit_from(run_repo: Path, tr: Path | None, sha: str) -> None:
                            f"{f.stderr.strip()[:300]}")
 
 
+def _git_config_entries(listed: str) -> list[tuple[str, str]]:
+    """The `(key, value)` entries of a `git config --list -z`, in order. A
+    key with no `=` is boolean true in git's config syntax."""
+    return [(key, value if sep else "true")
+            for key, sep, value in (e.partition("\n")
+                                    for e in listed.split("\0") if e)]
+
+
+def _git_config_text(entries: Iterable[tuple[str, str]]) -> str:
+    """`entries` as a git config file reads them back, in their order (the
+    last of a single-valued key wins): how leerie writes a config, whole and
+    once, never a `git config` per key, each of which changes a mode (DESIGN
+    §6 *A git config file is written whole, by leerie*)."""
+    def quoted(s: str) -> str:
+        return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    out = []
+    for key, value in entries:
+        head, _, name = key.rpartition(".")
+        section, dot, sub = head.partition(".")
+        value = quoted(value).replace("\n", "\\n").replace("\t", "\\t")
+        out.append(f"[{section}{' ' + quoted(sub) if dot else ''}]\n"
+                   f"\t{name} = {value}\n")
+    return "".join(out)
+
+
+def _make_git_dir(gd: Path, fmt: str, *, bare: bool,
+                  head: str = "ref: refs/heads/main") -> None:
+    """Make `gd`, an empty git directory of object format `fmt` with HEAD
+    `head`, as `git init` with no template would, but with every file
+    written once (DESIGN §6 *A git config file is written whole, by
+    leerie*). What `git init` tries out on the filesystem is read off what
+    was just made. Raises OSError."""
+    for d in ("objects/info", "objects/pack", "refs/heads", "refs/tags",
+              "info"):
+        (gd / d).mkdir(parents=True)
+    _new_file(gd / "HEAD", f"{head}\n".encode(), 0o644)
+    probe = gd / "probe"
+    _new_file(probe, b"", 0o755)
+    keeps_x = [bool(os.stat(p).st_mode & stat.S_IXUSR)
+               for p in (gd / "HEAD", probe)] == [False, True]
+    entries = [
+        ("core.repositoryformatversion", "0" if fmt == "sha1" else "1"),
+        ("core.filemode", str(keeps_x).lower()),
+        ("core.bare", str(bare).lower())]
+    if (gd / "PROBE").exists():
+        entries.append(("core.ignorecase", "true"))
+    if fmt != "sha1":
+        entries.append(("extensions.objectformat", fmt))
+    probe.unlink()
+    _new_file(gd / "config", _git_config_text(entries).encode(), 0o644)
+
+
+def _object_format(repo: str | Path) -> str:
+    """The object format of the repository at `repo` (a git directory or a
+    checkout). Raises RunRepoError when it is no repository."""
+    r = _git_sync([*_git_at(repo), "rev-parse", "--show-object-format"],
+                  timeout=30)
+    if r.returncode != 0 or not r.stdout.strip():
+        raise RunRepoError(f"{repo} is not a git repository: "
+                           f"{r.stderr.strip()[:300]}")
+    return r.stdout.strip()
+
+
 def _carry_repo_config(user: Path, repo: Path) -> None:
-    """Copy the user's repository-local config into the run's repository
-    (`repo/config`), key by key, except the keys that describe the
-    repository itself and any key `git init` already wrote. Then, when the
+    """Add the user's repository-local config to the run's repository's
+    (`repo/config`), in one write, except the keys that describe the
+    repository itself and any key `repo` already holds. Then, when the
     user sets no hooks path anywhere, point `core.hooksPath` at the user's
     hooks directory, so a worker's own commit runs the repository's hooks as
     it does in the user's checkout (DESIGN §6 *Finalization*). Read with
@@ -16856,20 +16975,9 @@ def _carry_repo_config(user: Path, repo: Path) -> None:
     if r.returncode != 0:
         raise RunRepoError(f"git config --local --list in {user}: "
                            f"{r.stderr.strip()[:300]}")
-    for entry in r.stdout.split("\0"):
-        if not entry:
-            continue
-        key, sep, value = entry.partition("\n")
-        low = key.lower()
-        if (low in _RUN_REPO_UNCARRIED_KEYS or low in already
-                or low.startswith(_RUN_REPO_UNCARRIED_PREFIXES)):
-            continue
-        # A key with no `=` is boolean true in git's config syntax.
-        w = _git_sync(["config", "-f", cfg, "--add", key,
-                      value if sep else "true"])
-        if w.returncode != 0:
-            raise RunRepoError(f"git config --add {key}: "
-                               f"{w.stderr.strip()[:300]}")
+    carried = [(key, value) for key, value in _git_config_entries(r.stdout)
+               if key.lower() not in _RUN_REPO_UNCARRIED_KEYS | already
+               and not key.lower().startswith(_RUN_REPO_UNCARRIED_PREFIXES)]
     hp = _git_sync([*_tree_git_args(user), "config", "core.hooksPath"], env=env,
                   timeout=30)
     if hp.returncode != 0 or not hp.stdout.strip():
@@ -16877,8 +16985,9 @@ def _carry_repo_config(user: Path, repo: Path) -> None:
                           "--path-format=absolute", "--git-path", "hooks"],
                          env=env, timeout=30)
         if hooks.returncode == 0 and hooks.stdout.strip():
-            _git_sync(["config", "-f", cfg, "core.hooksPath",
-                      hooks.stdout.strip()])
+            carried.append(("core.hookspath", hooks.stdout.strip()))
+    with open(cfg, "a") as f:
+        f.write(_git_config_text(carried))
 
 
 # `<run-dir>/repo-settings/` (`_run_repo_settings`): leerie's copy of the settings git reads to
@@ -16924,14 +17033,34 @@ def _scratch_beside(dest: Path) -> Iterator[Path]:
         raise
 
 
+def _new_file(path: Path, data: bytes, mode: int) -> None:
+    """Make the file `path` holding `data`, with `mode` (less the umask)
+    from its creation: never changed afterwards, which a filesystem may
+    refuse (DESIGN §6 *A thing leerie makes has its mode from the start*)."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                           | os.O_CLOEXEC, mode), "wb") as f:
+        f.write(data)
+
+
+def _copy_file(src: Path, dst: Path, *, add: int = 0, drop: int = 0) -> None:
+    """Make `dst` a new file of `src`'s bytes, its mode `src`'s with the bits
+    `add` and without the bits `drop`. Opened without blocking, so a FIFO is
+    an empty file, never waited on."""
+    with os.fdopen(os.open(src, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC),
+                   "rb") as f:
+        mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+        _new_file(dst, f.read(), (mode | add) & ~drop)
+
+
 def _copy_tree(src: Path, dst: Path,
                ignore: Callable[[str, list[str]], Iterable[str]]
-               | None = None) -> None:
-    """Copy `src`'s content to a new `dst`: each file's bytes and mode, each
-    link as a link, each directory made; never a source's times, flags or
-    extended attributes, which nothing leerie runs reads and a filesystem
-    may refuse to set (DESIGN §6 *A copy leerie makes is of content*;
-    #1212). `ignore`: a `shutil.copytree` *ignore*, handed each level."""
+               | None = None, *, drop: int = 0) -> None:
+    """Copy `src`'s content to a new `dst`: each file's bytes and mode
+    (without the bits `drop`), each link as a link, each directory made;
+    never a source's times, flags or extended attributes, which nothing
+    leerie runs reads and a filesystem may refuse to set (DESIGN §6 *A copy
+    leerie makes is of content*; #1212). `ignore`: a `shutil.copytree`
+    *ignore*, handed each level."""
     names = os.listdir(src)
     skip = set(ignore(str(src), names)) if ignore is not None else set()
     os.mkdir(dst, stat.S_IMODE(os.stat(src).st_mode) | 0o700)
@@ -16942,9 +17071,9 @@ def _copy_tree(src: Path, dst: Path,
         if s.is_symlink():
             os.symlink(os.readlink(s), d)
         elif s.is_dir():
-            _copy_tree(s, d, ignore)
+            _copy_tree(s, d, ignore, drop=drop)
         else:
-            shutil.copy(s, d)
+            _copy_file(s, d, drop=drop)
 
 
 def _publish_dir(scratch: Path, dest: Path) -> None:
@@ -16986,23 +17115,12 @@ def _take_host_settings(repo: Path) -> None:
     if str(s) in _HOST_SETTINGS_TAKEN:
         return
     s.mkdir(parents=True, exist_ok=True)
-    with _scratch_beside(s / "host.config") as tmp:
-        tmp.write_bytes(b"")
-        for scope in ("--system", "--global"):
-            r = _git_sync([*_git_at(repo), "config", scope, "--includes",
-                           "--list", "-z"], timeout=30)
-            if r.returncode != 0:
-                continue                      # no such file
-            for entry in r.stdout.split("\0"):
-                if not entry:
-                    continue
-                key, sep, value = entry.partition("\n")
-                w = _git_sync(["config", "-f", str(tmp), "--add", key,
-                               value if sep else "true"])
-                if w.returncode != 0:
-                    raise RunRepoError(f"git config --add {key}: "
-                                       f"{w.stderr.strip()[:300]}")
-        os.replace(tmp, s / "host.config")
+    config: list[tuple[str, str]] = []
+    for scope in ("--system", "--global"):
+        r = _git_sync([*_git_at(repo), "config", scope, "--includes",
+                       "--list", "-z"], timeout=30)
+        if r.returncode == 0:                 # else there is no such file
+            config += _git_config_entries(r.stdout)
 
     def _read(path: str) -> bytes:
         try:
@@ -17023,7 +17141,8 @@ def _take_host_settings(repo: Path) -> None:
         xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
             os.path.expanduser("~"), ".config")
         excl = os.path.join(xdg, "git", "ignore")
-    for name, data in (("host.attributes", attrs + glob_attrs),
+    for name, data in (("host.config", _git_config_text(config).encode()),
+                       ("host.attributes", attrs + glob_attrs),
                        ("host.exclude", _read(excl))):
         with _scratch_beside(s / name) as t:
             t.write_bytes(data)
@@ -17040,16 +17159,17 @@ def _seal_run_repo_config(repo: Path) -> None:
     borrow this repository's objects, so one a back-out made unreachable may
     still be one a tree reaches. After the carried config, so a user's own
     `gc.*` cannot undo it."""
-    for key, value in (("repack.updateServerInfo", "false"),
-                       ("gc.auto", "0"),
-                       ("gc.pruneExpire", "never"),
-                       ("gc.worktreePruneExpire", "never"),
-                       ("maintenance.auto", "false")):
-        sv = _git_sync(["config", "-f", str(Path(repo) / "config"), key,
-                        value])
-        if sv.returncode != 0:
-            raise RunRepoError(f"git config {key}: "
-                               f"{sv.stderr.strip()[:300]}")
+    seal = {"repack.updateserverinfo": "false", "gc.auto": "0",
+            "gc.pruneexpire": "never", "gc.worktreepruneexpire": "never",
+            "maintenance.auto": "false"}
+    cfg = Path(repo) / "config"
+    r = _git_sync(["config", "-f", str(cfg), "--list", "-z"], timeout=30)
+    if r.returncode != 0:
+        raise RunRepoError(f"git config --list of {cfg}: "
+                           f"{r.stderr.strip()[:300]}")
+    cfg.write_text(_git_config_text(
+        [(k, v) for k, v in _git_config_entries(r.stdout)
+         if k.lower() not in seal] + list(seal.items())))
 
 
 def _take_settings(repo: Path, *, fresh: bool) -> None:
@@ -17313,21 +17433,11 @@ def _ensure_run_repo(st: "State") -> Path:
         record["run_repo"] = repo.name
         st.save()
         return repo
-    user = str(Path(st.repo_root).resolve())
-    fmt = _git_sync([*_tree_git_args(user), "rev-parse",
-                     "--show-object-format"],
-                   timeout=30)
-    if fmt.returncode != 0:
-        raise RunRepoError(f"{user} is not a git repository: "
-                           f"{fmt.stderr.strip()[:300]}")
+    user = Path(st.repo_root).resolve()
+    fmt = _object_format(user)
     with _scratch_beside(repo) as tmp:
-        init = _git_sync(["init", "--quiet", "--bare",
-                         f"--object-format={fmt.stdout.strip() or 'sha1'}",
-                         str(tmp)], timeout=60)
-        if init.returncode != 0:
-            raise RunRepoError(
-                f"git init --bare: {init.stderr.strip()[:300]}")
-        _carry_repo_config(Path(user), tmp)
+        _make_git_dir(tmp, fmt, bare=True)
+        _carry_repo_config(user, tmp)
         _seal_run_repo_config(tmp)
         _refresh_run_repo_base(st, tmp)
         os.rename(tmp, repo)
@@ -18314,22 +18424,19 @@ def _claude_config_template(run_dir: Path) -> Path:
     src = Path(env_dir) if env_dir else Path.home() / ".claude"
     with _scratch_beside(t) as tmp:
         if src.is_dir():
+            # Its files read-only; what stops a worker writing into it is
+            # its write grant, which names no part of it (DESIGN §6 *What a
+            # config directory holds*).
             _copy_tree(src, tmp, ignore=lambda d, names: (
                 [n for n in names if n not in _CLAUDE_CONFIG_READS]
-                if Path(d) == src else []))
+                if Path(d) == src else []), drop=0o222)
         else:
             tmp.mkdir(parents=True)
         claude_json = (src / ".claude.json" if env_dir
                        else Path.home() / ".claude.json")
         if not (tmp / ".claude.json").exists() and claude_json.is_file():
-            shutil.copy(claude_json, tmp / ".claude.json")
-        (tmp / _CLAUDE_CONFIG_TEMPLATE_MARK).write_text("")
-        # Read-only: its directories are shared by every worker's
-        # configuration (`_worker_dirs`), so nothing may write into them.
-        for d, _dirs, files in os.walk(tmp):
-            for f in [d, *(os.path.join(d, n) for n in files)]:
-                if not os.path.islink(f):
-                    os.chmod(f, stat.S_IMODE(os.lstat(f).st_mode) & ~0o222)
+            _copy_file(claude_json, tmp / ".claude.json", drop=0o222)
+        _new_file(tmp / _CLAUDE_CONFIG_TEMPLATE_MARK, b"", 0o444)
         _publish_dir(tmp, t)
     return t
 
@@ -18364,10 +18471,10 @@ def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
     half of one): a writable copy of each of the run template's top-level
     files (the settings, credentials and account state a worker may
     rewrite) and a link to each of its directories (plugins, skills and the
-    like, read-only and shared rather than copied per worker). `tmp` is
-    made empty: the short private `_worker_tmp(<wid dir>)`, or with
-    `private_tmp` False (the host-side seam, which is not confined and runs
-    on the operator's host) `<wid dir>/tmp`."""
+    like, shared rather than copied per worker, and outside its write
+    grant). `tmp` is made empty: the short private `_worker_tmp(<wid dir>)`, or
+    with `private_tmp` False (the host-side seam, which is not confined and
+    runs on the operator's host) `<wid dir>/tmp`."""
     wid = _resumed_wid(run_dir, resume_session) or sid
     base = Path(run_dir) / WORKERS_DIR / wid
     config = base / "config"
@@ -18384,9 +18491,7 @@ def _worker_dirs(run_dir: Path, sid: str, resume_session: str | None,
                 elif entry.is_dir():
                     os.symlink(entry, dst)
                 else:
-                    shutil.copy(entry, dst)
-                    os.chmod(dst,
-                             stat.S_IMODE(os.lstat(dst).st_mode) | 0o600)
+                    _copy_file(entry, dst, add=0o600)
             _publish_dir(part, config)
     if private_tmp:
         tmp = _worker_tmp(base)
@@ -18627,8 +18732,9 @@ def _release_owned_run_dirs() -> None:
     directory it registered (DESIGN §6 *No copy of the credentials outlives
     its run's process*), under the run's lock: the lock its `State` still
     holds, else the lock taken now. A run directory whose lock another
-    process holds is that process's, and is left. Never raises: it runs at
-    interpreter exit."""
+    process holds is that process's, and is left. An invocation that records
+    its run's end calls it first (`_records_the_run_death`); at interpreter
+    exit it releases what is still registered. Never raises."""
     for d, (state, pid) in list(_OWNED_RUN_DIRS.items()):
         _OWNED_RUN_DIRS.pop(d, None)
         if pid != os.getpid():
@@ -32441,11 +32547,13 @@ def _make_reader_repo(cwd: str | Path, commits: list[str], dest: Path) -> None:
     with _scratch_beside(dest) as tmp:
         tmp.mkdir(mode=0o700, parents=True)
         repo, final_repo = tmp / "repo", dest / "repo"
+        try:
+            _make_git_dir(repo, _object_format(src), bare=False)
+        except (RunRepoError, OSError) as e:
+            raise WorkerError(f"reader repository of {cwd}: {e}") from e
         at = ["--git-dir", str(repo)]
         tree_at = [*at, "--work-tree", str(cwd), *_GIT_VIEW_PINS]
         steps = [
-            ["init", "-q", "--bare", str(repo)],
-            [*at, "config", "core.bare", "false"],
             [*at, "fetch", "--quiet", "--depth=1", "--no-tags",
              "--no-write-fetch-head", "--no-auto-maintenance",
              "--upload-pack",
@@ -32747,7 +32855,7 @@ def _worker_grants(*, run_dir: str | Path, state: Mapping, schema_key: str,
         rw.append(str(cwd_r))
         git_rw, git_ro = _tree_git_dirs(cwd_r, run_dir)
         rw += git_rw
-        # A clone borrows the run repository's objects (`--shared`).
+        # A clone borrows the run repository's objects.
         ro += git_ro or [str(_run_repo_path(run_dir) / "objects")]
         if not git_ro:
             # And its CLI's own git reads the clone through leerie's git
@@ -33243,9 +33351,10 @@ def _write_beneath(anchor: Path, path: Path, data: bytes, *,
     """Write `data` to `path` beneath `anchor` as a new file renamed into
     place: made `O_EXCL|O_NOFOLLOW` at a fresh name in the directory's
     descriptor, so no link on the way or at `path` is ever written through.
-    `mode`: the file's mode; by default that of the regular file it
-    replaces, else 0o666 less the umask. `make`: missing directories are
-    made."""
+    `mode`: the file's mode, less the umask, from its creation (DESIGN §6
+    *A thing leerie makes has its mode from the start*); by default that of
+    the regular file it replaces, else 0o666. `make`: missing directories
+    are made."""
     path = Path(path)
     with _dir_beneath(anchor, path.parent, make=make) as dfd:
         keep = mode
@@ -33261,8 +33370,6 @@ def _write_beneath(anchor: Path, path: Path, data: bytes, *,
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
-                if keep is not None:
-                    os.fchmod(f.fileno(), keep)
             os.rename(tmp, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -33485,11 +33592,12 @@ def _rename_dir_beneath(anchor: Path, src: Path, dst: Path) -> None:
 
 def _copy_beneath(src: Path, anchor: Path, dst: Path, *,
                   src_anchor: Path | None = None,
-                  limit: int | None = None) -> None:
+                  limit: int | None = None,
+                  mode: int | None = None) -> None:
     """Copy the file `src` to `dst` beneath `anchor` (`_write_beneath`),
-    with its mode. `src_anchor`: `src` lies where confined code writes too,
-    and is read without following a link (`_read_beneath`), within `limit`
-    bytes, which such a copy must state."""
+    with `mode`, by default its own. `src_anchor`: `src` lies where confined
+    code writes too, and is read without following a link (`_read_beneath`),
+    within `limit` bytes, which such a copy must state."""
     if src_anchor is not None:
         if limit is None:
             raise TypeError("a copy read beneath src_anchor states its limit")
@@ -33500,7 +33608,8 @@ def _copy_beneath(src: Path, anchor: Path, dst: Path, *,
     else:
         data = Path(src).read_bytes()
         m = os.stat(src).st_mode
-    _write_beneath(anchor, dst, data, mode=stat.S_IMODE(m))
+    _write_beneath(anchor, dst, data,
+                   mode=stat.S_IMODE(m) if mode is None else mode)
 
 
 def _copytree_beneath(src: Path, anchor: Path, dst: Path, *,
@@ -35932,12 +36041,13 @@ def _report_is_no_work(body: dict) -> bool:
         and any(c != "operator" for c in body.get("checks") or []))
 
 
-def _derive_run_report(run_dir: Path) -> dict:
+def _derive_run_report(run_dir: Path, exit_code: int | None = None) -> dict:
     """The run's report (DESIGN §14 *Every run leaves one report, derived
     from its records*): a pure function of the run directory — its verdict
     and round ledgers, its command record, `calls.ndjson`, `run.json`,
     `state.json` and the run branch's tree. A stream the run does not have
-    is `absent`, never zero."""
+    is `absent`, never zero. `exit_code`: the ending invocation's, from the
+    one writer that derives the report before that end is recorded."""
     run_dir = Path(run_dir)
     state = _report_json_file(run_dir / "state.json") or {}
     run_json = _report_json_file(run_dir / "run.json")
@@ -35950,11 +36060,10 @@ def _derive_run_report(run_dir: Path) -> dict:
     shipped, tree_of = _report_trees(
         run_dir, state, {str(e["commit"]) for e in events
                          if e.get("commit") and not e.get("tree")})
-    try:
-        exit_code: int | None = int(
-            (run_dir / "orchestrator.exit_code").read_text().strip())
-    except (OSError, ValueError):
-        exit_code = None
+    if exit_code is None:
+        with contextlib.suppress(OSError, ValueError):
+            exit_code = int(
+                (run_dir / "orchestrator.exit_code").read_text().strip())
     versions: list[str] = []
     for v in [state.get("leerie_version"),
               *(e.get("version") if isinstance(e, dict) else None
@@ -36000,13 +36109,14 @@ def _report_loop_stalls(records: list[dict]) -> dict:
             "blocked_sec": round(sum(longest.values()), 1)}
 
 
-def _write_run_report(run_dir: Path) -> None:
-    """Write `run-report.json`, derived again from the run directory
-    (`_derive_run_report`), renamed into place. Called only by the owner of
-    the invocation's exit (`_records_the_run_death`)."""
+def _write_run_report(run_dir: Path, exit_code: int) -> None:
+    """Write `run-report.json`, derived again from the run directory and
+    this invocation's `exit_code` (`_derive_run_report`), renamed into
+    place. Called only by the owner of the invocation's exit
+    (`_records_the_run_death`)."""
     run_dir = Path(run_dir)
     _write_beneath(run_dir, run_dir / RUN_REPORT_NAME, (json.dumps(
-        _derive_run_report(run_dir), indent=2, sort_keys=True)
+        _derive_run_report(run_dir, exit_code), indent=2, sort_keys=True)
         + "\n").encode(), make=False)
 
 
@@ -63034,7 +63144,8 @@ def _reset_tracked_dir(wt: Path, rel: str) -> bool:
         # with neither can be opened at all.
         _add_dir_bits_beneath(wt, Path(rel), 0o700)
         with _dir_beneath(wt, wt / rel) as dfd:
-            os.fchmod(dfd, _checkout_dir_mode())
+            if stat.S_IMODE(os.fstat(dfd).st_mode) != _checkout_dir_mode():
+                os.fchmod(dfd, _checkout_dir_mode())
             _strip_dir_xattrs(dfd)
             if _worker_xattrs(dfd):
                 return False
@@ -79781,94 +79892,88 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     return out
 
 
+def _make_borrowing_git_dir(src: Path, gd: Path, rev: str) -> None:
+    """Make `gd`, a git directory that borrows every object of the repository
+    `src` (an `alternates` entry, and `src`'s shallow boundary when it has
+    one) and holds no ref and no remote: HEAD is `rev`, detached, so the only
+    commits reachable are `rev` and its history. `src`: a git directory, or a
+    checkout, a linked worktree included. Raises OSError or RunRepoError."""
+    common = Path(src) if _is_git_dir(Path(src)) else _common_dir_of(src)
+    if common is None:
+        raise RunRepoError(f"{src} is not a git repository")
+    _make_git_dir(gd, _object_format(src), bare=False, head=rev)
+    _new_file(gd / "objects" / "info" / "alternates",
+              f"{(common / 'objects').resolve()}\n".encode(), 0o644)
+    if (common / "shallow").is_file():
+        _copy_file(common / "shallow", gd / "shallow", add=0o600)
+
+
 def _ref_less_clone(src: Path, wt: Path, rev: str, *,
                     keep: bool = False) -> str:
-    """A checkout of `rev` at `wt` in a clone sharing `src`'s objects with
-    every ref and the remote deleted, so the only commits reachable are
-    `rev` and its history. "" on success, else why not (`wt` is then
-    removed). With `keep`, `wt` already holds `rev`'s files (a kept clone
-    `_move_view` moved there, its leerie-owned git directory made at `rev`):
-    only the clone's own `.git` is made again, beside them and untouched by
-    them — the one its last worker wrote is gone — with HEAD `rev` detached
-    and `rev`'s index; on failure nothing is removed (the caller tears the
-    tree down). Mechanical git plumbing."""
-    def _git(*args: str, cwd: Path | None = None
-             ) -> subprocess.CompletedProcess:
-        # The clone's own `.git` is named explicitly while leerie makes it:
-        # no worker has run there yet, so it is still leerie's. Every later
-        # read goes through `_clone_git_dir` (`_run_tree_location`).
-        at = (["-C", str(cwd), "--git-dir", str(Path(cwd) / ".git"),
-               "--work-tree", str(cwd), *_GIT_VIEW_PINS] if cwd else [])
-        # A kept clone's move is bounded like the rest of it
-        # (`_move_view`): a timeout there is no move.
-        return subprocess.run(["git", *at, *args],
-                              capture_output=True, text=True, check=False,
-                              timeout=300 if keep else None)
-
+    """A checkout of `rev` at `wt` in a repository of its own that borrows
+    `src`'s objects and has no ref and no remote (`_make_borrowing_git_dir`).
+    "" on success, else why not (`wt` is then removed). With `keep`, `wt`
+    already holds `rev`'s files (a kept clone `_move_view` moved there, its
+    leerie-owned git directory made at `rev`): only the clone's own `.git`
+    is made again, beside them and untouched by them — the one its last
+    worker wrote is gone — with `rev`'s index; on failure nothing is removed
+    (the caller tears the tree down). Mechanical git plumbing."""
+    wt = Path(wt)
+    gd = wt / ".git"
+    # The clone's own `.git` is named explicitly while leerie makes it: no
+    # worker has run there yet, so it is still leerie's. Every later read
+    # goes through `_clone_git_dir` (`_run_tree_location`).
+    at = ["-C", str(wt), "--git-dir", str(gd), "--work-tree", str(wt),
+          *_GIT_VIEW_PINS, "-c", "core.logAllRefUpdates=false"]
+    why = ""
+    try:
+        if keep:
+            if not _rmtree_owned(gd):
+                raise OSError(f"{gd} could not be removed")
+        else:
+            wt.mkdir(parents=True, exist_ok=True)
+            if any(wt.iterdir()):
+                raise OSError(f"{wt} is not empty")
+        _make_borrowing_git_dir(src, gd, rev)
+    except (OSError, RunRepoError) as e:
+        why = str(e)
+    if not why:
+        # A kept clone's move is bounded like the rest of it (`_move_view`):
+        # a timeout there is no move.
+        r = subprocess.run(
+            ["git", *at, *(["read-tree", rev] if keep else
+                           ["checkout", "--quiet", "--detach", rev])],
+            capture_output=True, text=True, check=False,
+            timeout=300 if keep else None)
+        if r.returncode != 0:
+            why = r.stderr.strip() or f"git exited {r.returncode}"
+        elif keep:
+            subprocess.run(["git", *at, "update-index", "-q", "--refresh"],
+                           capture_output=True, check=False, timeout=300)
     if keep:
-        # Cloned beside, in leerie's own directory, then moved in: `git
-        # clone` makes no clone into a directory that holds files.
-        tmp = _clone_git_dir(wt).parent / f".reclone-{Path(wt).name}"
-        _rmtree_owned(tmp)
-        tmp.parent.mkdir(parents=True, exist_ok=True)
-        clone = _git("clone", "--quiet", "--shared", "--no-checkout",
-                     "--no-tags", str(src), str(tmp))
-        ok = clone.returncode == 0 and _rmtree_owned(Path(wt) / ".git")
-        if ok:
-            try:
-                os.rename(tmp / ".git", Path(wt) / ".git")
-            except OSError:
-                ok = False
-        _rmtree_owned(tmp)
-        ok = ok and _git("update-ref", "--no-deref", "HEAD", rev,
-                         cwd=wt).returncode == 0
-        ok = ok and _git("read-tree", rev, cwd=wt).returncode == 0
-        if ok:
-            _git("update-index", "-q", "--refresh", cwd=wt)
-    else:
-        clone = _git("clone", "--quiet", "--shared", "--no-checkout",
-                     "--no-tags", str(src), str(wt))
-        ok = clone.returncode == 0
-        if ok:
-            ok = _git("checkout", "--quiet", "--detach", rev,
-                      cwd=wt).returncode == 0
-    if ok:
-        refs = _git("for-each-ref", "--format=%(refname)", cwd=wt)
-        ok = refs.returncode == 0
-        for ref in refs.stdout.split() if ok else []:
-            ok = ok and _git("update-ref", "-d", ref,
-                             cwd=wt).returncode == 0
-        # The remote itself would let `git fetch` reach every ref again.
-        _git("remote", "remove", "origin", cwd=wt)
-        _git("reflog", "expire", "--expire=now", "--all", cwd=wt)
-        left = _git("for-each-ref", "--format=%(refname)", cwd=wt)
-        ok = ok and left.returncode == 0 and not left.stdout.strip()
-    if keep:
-        return "" if ok else (clone.stderr.strip()
-                              or "the clone's .git could not be made")[:200]
-    if ok and _is_worktrees_dir(Path(os.path.realpath(wt)).parent):
-        # The run's own clone: leerie's reads of it go through a git
-        # directory leerie alone writes (`_run_clone_gits`), made before
-        # any worker runs there.
-        ok = _make_clone_git_dir(src, wt, rev)
-    if ok:
-        return ""
-    _rmtree_owned(wt)
-    _rmtree_owned(_clone_git_dir(wt))
-    return (clone.stderr.strip() or "a ref could not be removed")[:200]
+        return why[:200]
+    if (not why and _is_worktrees_dir(Path(os.path.realpath(wt)).parent)
+            # The run's own clone: leerie's reads of it go through a git
+            # directory leerie alone writes (`_run_clone_gits`), made before
+            # any worker runs there.
+            and not _make_clone_git_dir(src, wt, rev)):
+        why = "leerie's git directory for the clone could not be made"
+    if why:
+        _rmtree_owned(wt)
+        _rmtree_owned(_clone_git_dir(wt))
+    return why[:200]
 
 
 def _make_clone_git_dir(src: Path, wt: Path, rev: str, *,
                         refresh: bool = True) -> bool:
-    """Make `_clone_git_dir(wt)`: a git directory whose objects are `src`'s
-    (an `alternates` entry), whose HEAD is `rev` detached and whose index is
-    `rev`'s tree, refreshed against `wt` unless not `refresh` (a moved
-    clone, whose files its worker shaped and the move writes anew before
-    anything reads them: `_rewrite_clone_files`). Every command names it and
-    `wt` explicitly; nothing of `wt`'s own `.git` is read."""
+    """Make `_clone_git_dir(wt)`: a git directory that borrows `src`'s
+    objects (`_make_borrowing_git_dir`), whose HEAD is `rev` detached and
+    whose index is `rev`'s tree, refreshed against `wt` unless not `refresh`
+    (a moved clone, whose files its worker shaped and the move writes anew
+    before anything reads them: `_rewrite_clone_files`). Every command names
+    it and `wt` explicitly; nothing of `wt`'s own `.git` is read."""
     gd = _clone_git_dir(wt)
     _rmtree_owned(gd)
-    gd.parent.mkdir(parents=True, exist_ok=True)
     at = ["--git-dir", str(gd), "--work-tree", str(wt), *_GIT_VIEW_PINS]
 
     def _g(*args: str) -> bool:
@@ -79880,15 +79985,10 @@ def _make_clone_git_dir(src: Path, wt: Path, rev: str, *,
                                   ).returncode == 0
         except subprocess.TimeoutExpired:
             return False
-    if not _g("init", "-q"):
+    try:
+        _make_borrowing_git_dir(src, gd, rev)
+    except (OSError, RunRepoError):
         return False
-    common = Path(src)
-    objs = (common / "objects" if _is_git_dir(common)
-            else common / ".git" / "objects")
-    (gd / "objects" / "info").mkdir(parents=True, exist_ok=True)
-    (gd / "objects" / "info" / "alternates").write_text(
-        str(objs.resolve()) + "\n")
-    (gd / "HEAD").write_text(rev + "\n")
     if not _g("read-tree", rev):
         return False
     if refresh:
@@ -82342,10 +82442,11 @@ def _copy_task_references(st: "State", wt: Path, task: str
     return copied, refs
 
 
-def _place_set(set_: dict, wt: Path) -> tuple[list[Path], bool]:
-    """Copy a set's files into `wt`; (copied paths, complete) — a path the
-    tree already has is never overwritten, and makes the placement
-    incomplete."""
+def _place_set(set_: dict, wt: Path, *,
+               mode: int | None = None) -> tuple[list[Path], bool]:
+    """Copy a set's files into `wt`, each with `mode` (by default its own);
+    (copied paths, complete) — a path the tree already has is never
+    overwritten, and makes the placement incomplete."""
     copied: list[Path] = []
     complete = True
     for rel in _set_files(set_):
@@ -82357,7 +82458,7 @@ def _place_set(set_: dict, wt: Path) -> tuple[list[Path], bool]:
             complete = False
             continue
         try:
-            _copy_beneath(Path(set_["dir"]) / rel, wt, dst)
+            _copy_beneath(Path(set_["dir"]) / rel, wt, dst, mode=mode)
         except OSError:
             complete = False
             continue
@@ -99224,8 +99325,7 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
         for rel in _set_files(s_):
             f = dst / rel
             f.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(Path(s_["dir"]) / rel, f)
-            f.chmod(0o444)
+            _new_file(f, (Path(s_["dir"]) / rel).read_bytes(), 0o444)
         sets.append({"index": s_.get("index"), "dir": str(dst),
                      "defect_files": list(s_.get("defect_files") or []),
                      "control_files": list(s_.get("control_files") or []),
@@ -99267,11 +99367,10 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
            "log": str(root / "run" / "calls.ndjson")}
     (root / "config.json").write_text(json.dumps(cfg))
     wrapper = bin_dir / "leerie-selfcheck"
-    wrapper.write_text(
+    _new_file(wrapper, (
         "#!/usr/bin/env bash\n"
         f"exec python3 {shlex.quote(str(SELFCHECK_SCRIPT))} "
-        f"{shlex.quote(str(root / 'config.json'))} \"$@\"\n")
-    wrapper.chmod(0o755)
+        f"{shlex.quote(str(root / 'config.json'))} \"$@\"\n").encode(), 0o755)
     return {"dir": str(root), "bin": str(bin_dir),
             "command": str(wrapper) if cmd or suite_cfg else None,
             "src": str(root / "sets"), "run_files": run_files,
@@ -99402,13 +99501,12 @@ def _link_entry_at(sfd: int, dfd: int, name: str, counts: dict) -> None:
         os.symlink(os.readlink(name, dir_fd=sfd), name, dir_fd=dfd)
         return
     if stat.S_ISDIR(st_.st_mode):
-        os.mkdir(name, 0o700, dir_fd=dfd)
+        os.mkdir(name, stat.S_IMODE(st_.st_mode) | 0o700, dir_fd=dfd)
         s2 = os.open(name, _DIR_NOFOLLOW, dir_fd=sfd)
         try:
             d2 = os.open(name, _DIR_NOFOLLOW, dir_fd=dfd)
             try:
                 _link_tree_at(s2, d2, counts)
-                os.chmod(d2, stat.S_IMODE(st_.st_mode) | 0o700)
             finally:
                 os.close(d2)
         finally:
@@ -99558,9 +99656,7 @@ def selfcheck_main(argv: list[str]) -> int:
             rc = 3
             return rc
         for s_ in sets:
-            copied, _complete = _place_set(s_, snap)
-            for f in copied:
-                f.chmod(0o444)
+            _place_set(s_, snap, mode=0o444)
         run = subset or run_files
         # Each file runs through the channel that confirmed it: a probe
         # confirmed through the browser suite through the suite's own
@@ -126476,20 +126572,9 @@ def main() -> int | None:
     # invocation's alone and a finished run stays listed as finished.
     if not (args.phase or (args.resume and _run_has_nothing_left(st.data))):
         _own_the_run_death_record(st.run_dir)
-    # The run's end record is this invocation's from here: a resumed run's
-    # `orchestrator.exit_code` is an earlier invocation's, and the launcher
-    # reads that file, for the run the file below names, as this launch's
-    # run having ended (DESIGN §6 *A launch's host-side work starts when its
-    # run has ended*). Cleared before the run is named, so a record the
-    # launcher finds is this invocation's; one that cannot be cleared stops
-    # the run rather than let an earlier end read as this one's.
-    try:
-        os.unlink(st.run_dir / "orchestrator.exit_code")
-    except FileNotFoundError:
-        pass
-    except OSError as e:
-        die(f"could not clear the run's previous end record "
-            f"{_operator_path(st.run_dir / 'orchestrator.exit_code')}: {e}")
+    # Before the run is named, so a record the launcher finds for it is this
+    # invocation's.
+    _own_the_run_end_record(st)
     # The run is this process's from here (its flock is held): tell the
     # launcher which one, for the bring-back after the container exits
     # (DESIGN §6 *Which run the container ran*).
@@ -127200,7 +127285,7 @@ def main() -> int | None:
         # 128 + signal number; SIGTERM=15 → 143, SIGHUP=1 → 129.
         signum = getattr(signal, str(e), None)
         exit_code = (128 + int(signum)) if signum else 1
-    except SystemExit as e:
+    except SystemExit:
         # `die()` raises SystemExit. It's the *clean* exit mechanism for
         # known failure modes (preflight gh missing, classifier produced
         # no categories, integrator design-conflict, ...). Don't treat it
@@ -127214,9 +127299,6 @@ def main() -> int | None:
         # run.json. Without this write, every post-setup die() leaves
         # the run undiscoverable and the sync fails with "no completed
         # unpushed run found on machine."
-        # The exit code file lets the tail wrapper propagate the
-        # orchestrator's exit code to decide_teardown so failed runs
-        # reach the pause branch (DESIGN §6 teardown disposition table).
         if st is not None and st.run_dir is not None:
             try:
                 st.data["finished_at"] = now()
@@ -127231,9 +127313,6 @@ def main() -> int | None:
                     # from inside save(), since that is a BaseException.
                     _save_state_best_effort(st, "SystemExit exit")
                 _write_run_json(st.run_dir, finished_at=st.data["finished_at"])
-                _ec = e.code if e.code is not None else 1
-                (st.run_dir / "orchestrator.exit_code").write_text(
-                    str(_ec) + "\n")
             except Exception:
                 pass
         raise
@@ -127264,16 +127343,6 @@ def main() -> int | None:
                 # Cleanup failure is non-fatal; the user can re-run
                 # `scripts/cleanup.sh --run-id <id>` manually.
                 log(f"cleanup failed (non-fatal): {_exc_text(cleanup_err)}")
-    # Write exit code for the tail wrapper (DESIGN §6 teardown
-    # disposition table). The SystemExit handler writes it eagerly
-    # (before re-raise); this covers the non-raise paths
-    # (KeyboardInterrupt, InterruptedBySignal, normal exit).
-    if st is not None and st.run_dir is not None:
-        try:
-            (st.run_dir / "orchestrator.exit_code").write_text(
-                str(exit_code) + "\n")
-        except Exception:
-            pass
     if exit_message is not None:
         die(exit_message, code=exit_code)
     # Returned, not raised: a pause, an interrupt or a completion is not a

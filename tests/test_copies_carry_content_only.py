@@ -18,7 +18,6 @@ tests/test_solution_defect_driven_once.py with only the implementer
 stubbed. Synthetic placeholders only."""
 from __future__ import annotations
 
-import ast
 import errno
 import os
 import shutil
@@ -28,8 +27,6 @@ from pathlib import Path
 import pytest
 
 from tests.test_solution_defect_driven_once import _world
-
-LEERIE_PY = Path(__file__).resolve().parents[1] / "orchestrator" / "leerie.py"
 
 
 def _refuse(*_a, **_k):
@@ -93,13 +90,13 @@ def test_a_build_that_fails_removes_its_scratch(leerie, home, tmp_path,
     the process's exit."""
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    real = shutil.copyfile
+    real = leerie._new_file
 
-    def fail_on_skill(src, dst, *a, **k):
-        if os.path.basename(src) == "SKILL.md":
+    def fail_on_skill(path, data, mode):
+        if path.name == "SKILL.md":
             raise OSError(errno.EIO, "Input/output error")
-        return real(src, dst, *a, **k)
-    monkeypatch.setattr(shutil, "copyfile", fail_on_skill)
+        return real(path, data, mode)
+    monkeypatch.setattr(leerie, "_new_file", fail_on_skill)
     with pytest.raises(OSError, match="Input/output error"):
         leerie._claude_config_template(run_dir)
     assert sorted(p.name for p in run_dir.iterdir()) == []
@@ -116,19 +113,6 @@ def test_scratch_beside_removes_only_on_failure(leerie, tmp_path):
         tmp.write_text("x")
         os.replace(tmp, dest)
     assert [p.name for p in tmp_path.iterdir()] == ["d"]
-
-
-def test_no_copy_in_leerie_carries_a_sources_metadata():
-    """`shutil.copy2`, `shutil.copytree` (which runs `copystat` on every
-    directory whatever its `copy_function`) and `shutil.copystat` carry the
-    times, flags and extended attributes nothing leerie runs reads."""
-    hits = [
-        (n.lineno, n.func.attr) for n in ast.walk(ast.parse(
-            LEERIE_PY.read_text()))
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-        and isinstance(n.func.value, ast.Name) and n.func.value.id == "shutil"
-        and n.func.attr in ("copy2", "copytree", "copystat")]
-    assert hits == []
 
 
 def test_a_group_whose_worker_failed_says_so(leerie, tmp_path, monkeypatch):

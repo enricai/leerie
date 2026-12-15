@@ -23,7 +23,9 @@ between argv and the try inert.
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import subprocess
 import sys
 
@@ -551,6 +553,80 @@ class TestSystemExit:
         # discovery script actually depends on.
         run_json = json.loads((run_dir / "run.json").read_text())
         assert run_json.get("finished_at") is not None
+
+
+def _locked(run_dir):
+    """Whether some process holds the run's lock."""
+    fd = os.open(run_dir, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+class TestTheEndRecordIsTheLastWrite:
+    @pytest.mark.parametrize("how,code", [
+        ("return", 0), ("die", 7), ("raise", 1)])
+    def test_nothing_of_the_run_is_left_when_its_end_is_recorded(
+            self, leerie, monkeypatch, repo, how, code):
+        """#1252: a run still removing its trees and package stores, its
+        lock held, had already recorded its end, so the launcher took it for
+        an ended run whose container would not exit and the next resume was
+        refused. The cleanup, the report and the removal of what the process
+        made for its own use each find no record; the record is written
+        after them, with the lock still held. Falsified: a record written in
+        `main()` (each step reads one); the release left to the
+        interpreter's exit (the store is still there when the record is
+        made); `_RUN_END_OWNER` holding the run directory instead of the
+        `State` (a clean exit drops the lock first)."""
+        seen: list[tuple] = []
+
+        async def body(args, caps, run_dir, st, *a, **kw):
+            store = leerie._stores_home(st.run_dir, leerie._repo_alias())
+            store.mkdir(parents=True, exist_ok=True)
+            seen.append(store)
+            if how == "die":
+                leerie.die("synthetic", code=code)
+            if how == "raise":
+                raise RuntimeError("synthetic")
+
+        def watch(name, at_run_dir):
+            real = getattr(leerie, name)
+
+            def spy(first, *a, **kw):
+                d = at_run_dir(first)
+                if seen:
+                    store = seen[0]
+                    seen.append((name, _record(d), _locked(d),
+                                 store.exists()))
+                return real(first, *a, **kw)
+            monkeypatch.setattr(leerie, name, spy)
+
+        def _record(d):
+            f = d / "orchestrator.exit_code"
+            return f.read_text() if f.exists() else None
+        watch("_cleanup_on_abnormal_exit", lambda st: st.run_dir)
+        watch("_record_run_report", lambda d: d)
+        watch("_release_run_dir", lambda d: d)
+        watch("_record_run_end", lambda d: d)
+        try:
+            _run_main(leerie, monkeypatch, repo, f"main-end-{how}",
+                      orchestrate_stub=body)
+        except RuntimeError:
+            assert how == "raise"
+        steps = ([] if how == "return" else ["_cleanup_on_abnormal_exit"]) + [
+            "_record_run_report", "_release_run_dir"]
+        assert [s[:3] for s in seen[1:]] == [
+            (n, None, True) for n in [*steps, "_record_run_end"]]
+        assert seen[-1] == ("_record_run_end", None, True, False)
+        run_dir = repo / ".leerie" / "runs" / f"main-end-{how}"
+        assert _record(run_dir) == f"{code}\n"
+        report = json.loads(
+            (run_dir / leerie.RUN_REPORT_NAME).read_text())
+        assert report["exit_code"] == code
 
 
 class TestUnhandledException:

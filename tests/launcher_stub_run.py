@@ -316,6 +316,8 @@ case "$1" in
     fi
     [ ! -f "$w/container.pid" ] || kill -KILL "$(< "$w/container.pid")" 2>/dev/null
     if c_get "${!#}"; then c_put "$C_NAME" "$C_ID" exited "$C_LB" "$C_IM"; fi
+    # A runtime that ends the container and never answers (STUB_KILL_HANG=1).
+    [ "${STUB_KILL_HANG:-}" != 1 ] || exec "__SLEEP__" 3600
     exit 0 ;;
   ps)
     [ "$ns" = leerie ] && [ -f "$cstore" ] || exit 0

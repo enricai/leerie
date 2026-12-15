@@ -1421,7 +1421,9 @@ def test_every_nerdctl_command_names_leeries_namespace():
     # 19: `leerie_export_take`'s load, tag and two removals of the export
     # name are `leerie_image_move`'s, on the namespace it is given ("$_to"):
     # four fewer (#928).
-    assert len(own) == 19, own
+    # 20: `_wait_run`'s kill of a container still up after its run recorded
+    # its end (#1252).
+    assert len(own) == 20, own
     # The run's quoted forms (macOS `script`) name it too.
     assert leerie.count(
         '_nerdctl_run_quoted="nerdctl --namespace $LEERIE_IMAGE_NS run"') == 2

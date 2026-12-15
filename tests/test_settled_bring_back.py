@@ -732,7 +732,6 @@ def test_held_back_then_released(host_run):
 # is not the run branch. A new one must be classified here.
 _UPDATE_REF_WRITERS = {
     "_refresh_run_repo_base": "the run repository's HEAD",
-    "_ref_less_clone": "a ref-less clone's own HEAD",
     "_reset_subtask_branch": "a subtask branch",
     "_rescue_integrator_work": "a create-only rescue ref",
     "_reintegrate_settled_head": "the subtask branch, forward only",

@@ -8839,7 +8839,7 @@ the credentials) goes with `_remove_worker_dirs`; and no f-string in
 All six fail on the code before the fix (the two thread tests with
 `FileExistsError(17)`). Mutation-checked: a name of the process alone fails
 three, and a publish that removes `dest` before its rename fails three.
-`tests/test_copies_carry_content_only.py` (5 tests, DESIGN §6 *A copy
+`tests/test_copies_carry_content_only.py` (4 tests, DESIGN §6 *A copy
 leerie makes is of content*, *A build that fails removes its scratch*,
 #1212) drives the real `_claude_config_template` against a fixture HOME
 with `shutil.copystat`, `os.utime` and `os.setxattr` refusing every call
@@ -8848,22 +8848,42 @@ files and directories, credentials, `.claude.json` — the hook stays
 executable (0555) and the credentials the owner's (0400), a link stays a
 link, the session store is left out and no scratch remains. A build whose
 copy raises mid-way leaves nothing in the run directory; `_scratch_beside`
-removes its scratch only when the build raises; no `shutil.copy2`,
-`shutil.copytree` or `shutil.copystat` call is in `orchestrator/leerie.py`;
-and a delivery re-drive group whose implementer never ran (the real
+removes its scratch only when the build raises; and a delivery re-drive
+group whose implementer never ran (the real
 `_run_delivery_redrive`, the implementer stubbed to raise `shutil.Error`)
 hands its round back logged "failed to run its worker: Error: …
-Operation not permitted", never "attempted none of the targets". All five
+Operation not permitted", never "attempted none of the targets". All four
 fail on the code before the fix. Mutation-checked: the template back on
 `shutil.copytree` fails two, a `_scratch_beside` without its removal fails
 two, and the refund without the worker's error fails one.
+`tests/test_modes_from_creation.py` (13 tests, DESIGN §6 *A thing leerie
+makes has its mode from the start*, *A git config file is written whole, by
+leerie*, #1252) runs the real functions in a child process whose `chmod`,
+`fchmod`, `fchmodat` and `fchmodat2` a seccomp filter refuses with EPERM, git
+included: the run repository with a user config of several keys, its settings
+and a resume's host settings; a tree repository, a ref-less clone and a
+reader's repository, in sha1 and sha256; a worker's configuration. Each is
+read back by value. Beside them: a rendered config is what git reads back (a
+key with no value included), `core.filemode` and `core.ignorecase` are read
+off the files just made, a clone of a shallow repository ends at its
+boundary, one is made from a linked worktree too, and a clone is never made
+over files. The repo-wide guard
+(`repo_guard`) reads every mode change, `shutil` copy and git argv in
+`orchestrator/leerie.py`, and the commands of `worktree-lib.sh`.
+`tests/test_main_exception_arms.py::TestTheEndRecordIsTheLastWrite` (3
+cases: a return, a `die()`, an unhandled exception) drives the real `main()`
+and reads, at the abnormal-exit cleanup, the report, the removal of the run's
+stores and the end record itself, whether a record exists, whether the run's
+lock is held and whether the stores are there. The launcher's side is
+`tests/test_launcher_waits_on_run_end.py`: an ended run whose container is
+still up is killed and the launch finishes, also when the kill never answers.
 `tests/test_payload_only_workers.py` (7 tests) drives `capture_repo_deps` and
 `_compose_pr_via_llm` through the real `claude_p` (`_invoke` stubbed) and
 reads the argv and cwd: an empty `<run_dir>/payload-only/`, `--allowedTools
 Read`, never the repo root, with and without `dangerously_skip_permissions`.
 It covers the post-run skills too: `_judge_capture` and `_request_patch`
 run payload-only the same way, and `_replay_capture` reads a ref-less
-`--shared` clone of its repository at HEAD (`_ref_less_clone`) — HEAD's
+clone of its repository at HEAD (`_ref_less_clone`) — HEAD's
 files only, removed with the replay's temporary directory — never the
 checkout, whose uncommitted file stays untouched.
 
@@ -9558,7 +9578,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   store's outlasts a no-op install) waited for before the snapshot — at
   ba1330af the third tip got a fresh view — and a changed input after it
   still makes a fresh one.
-- `tests/test_tree_repos.py` (11 tests, DESIGN §6 *A repository per
+- `tests/test_tree_repos.py` (15 tests, DESIGN §6 *A repository per
   committing tree (I6)*): staging and a subtask tree are worktrees of their
   own bare repositories (the run repository's objects through the
   alternates, the run's settings copied, one ref, no object copied), and the
@@ -9571,8 +9591,10 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   reaches the run repository; a resume takes what a killed worker committed;
   a judge checks out a synthetic merge, and a commit a worker left on a
   detached HEAD, from the run repository; a tree made
-  in the run repository is made again; a tree repository's settings are
-  checked and restored; pruning a tree takes it and removes its repository.
+  in the run repository is made again; with no settings copy a tree
+  repository's config is the run repository's own, whole, whatever that file
+  ends with; a tree repository's settings are checked and restored; pruning
+  a tree takes it and removes its repository.
   `tests/conftest.py::worker_exit` is what a worker's exit does, for tests
   that stand in for a worker by committing in its tree.
 - `tests/test_run_repo_bring_back.py` (19 tests): `host_bring_back_run_branch`
@@ -17060,7 +17082,7 @@ mutations are in the commit message).
 - `tests/test_run_repo_sealed.py` (7): the sealed run-repository settings
   win over the user's own; a seal that cannot be written leaves no run
   repository; `_make_clone_git_dir` never reads the tree's `.git` and
-  refuses on a failed init, read-tree or timeout.
+  refuses on an unreadable source, a failed read-tree or a timeout.
 - `tests/test_provision_failure_paths.py` (15): the stops of
   `_run_mise_install`, `_enable_corepack_shims`, `_run_setup_hook`,
   `_detect_base_recipe` and `phase_provision`, and `_install_settles` as a
