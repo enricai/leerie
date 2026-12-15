@@ -378,7 +378,8 @@ def test_workspace_init_writes_and_trusts_a_manifest(tmp_path: Path):
     assert rc == 1 and "already exists" in out, out
 
 
-# --- the run over several repositories (DESIGN §6 *N>1 before stages 4–5*)
+# --- the run over several repositories (DESIGN §6 *The workspace*, *N>1
+# delivery*)
 
 _TWO = ["--repo", "repo", "--repo", "api"]
 
@@ -387,16 +388,34 @@ def _env_values(argv: list[str]) -> list[str]:
     return [argv[i + 1] for i, t in enumerate(argv) if t == "-e"]
 
 
+def _with_origins(w: dict, *repos: Path) -> None:
+    """Give each repository a local bare `origin`, as a run that pushes needs:
+    a path, so it names no remote host whose `gh` login the launcher checks."""
+    for r in repos:
+        bare = w["world"] / f"{r.name}.origin.git"
+        _git(w["world"], "clone", "-q", "--bare", str(r), str(bare))
+        _git(r, "remote", "add", "origin", str(bare))
+
+
+_PUSHES_NEED_JQ = pytest.mark.skipif(
+    not HAS_JQ, reason="a run that pushes needs `jq` on the host")
+
+
 @pytest.mark.parametrize("named_by", ["flags", "manifest"])
-@pytest.mark.parametrize("tail", [["a task"], ["resume", "--push"]])
-def test_several_repositories_are_mounted_and_never_pushed(tmp_path: Path,
-                                                           tail, named_by):
+@pytest.mark.parametrize("tail, pushes", [
+    pytest.param(["a task"], True, marks=_PUSHES_NEED_JQ),
+    pytest.param(["resume", "--push"], True, marks=_PUSHES_NEED_JQ),
+    (["--no-push", "a task"], False)])
+def test_several_repositories_are_mounted_and_pushed_as_asked(
+        tmp_path: Path, tail, pushes, named_by):
     """Each repository read-only at `/work/<alias>`, the container in /work,
     the aliases named, no one repository named, the unnamed current directory
-    not mounted, and the run non-pushing whatever the command line says; the
-    same for two `--repo` flags and a two-repository manifest."""
+    not mounted; and the run pushes or not as the command line says, as a run
+    of one repository does (DESIGN §6 *N>1 delivery*); the same for two
+    `--repo` flags and a two-repository manifest."""
     w = make_world(tmp_path)
     repo, api = _two_repos(w)
+    _with_origins(w, repo, api)
     plain = w["world"] / "plain"
     plain.mkdir()
     if named_by == "flags":
@@ -421,8 +440,7 @@ def test_several_repositories_are_mounted_and_never_pushed(tmp_path: Path,
     assert "USER_REPO=api+repo" in env
     assert not [e for e in env if e.startswith(
         ("LEERIE_REPO_ALIAS=", "LEERIE_REPO_DIR="))]
-    assert "--no-push" in argv
-    assert "delivery of a run over more than one repository" in out
+    assert ("--no-push" in argv) is not pushes
 
 
 def test_a_reference_directory_still_mounts_at_several(tmp_path: Path):
@@ -444,7 +462,7 @@ def test_a_reference_directory_still_mounts_at_several(tmp_path: Path):
 def test_manifest_pr_bases_cross_unless_the_operator_names_one(
         tmp_path: Path, flag, crosses):
     w = make_world(tmp_path)
-    _two_repos(w)
+    _with_origins(w, *_two_repos(w))
     _manifest(w, '[repos.web]\npath = "repo"\npr_base = "develop"\n'
                  '[repos.api]\npath = "api"\n')
     rc, out = run_to_end(w, ["workspace", "trust"], cwd=w["world"])
@@ -452,23 +470,6 @@ def test_manifest_pr_bases_cross_unless_the_operator_names_one(
     rc, out = run_to_end(w, [*flag, "a task"], cwd=w["world"])
     assert rc == 0, out
     assert ("LEERIE_REPO_PR_BASES=web=develop" in run_argv(w)) is crosses
-
-
-@pytest.mark.parametrize("args, env, says", [
-    (["--runtime", "fly", "a task"], {}, "the fly runtime"),
-    (["--runtime=ec2", "a task"], {}, "the ec2 runtime"),
-    (["a task"], {"LEERIE_RUNTIME": "fly"}, "the fly runtime"),
-    (["chain", "a task"], {}, "leerie chain"),
-    (["re-seed", "r1"], {}, "leerie re-seed"),
-])
-def test_what_stage_5_delivers_dies_before_any_container(
-        tmp_path: Path, args, env, says):
-    w = make_world(tmp_path)
-    _two_repos(w)
-    rc, out = run_to_end(w, [*_TWO, *args], cwd=w["world"], env_extra=env)
-    assert rc == 1, out
-    assert says in out and "stage 5" in out
-    assert not (w["world"] / "nerdctl.calls").exists()
 
 
 @pytest.mark.parametrize("bad, says", [
@@ -519,18 +520,21 @@ def test_no_repositorys_leerie_toml_sets_a_run_level_knob_at_several(
     assert ("--skip-repo-map" in run_argv(w)) is applies
 
 
-@pytest.mark.parametrize("repos", [["--repo", "repo"], _TWO])
+@pytest.mark.parametrize("repos", [
+    ["--repo", "repo"], pytest.param(_TWO, marks=_PUSHES_NEED_JQ)])
 def test_no_repositorys_leerie_toml_is_read_for_no_push_at_several(
         tmp_path: Path, repos):
     """A value that stops a run of that repository alone as unreadable is
-    never read among several, which are not pushed whatever it says."""
+    never read among several: a run-level knob comes from flags and the
+    environment there (DESIGN §6 *The workspace*), so the run pushes."""
     w = make_world(tmp_path)
-    repo, _ = _two_repos(w)
+    repo, api = _two_repos(w)
+    _with_origins(w, repo, api)
     (repo / "leerie.toml").write_text("no_push = maybe\n")
     rc, out = run_to_end(w, [*repos, "a task"], cwd=w["world"])
     if repos == _TWO:
         assert rc == 0, out
-        assert "--no-push" in run_argv(w)
+        assert "--no-push" not in run_argv(w)
     else:
         assert rc == 1, out
         assert "is not a boolean" in out
@@ -647,11 +651,17 @@ def test_prune_reaps_a_run_of_several_in_every_repository(tmp_path: Path):
 def test_finalize_brings_back_a_run_of_several(tmp_path: Path):
     w = make_world(tmp_path)
     run_dir, users = _seeded_run(w)
+    before = json.loads((run_dir / "run.json").read_text())
     rc, out = _verb(w, ["finalize", _RUN])
     assert rc == 0, out
-    assert "stage 4" in out
+    tips = {alias: _git(run_dir / f"repo.{alias}", "rev-parse",
+                        f"refs/heads/leerie/runs/{_RUN}") for alias in users}
     for alias, user in users.items():
         assert _git(user, "rev-parse", f"refs/heads/leerie/runs/{_RUN}") == \
-            _git(run_dir / f"repo.{alias}", "rev-parse",
-                 f"refs/heads/leerie/runs/{_RUN}")
+            tips[alias]
+    # The run records `no_push`: each branch is brought back and nothing is
+    # pushed or opened — run.json gains only what was brought back.
+    after = json.loads((run_dir / "run.json").read_text())
+    assert after.pop("brought_back") == tips
+    assert after == before
     assert run_argv(w) == []
