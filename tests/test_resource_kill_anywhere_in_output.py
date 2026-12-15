@@ -155,22 +155,28 @@ def test_a_held_out_run_killed_before_a_long_tail_is_no_verdict(
 
 # ---- the held-out parse probe: `_acceptance_parse_probe_run` ----------------
 
-@pytest.mark.parametrize("body,reason", [
-    (KILL_THEN_TAIL, "the test command was killed by the container's limits"),
-    (PLAIN_RED, "failed before reaching the parse check"),
+@pytest.mark.parametrize("body,killed,reason", [
+    (KILL_THEN_TAIL, True,
+     "the test command was killed by the container's limits"),
+    (PLAIN_RED, False, "failed before reaching the parse check"),
 ], ids=["kill-then-tail", "no-kill"])
 def test_a_parse_probe_killed_before_a_long_tail_says_it_was_killed(
-        leerie, tmp_path, body, reason):
-    """The command never reaches the probe's body (it exits first), so the
-    verdict is None either way; the REASON is what says why, and a kill
-    followed by a long tail must still read as the container's limits."""
+        leerie, tmp_path, body, killed, reason):
+    """The command never reaches the probe's body (it exits first). A kill,
+    a long tail after it or not, is a check that was not made, so it raises
+    (the set is unmeasured); the project's own failure is the verdict None."""
     repo, head = _repo(tmp_path)
     (repo / ".leerie" / "config.toml").write_text(
         f'test_scoped = "{body}; ' + '{test_files}"\n')
     st = _acc_st(leerie, tmp_path, repo, head)
     (repo / "test_probe_me.py").write_text("x = 1\n")
-    got, why = asyncio.run(leerie._acceptance_parse_probe(
+    probe = leerie._acceptance_parse_probe(
         st, _caps(leerie, 1), str(repo), "test_probe_me.py",
-        ["test_probe_me.py"], st.run_dir / "logs" / "p.log", "p"))
+        ["test_probe_me.py"], st.run_dir / "logs" / "p.log", "p")
+    if killed:
+        with pytest.raises(leerie.WorkerError, match=reason):
+            asyncio.run(probe)
+        return
+    got, why = asyncio.run(probe)
     assert got is None
     assert reason in why

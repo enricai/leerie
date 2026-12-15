@@ -1481,32 +1481,41 @@ _SKIPS_EVERYTHING = (
     "        item.add_marker(pytest.mark.skip(reason='x'))\n")
 
 
-@pytest.mark.parametrize("conftest,template,want_reason", [
+@pytest.mark.parametrize("conftest,want_reason", [
     # The check passed ("ok"), then a teardown failed the run.
-    (_PASSING_THEN_TEARDOWN_FAILS, None, "passed but the test run failed"),
+    (_PASSING_THEN_TEARDOWN_FAILS, "passed but the test run failed"),
     # Exit 0, but the probe's body never ran.
-    (_SKIPS_EVERYTHING, None, "collected or selected no test"),
-    # The runner does not exist.
-    ("", "no-such-runner-xyz {test_files}", "could not be run (exit 127)"),
+    (_SKIPS_EVERYTHING, "collected or selected no test"),
 ])
 def test_a_probe_failure_that_is_not_about_parsing_says_what_it_was(
-        leerie, tmp_path, conftest, template, want_reason):
+        leerie, tmp_path, conftest, want_reason):
     """Post-merge review of 5f22a2e: a teardown error after the body read as
-    "does not parse"; a probe skipped by the repo read as True; exit 127
-    blamed a conftest."""
+    "does not parse"; a probe skipped by the repo read as True."""
     repo, head = _repo(tmp_path)
-    if template:
-        (repo / ".leerie" / "config.toml").write_text(
-            f'test_scoped = "{template}"\n')
     st = _st(leerie, tmp_path, repo, head)
     (repo / "acc").mkdir()
-    if conftest:
-        (repo / "acc" / "conftest.py").write_text(conftest)
+    (repo / "acc" / "conftest.py").write_text(conftest)
     (repo / "acc" / "test_defect_mul.py").write_text(_IMPORT_DEFECT)
     got, why = asyncio.run(leerie._acceptance_parse_probe(
         st, _caps(leerie, 1), str(repo), "acc/test_defect_mul.py",
         ["acc/test_defect_mul.py"], st.run_dir / "logs" / "p.log", "p"))
     assert got is None and want_reason in why
+
+
+def test_a_probe_whose_runner_does_not_exist_was_not_made(leerie, tmp_path):
+    """Exit 127 blames no conftest, and says nothing of the declaration: the
+    check raises, so the set is unmeasured (#1281)."""
+    repo, head = _repo(tmp_path)
+    (repo / ".leerie" / "config.toml").write_text(
+        'test_scoped = "no-such-runner-xyz {test_files}"\n')
+    st = _st(leerie, tmp_path, repo, head)
+    (repo / "acc").mkdir()
+    (repo / "acc" / "test_defect_mul.py").write_text(_IMPORT_DEFECT)
+    with pytest.raises(leerie.WorkerError,
+                       match=r"could not be run \(exit 127\)"):
+        asyncio.run(leerie._acceptance_parse_probe(
+            st, _caps(leerie, 1), str(repo), "acc/test_defect_mul.py",
+            ["acc/test_defect_mul.py"], st.run_dir / "logs" / "p.log", "p"))
 
 
 def test_the_parse_probe_never_touches_its_marker_on_disk(leerie, tmp_path):

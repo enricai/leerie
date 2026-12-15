@@ -572,7 +572,7 @@ def test_a_transient_build_failure_is_rebuilt_to_a_valid_set(
 
 def test_a_failure_mid_validation_leaves_only_the_kept_tree(
         leerie, tmp_path, monkeypatch):
-    """A validation run that raises loses only this set: the writer's
+    """A validation run that raises leaves only this set unmeasured: the writer's
     checkout and leerie's copy of the files are removed, and the validity
     tree — which no run wrote — is kept for the run's other sets."""
     repo, head = _repo(tmp_path)
@@ -590,7 +590,8 @@ def test_a_failure_mid_validation_leaves_only_the_kept_tree(
     s = asyncio.run(leerie._write_acceptance_set(
         1, st.data["task"], st, _caps(leerie, 1), MODELS, EFFORTS, head))
     assert s["valid"] is False
-    assert s["reason"] == "RuntimeError: runner exploded"
+    assert s["infrastructure"] == "RuntimeError: runner exploded"
+    assert "reason" not in s
     view = _validity(leerie, st, head)
     assert seen == [str(view)]
     assert view.is_dir()

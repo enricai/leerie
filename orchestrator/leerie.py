@@ -10312,7 +10312,8 @@ def _pr_advisory(state: dict) -> list[str]:
     acc = state.get("acceptance")
     gate = acc.get("gate") if isinstance(acc, dict) else None
     final = gate.get("final") if isinstance(gate, dict) else None
-    why = {"budget_exhausted": "the confirm budget ran out"}
+    why = {"budget_exhausted": "the confirm budget ran out",
+           "no_runner_verdict": "a rerun gave no verdict"}
     # Every repository's gate verdict; at several, a set is named with its
     # repository, whose indices are its own.
     finals = [(alias, r) for alias, holder in _acceptance_holders(state)
@@ -27971,10 +27972,10 @@ class WorktreeSetupError(WorkerError):
 
 
 class AcceptanceTreeError(WorkerError):
-    """`_acceptance_tree` could not build its measuring tree (worktree add or
-    dependency install failed on every bounded attempt). Infrastructure, not
-    a verdict about the held-out set: the message carries the add's
-    returncode/stderr or the install's failure reason."""
+    """A tree a held-out set is written or measured in could not be built
+    (its checkout or dependency install failed on every bounded attempt).
+    Infrastructure, not a verdict about the held-out set: the message
+    carries the add's returncode/stderr or the install's failure reason."""
 
 
 class PidExhaustedError(WorkerError):
@@ -77671,7 +77672,8 @@ def _acceptance_is_cache_path(rel: str) -> bool:
 # all — pytest: 2 collection error, 3 internal error, 4 usage error (a
 # conftest that fails to import), 5 no tests collected. Each is ambiguous:
 # the test file may be broken (a writer bug) or the code under test may be
-# (evidence). So they are applied only when VALIDATING a set on the base,
+# (evidence). So they are applied only when the runner could not be asked
+# for a report, and only when VALIDATING a set on the base,
 # where a file that ran no test is discarded (fail-open: the gate then has
 # less to check); never when evaluating a fix, where a file that already
 # ran on the base and now cannot is the fix's doing.
@@ -78934,13 +78936,17 @@ async def _acceptance_parse_probe(st: "State", caps: dict, tree: str,
       True  — exit 0 and the marker reads "ok";
       False — the marker reads "ran": a target did not compile;
       None  — anything else, which says nothing about parsing: the body
-              never ran (no command for the probe's name, a shell that cannot
-              run it, fork exhaustion, a runner that collected nothing or
-              skipped the probe, a conftest, plugin or package import that
-              failed first — say a conftest importing the very entry point
-              an import defect lacks, a timeout or another error), or it
+              never ran (no command for the probe's name, a runner that
+              collected nothing or skipped the probe, a conftest, plugin or
+              package import that failed first — say a conftest importing
+              the very entry point an import defect lacks), or it
               passed and the run failed afterwards (a teardown error, a
               coverage threshold).
+    A check that could not be made raises: a shell that cannot run the
+    command, a kill by the container's limits, a timeout, any error of
+    leerie's own. It says nothing of the declaration, so the set is
+    unmeasured (DESIGN §8 *A set is valid or discarded only on what was
+    observed of it*).
     Returned with a short reason for the log. Short of True, the
     declaration is not honoured. `place`: the writer's files, placed in the
     probe's sandbox beside it (`HeldOutSandbox.place`), as the file's own
@@ -78958,6 +78964,8 @@ async def _acceptance_parse_probe(st: "State", caps: dict, tree: str,
         return await _acceptance_parse_probe_run(
             st, caps, tree, test_rel, targets, log_path, label, probe,
             Path(src), place)
+    except HeldOutPathTaken:
+        return None, "the tree already has a path the writer's files take"
     finally:
         with contextlib.suppress(OSError):
             os.unlink(src)
@@ -78990,38 +78998,36 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
         f"{label}-probe-{hashlib.sha256(test_rel.encode()).hexdigest()[:12]}")
     got = bytearray()
     kill_lines: list[str] = []
-    try:
-        src.write_text(_PARSE_PROBE_SOURCE.format(
-            targets=[str(Path(tree) / t) for t in targets],
-            marker=str(marker)))
-        # It runs beside a held-out file, as that file's run does
-        # (`_run_acceptance_file`): alone, in a sandbox.
-        # In a cgroup of its own, as the file's run (DESIGN §9 *A kill is
-        # read from the cgroup's kill counters*).
-        async with _held_out_section(st):
-            with _command_purpose("held_out_parse_probe"):
-                ran = await _run_contained(
-                    argv, grants=grants, cwd=str(tree),
-                    name=_CGROUP_NAME_UNSAFE_RE.sub(
-                        "-", f"probe-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
-                    run_id=st.run_id, memory_max_bytes=0, pids_max=0,
-                    timeout=float(caps.get("worker_timeout_sec",
-                                           DEFAULT_CAPS["worker_timeout_sec"])),
-                    log_path=log_path, label=f"{label}-parse-probe: {cmd}",
-                    verbosity="quiet",
-                    sandbox=HeldOutSandbox(view=str(tree),
-                                           place=(*place, (str(src), probe)),
-                                           report=str(marker)),
-                    report_into=got, kill_lines=kill_lines,
-                    # The test runner in the test command's CI environment
-                    # (DESIGN §9 *An axis command runs in the environment its
-                    # merge check declares*).
-                    env=_with_ci_env(None, _ci_axis_env(st, "tests")))
-        if ran["timed_out"]:
-            raise subprocess.TimeoutExpired(cmd, 0)
-        rc, out = int(ran["rc"]), ran["tail"]
-    except Exception as e:
-        return None, f"the parse check could not run ({type(e).__name__})"
+    src.write_text(_PARSE_PROBE_SOURCE.format(
+        targets=[str(Path(tree) / t) for t in targets],
+        marker=str(marker)))
+    # It runs beside a held-out file, as that file's run does
+    # (`_run_acceptance_file`): alone, in a sandbox.
+    # In a cgroup of its own, as the file's run (DESIGN §9 *A kill is
+    # read from the cgroup's kill counters*).
+    timeout = float(caps.get("worker_timeout_sec",
+                             DEFAULT_CAPS["worker_timeout_sec"]))
+    async with _held_out_section(st):
+        with _command_purpose("held_out_parse_probe"):
+            ran = await _run_contained(
+                argv, grants=grants, cwd=str(tree),
+                name=_CGROUP_NAME_UNSAFE_RE.sub(
+                    "-", f"probe-{label}")[:40] + f"-{uuid.uuid4().hex[:8]}",
+                run_id=st.run_id, memory_max_bytes=0, pids_max=0,
+                timeout=timeout,
+                log_path=log_path, label=f"{label}-parse-probe: {cmd}",
+                verbosity="quiet",
+                sandbox=HeldOutSandbox(view=str(tree),
+                                       place=(*place, (str(src), probe)),
+                                       report=str(marker)),
+                report_into=got, kill_lines=kill_lines,
+                # The test runner in the test command's CI environment
+                # (DESIGN §9 *An axis command runs in the environment its
+                # merge check declares*).
+                env=_with_ci_env(None, _ci_axis_env(st, "tests")))
+    if ran["timed_out"]:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    rc, out = int(ran["rc"]), ran["tail"]
     state = bytes(got).decode(errors="replace")
     if state == "ok":
         if rc == 0:
@@ -79033,11 +79039,12 @@ async def _acceptance_parse_probe_run(st: "State", caps: dict, tree: str,
         return False, ("it or another Python file the writer wrote does not "
                        "parse under the project's interpreter")
     if rc in (126, 127):
-        return None, f"the test command could not be run (exit {rc})"
+        raise WorkerError(f"the test command could not be run (exit {rc})")
     # The kill anywhere in the output, not only in its tail (DESIGN §9 *A
     # kill is no verdict wherever the output reports it*).
     if rc != 0 and _resource_killed(ran, "\n".join([*kill_lines, out or ""])):
-        return None, "the test command was killed by the container's limits"
+        raise WorkerError("the test command was killed by the container's "
+                          "limits")
     runner = _acceptance_runner(cmd, _RUNNER_NOTHING_COLLECTED_EXIT, [probe])
     if rc == 0 or (runner and rc == _RUNNER_NOTHING_COLLECTED_EXIT[runner]):
         return None, (f"the test command collected or selected no test "
@@ -79253,10 +79260,15 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
                                suite: dict | None = None
                                ) -> bool | None:
     """Exit-code verdict for one acceptance file in `tree`: True passed,
-    False failed, None not measurable (no command, the shell could not run
-    it — exit 126/127 — or the container's limits killed it).
+    False failed, None no verdict.
 
-    Only when `validating` (on the base, by the writer): the runner is asked
+    Only when `validating` (on the base, by the writer): a None that is not
+    the file's own doing says why in `observed["unmeasured"]` — the run
+    raised, the shell could not run the command (exit 126/127), the
+    container's limits killed it, or the runner was asked for its report and
+    wrote none a reader can use. Its exit code then says the command failed,
+    not that a test did (DESIGN §8 *A set is valid or discarded only on what
+    was observed of it*). The runner is asked
     for a structured report (`_acceptance_report_spec`) and the verdict is
     PER CASE — False when any case failed (its IDs in
     `observed["failing_cases"]`), True when none did, whatever the exit code
@@ -79265,11 +79277,13 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     writer declared its defect an import failure (`failure_mode="import"`,
     passed only once `_acceptance_parse_probe` has shown the file and its
     helpers parse), when not loading IS the defect showing.
-    Without a report, a runner's ran-no-test exit (`_RUNNER_NO_VERDICT_EXITS`)
-    is no verdict.
+    The exit code decides only where the runner cannot be asked for a report;
+    its ran-no-test exit (`_RUNNER_NO_VERDICT_EXITS`) is then no verdict.
 
     `cases_out` (evaluation, never validation): the runner is asked for the
-    same report, the verdict stays the exit code, and the IDs of the cases
+    same report, the verdict stays the exit code — except that a clean exit
+    whose report shows no case that ran is no verdict, never a pass (DESIGN
+    §8 *Held-out acceptance tests*) — and the IDs of the cases
     the report shows failing go to `cases_out["failing_cases"]` — what
     has-work decides per case on (DESIGN §8 *A task that points at a report
     is bounded by the report's own scenarios*). No readable report, or one
@@ -79318,6 +79332,10 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
         f"{label}-{hashlib.sha256(rel.encode()).hexdigest()[:12]}")
     got_report = bytearray()
     kill_lines: list[str] = []
+
+    def _unmeasured(why: str) -> None:
+        if observed is not None:
+            observed["unmeasured"] = why
     if validating or cases_out is not None:
         spec = _acceptance_report_spec(
             cmd, report, [rel],
@@ -79364,8 +79382,11 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
                     log_path=log_path, label=f"{label}-tests: {run_cmd}",
                     verbosity="quiet", sandbox=sandbox, report_into=got_report,
                     kill_lines=kill_lines)
-        except Exception:
+        except HeldOutPathTaken:
+            # The tree has a path the file needs: the file's own doing.
             return None
+        except Exception as e:
+            return _unmeasured(f"{type(e).__name__}: {_brief_worker_exc(e)}")
     if ran["timed_out"]:
         # A timeout is a resource signature: the run is failing but
         # names no case evidence (DESIGN §8 *Delivery re-drive* rule 4).
@@ -79376,14 +79397,16 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     rc, tail = int(ran["rc"]), ran["tail"]
     # Without counters, the kill anywhere in the output, not only in its
     # tail (DESIGN §9 *A kill is no verdict wherever the output reports it*).
-    if rc in (126, 127) or (rc != 0 and _resource_killed(
-            ran, "\n".join([*kill_lines, tail or ""]))):
-        return None
+    if rc in (126, 127):
+        return _unmeasured(f"the test command could not be run (exit {rc})")
+    if rc != 0 and _resource_killed(
+            ran, "\n".join([*kill_lines, tail or ""])):
+        return _unmeasured("the test command was killed by the container's "
+                           "limits")
+    got = (_parse_runner_report(spec[2], bytes(got_report) or None, str(tree))
+           if spec is not None else None)
     if not validating:
         if cases_out is not None:
-            got = (_parse_runner_report(spec[2], bytes(got_report) or None,
-                                        str(tree))
-                   if spec is not None else None)
             if got is None and _rc_is_resource_signal(rc):
                 # Killed (an OOM kill, a signal) before writing a report.
                 cases_out["resource"] = True
@@ -79405,19 +79428,22 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
                 cases_out["passing_cases"] = sorted(
                     cid for cid, status in (got.get("cases") or {}).items()
                     if status == "passed")
+        if rc == 0 and spec is not None and not (got and got["executed"]):
+            # No case of the set ran: nothing passed.
+            return None
         return rc == 0
-    parsed = (_parse_runner_report(spec[2], bytes(got_report) or None,
-                                   str(tree))
-              if spec else None)
     # `ran_nothing`: the runner itself says this file does not load or holds
-    # no test, unlike every other None here, which is the environment's.
-    if parsed is None:
+    # no test, unlike an `unmeasured` None, which says nothing of the file.
+    if got is None:
+        if spec is not None:
+            return _unmeasured("the test runner was asked for its per-case "
+                               f"report and wrote none (exit {rc})")
         if rc in _acceptance_no_verdict_exits(cmd, [rel]):
             if observed is not None:
                 observed["ran_nothing"] = True
             return None
         return rc == 0
-    if parsed["collection_error"]:
+    if got["collection_error"]:
         if observed is not None:
             observed["ran_nothing"] = True
         if failure_mode == "import":
@@ -79427,21 +79453,21 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
                 observed["load_failure"] = True
             return False
         return None
-    if parsed["executed"] == 0:
+    if got["executed"] == 0:
         if observed is not None:
             observed["ran_nothing"] = True
         return None
     # Per case (DESIGN §8): the report's own case statuses are the verdict,
     # not the exit code — a coverage threshold or a teardown error turns the
     # exit red with every case passing, and that file did not fail.
-    failing = [cid for cid, status in (parsed.get("cases") or {}).items()
+    failing = [cid for cid, status in (got.get("cases") or {}).items()
                if status == "failed"]
     if observed is not None:
         observed["failing_cases"] = failing[:20]
         observed["failure_messages"] = {
-            cid: m for cid, m in (parsed.get("messages") or {}).items()
+            cid: m for cid, m in (got.get("messages") or {}).items()
             if cid in failing[:20]}
-        observed["case_status"] = dict(parsed.get("cases") or {})
+        observed["case_status"] = dict(got.get("cases") or {})
     return not failing
 
 
@@ -79450,8 +79476,11 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
                                 base: str, *, rewrite_of: dict | None = None,
                                 note: str = "", attempt: int = 1) -> dict:
     """One acceptance_writer in a disposable checkout of `base` (the run's
-    own start, `_acceptance_writer_checkout`); returns the validated set
-    (`valid` False when nothing discriminates). `declared_defect` says
+    own start, `_acceptance_writer_checkout`); returns the validated set:
+    `valid`, or not with either `reason` (a discard, for what was observed
+    of the set) or `infrastructure` (unmeasured: whatever else stopped it,
+    DESIGN §8 *A set is valid or discarded only on what was observed of
+    it*). `declared_defect` says
     whether the writer declared any defect file at all.
 
     With `rewrite_of`, this is the set's one rewrite (DESIGN §8 *A set that
@@ -79476,9 +79505,8 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
 
     async def _view() -> Path | None:
         if not made_view:
-            # A failed build is NOT memoised and not read as a verdict: it
-            # propagates (as `AcceptanceTreeError`) to the writer's
-            # infrastructure arm, and the own-start retry builds again.
+            # A failed build is NOT memoised: it propagates to the writer's
+            # one `except`, and the own-start retry builds again.
             try:
                 made_view.append(await _validity_tree(st, caps, base))
             except AcceptanceTreeError as ex:
@@ -79517,10 +79545,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         error, _n = await _tree_build_with_backoff(
             caps, f"acceptance writer checkout {name}", _build)
         if error:
-            # A tree that could not be built is a measurement failure, not
-            # a verdict: unmeasured, never a discard.
-            out["infrastructure"] = error
-            return out
+            raise AcceptanceTreeError(error)
         # The writer is promised a database only when one comes up here,
         # and its session then requires its own (`claude_p(db_required=)`):
         # the REAL DATABASE section never follows the repository's shape
@@ -79555,8 +79580,7 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         # output) is never the writer's file.
         pre = await _off_loop(_untracked_listing, wt, which="all")
         if pre is None:
-            out["reason"] = "could not read the writer's worktree status"
-            return out
+            raise WorkerError("could not read the writer's worktree status")
         pre_untracked = set(pre)
         if rewrite_of is not None:
             # Back where the writer wrote them — after `pre`, so they are
@@ -79665,17 +79689,11 @@ async def _write_acceptance_set(k: int, task: str, st: "State", caps: dict,
         got.pop("no_defect_fails", None)
         out.update(got)
         return out
-    except (AcceptanceTreeError, subprocess.TimeoutExpired) as e:
-        # Infrastructure, not a verdict on the set: typed, never `reason`
-        # (so never a discard or `fixed_on_head_by_execution`).
-        out["infrastructure"] = _brief_worker_exc(e)
-        return out
-    except WorkerError as e:
-        out["reason"] = _brief_worker_exc(e)
-        return out
     except Exception as e:
-        # One writer's failure must not lose the other sets.
-        out["reason"] = f"{type(e).__name__}: {e}"[:200]
+        # Every verdict on the set returned above, so whatever raised says
+        # nothing of it: unmeasured, never a discard. One writer's failure
+        # must not lose the other sets either.
+        out["infrastructure"] = f"{type(e).__name__}: {_brief_worker_exc(e)}"
         return out
     finally:
         await _off_loop(_rmtree_owned,
@@ -79724,7 +79742,8 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     cases, modes, base_failing_cases}`. Valid only with at least one
     discriminating defect file and at least one passing control file; a
     pass with no defect file left in `declared` returns `no defect file
-    declared` before any tree is made or file runs. When
+    declared` before any tree is made or file runs. Raises when the set
+    could not be measured. When
     no defect file still declared fails, no declared defect file went
     unread and no support file was missing, `no_defect_fails` carries the per-case statuses of every
     defect file that ran and passed, in any pass (the writer's one retry
@@ -79751,8 +79770,7 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
     post = await _off_loop(_untracked_listing, wt, which="all")
     visible = await _off_loop(_untracked_listing, wt)
     if porcelain.returncode != 0 or post is None or visible is None:
-        out["reason"] = "could not read the writer's worktree status"
-        return out
+        raise WorkerError("could not read the writer's worktree status")
     for entry in porcelain.stdout.split("\0"):
         if len(entry) >= 4:
             out["reason"] = f"writer modified a tracked file: {entry[3:]}"
@@ -79943,9 +79961,12 @@ async def _collect_acceptance_set(k: int, st: "State", caps: dict, wt: Path,
                 if verdict is not None:
                     measured[rkey] = (verdict, copy.deepcopy(observed))
             if verdict is None:
-                # Not measurable (no test command for this file, the runner
-                # is missing, or it ran no test) — never mistaken for pass
-                # or fail.
+                if observed.get("unmeasured") and not missing:
+                    # The run says nothing of the file.
+                    raise WorkerError(f"{rel} was not measured on the "
+                                      f"validity base: {observed['unmeasured']}")
+                # Observed of the file: no test command takes it, the task
+                # forbids its run, or it ran no test.
                 return _invalid(f"could not run {rel} on the validity base")
             if f.get("kind") == "defect":
                 # Must FAIL on the unfixed tree, or it cannot discriminate.
@@ -80348,8 +80369,8 @@ async def _acceptance_write_indices(task: str, st: "State", caps: dict,
     results = sorted([*(copy.deepcopy(r) for r in kept.values()), *new],
                      key=lambda r: int(r["index"]))
     sets = [r for r in results if r.get("valid")]
-    # A set whose measuring tree could not be built was never measured: it
-    # is neither valid nor a discard.
+    # A set something other than itself stopped was never measured: it is
+    # neither valid nor a discard.
     unmeasured = [{"index": r["index"], "error": str(r["infrastructure"])}
                   for r in results
                   if not r.get("valid") and r.get("infrastructure")]
@@ -80393,7 +80414,7 @@ async def _acceptance_measure_unmeasured(task: str, st: "State", caps: dict,
     the saved record left unmeasured (DESIGN §8 *An unmeasured held-out set
     is unfinished work, and resume measures it*), and save the record:
     a set that validates joins `sets`, one discarded by its own verdict
-    joins `discarded`, one whose tree still cannot be built stays in
+    joins `discarded`, one that still could not be measured stays in
     `unmeasured` with its new error. Nothing else of the record changes —
     a set already measured is never re-written or re-validated, and the
     settled bar taken at the own start stands (one that holds withdraws the
@@ -81708,7 +81729,9 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
     file was credited from earlier measurements of the same inputs, a
     credited round counting in `repeats_run`): `incomplete` when the
     budget left files pending after fewer than the required rounds
-    (`reason: budget_exhausted`) — so a set never rerun is never read as one rerun clean; `disabled` (and
+    (`reason: budget_exhausted`), or a rerun of one gave no verdict, whose
+    round is not counted as run (`reason: no_runner_verdict`) — so a set
+    never rerun is never read as one rerun clean; `disabled` (and
     `reason: disabled`, never incomplete) when the operator set the repeats
     to 0 (DESIGN §8 *A held case that fails again*, rule 2). `place`: the
     set's files, placed in each rerun's sandbox (`_run_acceptance_file`);
@@ -81740,6 +81763,8 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
                   if rel in keys else 0) for rel in rels}
     out["kept_runs"] = {rel: n for rel, n in done.items() if n}
     pending = [rel for rel in rels if done[rel] < reps]
+    # The rounds whose rerun gave no verdict, by pending file: not run.
+    lost: dict[str, set[int]] = {}
     out["repeats_run"] = min(done[rel] for rel in pending) if pending else reps
     if not pending:
         return out
@@ -81772,17 +81797,22 @@ async def _acceptance_discover(st: "State", caps: dict, wt: Path,
                     # the round is not one run.
                     out["budget_exhausted"] = True
                     break
-                if v is False and note(rel, obs):
+                if v is None:
+                    lost.setdefault(rel, set()).add(i)
+                elif v is False and note(rel, obs):
                     pending.remove(rel)
+                    lost.pop(rel, None)
                     out["found"].append(rel)
                 elif v is True and not obs.get("resource") and rel in keys:
                     _keep_acceptance_discovery_run(st, keys[rel])
             if out["budget_exhausted"]:
                 # A round the budget cut short is not a round run.
                 break
-            out["repeats_run"] = i + 1
-        if out["budget_exhausted"] and pending:
-            out.update(incomplete=True, reason="budget_exhausted")
+            out["repeats_run"] = i + 1 - len(set().union(*lost.values()))
+        if pending and (out["budget_exhausted"] or lost):
+            out.update(incomplete=True, reason=(
+                "budget_exhausted" if out["budget_exhausted"]
+                else "no_runner_verdict"))
     if out["found"]:
         log(f"  acceptance {label} set {index}: discovery found a held case "
             f"failing in {len(out['found'])} file(s) after "
@@ -81813,7 +81843,8 @@ ACCEPTANCE_UNMEASURED_WHY: dict[str, str] = {
                         "worktree",
     "path_in_use": "not run: the tree already has a file at that path",
     "no_runner_verdict": "the runner gave no verdict (no command, it could "
-                         "not start, or the task forbids it)",
+                         "not start, the task forbids it, or it exited clean "
+                         "without showing that a test ran)",
     "timed_out": "timed out on its first run and confirm_budget_sec cut "
                  "every rerun — a test the change made hang looks exactly "
                  "like this",
@@ -83071,8 +83102,10 @@ async def _acceptance_rewrite_set(k: int, task: str, st: "State", caps: dict,
     res = await _write_acceptance_set(k, task, st, caps, models, efforts,
                                       base, rewrite_of=set_, note=note)
     if not res.get("declared_defect"):
-        log(f"  acceptance set {k}: the rewrite declared no defect file — "
-            "asking once more")
+        log(f"  acceptance set {k}: the rewrite "
+            + (f"was not measured ({res['infrastructure']})"
+               if res.get("infrastructure") else "declared no defect file")
+            + " — asking once more")
         res = await _write_acceptance_set(k, task, st, caps, models, efforts,
                                           base, rewrite_of=set_, note=note,
                                           attempt=2)
@@ -83376,7 +83409,8 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                     broken = bool(again["findings"])
             else:
                 rw["outcome"] = "kept_original"
-                rw["reason"] = str(new.get("reason") or "")[:200]
+                rw["reason"] = str(new.get("reason")
+                                   or new.get("infrastructure") or "")[:200]
                 res = results[idx]
                 broken = bool(audit["findings"])
             if broken:

@@ -7261,8 +7261,9 @@ wrote itself (DESIGN §8 *Held-out acceptance tests*).
 a real git repo with a real pytest `test_scoped` command; only `claude_p` is
 stubbed, and the stubs write files the way the workers would.
 
-- **Validity by exit code.** A file the test command cannot run (not test-shaped,
-  runner missing) discards the set with an honest "could not run" reason. A
+- **Validity.** A file no test command takes (not test-shaped) discards the set
+  with an honest "could not run" reason; a missing runner leaves it unmeasured
+  (*A set is valid or discarded only on what was observed of it*, below). A
   defect file that passes on the validity base is
   dropped (it cannot discriminate); a failing control discards the set; a set
   with no discriminating defect file is discarded; kept files land under
@@ -7349,7 +7350,7 @@ tests; see below.)
 - **One writer cannot sink the rest**
   (`test_absolute_path_is_rejected_and_one_writer_cannot_sink_the_rest`):
   absolute and `..` paths are rejected, and any per-writer exception only
-  discards that set.
+  leaves that set unmeasured.
 - **Disputed at most once, really** (the rule as of this round; since
   2026-10-06 an unacted dispute is re-raised once —
   `test_a_second_failing_run_accepts_no_work`
@@ -13945,6 +13946,24 @@ runs it and cannot write the directory; and the image makes
 `tests/test_ec2_bake.py::test_bytecode_dir_is_made_leerie_owned_beside_the_image_copy`
 pins the EC2 bake making it leerie-owned, beside the `/opt/leerie-image` copy.
 
+## A set is valid or discarded only on what was observed of it
+
+`tests/test_heldout_unmeasured_is_no_result.py` (#1281) writes and validates a
+set over real git and real pytest, breaking one thing per test. The measurement
+directory goes under the run: the set is listed unmeasured with the error, and
+the resume's `_acceptance_measure_unmeasured` measures it valid. A run whose
+report does not come back (red and green), exit 127, a kill, a writer that
+raised, a worktree status git could not read (both reads) and a parse check that
+raised or timed out each leave `infrastructure` and no `reason`. Four controls
+hold the other side: a file that does not load and a path the tree has still
+discard, a runner that cannot be asked is judged by its exit code, and budget
+exhaustion propagates. Judging a fix, an exit 0 with no report or with every case
+skipped is no verdict while a red exit still fails, also through
+`_evaluate_acceptance_sets`. A discovery rerun with no verdict is not a round of
+a file still pending, and one of a file found since takes nothing from the others. A
+settled bar whose runs lost their reports (exit 0, 1 and 4) is `unmeasured`, its
+entries unchanged on disk; with exit 4 it used to drop every case and hold.
+
 ## A kill is no verdict wherever the output reports it
 
 `tests/test_resource_kill_anywhere_in_output.py` (#533) runs real bash under
@@ -13955,7 +13974,7 @@ baseline (`_capture_conformance_baseline`, through
 `_run_contained`) and a later `_measure_axes` (the `_run_streaming` path) record
 the axis `measured: False`, `resource_killed`, not in `red_axes`; a held-out
 file (`_run_acceptance_file`) is no verdict (`None`); the parse probe
-(`_acceptance_parse_probe_run`) gives "killed by the container's limits"; and a
+(`_acceptance_parse_probe_run`) raises "killed by the container's limits"; and a
 flood of 10,000 kill lines keeps one line in `kill_lines`. Each of the four
 paths' kill-then-tail case has a control with the same 200 lines and no
 kill, which stays a measured red (or `False`, or "failed before reaching the
