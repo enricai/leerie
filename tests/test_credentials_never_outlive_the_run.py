@@ -42,7 +42,8 @@ def _a_run_with_credentials(leerie, run: Path) -> None:
     run.mkdir(parents=True, exist_ok=True)
     tpl = leerie._claude_config_template(run)
     assert SECRET in (tpl / ".credentials.json").read_text()
-    assert not os.access(tpl, os.W_OK)
+    assert [p.name for p in tpl.iterdir()
+            if p.is_file() and p.stat().st_mode & 0o222] == []
     config, _tmp = leerie._worker_dirs(run, "impl-s1", None)
     assert SECRET in (config / ".credentials.json").read_text()
 

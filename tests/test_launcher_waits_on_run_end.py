@@ -160,33 +160,36 @@ def test_a_run_that_has_not_ended_is_waited_on(tmp_path: Path,
         reap(w["mark"])
 
 
-def test_an_ended_run_whose_container_still_runs_is_waited_on(
-        tmp_path: Path):
-    """The run records its end, but the container's processes go on (its
-    init lives on after the record): past the grace the launcher still
-    waits, says why, and finishes only once they are gone. Falsified:
-    `_launch_container_is_empty` returning success without reading the
-    shim's children (the launcher finishes while the init still runs)."""
+@pytest.mark.parametrize("hang", ["0", "1"])
+def test_an_ended_run_whose_container_still_runs_is_stopped(
+        tmp_path: Path, hang: str):
+    """The run records its end, the last thing it writes, but the
+    container's processes go on (its init lives on for 10 minutes after the
+    record; #1252). Past the grace the launcher says so, kills the
+    container, and finishes with the run's code only once they are gone,
+    whether the runtime then reports the exit (`0`) or does not answer
+    (`1`). Falsified: the kill dropped from `_wait_run` (the launcher is
+    still waiting at the deadline); the kill waited on (`1`: it never
+    returns); `_launch_container_is_empty` returning
+    success without reading the shim's children (no kill is sent)."""
     w, run_dir = _world(tmp_path)
     try:
         p, log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS="1",
-                                STUB_END_CODE="0", STUB_LINGER="10",
-                                STUB_SHIM_HANG="1", STUB_RM_HANG="1"))
-        init = _init_pid(w)
-        deadline = time.monotonic() + 30
-        while (not (run_dir / "orchestrator.exit_code").exists()
-               and time.monotonic() < deadline):
-            time.sleep(0.1)
-        time.sleep(int(GRACE) + 4)
-        out = log.read_text(errors="replace")
-        assert _alive(init), "the stub's init ended early"
-        assert p.poll() is None, out
-        assert "cannot show that none of the container's processes" in out, out
-        assert "finishing from the run directory" not in out, out
-        rc = p.wait(timeout=60)
+                                STUB_END_CODE="0", STUB_LINGER="600",
+                                STUB_SHIM_HANG=hang, STUB_RM_HANG=hang,
+                                STUB_KILL_HANG=hang))
+        init = _init_pid(w, 120)
+        try:
+            rc = p.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("the launcher is still waiting on an ended "
+                                 "run's container:\n" + log.read_text())
         assert not _alive(init)
         out = log.read_text(errors="replace")
         assert rc == 0, out
+        assert "cannot show that none of the container's processes" in out, out
+        calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
+        assert "--namespace leerie kill stubcid" in calls, calls
         assert f"finalize: run {RID} is already pushed" in out, out
     finally:
         reap(w["mark"])

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -81,6 +82,25 @@ def test_each_committing_tree_has_its_own_repository(leerie, env):
     for key, value in (("gc.auto", "0"), ("gc.pruneExpire", "never"),
                        ("maintenance.auto", "false")):
         assert _git(run_repo, "config", key) == value
+
+
+def test_a_config_with_no_final_newline_is_still_the_trees(leerie, env):
+    """With no settings copy the tree repository's config is the run
+    repository's own, as a bare repository's: the last value there is kept
+    whatever the file ends with. Falsified: `[core]` appended on the last
+    line (`a.b` reads `c[core]` and `core.bare` is not set)."""
+    _repo, _state, st = env
+    _setup_run(leerie, st)
+    run_repo = leerie._run_repo_path(st.run_dir)
+    shutil.rmtree(leerie._settings_dir_of(run_repo))
+    with open(run_repo / "config", "a") as f:
+        f.write("[a]\n\tb = c")
+    wt = _subtask(leerie, st, "s1")
+    config = str(leerie._run_tree_repos(st.run_dir) / wt.name / "config")
+    assert _git(run_repo, "config", "-f", config, "a.b") == "c"
+    assert _git(run_repo, "config", "-f", config, "core.bare") == "true"
+    assert _git(run_repo, "config", "-f", config, "--name-only", "--get-regexp",
+                "^a\\.") == "a.b"
 
 
 def test_a_confined_worker_commits_but_cannot_move_another_branch(

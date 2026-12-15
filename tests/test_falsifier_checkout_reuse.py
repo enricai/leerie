@@ -177,6 +177,7 @@ def test_what_a_writer_left_is_gone(pin, leerie, env):
                  ("branch", "mine"), ("remote", "add", "o", "/nowhere"),
                  ("config", "core.hooksPath", "/nowhere")):
         assert _own(wt, *args).returncode == 0, args
+    (wt / ".git" / "hooks").mkdir()
     (wt / ".git" / "hooks" / "post-checkout").write_text("#!/bin/sh\n")
     b = _commit(leerie, staging, {"src/b.txt": "1"})
     _prepare(leerie, st, caps, "falsifier-lane0", b, writer="falsifier")

@@ -10,6 +10,7 @@ leaves no run repository at all, and the clone git directory is made from
 from __future__ import annotations
 
 import asyncio
+import errno
 import subprocess
 from pathlib import Path
 
@@ -62,19 +63,19 @@ def test_the_seal_wins_over_the_users_own_settings(leerie, env):
 def test_a_seal_that_cannot_be_written_leaves_no_run_repository(
         leerie, env, monkeypatch, capsys):
     _repo, _state, st = env
-    real = leerie._git_sync
+    real = leerie._git_config_text
     tried: list[str] = []
 
-    def refuse(args, **kw):
-        if args[:2] == ["config", "-f"] and args[3:4] == ["gc.pruneExpire"]:
-            tried.append(args[3])
-            return subprocess.CompletedProcess(["git", *args], 1, "",
-                                               "error: could not lock config")
-        return real(args, **kw)
-    monkeypatch.setattr(leerie, "_git_sync", refuse)
-    with pytest.raises(leerie.RunRepoError, match="git config gc.pruneExpire"):
+    def refuse(entries):
+        keys = [k for k, _v in entries]
+        if "gc.pruneexpire" in keys:
+            tried.append("seal")
+            raise OSError(errno.EROFS, "the sealed config")
+        return real(entries)
+    monkeypatch.setattr(leerie, "_git_config_text", refuse)
+    with pytest.raises(OSError, match="the sealed config"):
         leerie._ensure_run_repo(st)
-    assert tried == ["gc.pruneExpire"]
+    assert tried == ["seal"]
     dest = leerie._run_repo_path(st.run_dir)
     assert not dest.exists()
     assert sorted(p.name for p in st.run_dir.iterdir()
@@ -83,7 +84,7 @@ def test_a_seal_that_cannot_be_written_leaves_no_run_repository(
     # The entry every caller goes through stops the run on it.
     with pytest.raises(SystemExit):
         asyncio.run(leerie._ensure_run_repo_or_die(st))
-    assert "git config gc.pruneExpire" in capsys.readouterr().err
+    assert "the sealed config" in capsys.readouterr().err
     assert not dest.exists()
 
 
@@ -146,7 +147,8 @@ def _failing_git(leerie, monkeypatch, verb: str, how: str) -> list[str]:
     def run(argv, *a, **k):
         if argv[:1] == ["git"]:
             # Every git verb, in order: the refusal is the last one run.
-            hit.append(next((w for w in ("init", "read-tree", "update-index")
+            hit.append(next((w for w in ("rev-parse", "read-tree",
+                                         "update-index")
                              if w in argv), "other"))
         if argv[:1] == ["git"] and verb in argv:
             if how == "timeout":
@@ -157,7 +159,7 @@ def _failing_git(leerie, monkeypatch, verb: str, how: str) -> list[str]:
     return hit
 
 
-@pytest.mark.parametrize("case", ["unknown_rev", "init_fails",
+@pytest.mark.parametrize("case", ["unknown_rev", "source_unread",
                                   "read_tree_times_out"])
 def test_a_clone_git_dir_that_cannot_be_made_is_refused(
         leerie, clone_site, monkeypatch, case):
@@ -165,15 +167,14 @@ def test_a_clone_git_dir_that_cannot_be_made_is_refused(
     if case == "unknown_rev":
         rev = "0" * 40
         hit = _failing_git(leerie, monkeypatch, "no-such-verb", "fail")
-    elif case == "init_fails":
-        hit = _failing_git(leerie, monkeypatch, "init", "fail")
+    elif case == "source_unread":
+        hit = _failing_git(leerie, monkeypatch, "rev-parse", "fail")
     else:
         hit = _failing_git(leerie, monkeypatch, "read-tree", "timeout")
     assert leerie._make_clone_git_dir(src, wt, rev, refresh=False) is False
     # Refused at the step that failed: nothing after it ran.
-    assert hit == {"unknown_rev": ["init", "read-tree"],
-                   "init_fails": ["init"],
-                   "read_tree_times_out": ["init", "read-tree"]}[case]
+    step = "rev-parse" if case == "source_unread" else "read-tree"
+    assert hit.index(step) == len(hit) - 1, hit
 
 
 def test_a_refused_clone_git_dir_is_no_clone(leerie, clone_site,
@@ -187,15 +188,15 @@ def test_a_refused_clone_git_dir_is_no_clone(leerie, clone_site,
     real_run = subprocess.run
     calls: list[str] = []
 
-    def init_fails(s, w, r, **kw):
+    def source_unread(s, w, r, **kw):
         calls.append(r)
-        hit = _failing_git(leerie, monkeypatch, "init", "fail")
+        hit = _failing_git(leerie, monkeypatch, "rev-parse", "fail")
         try:
             return real(s, w, r, **kw)
         finally:
             monkeypatch.setattr(leerie.subprocess, "run", real_run)
-            assert hit == ["init"]
-    monkeypatch.setattr(leerie, "_make_clone_git_dir", init_fails)
+            assert hit == ["rev-parse"]
+    monkeypatch.setattr(leerie, "_make_clone_git_dir", source_unread)
     why = leerie._ref_less_clone(src, wt, rev)
     assert calls == [rev]
     assert why != ""

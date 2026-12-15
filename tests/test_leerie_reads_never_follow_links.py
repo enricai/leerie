@@ -486,7 +486,10 @@ _LEERIE_OWN = {
     # trees never holds back its outcome*): the run directory, no content
     # of a tree is read.
     "_cleanup_run_worktrees", "_recorded_worktrees_left",
-    "_worker_dirs", "_remove_worker_dirs", "_claude_config_template", "_run_last_activity",
+    "_worker_dirs", "_remove_worker_dirs", "_run_last_activity",
+    # Whether the directory leerie just made for a clone is empty: its names,
+    # before anything is in it and any worker runs there.
+    "_ref_less_clone",
     # A copy of content (DESIGN §6 *A copy leerie makes is of content*) of
     # the operator's CLI configuration (`_claude_config_template`) and of the
     # run repository's `info/` as leerie made it, taken once before any
@@ -504,6 +507,7 @@ _LEERIE_OWN = {
     "_set_production_imports", "_acceptance_mechanical_findings",
     "_acceptance_scope_judge_sets", "_audit_case_key", "_acceptance_audit_in",
     "_redrive_exercised", "_heldout_fingerprints", "_falsifier_place_leads",
+    "_selfcheck_prepare",
     # A saved probe's copy its callers made in a private temp file of
     # leerie's own (`_saved_probe_rerun_verdict`, `_redrive_probe_flips`),
     # from `_read_beneath`.

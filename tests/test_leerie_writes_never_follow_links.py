@@ -464,7 +464,16 @@ _LEERIE_ONLY = {
     "_append_system_prompt_file_supported", "_write_system_prompt_file",
     "_ci_run", "_tsc_lists_paths", "_run_setup_hook", "_run_mise_install",
     "phase_provision", "_ensure_run_repo",
-    "_take_run_settings", "_take_host_settings", "_make_clone_git_dir",
+    "_take_run_settings", "_take_host_settings",
+    # The config of a repository `_ensure_run_repo` is still building beside
+    # its final name (the host-side rebaser's scratch repository likewise).
+    "_carry_repo_config", "_seal_run_repo_config",
+    # A git directory its caller names where nothing is yet, every directory
+    # of it made there: in the run directory, or a clone's `.git` before its
+    # worker runs or once that worker's processes are gone.
+    "_make_git_dir",
+    # `<run-dir>/orchestrator.exit_code`.
+    "_own_the_run_end_record", "_record_run_end",
     "_claude_config_template", "_worker_dirs", "_record_run_id_for_launcher",
     # A copy of content into a new directory of the run's or the run
     # repository's settings (`_claude_config_template`, `_take_run_settings`).
@@ -492,10 +501,8 @@ _LEERIE_ONLY = {
     # The same copy, made through `_read_beneath` into a private
     # `TemporaryDirectory` of leerie's own.
     "_saved_probe_rerun_verdict",
-    # A kept clone's `.git` made again (`keep=True`): cloned into the run's
-    # `clone-gits/` and renamed to `<tree>/.git`, the tree a directory of
-    # the run's `worktrees/` (which no grant names) and its worker's
-    # processes gone; a rename never follows its last component.
+    # The directory of a clone being made, in the run's `worktrees/`, which
+    # no grant names (its `.git` is `_make_git_dir`'s).
     "_ref_less_clone",
     # `<run-dir>/base-form/` (the base forms a held-out run places) and
     # `<run-dir>/.settled-change-index`, which no grant names for writing.

@@ -430,7 +430,7 @@ def test_a_failed_clone_falls_back_to_a_worktree(leerie, tmp_path,
     real = subprocess.run
 
     def run(argv, *a, **k):
-        if argv[:2] == ["git", "clone"]:
+        if "checkout" in argv:     # the step that gives the clone its files
             return subprocess.CompletedProcess(argv, 128, "", "no clone")
         return real(argv, *a, **k)
     monkeypatch.setattr(leerie.subprocess, "run", run)

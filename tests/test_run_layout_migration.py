@@ -147,6 +147,9 @@ def _old_prefixes(rd: Path) -> list[str]:
 def test_resume_carries_a_layout_4_run_forward_and_drives_it(
         leerie, layout4, monkeypatch):
     rd, alias = layout4["rd"], os.environ["LEERIE_REPO_ALIAS"]
+    # The migrated directory is read as the resumed run has it, before its
+    # end removes what the process owns there (the clone's git directory).
+    monkeypatch.setattr(leerie, "_release_owned_run_dirs", lambda: None)
     code, seen = _main(leerie, monkeypatch, ["resume", RID])
     assert (code, seen) == (None, {"run_id": RID})
 

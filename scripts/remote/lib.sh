@@ -299,7 +299,8 @@ wait "$TAIL_PID" 2>/dev/null || true
 # Read the orchestrator's exit code from the sidecar file so
 # decide_teardown can route failed runs to the pause branch
 # (DESIGN §6 teardown disposition table). Absent file (OOM,
-# SIGKILL, crash before the handler) → default 0 (backward compat).
+# SIGKILL, an exit before the run was taken) → default 0 (backward
+# compat).
 ORCH_EXIT=0
 EXIT_FILE="/work/.leerie/runs/${ID}/orchestrator.exit_code"
 if [ -f "$EXIT_FILE" ]; then

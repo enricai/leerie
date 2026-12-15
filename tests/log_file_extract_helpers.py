@@ -55,7 +55,7 @@ def extract_wait_run() -> str:
     §6 *A launch's host-side work starts when its run has ended*)."""
     return _extract('  _run_pid=""\n',
                     '    wait "$_run_pid" || container_rc=$?\n'
-                    '    _run_pid=""\n  }\n')
+                    '    _run_pid=""\n    _end_kill_done\n  }\n')
 
 
 def extract_terminal_relay() -> str:

@@ -106,15 +106,14 @@ def test_info_that_cannot_be_removed_is_raised(leerie, run_trees,
 def test_a_changed_config_and_info_are_both_put_back(leerie, run_trees):
     repo, _staging, sub = run_trees
     s = repo.parent / "repo-settings"
-    config, exclude = (s / "config").read_bytes(), (
-        s / "info" / "exclude").read_bytes()
+    config = (s / "config").read_bytes()
+    assert list((s / "info").iterdir()) == []
     _git(sub, "config", "core.fileMode", "false")
     (repo / "info" / "exclude").write_text("*.py\n")
     (repo / "info" / "attributes").write_text("* filter=x\n")
     assert leerie._restore_settings(sub) == ["config", "info"]
     assert (repo / "config").read_bytes() == config
-    assert (repo / "info" / "exclude").read_bytes() == exclude
-    assert not (repo / "info" / "attributes").exists()
+    assert list((repo / "info").iterdir()) == []
     assert leerie._settings_dirt(sub) == []
     assert leerie._restore_settings(sub) == []
 
