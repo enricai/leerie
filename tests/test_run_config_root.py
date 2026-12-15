@@ -8,11 +8,13 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
+from tests.source_calls import call_offsets
+
 
 def test_no_site_takes_the_working_directory_as_a_repository(leerie):
     """The one `Path(os.getcwd())`-shaped read is `_run_config_root`."""
     src = Path(leerie.__file__).read_text()
-    assert "Path(os.getcwd())" not in src
+    assert not call_offsets(src, "Path", "os.getcwd()")
     assert src.count("Path.cwd()") == 1
     assert "Path.cwd()" in inspect.getsource(leerie._run_config_root)
 

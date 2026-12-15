@@ -25,6 +25,9 @@ import pathlib
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
+
 FIXTURE = (pathlib.Path(__file__).parent / "fixtures" /
            "wiring_false_findings" / "shape.json")
 
@@ -136,8 +139,8 @@ class TestMultiValueIsExpandedNotDiscarded:
     def test_expansion_precedes_filtering_at_the_call_site(self, leerie):
         import inspect
         src = inspect.getsource(leerie.phase_wiring_gate)
-        assert (src.index("_expand_multi_value_wiring_defects(")
-                < src.index("_filter_provably_false_wiring_defects(")), (
+        assert (call_at(src, "_expand_multi_value_wiring_defects")
+                < call_at(src, "_filter_provably_false_wiring_defects")), (
             "expanding after filtering discards true multi-value findings")
 
     def test_a_path_shaped_tag_is_not_split(self, leerie):
@@ -153,14 +156,14 @@ class TestMultiValueIsExpandedNotDiscarded:
 class TestWiring:
     def test_gate_calls_the_filter(self, leerie):
         import inspect
-        assert ("_filter_provably_false_wiring_defects("
-                in inspect.getsource(leerie.phase_wiring_gate))
+        assert (call_offsets(inspect.getsource(leerie.phase_wiring_gate),
+                             "_filter_provably_false_wiring_defects"))
 
     def test_filter_precedes_repair(self, leerie):
         import inspect
         src = inspect.getsource(leerie.phase_wiring_gate)
-        assert (src.index("_filter_provably_false_wiring_defects(")
-                < src.index("_repair_missing_requires("))
+        assert (call_at(src, "_filter_provably_false_wiring_defects")
+                < call_at(src, "_repair_missing_requires"))
 
     def test_empty_tag_is_kept_for_the_existing_guard(self, leerie, fx):
         """An empty tag_or_dep is handled by _repair_missing_requires' own

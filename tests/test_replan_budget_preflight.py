@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 class _FakeState:
     def __init__(self, **data):
@@ -190,14 +192,15 @@ def test_both_replan_paths_preflight_before_spending(leerie, phase, gate):
     handed the live plans — not left to source them from state."""
     import inspect
     src = inspect.getsource(getattr(leerie, phase))
-    assert "check_replan_affordable(" in src, f"{phase} does not preflight"
+    assert call_offsets(src, "check_replan_affordable"), (
+        f"{phase} does not preflight")
     assert f'"{gate}"' in src
-    call = src[src.index("check_replan_affordable("):]
+    call = src[call_at(src, "check_replan_affordable"):]
     assert "cur_plans[0]" in call[:call.index(")") + 1], (
         f"{phase} must pass the live plans; sizing from state is the defect "
         "that made this check inert")
-    assert src.index("check_replan_affordable(") < src.index(
-        "await phase_plan("), (
+    assert call_at(src,
+                   "check_replan_affordable") < call_at(src, "phase_plan"), (
         f"{phase} preflights AFTER re-planning, which spends the budget it "
         "was supposed to protect")
 

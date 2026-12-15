@@ -22,6 +22,7 @@ import pathlib
 import tokenize
 
 import pytest
+from tests.source_calls import call_offsets
 from tests.source_strip import strip_comments as _strip_comments   # single owner; see that module
 
 
@@ -228,13 +229,13 @@ def test_the_final_pass_uses_canonical_commands_only(leerie):
     assert "resolve_blt_scoped" not in src
     # The final pass builds its prompt via the shared _final_conformer_prompt
     # (DESIGN §9), which injects the full-scope results block.
-    assert "_final_conformer_prompt(" in src
+    assert call_offsets(src, "_final_conformer_prompt")
     prompt_src = _strip_comments(
         inspect.getsource(leerie._final_conformer_prompt))
     # With the tree `pre` measured, whose failing-test-ID diff types its red
     # tests' cases (DESIGN §9, #675).
-    assert ('_append_conformer_context_sections(up, pre or {}, "full", st, '
-            'tree_sha=tree_sha)') in prompt_src
+    assert call_offsets(prompt_src, "_append_conformer_context_sections", "up",
+                        "pre or {}", "'full'", "st", tree_sha="tree_sha")
 
 
 # --------------------------------------------------------------------------

@@ -20,6 +20,7 @@ import leerie  # noqa: E402
 
 # Single owner of the branch-split AST walk — see tests/test_leerie_commit.py
 # for why this is imported rather than reimplemented.
+from tests.source_calls import has_code
 from tests.test_state_fields import _state_init_branch_keys  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -88,9 +89,10 @@ class TestWriteSiteImmutability:
 
     def test_versions_entry_records_version_commit_and_at(self):
         src = self._write_src()
-        assert '"version": _read_version()' in src
-        assert '"commit": os.environ.get("LEERIE_COMMIT") or None' in src
-        assert '"at": now()' in src
+        assert has_code(src, """{
+            "version": _read_version(),
+            "commit": os.environ.get("LEERIE_COMMIT") or None,
+            "at": now()}""")
 
 
 class TestRoundTrip:

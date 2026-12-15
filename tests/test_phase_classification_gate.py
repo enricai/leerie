@@ -14,6 +14,7 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
 from tests.stub_helpers import _d1_covered
 
 
@@ -55,15 +56,15 @@ class TestWiring:
 
     def test_uses_run_checked_loop(self, leerie):
         src = inspect.getsource(leerie.phase_classification_gate)
-        assert "_run_checked_loop(" in src
+        assert call_offsets(src, "_run_checked_loop")
 
     def test_re_drives_phase_classify(self, leerie):
         src = inspect.getsource(leerie.phase_classification_gate)
-        assert "await phase_classify(" in src
+        assert call_offsets(src, "phase_classify")
 
     def test_dies_on_exhaustion(self, leerie):
         src = inspect.getsource(leerie.phase_classification_gate)
-        assert "die(" in src
+        assert call_offsets(src, "die")
 
     def test_persists_audit_key(self, leerie):
         src = inspect.getsource(leerie.phase_classification_gate)
@@ -71,11 +72,11 @@ class TestWiring:
 
     def test_called_in_run_phases_after_classify(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        assert "await phase_classification_gate(" in src
+        assert call_offsets(src, "phase_classification_gate")
         # Ordering: classify precedes the gate precedes provision.
-        i_classify = src.index("await phase_classify(")
-        i_gate = src.index("await phase_classification_gate(")
-        i_prov = src.index("await phase_provision(")
+        i_classify = call_at(src, "phase_classify")
+        i_gate = call_at(src, "phase_classification_gate")
+        i_prov = call_at(src, "phase_provision")
         assert i_classify < i_gate < i_prov
 
     def test_run_phases_returns_when_gate_routes_to_no_work(self, leerie):
@@ -83,7 +84,7 @@ class TestWiring:
         already routed to the no-work terminal state — otherwise a
         finished_at-stamped run would fall through into provision/plan."""
         src = inspect.getsource(leerie._run_phases)
-        i_gate = src.index("await phase_classification_gate(")
+        i_gate = call_at(src, "phase_classification_gate")
         # The assignment + return-on-True must appear shortly after the call.
         tail = src[i_gate:i_gate + 400]
         assert "routed_to_no_work" in tail
@@ -92,10 +93,10 @@ class TestWiring:
     def test_consults_likely_already_satisfied_before_dying(self, leerie):
         src = inspect.getsource(leerie.phase_classification_gate)
         assert "likely_already_satisfied" in src
-        # Anchor on the actual die(...) CALL statement, not the word
-        # "die()" appearing in the function's own docstring prose.
         i_satisfied = src.index('st.data.get("likely_already_satisfied")')
-        i_die_call = src.index("        die(\n")
+        # The gate's failure, the last: the die()s before it refuse other
+        # things.
+        i_die_call = call_offsets(src, "die")[-1]
         assert i_satisfied < i_die_call, (
             "the already-satisfied check must be consulted BEFORE the "
             "die() call — die() calls sys.exit() and is unreachable "
@@ -103,7 +104,7 @@ class TestWiring:
 
     def test_routes_to_finish_no_work_run(self, leerie):
         src = inspect.getsource(leerie.phase_classification_gate)
-        assert "_finish_no_work_run(" in src
+        assert call_offsets(src, "_finish_no_work_run")
 
     def test_return_type_is_bool(self, leerie):
         sig = inspect.signature(leerie.phase_classification_gate)

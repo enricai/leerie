@@ -16,6 +16,8 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_offsets
+
 
 def test_all_three_input_fields_are_counted(leerie):
     usage = {
@@ -53,7 +55,7 @@ def test_realistic_call_has_input_exceeding_output(leerie):
 
 def test_accumulator_uses_the_helper(leerie):
     src = inspect.getsource(leerie._accumulate_telemetry)
-    assert "_usage_input_tokens(usage)" in src
+    assert call_offsets(src, "_usage_input_tokens", "usage")
     assert 'usage.get("input_tokens")' not in src, (
         "the accumulator must not read the uncached field directly")
 
@@ -65,7 +67,7 @@ def test_per_call_capture_uses_the_helper(leerie):
     read different fields the breakdown contradicts the total it explains.
     """
     src = inspect.getsource(leerie.claude_p)
-    assert "_usage_input_tokens(_usage)" in src
+    assert call_offsets(src, "_usage_input_tokens", "_usage")
     assert '"input_tokens": int(_usage.get("input_tokens") or 0)' not in src
 
 

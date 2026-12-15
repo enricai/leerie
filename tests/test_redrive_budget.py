@@ -15,6 +15,7 @@ from unittest import mock
 import pytest
 
 from tests.conftest import PerRepoFields, per_repo
+from tests.source_calls import call_at, call_offsets
 
 
 def _mock_st(waves, **extra):
@@ -95,11 +96,11 @@ def test_completeness_redrive_draws_from_the_shared_counter(leerie):
     """Both budgets gate the completeness re-drive, and taking it consumes
     the shared round (the two must not multiply)."""
     src = inspect.getsource(leerie._settle_subtask)
-    block = src[src.index("_actionable_solution_defects(conf_res)"):]
+    block = src[call_at(src, "_actionable_solution_defects", "conf_res"):]
     block = block[:block.index("continue")]
     assert '"completeness_retry_rounds"' in block
-    assert "_redrive_allowed(st, caps, sid)" in block
-    assert "_consume_redrive(st, sid)" in block
+    assert call_offsets(block, "_redrive_allowed", "st", "caps", "sid")
+    assert call_offsets(block, "_consume_redrive", "st", "sid")
 
 
 # --- the wave loop ---------------------------------------------------------

@@ -14,6 +14,7 @@ import inspect
 import subprocess
 
 from tests.conftest import run_git_repo_first
+from tests.source_calls import call_at, call_offsets
 
 
 def _rev(path, ref="HEAD"):
@@ -191,9 +192,9 @@ def test_per_subtask_loop_snapshots_before_loop_and_checks(leerie):
     loop_pos = src.index('for c_round in range(caps["conformance_rounds"])')
     assert snap_pos < loop_pos, (
         "impl_head_sha must be snapshotted BEFORE the conformer round loop")
-    assert "_clobbered_owned_files(" in src
+    assert call_offsets(src, "_clobbered_owned_files")
     # rollback only under strict mode
-    check_pos = src.index("_clobbered_owned_files(")
+    check_pos = call_at(src, "_clobbered_owned_files")
     assert 'caps.get("strict_conformer")' in src[check_pos:]
 
 
@@ -203,7 +204,7 @@ def test_final_conformer_loop_checks_clobber(leerie):
     # a resume never takes it from a tree the pass already committed to.
     assert 'pass_rec["start"] = await _branch_head_sha' in src
     assert 'staging_before_sha = pass_rec["start"]' in src
-    assert "_clobbered_owned_files(" in src
+    assert call_offsets(src, "_clobbered_owned_files")
     snap_pos = src.index('staging_before_sha = pass_rec["start"]')
     loop_pos = src.index('for c_round in range(first, caps["conformance_rounds"])')
     assert snap_pos < loop_pos
@@ -328,7 +329,7 @@ def test_final_pass_passes_a_snapshot_not_the_run_branch(leerie):
     see which argument the caller supplies — and the argument was the defect.
     """
     src = inspect.getsource(leerie._run_final_conformance)
-    rest = src[src.index("_clobbered_owned_files("):]
+    rest = src[call_at(src, "_clobbered_owned_files"):]
     # Balance parens rather than cutting at the first `)` — the call spans
     # several lines and its first `)` closes `str(staging)`, which truncates the
     # slice before the argument under test ever appears.

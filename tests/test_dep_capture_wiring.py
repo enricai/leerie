@@ -20,6 +20,9 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 
+from tests.source_calls import call_at, call_offsets
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -52,7 +55,7 @@ class TestKeyboardInterruptArm:
         """The call must be wrapped in asyncio.run() — the arm runs after the
         event loop has exited, so a bare await would fail at runtime."""
         arm = self._arm_src(leerie)
-        assert "asyncio.run(" in arm, (
+        assert call_offsets(arm, "asyncio.run"), (
             "KeyboardInterrupt arm must invoke the capture helper via "
             "asyncio.run(); the event loop has already exited at this "
             "point so a bare await fails."
@@ -63,14 +66,9 @@ class TestKeyboardInterruptArm:
         """asyncio.run must contain the shared capture helper (not some
         other coroutine)."""
         arm = self._arm_src(leerie)
-        asyncio_run_idx = arm.find("asyncio.run(")
-        assert asyncio_run_idx != -1
+        asyncio_run_idx = call_at(arm, "asyncio.run")
         # The helper must appear on or after the asyncio.run( call.
-        capture_idx = arm.find("_best_effort_capture_deps(", asyncio_run_idx)
-        assert capture_idx != -1, (
-            "asyncio.run() in the KeyboardInterrupt arm must call "
-            "_best_effort_capture_deps"
-        )
+        call_at(arm, "_best_effort_capture_deps", start=asyncio_run_idx)
 
 
 class TestInterruptedBySignalArm:
@@ -95,7 +93,7 @@ class TestInterruptedBySignalArm:
     def test_interrupted_by_signal_arm_uses_asyncio_run(self, leerie):
         """Must use asyncio.run() — the event loop is gone at this point."""
         arm = self._arm_src(leerie)
-        assert "asyncio.run(" in arm, (
+        assert call_offsets(arm, "asyncio.run"), (
             "InterruptedBySignal arm must invoke the capture helper via "
             "asyncio.run()"
         )
@@ -104,13 +102,8 @@ class TestInterruptedBySignalArm:
             self, leerie):
         """asyncio.run must contain the shared capture helper."""
         arm = self._arm_src(leerie)
-        asyncio_run_idx = arm.find("asyncio.run(")
-        assert asyncio_run_idx != -1
-        capture_idx = arm.find("_best_effort_capture_deps(", asyncio_run_idx)
-        assert capture_idx != -1, (
-            "asyncio.run() in the InterruptedBySignal arm must call "
-            "_best_effort_capture_deps"
-        )
+        asyncio_run_idx = call_at(arm, "asyncio.run")
+        call_at(arm, "_best_effort_capture_deps", start=asyncio_run_idx)
 
 
 class TestBestEffortCaptureDepsHelper:
@@ -128,7 +121,7 @@ class TestBestEffortCaptureDepsHelper:
 
     def test_helper_calls_capture_repo_deps(self, leerie):
         src = self._helper_src(leerie)
-        assert "capture_repo_deps(" in src, (
+        assert call_offsets(src, "capture_repo_deps"), (
             "_best_effort_capture_deps must call capture_repo_deps"
         )
 
@@ -139,11 +132,7 @@ class TestBestEffortCaptureDepsHelper:
             "_best_effort_capture_deps must contain a try: block around "
             "capture_repo_deps() to keep capture non-fatal"
         )
-        capture_idx = src.find("capture_repo_deps(", try_idx)
-        assert capture_idx != -1, (
-            "capture_repo_deps must appear after the try: in "
-            "_best_effort_capture_deps"
-        )
+        capture_idx = call_at(src, "capture_repo_deps", start=try_idx)
         except_idx = src.find(
             "except (Exception, KeyboardInterrupt, TerminalAuthFailure,",
             capture_idx)
@@ -170,7 +159,7 @@ class TestRunStartBackstop:
     def test_backstop_called_in_run_phases(self, leerie):
         """_run_phases must call _backstop_capture_prior_runs."""
         src = inspect.getsource(leerie._run_phases)
-        assert "_backstop_capture_prior_runs(" in src, (
+        assert call_offsets(src, "_backstop_capture_prior_runs"), (
             "_run_phases must call _backstop_capture_prior_runs() "
             "(DESIGN §6½ run-start backstop — covers SIGKILL / crash)"
         )
@@ -179,23 +168,14 @@ class TestRunStartBackstop:
         """_backstop_capture_prior_runs must appear before phase_classify in
         _run_phases so prior-run capture completes before new classify work."""
         src = inspect.getsource(leerie._run_phases)
-        backstop_idx = src.find("_backstop_capture_prior_runs(")
-        assert backstop_idx != -1, (
-            "_run_phases must contain _backstop_capture_prior_runs()")
-        classify_idx = src.find("phase_classify(", backstop_idx)
-        assert classify_idx != -1, (
-            "phase_classify must appear after _backstop_capture_prior_runs "
-            "in _run_phases — the backstop must run before any new classify work"
-        )
+        backstop_idx = call_at(src, "_backstop_capture_prior_runs")
+        call_at(src, "phase_classify", start=backstop_idx)
 
     def test_backstop_is_awaited(self, leerie):
         """The backstop call must be awaited (it is async)."""
         src = inspect.getsource(leerie._run_phases)
-        backstop_idx = src.find("_backstop_capture_prior_runs(")
-        assert backstop_idx != -1
-        # Look for 'await' in the few characters before the call.
-        prefix = src[max(0, backstop_idx - 20):backstop_idx]
-        assert "await" in prefix, (
+        backstop_idx = call_at(src, "_backstop_capture_prior_runs")
+        assert src.startswith("await ", backstop_idx), (
             "_backstop_capture_prior_runs must be awaited in _run_phases"
         )
 

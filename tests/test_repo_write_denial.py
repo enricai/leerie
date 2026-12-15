@@ -29,6 +29,7 @@ tests/test_work_sentinel.py.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import pathlib
@@ -36,6 +37,7 @@ import types
 
 import pytest
 from tests.conftest import fake_run_dir, fake_state_root
+from tests.source_calls import first_call, has_code
 
 
 # The production layout: run state lives outside the checkout
@@ -198,14 +200,14 @@ class TestWiring:
         `_contained_claude_argv` by construction, which is the whole reason
         that builder has a single owner."""
         src = inspect.getsource(leerie.claude_p)
-        # Whitespace-normalised: the call wraps across lines, and re-wrapping
-        # it is not a regression. Both arguments are asserted — passing only
-        # repo_root would restore the self-blocking bug that
-        # TestStateRootInsideTheCheckout covers.
-        flat = " ".join(src.split())
-        assert ("_repo_write_denials(root, st.run_dir) "
-                "for root in _user_checkouts(st)") in flat
-        assert "deny_extra=" in flat
+        # Both arguments are asserted — passing only repo_root would restore
+        # the self-blocking bug that TestStateRootInsideTheCheckout covers.
+        denials = first_call(src, "_repo_write_denials", "root", "st.run_dir")
+        over, = (c for c in ast.walk(denials.stmt)
+                 if isinstance(c, ast.comprehension)
+                 and ast.unparse(c.target) == "root")
+        assert has_code(over.iter, "_user_checkouts(st)")
+        assert "deny_extra=" in src
 
     def test_builder_appends_rather_than_replaces(self, leerie):
         src = inspect.getsource(leerie._contained_claude_argv)

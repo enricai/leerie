@@ -25,6 +25,8 @@ the repair adds a subtask rather than mutating one.
 """
 from __future__ import annotations
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _sub(sid, deps=None, **kw):
     base = {
@@ -196,9 +198,10 @@ def test_gate_repairs_before_evaluating_the_floor(leerie):
     the failure mode B1 already demonstrated for a different check."""
     import inspect
     src = inspect.getsource(leerie.phase_adherence_gate)
-    assert "_repair_prescribed_commands(" in src, "gate does not repair"
-    assert src.index("_repair_prescribed_commands(") < src.index(
-        "check_prescribed_command_coverage("), (
+    assert call_offsets(src, "_repair_prescribed_commands"), (
+        "gate does not repair")
+    assert (call_at(src, "_repair_prescribed_commands")
+            < call_at(src, "check_prescribed_command_coverage")), (
         "the repair must precede the floor evaluation, or it changes nothing")
 
 
@@ -206,8 +209,8 @@ def test_repair_precedes_the_replan_path(leerie):
     """A repairable gap must never reach `phase_plan`."""
     import inspect
     src = inspect.getsource(leerie.phase_adherence_gate)
-    assert src.index("_repair_prescribed_commands(") < src.index(
-        "await phase_plan(")
+    assert (call_at(src, "_repair_prescribed_commands")
+            < call_at(src, "phase_plan"))
 
 
 # ----- behavioural wiring (not source-coupled) -------------------------------

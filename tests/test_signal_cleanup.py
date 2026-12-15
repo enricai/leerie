@@ -11,6 +11,7 @@ Coverage:
 """
 from __future__ import annotations
 
+import ast
 import sys as _sys0
 from pathlib import Path as _P0
 _sys0.path.insert(0, str(_P0(__file__).resolve().parent.parent / "orchestrator"))
@@ -24,6 +25,9 @@ import time
 from pathlib import Path
 
 import pytest
+
+from tests.source_calls import call_offsets, call_sites, source_tree
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -382,7 +386,7 @@ def _main_body() -> str:
 
 def test_main_calls_install_signal_handlers():
     body = _main_body()
-    assert "_install_signal_handlers()" in body
+    assert call_offsets(body, "_install_signal_handlers")
 
 
 def test_main_keyboard_interrupt_no_full_purge():
@@ -446,7 +450,8 @@ def test_main_rate_limit_sleep_catches_keyboard_interrupt():
     )
     assert m, "could not locate except RateLimitedExit block in main()"
     block = m.group(1)
-    assert "_sleep_then_reexec(st, wait_seconds, reason)" in block
+    assert call_offsets(block, "_sleep_then_reexec", "st", "wait_seconds",
+                        "reason")
     assert "exit_code = rc" in block
 
 
@@ -479,7 +484,8 @@ def test_main_worker_error_no_full_purge():
 
 def test_main_finally_calls_cleanup():
     body = _main_body()
-    assert "_cleanup_on_abnormal_exit(st, full_purge=full_purge)" in body
+    assert call_offsets(body, "_cleanup_on_abnormal_exit", "st",
+                        full_purge="full_purge")
 
 
 def test_main_system_exit_not_treated_as_unhandled():
@@ -527,22 +533,17 @@ def test_every_subprocess_spawn_uses_start_new_session():
     POSIX session. This is required so that on cleanup, `os.killpg(proc.pid)`
     does not accidentally signal the orchestrator's own process group."""
     src = LEERIE_PY.read_text()
-    # Find every create_subprocess_exec(...) call. Match across lines
-    # via DOTALL; bound on the closing `)` at the natural call indent.
-    calls = re.findall(
-        r"asyncio\.create_subprocess_exec\((.*?)\n    \)",
-        src, re.DOTALL,
-    )
+    calls = call_sites(src, "create_subprocess_exec")
     assert calls, ("expected at least one create_subprocess_exec call "
                    "in leerie.py")
-    for i, body in enumerate(calls):
-        assert "start_new_session=True" in body, (
+    for i, call in enumerate(calls):
+        assert dict(call.kwargs).get("start_new_session") == "True", (
             f"create_subprocess_exec call #{i + 1} is missing "
             f"start_new_session=True. Without session isolation, "
             f"`os.killpg(proc.pid, ...)` in the cleanup path could "
             f"signal the orchestrator's own process group. "
             f"DESIGN §6 'Worker subtree termination on every exit'. "
-            f"Call body:\n{body}"
+            f"Call:\n{ast.unparse(call.node)}"
         )
 
 
@@ -599,22 +600,17 @@ def test_run_proc_and_invoke_exception_handlers_call_terminate_proc_tree():
 
     for label, body in [("_run_proc", run_proc_body), ("_invoke", invoke_body)]:
         # Each function must terminate the proc tree on TimeoutError
-        # and on the catch-all BaseException. Count occurrences rather
-        # than slicing nested blocks (which is brittle to inner
-        # try/except inside _invoke's coroutines like _read_stream).
-        # Both regexes allow non-await statements (e.g. a synchronous
-        # watchdog_task.cancel()) between the `except` line and the
-        # _terminate_proc_tree call — the invariant being pinned is
-        # "the handler calls _terminate_proc_tree", not "_terminate is
-        # the literal next line."
-        timeout_present = re.search(
-            r"except asyncio\.TimeoutError:.*?\n\s*await _terminate_proc_tree\(proc\)",
-            body, re.DOTALL,
-        )
-        base_present = re.search(
-            r"except BaseException:.*?\n\s*await _terminate_proc_tree\(proc\)",
-            body, re.DOTALL,
-        )
+        # and on the catch-all BaseException. A handler may do other work
+        # first (e.g. a synchronous watchdog_task.cancel()) — the invariant
+        # being pinned is "the handler calls _terminate_proc_tree", not
+        # "_terminate is the literal next line."
+        timeout_present, base_present = (
+            any(isinstance(h, ast.ExceptHandler) and h.type
+                and ast.unparse(h.type) == caught
+                and any(c.args == ("proc",)
+                        for c in call_sites(h, "_terminate_proc_tree"))
+                for h in ast.walk(source_tree(body)))
+            for caught in ("asyncio.TimeoutError", "BaseException"))
         assert timeout_present, (
             f"{label}'s `except asyncio.TimeoutError` handler must "
             f"`await _terminate_proc_tree(proc)`."

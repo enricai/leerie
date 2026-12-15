@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import has_code
 from tests.test_acceptance_gate import (CONTROL_TEST, DEFECT_TEST, _caps,
                                         _repo, _st)
 from tests.test_held_out_relays import _Proc
@@ -46,7 +47,8 @@ def test_the_writers_transcript_is_not_its_sets_validation_log(leerie,
     transcript = leerie._worker_log_path(run, name, "acceptance_writer")
     # `_write_acceptance_set`'s validation log, verbatim from its source.
     src = inspect.getsource(leerie._write_acceptance_set)
-    assert 'log_path = _held_out_logs(leerie_dir) / f"{name}.log"' in src
+    assert has_code(
+        src, 'log_path = _held_out_logs(leerie_dir) / f"{name}.log"')
     validation = leerie._held_out_logs(run) / f"{name}.log"
     assert transcript != validation
     leerie._register_worker_transcript(transcript, name)

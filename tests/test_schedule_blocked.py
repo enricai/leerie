@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.source_calls import call_offsets
+
 
 def _good_subtask(sid="feat-001", **overrides):
     """A baseline well-formed subtask, overridable per-test."""
@@ -394,5 +396,5 @@ def test_phase_plan_uses_the_helper(leerie):
     place."""
     import inspect
     src = inspect.getsource(leerie.phase_plan)
-    assert "_format_blocked_gap(" in src
+    assert call_offsets(src, "_format_blocked_gap")
     assert "BLOCKED (planner gate)" in src

@@ -31,6 +31,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import call_at
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SHIM = REPO_ROOT / "scripts" / "landlock_exec.py"
 WORKER_SHELL = REPO_ROOT / "scripts" / "worker-shell.py"
@@ -301,8 +304,8 @@ def test_the_entry_stops_a_run_whose_commands_miss_the_worker_root(
         (REPO_ROOT / "orchestrator" / "leerie.py").read_text()))
     entry = src[src.index("def _require_confinement("):]
     entry = entry[:entry.index("\ndef ")]
-    assert entry.index("_require_heldout_sandbox(") \
-        < entry.index("_require_worker_view()")
+    assert call_at(entry, "_require_heldout_sandbox") \
+        < call_at(entry, "_require_worker_view")
 
 
 # --- isolation, for real ---------------------------------------------------

@@ -14,6 +14,7 @@ import pytest
 from tests.conftest import relocate_into_run_repo
 from tests.conftest import per_repo
 from tests.conftest import run_git_out  # noqa: E402
+from tests.source_calls import call_at
 
 CMD = "python3 -m pytest -q -p no:cacheprovider tests"
 
@@ -286,10 +287,10 @@ def test_the_redrive_records_a_kept_groups_unsettled_candidates(leerie):
     records and lists them; the rollback branch does not. Both branches are
     the group's verdict, `_redrive_group_verdict` (#703)."""
     src = inspect.getsource(leerie._redrive_group_verdict)
-    i_keep = src.index("_ratchet_kept(st, rat)")
+    i_keep = call_at(src, "_ratchet_kept", "st", "rat")
     i_rec = src.index('rec.setdefault("kept_unsettled", [])')
-    i_gap = src.index("_set_redrive_unsettled_gap(")
-    i_roll = src.index('ge["rollback_reason"] = _redrive_rollback_reason(ge)')
+    i_gap = call_at(src, "_set_redrive_unsettled_gap")
+    i_roll = call_at(src, "_redrive_rollback_reason", "ge")
     assert i_roll < i_keep < i_rec < i_gap
 
 
@@ -304,7 +305,7 @@ def test_budget_zero_waits_for_no_gate_anywhere(leerie, fn):
     names = {"_intermittent_discovery_gate": "_intermittent_discovery",
              "_acceptance_discover": "_acceptance_discover"}
     src = inspect.getsource(getattr(leerie, names[fn]))
-    i = src.index("_confirm_gate(caps)")
+    i = call_at(src, "_confirm_gate", "caps")
     window = src[max(0, i - 200):i]
     assert "budget <= 0" in window or "budget > 0" in window
 

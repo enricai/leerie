@@ -20,6 +20,7 @@ import pytest
 
 from tests.conftest import (_run, ci_parity_baseline_to_end,
                             relocate_into_run_repo, run_git_out)
+from tests.source_calls import call_at
 
 WORKFLOW = """\
 name: ci
@@ -269,9 +270,9 @@ def test_discovery_precedes_the_base_health_baseline(leerie):
     """Structure, paired with the real-path tests above: `phase_execute`
     discovers before it measures the base."""
     src = inspect.getsource(leerie.phase_execute)
-    disc = src.index("await _discover_ci_checks(")
-    base = src.index("await _capture_conformance_baseline(")
-    ci = src.index("await _capture_ci_parity_baseline(")
+    disc = call_at(src, "_discover_ci_checks")
+    base = call_at(src, "_capture_conformance_baseline")
+    ci = call_at(src, "_capture_ci_parity_baseline")
     assert disc < base < ci
 
 

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.source_calls import first_call, is_call_of
+from tests.source_calls import call_at, first_call, is_call_of
 
 
 def _st(leerie, tmp_path, *, scoped=True, **data):
@@ -638,18 +638,19 @@ def test_already_fixed_check_errors_proceed_with_the_plan(
 def test_run_phases_wiring(leerie):
     src = inspect.getsource(leerie._run_phases)
     # Settled after the acceptance sets exist, before planning.
-    i_write = src.index("await _acceptance_write_every_repo(")
-    i_settle = src.index("await _settle_pending_no_work_failing_open(st, caps, models,")
-    i_plan = src.index("plans = await phase_plan(")
+    i_write = call_at(src, "_acceptance_write_every_repo")
+    i_settle = call_at(src, "_settle_pending_no_work_failing_open", "st",
+                       "caps", "models")
+    i_plan = call_at(src, "phase_plan")
     assert i_write < i_settle < i_plan
     # A4: the fix-subtask set is taken BEFORE the sweep and re-checked after,
     # gated on the held-out sets passing on HEAD.
     i_before = src.index("fix_ids_before = ")
-    i_sweep = src.index("await _filter_satisfied_subtasks(")
-    i_a4 = src.index("await _finish_if_every_fix_already_on_head(")
+    i_sweep = call_at(src, "_filter_satisfied_subtasks")
+    i_a4 = call_at(src, "_finish_if_every_fix_already_on_head")
     assert i_before < i_sweep < i_a4
     # The protect set is computed after the fix ids and fed to the sweep.
-    i_protect = src.index("protect = await _fix_ids_held_out_sets_protect(")
+    i_protect = call_at(src, "_fix_ids_held_out_sets_protect")
     assert i_before < i_protect < i_sweep
     assert "protect=protect)" in src[i_sweep:i_a4]
 

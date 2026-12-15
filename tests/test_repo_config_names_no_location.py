@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.source_calls import call_sites
 
 LAUNCHER = REPO_ROOT / "leerie"
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -213,10 +214,12 @@ def test_the_orchestrator_never_reads_a_location_key(leerie, tmp_path, key):
 
 def test_no_resolver_names_a_location_key_as_its_file_key():
     src = LEERIE_PY.read_text()
+    reads = call_sites(src, "_read_toml_key")
+    assert reads
     for key in ("state_dir", "log_file", "inspect_dirs", "judge_dir",
                 "heal_dir"):
         assert f'file_key="{key}"' not in src
-        assert not re.search(rf'_read_toml_key\([^)]*"{key}"', src)
+        assert not [c for c in reads if repr(key) in c.args]
 
 
 def test_the_launcher_reads_no_location_key_from_leerie_toml():

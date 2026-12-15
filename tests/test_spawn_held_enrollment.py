@@ -17,6 +17,7 @@ import sys
 import time
 
 from tests.conftest import _run
+from tests.source_calls import call_at, call_offsets
 
 
 def _writer(path) -> list[str]:
@@ -271,10 +272,14 @@ def test_every_enroll_call_site_is_held(leerie):
     for fn in (leerie._invoke, leerie._run_streaming):
         src = inspect.getsource(fn)
         assert "_cgroup_enroll" in src
-        spawn = src.index("_spawn_held_argv(")
-        create_exec = src.index("asyncio.create_subprocess_exec(")
+        spawn = call_at(src, "_spawn_held_argv")
+        create_exec = call_at(src, "asyncio.create_subprocess_exec")
         enroll = src.index("_cgroup_enroll,")
-        release = src.index("_release_spawn_gate(gate_w)")
+        # The one that runs the child; `run=False` refuses it.
+        refused = call_offsets(src, "_release_spawn_gate", run="False")
+        release, = (i for i in
+                    call_offsets(src, "_release_spawn_gate", "gate_w")
+                    if i not in refused)
         assert spawn < create_exec < enroll < release, fn.__name__
     # And no other function enrolls a process.
     callers = [name for name, obj in vars(leerie).items()

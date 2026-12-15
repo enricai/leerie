@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.conftest import judge_checkout_in_place
+from tests.source_calls import call_at, call_offsets
 
 # Staging is on the run branch (`_compute_run_branch`): the clean-tree gate
 # holds every worker there (DESIGN §8 *A worker leaves its tree clean*).
@@ -52,12 +53,12 @@ class TestWiring:
         src = inspect.getsource(leerie.integrate_wave)
         verdict_src = inspect.getsource(leerie._integration_judge_verdict)
         assert 'schema_key="integration_judge"' in verdict_src
-        assert "await _run_integration_judge_gate(" in src
+        assert call_offsets(src, "_run_integration_judge_gate")
         i_finish_def = src.index("async def _finish_integrator_merge(")
-        i_gate = src.index("await _gate(sid)", i_finish_def)
-        i_merge_check = src.index("check_merge_committed(staging)")
-        i_helper_call = src.index(
-            "await _finish_integrator_merge(sid, pre_sha)", i_merge_check)
+        i_gate = call_at(src, "_gate", "sid", start=i_finish_def)
+        i_merge_check = call_at(src, "check_merge_committed", "staging")
+        i_helper_call = call_at(src, "_finish_integrator_merge", "sid",
+                                "pre_sha", start=i_merge_check)
         i_append = src.rindex("integrated.append(sid)")
         assert i_finish_def < i_gate < i_merge_check
         assert i_merge_check < i_helper_call < i_append
@@ -67,8 +68,8 @@ class TestWiring:
         fresh-session retry on WorkerError."""
         gate_src = inspect.getsource(leerie._integration_judge_verdict)
         judge_idx = gate_src.index('schema_key="integration_judge"')
-        assert "_run_checked_loop(" in gate_src
-        loop_idx = gate_src.index("_run_checked_loop(", judge_idx)
+        assert call_offsets(gate_src, "_run_checked_loop")
+        loop_idx = call_at(gate_src, "_run_checked_loop", start=judge_idx)
         assert loop_idx > judge_idx
 
     def test_judge_call_passes_no_feedback_prompt(self, leerie):
@@ -78,7 +79,8 @@ class TestWiring:
         whole re-judge (DESIGN §6 *When integration cannot succeed*)."""
         gate_src = inspect.getsource(leerie._integration_judge_verdict)
         judge_def_idx = gate_src.index("def _check_integration(judge_result: dict)")
-        judge_loop_idx = gate_src.index("_run_checked_loop(", judge_def_idx)
+        judge_loop_idx = call_at(gate_src, "_run_checked_loop",
+                                 start=judge_def_idx)
         loop_end = gate_src.index(")", judge_loop_idx + 150)
         assert "make_feedback_prompt=" not in gate_src[judge_loop_idx:loop_end]
         round_src = inspect.getsource(leerie._integration_repair_round)
@@ -93,10 +95,11 @@ class TestWiring:
         `_rewind_run_branch` (review round 16 claims H2, #825, executed in
         tests/test_one_restore.py), never a verdict."""
         gate_src = inspect.getsource(leerie._run_integration_judge_gate)
-        assert gate_src.count("die(") == 0
-        assert "await _rewind_run_branch(st, staging, target," in gate_src
+        assert len(call_offsets(gate_src, "die")) == 0
+        assert call_offsets(gate_src, "_rewind_run_branch", "st", "staging",
+                            "target")
         assert 'f"{merge_sha}^1"' in gate_src
-        assert "_settle_unconverged(" in gate_src
+        assert call_offsets(gate_src, "_settle_unconverged")
 
     def test_degrades_on_worker_error(self, leerie):
         """A WorkerError on every round degrades: merge preserved (no revert),

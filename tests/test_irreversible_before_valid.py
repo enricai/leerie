@@ -24,6 +24,7 @@ import tokenize
 from pathlib import Path
 
 import pytest
+from tests.source_calls import call_at, call_offsets
 from tests.source_strip import strip_comments as _strip_comments   # single owner; see that module
 
 
@@ -48,8 +49,8 @@ class TestRepoChecksPrecedeTheRunDirectory:
     def test_it_runs_before_State_is_constructed(self, leerie):
         """Ordering IS the fix — a behavioural test cannot see it."""
         src = _main_src(leerie)
-        pre = src.index("_preflight_repo()")
-        state = src.index("st = State(leerie_root, run_id")
+        pre = call_at(src, "_preflight_repo")
+        state = call_at(src, "State", "leerie_root", "run_id")
         assert pre < state, (
             "repo-state checks must run before State(...) mints the run "
             "directory, takes its flock and writes state.json")
@@ -72,7 +73,7 @@ class TestRepoChecksPrecedeTheRunDirectory:
         to protect — and re-checking would refuse a resume over a dirty tree
         the operator may be mid-way through fixing."""
         src = _main_src(leerie)
-        i = src.index("_preflight_repo()")
+        i = call_at(src, "_preflight_repo")
         window = src[max(0, i - 400):i]
         assert "not args.resume" in window, window[-200:]
 
@@ -266,7 +267,7 @@ class TestNeverStartedIsRestartable:
         src = inspect.getsource(leerie._run_phases)
         i = src.index("args.resume = False")
         window = src[i:src.index("\n    if args.resume:", i)]
-        assert "await _preflight_repo()" in window, (
+        assert call_offsets(window, "_preflight_repo"), (
             "the demoted resume is a fresh start and must be preflighted "
             "like one")
 
@@ -278,9 +279,9 @@ class TestNeverStartedIsRestartable:
         # `_preflight_repo()` while explaining why it is there, so a raw scan
         # counts the prose describing the rule as instances of the rule.
         src = _strip_comments(inspect.getsource(leerie._run_phases))
-        assert src.count("_preflight_repo()") == 1, (
+        assert len(call_offsets(src, "_preflight_repo")) == 1, (
             "exactly one call, and it belongs to the demotion branch")
-        call = src.index("_preflight_repo()")
+        call = call_at(src, "_preflight_repo")
         demote = src.index("args.resume = False")
         assert demote < call, (
             "preflighting before the demotion decision would catch every "

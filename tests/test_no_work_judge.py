@@ -26,6 +26,7 @@ import os
 import pytest
 
 from tests.conftest import run_git_out
+from tests.source_calls import call_at, call_offsets
 
 
 def _minimal_state(leerie, tmp_path, run_id="test-no-work-judge-aaa"):
@@ -90,12 +91,12 @@ def _patch_workers(leerie, monkeypatch, no_work_verdict):
 class TestWiring:
     def test_gate_calls_the_consumer_after_the_clean_log(self, leerie):
         src = inspect.getsource(leerie.phase_classification_gate)
-        assert "_confirm_no_work_on_converged_gate(" in src
+        assert call_offsets(src, "_confirm_no_work_on_converged_gate")
         # Ordering: the consult runs on the CONVERGED path, after the
         # audit-key persist and the clean log — never before the gate
         # has actually converged.
         assert (src.index('classification_coverage_gate')
-                < src.index("_confirm_no_work_on_converged_gate("))
+                < call_at(src, "_confirm_no_work_on_converged_gate"))
 
     def test_consumer_uses_probe_tool_scope_and_schema(self, leerie):
         src = inspect.getsource(leerie._confirm_no_work_on_converged_gate)
@@ -110,8 +111,8 @@ class TestWiring:
         the 12/12 false-positive calibration; a false confirm here ends
         the whole run."""
         src = inspect.getsource(leerie._confirm_no_work_on_converged_gate)
-        i_reset = src.index("_ensure_planning_worktree(")
-        i_spawn = src.index("claude_p(")
+        i_reset = call_at(src, "_ensure_planning_worktree")
+        i_spawn = call_at(src, "claude_p")
         assert i_reset < i_spawn
 
     def test_worker_registered(self, leerie):

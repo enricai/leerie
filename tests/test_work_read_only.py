@@ -31,6 +31,7 @@ import pytest
 from tests.launcher_argv_extract import extract_run_argv
 from tests.conftest import run_git_at  # noqa: E402
 from tests.conftest import PerRepoFields, per_repo  # noqa: E402
+from tests.source_calls import call_offsets, call_sites
 
 pytestmark = pytest.mark.real_planning_worktree
 
@@ -336,14 +337,12 @@ def test_every_seam_records_and_none_writes_the_checkout(leerie):
     the operator's `config --apply-capture` writes the checkout (DESIGN §6½
     *The operator applies a capture*)."""
     import inspect
-    src = inspect.getsource(leerie)
-    calls = [m.start() for m in re.finditer(r"await capture_repo_deps\(", src)]
+    calls = call_sites(leerie, "capture_repo_deps")
     assert len(calls) == 4
-    for at in calls:
-        call = src[at:src.index(")", src.index("efforts=efforts", at))]
-        assert "record_in=" in call, call
-    assert "_merge_capture_into_config(" not in inspect.getsource(
-        leerie.capture_repo_deps)
+    for call in calls:
+        assert "record_in" in dict(call.kwargs), call
+    assert not call_offsets(inspect.getsource(
+        leerie.capture_repo_deps), "_merge_capture_into_config")
 
 
 def test_apply_merges_against_the_users_current_config_once(leerie, tmp_path):

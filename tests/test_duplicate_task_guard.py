@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import call_offsets
 from tests.test_resume_planning_reentry import _args, _caps
 
 
@@ -308,7 +309,7 @@ class TestADeadRunIsNotALiveDuplicate:
             return any(
                 isinstance(n, _ast.Assign)
                 and 'finished_at' in _ast.unparse(n.targets[0])
-                and "now()" in _ast.unparse(n.value)
+                and call_offsets(_ast.unparse(n.value), "now")
                 for n in _ast.walk(node))
 
         # The outer `if st is not None and st.run_dir is not None:` is a null

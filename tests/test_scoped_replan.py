@@ -27,6 +27,8 @@ from __future__ import annotations
 import os
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _sub(sid, deps=None, requires=None, provides=None):
     return {
@@ -160,7 +162,7 @@ def test_gate_replans_instead_of_dying(leerie):
     the old 'cannot be resumed' wording is gone from that path."""
     import inspect
     src = inspect.getsource(leerie.phase_overlap_judge)
-    assert "_replan_domain_closure(" in src
+    assert call_offsets(src, "_replan_domain_closure")
     assert "domains=scope" in src
     # Comments are stripped first: the code *explains* the old terminal
     # behaviour in a comment, and matching that would pass while the die
@@ -185,8 +187,8 @@ def test_recovery_is_bounded_to_one_attempt(leerie):
     src = inspect.getsource(leerie.phase_overlap_judge)
     assert 'st.data.get("overlap_replan_done")' in src
     assert 'st.data["overlap_replan_done"] = True' in src
-    assert src.index('st.data.get("overlap_replan_done")') < src.index(
-        "_replan_domain_closure("), (
+    assert (src.index('st.data.get("overlap_replan_done")')
+            < call_at(src, "_replan_domain_closure")), (
         "the bound must be checked BEFORE spending on a re-plan")
 
 
@@ -195,7 +197,8 @@ def test_recovery_preflights_the_budget(leerie):
     gates' — it is the same kind of spend."""
     import inspect
     src = inspect.getsource(leerie.phase_overlap_judge)
-    assert 'check_replan_affordable(st, caps, "overlap judge", plans)' in src
+    assert call_offsets(src, "check_replan_affordable", "st", "caps",
+                        "'overlap judge'", "plans")
 
 
 def test_recovery_reconciles_before_re_judging(leerie):
@@ -203,8 +206,8 @@ def test_recovery_reconciles_before_re_judging(leerie):
     fresh plans can reintroduce cross-domain tag drift."""
     import inspect
     src = inspect.getsource(leerie.phase_overlap_judge)
-    assert "await phase_reconcile(" in src
-    assert src.index("await phase_plan(") < src.index("await phase_reconcile(")
+    assert call_offsets(src, "phase_reconcile")
+    assert call_at(src, "phase_plan") < call_at(src, "phase_reconcile")
 
 
 def test_state_field_is_registered(leerie):

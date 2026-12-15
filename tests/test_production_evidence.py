@@ -32,6 +32,8 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 # ---- the check itself -----------------------------------------------------
 
@@ -189,7 +191,7 @@ def test_wired_into_check_implementer_output(leerie):
     per-branch tests above.
     """
     src = inspect.getsource(leerie.check_implementer_output)
-    assert "check_production_evidence(result)" in src
+    assert call_offsets(src, "check_production_evidence", "result")
 
 
 def test_gate_runs_only_on_a_complete_result(leerie):
@@ -215,7 +217,7 @@ def test_wired_into_the_conformance_phase(leerie):
     IMPLEMENTATION both described it as consumed.
     """
     src = inspect.getsource(leerie)
-    assert "check_production_evidence(conf_res)" in src, \
+    assert call_offsets(src, "check_production_evidence", "conf_res"), \
         "the conformer's production_evidence is declared but never read"
 
 
@@ -227,7 +229,7 @@ def test_conformer_side_is_advisory_not_gating(leerie):
     advisory phase stop a run over a field a worker merely omitted.
     """
     src = inspect.getsource(leerie)
-    i = src.index("check_production_evidence(conf_res)")
+    i = call_at(src, "check_production_evidence", "conf_res")
     stmt = src[src.rindex("\n", 0, i) + 1:i + 40]
     assert "conf_warnings.extend" in stmt, (
         f"expected the conformer's evidence to become a warning, got: "
@@ -239,7 +241,7 @@ def test_conformer_evidence_only_read_when_a_result_exists(leerie):
     `None` would emit a spurious NO_PRODUCTION_EVIDENCE on top of the crash
     warning that already explains the situation."""
     src = inspect.getsource(leerie)
-    i = src.index("check_production_evidence(conf_res)")
+    i = call_at(src, "check_production_evidence", "conf_res")
     assert "if conf_res is not None:" in src[max(0, i - 900):i]
 
 
@@ -273,7 +275,7 @@ def test_final_conformance_checks_production_evidence(leerie):
     wired the per-subtask call site and missed this one.
     """
     src = inspect.getsource(leerie._run_final_conformance)
-    assert "check_production_evidence(res)" in src
+    assert call_offsets(src, "check_production_evidence", "res")
 
 
 def test_final_conformance_evidence_is_advisory(leerie):
@@ -281,7 +283,7 @@ def test_final_conformance_evidence_is_advisory(leerie):
     per-subtask site: `solution_defects` is the only gating conformer axis,
     and the final pass must not gain a second way to stop a run."""
     src = inspect.getsource(leerie._run_final_conformance)
-    i = src.index("check_production_evidence(res)")
+    i = call_at(src, "check_production_evidence", "res")
     stmt = src[src.rindex("warnings", 0, i):i]
     assert "warnings.extend" in stmt, (
         f"expected the final pass's evidence to become a warning, got "
@@ -293,5 +295,5 @@ def test_final_conformance_checks_after_shape_validation(leerie):
     failed `_validate_conformance_result` would report a missing field on a
     result that was already rejected for a different reason."""
     src = inspect.getsource(leerie._run_final_conformance)
-    assert src.index("_validate_conformance_result(res") < \
-        src.index("check_production_evidence(res)")
+    assert call_at(src, "_validate_conformance_result", "res") < \
+        call_at(src, "check_production_evidence", "res")

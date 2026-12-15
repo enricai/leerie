@@ -33,6 +33,8 @@ import textwrap
 import pytest
 from jsonschema import Draft7Validator, validate
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _defect(**over) -> dict:
     d = {
@@ -235,13 +237,13 @@ class TestWiring:
         # partition labels its records, and the judge-invocation helper
         # `_integration_judge_verdict` uses both (adapter + post-loop).
         recs = inspect.getsource(leerie._integration_defect_records)
-        assert "_coverage_citation_clears(" in recs, (
+        assert call_offsets(recs, "_coverage_citation_clears"), (
             "the downgrade is a no-op unless the records helper calls it")
         part = inspect.getsource(leerie._partition_integration_defects)
-        assert "_integration_defect_records(" in part
+        assert call_offsets(part, "_integration_defect_records")
         gate = inspect.getsource(leerie._integration_judge_verdict)
-        assert "_partition_integration_defects(" in gate
-        assert "_integration_defect_records(" in gate, (
+        assert call_offsets(gate, "_partition_integration_defects")
+        assert call_offsets(gate, "_integration_defect_records"), (
             "both the `check=` adapter and the post-loop site must use the "
             "same filters, or the two paths can disagree")
 
@@ -249,7 +251,7 @@ class TestWiring:
         """A cleared defect must `continue`, not fall through and gate
         anyway — the fix would be inert but look present."""
         src = inspect.getsource(leerie._integration_defect_records)
-        i = src.index("_coverage_citation_clears(")
+        i = call_at(src, "_coverage_citation_clears")
         window = src[i:i + 500]
         assert "continue" in window
         assert window.index("continue") < window.index("gating.append")
@@ -270,8 +272,8 @@ class TestWiring:
         N3 a remaining defect is repaired or backed out, not died on —
         executed in tests/test_integration_repair_loop.py."""
         src = inspect.getsource(leerie._run_integration_judge_gate)
-        assert "_integration_repair_round(" in src
-        assert "_back_out(" in src
+        assert call_offsets(src, "_integration_repair_round")
+        assert call_offsets(src, "_back_out")
 
 
 class TestPromptAsksForIt:
@@ -469,7 +471,8 @@ class TestAdvisoryIsLoggedExactlyOnce:
         src = inspect.getsource(leerie._integration_judge_verdict)
         i = src.index("gating, advisories = ")
         window = src[i:i + 400]
-        assert "for a in advisories:" in window and "log(" in window, (
+        assert "for a in advisories:" in window
+        assert call_offsets(window, "log"), (
             "advisories must be logged at the single post-loop site")
 
     def test_adapter_body_contains_no_log_call(self, leerie):

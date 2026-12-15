@@ -22,6 +22,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from tests.source_calls import call_offsets
+
 
 # The verbatim observed message — the load-bearing test anchor.
 VERBATIM = "You've hit your session limit · resets 3:10am (America/Bogota)"
@@ -340,7 +342,8 @@ def test_rate_limit_no_reset_uses_fixed_backoff_not_exit_75(leerie):
            / "orchestrator" / "leerie.py").read_text()
     assert "RATE_LIMIT_RETRY_BACKOFF_SEC = 300" in src
     # the handler routes both arms through the shared helper
-    assert "_sleep_then_reexec(st, wait_seconds, reason)" in src
+    assert call_offsets(src, "_sleep_then_reexec", "st", "wait_seconds",
+                        "reason")
     # the old "could not parse reset time … exit 75" manual path is gone
     assert "could not parse reset time" not in src
 
@@ -369,4 +372,4 @@ def test_main_out_of_credits_pauses_and_surfaces(leerie):
     assert else_pos != -1, "out-of-credits `if` must be paired with an `else:`"
     ooc_block = arm[ooc:else_pos]
     assert "EXIT_LOCKED" in ooc_block
-    assert "_sleep_then_reexec(" not in ooc_block
+    assert not call_offsets(ooc_block, "_sleep_then_reexec")

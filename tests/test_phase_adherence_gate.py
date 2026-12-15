@@ -24,6 +24,8 @@ import inspect
 
 import pytest
 
+from tests.source_calls import assigned_to, call_at, call_offsets
+
 
 # ===========================================================================
 # Helpers
@@ -91,7 +93,7 @@ class TestWiringFloorAndJudgeBothRun:
 
     def test_calls_check_prescribed_command_coverage(self, leerie):
         src = inspect.getsource(leerie.phase_adherence_gate)
-        assert "check_prescribed_command_coverage(" in src, (
+        assert call_offsets(src, "check_prescribed_command_coverage"), (
             "phase_adherence_gate must call the deterministic floor "
             "check_prescribed_command_coverage — the PRIMARY, "
             "model-independent enforcement layer"
@@ -126,7 +128,7 @@ class TestWiringLowResultRoutesThroughRetry:
 
     def test_uses_run_checked_loop(self, leerie):
         src = inspect.getsource(leerie.phase_adherence_gate)
-        assert "_run_checked_loop(" in src, (
+        assert call_offsets(src, "_run_checked_loop"), (
             "phase_adherence_gate must reuse the existing "
             "_run_checked_loop retry mechanism — no new pause/resume "
             "machinery per the design"
@@ -137,15 +139,15 @@ class TestWiringLowResultRoutesThroughRetry:
         callback must re-invoke phase_plan so the retry actually produces
         a new plan, not just a new judge call over the same one."""
         src = inspect.getsource(leerie.phase_adherence_gate)
-        assert "await phase_plan(" in src, (
+        assert call_offsets(src, "phase_plan"), (
             "phase_adherence_gate's feedback callback must re-invoke "
             "phase_plan to actually re-plan on a violation"
         )
 
     def test_feedback_reconciles_after_replan(self, leerie):
         src = inspect.getsource(leerie.phase_adherence_gate)
-        phase_plan_idx = src.index("await phase_plan(")
-        reconcile_idx = src.index("await phase_reconcile(", phase_plan_idx)
+        phase_plan_idx = call_at(src, "phase_plan")
+        reconcile_idx = call_at(src, "phase_reconcile", start=phase_plan_idx)
         assert reconcile_idx > phase_plan_idx, (
             "phase_adherence_gate's feedback callback must re-invoke "
             "phase_reconcile AFTER phase_plan to bridge any cross-domain "
@@ -155,7 +157,7 @@ class TestWiringLowResultRoutesThroughRetry:
 
     def test_dies_on_exhaustion(self, leerie):
         src = inspect.getsource(leerie.phase_adherence_gate)
-        assert "die(" in src, (
+        assert call_offsets(src, "die"), (
             "phase_adherence_gate must die() when the retry loop is "
             "exhausted without producing a clean plan, matching every "
             "other exhausted planner-adjacent gate (reconciler, "
@@ -187,9 +189,8 @@ class TestWiringWorkerErrorDegrades:
             "loop (judge_result is None) as a distinct, non-fatal branch"
         )
         none_branch_idx = src.find("if judge_result is None:")
-        next_branch_idx = src.find("remaining_issues = _check_adherence(",
-                                    none_branch_idx)
-        assert next_branch_idx != -1
+        next_branch_idx = call_at(src, "_check_adherence",
+                                  start=none_branch_idx)
         none_branch = src[none_branch_idx:next_branch_idx]
         assert "return cur_plans[0]" in none_branch, (
             "the judge_result is None branch must return the plan "
@@ -204,44 +205,28 @@ class TestWiringPrecedesScheduleAndValidatePlan:
 
     def test_orchestrate_calls_phase_adherence_gate(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        assert "phase_adherence_gate(" in src, (
+        assert call_offsets(src, "phase_adherence_gate"), (
             "_run_phases() must call phase_adherence_gate"
         )
 
     def test_adherence_gate_follows_overlap_judge(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        overlap_idx = src.find("phase_overlap_judge(")
-        assert overlap_idx != -1, "_orchestrate must call phase_overlap_judge"
-        gate_idx = src.find("phase_adherence_gate(", overlap_idx)
-        assert gate_idx != -1, (
-            "phase_adherence_gate must be called AFTER phase_overlap_judge "
-            "in _run_phases's source order"
-        )
+        overlap_idx = call_at(src, "phase_overlap_judge")
+        call_at(src, "phase_adherence_gate", start=overlap_idx)
 
     def test_adherence_gate_precedes_schedule(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        gate_idx = src.find("phase_adherence_gate(")
-        assert gate_idx != -1
-        schedule_idx = src.find("_schedule(\n                plans", gate_idx)
-        assert schedule_idx != -1, (
-            "phase_adherence_gate must be called BEFORE _schedule(plans) "
-            "in _run_phases's source order — a re-plan must never rebuild "
-            "an already-scheduled DAG"
-        )
+        gate_idx = call_at(src, "phase_adherence_gate")
+        call_at(src, "_schedule", "plans", start=gate_idx)
 
     def test_adherence_gate_precedes_validate_plan(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        gate_idx = src.find("phase_adherence_gate(")
-        assert gate_idx != -1
-        validate_idx = src.find("_validate_plan(subtasks)", gate_idx)
-        assert validate_idx != -1, (
-            "phase_adherence_gate must be called BEFORE _validate_plan "
-            "in _run_phases's source order"
-        )
+        gate_idx = call_at(src, "phase_adherence_gate")
+        call_at(src, "_validate_plan", "subtasks", start=gate_idx)
 
     def test_plans_reassigned_from_adherence_gate_call(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        assert "plans = await phase_adherence_gate(" in src, (
+        assert "plans" in assigned_to(src, "phase_adherence_gate"), (
             "_run_phases must reassign `plans` from phase_adherence_gate's "
             "return value (it may return a re-planned list)"
         )

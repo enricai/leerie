@@ -6,6 +6,8 @@ files nowhere. Run ab17a3a2's Ctrl-C logged `cleanup failed (non-fatal): `
 with nothing after it."""
 from __future__ import annotations
 
+from tests.source_calls import call_sites, has_code
+
 
 def test_a_failing_test_axis_names_its_outcome_and_failing_files(leerie):
     cmd = "npx vitest run " + " ".join(f"src/t{i}.test.ts" for i in range(1037))
@@ -50,4 +52,5 @@ def test_every_cleanup_failure_line_names_its_cause(leerie):
     import inspect
     src = inspect.getsource(leerie)
     assert 'cleanup failed (non-fatal): {cleanup_err}' not in src
-    assert src.count('cleanup failed (non-fatal): {_exc_text(cleanup_err)}') == 5
+    line = 'log(f"cleanup failed (non-fatal): {_exc_text(cleanup_err)}")'
+    assert sum(has_code(c.node, line) for c in call_sites(src, "log")) == 5

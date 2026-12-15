@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.source_calls import call_offsets
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -213,7 +215,7 @@ def test_satisfied_probe_call_site_uses_tree_reader_tools():
     # Guard: the slice must actually contain the worker invocation, so a
     # future refactor that moves the claude_p call out of this function
     # can't make the tool-scope asserts vacuously pass.
-    assert "claude_p(" in body, (
+    assert call_offsets(body, "claude_p"), (
         "_filter_satisfied_subtasks body no longer contains the claude_p "
         "call — this test's boundary or the worker wiring changed"
     )

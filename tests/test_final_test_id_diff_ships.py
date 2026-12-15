@@ -24,6 +24,7 @@ from test_redrive_test_id_diff_refresh import (CMD, ITEM, SUITE, _git,  # noqa: 
 
 from tests.conftest import relocate_into_run_repo  # noqa: E402
 from tests.conftest import per_repo
+from tests.source_calls import call_at, call_offsets
 
 
 @pytest.fixture
@@ -311,15 +312,15 @@ def test_phase5_refreshes_after_the_acceptance_gate_and_before_finalize(
     after the acceptance gate (before detection) and after the re-drive,
     with nothing between it and phase_finalize."""
     src = inspect.getsource(leerie._run_phases)
-    i_acc = src.index("await _run_acceptance_gate(")
+    i_acc = call_at(src, "_run_acceptance_gate")
     i_r1 = src.index('label="test-id-diff-acceptance"')
-    i_det = src.index("await _run_delivery_detection(")
+    i_det = call_at(src, "_run_delivery_detection")
     # Every repository's re-drive, each bound (`_redrive_every_repository`).
-    i_red = src.index("await _redrive_every_repository(")
+    i_red = call_at(src, "_redrive_every_repository")
     i_r2 = src.index('label="test-id-diff-final"')
     # The delivering path's finalize, the last: a run of several
     # repositories finalizes earlier, on its own path.
-    i_fin = src.rindex("await phase_finalize(")
+    i_fin = call_offsets(src, "phase_finalize")[-1]
     assert i_acc < i_r1 < i_det < i_red < i_r2 < i_fin
     between = src[i_r2:i_fin]
     # The three steps between them read the tree that ships and never move
@@ -331,7 +332,7 @@ def test_phase5_refreshes_after_the_acceptance_gate_and_before_finalize(
     # checkout; DESIGN §9 *The review the PR shows is of the tree that
     # ships*).
     assert between.count("await ") == 3
-    assert "await _check_existing_behaviour(" in between
+    assert call_offsets(between, "_check_existing_behaviour")
     # Every repository's, each bound (`_redecide_every_repository`).
-    assert "await _redecide_every_repository(" in between
-    assert "await _run_shipping_pr_review(" in between
+    assert call_offsets(between, "_redecide_every_repository")
+    assert call_offsets(between, "_run_shipping_pr_review")

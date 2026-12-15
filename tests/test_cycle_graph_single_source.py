@@ -11,6 +11,8 @@ import re
 
 import pytest
 
+from tests.source_calls import call_offsets
+
 
 def _st(sid, *, provides=(), requires=(), depends_on=(), ext=()):
     reqs = [{"tag": r, "extent": "in_plan"} for r in requires]
@@ -74,15 +76,19 @@ def test_no_inline_graph_sequence_in_gates(leerie):
         if fn.__module__ != leerie.__name__ or name in allowed:
             continue
         src = inspect.getsource(fn)
-        assert "_tarjan_sccs(" not in src, f"{name} runs its own Tarjan"
+        assert not call_offsets(src, "_tarjan_sccs"), (
+            f"{name} runs its own Tarjan")
     for name in ("phase_reconcile", "_would_cycle_after", "_schedule"):
         src = inspect.getsource(getattr(leerie, name))
         assert not re.search(r"succ\[\w+\]\.add\(", src), \
             f"{name} builds succ inline"
     # The gates reach the graph through the shared entry points.
-    assert "_plan_cycle_sccs(" in inspect.getsource(leerie.phase_reconcile)
-    assert "_cyclic_edges(" in inspect.getsource(leerie._would_cycle_after)
-    assert "_build_predecessor_graph(" in inspect.getsource(leerie._schedule)
+    assert call_offsets(inspect.getsource(leerie.phase_reconcile),
+                        "_plan_cycle_sccs")
+    assert call_offsets(inspect.getsource(leerie._would_cycle_after),
+                        "_cyclic_edges")
+    assert call_offsets(inspect.getsource(leerie._schedule),
+                        "_build_predecessor_graph")
 
 
 def _descendants(succ, seeds):

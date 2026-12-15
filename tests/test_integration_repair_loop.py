@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import functools
 from tests.conftest import run_git_out  # noqa: E402
+from tests.source_calls import call_at
 
 SID = "feat-002"
 
@@ -678,7 +679,7 @@ def test_phase_execute_counts_expected_after_integrating(leerie):
     is never re-run as pending on resume."""
     import inspect
     src = inspect.getsource(leerie.phase_execute)
-    assert src.index("await integrate_wave(") < src.index("expected = sum(")
+    assert call_at(src, "integrate_wave") < src.index("expected = sum(")
     i = src.index("pending_gate_sids = [")
     assert '"backed_out"' in src[i:i + 300]
 

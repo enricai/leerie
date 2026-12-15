@@ -23,6 +23,7 @@ import pytest
 
 from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_out  # noqa: E402
+from tests.source_calls import call_sites, has_code, is_call_of
 
 LEERIE = REPO_ROOT / "orchestrator" / "leerie.py"
 # Every client-side hook git documents (githooks(5)) that a local command
@@ -137,7 +138,9 @@ def test_every_script_leerie_runs_turns_hooks_off():
     """Derived: every script `_run_script` names in leerie.py, and every one
     the subtree collection's payload runs, calls `leerie_git_hooks_off`."""
     src = LEERIE.read_text()
-    names = set(re.findall(r'_run_script\(\s*"([\w.-]+\.sh)"', src))
+    names = {ast.literal_eval(c.args[0])
+             for c in call_sites(src, "_run_script")
+             if c.args[0].startswith("'")}
     names |= set(re.findall(
         r'\$SCRIPTS/([\w.-]+\.sh)',
         (REPO_ROOT / "scripts" / "remote" / "collect-subtrees.sh").read_text()))
@@ -213,9 +216,10 @@ def test_main_turns_hooks_off_before_anything_spawns(leerie):
     rightly went first.)"""
     module = ast.parse(Path(leerie.__file__).read_text())
     body = ast.parse(inspect.getsource(leerie.main)).body[0].body
-    stmts = [ast.unparse(s) for s in body]
-    at = stmts.index("_git_hooks_off(os.environ)")
-    assert at < stmts.index("_become_subreaper()")
+    at = next(i for i, s in enumerate(body)
+              if has_code(s, "_git_hooks_off(os.environ)"))
+    assert at < next(i for i, s in enumerate(body)
+                     if is_call_of(s, "_become_subreaper"))
     before = {c.func.id for s in body[:at] for c in ast.walk(s)
               if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
     assert before, "nothing precedes it: the rule checked nothing"

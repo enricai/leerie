@@ -78,12 +78,19 @@ calls; stub judges answering an older contract; a shipping tree that
 carries a faked record of an earlier one; a per-subtask phase run with no
 subtask branch. Each shape has one owner:
 
-- Call sites: `tests/source_calls.py` (`call_sites`, `first_call`,
-  `callers`) reads them off the AST, `f(a)` and `_off_loop(f, a)` alike.
-  The per-file `_callers` copies, the AST finders
-  `test_blt_forbidden_gate.py::_calls` and
-  `test_claude_p_call_sites.py::_call_sites`, and the hand-made `_off_loop`
-  regex, unwrap and reference count it replaced are gone.
+- Calls: run the behaviour. A test that can only read where leerie calls
+  something finds the call by what it calls, through
+  `tests/source_calls.py`: `f(a)`, `await f(a)` and `_off_loop(f, a)` are one
+  call there, however they are wrapped, and a comment or a message that says
+  `f()` is none. `call_sites`, `first_call`, `callers`, `assigned_to`,
+  `raises`, `has_code` and `if_testing` read the AST; `call_offsets` and
+  `call_at` answer in offsets of any slice of source. Searching leerie's
+  source for the spelling (`"f(st, x)" in src`, `src.index(...)`, a pattern)
+  of a call of leerie's own function or class, or of a function of a module
+  it imports (`shutil.rmtree(`), is refused over every test by
+  `tests/test_calls_are_found_by_what_they_call.py` (`repo_guard`, no
+  exceptions): each earlier change mended the tests that were red and left
+  the rest, and the next respelling turned three more red (#1267).
 - Records: assert the fields the test is about.
 - Injected failures: key them to the step they are for (the evaluation's
   label: `test_acceptance_gate.py::_failing_installs`), never a count.

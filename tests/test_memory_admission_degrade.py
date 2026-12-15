@@ -20,10 +20,11 @@ from __future__ import annotations
 import ast
 import asyncio
 import inspect
-import re
 import textwrap
 
 import pytest
+
+from tests.source_calls import call_at, first_call
 
 
 _SLICE_54_9_GIB = 58986594304          # the measured host
@@ -139,16 +140,15 @@ def test_wired_at_wave_entry(leerie):
     # substring checks are positionally blind, and both arguments are ints:
     # swapping them passes every one of them while sizing each wave against
     # a ~6.3 GiB "max_parallel" and a single-digit "demand estimate".
-    assert re.search(
-        r'_degrade_max_parallel_for_wave\(\s*caps\["max_parallel"\],'
-        r'\s*caps\.get\("worker_demand_estimate_bytes"\)',
-        src), (
+    assert first_call(src, "_degrade_max_parallel_for_wave",
+                      "caps['max_parallel']",
+                      "caps.get('worker_demand_estimate_bytes')"), (
         "phase_execute must call the degrade with (max_parallel, demand "
         "estimate) in that order — else a heap-declaring repo's waves are "
         "sized on the build-peak constant N14-16 showed is too small, or "
         "worse, on transposed arguments")
     i_call = src.index("_degrade_max_parallel_for_wave")
-    i_sem = src.index("asyncio.Semaphore(wave_max_parallel)")
+    i_sem = call_at(src, "asyncio.Semaphore", "wave_max_parallel")
     assert i_call < i_sem, "the degrade must precede the Semaphore it sizes"
 
 

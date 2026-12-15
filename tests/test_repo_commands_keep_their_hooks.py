@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT, state_root_of
+from tests.source_calls import assigned_to, first_call, has_code
 
 # A test command that creates a temporary repository, installs a
 # pre-commit hook in it and asserts the hook ran.
@@ -144,8 +145,11 @@ def test_every_repo_command_launch_goes_through_the_repo_env():
                 out.add(f.attr if isinstance(f, ast.Attribute) else
                         getattr(f, "id", None))
         return out
-    stream_src = ast.unparse(funcs["_run_streaming"])
-    assert "env=_grant_env(_repo_command_env(env), grants)" in stream_src
+    stream = funcs["_run_streaming"]
+    assert any(isinstance(n, ast.keyword) and n.arg == "env"
+               and has_code(n.value,
+                            "_grant_env(_repo_command_env(env), grants)")
+               for n in ast.walk(stream))
     assert "_run_streaming" in names(funcs["_run_contained"])
     for prim in ("_run_streaming", "_run_contained", "_measure_blt"):
         a = funcs[prim].args
@@ -158,9 +162,12 @@ def test_every_repo_command_launch_goes_through_the_repo_env():
     assert len(spawns) == 1
     # Under the execution lock held shared (DESIGN §6 *A held-out
     # evaluation runs alone*), in the caller's sandbox when it gives one.
-    assert ("spawn_cmd = _confined_argv(grants, list(cmd), sandbox=sandbox,"
-            in stream_src)
-    assert "async with _exec_lock().shared():" in stream_src
+    assert "spawn_cmd" in assigned_to(stream, "_confined_argv", "grants",
+                                      "list(cmd)")
+    assert first_call(stream, "_confined_argv", sandbox="sandbox")
+    assert any(isinstance(n, ast.AsyncWith)
+               and has_code(n.items[0].context_expr, "_exec_lock().shared()")
+               for n in ast.walk(stream))
     assert ast.unparse(spawns[0].args[0]) == "*spawn_cmd"
     unpassed = [(name, n.lineno) for name, fn in funcs.items()
                 for n in ast.walk(fn) if isinstance(n, ast.Call)
@@ -237,7 +244,11 @@ def test_leeries_scripts_that_load_tree_code_are_confined():
     # held-out file (DESIGN §6 *Why the held-out set stays safe*), on the
     # CPUs its claim on the host's budget holds (DESIGN §6 *CPU is one
     # host-wide budget, and a command waits for its share of it*).
-    src = ast.unparse(funcs["_ts_script_run"])
-    assert ("_confined_argv(grants, argv, refusal_fd=refusal_fd, "
-            "sandbox=sandbox, cpus=_cpus_arg(cpu))") in src
-    assert "_cpu_claimed('AST script', 1) as cpu" in src
+    run = funcs["_ts_script_run"]
+    first_call(run, "_confined_argv", "grants", "argv",
+               refusal_fd="refusal_fd", sandbox="sandbox",
+               cpus="_cpus_arg(cpu)")
+    assert any(isinstance(n, ast.withitem)
+               and has_code(n.context_expr, "_cpu_claimed('AST script', 1)")
+               and ast.unparse(n.optional_vars) == "cpu"
+               for n in ast.walk(run))

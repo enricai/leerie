@@ -26,6 +26,7 @@ import leerie  # noqa: E402
 from tests.conftest import fake_run_state  # noqa: E402
 
 from tests.conftest import PerRepoFields, per_repo
+from tests.source_calls import call_offsets
 
 
 def _fake_usage(free_ratio: float, total: int = 100 * 1024 ** 3):
@@ -242,7 +243,7 @@ class TestMainHandlesDiskLowSpace:
         # Via the best-effort helper, never a bare st.save(): see
         # test_survives_a_save_that_is_still_failing.
         arm = self._arm()
-        assert "_save_state_best_effort(" in arm
+        assert call_offsets(arm, "_save_state_best_effort")
 
     def test_survives_a_save_that_is_still_failing(self):
         """The save-origin path must SURVIVE this arm, not merely reach it.
@@ -319,7 +320,7 @@ class TestMainHandlesDiskLowSpace:
 
     def test_runs_a_guarded_dep_capture_like_its_siblings(self):
         arm = self._arm()
-        assert "_best_effort_capture_deps(" in arm, (
+        assert call_offsets(arm, "_best_effort_capture_deps"), (
             "the DiskLowSpace arm skips the best-effort dep capture its "
             "sibling terminating arms all perform")
 
@@ -486,7 +487,7 @@ class TestSaveBestEffortHelper:
         saves at all, so require the helper to be present in quantity."""
         import inspect
         src = inspect.getsource(leerie.main)
-        assert src.count("_save_state_best_effort(") >= 9, (
+        assert len(call_offsets(src, "_save_state_best_effort")) >= 9, (
             "main() has far fewer best-effort saves than it has terminating "
             "arms — the sweep above may be passing because the saves were "
             "removed rather than guarded")

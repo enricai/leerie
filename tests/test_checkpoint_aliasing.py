@@ -23,6 +23,7 @@ import json
 
 import pytest
 
+from tests.source_calls import assigned_to
 from tests.test_resume_planning_reentry import (
     _args, _caps, _drive, _make_state, _plan, _stub_common, _subtask,
     run_dirs,  # noqa: F401  — pytest fixture, imported for use
@@ -121,16 +122,13 @@ def test_every_checkpoint_assignment_deepcopies(leerie):
     the plan→reconcile boundary; this pins all six so a new checkpoint
     added later cannot silently reintroduce the alias."""
     import inspect
-    import re
     src = inspect.getsource(leerie._run_phases)
+    stored = assigned_to(src, "deepcopy", "plans")
     keys = ("plans_after_plan", "plans_after_reconcile",
             "plans_after_overlap_judge", "plans_after_adherence_gate",
             "plans_after_coverage_gate", "plans_after_filters")
     for key in keys:
-        assign = re.search(
-            rf'st\.data\["{key}"\]\s*=\s*(.+)', src)
-        assert assign, f"no assignment found for {key}"
-        assert "copy.deepcopy(" in assign.group(1), (
+        assert f"st.data['{key}']" in stored, (
             f'st.data["{key}"] must store a copy.deepcopy(plans); storing '
             "the live list lets a later in-place mutation rewrite this "
             "checkpoint on the next st.save()")

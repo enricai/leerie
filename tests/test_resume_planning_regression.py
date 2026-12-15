@@ -40,6 +40,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.source_calls import call_sites
+
 
 # ===========================================================================
 # Helpers (mirrors tests/test_resume_planning_reentry.py's conventions)
@@ -549,8 +551,8 @@ def test_retired_die_strings_absent_from_leerie_py():
     test_old_scheduling_phase_die_message_is_gone discipline."""
     src = (Path(__file__).resolve().parent.parent
            / "orchestrator" / "leerie.py").read_text()
-    import re
-    die_calls = re.findall(r"die\(\s*\n?\s*[\"'].*?[\"']", src, re.DOTALL)
+    die_calls = [" ".join(c.args) for c in call_sites(src, "die")]
+    assert die_calls
     for msg in ("did not reach the scheduling phase", "Plans are not persisted"):
         offending = [c for c in die_calls if msg in c]
         assert not offending, (

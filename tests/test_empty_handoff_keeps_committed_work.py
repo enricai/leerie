@@ -33,6 +33,7 @@ import subprocess
 import pytest
 
 from tests.conftest import run_git_repo_first
+from tests.source_calls import call_at, call_offsets
 
 
 def _repo_with_run_branch(tmp_path):
@@ -140,7 +141,7 @@ class TestSettleWiring:
         assert 'kind == "empty_handoff"' in src
         # ...and gates on PROVEN committed work via the positive-polarity
         # predicate (NOT the buggy `check_branch_has_commits(...) is None`).
-        assert "_branch_has_commits_ahead(" in src
+        assert call_offsets(src, "_branch_has_commits_ahead")
         # A rescued result is settled as complete, not failed/reset.
         assert "rescued_from_empty_handoff" in src
 
@@ -161,8 +162,8 @@ class TestSettleWiring:
         destroy the very commits the rescue keeps."""
         src = inspect.getsource(leerie._settle_subtask)
         rescue_idx = src.find('kind == "empty_handoff"')
-        fail_idx = src.find("done = await fail(kind, reason)")
-        assert rescue_idx != -1 and fail_idx != -1
+        fail_idx = call_at(src, "fail", "kind", "reason")
+        assert rescue_idx != -1
         assert rescue_idx < fail_idx
 
     def test_confidence_gate_skipped_for_rescued(self, leerie):

@@ -50,6 +50,9 @@ import time
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
+
 # The real-child rationale, retained: an earlier draft modelled the deadline
 # with an in-process `asyncio.Event` + `wait_for` and was wrong in the one way
 # that mattered — a blocked event loop also freezes the model's own timer, so
@@ -111,8 +114,8 @@ def test_prompt_is_staged_before_the_spawn(leerie):
     before the first byte was readable.
     """
     src = _invoke_src(leerie)
-    i_stage = src.index("tempfile.mkstemp(")
-    i_spawn = src.index("proc = await asyncio.create_subprocess_exec(")
+    i_stage = call_at(src, "tempfile.mkstemp")
+    i_spawn = call_at(src, "asyncio.create_subprocess_exec")
     assert i_stage < i_spawn, (
         "the prompt file must be staged before the spawn, not after")
 
@@ -137,7 +140,7 @@ def test_no_writer_task_exists(leerie):
 def test_stdin_is_never_a_pipe_when_a_prompt_is_given(leerie):
     """A PIPE is the mechanism the race needs; a file is what removes it."""
     src = _invoke_src(leerie)
-    spawn = src.index("proc = await asyncio.create_subprocess_exec(")
+    spawn = call_at(src, "asyncio.create_subprocess_exec")
     args = src[spawn:spawn + 1400]
     assert "stdin=(stdin_file" in args, (
         "the staged file must be handed to the child as its stdin")
@@ -154,7 +157,8 @@ def test_gather_awaits_no_stdin_task(leerie):
     """
     src = _invoke_src(leerie)
     assert "feeder, proc.wait()" not in src
-    assert "_read_stream(), _drain_stderr()," in src
+    assert call_offsets(src, "asyncio.gather", "_read_stream()",
+                        "_drain_stderr()")
     assert "proc.wait()" in src
 
 
@@ -163,7 +167,7 @@ def test_staged_file_is_cleaned_up(leerie):
     long run makes thousands. Pinned structurally because the real path needs
     a spawned child to observe."""
     src = _invoke_src(leerie)
-    assert "os.unlink(stdin_path)" in src, (
+    assert call_offsets(src, "os.unlink", "stdin_path"), (
         "the staged prompt file must be unlinked")
     # It must sit in the teardown, not on the success path only: a worker that
     # times out or crashes leaks the file otherwise.

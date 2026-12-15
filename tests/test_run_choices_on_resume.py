@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import HAS_JQ, fake_claude_on_path, init_git_repo
+from tests.source_calls import call_sites
 
 # A repo-wide guard: `pytest -m repo_guard` runs it before every change
 # (CLAUDE.md *Testing*).
@@ -828,10 +829,12 @@ def test_the_read_rule_sees_a_read_before_the_continuation(leerie):
     """Anti-vacuity: the round 24 F4 log line, put back above the
     continuation, is found."""
     src = LEERIE_PY.read_text()
-    anchor = "    args.skip_overlap_judge = resolve_skip_overlap_judge("
-    assert src.count(anchor) == 1
-    bad = src.replace(anchor, "    if args.dangerously_skip_permissions:\n"
-                              "        log('ON')\n" + anchor)
+    lines = src.splitlines(keepends=True)
+    resolve, = call_sites(src, "resolve_skip_overlap_judge")
+    at = resolve.stmt.lineno - 1
+    bad = "".join([*lines[:at],
+                   "    if args.dangerously_skip_permissions:\n",
+                   "        log('ON')\n", *lines[at:]])
     found = _reads_before_continuation(leerie, bad)
     assert any("args.dangerously_skip_permissions" in f for f in found), found
 

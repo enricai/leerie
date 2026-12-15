@@ -14,6 +14,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import call_sites, raises
+
+
 LEERIE_PY = (Path(__file__).resolve().parent.parent
                / "orchestrator" / "leerie.py")
 
@@ -241,7 +244,7 @@ def test_producer_raises_the_tagged_exception_type(leerie):
     """The kind is tagged at the producer, never inferred from prose
     (the discipline `_RETRYABLE_FAILURE_KINDS`' own comment states)."""
     src = inspect.getsource(leerie._run_implementer)
-    assert "raise WorktreeSetupError(" in src
+    assert raises(src, "WorktreeSetupError")
     assert issubclass(leerie.WorktreeSetupError, leerie.WorkerError)
 
 
@@ -250,8 +253,8 @@ def test_pid_and_oom_producers_raise_the_tagged_exception_types(leerie):
     `_invoke`, never inferred from prose. Both raise sites live inside
     the same function."""
     src = inspect.getsource(leerie._invoke)
-    assert "raise PidExhaustedError(" in src
-    assert "raise OomKilledError(" in src
+    assert raises(src, "PidExhaustedError")
+    assert raises(src, "OomKilledError")
     assert issubclass(leerie.PidExhaustedError, leerie.WorkerError)
     assert issubclass(leerie.OomKilledError, leerie.WorkerError)
 
@@ -345,7 +348,8 @@ class TestCategoryIsTheSingleSourceOfTruth:
         # mutation: replacing the call with `pass` passed the naive check.
         code = "\n".join(l for l in src.splitlines()
                          if not l.strip().startswith("#"))
-        assert 'log(f"  {sid}: infrastructure failure' in code, (
+        assert any("{sid}: infrastructure failure" in c.args[0]
+                   for c in call_sites(src, "log")), (
             "the infrastructure retry is silent again — an operator sees a "
             "worker re-run with no line explaining why")
         assert (code.index("_INFRASTRUCTURE_FAILURE_KINDS")

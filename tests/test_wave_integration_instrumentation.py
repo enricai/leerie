@@ -22,13 +22,15 @@ from __future__ import annotations
 
 import inspect
 
+from tests.source_calls import call_at
+
 
 def test_phase_execute_stamps_integrating_phase_before_integrate_wave(leerie):
     """A distinct current_phase must be set before integrate_wave so the
     memory sampler can tell "integrating" from "implementing"."""
     src = inspect.getsource(leerie.phase_execute)
     stamp = src.index('"phase 5: integrating wave')
-    integrate_call = src.index("integrate_wave(")
+    integrate_call = call_at(src, "integrate_wave")
     assert stamp < integrate_call, (
         'phase_execute must set current_phase="phase 5: integrating wave N" '
         "BEFORE calling integrate_wave, so a silently-skipped integration "

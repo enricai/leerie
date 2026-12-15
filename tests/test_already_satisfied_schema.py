@@ -16,6 +16,7 @@ import json
 import pytest
 
 from tests.conftest import HAS_JSONSCHEMA, validate_or_fallback_required
+from tests.source_calls import call_offsets
 from tests.stub_helpers import _d1_covered
 
 if HAS_JSONSCHEMA:
@@ -174,7 +175,7 @@ def test_phase_classify_persists_likely_already_satisfied(leerie):
     assert 'st.data["likely_already_satisfied_evidence"]' in src
     idx_categories = src.index('st.data["categories"] = cats')
     idx_satisfied = src.index('st.data["likely_already_satisfied"]')
-    idx_save = src.rindex("st.save()")
+    idx_save = call_offsets(src, "st.save")[-1]
     assert idx_categories < idx_save
     assert idx_satisfied < idx_save
 

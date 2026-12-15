@@ -8,6 +8,8 @@ destructively.
 """
 from __future__ import annotations
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _entry(cmd: list[str]) -> dict:
     return {"kind": "install", "command": cmd, "working_dir": ".",
@@ -114,11 +116,11 @@ def test_phase_provision_normalizes_before_persist(leerie):
     inert otherwise."""
     import inspect
     base_src = inspect.getsource(leerie._detect_base_recipe)
-    assert "_normalize_pip_installs(" in base_src
+    assert call_offsets(base_src, "_normalize_pip_installs")
     src = inspect.getsource(leerie._detect_provision_recipe)
-    detect_pos = src.index("await _detect_base_recipe(")
+    detect_pos = call_at(src, "_detect_base_recipe")
     persist_pos = src.index('prov["recipe"] = recipe')
     assert detect_pos < persist_pos, (
         "the normalized base must be built before prov['recipe'] = recipe")
-    assert "_detect_provision_recipe(" in inspect.getsource(
-        leerie.phase_provision)
+    assert call_offsets(inspect.getsource(
+        leerie.phase_provision), "_detect_provision_recipe")

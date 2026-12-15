@@ -39,6 +39,8 @@ import time
 
 import pytest
 
+from tests.source_calls import call_at
+
 
 # The verbatim envelope shape from
 # ~/.leerie/sibling-service/runs/b57027d3.../logs/fit-judge-bugfix-016-1-d1.log
@@ -376,8 +378,8 @@ def test_terminal_auth_failure_checked_before_auth_or_quota_in_claude_p(leerie):
     `_is_auth_or_quota_failure` and `_is_transient_transport_failure`)."""
     import inspect
     src = inspect.getsource(leerie.claude_p)
-    terminal_idx = src.index("_is_terminal_auth_failure(envelope)")
-    backoff_idx = src.index("_needs_backoff(envelope)")
+    terminal_idx = call_at(src, "_is_terminal_auth_failure", "envelope")
+    backoff_idx = call_at(src, "_needs_backoff", "envelope")
     assert terminal_idx < backoff_idx
 
 

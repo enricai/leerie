@@ -25,6 +25,9 @@ import re
 import tempfile
 from pathlib import Path
 
+from tests.source_calls import call_at, call_offsets
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 IMPL_MD = REPO_ROOT / "docs" / "IMPLEMENTATION.md"
 
@@ -53,7 +56,7 @@ class TestSnapshotPrecedesTheDieGates:
         idx = src.find('st.data["plan_snapshot"]')
         assert idx != -1
         after = src[idx:idx + 200]
-        assert "st.save()" in after, (
+        assert call_offsets(after, "st.save"), (
             'st.data["plan_snapshot"] must be followed by st.save(); an '
             "in-memory assignment is lost on the die()."
         )
@@ -61,9 +64,8 @@ class TestSnapshotPrecedesTheDieGates:
     def test_snapshot_follows_schedule(self, leerie):
         """It captures _schedule()'s output, so it cannot precede the call."""
         src = _phases_src(leerie)
-        sched = src.find("subtasks, waves = _schedule(\n                plans")
+        sched = call_at(src, "_schedule", "plans")
         snap = src.find('st.data["plan_snapshot"]')
-        assert sched != -1, "_run_phases must call _schedule(plans)"
         assert snap != -1
         assert sched < snap, (
             "plan_snapshot must be captured AFTER _schedule() returns — it "
@@ -74,8 +76,7 @@ class TestSnapshotPrecedesTheDieGates:
         """check_budget_feasibility die()s with EXIT_BUDGET_INFEASIBLE."""
         src = _phases_src(leerie)
         snap = src.find('st.data["plan_snapshot"]')
-        gate = src.find("check_budget_feasibility(")
-        assert gate != -1, "_run_phases must call check_budget_feasibility"
+        gate = call_at(src, "check_budget_feasibility")
         assert snap < gate, (
             "plan_snapshot must be captured BEFORE check_budget_feasibility — "
             "that gate die()s, and the snapshot is what makes the discarded "
@@ -86,8 +87,7 @@ class TestSnapshotPrecedesTheDieGates:
         """_validate_plan die()s — the gate that killed the reported run."""
         src = _phases_src(leerie)
         snap = src.find('st.data["plan_snapshot"]')
-        gate = src.find("_validate_plan(subtasks)")
-        assert gate != -1, "_run_phases must call _validate_plan(subtasks)"
+        gate = call_at(src, "_validate_plan", "subtasks")
         assert snap < gate, (
             "plan_snapshot must be captured BEFORE _validate_plan — that gate "
             "die()s on a dangling depends_on, and without the snapshot the "
@@ -104,8 +104,8 @@ class TestSnapshotPrecedesTheDieGates:
         """
         src = _phases_src(leerie)
         snap = src.find('st.data["plan_snapshot"]')
-        wp = src.find("_write_plan(leerie_dir, task, st, subtasks, waves)")
-        assert wp != -1, "_run_phases must call _write_plan with the real plan"
+        wp = call_at(src, "_write_plan", "leerie_dir", "task", "st",
+                     "subtasks", "waves")
         assert snap < wp, (
             "plan_snapshot must precede _write_plan — it is the cheap "
             "diagnostic capture, not a substitute for the real plan write."

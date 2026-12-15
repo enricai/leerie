@@ -25,6 +25,7 @@ import pytest
 
 from tests.conftest import relocate_into_run_repo
 from tests.conftest import per_repo
+from tests.source_calls import call_at, call_offsets
 
 
 # === Tier 1: _settle_subtask source-coupling ================================
@@ -32,7 +33,7 @@ from tests.conftest import per_repo
 class TestSettleSubtaskWiring:
     def test_calls_actionable_solution_defects(self, leerie):
         src = inspect.getsource(leerie._settle_subtask)
-        assert "_actionable_solution_defects(conf_res)" in src
+        assert call_offsets(src, "_actionable_solution_defects", "conf_res")
 
     def test_gates_on_completeness_retry_rounds_cap(self, leerie):
         src = inspect.getsource(leerie._settle_subtask)
@@ -43,15 +44,15 @@ class TestSettleSubtaskWiring:
         note carrying the defects, in_progress status, and continue."""
         src = inspect.getsource(leerie._settle_subtask)
         # locate the completeness block
-        block = src[src.index("_actionable_solution_defects(conf_res)"):]
+        block = src[call_at(src, "_actionable_solution_defects", "conf_res"):]
         assert "continuation = True" in block
-        assert "_format_solution_defects(" in block
+        assert call_offsets(block, "_format_solution_defects")
         assert '"in_progress"' in block
         assert "continue" in block
 
     def test_exhaustion_returns_blocked(self, leerie):
         src = inspect.getsource(leerie._settle_subtask)
-        block = src[src.index("_actionable_solution_defects(conf_res)"):]
+        block = src[call_at(src, "_actionable_solution_defects", "conf_res"):]
         assert '"status": "blocked"' in block
 
     def test_completeness_retries_counter_is_separate(self, leerie):
@@ -65,7 +66,7 @@ class TestSettleSubtaskWiring:
         """The completeness gate (independent of strict) must run before the
         strict-conformer blocked_reason return, so it is not preempted."""
         src = inspect.getsource(leerie._settle_subtask)
-        i_gate = src.index("_actionable_solution_defects(conf_res)")
+        i_gate = call_at(src, "_actionable_solution_defects", "conf_res")
         i_blocked = src.index("if blocked_reason:")
         assert i_gate < i_blocked
 
@@ -86,8 +87,8 @@ class TestSettleSubtaskWiring:
             # a log() carrying the sid and the remedy command, before
             # st.save().
             after = src[i_assign:i_assign + 400]
-            i_log = after.index("log(")
-            i_save = after.index("st.save()")
+            i_log = call_at(after, "log")
+            i_save = call_at(after, "st.save")
             assert i_log < i_save, (
                 "log() must fire immediately at blocked-detection, not "
                 "after the state write is saved and the loop moves on")
@@ -100,7 +101,7 @@ class TestSettleSubtaskWiring:
 class TestFinalConformanceWiring:
     def test_final_uses_actionable_solution_defects(self, leerie):
         src = inspect.getsource(leerie._run_final_conformance)
-        assert "_actionable_solution_defects(last_res)" in src
+        assert call_offsets(src, "_actionable_solution_defects", "last_res")
 
     def test_final_never_dies_on_defects(self, leerie):
         """The only die() left in the final pass is the --strict-conformer
@@ -108,8 +109,8 @@ class TestFinalConformanceWiring:
         pair is test_final_defects_never_die_and_are_recorded."""
         src = inspect.getsource(leerie._run_final_conformance)
         block = src[src.index("final_defects ="):]
-        assert block.count("die(") == 1
-        assert "strict-conformer" in block[block.index("die("):]
+        assert len(call_offsets(block, "die")) == 1
+        assert "strict-conformer" in block[call_at(block, "die"):]
 
 
 # === Tier 2: _run_final_conformance behavioral ==============================

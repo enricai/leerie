@@ -12,6 +12,8 @@ import inspect
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 def _state(leerie, tmp_path, run_id="test-wiring-gate-aaa"):
     leerie_root = tmp_path / ".leerie"
@@ -47,19 +49,19 @@ class TestWiring:
 
     def test_uses_run_checked_loop(self, leerie):
         src = inspect.getsource(leerie.phase_wiring_gate)
-        assert "_run_checked_loop(" in src
+        assert call_offsets(src, "_run_checked_loop")
 
     def test_is_detect_and_die_no_re_drive(self, leerie):
         """The wiring gate is a single detect-and-die pass — it must NOT
         re-drive phase_reconcile (the reconciler can't invent a missing edge),
         i.e. it passes no make_feedback_prompt to _run_checked_loop."""
         src = inspect.getsource(leerie.phase_wiring_gate)
-        assert "await phase_reconcile(" not in src
+        assert not call_offsets(src, "phase_reconcile")
         assert "make_feedback_prompt=" not in src
 
     def test_dies_on_defect(self, leerie):
         src = inspect.getsource(leerie.phase_wiring_gate)
-        assert "die(" in src
+        assert call_offsets(src, "die")
 
     def test_die_message_does_not_recommend_skip_overlap_judge(self, leerie):
         """The wiring gate is a distinct, later gate than the overlap judge;
@@ -76,11 +78,11 @@ class TestWiring:
 
     def test_deterministic_check_and_gate_both_in_run_phases(self, leerie):
         src = inspect.getsource(leerie._run_phases)
-        assert "await phase_wiring_gate(" in src
-        assert "check_plan_wiring(" in src
+        assert call_offsets(src, "phase_wiring_gate")
+        assert call_offsets(src, "check_plan_wiring")
         # The deterministic check runs before _validate_plan.
-        i_check = src.index("check_plan_wiring(")
-        i_validate = src.index("_validate_plan(subtasks)")
+        i_check = call_at(src, "check_plan_wiring")
+        i_validate = call_at(src, "_validate_plan", "subtasks")
         assert i_check < i_validate
 
     def test_wiring_gate_runs_after_the_drop_filters(self, leerie):
@@ -94,11 +96,11 @@ class TestWiring:
         guarded the placement).
         """
         src = inspect.getsource(leerie._run_phases)
-        i_offtree = src.index("_filter_offtree_subtasks(")
-        i_satisfied = src.index("await _filter_satisfied_subtasks(")
-        i_schedule = src.index("_schedule(\n                plans")
-        i_gate = src.index("await phase_wiring_gate(")
-        i_validate = src.index("_validate_plan(subtasks)")
+        i_offtree = call_at(src, "_filter_offtree_subtasks")
+        i_satisfied = call_at(src, "_filter_satisfied_subtasks")
+        i_schedule = call_at(src, "_schedule", "plans")
+        i_gate = call_at(src, "phase_wiring_gate")
+        i_validate = call_at(src, "_validate_plan", "subtasks")
         # Both drop filters + _schedule() precede the gate; the gate precedes
         # _validate_plan (IMPLEMENTATION.md "3 Schedule" sequence + the
         # phase_wiring_gate docstring + DESIGN §5).
@@ -108,7 +110,7 @@ class TestWiring:
         assert i_gate < i_validate
         # Exactly one call site — a rebase must not duplicate or leave a stale
         # pre-filter copy.
-        assert src.count("await phase_wiring_gate(") == 1
+        assert len(call_offsets(src, "phase_wiring_gate")) == 1
 
     def test_wiring_gate_is_not_re_invoked_on_budget_check_resume(self, leerie):
         """The LLM gate is expensive, so a budget-check resume must not
@@ -130,7 +132,7 @@ class TestWiring:
         """
         src = inspect.getsource(leerie._run_phases)
         i_snapshot_write = src.index('st.data["plan_snapshot"] = ')
-        i_gate = src.index("await phase_wiring_gate(")
+        i_gate = call_at(src, "phase_wiring_gate")
         # The gate still runs after the snapshot is safely persisted.
         assert i_snapshot_write < i_gate
         # But it is guarded by the pass-only audit key, not the snapshot —

@@ -24,6 +24,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
 
@@ -220,7 +223,7 @@ def test_phase_reconcile_uses_reconciler_model(leerie):
 def test_phase_reconcile_uses_reconciler_prompt(leerie):
     """The system prompt comes from prompts/reconciler.md."""
     src = inspect.getsource(leerie.phase_reconcile)
-    assert '_load_prompt("reconciler")' in src
+    assert call_offsets(src, "_load_prompt", "'reconciler'")
 
 
 def test_phase_reconcile_dies_on_unresolvable(leerie):
@@ -235,20 +238,15 @@ def test_phase_reconcile_dies_on_unresolvable(leerie):
     assert "unresolvable" in src
     # `_check_unresolvable` is the helper that does the check + die. It
     # must be called BEFORE `_apply_reconciler_output(plans, output)`.
-    check_pos = src.find("_check_unresolvable(output)")
-    apply_pos = src.find("_apply_reconciler_output(plans, output)")
-    assert check_pos != -1, (
-        "phase_reconcile must invoke _check_unresolvable on the first "
-        "reconciler attempt before applying any mutations"
-    )
-    assert apply_pos != -1
+    check_pos = call_at(src, "_check_unresolvable", "output")
+    apply_pos = call_at(src, "_apply_reconciler_output", "plans", "output")
     assert check_pos < apply_pos, (
         "unresolvable check must run BEFORE _apply_reconciler_output "
         "so a fail-closed run leaves no phantom mutations"
     )
     # The helper itself must call die() with a non-empty unresolvable.
     helper_src = inspect.getsource(leerie.phase_reconcile)
-    assert "die(" in helper_src
+    assert call_offsets(helper_src, "die")
 
 
 def test_phase_reconcile_second_pass_check_present(leerie):
@@ -275,7 +273,7 @@ def test_phase_reconcile_second_pass_check_present(leerie):
     refactor can ADD another check without tripping the pin.
     """
     src = inspect.getsource(leerie.phase_reconcile)
-    count = src.count("_compute_unresolved_requires(plans)")
+    count = len(call_offsets(src, "_compute_unresolved_requires", "plans"))
     assert count >= 3, (
         f"phase_reconcile should call _compute_unresolved_requires at "
         f"three sites (initial short-circuit, post-attempt-1 gate, "
@@ -292,8 +290,10 @@ def test_phase_reconcile_precondition_passes_run_twice(leerie):
     source-text invariant so a future refactor cannot regress to the
     single-pass behavior."""
     src = inspect.getsource(leerie.phase_reconcile)
-    promote_count = src.count("_promote_external_collisions(plans)")
-    collect_count = src.count("_collect_external_preconditions(plans)")
+    promote_count = len(
+        call_offsets(src, "_promote_external_collisions", "plans"))
+    collect_count = len(
+        call_offsets(src, "_collect_external_preconditions", "plans"))
     assert promote_count >= 2, (
         f"phase_reconcile should call _promote_external_collisions twice "
         f"(initial pre-pass + re-run after _apply_reconciler_output), "
@@ -313,7 +313,7 @@ def test_phase_reconcile_bumps_workers(leerie):
 
     Note: short-circuit path doesn't bump (no worker spawned)."""
     src = inspect.getsource(leerie.phase_reconcile)
-    assert "st.bump_workers(caps)" in src
+    assert call_offsets(src, "st.bump_workers", "caps")
 
 
 def test_phase_reconcile_uses_sid_reconciler(leerie):

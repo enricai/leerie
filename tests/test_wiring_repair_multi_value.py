@@ -29,6 +29,9 @@ import pathlib
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
+
 FIXTURE = (pathlib.Path(__file__).parent / "fixtures" /
            "wiring_multi_value" / "shape.json")
 MULTI = json.loads(FIXTURE.read_text())["multi_value"]
@@ -218,10 +221,10 @@ class TestWiring:
     def test_repair_calls_the_expander(self, leerie):
         import inspect
         src = inspect.getsource(leerie._repair_wiring_channels)
-        assert "_expand_multi_value_wiring_defects(" in src
+        assert call_offsets(src, "_expand_multi_value_wiring_defects")
 
     def test_expansion_precedes_the_repair_loop(self, leerie):
         import inspect
         src = inspect.getsource(leerie._repair_wiring_channels)
-        assert (src.index("_expand_multi_value_wiring_defects(")
+        assert (call_at(src, "_expand_multi_value_wiring_defects")
                 < src.index("for d in defects:"))

@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import pytest
 
+from tests.conftest import source_segments
+from tests.source_calls import if_testing
+
 
 # ---- _parse_memory_size ---------------------------------------------------
 
@@ -359,27 +362,13 @@ import inspect
 
 
 def _invoke_node_options_source(leerie) -> str:
+    """The block that sets NODE_OPTIONS, found by its gate: BOTH a resolved
+    memory cap AND a Node repo — an `or` here would set NODE_OPTIONS on
+    non-Node repos (nonsensical) or skip it for Node repos with no memory cap
+    resolved (defeats the fix)."""
     src = inspect.getsource(leerie._invoke)
-    # Isolate the `if worker_memory_max_bytes is not None and _is_node_repo(...)`
-    # block specifically, not the whole (much larger) function body.
-    marker = "if worker_memory_max_bytes is not None and _is_node_repo(cwd):"
-    assert marker in src, (
-        "_invoke's NODE_OPTIONS gate condition text changed — the tests in "
-        "this file assume `worker_memory_max_bytes is not None and "
-        "_is_node_repo(cwd)` verbatim; update both the gate and this guard "
-        "together if the condition is intentionally changing."
-    )
-    start = src.index(marker)
-    # Grab a generous window after the marker covering the block body.
-    return src[start:start + 400]
-
-
-def test_invoke_node_options_gate_condition_unchanged(leerie):
-    """The gate must require BOTH a resolved memory cap AND a Node repo —
-    an `or` here would set NODE_OPTIONS on non-Node repos (nonsensical) or
-    skip it for Node repos with no memory cap resolved (defeats the fix)."""
-    block = _invoke_node_options_source(leerie)
-    assert "worker_memory_max_bytes is not None and _is_node_repo(cwd)" in block
+    return source_segments(src)(if_testing(
+        src, "worker_memory_max_bytes is not None and _is_node_repo(cwd)"))
 
 
 def test_invoke_node_options_reserve_constant_unchanged(leerie):

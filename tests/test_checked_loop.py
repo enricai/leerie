@@ -14,6 +14,7 @@ import asyncio
 import pytest
 
 from tests.conftest import register_worker_transcript
+from tests.source_calls import call_sites, has_code
 
 
 # --- _format_check_feedback ---------------------------------------------- #
@@ -210,19 +211,13 @@ def test_terminal_handler_never_logs_the_argv(leerie):
     anything added later, instead of inventing a degrade disposition per
     call site.
     """
-    import inspect
-    src = inspect.getsource(leerie.main)
-    arm = src.split("\n    except BaseException as e:", 1)[1]
-    marker = 'log(f"unhandled exception: '
-    assert marker in arm, "the catch-all no longer logs the exception"
-    # The call spans two source lines; take enough of them to cover it.
-    start = arm.index(marker)
-    logged = "".join(arm[start:].split("\n")[:3])
-    assert "_brief_worker_exc(e)" in logged, (
+    line, = (c for c in call_sites(leerie.main, "log")
+             if c.args[0].startswith("f'unhandled exception: "))
+    assert has_code(line.node, "_brief_worker_exc(e)"), (
         "the catch-all interpolates the raw exception; str() on a "
         "TimeoutExpired renders the whole claude -p argv, which is the "
         "50 KB terminal dump _run_implementer's handler exists to prevent")
-    assert "{e}" not in logged.replace("{_brief_worker_exc(e)}", ""), (
+    assert "{e}" not in line.args[0], (
         "a bare {e} survives in the catch-all's log line")
 
 

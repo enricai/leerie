@@ -25,6 +25,8 @@ import textwrap
 
 import pytest
 
+from tests.source_calls import call_offsets
+
 
 class TestPlannedFilesIsAdvisory:
     def _issues(self, leerie, planned, actual):
@@ -61,7 +63,7 @@ class TestPlannedFilesIsAdvisory:
 
     def test_the_caller_gates_on_the_subset(self, leerie):
         src = inspect.getsource(leerie._settle_subtask)
-        assert "_gating_issues(impl_issues)" in src
+        assert call_offsets(src, "_gating_issues", "impl_issues")
         assert "if _gating and confidence_retries" in src, (
             "the retry decision must read the gating subset, not every label")
 

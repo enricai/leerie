@@ -33,6 +33,8 @@ import copy
 
 import pytest
 
+from tests.source_calls import call_at, call_offsets
+
 
 # --------------------------------------------------------------------- #
 # Fixtures
@@ -619,11 +621,11 @@ def test_caller_reschedules_when_repairs_land(leerie):
     _write_plan all operate on the pre-repair _schedule."""
     import inspect
     src = inspect.getsource(leerie._run_phases)
-    gate = src.index("await phase_wiring_gate(")
+    gate = call_at(src, "phase_wiring_gate")
     tail = src[gate:gate + 1200]
     assert '"repairs"' in tail, (
         "_run_phases must branch on the gate's repairs list")
-    assert "_schedule(\n                    plans" in tail, (
+    assert call_offsets(tail, "_schedule", "plans"), (
         "it must re-run _schedule() after a repair")
     assert 'st.data["plan_snapshot"]' in tail, (
         "and rewrite plan_snapshot so a later resume rehydrates the repaired "

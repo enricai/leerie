@@ -14,6 +14,7 @@ and with a pull of the same branch, which must still be followed.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
 import os
@@ -25,6 +26,7 @@ import pytest
 
 from tests.conftest import run_git_cwd_kw as _git
 from tests.conftest import PerRepoFields, per_repo
+from tests.source_calls import assigned_to, call_offsets, first_call, has_code
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SETUP_RUN = REPO_ROOT / "scripts" / "setup-run.sh"
@@ -207,8 +209,10 @@ class TestWiring:
 
     def test_phase_execute_passes_the_branch_to_setup_run(self, leerie):
         src = inspect.getsource(leerie.phase_execute)
-        i = src.index('_run_script("setup-run.sh"')
-        assert "*_working_branch_arg(st)" in src[i:i + 120]
+        setup = first_call(src, "_run_script", "'setup-run.sh'")
+        assert any(isinstance(a, ast.Starred)
+                   and has_code(a.value, "_working_branch_arg(st)")
+                   for a in setup.node.args)
 
 
 # --- satisfied-probe cache key ------------------------------------------------
@@ -251,8 +255,9 @@ class TestSatisfiedCacheKey:
 
     def test_filter_uses_the_shared_key(self, leerie):
         src = inspect.getsource(leerie._filter_satisfied_subtasks)
-        assert "base_sha = await _base_tree_sha(str(repo_root), st)" in src
-        assert "_branch_head_sha(str(repo_root))" not in src
+        assert "base_sha" in assigned_to(
+            src, "_base_tree_sha", "str(repo_root)", "st")
+        assert not call_offsets(src, "_branch_head_sha", "str(repo_root)")
 
     def test_switch_then_advance_reprobes_through_the_real_filter(
             self, leerie, tmp_path, monkeypatch):
