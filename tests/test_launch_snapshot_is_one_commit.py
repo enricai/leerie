@@ -10,7 +10,8 @@ started with*; review round 39, execution E2 and E3).
   accepted.
 
 The harness runs the launcher's own snapshot span, extracted verbatim
-(`_snapshot_leerie_code` and the directory it is taken into), against an
+(the call of `_snapshot_leerie_code`, with the script that defines it sourced
+as the launcher sources it, and the directory it is taken into), against an
 install of each shape, and prints the snapshot's path and `LEERIE_COMMIT`.
 """
 from __future__ import annotations
@@ -23,10 +24,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import SOURCE_SH_SOURCE
 from tests.conftest import run_git_out as _git
 from tests.launcher_argv_extract import LAUNCHER
 
 DIRS = ("orchestrator", "scripts", "prompts", ".claude-plugin")
+PATHS = ("Dockerfile", "requirements.txt", *DIRS)
 VERSION = "9.9.9"
 
 
@@ -54,6 +57,8 @@ def _write(inst: Path, letter: str) -> None:
     (inst / "orchestrator" / "leerie.py").write_text(f"# {letter}\n" * 200000)
     (inst / "scripts" / "landlock_exec.py").write_text(f"# {letter}\n")
     (inst / "prompts" / "planner.md").write_text(f"# {letter}\n")
+    (inst / "Dockerfile").write_text(f"# {letter}\n")
+    (inst / "requirements.txt").write_text(f"# {letter}\n")
     (inst / ".claude-plugin" / "plugin.json").write_text(
         '{\n  "name": "leerie",\n  "version": "%s"\n}\n' % VERSION)
 
@@ -70,7 +75,7 @@ def _script(home: Path, inst: Path, pre: str = "") -> str:
             f'HOME="{home}"; LEERIE_REPO="{inst}"; '
             f'LEERIE_VERSION="{VERSION}"\n'
             'remote_log() { printf "LOG: %s\\n" "$*" >&2; }\n'
-            + pre + _span()
+            + SOURCE_SH_SOURCE + pre + _span()
             + 'printf "%s\\n%s\\n" "$_code_snapshot" "$LEERIE_COMMIT"\n'
             # The EXIT trap would remove it; the test reads it first.
             + "trap - EXIT\n")
@@ -97,7 +102,7 @@ def _files(d: Path) -> dict[str, str]:
 
 def _archive(inst: Path, ref: str, dest: Path) -> dict[str, str]:
     dest.mkdir()
-    a = subprocess.run(["git", "-C", str(inst), "archive", ref, "--", *DIRS],
+    a = subprocess.run(["git", "-C", str(inst), "archive", ref, "--", *PATHS],
                        check=True, capture_output=True)
     subprocess.run(["tar", "-xf", "-", "-C", str(dest)], input=a.stdout,
                    check=True)
@@ -216,7 +221,7 @@ def test_a_checkout_an_update_rewrites_during_the_snapshot_never_tears_it(
 
 
 # The snapshot's git commands on a checkout with nothing changed: HEAD's
-# commit, its short name, the status of the four directories, the archive.
+# commit, its short name, the status of the paths, the archive.
 _CLEAN_PATH_GIT_CALLS = 4
 
 
@@ -313,6 +318,7 @@ def test_a_checkout_git_cannot_read_is_copied_with_gits_reason(tmp_path):
     assert "dubious ownership" in err and "taking it as a copy" in err, err
     assert "launch again" not in err, err
     want = {f"{d}/{k}": v for d in DIRS for k, v in _files(inst / d).items()}
+    want |= {f: (inst / f).read_text() for f in PATHS if f not in DIRS}
     assert _files(Path(snap)) == want
 
 

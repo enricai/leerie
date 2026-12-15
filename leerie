@@ -449,6 +449,9 @@ _from_checkout() {
 # another build left in BuildKit*).
 # shellcheck disable=SC1091
 . "$LEERIE_REPO/scripts/dockerfile-frontend.sh"
+# _snapshot_leerie_code, and the digests leerie's own images are named by.
+# shellcheck disable=SC1091
+. "$LEERIE_REPO/scripts/leerie-source.sh"
 
 # The version comes from plugin.json (single source of truth — same one
 # `leerie version` reads). The launcher only needs the value, so a minimal
@@ -7189,36 +7192,23 @@ _leerie_image_lock="$_leerie_host_dir/image.lock"
 _BASE_IMAGE_INPUTS=(Dockerfile requirements.txt scripts/mise-system-config.sh)
 
 # _base_image_digest <dir> — the base image's input digest: 12 hex characters
-# of the sha256 of what the base is built from, as the files stand in <dir>:
-# each input's name, whether it is executable (COPY keeps that) and its bytes;
-# the uid and gid its user is made with; and the frontend that builds it.
-# Returns 1 when an input cannot be read.
+# of the digest (leerie_files_digest) of what the base is built from: its
+# inputs as they stand in <dir>, the uid and gid its user is made with, and
+# the frontend that builds it. Returns 1 when an input cannot be read.
 _base_image_digest() {
-  python3 -I -S -c 'import hashlib, os, sys
-top, args, files = sys.argv[1], sys.argv[2:5], sys.argv[5:]
-h = hashlib.sha256("\0".join(args).encode())
-for name in files:
-    path = os.path.join(top, name)
-    with open(path, "rb") as f:
-        data = f.read()
-    h.update(f"\0{name}\0{int(os.access(path, os.X_OK))}\0{len(data)}\0".encode() + data)
-print(h.hexdigest()[:12])' \
-    "$1" "$(id -u)" "$(id -g)" "$LEERIE_DOCKERFILE_FRONTEND" "${_BASE_IMAGE_INPUTS[@]}"
+  local _d
+  _d="$(leerie_files_digest "$1" "$(id -u)" "$(id -g)" \
+          "$LEERIE_DOCKERFILE_FRONTEND" -- "${_BASE_IMAGE_INPUTS[@]}")" || return 1
+  printf '%s\n' "${_d:0:12}"
 }
 
 # _base_image_context <dir> — puts the base image's inputs in <dir>, the
-# build's context, and checks they are the ones the image is named by: an
-# install that changed since this launch read them stops it, as one that
-# changes under the code's snapshot does. Returns 1, with the reason logged.
+# build's context, from the launch's snapshot, which the image is named by.
 _base_image_context() {
   local _f
   for _f in "${_BASE_IMAGE_INPUTS[@]}"; do
-    mkdir -p "$(dirname "$1/$_f")" && cp -p "$LEERIE_REPO/$_f" "$1/$_f" || return 1
+    mkdir -p "$(dirname "$1/$_f")" && cp -p "$_code_snapshot/$_f" "$1/$_f" || return 1
   done
-  [ "$(_base_image_digest "$1")" = "$_base_image_key" ] || {
-    remote_log "the leerie install at $LEERIE_REPO changed while this launch built its image; launch again"
-    return 1
-  }
 }
 
 # _base_image_choose — names the base image this launch runs on ($IMAGE_TAG):
@@ -7262,15 +7252,6 @@ EOF_IMAGES
     esac
   done
 }
-_base_image_key="$(_base_image_digest "$LEERIE_REPO")" || {
-  echo "leerie: error: could not read what leerie's image is built from (${_BASE_IMAGE_INPUTS[*]}) in $LEERIE_REPO" >&2
-  exit 1
-}
-# The locks of the steps that make the base and copy it, one file per step
-# and image: keyed as the image is, so launches of two versions with the same
-# inputs build one.
-_leerie_image_build_lock="$_leerie_host_dir/image-build.$_base_image_key.lock"
-_leerie_image_copy_lock="$_leerie_host_dir/image-copy.$_base_image_key.lock"
 
 # Resolve skip_repo_map preference.
 # Precedence: LEERIE_SKIP_REPO_MAP env > skip_repo_map in leerie.toml > false.
@@ -7589,141 +7570,15 @@ if [ "$NO_PUSH" = "true" ] \
 fi
 
 # --- the leerie code this launch runs ----------------------------------
-# _snapshot_leerie_code SRC DEST — the leerie code this launch runs (DESIGN §6
-# *A launch runs only the leerie code it started with*): the four directories
-# the image bakes, taken from the install into DEST once, before any image
-# step and before the command line is checked, which loads the snapshot's
-# orchestrator. The container mounts DEST at /opt/leerie-image in place of
-# the install. Sets LEERIE_COMMIT to what DEST holds. One snapshot of one
-# state of the install, by the install's shape:
-# - a git checkout (SRC/.git exists) with nothing changed in those
-#   directories: `git archive`
-#   of the commit HEAD names, read once; LEERIE_COMMIT is that commit. A
-#   checkout an update rewrites meanwhile cannot tear it: the commit's
-#   objects never change. Measured (review round 39, E3): `cp -pR` of the
-#   working tree while `git checkout` flipped it gave 147 of 300 copies a
-#   partial leerie.py, every one accepted.
-# - a git checkout with edits there (a contributor's): the edits run, as they
-#   always did on the next launch. They are hashed into a tree object through
-#   a private index, twice; the two must agree, no git command may hold the
-#   checkout's index lock before or after, and HEAD and the index's entries,
-#   with the file status each records, must be the same before and after (a
-#   checkout or pull rewrites them, even one that flips back), or
-#   the checkout changed while it was read and the launch stops. That tree is archived, and
-#   LEERIE_COMMIT is `<HEAD>-dirty.<tree>`: the record names exactly the code
-#   that ran, and `git archive <tree>` in that checkout gives it back for as
-#   long as git keeps the tree (no ref holds it, so `git gc` prunes it once
-#   older than gc.pruneExpire, two weeks by default). The private indexes
-#   live in DEST/.idx, removed with DEST by every exit and by the sweep.
-# - not a git checkout (a plugin directory installed without git), or a
-#   checkout git cannot read (git's safe.directory refusal of another user's
-#   install; no commit): copied, then compared with the install as it stands
-#   after the copy (`diff -r`); a difference means the install changed under
-#   the copy, and the launch stops. LEERIE_COMMIT stays empty: there is no
-#   commit. The copy-and-compare needs nothing of git, so it holds the same
-#   one-state guarantee whatever git can read.
-# The snapshot's plugin.json version must be the launcher's: an install that
-# changed version since the launcher started stops the launch rather than run
-# one version's code under another's launcher.
-_snapshot_leerie_code() {
-  local _src=$1 _dst=$2 _head="" _ref _short _tree _tree2 _idx _lock _git_state
-  local _d _v _gerr
-  local _dirs=(orchestrator scripts prompts .claude-plugin)
-  LEERIE_COMMIT=""
-  if [ -e "$_src/.git" ]; then
-    # A checkout git cannot read (another user's, which git's safe.directory
-    # check refuses; a damaged one; one with no commit) is not a moving
-    # checkout: it is taken as a copy, below, with git's own reason.
-    _head="$(git -C "$_src" rev-parse --verify -q 'HEAD^{commit}' \
-               2>"$_dst/.git-err")" || _head=""
-    if [ -z "$_head" ]; then
-      _gerr=""
-      IFS= read -r _gerr <"$_dst/.git-err" || true
-      remote_log "git cannot read the leerie checkout at $_src (${_gerr:-HEAD names no commit}); taking it as a copy, with no commit recorded"
-    fi
-    rm -f "$_dst/.git-err"
-  fi
-  if [ -n "$_head" ]; then
-    _ref=$_head
-    _short="$(git -C "$_src" rev-parse --short "$_head")" || return 1
-    if [ -n "$(git -C "$_src" --no-optional-locks status --porcelain \
-                 --untracked-files=all -- "${_dirs[@]}")" ]; then
-      _lock="$(git -C "$_src" rev-parse --path-format=absolute \
-                 --git-path index.lock)" || return 1
-      # Inside DEST, so whatever removes the snapshot (the EXIT traps, the
-      # sweep of a SIGKILLed launch's cfg-<pid>-code-*) removes it too.
-      _idx="$_dst/.idx"
-      mkdir "$_idx" || return 1
-      _tree=""
-      _tree2=""
-      _git_state="$(_leerie_checkout_state "$_src" "${_dirs[@]}")" || _git_state=""
-      if [ -n "$_git_state" ] && [ ! -e "$_lock" ]; then
-        if ! _tree="$(_leerie_worktree_tree "$_src" "$_head" "$_idx/1" "${_dirs[@]}")" \
-            || ! _tree2="$(_leerie_worktree_tree "$_src" "$_head" "$_idx/2" "${_dirs[@]}")"; then
-          _tree=""
-        fi
-        if [ -e "$_lock" ] || [ "$_git_state" != \
-             "$(_leerie_checkout_state "$_src" "${_dirs[@]}")" ]; then
-          _tree=""
-        fi
-      fi
-      rm -rf "$_idx"
-      if [ -z "$_tree" ] || [ "$_tree" != "$_tree2" ]; then
-        remote_log "the leerie checkout at $_src changed while this launch read it; launch again"
-        return 1
-      fi
-      _ref=$_tree
-      LEERIE_COMMIT="$_short-dirty.${_tree:0:12}"
-    else
-      LEERIE_COMMIT=$_short
-    fi
-    git -C "$_src" archive --format=tar "$_ref" -- "${_dirs[@]}" \
-      | tar -xf - -C "$_dst" || return 1
-  else
-    for _d in "${_dirs[@]}"; do
-      cp -pR "$_src/$_d" "$_dst/$_d" || return 1
-    done
-    for _d in "${_dirs[@]}"; do
-      diff -r -q "$_src/$_d" "$_dst/$_d" >/dev/null 2>&1 || {
-        remote_log "the leerie install at $_src changed while this launch copied it; launch again"
-        return 1
-      }
-    done
-  fi
-  _v="$(awk -F'"' '/"version"/ {print $4; exit}' \
-        "$_dst/.claude-plugin/plugin.json" 2>/dev/null || echo dev)"
-  if [ "$_v" != "$LEERIE_VERSION" ]; then
-    remote_log "the leerie install at $_src changed version while this launch started ($LEERIE_VERSION, now $_v); launch again"
-    return 1
-  fi
-  return 0
-}
-# _leerie_checkout_state SRC DIR... — HEAD and the index's entries for DIR...,
-# with the file status each entry records (`--debug`: times, inode, size): a
-# git command that changed the checkout while it was read (a checkout, a
-# pull) changes one of them by the time it releases the index lock. The
-# status is what shows a flip to another commit and back (A to B to A): the
-# same HEAD and blob ids, but every file it wrote is a new one.
-_leerie_checkout_state() {
-  local _src=$1
-  shift
-  git -C "$_src" rev-parse --verify -q HEAD \
-    && git -C "$_src" ls-files -s --debug -- "$@"
-}
-# _leerie_worktree_tree SRC HEAD INDEX DIR... — the tree object of HEAD with
-# DIR... as they stand in SRC's working tree, built through the private index
-# INDEX, never SRC's own; prints its id.
-_leerie_worktree_tree() {
-  local _src=$1 _head=$2 _index=$3
-  shift 3
-  GIT_INDEX_FILE="$_index" git -C "$_src" read-tree "$_head" \
-    && GIT_INDEX_FILE="$_index" git -C "$_src" add -A -- "$@" \
-    && GIT_INDEX_FILE="$_index" git -C "$_src" write-tree
-}
-# The snapshot lives in a directory of its own until $STAGE exists, which it
-# then moves into; removed by every exit before that (the EXIT traps up to
-# $STAGE's remove it), and by the next launch's sweep of stale stages when a
-# SIGKILL leaves it (cfg-<launcher pid>-…).
+# The launch's one snapshot of leerie's own sources (_snapshot_leerie_code,
+# scripts/leerie-source.sh), taken before any image step and before the command
+# line is checked, which loads the snapshot's orchestrator. Every image of
+# leerie's own, local or remote, is named by it and built from it, and a local
+# run's container mounts it at /opt/leerie-image in place of the install.
+# It lives in a directory of its own until $STAGE exists, which it then moves
+# into; removed by every exit before that (the EXIT traps up to $STAGE's
+# remove it), and by the next launch's sweep of stale stages when a SIGKILL
+# leaves it (cfg-<launcher pid>-…).
 _code_snapshot_done() {
   [ -z "${_code_snapshot:-}" ] || rm -rf "$_code_snapshot"
   _code_snapshot=""
@@ -7738,6 +7593,16 @@ _snapshot_leerie_code "$LEERIE_REPO" "$_code_snapshot" || {
   remote_log "error: could not take the leerie code this launch runs from $LEERIE_REPO"
   exit 1
 }
+# The snapshot's version must be the launcher's: an install that changed
+# version since the launcher started stops the launch rather than run one
+# version's code under another's launcher.
+_snapshot_version="$(awk -F'"' '/"version"/ {print $4; exit}' \
+                     "$_code_snapshot/.claude-plugin/plugin.json" 2>/dev/null || echo dev)"
+if [ "$_snapshot_version" != "$LEERIE_VERSION" ]; then
+  remote_log "error: the leerie install at $LEERIE_REPO changed version while this launch started ($LEERIE_VERSION, now $_snapshot_version); launch again"
+  exit 1
+fi
+unset _snapshot_version
 
 # --- refuse a command line before any image step ------------------------
 # The orchestrator's own parser, on the host, over the argv the container
@@ -7800,6 +7665,16 @@ sys.exit(check(sys.argv[4:], state_root=sys.argv[3] or None))
   "$([ "$RUNTIME" = local ] && printf '%s' "$LEERIE_STATE_HOST_DIR")" \
   ${REWRITTEN_ARGS[@]+"${REWRITTEN_ARGS[@]}"} \
   ${REWRITTEN_TAIL[@]+"${REWRITTEN_TAIL[@]}"} || exit $?
+
+# The local base image's name, and the locks of the steps that make the base
+# and copy it, one file per step and image: keyed as the image is, so launches
+# of two versions with the same inputs build one.
+_base_image_key="$(_base_image_digest "$_code_snapshot")" || {
+  remote_log "error: could not read what leerie's image is built from (${_BASE_IMAGE_INPUTS[*]})"
+  exit 1
+}
+_leerie_image_build_lock="$_leerie_host_dir/image-build.$_base_image_key.lock"
+_leerie_image_copy_lock="$_leerie_host_dir/image-copy.$_base_image_key.lock"
 
 # --- choose and hold this launch's image; remove older ones ------------
 # DESIGN §6 *An image no launch can use any more is removed by leerie*. A
@@ -9817,20 +9692,15 @@ STAGE_HOME="$STAGE/home"
 mkdir -p "$STAGE_CLI" "$STAGE_HOME"
 # The launch's snapshot of its code, taken before any image step
 # (_snapshot_leerie_code, above), moves into $STAGE, which every later exit
-# path removes; a remote runtime runs the code baked into its image and only
-# checked its command line with the snapshot.
-_code_dir=""
-if [ "$RUNTIME" = "local" ]; then
-  _code_dir="$STAGE/leerie-code"
-  mv "$_code_snapshot" "$_code_dir" || {
-    remote_log "error: could not move the leerie code this launch runs into $_code_dir"
-    _code_snapshot_done
-    exit 1
-  }
-  _code_snapshot=""
-else
+# path removes. A local run mounts it; a remote image is named by it and
+# built from it.
+_code_dir="$STAGE/leerie-code"
+mv "$_code_snapshot" "$_code_dir" || {
+  remote_log "error: could not move the leerie code this launch runs into $_code_dir"
   _code_snapshot_done
-fi
+  exit 1
+}
+_code_snapshot=""
 
 # The same duty as a named hook: the remote runtimes replace the EXIT trap
 # with their teardown (decide_teardown / decide_ec2_teardown), which calls
@@ -10273,13 +10143,24 @@ CACHE_MOUNTS=(
 # FLY_IMAGE_TAG is the registry-tagged image that will be launched as a
 # Fly Machine. It is only resolved when REMOTE=true so the local path
 # does not pay the version-lookup cost.
+#
+# _fly_base_tag — the tag of leerie's own image on Fly: named by what it is
+# built from, the launch's snapshot (DESIGN §6½ *A remote image is found by
+# what it is built from*), so the code of a commit or an edit between two
+# releases is never looked for under the tag of other code.
+_fly_base_tag() {
+  local label
+  label="$(leerie_image_label "$_code_dir")" || return 1
+  printf 'registry.fly.io/%s:%s\n' "$LEERIE_FLY_APP" "$label"
+}
+
 resolve_fly_image_tag() {
-  local fly_app version tag
-  fly_app="$LEERIE_FLY_APP"
-  version="$LEERIE_VERSION"
-  tag="registry.fly.io/$fly_app:$version"
   # Allow the caller to override the full tag via env.
-  echo "${LEERIE_FLY_IMAGE:-$tag}"
+  if [ -n "${LEERIE_FLY_IMAGE:-}" ]; then
+    printf '%s\n' "$LEERIE_FLY_IMAGE"
+  else
+    _fly_base_tag
+  fi
 }
 
 # Module-level context set by _set_fly_per_repo_image() and read by
@@ -10293,29 +10174,27 @@ FLY_IMAGE_REF=""
 
 # When the repository image has a Dockerfile (the repository's own, or the
 # one this launch generated: $_REPO_DF_OWN, $_REPO_DF_GEN), set
-# LEERIE_FLY_IMAGE to registry.fly.io/$APP:$VERSION-$REPO_HASH so that
-# resolve_fly_image_tag() returns the per-repo tag. $REPO_HASH is the
-# digest of the repository's Dockerfile bytes and of the build context they
-# read (_repo_image_prepare: _REPO_DF_SHA, _REPO_CTX_SHA), recorded in
-# _FLY_REPO_DF_SHA and _FLY_REPO_CTX_SHA with the base tag in _FLY_BASE_TAG
-# for ensure_image(), which copies the Dockerfile and makes its context
-# again and requires the same bytes and the same context.
+# LEERIE_FLY_IMAGE to <base tag>-$REPO_HASH so that resolve_fly_image_tag()
+# returns the per-repo tag. $REPO_HASH is the digest of the image's layout
+# (REPO_IMAGE_LAYOUT), of the repository's Dockerfile bytes and of the build
+# context they read (_repo_image_prepare: _REPO_DF_SHA, _REPO_CTX_SHA), the
+# last two recorded in _FLY_REPO_DF_SHA and _FLY_REPO_CTX_SHA with the base
+# tag in _FLY_BASE_TAG for ensure_image(), which copies the Dockerfile and
+# makes its context again and requires the same bytes and the same context.
 # Idempotent: called once before resolve_fly_image_tag().
 _set_fly_per_repo_image() {
   if [ "${_REPO_DF_OWN:-false}" != "true" ] && [ -z "${_REPO_DF_GEN:-}" ]; then
     return 0
   fi
-  local fly_app version base_tag repo_hash per_repo_tag
-  fly_app="$LEERIE_FLY_APP"
-  version="$LEERIE_VERSION"
-  base_tag="registry.fly.io/$fly_app:$version"
+  local base_tag repo_hash per_repo_tag
+  base_tag="$(_fly_base_tag)" || _repo_build_fail "could not name leerie's image by what it is built from"
   _repo_image_prepare
-  # First 12 hex chars of the sha256 of the Dockerfile bytes' digest and
-  # the context's — short but collision-free at the scale of per-repo image
-  # variants for a single leerie installation.
-  repo_hash="$(python3 -I -S -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$_REPO_DF_SHA:$_REPO_CTX_SHA")"
+  # First 12 hex chars of the sha256 of the layout, the Dockerfile bytes'
+  # digest and the context's — short but collision-free at the scale of
+  # per-repo image variants for a single leerie installation.
+  repo_hash="$(python3 -I -S -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$REPO_IMAGE_LAYOUT:$_REPO_DF_SHA:$_REPO_CTX_SHA")"
   [ -n "$repo_hash" ] || _repo_build_fail "could not key the repository image"
-  per_repo_tag="registry.fly.io/$fly_app:${version}-${repo_hash}"
+  per_repo_tag="$base_tag-$repo_hash"
   LEERIE_FLY_IMAGE="$per_repo_tag"
   export LEERIE_FLY_IMAGE
   _FLY_REPO_DF_SHA="$_REPO_DF_SHA"
@@ -10329,12 +10208,12 @@ _set_fly_per_repo_image() {
 # the registry tag wasn't built/pushed yet, and pins what a machine runs
 # (DESIGN §6½ *Per-repo container image*, Fly). The cache,
 # ~/.cache/leerie/published-tags.txt, holds one line per image leerie
-# pushed: `<tag> <digest>`, and for a repository image `<tag> <digest>
-# <base digest> <layout>` (REPO_IMAGE_LAYOUT). A machine starts from `<repository>@<digest>`, never from
-# the tag, so a tag something else overwrote since is never run; a line
-# without a digest is no hit. On a miss, build-push.sh pushes exactly the
-# tag (--tag) and reports the digest the registry holds under it
-# (--digest-file).
+# pushed: `<tag> <digest>`, and for a repository image or a worker-root base
+# `<tag> <digest> <base digest>`. A machine starts from
+# `<repository>@<digest>`, never from the tag, so a tag something else
+# overwrote since is never run; a line without a digest is no hit. On a
+# miss, build-push.sh pushes exactly the tag (--tag) and reports the digest
+# the registry holds under it (--digest-file).
 #
 # When _FLY_REPO_DF_SHA is set (a per-repo .leerie/Dockerfile exists), the
 # base image is ensured first; the repository image is then built in the
@@ -10344,16 +10223,16 @@ _set_fly_per_repo_image() {
 # FROM the base's digest and that image's, and build-push.sh requires the
 # pushed image to be that base's layers plus one with its configuration
 # (--layout-base), as _check_repo_image does locally. A cached repository image is reused only
-# when it was built on the base digest cached now, in this layout.
+# when it was built on the base digest cached now.
 #
 # Skipped entirely when NO_AUTO_PUBLISH=true (the operator manages
 # publishes themselves and accepts the manifest-not-found failure mode).
 
-# _fly_cache_get <cache-file> <tag> — "<digest> <base digest> <layout>"
+# _fly_cache_get <cache-file> <tag> — "<digest> <base digest>"
 # from the last line for <tag> (fields absent print empty).
 _fly_cache_get() {
   [ -f "$1" ] || return 0
-  awk -v t="$2" '$1 == t { d = $2; b = $3; l = $4 } END { print d, b, l }' "$1"
+  awk -v t="$2" '$1 == t { d = $2; b = $3 } END { print d, b }' "$1"
 }
 
 # _fly_digest_ok <digest> — true for sha256:<64 hex>.
@@ -10387,17 +10266,26 @@ _fly_push() {
   fi
 }
 
+# _fly_ensure_base <build-push> <cache-dir> <tag> [build-push args...] —
+# pushes leerie's own image under <tag>, built from the launch's snapshot, the
+# files the tag names, and records it; sets _FLY_PUSHED.
+_fly_ensure_base() {
+  local build_push="$1" cache_dir="$2" tag="$3"
+  shift 3
+  _fly_push "$build_push" "$cache_dir" "$tag" "$@" --context "$_code_dir" || return 1
+  printf '%s %s\n' "$tag" "$_FLY_PUSHED" >> "$cache_dir/published-tags.txt"
+}
+
 ensure_image() {
-  local tag="$1" cache_dir cache_file digest base_digest cached_base cached_layout
+  local tag="$1" cache_dir cache_file digest base_digest cached_base
   cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/leerie"
   cache_file="$cache_dir/published-tags.txt"
   FLY_IMAGE_REF=""
-  read -r digest cached_base cached_layout <<< "$(_fly_cache_get "$cache_file" "$tag")"
+  read -r digest cached_base <<< "$(_fly_cache_get "$cache_file" "$tag")"
   if [ -n "${_FLY_REPO_DF_SHA:-}" ]; then
     read -r base_digest _ <<< "$(_fly_cache_get "$cache_file" "$_FLY_BASE_TAG")"
     if _fly_digest_ok "$digest" && _fly_digest_ok "$base_digest" \
-       && [ "$cached_base" = "$base_digest" ] \
-       && [ "$cached_layout" = "$REPO_IMAGE_LAYOUT" ]; then
+       && [ "$cached_base" = "$base_digest" ]; then
       FLY_IMAGE_REF="${tag%:*}@$digest"
       return 0
     fi
@@ -10447,12 +10335,11 @@ except Exception:
     local base_tag="$_FLY_BASE_TAG" base_ref
     if ! _fly_digest_ok "$base_digest"; then
       remote_log "remote: ensuring base image $base_tag is published (needed for per-repo build)"
-      if ! _fly_push "$build_push" "$cache_dir" "$base_tag" "${build_args[@]}"; then
+      if ! _fly_ensure_base "$build_push" "$cache_dir" "$base_tag" "${build_args[@]}"; then
         remote_log "error: build-push.sh failed for base image; remote run cannot proceed"
         return 1
       fi
       base_digest="$_FLY_PUSHED"
-      printf '%s %s\n' "$base_tag" "$base_digest" >> "$cache_file"
     fi
     base_ref="${base_tag%:*}@$base_digest"
     # Now build and push the repository image in its two builds (DESIGN
@@ -10478,12 +10365,12 @@ except Exception:
       remote_log "error: build-push.sh failed for the repository's stage; remote run cannot proceed"
       return 1
     fi
-    local stage_ref="${tag%:*}@$_FLY_PUSHED" wr_tag="$base_tag-worker-root" wr_digest wr_base wr_ref
+    local stage_ref="${tag%:*}@$_FLY_PUSHED" wr_tag="$base_tag-$REPO_IMAGE_LAYOUT" wr_digest wr_base wr_ref
     # The worker-root base, once per base digest (DESIGN §6 *A repository
     # image costs its own additions, not another copy of leerie's base*):
     # reused while the base digest it was built on is the one recorded now,
     # else built and pushed, checked to be the base plus one layer.
-    read -r wr_digest wr_base _ <<< "$(_fly_cache_get "$cache_file" "$wr_tag")"
+    read -r wr_digest wr_base <<< "$(_fly_cache_get "$cache_file" "$wr_tag")"
     if ! _fly_digest_ok "$wr_digest" || [ "$wr_base" != "$base_digest" ]; then
       remote_log "remote: ensuring the worker-root base $wr_tag is published (once per base)"
       if ! _worker_root_base_file "$_REPO_BUILD_DIR/rootbase/Dockerfile" "$base_ref" \
@@ -10510,17 +10397,16 @@ except Exception:
       return 1
     fi
     _repo_build_done
-    printf '%s %s %s %s\n' "$tag" "$_FLY_PUSHED" "$base_digest" "$REPO_IMAGE_LAYOUT" >> "$cache_file"
+    printf '%s %s %s\n' "$tag" "$_FLY_PUSHED" "$base_digest" >> "$cache_file"
     FLY_IMAGE_REF="${tag%:*}@$_FLY_PUSHED"
     return 0
   fi
 
   remote_log "remote: ensuring image $tag is published (cache miss)"
-  if ! _fly_push "$build_push" "$cache_dir" "$tag" "${build_args[@]}"; then
+  if ! _fly_ensure_base "$build_push" "$cache_dir" "$tag" "${build_args[@]}"; then
     remote_log "error: build-push.sh failed; remote run cannot proceed"
     return 1
   fi
-  printf '%s %s\n' "$tag" "$_FLY_PUSHED" >> "$cache_file"
   FLY_IMAGE_REF="${tag%:*}@$_FLY_PUSHED"
   return 0
 }
@@ -10578,7 +10464,7 @@ if [ "$RUNTIME" = "fly" ]; then
   # Set LEERIE_FLY_IMAGE to the per-repo derived tag when .leerie/Dockerfile
   # is present; also records context for ensure_image(). No-op otherwise.
   _set_fly_per_repo_image
-  FLY_IMAGE_TAG="$(resolve_fly_image_tag)"
+  FLY_IMAGE_TAG="$(resolve_fly_image_tag)" || exit 1
   export FLY_IMAGE_TAG
 
   # Ensure the image is published before flyctl machine run attempts to pull
@@ -11192,6 +11078,10 @@ elif [ "$RUNTIME" = "ec2" ]; then
   # `aws sso login` hint before this branch sources any further remote
   # script.
   remote_log "remote: starting AWS EC2 instance (--runtime ec2 / LEERIE_RUNTIME=ec2)"
+  # What ensure_ami hashes and ships: the launch's snapshot, so an AMI never
+  # holds an edit its hash does not name (DESIGN §6½ *A remote image is found
+  # by what it is built from*).
+  export LEERIE_EC2_AMI_ROOT="$_code_dir"
   # shellcheck disable=SC1091
   . "$LEERIE_REPO/scripts/remote/aws-credentials.sh"
   # shellcheck disable=SC1091
@@ -12129,7 +12019,7 @@ else
     LEERIE_SEED_SHALLOW_THRESHOLD_MB LEERIE_RE_SEED_FORCE \
     LEERIE_REMOTE_EXIT_RC LEERIE_REMOTE_RUN_ID LEERIE_CHAIN_ID \
     LEERIE_WAVE_IDX LEERIE_TAIL_RUN_ID LEERIE_LIST_FLY_JSON \
-    LEERIE_EC2_INSTANCE_ID LEERIE_EC2_AMI LEERIE_EC2_INSTANCE_TYPE \
+    LEERIE_EC2_INSTANCE_ID LEERIE_EC2_AMI LEERIE_EC2_AMI_ROOT LEERIE_EC2_INSTANCE_TYPE \
     LEERIE_EC2_KEY_NAME LEERIE_EC2_SECURITY_GROUP LEERIE_EC2_SUBNET_ID \
     LEERIE_EC2_INSTANCE_PROFILE LEERIE_AWS_REGION LEERIE_AWS_PROFILE \
     LEERIE_EC2_SSH_KEY_FILE LEERIE_EC2_SSH_CIDR LEERIE_EC2_IAM_RETRY_S \

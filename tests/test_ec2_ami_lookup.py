@@ -34,6 +34,8 @@ def test_hit_prints_newest_available_id(tmp_path):
     assert r.returncode == 0 and r.stdout.strip() == "ami-newer"
     calls = (tmp_path / "calls").read_text()
     assert "tag:leerie:source-hash" in calls and "--query" not in calls
+    # The hash covers the version's file; the version is asked for nowhere.
+    assert "tag:leerie:version" not in calls
 
 
 def test_empty_image_list_is_a_miss(tmp_path):

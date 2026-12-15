@@ -274,6 +274,7 @@ def test_ec2_launcher_side_vars_not_forwarded():
     ec2_vars = {
         "LEERIE_EC2_INSTANCE_ID": "i-0123456789abcdef0",
         "LEERIE_EC2_AMI": "ami-0abcdef1234567890",
+        "LEERIE_EC2_AMI_ROOT": "/home/test/.cache/leerie/cfg-1-x/leerie-code",
         "LEERIE_EC2_INSTANCE_TYPE": "t3.large",
         "LEERIE_EC2_KEY_NAME": "leerie-key",
         "LEERIE_EC2_SECURITY_GROUP": "sg-0123456789abcdef0",

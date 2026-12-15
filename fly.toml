@@ -5,8 +5,10 @@
 # when the run completes. There is no HTTP service, no warm pool.
 #
 # Image published by: scripts/remote/build-push.sh --app leerie --push
-# Deploy command:     flyctl deploy --app leerie --image registry.fly.io/leerie:<version>
-# Per-task launch:    flyctl machine run registry.fly.io/leerie:<version> \
+#                     (it prints the tag, which names what the image is built
+#                     from: the code, not only the version)
+# Deploy command:     flyctl deploy --app leerie --image <that tag>
+# Per-task launch:    flyctl machine run <that tag> \
 #                       --app leerie --region iad \
 #                       --vm-cpus 4 --vm-memory 8192 \
 #                       -- <leerie args>
@@ -14,8 +16,9 @@
 app            = "leerie"
 primary_region = "iad"
 
-# Image built and pushed by scripts/remote/build-push.sh.
-# The version tag is updated to match .claude-plugin/plugin.json on each release.
+# Nothing leerie runs reads this image: a launch names its machine's image
+# itself, and build-push.sh strips the line before it builds. It is an example
+# of the form, not the current image.
 [build]
   image = "registry.fly.io/leerie:0.9.21"
 

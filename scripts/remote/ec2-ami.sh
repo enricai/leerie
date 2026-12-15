@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/remote/ec2-ami.sh — ensure_ami() (DESIGN §6 "Tag and rebake
-# rule"). ec2_ami_lookup is the cache half: source hash + version tag, look
-# up an already-baked AMI by tag (a miss prints nothing, returns 0).
+# rule"). ec2_ami_lookup is the cache half: look up an already-baked AMI by
+# its source-hash tag (a miss prints nothing, returns 0).
 # ensure_ami adds the bake half: on a miss, launch a stock Debian 13
 # instance, run ec2-bake.sh over SSH, stop, create-image with the
 # tags, wait available, and terminate the bake instance on every exit path.
@@ -21,9 +21,13 @@
 #   LEERIE_EC2_BAKE_SSH_RETRIES — SSH reachability attempts (default 60, 5s apart)
 #   LEERIE_EC2_BAKE_BASE_AMI    — stock AMI override (default: public SSM
 #                            parameter /aws/service/debian/release/13/latest/amd64)
-#   LEERIE_EC2_AMI_ROOT    — repo root to hash (default: two dirs above
-#                            this file)
+#   LEERIE_EC2_AMI_ROOT    — the snapshot of leerie's sources to hash and
+#                            ship (the launcher exports its launch's; with
+#                            none, one is taken of the install this file is in)
 
+# _ec2_ami_on_snapshot gives its LEERIE_EC2_AMI_ROOT to one function only, in
+# a subshell that removes it.
+# shellcheck disable=SC2030,SC2031
 set -euo pipefail
 
 _EC2_AMI_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,60 +36,49 @@ if ! command -v remote_log >/dev/null 2>&1; then
   . "$_EC2_AMI_DIR/_log.sh"
 fi
 
-# Tag keys — the bake half must write exactly these.
+# Tag keys — the bake half must write exactly these. The version is for a
+# reader of the account's AMIs: the hash covers plugin.json, so no lookup asks.
 EC2_AMI_TAG_VERSION="leerie:version"
 EC2_AMI_TAG_HASH="leerie:source-hash"
 EC2_AMI_TAG_MANAGED="leerie:managed"
 
-# Paths baked into the AMI, relative to the repo root. The bake script is
-# hashed so a change to how the image is built also invalidates the cache.
-_EC2_AMI_HASH_PATHS=(Dockerfile requirements.txt orchestrator scripts prompts .claude-plugin)
+# The install whose AMI this is.
+_EC2_AMI_INSTALL="$(cd "$_EC2_AMI_DIR/../.." && pwd)"
+# LEERIE_SOURCE_PATHS, _snapshot_leerie_code and leerie_source_key: what the
+# AMI is built from and the key it is found by.
+# shellcheck disable=SC1091
+. "$_EC2_AMI_DIR/../leerie-source.sh"
 
-_ec2_ami_root() {
-  printf '%s' "${LEERIE_EC2_AMI_ROOT:-$(cd "$_EC2_AMI_DIR/../.." && pwd)}"
-}
+# _ec2_ami_on_snapshot <function> — runs <function> with LEERIE_EC2_AMI_ROOT
+# naming a snapshot of the install, removed when it ends: what a launch gives
+# through its own, for a caller with none (`leerie prune`, `kill`).
+_ec2_ami_on_snapshot() (
+  LEERIE_EC2_AMI_ROOT="$(mktemp -d -t leerie-ami.XXXXXX)" || exit 1
+  trap 'rm -rf "$LEERIE_EC2_AMI_ROOT"' EXIT
+  _snapshot_leerie_code "$_EC2_AMI_INSTALL" "$LEERIE_EC2_AMI_ROOT" || exit 1
+  "$1"
+)
 
 # ec2_ami_version — leerie version from .claude-plugin/plugin.json.
 ec2_ami_version() {
-  python3 -I - "$(_ec2_ami_root)/.claude-plugin/plugin.json" <<'PY'
+  python3 -I - "${LEERIE_EC2_AMI_ROOT:-$_EC2_AMI_INSTALL}/.claude-plugin/plugin.json" <<'PY'
 import json, sys
 print(json.load(open(sys.argv[1]))["version"])
 PY
 }
 
-# ec2_ami_source_hash — deterministic sha256 over the baked-in files
-# (sorted relative paths + contents) plus the leerie version. python3
-# rather than sha256sum: macOS has none by default. Bytecode caches and
-# .git are skipped so a prior test run doesn't perturb the hash.
+# ec2_ami_source_hash — the AMI's source key (leerie_source_key), always of a
+# snapshot: a file git ignores in the checkout is in no AMI and no key.
 ec2_ami_source_hash() {
-  local root version
-  root="$(_ec2_ami_root)"
-  version="$(ec2_ami_version)" || return 1
-  python3 -I - "$root" "$version" "${_EC2_AMI_HASH_PATHS[@]}" <<'PY'
-import hashlib, os, sys
-root, version, *paths = sys.argv[1:]
-files = []
-for p in paths:
-    full = os.path.join(root, p)
-    if os.path.isfile(full):
-        files.append(p)
-    for d, dirs, names in os.walk(full):
-        dirs[:] = [x for x in dirs if x not in ("__pycache__", ".git")]
-        for n in names:
-            if not n.endswith(".pyc"):
-                files.append(os.path.relpath(os.path.join(d, n), root))
-h = hashlib.sha256()
-h.update(b"version\0" + version.encode() + b"\0")
-for rel in sorted(set(files)):
-    with open(os.path.join(root, rel), "rb") as f:
-        data = f.read()
-    h.update(rel.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
-print(h.hexdigest())
-PY
+  if [ -z "${LEERIE_EC2_AMI_ROOT:-}" ]; then
+    _ec2_ami_on_snapshot ec2_ami_source_hash
+    return
+  fi
+  leerie_source_key "$LEERIE_EC2_AMI_ROOT"
 }
 
 # ec2_ami_lookup — print the id of an available, self-owned AMI whose
-# tags match the current version + source hash; print nothing on a miss.
+# tag matches the source hash; print nothing on a miss.
 # Newest wins if several match.
 ec2_ami_lookup() {
   if [ -n "${LEERIE_EC2_AMI:-}" ]; then
@@ -106,7 +99,6 @@ ec2_ami_lookup() {
   out="$(aws ec2 describe-images ${aws_args[@]+"${aws_args[@]}"} \
     --owners self \
     --filters "Name=tag:$EC2_AMI_TAG_MANAGED,Values=true" \
-              "Name=tag:$EC2_AMI_TAG_VERSION,Values=$version" \
               "Name=tag:$EC2_AMI_TAG_HASH,Values=$hash" \
               "Name=state,Values=available" \
     --output json)" || return 1
@@ -307,8 +299,7 @@ _ec2_ami_bake_steps() {
   # The baked-in sources — ec2-bake.sh among them — go over ec2_tar_pipe,
   # and the script runs from that copy with stdin closed: fed over stdin
   # (`bash -s`), any step that reads stdin would swallow the rest of it.
-  local root; root="$(_ec2_ami_root)"
-  tar -C "$root" --exclude=__pycache__ --exclude='*.pyc' --exclude=.git -czf - "${_EC2_AMI_HASH_PATHS[@]}" \
+  tar -C "$LEERIE_EC2_AMI_ROOT" --exclude=__pycache__ --exclude='*.pyc' -czf - "${LEERIE_SOURCE_PATHS[@]}" \
     | ec2_tar_pipe "admin@$host" /tmp/leerie-bake \
     || { remote_log "ami: shipping repo to bake instance failed"; return 1; }
   local region; region="$(_ec2_region)"
@@ -342,6 +333,10 @@ _ec2_ami_bake_steps() {
 ensure_ami() {
   if [ -n "${LEERIE_EC2_AMI:-}" ]; then
     ec2_ami_lookup
+    return
+  fi
+  if [ -z "${LEERIE_EC2_AMI_ROOT:-}" ]; then
+    _ec2_ami_on_snapshot ensure_ami
     return
   fi
   local ami version hash

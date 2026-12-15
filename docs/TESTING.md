@@ -246,7 +246,36 @@ the install checkout).
   (Dockerfile edit under a throwaway repo root) rebakes and tags the new
   image with the new hash. `tests/test_ec2_ami_lookup.py` pins the
   newest-*available* pick with images listed out of date order and a newer
-  one still pending, parsed from JSON (no `--query`).
+  one still pending, parsed from JSON (no `--query`), and that the lookup
+  asks for the hash and no version.
+- `tests/test_remote_image_keyed_by_inputs.py` (9 test functions, 22 cases) —
+  a Fly image and an AMI are found by what they are built from (DESIGN §6½
+  *A remote image is found by what it is built from*; #1265). The launcher's
+  snapshot and Fly blocks, `build-push.sh` and `ec2-ami.sh` run as they are
+  on a small install; `flyctl`, `aws` and `ssh` are stand-ins, and the
+  stand-in `flyctl` keeps each build's context. Launch, change one file with
+  no release, launch again, for each of six inputs, committed or not: the
+  second machine starts from an image built with the change, a third launch
+  pushes nothing, and the first code is found again under the first tag. The
+  executable bit is an input; an edit made after the launch's snapshot is in
+  neither its image nor its `LEERIE_COMMIT`; `build-push.sh` pushes the tag a
+  launch of that checkout looks for, with a file git ignores left out, and
+  refuses its default tag to a build given another Dockerfile, context or
+  build argument; an AMI baked while the checkout is edited holds the files
+  its tag names; a file git ignores does not change the hash `prune` keeps
+  the current AMI by; a missing input gives no key; and every path the
+  Dockerfile copies is in `LEERIE_SOURCE_PATHS`, and the converse (a
+  `repo_guard`). On the code before the change all 22 cases fail.
+  Falsified (2026-12-15), one change at a time, each failing a test here or
+  in the file named: the label without the key; the key skipping the
+  Dockerfile or the executable bit; the base pushed from the checkout;
+  `build-push.sh` building from the checkout, or giving its default tag to
+  any build; the AMI shipped from, or hashed over, the checkout; the layout
+  left out of the repository image's tag or of the worker-root base's
+  (`test_fly_per_repo_image`); `LEERIE_EC2_AMI_ROOT` not exported
+  (`test_ec2_e2e_provision`) or forwarded to the container
+  (`test_launcher_env_forwarding`); a remote launch's snapshot dropped
+  (`test_launch_runs_its_own_code`).
 - `tests/test_ec2_bake.py` (`ec2-bake.sh`, the instance-side script): pins
   and apt packages derived from the Dockerfile; the env file derived from
   `ENV` lines, proven on a synthetic Dockerfile whose values exist nowhere
@@ -536,10 +565,10 @@ cached tag without a digest is no hit; and the Fly branch hands
 `provision_machine` the digest reference. Falsified: with `build-push.sh`
 before this change, 7 of `test_build_push_modes.py`'s tests fail; with the
 launcher before it, the Fly-branch wiring test and every new
-`ensure_image` test fail. A repository image cached in another layout, or
-with none recorded, is rebuilt
+`ensure_image` test fail. A repository image or a worker-root base pushed in
+another layout is under another tag, so it is never reused
 (`test_ensure_image_per_repo_in_another_layout_is_rebuilt`; fails with the
-layout condition dropped), and a run the launcher started on a repository
+layout left out of either tag), and a run the launcher started on a repository
 image whose image has no worker root stops before anything runs
 (`tests/test_worker_root_view.py::test_a_run_started_on_a_repository_image_needs_its_worker_root`;
 fails with the check removed) (review round 29, execution L2).
@@ -11406,7 +11435,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   contents leave four entries, the current one among them. Falsified
   (2026-11-04): a compile forced on every run fails the first, and only
   it.
-- `tests/test_launch_runs_its_own_code.py` (3 test functions) — a launch
+- `tests/test_launch_runs_its_own_code.py` (4 test functions, 6 cases) — a launch
   runs only the leerie code it started with (DESIGN §6 *A launch runs only
   the leerie code it started with*; the 2026-11-03 upgrade under five
   running 0.43.0 runs). The launcher's own snapshot and staging spans and
@@ -11417,7 +11446,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   version stops the launch before any container; the bring-back sources
   the launch's copy of `host-finalize.sh`. Falsified (2026-11-04), each
   failing its own test: `$LEERIE_REPO` mounted again, the version check
-  dropped, the install's `host-finalize.sh` sourced.
+  dropped, the install's `host-finalize.sh` sourced. On each runtime the
+  copy holds all six paths, stays in `$STAGE` while the launch lives, and
+  goes with it (3 cases).
   `tests/test_launcher_env_forwarding.py` and
   `tests/test_launcher_state_mount.py` stub `_code_dir`;
   `tests/test_run_repo_bring_back.py`'s launcher harnesses pass it.
@@ -15386,10 +15417,13 @@ own `_base_image_*` functions, its base-build block, the real `leerie_lock`
 and the real reaper over a stub image store: two releases with the same inputs
 build one image; each input (a file's bytes, its executable bit, the uid, the
 gid, the frontend) changed alone is another; the build's context holds the
-inputs only; an install that changes before the build stops the launch; a
-release that waited for another's build runs on it and holds that version; a
-name read while a reaper removes the image is read again under the hold; the
-reaper keeps the image a later release runs on. Two tests read the Dockerfile:
+inputs only; an edit of the install made after the launch's snapshot is in
+neither the image nor its name, and is the next launch's image (it stopped
+the launch before #1265; falsified: the context, or the name, taken from the
+install); a release that waited for another's build runs on it and holds that
+version; a name read while a reaper removes the image is read again under the
+hold; the reaper keeps the image a later release runs on. Two tests read the
+Dockerfile:
 the `software` stage copies the digested files and no others, and the last
 stage adds leerie's code and nothing else.
 `tests/test_old_images_reaped.py::test_a_release_with_the_same_inputs_runs_on_the_image_it_finds`

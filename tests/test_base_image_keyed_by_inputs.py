@@ -21,7 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
+from tests.conftest import (BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE,
+                            SOURCE_SH_SOURCE)
 from tests.repo_image_block_extract import base_image_functions, extract_block
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -62,6 +63,13 @@ _code_snapshot_done() { :; }
 '''
 
 
+# The launch's snapshot of the install, taken before the base is named.
+_SNAPSHOT = '''
+_code_snapshot="$(mktemp -d "$W/code.XXXXXX")"
+_snapshot_leerie_code "$LEERIE_REPO" "$_code_snapshot" || exit 1
+'''
+
+
 def _install(root: Path) -> Path:
     """A leerie install's files, of which the base is built from some."""
     for rel in [*INPUTS, "orchestrator/leerie.py", "scripts/new-worktree.sh",
@@ -84,7 +92,8 @@ def _argv(w: Path, install: Path, version: str, body: str, before: str = "",
           **env: str) -> tuple[list[str], dict]:
     script = ("set -euo pipefail\n" + LOG_SH_SOURCE + FRONTEND_SH_SOURCE
               + BUILDCTL_STUB + 'remote_log() { echo "$*" >&2; }\n' + _NERDCTL
-              + before + base_image_functions(LAUNCHER) + body)
+              + SOURCE_SH_SOURCE + _SNAPSHOT + before
+              + base_image_functions(LAUNCHER) + body)
     return ["bash", "-c", script], {
         "PATH": "/usr/bin:/bin", "HOME": str(w), "TMPDIR": str(w / "tmp"),
         "W": str(w), "LEERIE_REPO": str(install), "LEERIE_VERSION": version,
@@ -190,25 +199,37 @@ def test_the_build_reads_only_what_the_image_is_named_by(tmp_path):
     assert not list((w / "state" / ".image-build").iterdir())
 
 
-def test_an_install_that_changes_before_the_build_stops_the_launch(tmp_path):
-    """The name says what the image is built from, so an image is never built
-    from files read after it was named. Falsified: the context's check
-    removed (the changed files are built under the old name)."""
+def test_an_edit_after_the_snapshot_is_the_next_launchs_image(tmp_path):
+    """The name says what the image is built from, so the build reads the
+    snapshot the name was taken from, never the install: an edit made in
+    between is in neither, and the next launch builds it under its own name.
+    Falsified: the context copied from the install (the edit is built under
+    the old name); the name taken from the install (the old files are built
+    under the edit's name)."""
     w, inst = _world(tmp_path), _install(tmp_path / "leerie")
-    r = _run(w, inst, body="\n_base_image_choose\n"
-             'echo "# changed" >> "$LEERIE_REPO/requirements.txt"\n'
-             + BUILD_BLOCK)
-    assert r.returncode == 1, r.stdout
-    assert "changed while this launch built its image; launch again" in r.stderr
-    assert _builds(w) == 0 and (w / "images").read_text() == ""
+    key, before = _key(w, inst), (inst / "requirements.txt").read_text()
+    edit = 'echo "# changed" >> "$LEERIE_REPO/requirements.txt"\n'
+    assert _launch(w, inst, before=edit) == \
+        f"RUNS leerie/{key}:1.0.0 HOLDS 1.0.0"
+    assert (w / "context.1" / "requirements.txt").read_text() == before
+    edited = _key(w, inst)
+    assert _launch(w, inst) == f"RUNS leerie/{edited}:1.0.0 HOLDS 1.0.0"
+    assert (w / "context.2" / "requirements.txt").read_text() == \
+        before + "# changed\n"
+    assert edited != key
 
 
 def test_an_input_that_cannot_be_read_stops_the_launch(tmp_path):
+    """Missing from the install, so from its snapshot; or from the snapshot
+    the base is named by."""
     w, inst = _world(tmp_path), _install(tmp_path / "leerie")
+    r = _run(w, inst, before='rm "$_code_snapshot/requirements.txt"\n')
+    assert r.returncode == 1, r.stdout
+    assert "could not read what leerie's image is built from" in r.stderr
     (inst / "requirements.txt").unlink()
     r = _run(w, inst)
     assert r.returncode == 1, r.stdout
-    assert "could not read what leerie's image is built from" in r.stderr
+    assert "requirements.txt" in r.stderr
     assert not (w / "calls").exists()
 
 

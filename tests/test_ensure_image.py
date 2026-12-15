@@ -46,7 +46,8 @@ DIGEST = "sha256:" + "d" * 64
 
 def _extract_ensure_image() -> str:
     """The REAL `ensure_image()` function and its helpers (`_build_job`,
-    `_build_job_end`, `_fly_cache_get`, `_fly_digest_ok`, `_fly_push`),
+    `_build_job_end`, `_fly_cache_get`, `_fly_digest_ok`, `_fly_push`,
+    `_fly_ensure_base`),
     lifted out of the launcher verbatim.
     See module docstring for the body-blindness rationale and the live
     falsification result."""
@@ -81,6 +82,8 @@ def _harness() -> str:
         # these tests' substring assertions ("[leerie] ..." on stderr).
         'remote_log() { echo "[leerie] $*" >&2; }\n'
         f"{_extract_ensure_image()}\n"
+        # The launch's snapshot of leerie's sources, the build's context.
+        '_code_dir=/leerie-code\n'
         'ensure_image "$1"\n'
         'echo "ref=$FLY_IMAGE_REF"\n'
     )
@@ -243,7 +246,7 @@ def test_cache_miss_invokes_build_push_and_records_tag(tmp_path: Path):
     assert log.exists(), "build-push.sh should be invoked on cache miss"
     invocation = log.read_text().strip()
     assert "--app leerie --push" in invocation, invocation
-    assert "--tag registry.fly.io/leerie:9.9.9 --digest-file " in invocation
+    assert "--context /leerie-code --tag registry.fly.io/leerie:9.9.9 --digest-file " in invocation
     # No --local-build forwarded by default.
     assert "--local-build" not in invocation, invocation
     # Tag should now be recorded in the cache.
@@ -363,7 +366,8 @@ def test_ensure_image_extraction_contains_load_bearing_lines():
         'flyctl apps create "$fly_app"',
         'build_args=(--app "$fly_app" --push)',
         'build_args+=(--local-build)',
-        'printf \'%s %s\\n\' "$tag" "$_FLY_PUSHED" >> "$cache_file"',
+        'printf \'%s %s\\n\' "$tag" "$_FLY_PUSHED" >> '
+        '"$cache_dir/published-tags.txt"',
         '"$build_push" "$@" --tag "$tag" --digest-file "$digest_file"',
     ]
     for s in sentinels:

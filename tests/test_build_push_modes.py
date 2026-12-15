@@ -182,26 +182,33 @@ def test_local_mode_uses_nerdctl_when_available(tmp_path: Path):
 
 # --- regression: build context must be $LEERIE_REPO, not caller's cwd ------
 
-def test_remote_mode_cds_to_leerie_repo_before_invoking_flyctl(tmp_path: Path):
+def test_remote_mode_builds_leeries_sources_from_any_directory(
+        tmp_path: Path):
     """When `leerie` is invoked from another repo (e.g. cd ~/myrepo && leerie
-    --runtime fly), build-push.sh must `cd $LEERIE_REPO` before running
-    `flyctl deploy`. Otherwise flyctl uploads the user's repo as the
-    build context, and the Dockerfile's `COPY orchestrator/` fails
-    with "orchestrator: not found". Regression test for the Part H
-    live-test failure.
-
-    Verifies the launcher source contains the cd-into-LEERIE_REPO step.
-    """
-    text = BUILD_PUSH.read_text()
-    # The (cd ... ; ...) subshell pattern must wrap the flyctl deploy
-    # invocation in the remote-mode function: $LEERIE_REPO unless the
-    # launcher passed a context (`--context`, a repository image's committed
-    # tree).
-    assert 'cd "${CONTEXT_DIR:-$LEERIE_REPO}"' in text, \
-        "remote-mode flyctl invocation must run from cwd=$LEERIE_REPO"
-    # And the comment block explaining why must be present (a refactor
-    # that drops the cd should NOT also drop the explanation).
-    assert "build context" in text
+    --runtime fly), `flyctl deploy` must not take the caller's directory as
+    its build context: the Dockerfile's `COPY orchestrator/` would fail with
+    "orchestrator: not found". Regression test for the Part H live-test
+    failure. It runs where the files the image is built from are, a snapshot
+    of them and nothing else."""
+    _stub_flyctl(tmp_path)
+    stub = tmp_path / "flyctl"
+    stub.write_text(stub.read_text().replace(
+        "exit 0\n", f'printf "%s\\n" "$PWD" .[!.]* * > {tmp_path}/context\n'
+                    "exit 0\n"))
+    elsewhere = tmp_path / "myrepo"
+    elsewhere.mkdir()
+    r = subprocess.run(
+        [str(BUILD_PUSH), "--app", "testapp", "--push"], cwd=elsewhere,
+        env={**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin"},
+        capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    cwd, *held = (tmp_path / "context").read_text().splitlines()
+    assert sorted(held) == sorted([
+        "Dockerfile", "requirements.txt", "orchestrator", "scripts",
+        "prompts", ".claude-plugin"])
+    assert f"--dockerfile {cwd}/Dockerfile" in (
+        tmp_path / "flyctl.log").read_text()
+    assert not Path(cwd).exists()
 
 
 # --- source-text coupling for the docs -----------------------------------
@@ -221,7 +228,8 @@ def test_dockerfile_flag_forwarded_to_flyctl(tmp_path: Path):
     """--dockerfile <path> must appear verbatim in the flyctl invocation."""
     custom_df = "/some/repo/.leerie/Dockerfile"
     r = _run(tmp_path, "--app", "testapp", "--push",
-             "--dockerfile", custom_df)
+             "--dockerfile", custom_df,
+             "--tag", "registry.fly.io/testapp:r")
     assert r.returncode == 0, r.stderr
     flyctl_log = (tmp_path / "flyctl.log").read_text()
     assert f"--dockerfile {custom_df}" in flyctl_log, \
@@ -231,7 +239,8 @@ def test_dockerfile_flag_forwarded_to_flyctl(tmp_path: Path):
 def test_build_arg_forwarded_to_flyctl(tmp_path: Path):
     """--build-arg KEY=VAL must appear in the flyctl invocation."""
     r = _run(tmp_path, "--app", "testapp", "--push",
-             "--build-arg", "BASE_IMAGE=registry.fly.io/myapp:0.9.7")
+             "--build-arg", "BASE_IMAGE=registry.fly.io/myapp:0.9.7",
+             "--tag", "registry.fly.io/testapp:r")
     assert r.returncode == 0, r.stderr
     flyctl_log = (tmp_path / "flyctl.log").read_text()
     assert "--build-arg BASE_IMAGE=registry.fly.io/myapp:0.9.7" in flyctl_log, \
@@ -242,7 +251,8 @@ def test_multiple_build_args_all_forwarded_to_flyctl(tmp_path: Path):
     """Multiple --build-arg flags must all be forwarded to flyctl."""
     r = _run(tmp_path, "--app", "testapp", "--push",
              "--build-arg", "FOO=bar",
-             "--build-arg", "BAZ=qux")
+             "--build-arg", "BAZ=qux",
+             "--tag", "registry.fly.io/testapp:r")
     assert r.returncode == 0, r.stderr
     flyctl_log = (tmp_path / "flyctl.log").read_text()
     assert "--build-arg FOO=bar" in flyctl_log
@@ -253,7 +263,8 @@ def test_dockerfile_flag_forwarded_to_nerdctl(tmp_path: Path):
     """--dockerfile <path> must appear as -f <path> in the nerdctl invocation."""
     custom_df = "/some/repo/.leerie/Dockerfile"
     r = _run(tmp_path, "--app", "testapp", "--push", "--local-build",
-             "--dockerfile", custom_df)
+             "--dockerfile", custom_df,
+             "--tag", "registry.fly.io/testapp:r")
     assert r.returncode == 0, r.stderr
     nerdctl_log = (tmp_path / "nerdctl.log").read_text()
     assert f"-f {custom_df}" in nerdctl_log, \
@@ -263,7 +274,8 @@ def test_dockerfile_flag_forwarded_to_nerdctl(tmp_path: Path):
 def test_build_arg_forwarded_to_nerdctl(tmp_path: Path):
     """--build-arg KEY=VAL must appear in the nerdctl invocation."""
     r = _run(tmp_path, "--app", "testapp", "--push", "--local-build",
-             "--build-arg", "BASE_IMAGE=leerie:0.9.7")
+             "--build-arg", "BASE_IMAGE=leerie:0.9.7",
+             "--tag", "registry.fly.io/testapp:r")
     assert r.returncode == 0, r.stderr
     nerdctl_log = (tmp_path / "nerdctl.log").read_text()
     assert "--build-arg BASE_IMAGE=leerie:0.9.7" in nerdctl_log, \
@@ -271,7 +283,7 @@ def test_build_arg_forwarded_to_nerdctl(tmp_path: Path):
 
 
 def test_no_dockerfile_flag_uses_default(tmp_path: Path):
-    """Without --dockerfile, flyctl must receive the default $LEERIE_REPO/Dockerfile."""
+    """Without --dockerfile, flyctl must receive the context's Dockerfile."""
     r = _run(tmp_path, "--app", "testapp", "--push")
     assert r.returncode == 0, r.stderr
     flyctl_log = (tmp_path / "flyctl.log").read_text()

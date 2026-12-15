@@ -18,10 +18,14 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
+from tests.conftest import (BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE,
+                            SOURCE_SH_SOURCE)
 from tests.fly_stub import make_fake_flyctl
 from tests.repo_image_block_extract import extract_block as _extract_block
-from tests.repo_image_block_extract import fly_repo_hash, repo_build_functions
+from tests.repo_image_block_extract import (REPO_IMAGE_LAYOUT, fly_base_label,
+                                            fly_repo_hash,
+                                            repo_build_functions,
+                                            write_code_snapshot)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -81,12 +85,27 @@ _REPO_DF_OWN=false
 if [ -f "$USER_REPO/.leerie/Dockerfile" ]; then _REPO_DF_OWN=true; fi
 
 """
-_HARNESS_PREFIX = (LOG_SH_SOURCE + FRONTEND_SH_SOURCE + BUILDCTL_STUB
-                   + _HARNESS_PREFIX)
+_HARNESS_PREFIX = (LOG_SH_SOURCE + FRONTEND_SH_SOURCE + SOURCE_SH_SOURCE
+                   + BUILDCTL_STUB + _HARNESS_PREFIX)
 
 # Fly image functions block (extracted verbatim from launcher)
 _FLY_MARKER_START = "# --- remote: resolve Fly.io image tag ---"
 _FLY_MARKER_END = "\n# --- run ---"
+
+
+# The launch's snapshot of leerie's sources (`$_code_dir`), which names the
+# base image and is its build context.
+_CODE_DIR = Path()
+
+
+@pytest.fixture(autouse=True)
+def _code_dir(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "_CODE_DIR", tmp_path / "leerie-code")
+
+
+def _code_env(version: str) -> dict[str, str]:
+    return {"LEERIE_VERSION": version,
+            "_code_dir": str(write_code_snapshot(_CODE_DIR, version))}
 
 
 def _run_harness(
@@ -111,6 +130,7 @@ def _run_harness(
     }
     if env:
         base_env.update(env)
+    base_env.update(_code_env(base_env["LEERIE_VERSION"]))
     if "USER_REPO" in base_env and "LEERIE_STATE_HOST_DIR" not in base_env:
         base_env["LEERIE_STATE_HOST_DIR"] = str(
             Path(base_env["USER_REPO"]).parent / "state")
@@ -128,11 +148,12 @@ def _run_harness(
 # ---------------------------------------------------------------------------
 
 def test_resolve_fly_image_tag_base():
-    """Without LEERIE_FLY_IMAGE set, returns registry.fly.io/<app>:<version>."""
+    """Without LEERIE_FLY_IMAGE set, the tag names what leerie's image is
+    built from: registry.fly.io/<app>:<version>-<key of the snapshot>."""
     result = _run_harness('echo "tag=$(resolve_fly_image_tag)"')
     assert result.returncode == 0, result.stderr
     tag = result.stdout.strip().removeprefix("tag=")
-    assert tag == "registry.fly.io/testapp:0.99.test", tag
+    assert tag == BASE_TAG, tag
 
 
 def test_resolve_fly_image_tag_honors_override():
@@ -176,16 +197,18 @@ def test_set_fly_per_repo_image_with_dockerfile(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     fly_image = result.stdout.strip().removeprefix("fly_image=")
-    assert fly_image.startswith("registry.fly.io/testapp:1.2.3-"), fly_image
+    base = f"registry.fly.io/testapp:{fly_base_label('1.2.3')}-"
+    assert fly_image.startswith(base), fly_image
     # Hash should be 12 hex chars
-    suffix = fly_image.split("1.2.3-")[1]
+    suffix = fly_image.removeprefix(base)
     assert len(suffix) == 12, f"expected 12-char hash suffix, got: {suffix!r}"
     assert all(c in "0123456789abcdef" for c in suffix), suffix
 
 
 def test_set_fly_per_repo_image_hash_matches_dockerfile_content(tmp_path):
     """The REPO_HASH in LEERIE_FLY_IMAGE is the first 12 chars of the sha256
-    of the Dockerfile's sha256 and its (here empty) context's."""
+    of the image's layout, the Dockerfile's sha256 and its (here empty)
+    context's."""
     user_repo = tmp_path / "repo"
     leerie_dir = user_repo / ".leerie"
     leerie_dir.mkdir(parents=True)
@@ -201,7 +224,8 @@ def test_set_fly_per_repo_image_hash_matches_dockerfile_content(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     fly_image = result.stdout.strip().removeprefix("fly_image=")
-    assert fly_image == f"registry.fly.io/testapp:2.0.0-{expected_hash}", fly_image
+    assert fly_image == (f"registry.fly.io/testapp:{fly_base_label('2.0.0')}"
+                         f"-{expected_hash}"), fly_image
 
 
 def test_set_fly_per_repo_image_keys_the_generated_bytes(tmp_path):
@@ -216,7 +240,8 @@ def test_set_fly_per_repo_image_keys_the_generated_bytes(tmp_path):
     generated = ("# leerie-generated: do not edit (regenerated from "
                  ".leerie/config.toml)\nARG BASE_IMAGE\nFROM $BASE_IMAGE\n"
                  "USER root\nRUN apt-get install -y ffmpeg\n")
-    expected = f"registry.fly.io/testapp:2.0.0-{fly_repo_hash(generated.encode())}"
+    expected = (f"registry.fly.io/testapp:{fly_base_label('2.0.0')}"
+                f"-{fly_repo_hash(generated.encode())}")
     user_repo = tmp_path / "repo"
     leerie_dir = user_repo / ".leerie"
     leerie_dir.mkdir(parents=True)
@@ -234,7 +259,7 @@ def test_set_fly_per_repo_image_keys_the_generated_bytes(tmp_path):
 
 
 def test_set_fly_per_repo_image_sets_base_tag_context(tmp_path):
-    """_FLY_BASE_TAG is set to the unversioned base tag."""
+    """_FLY_BASE_TAG is the tag of the base a launch of this code uses."""
     user_repo = tmp_path / "repo"
     leerie_dir = user_repo / ".leerie"
     leerie_dir.mkdir(parents=True)
@@ -245,7 +270,8 @@ def test_set_fly_per_repo_image_sets_base_tag_context(tmp_path):
         env={"USER_REPO": str(user_repo), "LEERIE_VERSION": "1.0.0"},
     )
     assert result.returncode == 0, result.stderr
-    assert "base=registry.fly.io/testapp:1.0.0" in result.stdout
+    assert result.stdout.strip() == (
+        f"base=registry.fly.io/testapp:{fly_base_label('1.0.0')}")
 
 
 def test_set_fly_per_repo_image_sets_dockerfile_context(tmp_path):
@@ -293,6 +319,7 @@ def test_a_linked_dockerfile_is_never_read(tmp_path):
 # ensure_image (review round 29, isolation F1): each image is pushed under
 # exactly the tag asked for, recorded by digest, and started by digest; a
 # repository image is built FROM the base's digest and its layout checked.
+# The base is built from the launch's snapshot, which its tag names.
 # ---------------------------------------------------------------------------
 
 BASE_DIGEST = "sha256:" + "b" * 64
@@ -300,14 +327,12 @@ FLY_REPO_DIGEST = "sha256:" + "c" * 64
 STAGE_DIGEST = "sha256:" + "d" * 64
 OTHER_DIGEST = "sha256:" + "e" * 64
 WRB_DIGEST = "sha256:" + "f" * 64
-BASE_TAG = "registry.fly.io/testapp:0.99.test"
-WRB_TAG = f"{BASE_TAG}-worker-root"
+BASE_TAG = f"registry.fly.io/testapp:{fly_base_label('0.99.test')}"
+WRB_TAG = f"{BASE_TAG}-{REPO_IMAGE_LAYOUT}"
 WRB_REF = f"registry.fly.io/testapp@{WRB_DIGEST}"
 RSYNC_STEP = ('RUN --mount=type=bind,from=leerie-stage,target=/mnt ["rsync", '
               '"-aHAX", "--numeric-ids", "--checksum", "--delete", "/mnt/", '
               '"/opt/leerie-worker-root/"]')
-LAYOUT = re.search(r'^REPO_IMAGE_LAYOUT="([^"]+)"', _launcher_text(),
-                   re.M).group(1)
 
 
 def _install_build_push(tmp_path: Path, rc: int = 0) -> tuple[Path, Path]:
@@ -341,7 +366,7 @@ def _install_build_push(tmp_path: Path, rc: int = 0) -> tuple[Path, Path]:
         '  esac\n'
         '  shift\n'
         'done\n'
-        'case "${t:-}" in *-worker-root)\n'
+        f'case "${{t:-}}" in *-{REPO_IMAGE_LAYOUT})\n'
         f'  d="{WRB_DIGEST}"; out="{tmp_path}/rootbase-dockerfile.copy" ;;\n'
         'esac\n'
         'if [ -n "$dfp" ]; then\n'
@@ -387,7 +412,7 @@ def _run_ensure(tmp_path: Path, *, per_repo: bool, cache: str = "",
         "PATH": f"{tmp_path}:/usr/bin:/bin:/usr/local/bin",
         "HOME": str(tmp_path),
         "XDG_CACHE_HOME": str(tmp_path),  # cache_dir = tmp_path/leerie/
-        "LEERIE_VERSION": "0.99.test",
+        **_code_env("0.99.test"),
         "LEERIE_FLY_APP": "testapp",
         "LEERIE_REPO": str(leerie_repo),
         "USER_REPO": str(user_repo),
@@ -428,7 +453,7 @@ def test_ensure_image_base_cache_miss_calls_build_push(tmp_path):
     log = bp_log.read_text()
     assert "--push" in log
     assert "--app testapp" in log
-    assert f"--tag {BASE_TAG} --digest-file " in log
+    assert f"--context {_CODE_DIR} --tag {BASE_TAG} --digest-file " in log
     assert cache_file.read_text() == f"{BASE_TAG} {BASE_DIGEST}\n"
     assert f"ref=registry.fly.io/testapp@{BASE_DIGEST}" in result.stdout
 
@@ -493,7 +518,7 @@ def test_ensure_image_per_repo_pushes_its_own_tag_from_the_base_digest(
     assert wrapper[-2:] == [f"FROM {WRB_REF}", RSYNC_STEP]
     assert cache_file.read_text() == (
         cache + f"{WRB_TAG} {WRB_DIGEST} {BASE_DIGEST}\n"
-        f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST} {LAYOUT}\n")
+        f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST}\n")
     assert f"ref=registry.fly.io/testapp@{FLY_REPO_DIGEST}" in result.stdout
     # The build directory is removed after the push.
     assert not list((tmp_path / "state" / ".image-build").glob("b.*"))
@@ -507,7 +532,8 @@ def test_ensure_image_per_repo_ensures_base_first_when_not_cached(tmp_path):
     invocations = bp_log.read_text().strip().split("\n")
     assert len(invocations) == 4, invocations
     assert "--dockerfile" not in invocations[0], invocations[0]
-    assert f"--tag {BASE_TAG} --digest-file " in invocations[0]
+    assert (f"--context {_CODE_DIR} --tag {BASE_TAG} --digest-file "
+            in invocations[0])
     assert "--dockerfile" in invocations[1], invocations[1]
     assert f"--tag {tag}-repo --digest-file " in invocations[1]
     assert f"--tag {WRB_TAG} --digest-file " in invocations[2]
@@ -515,7 +541,7 @@ def test_ensure_image_per_repo_ensures_base_first_when_not_cached(tmp_path):
     assert cache_file.read_text() == (
         f"{BASE_TAG} {BASE_DIGEST}\n"
         f"{WRB_TAG} {WRB_DIGEST} {BASE_DIGEST}\n"
-        f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST} {LAYOUT}\n")
+        f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST}\n")
 
 
 @pytest.mark.parametrize("wrb_base, pushed", [
@@ -549,7 +575,7 @@ def test_ensure_image_per_repo_cache_hit_skips_build(tmp_path):
     result, bp_log, _, _ = _run_ensure(
         tmp_path, per_repo=True,
         cache=(f"{BASE_TAG} {BASE_DIGEST}\n"
-               f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST} {LAYOUT}\n"))
+               f"{tag} {FLY_REPO_DIGEST} {BASE_DIGEST}\n"))
     assert result.returncode == 0, result.stderr
     assert not bp_log.exists(), bp_log.read_text()
     assert f"ref=registry.fly.io/testapp@{FLY_REPO_DIGEST}" in result.stdout
@@ -563,28 +589,29 @@ def test_ensure_image_per_repo_on_another_base_is_rebuilt(tmp_path):
     result, bp_log, _, _ = _run_ensure(
         tmp_path, per_repo=True,
         cache=(f"{BASE_TAG} {BASE_DIGEST}\n"
-               f"{tag} {OTHER_DIGEST} {OTHER_DIGEST} {LAYOUT}\n"))
+               f"{tag} {OTHER_DIGEST} {OTHER_DIGEST}\n"))
     assert result.returncode == 0, result.stderr
     assert f"--tag {tag} --digest-file " in bp_log.read_text()
     assert f"ref=registry.fly.io/testapp@{FLY_REPO_DIGEST}" in result.stdout
 
 
 def test_ensure_image_per_repo_in_another_layout_is_rebuilt(tmp_path):
-    """A repository image cached in a layout other than REPO_IMAGE_LAYOUT
-    (or with none recorded) is built again, never reused (review round 29,
-    execution L2)."""
+    """A repository image, and a worker-root base, pushed in a layout other
+    than REPO_IMAGE_LAYOUT are built again, never reused (review round 29,
+    execution L2): the layout is one of the things each tag names, so they
+    are under other tags."""
     df_content = "ARG BASE_IMAGE\nFROM $BASE_IMAGE\nUSER root\n"
-    tag = f"{BASE_TAG}-{fly_repo_hash(df_content.encode())}"
-    for stale in (f"{tag} {OTHER_DIGEST} {BASE_DIGEST} worker-root-0\n",
-                  f"{tag} {OTHER_DIGEST} {BASE_DIGEST}\n"):
-        sub = tmp_path / str(len(stale))
-        sub.mkdir()
-        result, bp_log, _, _ = _run_ensure(
-            sub, per_repo=True, cache=f"{BASE_TAG} {BASE_DIGEST}\n" + stale)
-        assert result.returncode == 0, result.stderr
-        assert f"--tag {tag} --digest-file " in bp_log.read_text()
-        assert f"ref=registry.fly.io/testapp@{FLY_REPO_DIGEST}" in \
-            result.stdout
+    old = fly_repo_hash(df_content.encode(), layout="worker-root-0")
+    cache = (f"{BASE_TAG} {BASE_DIGEST}\n"
+             f"{BASE_TAG}-worker-root-0 {OTHER_DIGEST} {BASE_DIGEST}\n"
+             f"{BASE_TAG}-{old} {OTHER_DIGEST} {BASE_DIGEST}\n")
+    result, bp_log, _, tag = _run_ensure(tmp_path, per_repo=True, cache=cache)
+    assert result.returncode == 0, result.stderr
+    assert tag != f"{BASE_TAG}-{old}"
+    pushed = re.findall(r"--tag (\S+)", bp_log.read_text())
+    assert pushed == [f"{tag}-repo", WRB_TAG, tag]
+    assert OTHER_DIGEST not in bp_log.read_text()
+    assert f"ref=registry.fly.io/testapp@{FLY_REPO_DIGEST}" in result.stdout
 
 
 def test_ensure_image_per_repo_build_push_failure(tmp_path):
@@ -624,7 +651,7 @@ def test_fly_image_tag_pipeline_with_dockerfile(tmp_path):
     env = {
         "PATH": "/usr/bin:/bin:/usr/local/bin",
         "HOME": "/tmp",
-        "LEERIE_VERSION": "1.5.0",
+        **_code_env("1.5.0"),
         "LEERIE_FLY_APP": "myapp",
         "USER_REPO": str(user_repo),
         "LEERIE_STATE_HOST_DIR": str(tmp_path / "state"),
@@ -633,7 +660,8 @@ def test_fly_image_tag_pipeline_with_dockerfile(tmp_path):
                              capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     tag = result.stdout.strip().removeprefix("tag=")
-    assert tag == f"registry.fly.io/myapp:1.5.0-{repo_hash}", tag
+    assert tag == (f"registry.fly.io/myapp:{fly_base_label('1.5.0')}"
+                   f"-{repo_hash}"), tag
 
 
 def test_fly_image_tag_pipeline_without_dockerfile(tmp_path):
@@ -654,7 +682,7 @@ def test_fly_image_tag_pipeline_without_dockerfile(tmp_path):
     env = {
         "PATH": "/usr/bin:/bin:/usr/local/bin",
         "HOME": "/tmp",
-        "LEERIE_VERSION": "1.5.0",
+        **_code_env("1.5.0"),
         "LEERIE_FLY_APP": "myapp",
         "USER_REPO": str(user_repo),
         "LEERIE_STATE_HOST_DIR": str(tmp_path / "state"),
@@ -663,7 +691,7 @@ def test_fly_image_tag_pipeline_without_dockerfile(tmp_path):
                              capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     tag = result.stdout.strip().removeprefix("tag=")
-    assert tag == "registry.fly.io/myapp:1.5.0", tag
+    assert tag == f"registry.fly.io/myapp:{fly_base_label('1.5.0')}", tag
 
 
 def test_the_machine_starts_from_the_digest_ensure_image_pushed(tmp_path):

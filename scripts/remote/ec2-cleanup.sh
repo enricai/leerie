@@ -57,12 +57,11 @@ ec2_cleanup() {
     shift
   done
   local verb="would delete"; $apply && verb="deleting"
-  local cur_ver="" cur_hash=""
+  local cur_hash=""
   if $keep; then
-    cur_ver="$(ec2_ami_version 2>/dev/null)" || cur_ver=""
     cur_hash="$(ec2_ami_source_hash 2>/dev/null)" || cur_hash=""
-    if [ -z "$cur_ver" ] || [ -z "$cur_hash" ]; then
-      remote_log "ec2 cleanup: cannot compute current AMI version+hash; keeping all AMIs"; keep=all
+    if [ -z "$cur_hash" ]; then
+      remote_log "ec2 cleanup: cannot compute the current AMI's source hash; keeping all AMIs"; keep=all
     fi
   fi
   local live_imgs live_keys
@@ -86,12 +85,12 @@ for im in d.get('Images', []):
             age_ok = (now - c).days >= int(days)
         except Exception: age_ok = False
     snaps = ','.join(b['Ebs']['SnapshotId'] for b in im.get('BlockDeviceMappings', []) if b.get('Ebs', {}).get('SnapshotId'))
-    print('|'.join([im['ImageId'], t.get('leerie:version', ''), t.get('leerie:source-hash', ''), 'old' if age_ok else 'young', snaps]))")"
-  local ver hash age
-  while IFS='|' read -r id ver hash age snaps; do
+    print('|'.join([im['ImageId'], t.get('leerie:source-hash', ''), 'old' if age_ok else 'young', snaps]))")"
+  local hash age
+  while IFS='|' read -r id hash age snaps; do
     [ -n "$id" ] || continue
     reason=""
-    if [ "$keep" = all ] || { [ "$keep" = true ] && [ "$ver" = "$cur_ver" ] && [ "$hash" = "$cur_hash" ]; }; then reason="current version+hash AMI kept"
+    if [ "$keep" = all ] || { [ "$keep" = true ] && [ "$hash" = "$cur_hash" ]; }; then reason="current source hash's AMI kept"
     elif [ "$age" = young ]; then reason="newer than --older-than"
     elif grep -qFx -- "$id" < <(printf '%s\n' "$live_imgs"); then reason="in use by an instance"; fi
     if [ -n "$reason" ]; then echo "  skip AMI $id ($reason)"; continue; fi
