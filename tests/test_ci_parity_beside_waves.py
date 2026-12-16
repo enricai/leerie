@@ -290,50 +290,6 @@ def test_the_base_commit_is_read_before_staging_moves(env, monkeypatch):
     assert (rec["gate"], rec["base"]["rc"]) == ("plain", 0)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="#1307: the finished baseline replaces what the waves measured")
-def test_what_a_wave_measured_beside_the_base_checks_is_kept(env,
-                                                             monkeypatch):
-    """Real git, real check: while the base's checks are held, a wave's run
-    of the build on its own commit is kept in that tree's one record. It is
-    still there once the baseline has finished, so the final pass reads it
-    (DESIGN §8 *An axis whose command is a gate's command is that check, in
-    the same record*)."""
-    leerie, st = env["leerie"], env["st"]
-    env["checks"][:] = [_check("build", [PY, "build.py"], kind="build")]
-    st.repo_set("base_sha", _git(env["staging"], "rev-parse", "HEAD").strip())
-    real_run = leerie._ci_run
-    gate: dict = {}
-
-    async def held_run(*a, **k):
-        await asyncio.wait_for(gate["release"].wait(), HANG_SEC)
-        return await real_run(*a, **k)
-    monkeypatch.setattr(leerie, "_ci_run", held_run)
-
-    async def drive():
-        gate["release"] = asyncio.Event()
-        await leerie._capture_ci_parity_baseline(
-            env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
-            {"ci_checks": "medium"})
-        _commit(env, {"a-wave.txt": "x\n"})
-        tree = _git(env["staging"], "rev-parse", "HEAD^{tree}").strip()
-        leerie._ci_remember(st, tree, {"build": {"rc": 0, "passed": True}},
-                            "a wave")
-        before = leerie._ci_recorded_results(st, tree)
-        gate["release"].set()
-        await leerie._await_ci_parity_baseline(st)
-        return before, leerie._ci_recorded_results(st, tree)
-
-    before, after = _run(drive())
-    # `raise`, not `assert`: only the defect itself is the expected failure.
-    if before != {"build": {"rc": 0, "passed": True, "by": "a wave"}}:
-        raise RuntimeError(f"the wave's result was not recorded: {before}")
-    if not st.data["ci_parity"].get("baseline_done"):
-        raise RuntimeError("the baseline did not finish")
-    assert after == before
-
-
 def test_cancelling_gives_the_base_tree_back_and_saves_nothing(env,
                                                                monkeypatch):
     """Real git: a baseline cancelled mid-check (the waves left by a stop)
@@ -378,6 +334,233 @@ def test_cancelling_gives_the_base_tree_back_and_saves_nothing(env,
     assert "baseline_done" not in st.data["ci_parity"]
     assert "checks" not in st.data["ci_parity"].get("baseline_progress", {})
     assert leerie._ci_parity_baseline_keys(st) == []
+
+
+# ---- what the waves measured beside it stays -------------------------------
+
+MODELS, EFFORTS = {"ci_checks": "sonnet"}, {"ci_checks": "medium"}
+
+
+def _cut(env) -> None:
+    env["st"].repo_set(
+        "base_sha", _git(env["staging"], "rev-parse", "HEAD").strip())
+
+
+def _tree(env) -> str:
+    return _git(env["staging"], "rev-parse", "HEAD^{tree}").strip()
+
+
+def _beside(env, monkeypatch, wave) -> list[str]:
+    """Run the real baseline with its first check held until the coroutine
+    function `wave` has ended, to its end. Returns the labels of the checks
+    CI parity runs, then and later."""
+    leerie, st = env["leerie"], env["st"]
+    real_run = leerie._ci_run
+    runs: list[str] = []
+    gate: dict = {}
+
+    async def held_run(*a, **k):
+        if k["label"].startswith("base-"):
+            await asyncio.wait_for(gate["release"].wait(), HANG_SEC)
+        runs.append(k["label"])
+        return await real_run(*a, **k)
+    monkeypatch.setattr(leerie, "_ci_run", held_run)
+
+    async def drive():
+        gate["release"] = asyncio.Event()
+        task = await leerie._capture_ci_parity_baseline(
+            env["run_dir"], st, env["caps"], MODELS, EFFORTS)
+        await wave()
+        assert not task.done()
+        gate["release"].set()
+        await leerie._await_ci_parity_baseline(st)
+    _run(drive())
+    assert st.data["ci_parity"]["baseline_done"] is True
+    return runs
+
+
+def _final(env) -> list[dict]:
+    return _run(env["leerie"]._run_ci_parity_final(
+        env["run_dir"], env["st"], env["caps"]))
+
+
+async def _axis(env, command: str, label: str, axis: str = "build") -> dict:
+    return (await env["leerie"]._measure_axes(
+        str(env["staging"]), {axis: command}, env["st"], env["caps"],
+        log_path=env["run_dir"] / "logs" / f"{label}.log",
+        verbosity="quiet", label_prefix=label, log_prefix=label))[axis]
+
+
+def test_what_a_wave_measured_beside_the_base_checks_is_kept(env,
+                                                             monkeypatch):
+    """#1307. Real git, real commands: while the base's checks are held, a
+    wave's axis runs the build on its own commit. Its result is still in that
+    tree's one record once the baseline has finished, so the final pass on it
+    reads it and runs nothing."""
+    leerie, st = env["leerie"], env["st"]
+    env["checks"][:] = [_check("build", [PY, "build.py"], kind="build")]
+    _cut(env)
+    seen: list[dict] = []
+
+    async def wave():
+        _commit(env, {"a-wave.txt": "x\n"})
+        assert (await _axis(env, f"{PY} build.py", "wave"))["passed"] is True
+        seen.append(dict(leerie._ci_recorded_results(st, _tree(env))))
+    runs = _beside(env, monkeypatch, wave)
+    assert runs == ["base-build"]
+    assert (seen[0]["build"]["passed"], seen[0]["build"]["by"]) == (
+        True, "wave-build")
+    assert leerie._ci_recorded_results(st, _tree(env)) == seen[0]
+    assert _final(env) == []
+    assert runs == ["base-build"]
+    assert st.data["ci_parity"]["final"]["read"] == {"build": "wave-build"}
+
+
+def test_a_lookup_while_the_baseline_finishes_reads_a_whole_record(
+        env, monkeypatch):
+    """A wave looks up a command's check off the event loop, so it may hold
+    the record the baseline is finishing. Through every step of the finish
+    that record still names the check, and so does the one that follows it,
+    which keeps what the waves wrote."""
+    leerie, st = env["leerie"], env["st"]
+    argv = [PY, "build.py"]
+    env["checks"][:] = [_check("build", argv, kind="build")]
+    _cut(env)
+    _run(leerie._discover_ci_checks(env["run_dir"], st, env["caps"], MODELS,
+                                    EFFORTS))
+    looked_up: list[str] = []
+
+    class Watched(dict):
+        """Looks the command up after each change made to the record."""
+        def pop(self, *a):
+            got = super().pop(*a)
+            looked_up.append(leerie._command_record_id(st, argv, {}))
+            return got
+
+        def update(self, *a, **k):
+            super().update(*a, **k)
+            looked_up.append(leerie._command_record_id(st, argv, {}))
+
+        def __setitem__(self, k, v):
+            super().__setitem__(k, v)
+            looked_up.append(leerie._command_record_id(st, argv, {}))
+
+    held = Watched(st.data["ci_parity"], measured={"t": {"results": {}}},
+                   baseline_progress={"base_sha": "b"})
+    st.data["ci_parity"] = held
+    before = dict(held)
+    assert leerie._command_record_id(st, argv, {}) == "build"
+    leerie._ci_baseline_finish(st, {"checks": [
+        {**env["checks"][0], "selected": True, "gate": "plain"}]})
+    assert set(looked_up) <= {"build"}
+    assert dict(held) == before
+    assert leerie._command_record_id(st, argv, {}) == "build"
+    done = st.data["ci_parity"]
+    assert (done["baseline_done"], done["measured"]) == (
+        True, before["measured"])
+    assert not {"discovery", "baseline_progress"} & set(done)
+
+
+def test_a_wave_plain_run_never_stands_for_the_strict_gate(env, monkeypatch):
+    """A wave's plain lint is green on a tree the strict form is red on, and
+    the baseline, finishing after it, makes the strict form the gate. The
+    final pass runs the strict form there and reports it; the plain result
+    stays the plain form's."""
+    leerie, st = env["leerie"], env["st"]
+    plain = [PY, "lint.py", "src"]
+    env["checks"][:] = [_check("lint", plain, strict=[*plain, "--strict"])]
+    _commit(env, {"src/old.txt": "fine\n"})  # the strict form green here
+    _cut(env)
+
+    async def wave():
+        _commit(env, {"src/new.txt": "WARN added\n"})
+        got = await _axis(env, " ".join(plain), "wave", "lint")
+        assert got["passed"] is True
+    runs = _beside(env, monkeypatch, wave)
+    assert st.data["ci_parity"]["checks"][0]["gate"] == "strict"
+    kept = leerie._ci_recorded_results(st, _tree(env))
+    assert {k: (r["passed"], r["by"]) for k, r in kept.items()} == {
+        "lint": (True, "wave-lint")}
+    [unmet] = _final(env)
+    assert (unmet["id"], unmet["why"], unmet["argv"]) == (
+        "lint", "red", [*plain, "--strict"])
+    assert "final-lint" in runs
+    assert st.data["ci_parity"]["final"]["read"] == {}
+    kept = leerie._ci_recorded_results(st, _tree(env))
+    assert kept["lint"]["passed"] is True
+    assert kept[leerie._ci_result_id(
+        st.data["ci_parity"]["checks"][0])]["passed"] is False
+
+
+def test_each_form_of_a_check_is_an_axis_result_of_its_own(env, monkeypatch):
+    """Where the strict form is red and the plain one green, a lint axis of
+    each command measures its own form and neither reads the other's."""
+    leerie, st = env["leerie"], env["st"]
+    plain = [PY, "lint.py", "src"]
+    strict = [*plain, "--strict"]
+    env["checks"][:] = [_check("lint", plain, strict=strict)]
+    _commit(env, {"src/old.txt": "fine\n"})
+    _cut(env)
+
+    async def wave():
+        _commit(env, {"src/new.txt": "WARN added\n"})
+        for words, passed in ((plain, True), (strict, False)):
+            got = await _axis(env, " ".join(words), words[-1], "lint")
+            assert (got["passed"], "ci_check" in got) == (passed, False)
+    _beside(env, monkeypatch, wave)
+    [rec] = st.data["ci_parity"]["checks"]
+    kept = leerie._ci_recorded_results(st, _tree(env))
+    assert {k: (r["passed"], r["by"]) for k, r in kept.items()} == {
+        "lint": (True, "src-lint"),
+        leerie._ci_result_id(rec, strict): (False, "--strict-lint")}
+
+
+def test_the_base_checks_read_what_a_wave_measured_on_the_base(env,
+                                                               monkeypatch):
+    """A subtask whose tree is still the base's settles by the build while
+    an earlier check is held: the baseline reads that run when it reaches
+    the build."""
+    st = env["st"]
+    env["checks"][:] = [
+        _check("lint", [PY, "lint.py", "src"]),
+        _check("build", [PY, "build.py"], kind="build")]
+    _cut(env)
+
+    async def wave():
+        rec = await env["leerie"]._settle_by_execution(
+            {"id": "s1", "verify": [{"criterion": "c",
+                                     "argv": [PY, "build.py"]}]},
+            str(env["staging"]), st, env["caps"], sid="s1")
+        assert rec["verdict"] == "pass"
+    assert _beside(env, monkeypatch, wave) == ["base-lint"]
+    build = {c["id"]: c for c in st.data["ci_parity"]["checks"]}["build"]
+    assert (build["gate"], build["base"]["rc"]) == ("plain", 0)
+
+
+def test_a_base_result_the_waves_pushed_out_of_the_record_is_still_read(
+        env, monkeypatch):
+    """The record keeps the last few trees. The base's build, measured
+    before the waves, is read by the baseline though they measured that many
+    trees since."""
+    leerie, st = env["leerie"], env["st"]
+    env["checks"][:] = [
+        _check("lint", [PY, "lint.py", "src"]),
+        _check("build", [PY, "build.py"], kind="build")]
+    _cut(env)
+    _run(leerie._discover_ci_checks(env["run_dir"], st, env["caps"], MODELS,
+                                    EFFORTS))
+    base = _tree(env)
+    assert _run(_axis(env, f"{PY} build.py", "baseline"))["passed"] is True
+    assert set(leerie._ci_recorded_results(st, base)) == {"build"}
+
+    async def wave():
+        # The baseline has started: its first check is waiting.
+        while not any(e["lessees"] for e in leerie._measure_pool(st, False)):
+            await asyncio.sleep(0)
+        for i in range(leerie._CI_MEASURED_KEEP):
+            leerie._ci_remember(st, f"{i}" * 40, {"x": {"rc": 0}}, "wave")
+        assert leerie._ci_recorded_results(st, base) == {}
+    assert _beside(env, monkeypatch, wave) == ["base-lint"]
 
 
 # ---- any other way out of the waves cancels it ------------------------------

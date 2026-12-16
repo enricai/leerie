@@ -182,7 +182,8 @@ def _st_with(leerie, tmp_path, rec: dict, results: dict | None):
     st.data = {"ci_parity": {"checks": [rec], "base_sha": "b" * 40,
                              "measured": ({"h" * 40: {
                                  "label": "repair redrive-r1g0",
-                                 "results": {rec["id"]: results}}}
+                                 "results": {
+                                     leerie._ci_result_id(rec): results}}}
                                  if results is not None else {})}}
     return st
 

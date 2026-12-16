@@ -199,6 +199,51 @@ def test_a_gate_only_result_never_stands_for_a_checks_ratchet_half(
     assert got["by"] == "the final pass" and got["diagnostics"] == {}
 
 
+STRICT_GATE = {"id": "lint", "selected": True, "gate": "strict",
+               "argv": ["ci", "lint"], "strict_argv": ["ci", "lint", "--strict"],
+               "base": {"wall_sec": 999.0}}
+
+
+def test_an_item_naming_either_form_of_a_check_settles_on_that_form(
+        leerie, tmp_path, monkeypatch):
+    # #1307: the baseline made the strict form the gate. The plain one, which
+    # the check's CI job runs, is green here and the strict one red: an item
+    # naming one never runs, keeps or reads the other.
+    w = _world(leerie, tmp_path, monkeypatch, red={"--strict"},
+               checks=[STRICT_GATE])
+    plain, strict = "ci lint", "ci lint --strict"
+    for met, command in ((True, plain), (False, strict)):
+        v = _item(leerie, w, command)
+        assert (v["met"], v["source"]) == (met, "run")
+    assert w["runs"] == [["ci", "lint"], ["ci", "lint", "--strict"]]
+    w["runs"].clear()
+    w["st"].data.pop("passing_command_runs")
+    for met, command in ((False, strict), (True, plain)):
+        v = _item(leerie, w, command)
+        assert (v["met"], v["source"]) == (met, "ci_parity")
+    assert w["runs"] == []
+
+
+def test_a_strict_gate_a_round_measured_is_read_by_the_final_pass(
+        leerie, tmp_path, monkeypatch):
+    # And its recorded cost is that measurement's, not the baseline's.
+    w = _world(leerie, tmp_path, monkeypatch, checks=[STRICT_GATE])
+    w["st"].data["ci_parity"]["prepare_sec"] = 7.0
+    assert leerie._ci_recorded_sec(w["st"]) == 1006.0
+    out = asyncio.run(leerie._ci_round_regressions(
+        w["st"], w["caps"], tmp_path, "0" * 40, w["head"], label="r1"))
+    assert out["broke"] == []
+    assert w["runs"] == [["ci", "lint", "--strict"]]
+    entry = w["st"].data["ci_parity"]["measured"][w["tree"]]
+    [(key, got)] = entry["results"].items()
+    assert (key != "lint", got["passed"], got["by"]) == (
+        True, True, "repair r1")
+    assert leerie._ci_recorded_sec(w["st"]) == got["wall_sec"] + 0.5
+    unmet, fin = _final(leerie, w, tmp_path)
+    assert (unmet, w["runs"]) == ([], [])
+    assert fin["read"] == {"lint": "repair r1"}
+
+
 def test_a_later_measurement_keeps_the_commits_other_results(
         leerie, tmp_path, monkeypatch):
     w = _world(leerie, tmp_path, monkeypatch)

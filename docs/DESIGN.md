@@ -28441,13 +28441,15 @@ extra. B\* runs only on a red gate, which is when the round is rolled
 back.
 
 **One record per check and tree.** *Built 2026-12-08 (#828; found by a
-finished run's telemetry audit); keyed by the tree 2026-12-14 (#1194).*
+finished run's telemetry audit); keyed by the tree 2026-12-14 (#1194), and
+by the argv that ran 2026-12-16 (#1307).*
 **Invariant:** a gating check's measurement on a commit is kept in the one
-record of that commit's tree (`ci_parity.measured[tree].results[id]`, the
-tree object `<commit>^{tree}` names), whichever path measured it, and
-each result names that path (`by`); every reader — the final pass, a
-round's start, the delivery re-drive, a required item whose command is the
-check's argv — takes it from there. A check kept green on a commit is never
+record of that commit's tree (`ci_parity.measured[tree].results`, the
+tree object `<commit>^{tree}` names), under the check and the argv that ran,
+whichever path measured it, and each result names that path (`by`); every
+reader — the final pass, a round's start, the delivery re-drive, a required
+item whose command is the check's argv — takes it from there. A check kept
+green on a commit is never
 run again there for its own verdict: only as set-up before a later check
 that must run, or, red, for B\*.
 
@@ -28466,6 +28468,29 @@ commit, that tree's repository; a commit neither holds has no tree and no
 record. A
 record written by an older leerie, keyed by commit, is simply not found, and
 the check is measured again.
+
+*Why the argv, and one live record.* A measurement's result belongs to what
+was measured and to nothing decided later. Two things broke that. **The
+name:** a check has two forms, its plain argv and its strict one, and only
+the baseline decides which of them gates (§9 *The repository's own merge
+checks run too*). Kept under the check's id alone, a plain run a wave made
+before that decision stood afterwards for the strict gate: a plain green was
+read as the strict gate's green on a tree whose strict run is red, a false
+done. And a command was matched to a check by one rule before the decision
+and by another after it, so the same command changed its name when the
+baseline finished and its kept result was no longer found. **The place:** the
+finished baseline replaced the record with one it had copied before the first
+wave, and dropped every result the waves had kept meanwhile. So:
+- a result is kept under its check's id when the check's plain argv ran, the
+  argv its CI job runs, and under the id and that argv's digest when any other
+  form ran. A check's verdict is read under the form that decides it: the
+  strict argv of a strict gate, and of a check whose only judgment is its
+  strict form's diagnostics; the plain argv of every other;
+- which check a command is never depends on whether the baseline has finished
+  (*An axis whose command is a gate's command is that check, in the same
+  record*, below);
+- every writer adds to the record as it stands when it writes, never to a copy
+  it took earlier (§9 *The base's merge checks run beside the waves*).
 
 *Root cause.* The record was shared in one direction only. A required item
 "`<build>` passes" read the record before running, but its own run of the
@@ -28513,12 +28538,13 @@ either. Measured (0.113.139–146, a TypeScript repository): the build ran
 twice on the base (515 s and 569 s), on a round's commit (720 s and 557 s)
 and on the shipped commit (410 s and 268 s); about 25 min of the run's
 critical path. **Invariant: an axis run on a commit that runs exactly as a
-gate's CI job runs is that check's measurement on that commit, kept in the
-commit's one record; the axes, the base's CI baseline and every reader above
-take it from there, whichever ran first.** Exactly: the axis command's argv
+merge check's CI job runs is that check's measurement on that commit, kept in
+the commit's one record; the axes, the base's CI baseline and every reader
+above take it from there, whichever ran first.** Exactly: the axis command's argv
 (its leading assignments read off, §9 *An axis command runs in the
-environment its merge check declares*) is the gate's argv at the repository
-root, the check gates a merge and its provenance holds; the environment is
+environment its merge check declares*) is the check's plain argv, which its CI
+job runs, or its strict one, at the repository
+root, the check's trigger is a merge's and its provenance holds; the environment is
 the same — the axis's CI environment is the check's, and every variable the
 command sets itself the check declares with the same value, since the
 environment is part of a measurement's identity; and it is the whole command,
@@ -28527,7 +28553,15 @@ by), not a scoped, carried or near form nor one asking for a report. So that
 it runs as the CI job runs, the check's own prerequisites run in the axis's
 tree before the command, after its install, as an item's run of the check
 does. A check that needs a database is not one: its run gets a throwaway
-database the axis's does not. An axis takes only a green result from the
+database the axis's does not. Nor is a coverage check, whose verdict is the
+summary its run writes and not its exit. Whether the check gates is not asked:
+the baseline decides that, the waves run beside it, and a command is the same
+check, with the same prerequisites, before and after (#1307; until then a
+check the baseline found red or saw rewrite tracked files, or gated by its
+strict form, stopped being its own plain command, so the final tree's axis
+ran without the prerequisites the base's had). The form that ran names the result (*One record per check and
+tree*), so a plain run is never read as a strict gate's verdict. An axis
+takes only a green result from the
 record: a red one it measures itself, since its readers need the output (the
 conformer's context, B\*), as the final pass measures a red gate. The base's
 CI baseline reads the plain run of a check that is no coverage check from the
@@ -28550,10 +28584,11 @@ minutes of the gate's wall time, re-proving what the run had recorded.
 commit's one record, whichever path ran it (a settle by execution, an
 item's command, CI parity or an axis), and every path that would run that
 command on that commit reads the record first.** The record is keyed by what
-was run. When the command runs exactly as a gate's CI job runs (the test
-above for an axis: the gate's argv at the repository root, in the check's
+was run. When the command runs exactly as a check's CI job runs (the test
+above for an axis: the check's argv at the repository root, in the check's
 environment, with its prerequisites first, and no database to be given), the
-key is that check. Otherwise the key is the argv's words and the environment
+key is that check and the form that ran. Otherwise the key is the argv's
+words and the environment
 it ran in. Both parts are part of the result's identity, so a run with
 another environment is another record. A shell string (an item's
 `passing_command`) is its words only when it is exactly the shell-quoted
@@ -35148,10 +35183,18 @@ parity: the acceptance and delivery gates, detection, the re-drive, the final
 pass), and inside the waves the one step whose readers can run there (*A plan
 whose fixes are all already on HEAD ends as no work*, §8: its falsifier and
 held-out sets read the browser channel, its outcome reads CI parity). A reader
-cancelled while it waits does not cancel the baseline. The run's `ci_parity`
-record is replaced only by the finished baseline, never by a part of it, so
-what discovery recorded (which the waves read for a command's environment)
-stays whole until then. Any other way out of the waves (no work, a stop, a
+cancelled while it waits does not cancel the baseline. The finished baseline
+adds what it decided to the run's `ci_parity` record as that stands then, all
+of it at once and never a part, so a wave reads either what discovery recorded
+(for a command's environment, or the check it is) or what the baseline decided,
+each whole. It writes nothing it did not decide: what the waves measured
+meanwhile is in that record (§8 *One record per check and tree*) and stays in
+it. Until 2026-12-16 it replaced the
+record with a copy made before the first wave, and every result a wave had
+kept was dropped, so the final pass ran those gates again on the tree they had
+passed on (#1307). It reads that record too, at each check: a wave that ran a
+check's command on the base's tree has measured the check there. Any other
+way out of the waves (no work, a stop, a
 crash) cancels the baseline and removes its trees. The baseline is not
 recorded as done, so a resume runs it again. It runs at the same cut and
 keeps every check it finished there (and the browser suite's run), saved

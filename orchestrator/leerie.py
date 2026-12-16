@@ -64056,7 +64056,7 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     the whole command or a scoped one.
 
     An axis whose whole command, on a tree with nothing uncommitted, runs as
-    a merge gate's CI job runs (`_axis_ci_check`) is that check: a green
+    a merge check's CI job runs (`_axis_ci_check`) is that check: a green
     result the commit's one record holds for it (`_ci_recorded_results`) is
     the axis's, `ci_check` naming it, and nothing runs; else the check's
     own prerequisites run before the command, inside the same
@@ -64171,10 +64171,10 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                     st.save()
             continue
 
-        # The gate this whole command on this commit is, when it runs as the
-        # gate's CI job does: its measurement is the check's, in the one
-        # record of the commit's tree, `tree_sha` (DESIGN §8 *An axis whose
-        # command is a gate's command is that check, in the same record*,
+        # The merge check this whole command on this commit is, when it runs
+        # as the check's CI job does: its measurement is the check's, in the
+        # one record of the commit's tree, `tree_sha` (DESIGN §8 *An axis
+        # whose command is a gate's command is that check, in the same record*,
         # *One record per check and tree*).
         # A subtask's own tests are read off the run's report, which a
         # merge check's job, run as written, does not write.
@@ -64182,7 +64182,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                  if memo and tree_sha and replacement is None
                  and not own_here else None)
         commit = await _branch_head_sha(tree) if check is not None else ""
-        kept = (_ci_recorded_results(st, tree_sha).get(check["id"])
+        check_key = (_ci_result_id(check, _peel_env_prefix(
+            shlex.split(cmd))[1]) if check is not None else "")
+        kept = (_ci_recorded_results(st, tree_sha).get(check_key)
                 if check is not None and commit else None)
         if (isinstance(kept, dict) and kept.get("passed") is True
                 and _ci_run_unmeasured(kept) is None):
@@ -64404,10 +64406,10 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             store[_blt_memo_key(axis, whole_cmd, tree_sha, ci_env)] = dict(res)
         if (check is not None and commit and selection is None
                 and request is None and isinstance(res.get("rc"), int)):
-            # The gate's measurement on this commit, for every reader of
+            # The check's measurement on this commit, for every reader of
             # its tree's one record (DESIGN §8 *One record per check and
             # tree*).
-            _ci_remember(st, tree_sha, {check["id"]: {
+            _ci_remember(st, tree_sha, {check_key: {
                 "rc": res["rc"], "passed": bool(res["passed"]),
                 "dirty": bool(left.get("put_back")), "timed_out": False,
                 "killed": None, "duration_sec": res.get("duration_sec"),
@@ -68147,64 +68149,86 @@ def _ci_axis_env(st: "State", axis: str) -> dict[str, str]:
     return dict(got) if isinstance(got, dict) else {}
 
 
+def _ci_exit_checks(st: "State") -> list[dict]:
+    """The merge checks CI parity runs whose verdict is their exit — every
+    selected check but a coverage one, judged on the summary it writes: the
+    recorded ones the baseline ran (`base`) once it finished, before that the
+    selection it makes of the discovery (`_ci_select`, so the ids, provenance
+    and every reason not to run one are the baseline's). What it then decided
+    of one, a gate or none, is never asked: it decides that beside the waves,
+    and a command is the same check before and after (DESIGN §8 *An axis whose command is a
+    gate's command is that check, in the same record*)."""
+    ci = _repo_record(getattr(st, "data", None) or {}).get("ci_parity")
+    if not isinstance(ci, dict):
+        return []
+    recs = ci.get("checks")
+    if recs is None:
+        recs = _ci_select([c for c in ((ci.get("discovery") or {})
+                                       .get("checks") or [])
+                           if isinstance(c, dict)],
+                          _staging_path(st.run_dir), _forbidden_specs(st.data))
+    return [r for r in recs if isinstance(r, dict)
+            and (r.get("selected") or r.get("base"))
+            and r.get("kind") != "coverage"]
+
+
+def _ci_check_running(recs: list[dict], argv: list[str]) -> dict | None:
+    """The check of `recs` that `argv` is a form of: the first whose plain
+    argv it is, which its CI job runs, else the first whose strict one."""
+    return next((r for form in ("argv", "strict_argv") for r in recs
+                 if argv and [str(a) for a in r.get(form) or []] == argv),
+                None)
+
+
+def _ci_result_id(rec: dict, argv: list[str] | None = None) -> str:
+    """The key, in the one record of a commit's tree, of the result of check
+    `rec` run as `argv` (by default the argv whose run decides the check,
+    `_ci_gate_argv`): its id for its plain argv, else its id and the argv's
+    digest, so a result only ever stands for the form that ran (DESIGN §8
+    *One record per check and tree*)."""
+    words = [str(a) for a in (_ci_gate_argv(rec) if argv is None else argv)]
+    if words == [str(a) for a in rec.get("argv") or []]:
+        return str(rec["id"])
+    return f"{rec['id']}:" + hashlib.sha256(
+        json.dumps(words).encode()).hexdigest()[:16]
+
+
 def _axis_ci_check(st: "State", cmd: str,
                    ci_env: dict[str, str]) -> dict | None:
-    """The merge-gating check whose measurement a run of the axis command
+    """The merge check whose measurement a run of the axis command
     `cmd` (in its CI environment `ci_env`) is, else None (DESIGN §8 *An axis
     whose command is a gate's command is that check, in the same record*):
-    its argv after its leading assignments (`_peel_env_prefix`) is the
-    check's — a gate's `_ci_gate_argv` once the baseline recorded the
-    checks; before it, the plain argv of a check `_ci_select` selects from
-    the discovery (the selection the baseline makes, so its id, provenance
-    and every reason not to run it are the baseline's) — at the repository
-    root, with a merge-gating trigger, no database to be given, and the same
+    its argv after its leading assignments (`_peel_env_prefix`) is a form of
+    the check (`_ci_check_running`), one of `_ci_exit_checks`, at the
+    repository root, with no database to be given, and the same
     environment: `ci_env` is the check's, and every variable the command
-    sets itself the check declares with the same value. Mechanical: argv
+    sets itself the check declares with the same value. The form that ran
+    names its result (`_ci_result_id`). Mechanical: argv
     words, typed fields."""
     try:
         inline, argv = _peel_env_prefix(shlex.split((cmd or "").strip()))
     except ValueError:
         return None
-    ci = _repo_record(getattr(st, "data", None) or {}).get("ci_parity")
-    if not argv or not isinstance(ci, dict):
-        return None
-    if ci.get("baseline_done"):
-        cands = [(r, _ci_gate_argv(r)) for r in _ci_gating_recs(st)
-                 if r.get("gate")]
-    else:
-        disc = ci.get("discovery")
-        checks = [c for c in ((disc.get("checks") if isinstance(disc, dict)
-                               else None) or [])
-                  if isinstance(c, dict)]
-        cands = [(r, r.get("argv") or [])
-                 for r in _ci_select(checks, _staging_path(st.run_dir),
-                                     _forbidden_specs(st.data))
-                 if r.get("selected")]
-    for rec, gate_argv in cands:
-        env = _ci_check_env(rec)
-        if ([str(a) for a in gate_argv] == argv
-                and os.path.normpath((rec.get("cwd") or ".").strip()
-                                     or ".") == "."
-                and set(rec.get("trigger") or []) & CI_GATING_TRIGGERS
-                and not _ci_requires_db(rec)
-                and env == dict(ci_env or {})
-                and all(env.get(k) == v for k, v in inline.items())):
-            return rec
-    return None
+    return _ci_check_running(
+        [r for r in _ci_exit_checks(st)
+         if os.path.normpath((r.get("cwd") or ".").strip() or ".") == "."
+         and not _ci_requires_db(r)
+         and (env := _ci_check_env(r)) == dict(ci_env or {})
+         and all(env.get(k) == v for k, v in inline.items())], argv)
 
 
 def _command_record_id(st: "State", argv: list[str],
                        env: dict[str, str]) -> str:
     """The key, in the one record of a commit's tree (`ci_parity.
     measured[tree].results`), of a run of `argv` at the repository root in
-    `env`: the merge check it is when it runs as that gate's CI job does
-    (`_axis_ci_check`), else `command:` and a digest of the argv and the
-    environment, both part of what the result is a result of (DESIGN §8 *A
+    `env`: the merge check it is, and the form of it, when it runs as that
+    check's CI job does (`_axis_ci_check`, `_ci_result_id`), else `command:`
+    and a digest of the argv and the environment, both part of what the result is a result of (DESIGN §8 *A
     command's result on a commit is one record, whoever ran it*).
     Mechanical: argv words, typed fields."""
     check = _axis_ci_check(st, shlex.join(argv), env)
     if check is not None:
-        return str(check["id"])
+        return _ci_result_id(check, _peel_env_prefix(list(argv))[1])
     return "command:" + hashlib.sha256(json.dumps(
         [list(argv), sorted((env or {}).items())]).encode()).hexdigest()[:16]
 
@@ -69241,19 +69265,12 @@ async def _capture_ci_parity_baseline(
     await _discover_ci_checks(leerie_dir, st, caps, models, efforts)
     found = _repo_record(st.data).get("ci_parity") or {}
     disc = found.get("discovery") or {}
-    ci = {"baseline_done": True, "config_files": disc.get("config_files")
-          or [], "excluded_by_worker": disc.get("excluded") or [],
-          "axis_env": found.get("axis_env") or {}}
-    if isinstance(found.get("measured"), dict):
-        # What an axis measured as a check before the baseline, the base's
-        # build among it (DESIGN §8 *An axis whose command is a gate's
-        # command is that check, in the same record*).
-        ci["measured"] = found["measured"]
+    ci = {"config_files": disc.get("config_files") or [],
+          "excluded_by_worker": disc.get("excluded") or []}
     if disc.get("skipped"):
         ci["skipped"] = disc["skipped"]
         ci["checks"] = []
-        _repo_record(st.data)["ci_parity"] = ci
-        st.save()
+        _ci_baseline_finish(st, ci)
         log(f"  ci parity: skipped — {disc['skipped']}")
         return None
     ci["base_sha"] = _diff_base(st)
@@ -69262,6 +69279,22 @@ async def _capture_ci_parity_baseline(
         efforts))
     _CI_PARITY_BASELINE_TASKS[(str(st.run_dir), _repo_alias())] = task
     return task
+
+
+def _ci_baseline_finish(st: State, ci: dict) -> None:
+    """Record the finished baseline: the run's `ci_parity` as it stands now,
+    with `ci`, what the baseline decided, for discovery's record and the
+    baseline's own progress. Every other key is the waves' (DESIGN §9 *The
+    base's merge checks run beside the waves*). One assignment: a wave's
+    lookup of a command's check reads the record off the loop
+    (`_ci_exit_checks`), so it finds discovery or the checks, never
+    neither."""
+    record = _repo_record(st.data)
+    record["ci_parity"] = {
+        **{k: v for k, v in (record.get("ci_parity") or {}).items()
+           if k not in ("discovery", "baseline_progress")},
+        **ci, "baseline_done": True}
+    st.save()
 
 
 def _ci_baseline_progress(st: State, base_sha: str) -> dict:
@@ -69282,7 +69315,7 @@ def _ci_baseline_progress_keep(st: State, base_sha: str, key: str,
     discovery's record (`ci_parity.baseline_progress`): the base tree's
     `_ci_prepare` wall as `prepare_sec` and the browser suite's record as
     `browser_suite` (`key`), a check's record under `checks` by its id.
-    Discovery's record stays whole; the finished baseline replaces both."""
+    Discovery's record stays whole; the finished baseline drops both."""
     found = _repo_record(st.data).get("ci_parity")
     if not isinstance(found, dict):
         return
@@ -69307,14 +69340,14 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
     gate: a check red at the baseline is not a gate; a strict variant
     replaces the plain one only when green here, and when red ratchets per
     diagnostic; a coverage check ratchets per threshold; a check that writes
-    tracked files is dropped. `ci` is the run's `ci_parity` only once this
-    has finished (DESIGN §9 *The base's merge checks run beside the
-    waves*); until then each finished check, and the browser suite's run,
+    tracked files is dropped. `ci`, what this decides, is added to the run's
+    `ci_parity` only once this has finished (`_ci_baseline_finish`, DESIGN §9
+    *The base's merge checks run beside the waves*); until then each finished check, and the browser suite's run,
     is saved as it finishes (`_ci_baseline_progress_keep`), and one a stop
     cut short at this commit, with the same argv, is kept, not run again,
     unless it is a later check's setup step. A check that is no coverage
-    check whose plain run on the base
-    `ci["measured"]` already holds is read, not run (DESIGN §8 *An axis
+    check whose plain run on the base the record of its tree
+    already holds is read, not run (DESIGN §8 *An axis
     whose command is a gate's command is that check, in the same
     record*). A strict form that could not launch, of a check whose plain
     run gave a measurement, is respelled once by
@@ -69323,13 +69356,17 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
     its plain check runs*). No tree at the base: `ci["skipped"]`, nothing
     selected."""
     base_sha = ci["base_sha"]
+    # What an axis measured as a check on the base's tree (DESIGN §8 *One
+    # record per check and tree*), held from here on: the record keeps the
+    # last `_CI_MEASURED_KEEP` trees, and the waves measure others.
+    base_tree = await _ci_tree(st, base_sha)
+    held = _ci_recorded_results(st, base_tree)
     lease = await _ci_worktree(st, "ci-base", base_sha) if checks else None
     wt = lease["path"] if lease is not None else None
     if checks and wt is None:
         ci["skipped"] = f"no base worktree at {str(base_sha)[:12]}"
         ci["checks"] = []
-        _repo_record(st.data)["ci_parity"] = ci
-        st.save()
+        _ci_baseline_finish(st, ci)
         log(f"  ci parity: skipped — {ci['skipped']}")
         return
     try:
@@ -69373,10 +69410,6 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
         prep = _ci_baseline_progress(st, base_sha).get("prepare_sec")
         if isinstance(prep, (int, float)):
             ci["prepare_sec"] = prep
-        # What an axis measured as a check on the base's tree (DESIGN §8
-        # *One record per check and tree*).
-        kept = (((ci.get("measured") or {}).get(
-            await _ci_tree(st, base_sha)) or {}).get("results") or {})
         for r in sel:
             if r["id"] in done:
                 # Finished at this commit before a stop cut the baseline
@@ -69390,14 +69423,16 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                 continue
             base: dict = {}
             t_rec = time.monotonic()
-            got = kept.get(r["id"])
+            rid = _ci_result_id(r, r["argv"])
+            got = (_ci_recorded_results(st, base_tree).get(rid)
+                   or held.get(rid))
             if (r.get("kind") != "coverage" and r["id"] not in setup_ids
                     and isinstance(got, dict)
                     and isinstance(got.get("rc"), int)
                     and _ci_run_unmeasured(got) is None):
                 # Its plain run on the base is already the commit's record:
-                # an axis that is this check measured it (DESIGN §8 *An axis
-                # whose command is a gate's command is that check, in the
+                # an axis, or a wave, that ran this check measured it (DESIGN
+                # §8 *An axis whose command is a gate's command is that check, in the
                 # same record*).
                 run = got
                 log(f"  ci parity: {r['id']} at the baseline: read from "
@@ -69498,8 +69533,7 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
     await _establish_browser_suite(
         st, caps, ci, base_sha,
         kept=_ci_baseline_progress(st, base_sha).get("browser_suite"))
-    _repo_record(st.data)["ci_parity"] = ci
-    st.save()
+    _ci_baseline_finish(st, ci)
 
 
 async def _await_ci_parity_baseline(st: State) -> None:
@@ -69542,8 +69576,12 @@ async def _cancel_ci_parity_baseline(st: State) -> None:
 
 
 def _ci_gate_argv(rec: dict) -> list[str]:
-    return list(rec.get("strict_argv") if rec.get("gate") == "strict"
-                else rec.get("argv") or [])
+    """The argv whose run decides check `rec`: the strict form of a strict
+    gate, and of a check that gates nothing and ratchets on its strict
+    form's diagnostics; else the plain one."""
+    strict = (rec.get("gate") == "strict"
+              or (not rec.get("gate") and rec.get("ratchet") == "diagnostic"))
+    return list(rec.get("strict_argv" if strict else "argv") or [])
 
 
 def _ci_gating_recs(st: "State") -> list[dict]:
@@ -69632,9 +69670,9 @@ async def _ci_tree(st: "State", sha: str,
 
 def _ci_remember(st: "State", tree: str, raw: dict[str, dict],
                  label: str, prepare_sec: float | None = None) -> None:
-    """Keep `raw` (per check id, a measurement on a commit whose tree is
-    `tree`, `_ci_tree`) in that tree's one record, each result stamped
-    `by: label`: every reader — the next round's start, the final pass, the
+    """Keep `raw` (per key — `_ci_result_id`, `_command_record_id` — a
+    measurement on a commit whose tree is `tree`, `_ci_tree`) in that tree's
+    one record, each result stamped `by: label`: every reader — the next round's start, the final pass, the
     re-drive, a required item's command — takes a check's verdict there
     from it, whichever path measured it and on whichever commit of that tree
     (DESIGN §8 *One record per check and tree*). It merges: the ids `raw`
@@ -69679,8 +69717,8 @@ def _ci_result_holds(rec: dict, res: object) -> bool:
 
 
 def _ci_recorded_results(st: "State", tree: str) -> dict[str, dict]:
-    """Tree `tree`'s kept results per check id (`ci_parity.measured`,
-    `_ci_tree`), {} when none."""
+    """Tree `tree`'s kept results per key (`_ci_result_id`,
+    `_command_record_id`; `ci_parity.measured`, `_ci_tree`), {} when none."""
     ci = _repo_record(st.data).get("ci_parity")
     memo = ci.get("measured") if isinstance(ci, dict) else None
     got = memo.get(tree) if isinstance(memo, dict) and tree else None
@@ -69690,13 +69728,12 @@ def _ci_recorded_results(st: "State", tree: str) -> dict[str, dict]:
 
 def _ci_remembered(st: "State", tree: str,
                    recs: list[dict]) -> dict[str, dict] | None:
-    """The kept raw measurement of tree `tree` when it holds every one of
-    `recs` (`_ci_result_holds`), else None."""
+    """The kept raw measurement of `recs` on tree `tree`, per check id, when
+    every one is held (`_ci_result_id`, `_ci_result_holds`), else None."""
     res = _ci_recorded_results(st, tree)
-    if not res or not all(_ci_result_holds(r, res.get(r["id"]))
-                          for r in recs):
-        return None
-    return res
+    out = {r["id"]: res.get(_ci_result_id(r)) for r in recs}
+    return (out if all(_ci_result_holds(r, out[r["id"]]) for r in recs)
+            else None)
 
 
 def _ci_recorded_sec(st: "State") -> float | None:
@@ -69721,9 +69758,10 @@ def _ci_recorded_sec(st: "State") -> float | None:
     for got in reversed(list((memo if isinstance(memo, dict)
                               else {}).values())):
         res = got.get("results") if isinstance(got, dict) else None
-        if isinstance(res, dict) and all(
-                isinstance(res.get(r["id"]), dict) for r in recs):
-            sec = total([res[r["id"]].get("wall_sec") for r in recs],
+        kept = [res.get(_ci_result_id(r)) if isinstance(res, dict) else None
+                for r in recs]
+        if all(isinstance(k, dict) for k in kept):
+            sec = total([k.get("wall_sec") for k in kept],
                         got.get("prepare_sec"))
             if sec is not None:
                 return sec
@@ -69795,9 +69833,10 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     # may read what an earlier one built — and a red gate always runs
     # here, since B* reruns it in the tree that found it red.
     tree = await _ci_tree(st, sha)
-    kept = _ci_recorded_results(st, tree)
-    must = [i for i, r in enumerate(recs)
-            if not _ci_result_holds(r, kept.get(r["id"]))
+    kept: dict[str, dict] = {}
+    for r in recs:
+        kept.update(_ci_remembered(st, tree, [r]) or {})
+    must = [i for i, r in enumerate(recs) if r["id"] not in kept
             or (r.get("gate") and not kept[r["id"]]["passed"])]
     run_recs = recs[:must[-1] + 1] if must else []
     raw: dict[str, dict] = {r["id"]: kept[r["id"]]
@@ -69822,7 +69861,9 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
         if wt is not None:
             prep = await _ci_prepare(wt, run_recs, st, caps, "final")
             ran = await _ci_measure(st, caps, wt, run_recs, label="final")
-            _ci_remember(st, tree, ran, "the final pass", prep)
+            _ci_remember(st, tree, {_ci_result_id(r): ran[r["id"]]
+                                    for r in run_recs},
+                         "the final pass", prep)
             raw.update(ran)
         for r in recs:
             got = (raw or {}).get(r["id"]) or {}
@@ -70306,8 +70347,9 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                           for f in fired[:_CI_ERROR_LINES]]})
     finally:
         _release_measurement_tree(lease)
-    _ci_remember(st, await _ci_tree(st, post_sha), raw, f"repair {label}",
-                 prep)
+    _ci_remember(st, await _ci_tree(st, post_sha),
+                 {_ci_result_id(r): raw[r["id"]] for r in recs},
+                 f"repair {label}", prep)
     st.save()
     if out["broke"]:
         log(f"  {label}: {len(out['broke'])} merge check(s) the round turned "
@@ -73739,11 +73781,10 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
     (DESIGN §8 *Code settles what code can*): `{met, rc, source, tail}`,
     or None — no
     verdict, and the item is judged. Read from `passing_command_runs` when
-    that commit and command were settled before; else, for the CI-parity
-    gate check whose argv and directory it is, from that check's record on
-    the commit's tree (`ci_parity.measured`, `_ci_tree`), or for a command
-    the item's own words
-    quote and the shell gives no meaning of its own (`_shell_free_words`),
+    that commit and command were settled before; else, for the merge check
+    whose argv (`_ci_check_running`) and directory it is, from that check's
+    record on the commit's tree (`ci_parity.measured`, `_ci_tree`), or for a
+    command the item's own words quote and the shell gives no meaning of its own (`_shell_free_words`),
     from its words' record in the environment its CI declares
     (`_command_record_id`) — whichever path ran it there, a settle by
     execution among them (DESIGN §8 *A command's result on a commit is one
@@ -73767,11 +73808,10 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
         words = shlex.split(command)
     except ValueError:
         words = None
-    rec = next((r for r in _ci_gating_recs(st)
-                if r.get("gate") and words is not None
-                and _ci_gate_argv(r) == words
-                and os.path.normpath((r.get("cwd") or ".").strip() or ".")
-                == cwd), None)
+    rec = _ci_check_running(
+        [r for r in await _off_loop(_ci_exit_checks, st)
+         if os.path.normpath((r.get("cwd") or ".").strip() or ".") == cwd],
+        words) if words else None
     quoted = command in _ws_norm(_falsifier_item_text(it))
     env: dict[str, str] = {}
     if rec is None and words:
@@ -73785,7 +73825,7 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
         env = _ci_argv_env(st, words, blt)
     free = (_shell_free_words(command)
             if rec is None and quoted and cwd == "." else None)
-    record_id = (rec["id"] if rec is not None else
+    record_id = (_ci_result_id(rec, words) if rec is not None else
                  await _off_loop(_command_record_id, st, free, env)
                  if free is not None else None)
     seen = (_ci_recorded_results(st, await _ci_tree(st, sha)).get(record_id)
@@ -73818,7 +73858,7 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
     """`_passing_command_verdict`'s run of `command` on `sha`: `{met, rc,
     source: "run", tail}`, or `{met: None, why}`. A command the item does
     not quote runs only when a tracked file of the commit holds it
-    (`_quote_in_tree`). Run as the gate check `rec` runs; else from
+    (`_quote_in_tree`). Run as the merge check `rec` runs; else from
     `cwd` in `env` with the run's test database, as every other run of a
     repository command (DESIGN §9 *A verify command gets the database a
     test needs*)."""
@@ -73839,7 +73879,7 @@ async def _passing_command_run(st: "State", caps: dict, sha: str,
                           "item-commands")
         t0 = time.monotonic()
         run = await _ci_run(
-            _ci_gate_argv(rec) if rec is not None else command, tree=wt,
+            shlex.split(command) if rec is not None else command, tree=wt,
             rec=run_rec, st=st, caps=caps, label=label)
     finally:
         _release_measurement_tree(lease)
