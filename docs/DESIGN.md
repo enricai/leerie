@@ -29575,6 +29575,40 @@ own selectors, a package script with a hook, a cargo file that is not an
 integration test — the skip is typed (`no_scoped_runner`, with the command
 and why) and logged as a warning, never silent.
 
+**A test run that falls back to a wider or blinder form says which fact made
+it.** **Invariant:** *wherever leerie gives up a test command's per-test
+report, or runs the whole command on a tree whose results it meant to carry,
+the place that found the fact names it, and the reason reaches the run log and
+the run's records.* Without a per-test report nothing a run measures can be
+carried (*How a result is carried*), no round has near tests, and the failing
+IDs are unknown or cost a declared second run. Each is safe, so nothing turns
+red: the only sign is the time.
+
+*The rule.* One vocabulary says why a run of the test command gives no
+per-test report: it runs as a merge check's job, word for word; it names no
+runner leerie reads, nor a package script whose body does; its package script
+call stands behind other words (a wrapper, a variable, a change of directory);
+a script it reaches has a `pre` or `post` hook; it runs its script among other
+commands; the runner is in a container; the request cannot be placed as the
+runner's last arguments; leerie's own measurement directory refused; or the run
+was asked and left no report leerie can read. The reason is decided where the
+fact is known, never worked out again by a reader, and a fact two readers share
+(a hook) has one reason for both. The run log says it once per command and
+reason, before the first such run starts, and not again after a resume. The
+run's state counts those runs and their time, and the run report carries the
+count (§14 *Every run leaves one report, derived from its records*). A run with
+no verdict (a timeout, a kill) has its own typed reason and is not counted. A
+tree measured whole where results could have been carried says why at each such
+run: no earlier per-test result, nothing left standing, no scoped runner, the
+narrowed form forbidden, a head git cannot read, a tree with uncommitted
+changes, or a failed dependency install. Neither reason changes what
+runs or what it decides.
+
+*Learned 2026-12-16 (#1316): on a large repository whose test command is a
+package script behind a wrapper, with a `pretest` hook, five runs out of five
+kept an empty ledger and ran the whole suite every time, 70 runs with a verdict
+and 35 hours, and no log line named either fact.*
+
 **A scoped command's operands are never bounded by the kernel's argument
 limit, and a command is never split into several runs.** A scoped run names
 its files on the command line, and the coupled tests can be the whole suite:
@@ -33622,8 +33656,10 @@ is for a command the request cannot reach as written — a script with a
 `pre`/`post` hook, whose body is what takes the flags and would lose the
 hook, or a merge check's own job read back without a report — and it is a
 declared re-run (`report_run`), never an unasked one (§14 *Every repository
-command leaves one record*). That one way is also written in one place, and
-every command leerie builds for a runner takes its report request from there,
+command leaves one record*), its reason logged and counted (§8 *A test run that
+falls back to a wider or blinder form says which fact made it*). That one way
+is also written in one place, and every command leerie builds for a runner
+takes its report request from there,
 the coverage measurement's (*Changed lines no test executes are re-driven*)
 among them. A second spelling goes on working until the first one changes, and
 whatever reads only one of the two then gets no report and no error (#1256).
@@ -38018,6 +38054,9 @@ It carries:
   identity (its argv without leerie's own output locations, above) on the
   same clean tree (and, for a held-out file, the same placed content), split
   by whether the run asked for it (a recorded re-run reason) or not;
+- the test commands that gave no per-test report: each with the reason, how
+  many runs it had and their time (§8 *A test run that falls back to a wider or
+  blinder form says which fact made it*);
 - the worker calls by type;
 - the orchestrator's own stopped time: how many times its event loop stopped
   past the threshold and for how long in all (`stalls.ndjson`, *A stopped
