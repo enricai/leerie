@@ -115,7 +115,9 @@ def run(leerie, tmp_path, monkeypatch):
     state_root = tmp_path / "state"
     st = leerie.State(state_root, "rot-001", repo_root=repo)
     # The smoke test's own configuration directory (`_confined_cli_env`).
-    seen = st.run_dir / "workers" / "smoke" / "config" / "seen.txt"
+    def seen() -> list[str]:
+        return [t for f in (st.run_dir / "workers").glob(
+                    "smoke-*/config/seen.txt") for t in f.read_text().split()]
 
     monkeypatch.setattr(leerie, "_enforce_and_record_cgroup_containment",
                         lambda *a, **k: None)
@@ -161,7 +163,7 @@ def run(leerie, tmp_path, monkeypatch):
             pass
         else:  # pragma: no cover - the stop is unconditional
             raise AssertionError("never reached the step after preflight")
-        return seen.read_text().split() if seen.exists() else []
+        return seen()
 
     try:
         yield st, drive
@@ -217,8 +219,8 @@ def test_every_token_limited_pauses_on_the_soonest_reset(leerie, run):
                       TOK_B: (100, 100, PROBE_RESET_SOON)},
               reject=(TOK_A,))
     # B's probe already shows no runway: no spawn is spent on it.
-    assert (st.run_dir / "workers" / "smoke" / "config"
-            / "seen.txt").read_text().split() == [TOK_A]
+    (seen,) = (st.run_dir / "workers").glob("smoke-*/config/seen.txt")
+    assert seen.read_text().split() == [TOK_A]
     assert exc.value.reset_at == datetime.fromisoformat(PROBE_RESET_SOON)
     assert exc.value.reset_at < datetime.fromtimestamp(EVENT_RESET,
                                                        tz=timezone.utc)

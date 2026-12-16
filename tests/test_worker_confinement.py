@@ -683,13 +683,12 @@ def test_claude_p_tells_a_shell_worker_its_grant(leerie, run, monkeypatch):
     act, judge = seen["stdin"]
     line = [ln for ln in act.splitlines() if "can write only" in ln]
     assert len(line) == 1, act
+    (own,) = (rd / "workers").glob("w-True-*")
     assert line[0] == "NOTE FROM ORCHESTRATOR: " + \
         leerie._confined_writes_notice(
             seen["grants"][0], cwd=wt,
-            env={**os.environ, "TMPDIR": str(leerie._worker_tmp(
-                rd / "workers" / "w-True")),
-                 "CLAUDE_CONFIG_DIR": str(rd / "workers" / "w-True" /
-                                          "config")})
+            env={**os.environ, "TMPDIR": str(leerie._worker_tmp(own)),
+                 "CLAUDE_CONFIG_DIR": str(own / "config")})
     assert f"`{rd / 'notes' / 'wt-a'}`" in line[0]
     assert "can write only" not in judge
 

@@ -361,12 +361,12 @@ def _drive_phase_planning_coverage_gate(leerie, monkeypatch, tmp_path,
             _plan(domain="testing",
                   not_needed=[(k, "other_domain", "bug-fixing owns it")])]
 
-    replans: list[int] = []
+    replans: list[str] = []
     judged: list[str] = []
 
-    async def replan(task, st_, caps, models, efforts, replan_round=0,
+    async def replan(task, st_, caps, models, efforts,
                      domains=None):
-        replans.append(replan_round)
+        replans.append(task)
         # A different unclaimed item each re-plan: no repeat stop.
         return gap(1 + len(replans))
 
@@ -386,7 +386,7 @@ def _drive_phase_planning_coverage_gate(leerie, monkeypatch, tmp_path,
         monkeypatch.setattr(leerie, name, passthrough)
     _run(leerie.phase_planning_coverage_gate(
         gap(1), "task", st, _caps(leerie), MODELS, EFFORTS))
-    assert replans == list(range(1, ROUNDS))
+    assert len(replans) == ROUNDS - 1
     assert judged == ["task_coverage_judge"]
     assert st.data["item_coverage"]["uncovered"] == [ROUNDS]
 

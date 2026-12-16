@@ -253,9 +253,9 @@ integrated_so_far=""
 # No git command of leerie's own runs a repository hook (DESIGN §6½).
 leerie_git_hooks_off
 # Each integrator's copy of the credentials (`worker-guard.py` makes its
-# `workers/integrator-<sid>/` from the run's template, then exits) is this
-# process's: they and the template go when this payload exits, however it
-# exits (DESIGN §6 *No copy of the credentials outlives its run's process*).
+# `workers/integrator-<sid>-<pid>-<n>/` from the run's template, then exits)
+# is this process's: they and the template go when this payload exits, however
+# it exits (DESIGN §6 *No copy of the credentials outlives its run's process*).
 # Each integrator's private temp directory (`guard_tmp`, outside the run
 # directory: DESIGN §6 *A confined command's scratch is short and private*).
 guard_tmps=()

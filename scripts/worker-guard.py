@@ -4,8 +4,8 @@
 Usage: worker-guard.py <allowed_tools> <repo_root> [<state.json> [<wid>]]
 
 The worker's own CLI configuration and temp directory
-(`<run-dir>/workers/<wid>/`, `_confined_cli_env`, the builder every confined
-CLI spawn uses) and the run's shared caches are made and named in
+(`<run-dir>/workers/<wid>-<pid>-<n>/`, `_confined_cli_env`, the builder every
+confined CLI spawn uses) and the run's shared caches are made and named in
 `guard_env`; without `<wid>` (or `<state.json>`) it exits 1, since no
 confined CLI runs without its own directories.
 

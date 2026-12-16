@@ -2095,12 +2095,19 @@ and nothing else:
   fixers' side, `<run-dir>/worktrees/.stores/cache-held-out/` for the held-out side
   (§8 *Nothing a held-out evaluation produces reaches a fixer*).
 
-`<wid>` is the `sid` of the worker's first call. A call that resumes a
-session (`--resume`: the clean-tree re-ask, the falsifier's re-ask) runs
-in the directories that hold that session, found by its transcript under
-`config/projects/`, so the CLI finds what it resumes. A worker's `tmp/`
-is removed when each of its calls returns; its `config/` lives as long as
-a resume of it can follow within the process.
+`<wid>` is the name of the call that started the worker, its `sid` and a
+number no other call draws (*A path a call makes is the call's own*): two
+calls given one `sid` are two workers, whether they run at once or one
+after the other, so neither removes what the other is using and neither
+starts on a configuration the other could write. A call that resumes a
+session (`--resume`: the clean-tree re-ask, the falsifier's re-ask) is the
+same worker continued: it runs in the directories that hold that session,
+found by its transcript under `config/projects/`, so the CLI finds what it
+resumes. A worker's temporary directory is removed when each of its calls
+ends, whether or not its worker had started, and made by the next one,
+never taken over: one that is there belongs to a call still running, and a
+second resume of that session is refused. Its `config/` lives as long as a
+resume of it can follow within the process.
 
 *Every confined CLI is given its own directories, by one builder.* The
 CLI's first act, whatever its flags, is to make `$TMPDIR/claude-<uid>`
@@ -2248,13 +2255,22 @@ flight: after a resume, the workers that start together each rebuild the
 template into `.claude-config.tmp-1`, one copies into the folder another
 is half-way through, and a judge dies with `File exists` twice in a row,
 its items unjudged (#1186) — as two intent resolvers sharing a checkout
-named after their kind deleted each other's tree (#754). A directory more
-than one call may build at once (the template, the configuration of a
-worker id two calls share) is published by its first builder's rename; a
-later builder's rename finds it there, removes its own copy and uses that
-one, never removing what another published. What a stopped process left
-in a scratch of the template (a copy of the credentials) is removed with
-the template, when the next process takes the run and when it exits.
+named after their kind deleted each other's tree (#754). A worker's `sid`
+is such a shared name too: a label saying which worker this is, which its
+callers choose and several live calls may carry (a heal judges one record's
+samples at once). It may name only what calls append to and nobody clears —
+the worker's transcript, its log lines — never what a call makes, clears or
+ends: its directories (*Each worker's own configuration and temporary
+directories*) and its cgroup (*Memory containment*) are named by the call.
+While the directories were named by the `sid`, each sample's start removed
+the temporary directory another sample was starting in, and the heal died
+with `No such file or directory` (#1296). The uniqueness is leerie's, at
+the one place each name is made, and no caller keeps it. The template, which
+several calls may build at once, is published by its first builder's rename;
+a later builder's rename finds it there, removes its own copy and uses that
+one, never removing what another published. What a stopped process left in a
+scratch of the template (a copy of the credentials) is removed with the
+template, when the next process takes the run and when it exits.
 
 *What calls share is made once, and nobody clears it away but as its own.*
 The other half of the same rule. A name several calls must agree on — the
@@ -3151,8 +3167,8 @@ worker gets the first block, then its kind's.
 | the run's system prompts | `<run-dir>/sysprompt/` | read | — |
 | the run's tools file | `<run-dir>/mise-tools.toml`, which `MISE_GLOBAL_CONFIG_FILE` names to every process of the run (§6½ *The tools a repository needs are read from it*): without it a worker's `mise` cannot load its configuration | read | `_discover_tools` |
 
-`<wid>` is the worker's id, its first call's log sid; a re-ask or resume
-reuses the same worker's directories. A temp or config variable's
+`<wid>` is the name of the worker's first call; a re-ask that resumes its
+session reuses its directories. A temp or config variable's
 directory is granted only when it lies beneath `<run-dir>/workers/`
 (`_worker_own_dirs`): one left at a shared default — `/tmp`, `~/.claude` —
 grants nothing. The caches are granted as the one directory its side
@@ -12655,7 +12671,7 @@ leerie's own RSS sat at 36.8 MiB throughout — the cascade was caused by
 all processes sharing one memcg.
 
 Each `claude -p` worker is therefore enrolled in its own child cgroup at
-`<cgroup-root>/leerie-w-<sid>/` (`<sid>` is the run-scoped composed sid,
+`<cgroup-root>/leerie-w-<sid>/` (`<sid>` is the spawn's composed name,
 below) with `memory.max` set to `caps["worker_memory_max_bytes"]` (default:
 a fixed isolation ceiling derived from the measured build peak, below) and
 `pids.max` set to `caps["worker_pids_max"]` (default 2048, overridable via
@@ -12665,20 +12681,22 @@ sibling workers, the orchestrator, and host-side services are not
 eligible victims. `memory.swap.max=0` prevents the kernel from delaying an
 inevitable OOM by paging worker memory to the Colima swap file.
 
-**The per-worker cgroup name is run-scoped**: `leerie-w-<run-id-prefix>-<sid>`,
-not a bare `leerie-w-<sid>`. The prefix is the first 12 hex chars of the
-run id (~48 bits, negligible collision probability). This is load-bearing
-whenever two runs execute concurrently on the same VM (the common case on
-Colima, since the launcher passes `--cgroupns=host` so the broker can
-enroll worker PIDs into `leerie.slice/`): worker `sid`s alone are not
-unique across runs (a phase-1 `sid="classifier"` repeats identically
-across two concurrent runs of the same task), and teardown on cgroup v2 is
-`cgroup.kill=1`, which SIGKILLs *every* process in that cgroup — so
-without the prefix, run B finishing its classifier would SIGKILL run A's
-still-running classifier mid-stream, indistinguishable from a bare crash
-(reproduced live). `--cgroupns=private` is not an option — it breaks the
-broker's cross-scope PID enrollment (see below) — so the name must carry
-the run identity instead.
+**Each cgroup is one spawn's own**:
+`leerie-w-<run-id-prefix>-<name>-<random>`. Teardown on cgroup v2 is
+`cgroup.kill=1`, which SIGKILLs *every* process in the cgroup, so a name two
+spawns share lets the first to end kill the other mid-stream,
+indistinguishable from a bare crash. Neither the `sid` nor the run can rule
+that out. Two concurrent runs on one VM both start a `classifier`, in one
+shared `leerie.slice/` (the launcher passes `--cgroupns=host` so the broker
+can enroll worker PIDs; `--cgroupns=private` breaks that, see below), and
+run B's teardown killed run A's (reproduced live); and within one run two
+workers may carry one `sid` (§6 *A path a call makes is the call's own*).
+The random part is what tells them apart: the slice is the host's, and in
+every container the orchestrator is process 1 counting from 1, so a process
+id or a per-process number repeats across runs. The run's prefix and the
+name say whose it is, to a reader. The name is made in one place, for
+workers and for the commands leerie runs contained, so no caller has a
+suffix of its own to remember.
 
 The per-worker cap must hold **both** the build/test subprocess tree
 *and* the resident `claude -p` process, since `claude` stays alive
@@ -13461,15 +13479,15 @@ identity — the only identities where enrollment and limit-setting work
 on Fly Firecracker VMs, whose unified mount exposes no controllers) uses
 the split hierarchies (`/sys/fs/cgroup/pids/leerie.slice/...`,
 `/sys/fs/cgroup/memory/leerie.slice/...`). The `<sid>` in these path
-templates is the run-scoped composed sid (`<run-id-prefix>-<worker-sid>`,
-above); the broker treats it as an opaque validated string. The
-entrypoint then drops to the leerie user via `runuser -u leerie --`
-before exec'ing the orchestrator (local nerdctl; the broker is started by
-that same exec), or sleeps as PID 1 (Fly, where the orchestrator is started
-out-of-band by the launcher's ssh-console wrapper, which starts the broker
-and drops via `Popen(user="leerie")`). The
-orchestrator's `_cgroup_*` helpers are thin clients of the
-broker over that descriptor; it never writes cgroupfs directly. (Rootless containerd has no
+templates is the spawn's composed name
+(`<run-id-prefix>-<name>-<random>`, above); the broker treats it as an
+opaque validated string. The entrypoint then drops to the leerie user via
+`runuser -u leerie --` before exec'ing the orchestrator (local nerdctl; the
+broker is started by that same exec), or sleeps as PID 1 (Fly, where the
+orchestrator is started out-of-band by the launcher's ssh-console wrapper,
+which starts the broker and drops via `Popen(user="leerie")`). The
+orchestrator's `_cgroup_*` helpers are thin clients of the broker over that
+descriptor; it never writes cgroupfs directly. (Rootless containerd has no
 real root to drop from or broker as — see *Rootless exception* below.)
 
 **Fail-closed gate.** Because a silently-uncapped run is what caused the

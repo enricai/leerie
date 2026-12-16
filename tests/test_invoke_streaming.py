@@ -344,7 +344,7 @@ def test_invoke_returns_envelope_despite_nonzero_returncode(
     raise — `proc.returncode` is only consulted inside the `envelope is None`
     gate. This is the classifier-collision incident's would-be happy path: if
     the worker's result had landed a moment before the cross-run cgroup.kill
-    (DESIGN §6 *Memory containment*, run-scoped cgroup name), the run uses it
+    (DESIGN §6 *Memory containment*, *Each cgroup is one spawn's own*), the run uses it
     and skips the retry. Every OTHER nonzero-rc test in this file pairs the rc
     with a *truncated, no-result* stream, so this case (good result + nonzero
     rc) was previously unpinned — a refactor adding a returncode check outside

@@ -463,11 +463,11 @@ def test_a_cross_domain_residual_after_the_rounds_is_recorded(
     st = _state(leerie, tmp_path, required_items=items,
                 categories=["bug-fixing", "testing"])
     _clean_judge(leerie, monkeypatch)
-    replans: list[int] = []
+    replans: list[str] = []
 
-    async def same_gap(task, st_, caps, models, efforts, replan_round=0,
+    async def same_gap(task, st_, caps, models, efforts,
                        domains=None):
-        replans.append(replan_round)
+        replans.append(task)
         return _two_domain_gap()
 
     async def passthrough(plans, *a, **k):
@@ -479,7 +479,7 @@ def test_a_cross_domain_residual_after_the_rounds_is_recorded(
     caps = dict(leerie.DEFAULT_CAPS)
     caps["judgment_check_rounds"] = 3
     _gate(leerie, st, _two_domain_gap(), caps)
-    assert replans and replans == list(range(1, len(replans) + 1))
+    assert replans and all("item 1" in t for t in replans)
     assert len(replans) <= caps["judgment_check_rounds"] - 1
     assert st.data["item_coverage"]["uncovered"] == [1]
     assert st.data["item_coverage"]["items"][1]["status"] == "other_domain"

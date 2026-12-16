@@ -121,7 +121,7 @@ def test_coverage_gate_replan_reruns_upstream_phases_when_executed(
                                    "reason": "the bug-fixing planner owns it"}]},
         ]
 
-    async def fake_plan(task, st, caps, models, efforts, replan_round=0,
+    async def fake_plan(task, st, caps, models, efforts,
                         domains=None):
         order.append("plan")
         assert "item 1" in task and "second requirement" in task

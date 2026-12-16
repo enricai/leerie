@@ -86,8 +86,7 @@ def test_judge_alone_rejects_a_plan_the_floor_passes(
 
     replans: list[str] = []
 
-    async def fake_phase_plan(task, st_, caps, models, efforts,
-                              replan_round=0):
+    async def fake_phase_plan(task, st_, caps, models, efforts):
         replans.append(task)
         return plan("feat-002")
 

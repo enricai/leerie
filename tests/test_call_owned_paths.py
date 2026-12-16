@@ -106,8 +106,8 @@ def test_workers_starting_together_on_a_resume_all_get_a_configuration(
 
         got, errs = _storm(one)
         assert errs == []
-        assert sorted(got) == [run_dir / leerie.WORKERS_DIR / f"judge-s{k}"
-                               / "config" for k in range(THREADS)]
+        assert sorted(c.parent.name.rsplit("-", 2)[0] for c in got) == [
+            f"judge-s{k}" for k in range(THREADS)]
         for config in got:
             assert (config / "settings.json").read_text() == (
                 '{"model": "fixture"}')
@@ -115,6 +115,51 @@ def test_workers_starting_together_on_a_resume_all_get_a_configuration(
                 run_dir / leerie.CLAUDE_CONFIG_TEMPLATE / "skills")
         assert sorted(p.name for p in run_dir.iterdir()) == sorted(
             [leerie.CLAUDE_CONFIG_TEMPLATE, leerie.WORKERS_DIR])
+
+
+def test_workers_given_one_sid_at_once_share_nothing(leerie, src, runs):
+    """#1296: `sid` is a label several live calls may carry. Each call gets
+    a configuration and a temporary directory no other has, and all are
+    there once every call has made its own."""
+    for trial in range(TRIALS):
+        run_dir = runs / f"run{trial}"
+        run_dir.mkdir()
+        got, errs = _storm(lambda: leerie._worker_dirs(run_dir, "judge-x",
+                                                       None))
+        try:
+            assert errs == []
+            for k in (0, 1):
+                made = {dirs[k] for dirs in got}
+                assert len(made) == THREADS
+                assert all(d.is_dir() for d in made)
+        finally:
+            leerie._remove_worker_dirs(run_dir)
+        assert not any(tmp.exists() for _config, tmp in got)
+
+
+@pytest.mark.parametrize("private_tmp", [True, False])
+def test_a_session_still_running_is_not_resumed_over(leerie, src, runs,
+                                                     private_tmp):
+    """A resume runs in the directories of the session it continues. While
+    that session's call still runs they are in use: the resume is refused
+    and what the call has there stays. Once it returned, the resume runs in
+    its configuration, in a new temporary directory."""
+    run_dir = runs / "run"
+    run_dir.mkdir()
+    config, tmp = leerie._worker_dirs(run_dir, "impl", None, private_tmp)
+    (config / "projects" / "cwd").mkdir(parents=True)
+    (config / "projects" / "cwd" / "S1.jsonl").write_text("{}")
+    (tmp / "in-use").write_text("x")
+    try:
+        with pytest.raises(leerie.WorkerError, match="S1.*impl-clean1"):
+            leerie._worker_dirs(run_dir, "impl-clean1", "S1", private_tmp)
+        assert (tmp / "in-use").read_text() == "x"
+        leerie._rmtree_owned(tmp)                     # the call returned
+        assert leerie._worker_dirs(run_dir, "impl-clean1", "S1",
+                                   private_tmp) == (config, tmp)
+        assert list(tmp.iterdir()) == []
+    finally:
+        leerie._remove_worker_dirs(run_dir)
 
 
 def test_publish_keeps_what_another_call_published(leerie, tmp_path):

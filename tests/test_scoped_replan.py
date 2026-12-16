@@ -251,7 +251,7 @@ def test_first_unresolvable_verdict_replans_rather_than_dies(
         return (next(verdicts), [])
 
     async def _fake_plan(task, st, caps, models, efforts,
-                         replan_round=0, domains=None):
+                         domains=None):
         replans.append(set(domains or ()))
         return [_plan("feature-implementation", [_sub("feat-900")]),
                 _plan("bug-fixing", [_sub("bugfix-900")])]
@@ -320,7 +320,7 @@ def test_budget_die_does_not_consume_the_recovery(leerie, monkeypatch):
     replans: list = []
 
     async def _fake_plan(task, st, caps, models, efforts,
-                         replan_round=0, domains=None):
+                         domains=None):
         replans.append(domains)
         return plans
 
@@ -382,7 +382,7 @@ def test_recovery_survives_a_budget_die_and_a_resume(leerie, monkeypatch):
     replans: list = []
 
     async def _fake_plan(task, st, caps, models, efforts,
-                         replan_round=0, domains=None):
+                         domains=None):
         replans.append(domains)
         return plans
 
