@@ -951,6 +951,9 @@ STATE_FIELDS = (
     # ledger results opened (`_ledger_record`, DESIGN §8 *A change's reach
     # is never guessed*).
     "test_ledger_reads",
+    # Test commands whose runs gave no per-test report, and why
+    # (`_note_no_report`).
+    "no_test_report",
     "skip_base_baseline",
     "skip_repo_map",
     # The sticky run choices with no key of their own before (DESIGN §6 *A
@@ -36157,6 +36160,7 @@ def _derive_run_report(run_dir: Path, exit_code: int | None = None) -> dict:
         "rounds": _report_rounds(streams["rounds"], events),
         "commands": ("absent" if streams["commands"] is None
                      else _report_commands(streams["commands"])),
+        "no_test_report": list(state.get("no_test_report") or []),
         "calls": ("absent" if streams["calls"] is None
                   else _aggregate_calls(run_dir / "calls.ndjson")),
         "loop_stalls": ("absent" if streams["loop_stalls"] is None
@@ -56721,11 +56725,10 @@ def _inferred_scoped_test_template(repo_root: Path,
     script it reaches has a `pre`/`post` hook the body would skip. `direct`
     asks for the named-test-files form (`_infer_scoped_test_template`)."""
     canonical = _canonical_test_command(repo_root, declared)
-    body = _pm_script_body(canonical, repo_root)
-    if (body is None and _PM_SCRIPT_CALL_RE.fullmatch(canonical)
-            and _resolve_pm_script(canonical, repo_root) is not None):
-        return None, ("no_scoped_runner:a package script it runs has a "
-                      "pre/post hook")
+    why: dict = {}
+    body = _pm_script_body(canonical, repo_root, why)
+    if why.get("reason") == "script_hook":
+        return None, f"no_scoped_runner:{_NO_REPORT_WHY['script_hook']}"
     return _infer_scoped_test_template(body or canonical, direct=direct)
 
 
@@ -56916,7 +56919,7 @@ _scoped_degrade_warned: bool = False
 
 
 def _warn_scoped_degraded_once(blt: dict[str, str], scoped: dict[str, str],
-                               mode: str) -> None:
+                               mode: str, why: str = "") -> None:
     """Warn once when `--subtask-tests scoped` cannot actually narrow an axis.
 
     `scoped` is the default. A `tests` axis whose proxy does not resolve is
@@ -56927,7 +56930,8 @@ def _warn_scoped_degraded_once(blt: dict[str, str], scoped: dict[str, str],
 
     Only fires for axes that HAVE a canonical command -- an axis the repo does
     not define at all is not a degrade, it is simply absent -- and never for
-    `lint`, which has no proxy tier."""
+    `lint`, which has no proxy tier. `why`: the reason no tests template was
+    inferred (`_inferred_scoped_test_template`), named beside that axis."""
     global _scoped_degrade_warned
     if _scoped_degrade_warned or mode != "scoped":
         return
@@ -56945,7 +56949,9 @@ def _warn_scoped_degraded_once(blt: dict[str, str], scoped: dict[str, str],
         effects.append("build runs its CANONICAL command once per subtask")
     log(
         f"WARNING: --subtask-tests is `scoped` but no delta proxy resolved "
-        f"for: {', '.join(degraded)}. Here {'; '.join(effects)}. Declare "
+        f"for: {', '.join(degraded)}"
+        + (f" (tests: {why})" if why and "tests" in degraded else "")
+        + f". Here {'; '.join(effects)}. Declare "
         "`test_scoped` / `build_scoped` in .leerie/config.toml (a runner "
         "with no source->test impact analysis, e.g. pytest, wants the "
         "`{test_files}` placeholder rather than `{files}`), or pass "
@@ -57361,22 +57367,63 @@ def _resolve_pm_script(cmd: str, repo: str | Path,
     return None if got is None or got == cmd.strip() else got
 
 
-def _pm_script_body(cmd: str, repo: str | Path) -> str | None:
+# Why a run of a test command gives no per-test report, and the words the run
+# log says it in (DESIGN §8 *A test run that falls back to a wider or blinder
+# form says which fact made it*). Each reason is set where its fact is known.
+_NO_REPORT_WHY: dict[str, str] = {
+    "merge_check_job": "it runs exactly as the merge check's job does",
+    "no_runner": ("it names no test runner leerie reads, nor a package "
+                  "script whose body does"),
+    "wrapped_script": ("its package script call stands behind other words "
+                       "(a wrapper, a variable, a change of directory)"),
+    "script_hook": "a package script it runs has a pre/post hook",
+    "script_in_list": "it runs its package script among other commands",
+    "runner_in_container": ("its runner starts in a container, on another "
+                            "host or as another user"),
+    "flags_unplaced": ("the report request cannot be placed as its runner's "
+                       "last arguments"),
+    "no_report_dir": "leerie's measurement directory could not be prepared",
+    "not_written": "the run left no report leerie can read",
+}
+# The reasons another spelling of the command settles.
+_NO_REPORT_RESPELL = frozenset({"no_runner", "wrapped_script", "script_hook",
+                                "script_in_list", "flags_unplaced"})
+
+
+def _pm_script_body(cmd: str, repo: str | Path,
+                    why: dict | None = None) -> str | None:
     """The body `cmd` runs when it is one package-manager script call
     (`_resolve_pm_script`), or None — also when a script the call reaches
     has a `pre<name>` or `post<name>` script, which the manager runs around
     the body and a run of the body alone would skip (DESIGN §8 *The runner
     is read from the command the canonical runs*; §9 *Which failures are
-    new*)."""
+    new*). `why`, a dict, then says what stopped it, as a `_NO_REPORT_WHY`
+    `reason`."""
+    why = {} if why is None else why
     if _PM_SCRIPT_CALL_RE.fullmatch(cmd) is None:
+        why["reason"] = "script_in_list"
         return None
     reached: set[str] = set()
     body = _resolve_pm_script(cmd, repo, reached)
+    if body is None:
+        why["reason"] = "no_runner"
+        return None
     scripts = _package_json_scripts(Path(repo))
-    if body is None or any(f"pre{n}" in scripts or f"post{n}" in scripts
-                           for n in reached):
+    if any(f"pre{n}" in scripts or f"post{n}" in scripts for n in reached):
+        why["reason"] = "script_hook"
         return None
     return body
+
+
+def _wrapped_script_call(cmd: str, tree: str | Path) -> bool:
+    """Whether a package-manager script call that stands behind other words
+    of `cmd` (a wrapper's arguments, an assignment, a `cd`) runs a script
+    whose body names a runner leerie reads: the runner is there, and no
+    reading of `cmd` as a whole reaches it."""
+    return any(
+        (body := _resolve_pm_script(cmd[m.end():], tree)) is not None
+        and _acceptance_runner(body, _RUNNER_REPORTS) is not None
+        for m in re.finditer(r"\s+(?=(?:npm|pnpm|yarn|bun)\s)", cmd))
 
 
 def _runner_command(cmd: str, tree: str | Path, known: Iterable[str],
@@ -63497,7 +63544,8 @@ def _case_record_get(st: "State", tree_sha: str, runner: str,
 
 def _axis_report_request(st: "State", tree: str, cmd: str,
                          label: str,
-                         ci_env: dict[str, str] | None = None) -> dict | None:
+                         ci_env: dict[str, str] | None = None, *,
+                         why: dict | None = None) -> dict | None:
     """How the run of `cmd` that gives an axis its verdict also gives its
     per-test report (DESIGN §9 *Which failures are new*): `{run_cmd, env,
     source, kind, report, own, runner}`, or None when it cannot, and the
@@ -63507,17 +63555,23 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
     script it reaches has a `pre`/`post` hook, which the body would skip
     (`_pm_script_body`). `ci_env`:
     the axis's CI environment (`_ci_axis_env`), which the request's own
-    variables are composed onto."""
+    variables are composed onto. `why`, a dict, says why a None is one, as a
+    `_NO_REPORT_WHY` `reason` (DESIGN §8 *A test run that falls back to a
+    wider or blinder form says which fact made it*)."""
+    why = {} if why is None else why
     resolved, path_env = _runner_command(cmd, tree, _RUNNER_REPORTS)
     runner = _acceptance_runner(resolved, _RUNNER_REPORTS)
     if runner is None:
+        why["reason"] = ("wrapped_script" if _wrapped_script_call(cmd, tree)
+                         else "no_runner")
         return None
-    if resolved != cmd and _pm_script_body(cmd, tree) is None:
+    if resolved != cmd and _pm_script_body(cmd, tree, why) is None:
         return None
     own = _measure_dir(st, tree)
     report = own / "reports" / f"{label}-axis-{uuid.uuid4().hex[:8]}"
     spec = _acceptance_report_spec(resolved, report,
-                                   base_env=_with_ci_env(None, ci_env or {}))
+                                   base_env=_with_ci_env(None, ci_env or {}),
+                                   why=why)
     if spec is None:
         return None
     run_cmd, env, kind = spec
@@ -63527,9 +63581,38 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
         _mkdir_private(own / "reports", own)
         _unlink_beneath(own, report)
     except OSError:
+        why["reason"] = "no_report_dir"
         return None
     return {"run_cmd": run_cmd, "env": env, "source": resolved, "kind": kind,
             "report": report, "own": own, "runner": runner}
+
+
+def _note_no_report(st: "State", axis: str, cmd: str, reason: str,
+                    sec: float | None = None) -> None:
+    """Say and count that a run of `axis`'s command `cmd` gives no per-test
+    report, and why (`_NO_REPORT_WHY`; DESIGN §8 *A test run that falls back
+    to a wider or blinder form says which fact made it*): one
+    `no_test_report` entry per repository, axis, command and reason, logged
+    when it is made, so once per run however often it is resumed. `sec`: a
+    run that reached a verdict, its time added to the entry."""
+    key = {"repo": _repo_alias(), "axis": axis, "command": cmd,
+           "reason": reason}
+    entries = st.data.setdefault("no_test_report", [])
+    entry = next((e for e in entries if key.items() <= e.items()), None)
+    if entry is None:
+        entry = {**key, "runs": 0, "seconds": 0.0}
+        entries.append(entry)
+        respell = reason in _NO_REPORT_RESPELL
+        log(f"{'WARNING: ' if respell else ''}{axis}: `{cmd}` gives no "
+            f"per-test report ({reason}) — {_NO_REPORT_WHY[reason]}. No test "
+            "result of such a run can be carried to a later tree"
+            + (". To get a report, declare a `test` command in "
+               ".leerie/config.toml that does the same work and whose last "
+               "command is the test runner itself" if respell else ""))
+    if sec is not None:
+        entry["runs"] += 1
+        entry["seconds"] = round(entry["seconds"] + sec, 3)
+    st.save()
 
 
 def _read_axis_report(st: "State", tree: str, res: dict,
@@ -63737,7 +63820,8 @@ def _raw_diff_paths(out: str) -> tuple[list[str], set[str], set[str]]:
 async def _carried_selection(st: "State", tree: str, tree_sha: str,
                              whole_cmd: str, replacement: dict | None,
                              forbidden: list[str | dict], *,
-                             log_prefix: str) -> dict | None:
+                             log_prefix: str,
+                             why: dict | None = None) -> dict | None:
     """What of `whole_cmd`'s tests must run on `tree` (DESIGN §8 *A test's
     result is measured once per change that can affect it*): `{command,
     files, kept, carried}`, or None to run the whole command.
@@ -63752,12 +63836,16 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
     file. Anything with no passed answer runs: a failure, a file no earlier
     run reported, a new test file. None when there is no ledger, nothing is
     carried, there is no scoped runner, or the scoped command is forbidden:
-    the whole command is the answer that guesses nothing."""
+    the whole command is the answer that guesses nothing. `why`, a dict,
+    then says which, in words (`reason`)."""
+    why = {} if why is None else why
     ledger = _test_ledger(st)
     if not ledger:
+        why["reason"] = "no earlier run left a per-test result"
         return None
     head = await _branch_head_sha(tree)
     if not head:
+        why["reason"] = "the tree's head cannot be read"
         return None
     globs = resolve_test_file_globs(st.repo_root)
     newest_first = list(reversed(ledger))
@@ -63843,6 +63931,7 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
     kept = {f: t for f, (t, ok) in answer.items() if ok}
     files = sorted(whole - set(kept))
     if files and not kept:
+        why["reason"] = "no earlier result still stands on this tree"
         return None
     sources: dict[str, int] = {}
     for t in kept.values():
@@ -63854,7 +63943,11 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
         return {"command": whole_cmd, "files": [], "kept": kept,
                 "carried": carried}
     scoped = await _off_loop(_acceptance_cmd, st, files, tree)
-    if not scoped or _forbidden_command_hit(scoped, forbidden):
+    if not scoped:
+        why["reason"] = "the repository has no scoped test runner"
+        return None
+    if _forbidden_command_hit(scoped, forbidden):
+        why["reason"] = "the task forbids the narrowed command"
         return None
     log(f"  {log_prefix}: tests narrowed — running the {len(files)} test "
         f"file(s) the change since the last measurement can reach or that "
@@ -64065,7 +64158,9 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # command runs below.
         ci_env = _ci_axis_env(st, axis)
         # The command as the axis names it, before a scoped replacement or a
-        # selection narrows it: what its durations are recorded under.
+        # selection narrows it: what its durations are recorded under, and
+        # what a run with no per-test report is counted under.
+        axis_cmd = cmd
         family_key = _duration_family(axis, cmd, ci_env)
         family = list(durations.get(family_key) or [])
         if not cmd:
@@ -64197,15 +64292,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                 if (near_of and carry and axis == "tests" and tree_sha
                     and deps_ok)
                 else None)
+        whole_why = {"reason": ("the dependency install failed" if tree_sha
+                                else "the tree has uncommitted changes")}
         selection = near or (await _carried_selection(
             st, tree, tree_sha, cmd, replacement, forbidden,
-            log_prefix=log_prefix)
+            log_prefix=log_prefix, why=whole_why)
                      if carry and axis == "tests" and tree_sha and deps_ok
                      else None)
-        if selection is None and replacement is not None:
-            log(f"  {log_prefix}: tests measured whole — running all "
-                f"{len(replacement.get('files') or ())} test file(s) of the "
-                "scoped replacement")
         if selection is not None and not selection["files"]:
             res = _all_carried_result(cmd, selection)
             if replacement is not None:
@@ -64255,10 +64348,22 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         # case's status is kept for the tree (DESIGN §8 *A test file's run
         # on a tree is one measurement of its cases, whoever ran it*); a
         # merge check's own job runs its argv exactly.
+        report_why = {"reason": "merge_check_job"}
         request = (await _off_loop(_axis_report_request, st, tree, run_cmd,
-                                   f"{label_prefix}-{axis}", ci_env)
+                                   f"{label_prefix}-{axis}", ci_env,
+                                   why=report_why)
                    if axis in failing_ids_axes
                    or (axis == "tests" and check is None) else None)
+        wants_report = axis == "tests" or axis in failing_ids_axes
+        if wants_report and request is None:
+            _note_no_report(st, axis, axis_cmd, report_why["reason"])
+        if axis == "tests" and selection is None and (
+                carry or replacement is not None):
+            whole = [whole_why["reason"]] if carry else []
+            if replacement is not None:
+                whole.append(f"running all {len(replacement['files'])} test "
+                             "file(s) of the scoped replacement")
+            log(f"  {log_prefix}: tests measured whole — {'; '.join(whole)}")
         # What a ledger run opens: a non-graph path it did not open is one no
         # result it gives depended on (DESIGN §8 *A change's reach is never
         # guessed*).
@@ -64333,6 +64438,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                                   f"at least {need}s, over the "
                                   f"{int(ceiling)}s measurement ceiling"}
             st.save()
+        # A report that was read, whatever it lists, is one.
+        if wants_report and _axis_measured(res) and (
+                request is None or request.get("cases") is None):
+            _note_no_report(st, axis, axis_cmd,
+                            report_why["reason"] if request is None
+                            else "not_written",
+                            float(res.get("duration_sec") or 0.0))
         # After the durations: the run's time is its command's, whatever
         # it says about the subtask's own tests.
         if own_here and deps_ok and _axis_measured(res):
@@ -65577,8 +65689,9 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     answered, even with no case in it: a named file it records no case of
     is one the runner does not collect, entered in the case record with
     none (DESIGN §9 *A clean run's report is the runner's answer about what
-    it collects*). A separate run on purpose: the axis verdict
-    `_measure_blt` records is never measured with altered flags. With
+    it collects*). An axis's own verdict needs no run of this: the run that
+    gives it asks for the report too, in the same form
+    (`_axis_report_request`; DESIGN §9 *Which failures are new*). With
     `serial`, the runner's `_SERIAL_RUNNER_FLAGS` are appended first; a
     serial form that yields no report (a repo whose config insists on a
     flag the serial one contradicts) is retried once as written, inside
@@ -77919,7 +78032,8 @@ _PYTEST_JUNIT_OPTS = frozenset({"--junitxml", "--junit-xml"})
 
 
 def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
-                            *, base_env: Mapping[str, str] | None = None
+                            *, base_env: Mapping[str, str] | None = None,
+                            why: dict | None = None
                             ) -> tuple[str, dict[str, str] | None, str] | None:
     """`(command, env, report kind)` asking the invoked runner to write a
     structured report to `path`, or None when the runner has no known report,
@@ -77930,10 +78044,13 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
     variable the request adds to (`PYTEST_ADDOPTS`, `RUBYLIB`) keeps what it
     holds there — the repository CI's value for the test command among it
     (`_with_ci_env`, DESIGN §9 *An axis command runs in the environment its
-    merge check declares*)."""
+    merge check declares*). `why`, a dict, says why a None is one, as a
+    `_NO_REPORT_WHY` `reason`."""
+    why = {} if why is None else why
     base = dict(base_env if base_env is not None else os.environ)
     runner = _acceptance_runner(cmd, _RUNNER_REPORTS, files)
     if runner is None:
+        why["reason"] = "no_runner"
         return None
     kind, how = _RUNNER_REPORTS[runner]
     raw = _strip_trailing_blank(cmd)
@@ -77941,7 +78058,10 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
     tokens = scanned[0] if scanned is not None else None
     if tokens is not None and _runner_in_container(
             tokens, _runner_positions(tokens, runner, files)):
+        why["reason"] = "runner_in_container"
         return None
+    # What every None below means: `_append_runner_flags` found no place.
+    why["reason"] = "flags_unplaced"
     if how == "rbplugin":
         prior = base.get("RUBYLIB", "")
         return cmd, {**base,
@@ -122973,7 +123093,8 @@ async def phase_execute(leerie_dir: Path, st: State, caps: dict,
             try:
                 _warn_scoped_degraded_once(
                     resolve_blt(st.repo_root), resolve_blt_scoped(st.repo_root),
-                    st.data.get("subtask_tests") or "scoped")
+                    st.data.get("subtask_tests") or "scoped",
+                    _inferred_scoped_test_template(st.repo_root)[1])
             except Exception as e:
                 # Advisory output must never be able to abort a run, and this one
                 # reads the filesystem (`.leerie/config.toml`) at phase entry where

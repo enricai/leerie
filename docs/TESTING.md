@@ -17788,6 +17788,39 @@ from git 2.55.
 | conftest takes only what the file drops | `test_the_sessions_git_leaves_none_under_a_tests_own_config` |
 | the session HOME's `.gitconfig` without `maintenance.auto` | `test_the_sessions_git_leaves_none` (the push's receiver) |
 | `_repo_git_push` keeps leerie's setting | `test_a_pushs_hook_gets_the_operators_settings`, both forms |
+
+## A test run with no per-test report says why (#1316)
+
+`tests/test_no_test_report_says_why.py` pins DESIGN §8 *A test run that falls
+back to a wider or blinder form says which fact made it*. Each refused request
+(`_axis_report_request(why=)`) names its fact, beside commands one word away
+that are asked and have none, and every reason of `_NO_REPORT_WHY` is one some
+case gives. End to end, over real git and a real confined command: a package
+script behind a wrapper is said once across two trees and a reloaded state,
+before its run starts, and its runs and seconds are counted into
+`run-report.json`; a passing run that wrote no report and a merge check's own
+job are named; a tree measured whole says what kept it from carrying.
+
+| mutation | red, of the file's 28 |
+|---|---|
+| `_wrapped_script_call` never consulted | 6 |
+| the hook's reason is `no_runner` | 2 |
+| `runner_in_container` not set | 1 |
+| `flags_unplaced` not set | 2 |
+| `script_in_list` not set | 1 |
+| `no_report_dir` not set | 1 |
+| `_note_no_report` makes an entry every time | 2 |
+| a run is not counted | 3 |
+| a run's time replaces the sum | 1 |
+| nothing noted before the run | 2 |
+| `not_written` not noted | 1 |
+| a run with no verdict is counted | 1 |
+| the run report's field is empty | 1 |
+| the whole line only under a scoped replacement | 3 |
+| `_carried_selection`'s reason not taken | 3 |
+| the forbidden narrowing's reason not set | 1 |
+| the scoped-tests warning drops its reason | 1 |
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
