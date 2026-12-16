@@ -8755,7 +8755,7 @@ second run, recorded capped, with no cap raised; and
 `tests/test_settle_by_execution.py::test_a_verify_build_claims_and_records_its_own_peak`
 pins the same for a verify build. Naming either command after its wrapper
 fails its test.
-`tests/test_host_build_budget.py` (21 test functions, 25 cases; DESIGN §6 *A
+`tests/test_host_build_budget.py` (26 test functions, 30 cases; DESIGN §6 *A
 host-wide build semaphore*, #504) drives real processes and real `flock`s:
 twelve runs of peaks 48 … 3 of a 48-unit budget, two holders SIGKILLed, never
 put more than the budget in flight by the holders' own accounting (kept apart
@@ -8770,10 +8770,17 @@ made and locked, nothing said in it) holds up no other claim's making or
 admission; a dead claim file goes, a live one's stays and is locked; a dead
 claim another probe holds shared counts for nothing. With the poll past the
 test's own limit, another process's release or SIGKILL admits the claim waiting
-on it (2 cases); a build that arrived first but made its claim file after a
-later one is admitted first (its place is its arrival); a claim whose second
-count finds a later claim also holding is not admitted beside it, and is
-admitted once that one goes back to queued; a holding claim whose second count
+on it (2 cases); so does the SIGKILL of a holder whose claim file was closed
+while its lock still stood, the kernel's order in every death with the gap held
+open (#1309: the close woke the waiter, which found the lock held and was never
+woken again); a claim going back to queued is counted by the claims behind it
+at every step, at the same arrival; a release ends the lock while a copy of
+its descriptor is still open; a cancelled waiter leaves another its wait on
+the same holder; and a lock no thread can wait on is the poll's. A build that
+arrived first but made its claim file after a later one is admitted first (its
+place is its arrival); a claim whose second count finds a later claim also
+holding is not admitted beside it, and is admitted once that one goes back to
+queued; a holding claim whose second count
 finds an earlier build's claim queued (its file made late) goes back for it and
 wakes it, so that build is admitted (two real claims; kept holding, the two
 counted each other forever); a live claim whose file fails to open (EMFILE)

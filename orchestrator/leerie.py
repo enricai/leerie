@@ -60396,8 +60396,8 @@ _PEAK_PIDS_FACTOR = 1.5
 # Host memory kept out of the host build budget, for everything that is
 # not a build (the resident workers, the orchestrators, the host).
 _BUILD_SEM_RESERVE_BYTES = 4 * _GIB
-# The backstop between wakes (`_build_wake`), and the whole wait where
-# inotify is unavailable.
+# How often a waiting claim is decided again when no lock it waits on ends
+# (`_flock_end`).
 _BUILD_SEM_POLL_SEC = 2.0
 # The `slot-<i>` files a run of a release before the budget (0.113 and
 # earlier) takes that a run of this one holds shared (DESIGN §6 *A
@@ -60729,18 +60729,18 @@ def _live_build_claims(d: Path) -> list[tuple[str, str, int, int]]:
 
 
 def _build_claims_ahead(d: Path, claim: _BuildClaim
-                        ) -> tuple[list[int], bool]:
-    """The peaks of the live claims `claim` counts — every holding one, of
-    any place, and every queued one placed before it — and whether any of
-    them is placed before it."""
-    ahead: list[int] = []
+                        ) -> tuple[dict[str, int], bool]:
+    """The peaks, by tag, of the live claims `claim` counts — every holding
+    one, of any place, and every queued one placed before it — and whether
+    any of them is placed before it."""
+    ahead: dict[str, int] = {}
     earlier = False
     for tag, state, arrival, peak in _live_build_claims(d):
         if tag == claim.tag:
             continue
         before = (arrival, tag) < claim.place
         if state == "H" or before:
-            ahead.append(peak)
+            ahead[tag] = peak
             earlier = earlier or before
     return ahead, earlier
 
@@ -60876,19 +60876,11 @@ def _drop_legacy_fence(d: Path) -> None:
             fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-def _ring_build_claim(path: Path) -> None:
-    """Wake the claims waiting in `path`'s directory (`_build_wake`): open
-    the claim file for writing and close it, which inotify reports as
-    `IN_CLOSE_WRITE`. A claim that goes back to queued frees what the
-    claims behind it counted, and a state write alone sends no such
-    event."""
-    with contextlib.suppress(OSError):
-        os.close(os.open(str(path), os.O_WRONLY | os.O_NOFOLLOW))
-
-
 def _release_build_claim(claim: "_BuildClaim | None") -> None:
-    """End the claim: remove its file (the unlink the claims behind it are
-    woken by, `_build_wake`), drop its fence hold and its lock."""
+    """End the claim: remove its file, drop its fence hold and its lock,
+    whose end the claims that counted it wait on (`_flock_end`). Unlocked,
+    not only closed: a child between its fork and its exec holds a copy of
+    the descriptor, and the lock would last as long as that does."""
     if claim is None or claim.fd < 0:
         return
     with contextlib.suppress(OSError):
@@ -60897,100 +60889,63 @@ def _release_build_claim(claim: "_BuildClaim | None") -> None:
         claim.fence = False
         _drop_legacy_fence(claim.path.parent)
     claim.held = False
+    with contextlib.suppress(OSError):
+        fcntl.flock(claim.fd, fcntl.LOCK_UN)
     _close_fd(claim.fd)
     claim.fd = -1
 
 
-_IN_CLOSE_WRITE = 0x8
-_IN_DELETE = 0x200
+def _requeue_build_claim(claim: _BuildClaim) -> None:
+    """Take a holding claim back to queued: a new claim file says `Q` at the
+    same arrival, and then the one that said `H` ends as any claim does, its
+    lock's end waking the claims that counted it (`_flock_end`). The new one
+    is made first, so the build is never uncounted."""
+    fresh = _make_build_claim(claim.path.parent, claim.peak, claim.place[0])
+    ended = _BuildClaim(claim.fd, claim.path, claim.tag, claim.peak,
+                        claim.place[0])
+    claim.fd, claim.path, claim.tag = fresh.fd, fresh.path, fresh.tag
+    claim.place = fresh.place
+    claim.held = False
+    _release_build_claim(ended)
 
 
-class _BuildWake:
-    """Wakes this process's waiting claims in `d` the moment a claim there
-    is released, goes back to queued or its holder dies: an inotify watch
-    for a claim file unlinked (`IN_DELETE`) or a write descriptor on one
-    closed (`IN_CLOSE_WRITE`: `_ring_build_claim`, and the kernel's close
-    of a killed holder's). One watch per event loop and directory, shared by its
-    waiters. `ok` False when inotify is unavailable: waiters then poll."""
+# The lock files this process waits on, each with the one thread that does.
+_FLOCK_ENDS: dict[Path, concurrent.futures.Future] = {}
 
-    def __init__(self, d: Path) -> None:
-        self.d = d
-        self.events: set[asyncio.Event] = set()
-        self.fd = -1
-        self.ok = False
-        loop = asyncio.get_running_loop()
-        fd = -1
+
+def _flock_end(path: Path) -> concurrent.futures.Future:
+    """Done once no process holds `path`'s lock, or the file is gone (DESIGN
+    §6 *A claim waits on the locks of the claims it counted*): the kernel
+    grants a blocking shared `flock` at the lock's end, and at once when it
+    ended before the wait began. Never done where the lock cannot be waited
+    on; the caller's poll decides there."""
+    ended: concurrent.futures.Future = concurrent.futures.Future()
+    # A waiter that is cancelled must not cancel what the others share.
+    ended.set_running_or_notify_cancel()
+    shared = _FLOCK_ENDS.setdefault(path, ended)
+    if shared is not ended:
+        return shared
+
+    def lock_shared() -> None:
         try:
-            libc = ctypes.CDLL(None, use_errno=True)
-            fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-            if fd < 0:
-                return
-            if libc.inotify_add_watch(fd, os.fsencode(str(d)),
-                                      _IN_CLOSE_WRITE | _IN_DELETE) < 0:
+            fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH)
+            finally:
                 os.close(fd)
-                return
-            loop.add_reader(fd, self._read)
-        except (OSError, AttributeError, NotImplementedError,
-                RuntimeError):
-            if fd >= 0:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
-            return
-        self.fd, self.ok, self.loop = fd, True, loop
-
-    def _read(self) -> None:
-        try:
-            data = os.read(self.fd, 65536)
-        except BlockingIOError:
-            return
+        except FileNotFoundError:
+            pass
         except OSError:
-            data = b""
-        off, ring = 0, not data
-        while off + 16 <= len(data):
-            mask, ln = int.from_bytes(data[off + 4:off + 8], "little"), \
-                int.from_bytes(data[off + 12:off + 16], "little")
-            name = data[off + 16:off + 16 + ln].rstrip(b"\0")
-            if (mask & (_IN_CLOSE_WRITE | _IN_DELETE)
-                    and name.startswith(b"claim-")):
-                ring = True
-            off += 16 + ln
-        if ring:
-            for ev in self.events:
-                ev.set()
-
-    def close(self) -> None:
-        if self.ok:
-            with contextlib.suppress(Exception):
-                self.loop.remove_reader(self.fd)
-            _close_fd(self.fd)
-            self.ok = False
-
-
-_BUILD_WAKES: dict[tuple[int, str], tuple[_BuildWake, int]] = {}
-
-
-@contextlib.contextmanager
-def _build_wake(d: Path) -> Iterator[asyncio.Event]:
-    """An event set whenever a claim in `d` is released, goes back to
-    queued or dies
-    (`_BuildWake`), shared per event loop and directory, refcounted."""
-    key = (id(asyncio.get_running_loop()), str(d))
-    wake, n = _BUILD_WAKES.get(key, (None, 0))
-    if wake is None:
-        wake = _BuildWake(d)
-    _BUILD_WAKES[key] = (wake, n + 1)
-    ev = asyncio.Event()
-    wake.events.add(ev)
+            del _FLOCK_ENDS[path]
+            return
+        del _FLOCK_ENDS[path]
+        ended.set_result(None)
     try:
-        yield ev
-    finally:
-        wake.events.discard(ev)
-        w, n = _BUILD_WAKES[key]
-        if n <= 1:
-            del _BUILD_WAKES[key]
-            w.close()
-        else:
-            _BUILD_WAKES[key] = (w, n - 1)
+        threading.Thread(target=lock_shared, name="leerie-flock-end",
+                         daemon=True).start()
+    except RuntimeError:
+        del _FLOCK_ENDS[path]
+    return ended
 
 
 async def _acquire_build_slot(
@@ -61011,14 +60966,15 @@ async def _acquire_build_slot(
     older release's run holds a slot file (`_legacy_fence`), it says it is
     holding and counts again: admitted if it still fits. If not, and any
     claim it counts is placed before it (holding, or queued: one whose file
-    appeared after its first count), it goes back to queued for it and
-    wakes the others; if only later ones are, those, counting it, go back
-    for it, and it counts again. So the earliest waiting claim yields only
-    to admitted ones, and two waiting claims never hold each other up. Of claims holding at once, the last to say so counted all the
-    others. Nothing takes a lock another process can hold while it is not
-    running. It is decided again the moment a claim is released, goes back
-    to queued or dies (`_build_wake`), and every `_BUILD_SEM_POLL_SEC`
-    besides. A cancellation while it waits ends the claim."""
+    appeared after its first count), it goes back to queued for it
+    (`_requeue_build_claim`); if only later ones are, those, counting it,
+    go back for it, and it counts again. So the earliest waiting claim
+    yields only to admitted ones, and two waiting claims never hold each
+    other up. Of claims holding at once, the last to say so counted all the
+    others. No count waits for a lock another process can hold while it is
+    not running. It is decided again the moment the lock of a claim it
+    counted ends (`_flock_end`), and every `_BUILD_SEM_POLL_SEC` besides.
+    A cancellation while it waits ends the claim."""
     arrival = time.monotonic_ns()
     if getattr(st, "run_dir", None) is None:
         # A caller with no run (a bare measurement in a test harness) has
@@ -61041,59 +60997,65 @@ async def _acquire_build_slot(
         log(f"  build semaphore unusable ({d}: {e.strerror or e}); "
             f"{label} runs ungated")
         return None
+    woke = asyncio.Event()
+    ends: dict[str, asyncio.Future] = {}
     try:
-        with _build_wake(d) as woke:
-            budget = _host_build_budget()
-            told = False
-            while True:
-                woke.clear()
-                try:
+        budget = _host_build_budget()
+        told = False
+        while True:
+            woke.clear()
+            try:
+                ahead, earlier = _build_claims_ahead(d, claim)
+                fits = not ahead or sum(ahead.values()) + peak <= budget
+                if not claim.fence:
+                    claim.fence = _take_legacy_fence(d)
+                clear = claim.fence and _legacy_high_slots_clear(d)
+                if fits and clear and not claim.held:
+                    _write_claim_state(claim.fd, "H", arrival, peak)
+                    claim.held = True
                     ahead, earlier = _build_claims_ahead(d, claim)
-                    fits = not ahead or sum(ahead) + peak <= budget
-                    if not claim.fence:
-                        claim.fence = _take_legacy_fence(d)
-                    clear = claim.fence and _legacy_high_slots_clear(d)
-                    if fits and clear and not claim.held:
-                        _write_claim_state(claim.fd, "H", arrival, peak)
-                        claim.held = True
-                        ahead, earlier = _build_claims_ahead(d, claim)
-                        fits = not ahead or sum(ahead) + peak <= budget
-                    go = claim.held and fits and clear
-                    if claim.held and not go and (earlier or not clear):
-                        _write_claim_state(claim.fd, "Q", arrival, peak)
-                        claim.held = False
-                        _ring_build_claim(claim.path)
-                except OSError as e:
-                    log(f"  build semaphore unusable ({d}: "
-                        f"{e.strerror or e}); {label} runs ungated")
-                    _release_build_claim(claim)
-                    claim = None
-                    return None
-                if go:
-                    claim.ahead = len(ahead)
-                    waited = time.monotonic() - t0
-                    if waited >= _BUILD_SEM_POLL_SEC:
-                        log(f"  build slot {peak / _GIB:.1f}/"
-                            f"{budget / _GIB:.1f} GiB free after "
-                            f"{waited:.0f}s — {label}")
-                    out, claim = claim, None
-                    return out
-                if not told:
-                    told = True
-                    older = "" if claim.fence else \
-                        "; an older release holds a slot"
-                    log(f"  build slot: waiting for {peak / _GIB:.1f} of "
-                        f"the {budget / _GIB:.1f} GiB budget "
-                        f"({sum(ahead) / _GIB:.1f} GiB claimed ahead by "
-                        f"{len(ahead)}{older}) — {label}")
-                if sleep is not None:
-                    await sleep(_BUILD_SEM_POLL_SEC)
-                    continue
-                with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(woke.wait(), _BUILD_SEM_POLL_SEC)
+                    fits = not ahead or sum(ahead.values()) + peak <= budget
+                go = claim.held and fits and clear
+                if claim.held and not go and (earlier or not clear):
+                    _requeue_build_claim(claim)
+            except OSError as e:
+                log(f"  build semaphore unusable ({d}: "
+                    f"{e.strerror or e}); {label} runs ungated")
+                _release_build_claim(claim)
+                claim = None
+                return None
+            if go:
+                claim.ahead = len(ahead)
+                waited = time.monotonic() - t0
+                if waited >= _BUILD_SEM_POLL_SEC:
+                    log(f"  build slot {peak / _GIB:.1f}/"
+                        f"{budget / _GIB:.1f} GiB free after "
+                        f"{waited:.0f}s — {label}")
+                out, claim = claim, None
+                return out
+            if not told:
+                told = True
+                older = "" if claim.fence else \
+                    "; an older release holds a slot"
+                log(f"  build slot: waiting for {peak / _GIB:.1f} of "
+                    f"the {budget / _GIB:.1f} GiB budget "
+                    f"({sum(ahead.values()) / _GIB:.1f} GiB claimed ahead by "
+                    f"{len(ahead)}{older}) — {label}")
+            if sleep is not None:
+                await sleep(_BUILD_SEM_POLL_SEC)
+                continue
+            for tag in ahead.keys() - ends.keys():
+                ends[tag] = asyncio.wrap_future(
+                    _flock_end(d / f"claim-{tag}"))
+                ends[tag].add_done_callback(lambda _f: woke.set())
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(woke.wait(), _BUILD_SEM_POLL_SEC)
     except BaseException:
         _release_build_claim(claim)
         raise
+    finally:
+        for f in ends.values():
+            f.cancel()
 
 
 @contextlib.asynccontextmanager

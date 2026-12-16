@@ -13230,28 +13230,39 @@ is the host build slot the rules above speak of.
   the later claims that saw it go back for it. So the earliest waiting
   claim yields only to admitted ones; kept holding for an earlier queued
   claim, it counted that claim and that claim counted it, and when the two
-  exceeded the budget neither was ever admitted. Its going back wakes the
-  claims waiting on it. A claim holding and not admitted waits only on
-  later claims holding, which count it and go back for it: it says it is
-  holding only when its first count fits, and any claim it then counts
-  that is placed before it sends it back. No step takes a lock another process can hold while it
+  exceeded the budget neither was ever admitted. It goes back as a new
+  claim: a new file says it is queued at the same arrival, and then the one
+  that said it was holding ends, so it is never uncounted and its going back
+  is a lock's end like any other. A claim holding and not admitted waits only
+  on later claims holding, which count it and go back for it: it says it is
+  holding only when its first count fits, and any claim it then counts that is
+  placed before it sends it back. No step takes a lock another process can
+  hold while it
   is not running: on a loaded host that process can stay descheduled for a
   second, and every build waiting on its lock waited with it, the budget
   free or not (measured on #504 with every decision under one admission
   lock, then with only the making of a claim under it).
-- *A release wakes the claims waiting on it.* A wait is decided again the
-  moment a claim in the directory is released (its file removed) or its
-  holder dies (the kernel closes its write descriptor), through one
-  inotify watch per event loop and directory; a timed poll of
-  `_BUILD_SEM_POLL_SEC` remains only as the backstop, and is the whole
-  wait where inotify is unavailable. It also decides what sends no claim
-  event: a wake the kernel sends before it has dropped a dead holder's
-  lock (the waiter still finds the claim held, and nothing follows), and an
-  older release's slot coming free (its close is a read-only one, as every
-  probe of a slot file is, so watching it would wake every waiter at every
-  probe). A wait decided only by the poll held
-  every build behind a release for up to a poll interval with its share
-  free (judged on #504).
+- *A claim waits on the locks of the claims it counted.* A wait must be
+  woken by the change it waits for, never by a sign that goes with it: a
+  sign can come before the change, and the waiter it wakes then finds
+  nothing changed and sleeps on with no sign to follow. What lowers a
+  claim's count is always a lock's end (a release, a death however it
+  comes, a claim going back to queued), so the claim waits in the kernel
+  for exactly that: one blocking shared `flock` on each file it counted.
+  It is granted when the holder's lock is gone, at once when it went before
+  the wait began, so there is no moment at which an end goes unseen. One
+  thread per lock file serves every waiter of the process, and ends with
+  the claim it waits on. *Designed 2026-12-16 (#1309):* the wait was an
+  inotify watch for a claim file removed or closed, and the kernel reports a
+  dead process's close before it drops that process's lock, so a waiter that
+  counted in between still found the dead claim held and nothing woke it
+  again (3 of 2060 kills of a holder starved of CPU).
+  A timed poll of `_BUILD_SEM_POLL_SEC` reads the files themselves and
+  decides only what has no such lock to wait on: an older release's slot
+  (below), a claim of a release before this rule, which goes back to queued
+  in its own file, and a lock the process cannot wait on (no thread to be
+  had). A wait decided only by the poll held every build behind a release
+  for up to a poll interval with its share free (judged on #504).
 - *Runs of an older release during the upgrade.* A run of a release
   before this rule (0.113 and earlier) takes one `slot-<i>` file
   exclusively, trying `0 … n − 1` with its own `n`, and knows nothing of
