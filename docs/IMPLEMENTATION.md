@@ -23461,9 +23461,9 @@ which pins that judgment workers never receive
 `--dangerously-skip-permissions`); orchestrator wiring (incl.
 `test_no_undefined_names.py`, a whole-module `symtable` scan for undefined
 names — ruff F821 without the dependency — and `test_call_arity.py`, which
-checks every plain-name call to one of `leerie.py`'s own module-level
-functions binds its parameters, the `TypeError` class neither `ast.parse`
-nor the name scan can see); conformance (DESIGN §9, incl.
+checks over every Python file of the repository that a call binds the
+parameters of the function it names, whichever file defines it, the
+`TypeError` class neither `ast.parse` nor the name scan can see); conformance (DESIGN §9, incl.
 `test_conformance_clean_delta.py`'s delta-not-verdict discipline and the
 three `{test_files}`-proxy files detailed below); container image/provisioning;
 the `leerie config` verb; judge/heal skills; and
@@ -23495,7 +23495,7 @@ find what is already covered:
 | Workflow | Coverage |
 |----------|----------|
 | `.github/workflows/test.yml` | The whole suite on Python 3.10, 3.11 and 3.12, each split into the matrix's `shard` list (`1/4` … `4/4`): one job runs `pytest tests/ -n 4 --timeout=600 --shard=<i>/<n>`. `--shard` (`tests/conftest.py`) keeps the tests whose node id hashes to shard `i`, so which shard runs a test depends on that test alone and every test runs in exactly one. A `coverage` job combines every shard's data into one report. |
-| `.github/workflows/syntax.yml` | AST-parses every Python file under the repo plus `tests/`; runs `pytest tests/test_no_undefined_names.py` for the undefined-name scan (one implementation, not reimplemented in the workflow). Path-filtered to the Python source trees. |
+| `.github/workflows/syntax.yml` | AST-parses every Python file under the repo plus `tests/`; runs `pytest tests/test_no_undefined_names.py tests/test_call_arity.py` for the undefined-name and call-arity scans (one implementation each, not reimplemented in the workflow). Path-filtered to the Python source trees. |
 | `.github/workflows/shellcheck.yml` | `shellcheck -x scripts/*.sh`. Path-filtered to `scripts/**/*.sh`. |
 | `.github/workflows/release.yml` | On a `chore(release): X.Y.Z` commit landing on `main`, creates the `vX.Y.Z` tag and matching GitHub Release, or fails loudly if either is missing at job end; both idempotency checks gate independently. |
 

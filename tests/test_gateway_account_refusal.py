@@ -95,7 +95,7 @@ def test_account_refusal_stops_resumably_not_as_schema_failure(
 
 
 def test_account_refusal_is_run_again_on_the_hosts_later_login(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     """With the relay staging a later login, the refused worker is run again
     on it and its answer returned — no schema re-prompt on the refused login
     in between."""
@@ -109,7 +109,7 @@ def test_account_refusal_is_run_again_on_the_hosts_later_login(
         return dict(_VALID)
 
     result, exc, seen, _ = _drive_with_relay(
-        leerie, monkeypatch, tmp_path, on_spawn)
+        leerie, monkeypatch, model_time, tmp_path, on_spawn)
     assert exc is None, f"the run stopped: {exc!r}"
     assert seen == ["at-launch", "at-renewed"]
     assert result == {"categories": ["feature-implementation"]}

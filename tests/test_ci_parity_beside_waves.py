@@ -290,6 +290,50 @@ def test_the_base_commit_is_read_before_staging_moves(env, monkeypatch):
     assert (rec["gate"], rec["base"]["rc"]) == ("plain", 0)
 
 
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError,
+    reason="#1307: the finished baseline replaces what the waves measured")
+def test_what_a_wave_measured_beside_the_base_checks_is_kept(env,
+                                                             monkeypatch):
+    """Real git, real check: while the base's checks are held, a wave's run
+    of the build on its own commit is kept in that tree's one record. It is
+    still there once the baseline has finished, so the final pass reads it
+    (DESIGN §8 *An axis whose command is a gate's command is that check, in
+    the same record*)."""
+    leerie, st = env["leerie"], env["st"]
+    env["checks"][:] = [_check("build", [PY, "build.py"], kind="build")]
+    st.repo_set("base_sha", _git(env["staging"], "rev-parse", "HEAD").strip())
+    real_run = leerie._ci_run
+    gate: dict = {}
+
+    async def held_run(*a, **k):
+        await asyncio.wait_for(gate["release"].wait(), HANG_SEC)
+        return await real_run(*a, **k)
+    monkeypatch.setattr(leerie, "_ci_run", held_run)
+
+    async def drive():
+        gate["release"] = asyncio.Event()
+        await leerie._capture_ci_parity_baseline(
+            env["run_dir"], st, env["caps"], {"ci_checks": "sonnet"},
+            {"ci_checks": "medium"})
+        _commit(env, {"a-wave.txt": "x\n"})
+        tree = _git(env["staging"], "rev-parse", "HEAD^{tree}").strip()
+        leerie._ci_remember(st, tree, {"build": {"rc": 0, "passed": True}},
+                            "a wave")
+        before = leerie._ci_recorded_results(st, tree)
+        gate["release"].set()
+        await leerie._await_ci_parity_baseline(st)
+        return before, leerie._ci_recorded_results(st, tree)
+
+    before, after = _run(drive())
+    # `raise`, not `assert`: only the defect itself is the expected failure.
+    if before != {"build": {"rc": 0, "passed": True, "by": "a wave"}}:
+        raise RuntimeError(f"the wave's result was not recorded: {before}")
+    if not st.data["ci_parity"].get("baseline_done"):
+        raise RuntimeError("the baseline did not finish")
+    assert after == before
+
+
 def test_cancelling_gives_the_base_tree_back_and_saves_nothing(env,
                                                                monkeypatch):
     """Real git: a baseline cancelled mid-check (the waves left by a stop)

@@ -9,6 +9,7 @@ and `run-report.json`. Three runs serve every scenario, started side by side.
 """
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import os
 import pickle
@@ -128,6 +129,23 @@ def records(leerie, monkeypatch, tmp_path_factory):
             return _RECORDS
         # One re-drive round is enough to read an unchanged tree again.
         monkeypatch.setitem(leerie.DEFAULT_CAPS, "subtask_redrive_rounds", 1)
+        # The base's merge checks run beside the waves, and a measurement
+        # that asks while they hold the base's tree makes and installs
+        # another (DESIGN §8 *Leerie's measurement trees are keyed by what
+        # they hold, not by who asks*). Which of the two comes first is the
+        # host's doing, so here the checks end before the wave starts;
+        # tests/test_ci_parity_beside_waves.py runs them side by side. (A
+        # gate's result a wave recorded beside them is lost today: #1307,
+        # pinned there.)
+        capture = leerie._capture_ci_parity_baseline
+
+        async def captured_to_its_end(*args):
+            task = await capture(*args)
+            if task is not None:
+                await asyncio.wait([task])
+            return task
+        monkeypatch.setattr(leerie, "_capture_ci_parity_baseline",
+                            captured_to_its_end)
         root = tmp_path_factory.mktemp("needless")
         runs = {}
         for name, make in _RUNS.items():

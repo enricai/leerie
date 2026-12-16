@@ -814,7 +814,7 @@ def test_a_cancelled_caller_still_lands_its_threads_change(leerie):
 def test_a_save_never_meets_a_half_kept_answer(leerie, tmp_path,
                                                monkeypatch):
     """#1273 on the real read: a save is stopped in the middle of a judge
-    sample's kept answers, and the thread about to keep the next one is let
+    sample's kept answers, and a thread about to keep the next one is let
     go. Kept in the thread, the save died with "dictionary changed size
     during iteration"; kept on the loop, it ends first and every answer is
     kept, in memory and on disk."""
@@ -826,7 +826,8 @@ def test_a_save_never_meets_a_half_kept_answer(leerie, tmp_path,
     # every earlier version, the image's included, encodes it in Python.
     monkeypatch.setattr(json.encoder, "c_make_encoder", None)
     loop_thread = threading.current_thread()
-    about_to_keep, mid_save = threading.Event(), threading.Event()
+    first: list[int] = []               # the thread that came first leads
+    held: list[threading.Event] = []    # a thread each, about to keep
     stopped: list[str] = []
     entry_keys: set[str] = set()
 
@@ -839,20 +840,32 @@ def test_a_save_never_meets_a_half_kept_answer(leerie, tmp_path,
         entry_keys.add(k)
         return k
 
+    def one_is_kept() -> bool:
+        # Before that no save has a kept answer to be stopped at.
+        answers = st.data.get("delivery_entry_answers", {})
+        return any(kept for rec in list(answers.values())
+                   for kept in list(rec["samples"].values()))
+
     def basis(*a, **k):
         got = real_basis(*a, **k)
-        if len(stopped) < 3 and threading.current_thread() is not loop_thread:
-            mid_save.clear()
-            about_to_keep.set()
-            mid_save.wait(HANG_SEC)
+        if threading.current_thread() is loop_thread or len(stopped) >= 3:
+            return got
+        # The first thread goes free until an answer is kept: what it keeps
+        # is what a save is stopped at. Any other is held from the start,
+        # since all of them may come here before the first has kept any.
+        first.append(threading.get_ident())
+        if first[0] != threading.get_ident() or one_is_kept():
+            mid_save = threading.Event()
+            held.append(mid_save)
+            assert mid_save.wait(HANG_SEC), "no save met a kept answer"
         return got
 
     def encoded(s):
-        if (s in entry_keys and len(stopped) < 3 and about_to_keep.is_set()
+        if (s in entry_keys and held
                 and threading.current_thread() is loop_thread):
-            about_to_keep.clear()
             stopped.append(s)
-            mid_save.set()
+            while held:
+                held.pop().set()
             time.sleep(0.3)     # the thread's chance to keep its answer
         return encode(s)
     monkeypatch.setattr(leerie, "_delivery_entry_key", key)

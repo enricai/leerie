@@ -90,7 +90,11 @@ leerie's; it builds what it asserts about instead:
     that, and every wait of the test's own for a process, a thread, a
     coroutine or a file by that or longer. What would hold the code up
     outlives it (ten times as long), so the bound is red only for a hang. A
-    wait that is meant to give up may be as short as it likes.
+    wait that is meant to give up may be as short as it likes, and one that
+    is not asserts that the event came: the half-kept-answer test of
+    `test_run_state_is_the_loops.py` also waited where its event could not
+    come and dropped the answer, so each such wait ran to its end unseen, and
+    ten of them at `HANG_SEC` passed CI's bound on a test (#1306).
 
   `tests/test_no_verdict_on_host_speed.py`, a repo-wide guard with no list of
   exceptions, refuses any other upper bound on a measured duration, a wait
@@ -5806,29 +5810,47 @@ the module they hide.
 
 ## Call-arity static scan
 
-`tests/test_call_arity.py` is the next class past the undefined-name scan: a
-call whose callee exists but which omits a required argument parses, names
-only bound symbols, and raises `TypeError` only when its line runs. #520
-shipped one — `--phase heal` called `phase_judge` without `efforts`, so the
-heal entry died on every run with no judge `INDEX.json` (the existing heal
-test in `tests/test_phase_single_state.py` seeds one, skipping the call).
-Over `orchestrator/leerie.py`'s AST, every call by plain name that resolves to
-a module-level `def` — bound once at module scope, undecorated or under a
-stdlib decorator that keeps the signature (`contextmanager`,
-`asynccontextmanager`, `lru_cache`, `cache`), and read as the global by
-`symtable` in the calling scope (a parameter, local, closure, comprehension
-target or lambda parameter of the same name is not resolved) — must bind
-every required positional and keyword-only parameter, give no surplus
-positionals or unknown/duplicate keywords, nor a positional-only one unless
-a `**kwargs` takes it. A module-scope rebinding in any form (assignment,
-import, `except ... as`, a `match` capture, a walrus in a module-level
-comprehension, `global` in a function) unresolves the name. A call spreading
-`*x`/`**x` is skipped and the count printed. Its rule table is checked against
-the interpreter itself (`exec` + call), and two mutations of the real module
-— #520's own call and the first exact-arity call to the most-called other
-function — must each produce exactly one finding. The real-path partner is
+`tests/test_call_arity.py` (repo guard, and a step of `syntax.yml`) is the next
+class past the undefined-name scan: a function's parameters change and a call
+of it keeps the old ones. Every file still parses and names only bound
+symbols; the call raises `TypeError` only when its line runs. #520 shipped one
+inside `leerie.py` (`--phase heal` called `phase_judge` without `efforts`, so
+the heal entry died on every run with no judge `INDEX.json`). The guard it
+brought read `leerie.py` alone, so #1305 gave three test helpers a `model_time`
+parameter and left six calls of them in four other files as they were; `main`
+was red before anyone ran those files (#1306).
+
+So the rule has no file: over every Python file of the repository, a call binds
+the parameters of the function it names, whichever file defines it. The name is
+followed as Python would, through the scopes around the call, an import (of the
+function or of its module, under any name, from the repository's root or from
+`tests/` and `orchestrator/`, which tests put on their path), and the `leerie`
+fixture. It must bind every required positional and keyword-only parameter, and
+give no surplus positional, no unknown or repeated keyword, nor a
+positional-only one unless a `**kwargs` takes it. A name is resolved only when
+its scope binds it once, by a `def` or an import: any second binding (an
+assignment, `except ... as`, a `match` capture, a walrus, `global` or
+`nonlocal` in a function inside) leaves it unresolved, as does a decorator
+other than the stdlib's that keep the signature (`contextmanager`,
+`asynccontextmanager`, `lru_cache`, `cache`). A call that spreads `*x`/`**x` is
+skipped and the count printed; one under `pytest.raises(TypeError)` is meant to
+be refused.
+
+Its rule table is checked against the interpreter itself (`exec` + call), and
+mutations of the real files (#520's own call, the first exact-arity call of
+`leerie.py`'s most-called other function, and a new required parameter on a
+test helper another file imports) must each produce exactly the findings they
+make. What it does not see: a method call, a class's constructor, a function
+reached through a container, a parameter or a name assigned from it
+(`_git = run_git_at`), and a stub that takes other parameters than the
+function it stands in for. The real-path partner is
 `tests/test_phase_heal_runs_judge_first.py`, driving real `main()` with
 `--phase heal` and only `claude_p` stubbed.
+
+**A signature is written once.** Two guard files each pinned a copy of
+`run_launcher`'s parameters and defaults ("both must move together"), and a
+third `run_bash`'s; the first two were red when #1305 changed a default on
+purpose. The copies are gone: this scan holds every caller to the one `def`.
 
 ## Tool-containment scan: source-slicing blind spot
 
@@ -15876,7 +15898,10 @@ event. Pinned:
   (`test_cancelling_removes_the_base_tree_and_saves_nothing`);
 - a `die` inside a wave cancels the baseline and its teardown runs before
   `_run_phases` is left
-  (`test_leaving_the_waves_by_a_stop_cancels_the_base_checks`).
+  (`test_leaving_the_waves_by_a_stop_cancels_the_base_checks`);
+- a known defect (#1307, strict xfail): what a wave measured while the checks
+  ran is still in its tree's record once they have finished
+  (`test_what_a_wave_measured_beside_the_base_checks_is_kept`).
 
 On origin/main the first seven fail, the first because wave 1's settle saw
 `baseline_done`; the eighth was added in review. Six mutations each fail
@@ -17995,7 +18020,13 @@ file each:
 ### Mode 4, needless tests (`test_needless_tests.py`)
 
 Three runs (`unchanged`, `kept`, `relocked`), made once per session and shared
-between xdist workers.
+between xdist workers. In each the base's merge checks end before the wave
+starts: beside it, a subtask that measured while they held the base's tree was
+given a second tree, installed afresh as DESIGN §8 says, and "installed once"
+was red on 1 of 24 CI jobs, the host having decided which came first (#1306).
+That order also hides a known defect, which `test_ci_parity_beside_waves.py`
+pins: a gate's result a wave recorded while the base's checks ran is dropped
+when they finish, and the gate runs again (#1307).
 
 | Test | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |

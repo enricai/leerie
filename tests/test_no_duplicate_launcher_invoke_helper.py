@@ -124,31 +124,6 @@ def test_run_launcher_is_importable_from_ec2_stub():
     assert callable(ec2_stub.run_launcher)
 
 
-def test_run_launcher_matches_the_common_call_shape():
-    import inspect
-
-    import tests.ec2_stub as ec2_stub
-
-    sig = inspect.signature(ec2_stub.run_launcher)
-    params = sig.parameters
-    # `cwd` joined the shape deliberately: `leerie:39` assigns
-    # `USER_REPO="$(pwd -P)"` unconditionally, so a test that needs the
-    # launcher to act on a scratch repo can only say so through the child's
-    # working directory — setting `USER_REPO` in `env` is silently ignored.
-    # It defaults to None so every existing caller is unaffected.
-    #
-    # NOTE: tests/test_no_duplicate_ec2_run_launcher_helper.py asserts this
-    # same shape. Both must move together; a change to one that misses the
-    # other lands red.
-    assert list(params) == [
-        "args", "env", "launcher", "timeout", "use_bash", "cwd"]
-    for name in ("launcher", "timeout", "use_bash", "cwd"):
-        assert params[name].kind == inspect.Parameter.KEYWORD_ONLY
-    assert params["timeout"].default == 30
-    assert params["use_bash"].default is False
-    assert params["cwd"].default is None
-
-
 def test_no_local_invoke_helper_reimplementations_outside_the_allowlist():
     """No file under tests/ defines its own duplicate-shaped `_run_launcher`
     unless it is a still-unmigrated legacy site named in

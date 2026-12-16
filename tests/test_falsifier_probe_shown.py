@@ -149,15 +149,15 @@ def test_lead_sets_are_the_shown_sets_not_broken(leerie, tmp_path):
 
 
 def test_a_falsifier_sample_is_given_and_records_shown_sets_only(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """The real `_falsify_items`, `_falsifier_place_leads` and
     `_falsifier_user_prompt`: what the worker's checkout holds and what its
     prompt lists, read while it runs, carry no held-back set; the sample
     records the sets it was given."""
     real_place = leerie._falsifier_place_leads
     real_prompt = leerie._falsifier_user_prompt
-    st, caps, _events = _events_env(leerie, tmp_path, monkeypatch, lanes=1,
-                                    worker_units=[1])
+    st, caps, _events = _events_env(leerie, tmp_path, monkeypatch, model_time,
+                                    lanes=1, worker_units=[1])
     monkeypatch.setattr(leerie, "_falsifier_place_leads", real_place)
     monkeypatch.setattr(leerie, "_falsifier_user_prompt", real_prompt)
     st.data["acceptance"]["sets"] = _five_sets(tmp_path / "sets")

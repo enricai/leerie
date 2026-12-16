@@ -189,13 +189,13 @@ def test_a_refused_delivery_read_leaves_no_failure_unread(
 
 
 def test_a_falsifier_lane_that_raises_leaves_nothing_of_the_pool(
-        leerie, tmp_path, monkeypatch, caplog):
+        leerie, tmp_path, monkeypatch, model_time, caplog):
     """A lane stops the run before any lane is ready: the other lane is
     torn down, and the wait for a ready lane ends with the pool."""
     sec = {"falsifier-confirm": 0.01, "falsifier-lane0": 0.05,
            "falsifier-lane1": 9}
     st, caps, events = _stub_falsifier(leerie, tmp_path, monkeypatch,
-                                       lanes=2, install_sec=sec)
+                                       model_time, lanes=2, install_sec=sec)
     stubbed, left = leerie._ensure_worktree_deps, []
 
     async def deps(tree, st_, caps_, **kw):
