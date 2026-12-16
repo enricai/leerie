@@ -30121,16 +30121,28 @@ Two further disciplines sit at the §12 axis:
     bare checkout of the base runs the base's *old* copy of a changed file
     and finds none of an added one, so no run-written case could ever read
     `fails` there; and a checkout with no install fails to load every file.
-    The commit is measured like any base: B\*'s side A (§9 *Which failures
-    are new*), in a kept base tree (`cases-base`, the kept-tree mechanism
-    of §9 *The base confirm worktree is kept across the run's confirms*),
-    installed from the run's stores, through the repository's own scoped
-    test command — no new runner, so any language whose runner leerie
-    reads a report from. Side B is the tree's own run of the same files,
-    which the question does not need rerun: it asks only how the base
+    It runs in a tree of the run's measurement pool, installed from the
+    run's stores, through the repository's own scoped test command — no new
+    runner, so any language whose runner leerie reads a report from. The
+    head's side is the tree's own run of the same files, which the
+    question does not need rerun: it asks only how the base
     reads each case. That run only names the cases, so it is the scoped
     command as the repository wrote it, never the serial form (§9 *Which
-    failures are new*, step 2). Every base rerun of it is real: neither a
+    failures are new*, step 2).
+  - **The base's first run is a measurement; B\* confirms only what it
+    shows failing.** A first reading is a measurement, whoever asks for
+    it (§9 *The base side is a measurement; B\* never stands in for one*):
+    a case the run wrote has no history on the base, so its first run there
+    is how its status is learned. That run covers once every file holding a
+    case the run wrote or changed, under a measurement's budget (§9 *A
+    measurement's budget is its own command's recorded time*), never the
+    confirm budget, and no sizing leaves a file out of it. It is serial: a
+    one-shot run whose pass or absence is the verdict (§9 *Which failures
+    are new*, step 2). Evidence is failing in every run, so a case it shows
+    passed, or not run, can never be evidence and is settled by it. Only
+    the cases it shows failing are B\*'s candidates: the measurement is
+    their first pair's base side, and B\* runs the pairs left. Every
+    rerun is real: neither a
     settled base verdict (§9 *A settled base verdict is reused, never
     recomputed*) nor the kept rerun history (§9 *A base rerun's outcome
     is kept, and a history that agrees is reused*) stands in for one,
@@ -30138,21 +30150,22 @@ Two further disciplines sit at the §12 axis:
     pass/fail per candidate and nothing else, while each status here
     reads the rerun's own report — which cases ran, and which file
     failed to load.
-  - **Four statuses, from every base rerun's report.** `fails`: it ran and
-    failed in every rerun. `passes`: it ran and passed in every rerun.
-    `not_run`: in no rerun did it run — its file failed to load or the
-    runner never collected it; a load error is never `fails`. `flaky`: the
-    reruns disagree. Of a case the run wrote or changed, only `fails` is
-    evidence — and the one case below. "Every rerun" is every base rerun
-    that finished with a report: one that ended with none — the budget cut
-    it, or the runner gave no verdict — is no run (§9 *A timeout is no
-    verdict*; *Which failures are new*, step 4), counts neither way, and
-    takes nothing from the reruns that did finish. A case no finished rerun
-    measured has no status. Requiring the full pair count instead voided
-    every finished rerun's evidence on one cut: measured (#610), 104 cases
-    with two of three base reruns finished read nothing, and the 32-minute
-    measurement gave no verdict at all. The same holds for both sides of
-    the pass below.
+    Measured (#1313): with the first run left to B\*, one run's 1,800 s
+    confirm budget went to first runs alone. No file had a second, and 256
+    files (1,502 cases) had none.
+  - **Four statuses, from every base run's report.** `fails`: it ran and
+    failed in every run. `passes`: the measurement passed it. `not_run`:
+    the measurement did not run it — its file failed to load or the
+    runner never collected it; a load error is never `fails`. `flaky`: it
+    failed in the measurement and a rerun disagrees. Of a case the run
+    wrote or changed, only `fails` is
+    evidence — and the one case below. "Every run" is the measurement and
+    every rerun that finished with a report: a rerun that ended with none
+    — the budget cut it, or the runner gave no verdict — is no run (§9 *A
+    timeout is no verdict*; *Which failures are new*, step 4), counts
+    neither way, and takes nothing from the runs that did finish. Each
+    rerun case's outcomes are kept in order with its status. The same holds
+    for both sides of the pass below.
   - **A file the base cannot load: the head decides, in the same
     measurement.** A subtask that adds a module and its own tests cannot
     have a case that fails on the base: there is no module there, so the
@@ -30321,10 +30334,14 @@ Two further disciplines sit at the §12 axis:
     checklist entry the enumerator emits with a place is one no citation
     of that place can answer.
   - **Unmeasured is no verdict.** No scoped test command, no report from
-    the tree's own run, no base checkout or install, or fewer base reruns
-    than B\* requires: nothing is excluded, exactly as before the rule — a
+    the tree's own run, or no base checkout or install: nothing is
+    excluded, exactly as before the rule — a
     measurement that did not happen says nothing about the test (§9 *A
-    failed install is no measurement*). A case whose report names no file
+    failed install is no measurement*). The same holds per file: a file
+    whose measurement ended with no report, or whose pass above finished no
+    base run or no head run of it, is unmeasured, with its reason. It has
+    no entry among the measured files, so no consumer reads it as one whose
+    cases were looked at. A case whose report names no file
     is tied to no file, so neither consumer reads it.
   - **Once per test content.** A run-written test file's base status is a
     function of what it runs on: the base, the file's own content, the
@@ -30334,8 +30351,14 @@ Two further disciplines sit at the §12 axis:
     of files — a subtask's coverage gate about its own, the delivery gate
     about them all, a re-check — reruns only the files that have no
     measurement yet and reads the rest. A file whose content, or whose
-    helpers' content, changed is measured again. A call that ends
-    unmeasured is no verdict for any of its files.
+    helpers' content, changed is measured again. Only a measured file is
+    memoised: an unmeasured one is asked again by a resume, or as soon as
+    the tests laid over the base change — never again by the same process
+    on the same commit, and after a timeout only under a larger budget (§9
+    *A timeout is no verdict*). Memoised like the others, a file no run
+    reached read as measured for the rest of the run (#1313: up to 322 of
+    1,579 entries), and a case of it that does fail on the base could never
+    be shown to.
 
   Nothing is gated and no test is deleted: a case that passes on the base
   may be a deliberate preservation case and keeps running in every suite;
@@ -33782,7 +33805,10 @@ a verdict differs between callers:
    5400 s timeout — which the issue put at an order of magnitude over
    the parallel form this repository's CI uses.
 
-   *Sized before the reruns start.* One rerun runs every candidate file
+   *Sized before the reruns start.* Sizing bounds reruns; a measurement,
+   such as a base's first reading (*The base side is a measurement; B\*
+   never stands in for one*, below), is never one of them, so nothing is
+   ever sized out of being read. One rerun runs every candidate file
    serially, so its cost is the sum of those files' times: it grows with
    how many tests failed, and both grow with host load. Without sizing, a
    single long file decided how many pairs every other candidate got. So
@@ -33967,6 +33993,9 @@ a verdict differs between callers:
      The test axis counts red on the base when the base fails any of those
      files' tests, exactly as for a red full-suite base, and green only when
      every failing file has a base side and the base fails none of them.
+     The run-written cases' base is read the same way: measured first,
+     then confirmed (§8 *A run-written case counts as evidence only if it
+     fails on the base*).
      B\* confirms a diff; it never measures the base. Its pairs answer "does
      this one failure reproduce", serially inside the confirm budget, which
      cannot cover hundreds of files. Measured (#1168, leerie on leerie,

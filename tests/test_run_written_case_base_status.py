@@ -1521,20 +1521,234 @@ def test_a_base_rerun_with_no_report_takes_nothing_from_the_ones_that_finished(
         "tests/test_old.py::test_adds_negative": "fails"}
 
 
-def test_a_case_no_finished_base_rerun_measured_has_no_status(
+def _memo_files(w: World) -> dict[str, dict]:
+    """The memoised entries by the file they are of, read off the blob."""
+    tree = {ln.split()[2]: ln.split("\t")[1] for ln in
+            _git(w.staging, "ls-tree", "-r", "HEAD").splitlines()}
+    return {tree[r["blob"]]: r for r in
+            w.st.data["run_written_base_status"]["memo"].values()}
+
+
+def test_a_file_no_base_run_measured_has_no_entry_and_is_asked_again(
         leerie, tmp_path, monkeypatch):
-    """A rerun with no report is still no verdict: with none finished, no
-    case has a status, and none is evidence."""
+    """#1313: a file no run on the base reached was memoised as measured,
+    its cases read nothing for the rest of the run ("reused for 750 of
+    750"), and a case of it that does fail there could never be shown to.
+    It has no entry, its reason is said, and a resume measures it."""
     w = World(leerie, tmp_path)
     w.the_run(newmod=False)
-    _withhold(leerie, monkeypatch, tuple(
-        f"-cases-base{i}" for i in range(1, 10)))
+    both = ["tests/test_old.py", "tests/test_run.py"]
+    with monkeypatch.context() as m:
+        labels = _withhold(leerie, m, "-cases-base1")
+        rec = w.measure()
+        assert rec["measured"] is True and rec["files"] == {}, rec
+        assert rec["unmeasured"] == {f: "no report" for f in both}
+        assert w.st.data["run_written_base_status"]["memo"] == {}
+        # With no measurement there is nothing for B* to confirm.
+        assert labels == ["t-cases", "t-cases-base1"]
+        # The same process does not repeat the run on the same commit.
+        assert w.measure()["unmeasured"] == rec["unmeasured"]
+        assert labels == ["t-cases", "t-cases-base1"]
+    leerie._BASE_FILE_MISSES.clear()    # a resume
     rec = w.measure()
-    assert rec["measured"] is True, rec
-    assert _by_name(rec) == {}
-    run = rec["files"]["tests/test_run.py"]
-    assert not any(v in leerie._CASE_EVIDENCE
-                   for v in leerie._case_evidence_view(run).values())
+    assert "unmeasured" not in rec
+    assert _by_name(rec) == {
+        "tests/test_run.py::test_adds_two_numbers": "fails",
+        "tests/test_run.py::test_zero_is_zero": "passes",
+        "tests/test_old.py::test_adds_negative": "fails"}
+    assert sorted(_memo_files(w)) == both
+
+
+def test_an_unmeasured_file_excludes_nothing(leerie, tmp_path, monkeypatch):
+    """No verdict on the base says nothing about a citation into the file,
+    a file it changed some cases of included: it reads as before the rule."""
+    w = World(leerie, tmp_path)
+    # The added case stands above the one the run left as it was.
+    w.commit({"calc.py": FIXED, "tests/test_run.py": RUN_TEST,
+              "tests/test_old.py": OLD_TEST.replace(
+                  "def test_identity", "def test_one():\n"
+                  "    assert add(1, 0) == 1\n\ndef test_identity")})
+
+    def cite(needle: str, rel: str) -> str:
+        rec = w.measure()
+        w.st.data["run_written_base_status"]["delivery"] = rec
+        return leerie._verify_delivery_cite(
+            _cite(w, rel, needle), w.staging,
+            leerie._delivery_record(w.leerie_dir, w.st, None), {})
+    with monkeypatch.context() as m:
+        _withhold(leerie, m, "-cases-base1")
+        assert cite("add(0, 0) == 0", "tests/test_run.py") == "ok"
+        assert cite("add(1, 0) == 1", "tests/test_old.py") == "ok"
+    leerie._BASE_FILE_MISSES.clear()
+    # Measured, the same two citations are of cases that pass on the base.
+    assert cite("add(0, 0) == 0", "tests/test_run.py") \
+        == "test_passes_on_base"
+    assert cite("add(1, 0) == 1", "tests/test_old.py") \
+        == "test_passes_on_base"
+
+
+def test_the_first_base_run_is_a_measurement_outside_the_confirm_budget(
+        leerie, tmp_path, monkeypatch):
+    """#1313: the base's first run of the run's test files gets a
+    measurement's budget. With no confirm budget at all every case still has
+    its status, read from that one run; on main none had."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+    w.caps["confirm_budget_sec"] = 0
+    given: list[tuple[str, float]] = []
+    real = leerie._capture_failing_test_ids
+
+    async def spy(tree, cmd, st, caps, **kw):
+        given.append((kw["label"], kw["timeout"]))
+        return await real(tree, cmd, st, caps, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", spy)
+    rec = w.measure()
+    assert _by_name(rec) == {
+        "tests/test_run.py::test_adds_two_numbers": "fails",
+        "tests/test_run.py::test_zero_is_zero": "passes",
+        "tests/test_old.py::test_adds_negative": "fails"}
+    assert given[1:] == [("t-cases-base1", float(
+        leerie.DEFAULT_CAPS["measurement_budget_floor_sec"]))]
+    assert rec["files"]["tests/test_run.py"]["runs"] == {
+        "tests/test_run.py :: tests.test_run.test_adds_two_numbers": "f"}
+
+
+def test_only_a_file_failing_on_its_first_base_run_is_rerun(
+        leerie, tmp_path, monkeypatch):
+    """A pass on the base can never be evidence, so it is settled by the run
+    that shows it; the confirm reruns only the files with a failing case."""
+    w = World(leerie, tmp_path)
+    w.caps["confirm_pairs"] = 3
+    w.commit({"calc.py": FIXED, "tests/test_run.py": RUN_TEST,
+              "tests/test_same.py": "from calc import add\n\n"
+              "def test_same():\n    assert add(1, 0) == 1\n"})
+    calls = _spy_files(leerie, monkeypatch)
+    rec = w.measure()
+    both = ["tests/test_run.py", "tests/test_same.py"]
+    assert calls == [both, both, ["tests/test_run.py"],
+                     ["tests/test_run.py"]]
+    assert _by_name(rec)["tests/test_same.py::test_same"] == "passes"
+    assert "runs" not in rec["files"]["tests/test_same.py"]
+    assert rec["files"]["tests/test_run.py"]["runs"] == {
+        "tests/test_run.py :: tests.test_run.test_adds_two_numbers": "fff"}
+
+
+def test_a_rerun_confirms_only_the_cases_the_measurement_shows_failing(
+        leerie, tmp_path, monkeypatch):
+    """The rerun disagrees on both cases of one file: the one that failed
+    first is `flaky`, no evidence, its two outcomes kept in order; the one
+    that passed first was settled then."""
+    w = World(leerie, tmp_path)
+    w.commit({"calc.py": FIXED, "tests/test_run.py": RUN_TEST})
+    adds, zero = ("tests/test_run.py :: tests.test_run." + n
+                  for n in ("test_adds_two_numbers", "test_zero_is_zero"))
+    real = leerie._capture_failing_test_ids
+
+    async def swapped(tree, cmd, st, caps, **kw):
+        got = await real(tree, cmd, st, caps, **kw)
+        if kw["label"] == "t-cases-base2":
+            assert got["cases"] == {adds: "failed", zero: "passed"}
+            got.update(cases={adds: "passed", zero: "failed"}, ids=[zero],
+                       passed=[adds])
+        return got
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", swapped)
+    ent = w.measure()["files"]["tests/test_run.py"]
+    assert ent["cases"] == {adds: "flaky", zero: "passes"}
+    assert ent["runs"] == {adds: "fp"}
+
+
+def test_a_base_measurement_that_timed_out_is_not_repeated_under_its_budget(
+        leerie, tmp_path, monkeypatch):
+    """DESIGN §9 *A timeout is no verdict*: a later process runs it again
+    only under a larger budget, and one that timed out at the ceiling is
+    answered from its record."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+    floor, ceiling = (leerie.DEFAULT_CAPS[k] for k in (
+        "measurement_budget_floor_sec", "measurement_budget_max_sec"))
+    given: list[float] = []
+    real = leerie._capture_failing_test_ids
+
+    async def slow(tree, cmd, st, caps, **kw):
+        if not kw["label"].endswith("-cases-base1"):
+            return await real(tree, cmd, st, caps, **kw)
+        given.append(kw["timeout"])
+        kw["why"].update(reason="timed_out", budget_sec=int(kw["timeout"]))
+        return None
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", slow)
+    for budgets in ([floor], [floor, ceiling], [floor, ceiling]):
+        leerie._BASE_FILE_MISSES.clear()    # a resume
+        rec = w.measure()
+        assert given == budgets
+        assert set(rec["unmeasured"].values()) == {
+            f"timed out within the {budgets[-1]}s budget"}
+        assert rec["files"] == {}
+
+
+def test_one_files_measurement_stands_when_the_rest_have_none(
+        leerie, tmp_path, monkeypatch):
+    """A file the base cannot load ends pytest's whole run there, so the
+    others are run again without it. That run gives no report: they are
+    unmeasured — the first run never reached them, so its `not_run` is no
+    reading of theirs — and the file that failed to load keeps its own."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    n = {"base1": 0}
+    real = leerie._capture_failing_test_ids
+
+    async def second_lost(tree, cmd, st, caps, **kw):
+        if kw["label"] == "t-cases-base1":
+            n["base1"] += 1
+            if n["base1"] == 2:
+                assert kw["files"] == ["tests/test_old.py",
+                                       "tests/test_run.py"]
+                return None
+        return await real(tree, cmd, st, caps, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", second_lost)
+    rec = w.measure()
+    assert n["base1"] == 2
+    assert _by_name(rec) == {"tests/test_newmod.py::test_doubles": "not_run"}
+    assert rec["files"]["tests/test_newmod.py"]["base_load_error"] is True
+    assert rec["unmeasured"] == {"tests/test_old.py": "no report",
+                                 "tests/test_run.py": "no report"}
+    assert list(_memo_files(w)) == ["tests/test_newmod.py"]
+
+
+def test_a_file_the_base_cannot_load_is_unmeasured_with_no_head_run(
+        leerie, tmp_path, monkeypatch):
+    """The head decides such a file; with none of its head runs finished
+    nothing was decided, so it is not kept as no evidence."""
+    w = World(leerie, tmp_path)
+    w.the_run()
+    _withhold(leerie, monkeypatch, tuple(
+        f"-unloaded-final{i}" for i in range(1, 10)))
+    rec = w.measure()
+    assert list(rec["unmeasured"]) == ["tests/test_newmod.py"]
+    assert sorted(rec["files"]) == sorted(_memo_files(w)) == [
+        "tests/test_old.py", "tests/test_run.py"]
+    assert _by_name(rec)["tests/test_run.py::test_adds_two_numbers"] \
+        == "fails"
+
+
+def test_an_entry_of_an_earlier_build_is_measured_again(
+        leerie, tmp_path, monkeypatch):
+    """A saved run holds files an earlier build memoised with no case
+    status though no run reached them: they are not read as measured."""
+    w = World(leerie, tmp_path)
+    w.the_run(newmod=False)
+    memo = w.st.data.setdefault("run_written_base_status", {}).setdefault(
+        "memo", {})
+    cmd = 'python3 -m pytest -q -p no:cacheprovider tests'
+    with monkeypatch.context() as m:
+        m.setattr(leerie, "_CASES_BASE_RULE", 4)
+        for rel in ("tests/test_old.py", "tests/test_run.py"):
+            blob = _git(w.staging, "rev-parse", f"HEAD:{rel}")
+            memo[leerie._cases_base_file_key(w.base, rel, blob, {}, cmd)] = {
+                "blob": blob, "cases": {}, "unchanged": []}
+        # Those are the keys that build read.
+        assert _by_name(w.measure()) == {}
+    assert _by_name(w.measure())[
+        "tests/test_run.py::test_adds_two_numbers"] == "fails"
 
 
 def test_a_head_rerun_with_no_report_leaves_the_finished_ones_their_say(

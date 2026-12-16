@@ -66221,6 +66221,7 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                                 say_unavailable: bool = False,
                                 memoize: bool = True,
                                 base_reports: list | None = None,
+                                base_observed: "_SideResult | None" = None,
                                 final_observed: "_SideResult | None" = None,
                                 final_reports: list | None = None
                                 ) -> dict:
@@ -66279,7 +66280,10 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
     cases, case_files)` to (the files it ran, None for all; every case its
     report recorded with its status, and each one's file), and
     `final_observed`, what the final tree's own run reported: side B is
-    that observation, never rerun. One asking how the head reads them too
+    that observation, never rerun. With it, `base_observed` is the base's
+    own measurement: the two are the first pair, and the pairs left are
+    rerun (DESIGN §8 *The base's first run is a measurement*). One asking
+    how the head reads them too
     (a file the base cannot load, DESIGN §8 *A file the base cannot load:
     the head decides, in the same measurement*) passes `final_observed`
     None and `final_reports`, a list each final rerun appends the same
@@ -66343,7 +66347,12 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                     if not no_worktree:
                         verdict["base_install_failed"] = True
                 return verdict
-            n = {"i": 0}
+            # The caller's own measurement of both sides is the first pair.
+            taken = ({"resume": {"base": [set(base_observed.failing)],
+                                 "final": [set(final_observed.failing)]}}
+                     if base_observed is not None
+                     and final_observed is not None else {})
+            n = {"i": 1 if taken else 0}
 
             def _runner(tree: str, side: str, units: list[str] | None,
                         gone: tuple[str, ...], cs: list[str]):
@@ -66439,7 +66448,7 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
                     pcaps,
                     label=confirm_label, observed="pair",
                     intermittent=sorted(weak), absent_on_base="pass",
-                    prior_gate=gate, **pairs)
+                    prior_gate=gate, **{**taken, **pairs})
             if all(id_files.get(c) for c in cands):
                 rank: dict[str, int] = {}
                 for c in cands:
@@ -66503,7 +66512,8 @@ async def _confirm_against_base(st: "State", caps: dict, *, base_sha: str,
 
 # Base files whose measurement gave no verdict that would repeat (a
 # failed install, a launch failure, the container's limits, no base
-# checkout), keyed (base sha, file): not measured again by this process,
+# checkout; a run-written file's, for whatever reason), keyed (base sha,
+# file): not measured again by this process,
 # measured again on a resume — as `_BASELINE_RETRIES` does for the baseline.
 _BASE_FILE_MISSES: dict[tuple[str, str], str] = {}
 
@@ -73798,6 +73808,9 @@ async def _workspace_case_base_status(leerie_dir: Path, st: "State",
             got = await _repo_case_base_status(leerie_dir, st, caps)
         out["files"].update({_repo_path_label(alias, rel): v for rel, v in
                              (got.get("files") or {}).items()})
+        for rel, why in (got.get("unmeasured") or {}).items():
+            out.setdefault("unmeasured", {})[
+                _repo_path_label(alias, rel)] = why
         if not got.get("measured"):
             out["measured"] = False
             whys.append(f"{alias}: {got.get('why') or 'not measured'}")
@@ -116998,9 +117011,9 @@ def _is_test_case_file(path: str, globs: list[str] | None = None) -> bool:
 # lazily for the same cross-loop reason as `_CONFIRM_LOCKS`.
 _CASES_BASE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
     weakref.WeakKeyDictionary())
-# A case's status on the base: it ran and failed in every rerun, ran and
-# passed in every rerun, never ran in any (absent, skipped, or its file did
-# not load), or the reruns disagree. Only `fails` is evidence.
+# A case's status over its runs on the base: it ran and failed in every one,
+# ran and passed in every one, never ran in any (absent, skipped, or its file
+# did not load), or the runs disagree. Only `fails` is evidence.
 CASE_BASE_STATUSES = ("fails", "passes", "not_run", "flaky")
 # The synthetic commit's fixed date (beside `_SYNTHETIC_GIT_ENV`'s
 # identity), so the same base and the same test files are the same commit
@@ -117028,9 +117041,10 @@ def _cases_base_lock() -> asyncio.Lock:
 _CASE_EVIDENCE = frozenset({"fails", "new_on_head", "unchanged"})
 # The rule a memoised measurement was made under: one an earlier build
 # memoised has no `unchanged` (1), had every status voided by one base
-# rerun with no report (2, #610), or was memoised per file set rather than
-# per file (3, #946), and is not reused.
-_CASES_BASE_RULE = 4
+# rerun with no report (2, #610), was memoised per file set rather than
+# per file (3, #946), or may be of a file no run reached (4, #1313), and is
+# not reused.
+_CASES_BASE_RULE = 5
 
 
 def _load_error_files(cases: dict, case_files: dict) -> set[str]:
@@ -117080,18 +117094,20 @@ def _unchanged_in_file(repo: Path, base_sha: str, rel: str, blob: str,
                                _object_lines(repo, blob) or [])
 
 
+def _case_marks(seen: list[str | None]) -> str:
+    """What each run's report recorded for one case, in order, in
+    `base_rerun_memo`'s characters: "f" failed, "p" passed, "a" it did not
+    run (anything else, or None)."""
+    return "".join("f" if v == "failed" else "p" if v == "passed" else "a"
+                   for v in seen)
+
+
 def _case_status_over_reruns(seen: list[str | None]) -> str:
-    """One case's base status from what each base rerun's report recorded
-    for it (`passed`, `failed`, anything else or None: it did not run)."""
-    marks = {"F" if v == "failed" else "P" if v == "passed" else "N"
-             for v in seen}
-    if marks == {"F"}:
-        return "fails"
-    if marks == {"P"}:
-        return "passes"
-    if marks == {"N"}:
-        return "not_run"
-    return "flaky"
+    """One case's status from what each run's report recorded for it
+    (`_case_marks`)."""
+    marks = set(_case_marks(seen))
+    return ({"f": "fails", "p": "passes", "a": "not_run"}[marks.pop()]
+            if len(marks) == 1 else "flaky")
 
 
 def _cases_base_commit(st: "State", tree: str, base_sha: str,
@@ -117167,6 +117183,69 @@ def _cases_base_file_key(base_sha: str, rel: str, blob: str,
         sort_keys=True).encode()).hexdigest()
 
 
+class _NoBaseTree(Exception):
+    """No tree of the base to measure in: no checkout, or its dependency
+    install failed. Its text is the reason."""
+
+
+async def _measure_cases_at(st: "State", caps: dict, commit: str, cmd: str,
+                            files: list[str], *, label: str, log_path: Path
+                            ) -> tuple[dict | None, str]:
+    """The first run of `files` at `commit`, in a tree of the run's
+    measurement pool with its dependencies installed: one serial run of the
+    test command scoped to them (DESIGN §8 *The base's first run is a
+    measurement*). `(report, "")` (`_capture_failing_test_ids`' result), or
+    `(None, reason)` when it gave none. Its budget is a measurement's
+    (`_measurement_budget`, from this command's own recorded runs), never
+    the confirm budget, and a timeout is not run again on the commit under a
+    budget no larger (DESIGN §9 *A timeout is no verdict*). Raises
+    `_NoBaseTree` when there is no tree to measure in."""
+    env = _ci_axis_env(st, "tests")
+    family = st.data.setdefault("blt_durations", {}).setdefault(
+        _duration_family("cases-base", cmd, env), [])
+    budget = _measurement_budget(family, len(files),
+                                 *_measurement_bounds(caps))
+    timeouts = st.data.setdefault("blt_timeouts", {})
+    to_key = _blt_memo_key("cases-base", "\0".join([cmd, *files]), commit,
+                           env)
+    spent = (timeouts.get(to_key) or {}).get("timeout_sec")
+    why: dict = {}
+    if spent is not None and int(spent) >= int(budget):
+        why, budget = {"reason": "timed_out"}, float(spent)
+    else:
+        lease, add = await _measurement_tree_at(st, commit)
+        try:
+            if add is not None and add.returncode != 0:
+                raise _NoBaseTree("no checkout of the base")
+            if not await _ensure_worktree_deps(
+                    str(lease["path"]), st, caps, log_path=log_path,
+                    verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
+                    label_prefix=f"{label}-base", log_prefix="cases base"):
+                raise _NoBaseTree("the base's dependency install failed")
+            got = await _capture_failing_test_ids(
+                str(lease["path"]), cmd, st, caps,
+                label=f"{label}-cases-base1", log_path=log_path,
+                timeout=budget, serial=True, files=files, why=why)
+        finally:
+            _release_measurement_tree(lease)
+        timed_out = got is None and why.get("reason") == "timed_out"
+        if got is not None or timed_out:
+            family.append({"sec": budget if timed_out else got["wall_sec"],
+                           "files": len(files), "timed_out": timed_out})
+        if timed_out:
+            timeouts[to_key] = {"timeout_sec": int(budget)}
+        st.save()
+        if got is not None:
+            return got, ""
+    if why.get("reason") == "timed_out":
+        return None, _unmeasured_reason_text(
+            {"ran": True, "unmeasured_reason": "timed_out",
+             "timeout_sec": budget})
+    return None, ("the task forbids it"
+                  if why.get("reason") == "forbidden_by_task"
+                  else "no report")
+
+
 async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                                         base_ref: str, *, label: str,
                                         log_path: Path) -> dict:
@@ -117176,18 +117255,20 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     the run's own version of each test run against the base's code. Every
     test-shaped file the diff added or changed (`_is_test_file`, helpers
     too) is laid over the base's tree in a commit leerie makes in the run's
-    repository (`_cases_base_commit`), and that commit is B*'s side A
-    (`_confirm_against_base`, a tree of the run's measurement pool installed
-    from the run's stores), the repository's scoped test command over the
-    test-case files (`_is_test_case_file`); side B is the tree's own run of the same
-    files, not rerun. A case's status is read from every base rerun's
-    report (`_case_status_over_reruns`): a load error or a case the base
+    repository (`_cases_base_commit`), and the repository's scoped test
+    command is run there over the test-case files (`_is_test_case_file`).
+
+    The first run is a measurement (`_measure_cases_at`; DESIGN §8 *The
+    base's first run is a measurement; B* confirms only what it shows
+    failing*): it settles every case it does not show failing. The failing
+    ones are B*'s candidates (`_confirm_against_base`), whose first pair is
+    that run and the tree's own run of the files; a case's status is read
+    from the measurement and every rerun that finished with a report
+    (`_case_status_over_reruns`), and one with none is no run. A load error
+    or a case the base
     never collected is `not_run`, never `fails`. A file that failed to load
     there can stop the runner for every file (pytest's collection error):
-    the files that then never ran are measured again without it. A
-    status reads the base reruns that finished with a report: one with
-    none (the budget cut it, or the runner gave no verdict) is no run and
-    counts neither way.
+    the files that then never ran are measured again without it.
 
     A file the base could not load gets one more B* pass over its cases
     alone, its head side really rerun, interleaved with the base's (DESIGN
@@ -117207,9 +117288,12 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
     the other cases only.
 
     Returns `{measured, why?, base, commit, files: {file: {blob, cases:
-    {case id: status}, unchanged, head_load_error?, base_load_error?,
-    head?}}}`; a case no finished base rerun measured — one the run left
-    as it was among them — has no status. A measurement that ran logs its
+    {case id: status}, unchanged, runs?, head_load_error?, base_load_error?,
+    head?}}, unmeasured?: {file: reason}}`. `files` holds measured files
+    only, and only they are memoised; a file whose measurement, or whose
+    pass above, finished no run is in `unmeasured` and in
+    `_BASE_FILE_MISSES`. `runs` is each rerun case's outcomes in order
+    (`_case_marks`). A measurement that ran logs its
     elapsed seconds. Unmeasured (`measured` False, `why` the reason) when no
     scoped test command resolves, the tree's own run gives no report, or
     the base has no checkout or install: nothing is excluded on an
@@ -117258,7 +117342,13 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
                 log(f"  {label}: run-written cases' base status reused for "
                     f"{len(known)} of {len(files)} test file(s) (the same "
                     f"file on {base_sha[:12]})")
-            files = [f for f in files if f not in known]
+            unmeasured = {f: _BASE_FILE_MISSES[commit, f] for f in files
+                          if f not in known
+                          and (commit, f) in _BASE_FILE_MISSES}
+            if unmeasured:
+                out["unmeasured"] = unmeasured
+            files = [f for f in files if f not in known
+                     and f not in unmeasured]
             if not files:
                 out.update(measured=True, files=dict(known))
                 return out
@@ -117267,7 +117357,7 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             # Timed from here: the lock's wait is another measurement's.
             t0 = time.monotonic()
             spent = True
-            # It only names the cases, which the base's serial reruns then
+            # It only names the cases, which the base's serial runs then
             # read: the command as written, never the serial form (DESIGN §9
             # *Which failures are new*, step 2). A file the tree's own run
             # already measured is read from that run, not run again (DESIGN
@@ -117317,78 +117407,96 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             as_was = {c for f in files for c in res[f]["unchanged"]}
             written = sorted(c for c in seen if c not in as_was)
             unloaded: set[str] = set()
-            todo = list(written)
+            # Each file's measurement: the cases its first run there reports.
+            first: dict[str, dict] = {}
+            todo = sorted({file_of[c] for c in written})
             while todo:
-                run_files = sorted({file_of[c] for c in todo})
-                reports: list = []
-                verdict = await _confirm_against_base(
-                    st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
-                    candidates=todo, id_files={c: file_of[c] for c in todo},
-                    label=label, log_path=log_path,
-                    deps_label=f"{label}-base", deps_log="cases base",
-                    run_prefix=f"{label}-cases",
-                    confirm_label=f"{label} cases", files_default=run_files,
-                    say_unavailable=True, memoize=False,
-                    base_reports=reports,
-                    final_observed=_SideResult(failing, passed))
-                if verdict.get("base_unavailable"):
-                    out["why"] = ("the base's dependency install failed"
-                                  if verdict.get("base_install_failed") else
-                                  "no checkout of the base")
-                    return out
-                # Every base rerun that finished with a report: one with
-                # none is no run and takes nothing from the others (DESIGN
-                # §8 *A run-written case counts as evidence only if it
-                # fails on the base*).
-                for c in todo:
-                    f = file_of[c]
-                    runs = [cases.get(c) for units, cases, _f in reports
-                            if units is None or f in units]
-                    if runs:
-                        res[f]["cases"][c] = _case_status_over_reruns(runs)
+                rep, why = await _measure_cases_at(
+                    st, caps, commit, cmd, todo, label=label,
+                    log_path=log_path)
+                if rep is None:
+                    unmeasured.update(dict.fromkeys(todo, why))
+                    break
                 # A file that failed to load on the base can end the whole
                 # run there (a runner that stops at a collection error): the
                 # files that then never ran are measured again without it.
-                broken = set().union(*(_load_error_files(cases, cf)
-                                       for _u, cases, cf in reports))
-                unloaded |= broken & set(run_files)
-                if not broken & set(run_files):
-                    break
-                silent = {f for f in run_files if f not in broken and all(
-                    v == "not_run" for c, v in res[f]["cases"].items())
-                    and res[f]["cases"]}
-                todo = sorted(c for c in todo if file_of[c] in silent)
+                broken = (_load_error_files(rep["cases"], rep["case_files"])
+                          & set(todo))
+                unloaded |= broken
+                ran = {file_of[c] for c in written
+                       if rep["cases"].get(c) in ("passed", "failed")}
+                silent = [f for f in todo if broken and f not in broken
+                          and f not in ran]
+                first.update(dict.fromkeys(todo, rep["cases"]))
+                todo = silent
+            seen_base = {c: [first[file_of[c]].get(c)] for c in written
+                         if file_of[c] in first}
+            # Only what the measurement shows failing can be evidence: B*'s
+            # candidates, that run their first pair's base side.
+            red = sorted(c for c, v in seen_base.items() if v == ["failed"])
+            if red:
+                reports: list = []
+                await _confirm_against_base(
+                    st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
+                    candidates=red, id_files={c: file_of[c] for c in red},
+                    label=label, log_path=log_path,
+                    deps_label=f"{label}-base", deps_log="cases base",
+                    run_prefix=f"{label}-cases",
+                    confirm_label=f"{label} cases",
+                    say_unavailable=True, memoize=False,
+                    base_reports=reports,
+                    base_observed=_SideResult(frozenset(red), frozenset()),
+                    final_observed=_SideResult(failing, passed))
+                for c in red:
+                    seen_base[c] += [cases.get(c) for units, cases, _f
+                                     in reports if file_of[c] in units]
+                    res[file_of[c]].setdefault("runs", {})[c] = _case_marks(
+                        seen_base[c])
+            for c, runs in seen_base.items():
+                res[file_of[c]]["cases"][c] = _case_status_over_reruns(runs)
             # A file the base could not load: its cases are measured once
             # more, alone, with the head really rerun beside the base, so
             # both sides are read from one measurement.
-            noload = sorted(f for f in unloaded if res[f]["cases"] and all(
+            noload = sorted(f for f in unloaded if all(
                 v == "not_run" for v in res[f]["cases"].values()))
             if noload:
                 cands = sorted(c for c in written if file_of[c] in noload)
                 b2: list = []
                 h2: list = []
                 with _command_purpose(reason="unloaded_rerun"):
-                    v2 = await _confirm_against_base(
+                    await _confirm_against_base(
                         st, caps, base_sha=commit, final_tree=tree, cmd=cmd,
                         candidates=cands, id_files={c: file_of[c] for c in cands},
                         label=label, log_path=log_path,
                         deps_label=f"{label}-base", deps_log="cases base",
                         run_prefix=f"{label}-unloaded",
                         confirm_label=f"{label} cases the base cannot load",
-                        files_default=noload, say_unavailable=True,
+                        say_unavailable=True,
                         memoize=False, base_reports=b2, final_reports=h2)
-                if not v2.get("base_unavailable"):
-                    for f in noload:
-                        bruns = [r for r in b2 if r[0] is None or f in r[0]]
-                        hruns = [r for r in h2 if r[0] is None or f in r[0]]
-                        res[f]["base_load_error"] = bool(bruns) and all(
-                            f in _load_error_files(cs, cf)
-                            for _u, cs, cf in bruns)
-                        res[f]["head"] = (
-                            {c: _case_status_over_reruns(
-                                [cs.get(c) for _u, cs, _cf in hruns])
-                             for c in res[f]["cases"]}
-                            if hruns else {})
+                for f in noload:
+                    bruns = [r for r in b2 if f in r[0]]
+                    hruns = [r for r in h2 if f in r[0]]
+                    if not bruns or not hruns:
+                        unmeasured[f] = ("no base and head run of it "
+                                         "finished in the confirm")
+                        continue
+                    res[f]["base_load_error"] = all(
+                        f in _load_error_files(cs, cf)
+                        for _u, cs, cf in bruns)
+                    res[f]["head"] = {
+                        c: _case_status_over_reruns(
+                            [cs.get(c) for _u, cs, _cf in hruns])
+                        for c in res[f]["cases"]}
+            # Only what was measured is a result, and is kept as one (DESIGN
+            # §8 *Unmeasured is no verdict*).
+            if unmeasured:
+                out["unmeasured"] = unmeasured
+                _BASE_FILE_MISSES.update(
+                    ((commit, f), why) for f, why in unmeasured.items())
+                log(f"  {label}: {len(unmeasured)} run-written test file(s) "
+                    f"have no verdict on the base {base_sha[:12]} ("
+                    + "; ".join(sorted(set(unmeasured.values()))) + ")")
+            res = {f: r for f, r in res.items() if f not in unmeasured}
             out.update(measured=True, files={**known, **res})
             n = {k: 0 for k in CASE_BASE_STATUSES}
             admitted = kept = 0
@@ -117407,6 +117515,10 @@ async def _run_written_case_base_status(st: "State", caps: dict, tree: str,
             memo.update((keys[f], r) for f, r in res.items())
             st.save()
             return out
+    except _NoBaseTree as e:
+        out["why"] = str(e)
+        log(f"  {label}: run-written cases' base status unmeasured ({e})")
+        return out
     except Exception as e:
         log(f"  {label}: run-written cases' base status unmeasured "
             f"({type(e).__name__}: {_brief_worker_exc(e)})")
