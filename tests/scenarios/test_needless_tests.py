@@ -134,9 +134,7 @@ def records(leerie, monkeypatch, tmp_path_factory):
         # another (DESIGN §8 *Leerie's measurement trees are keyed by what
         # they hold, not by who asks*). Which of the two comes first is the
         # host's doing, so here the checks end before the wave starts;
-        # tests/test_ci_parity_beside_waves.py runs them side by side. (A
-        # gate's result a wave recorded beside them is lost today: #1307,
-        # pinned there.)
+        # tests/test_ci_parity_beside_waves.py runs them side by side.
         capture = leerie._capture_ci_parity_baseline
 
         async def captured_to_its_end(*args):

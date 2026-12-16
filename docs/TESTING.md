@@ -15898,10 +15898,7 @@ event. Pinned:
   (`test_cancelling_removes_the_base_tree_and_saves_nothing`);
 - a `die` inside a wave cancels the baseline and its teardown runs before
   `_run_phases` is left
-  (`test_leaving_the_waves_by_a_stop_cancels_the_base_checks`);
-- a known defect (#1307, strict xfail): what a wave measured while the checks
-  ran is still in its tree's record once they have finished
-  (`test_what_a_wave_measured_beside_the_base_checks_is_kept`).
+  (`test_leaving_the_waves_by_a_stop_cancels_the_base_checks`).
 
 On origin/main the first seven fail, the first because wave 1's settle saw
 `baseline_done`; the eighth was added in review. Six mutations each fail
@@ -15911,6 +15908,57 @@ the wave-end await, fails the first; dropping the await in
 commit inside the task (before #995), the real-git base test; dropping `_run_phases`'
 cancel, the stop test; skipping an already-ended task in
 `_cancel_ci_parity_baseline`, the unawaited-error test.
+
+## A result is kept under what ran, in one live record (#1307)
+
+DESIGN §8 *One record per check and tree*, §9 *The base's merge checks run
+beside the waves*. The finished baseline replaced the record with a copy made
+before the first wave, and a check's plain and strict runs shared one key.
+`tests/test_ci_parity_beside_waves.py` drives the real baseline (its first
+check held), axis, settle by execution and final pass over real git and real
+commands:
+- a build a wave's axis ran on its own commit is still in that tree's record
+  when the baseline ends, and the final pass reads it and runs nothing
+  (`test_what_a_wave_measured_beside_the_base_checks_is_kept`);
+- a lookup of a command's check made while the baseline finishes reads the
+  record whole, before or after
+  (`test_a_lookup_while_the_baseline_finishes_reads_a_whole_record`);
+- a wave's green plain lint, on a tree the strict form is red on, is not the
+  strict gate's: the final pass runs the strict form and reports it
+  (`test_a_wave_plain_run_never_stands_for_the_strict_gate`), and a lint axis
+  of each command keeps its own form's result
+  (`test_each_form_of_a_check_is_an_axis_result_of_its_own`);
+- the baseline reads a build a subtask settled by on the base's own tree
+  (`test_the_base_checks_read_what_a_wave_measured_on_the_base`), and one
+  the waves have since pushed out of the record
+  (`test_a_base_result_the_waves_pushed_out_of_the_record_is_still_read`).
+
+`tests/test_axis_is_its_merge_check.py`: a command's key is the same before
+the baseline and after each thing the baseline can decide
+(`test_a_commands_key_is_the_same_before_and_after_the_baseline`), a check is
+read under the form that decides it
+(`test_a_checks_verdict_is_read_under_the_form_that_decides_it`), and the
+command of a check that is red at the base, or gated by its strict form, is
+still that check (`test_which_check_an_axis_is`).
+
+`tests/test_ci_one_record_per_check_and_commit.py`, with a strict gate that is
+red where its plain form is green: a required item naming either command runs,
+keeps and reads that form
+(`test_an_item_naming_either_form_of_a_check_settles_on_that_form`); and a
+strict gate a repair round measured is read by the final pass, its recorded
+cost that measurement's
+(`test_a_strict_gate_a_round_measured_is_read_by_the_final_pass`).
+
+Before the change every test named here failed but
+`test_a_base_result_the_waves_pushed_out_of_the_record_is_still_read`, which
+guards what the copy gave. (The lookup test calls the new finish step, and
+also fails when that step changes the record key by key.) Mutations, failures over the three files: the
+record replaced at the baseline's end, 9; results keyed by id alone, 12; only
+plain gates matched once the checks are recorded, 10; and one each for: no live
+read of the base's record, no snapshot of it, the bare id in the repair
+round's write, the final pass's, the cost's read, an item's key or an axis's,
+an item running the gate's argv for its own, a coverage check matched, a check
+the baseline deselected not matched.
 
 ## The CI-parity baseline is of the run's recorded cut (#995)
 
@@ -18024,9 +18072,8 @@ between xdist workers. In each the base's merge checks end before the wave
 starts: beside it, a subtask that measured while they held the base's tree was
 given a second tree, installed afresh as DESIGN §8 says, and "installed once"
 was red on 1 of 24 CI jobs, the host having decided which came first (#1306).
-That order also hides a known defect, which `test_ci_parity_beside_waves.py`
-pins: a gate's result a wave recorded while the base's checks ran is dropped
-when they finish, and the gate runs again (#1307).
+`test_ci_parity_beside_waves.py` runs them side by side: a gate's result a wave
+records while the base's checks run is kept when they finish (#1307).
 
 | Test | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |

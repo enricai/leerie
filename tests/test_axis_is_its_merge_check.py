@@ -287,11 +287,16 @@ def _st(leerie, tmp_path, checks, *, baseline_done):
     ({}, True),
     ({"requires": ["database"]}, False),
     ({"cwd": "web"}, False),
-    ({"gate": None}, False),
+    # A coverage check is judged on the summary it writes, not its exit.
+    ({"kind": "coverage"}, False),
+    ({"selected": False}, False),
+    # What the baseline decided about the check does not change which check
+    # the command is (#1307): its CI job runs this argv either way.
+    ({"gate": None}, True),
     ({"gate": "strict", "strict_argv": ["python3", "build.py", "--strict"]},
-     False),
+     True),
 ])
-def test_which_gate_an_axis_is(leerie, tmp_path, change, matched):
+def test_which_check_an_axis_is(leerie, tmp_path, change, matched):
     rec = {**_check("build", BUILD_CMD.split(), "build"), "selected": True,
            "gate": "plain", **change}
     st = _st(leerie, tmp_path, [rec], baseline_done=True)
@@ -299,6 +304,53 @@ def test_which_gate_an_axis_is(leerie, tmp_path, change, matched):
     assert (got["id"] if got else None) == ("build" if matched else None)
     # The axis's CI environment must be the check's.
     assert leerie._axis_ci_check(st, INLINE_SAME, {}) is None
+
+
+STRICT = ["python3", "build.py", "--strict"]
+
+
+@pytest.mark.parametrize("decided", [
+    {"gate": "plain"}, {"gate": "strict"},
+    {"gate": "plain", "ratchet": "diagnostic"}, {"ratchet": "diagnostic"},
+    {"reason": "red_at_baseline"},
+    # The baseline deselects a check it saw rewrite tracked files.
+    {"selected": False, "reason": "writes_tracked_files",
+     "base": {"rc": 0, "dirty": True}},
+])
+def test_a_commands_key_is_the_same_before_and_after_the_baseline(
+        leerie, tmp_path, decided):
+    """#1307: the same argv in the same environment has one key in the
+    record whatever the baseline then decides, and the two forms of a check
+    have two."""
+    staging = leerie._staging_path(tmp_path / "run")
+    (staging / ".github" / "workflows").mkdir(parents=True)
+    (staging / ".github" / "workflows" / "ci.yml").write_text(WORKFLOW)
+    check = {**_check("build", BUILD_CMD.split(), "build"),
+             "strict_argv": STRICT}
+    before = _st(leerie, tmp_path, [check], baseline_done=False)
+    after = _st(leerie, tmp_path, [{**check, "selected": True, **decided}],
+                baseline_done=True)
+    env = {"APP_MODE": "ci-config"}
+    plain, strict = (
+        [leerie._command_record_id(st, argv, env) for st in (before, after)]
+        for argv in (BUILD_CMD.split(), STRICT))
+    assert plain == ["build", "build"]
+    assert strict[0] == strict[1] and strict[0].startswith("build:")
+
+
+@pytest.mark.parametrize("decided, form", [
+    ({"gate": "plain"}, "argv"),
+    ({"gate": "plain", "ratchet": "diagnostic"}, "argv"),
+    ({"ratchet": "coverage"}, "argv"),
+    ({"gate": "strict"}, "strict_argv"),
+    ({"ratchet": "diagnostic"}, "strict_argv"),
+])
+def test_a_checks_verdict_is_read_under_the_form_that_decides_it(
+        leerie, decided, form):
+    rec = {"id": "build", "argv": BUILD_CMD.split(), "strict_argv": STRICT,
+           **decided}
+    assert leerie._ci_result_id(rec) == leerie._ci_result_id(rec, rec[form])
+    assert (leerie._ci_result_id(rec) == "build") == (form == "argv")
 
 
 @pytest.mark.parametrize("change, want", [
