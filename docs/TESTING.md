@@ -14525,10 +14525,11 @@ coverage ratchet, the note's `cwd`) and `_redrive_ci_record_handed`.
 `tests/test_run_written_case_base_status.py` drives the real
 `_run_written_case_base_status` over a real git repository and a real pytest,
 confined as a measurement is: the run's own test files laid over the base's
-code in a commit of the run's repository, rerun under B* in the kept
-`cases-base` tree, give `fails` / `passes` / `not_run` per case (a file that
+code in a commit of the run's repository, measured there in a tree of the
+measurement pool and confirmed under B*, give `fails` / `passes` / `not_run`
+per case (a file that
 fails to load there is `not_run`, and does not silence the other files), with
-every base rerun read and the same test content memoised. It pins that the
+every finished base run read and the same test content memoised. It pins that the
 delivery check's `_verify_delivery_cite` verifies a run-written test citation
 only through a case that fails on the base (`test_passes_on_base`,
 `test_not_run_on_base`, `test_outside_case` otherwise), that such a citation
@@ -14555,6 +14556,20 @@ the new file and returns the first file's entry unchanged (a third ask runs
 nothing); `test_a_changed_test_helper_measures_the_file_again` shows that a
 changed test helper laid over the base with a file makes it a new
 measurement.
+The base's first run is a measurement, and only what was measured is kept
+(#1313), pinned on the same world. With `confirm_budget_sec` 0 every case still
+has its status from one base run given the measurement floor
+(`test_the_first_base_run_is_a_measurement_outside_the_confirm_budget`); a file
+with no failing case there is not rerun, and a rerun changes only a case that
+failed first (`test_only_a_file_failing_on_its_first_base_run_is_rerun`,
+`test_a_rerun_confirms_only_the_cases_the_measurement_shows_failing`). A file no
+base run measured has no entry and no memo, says why, is asked again by a
+resume and not by the same process
+(`test_a_file_no_base_run_measured_has_no_entry_and_is_asked_again`), and
+excludes no citation; so are the files a collection error kept from running
+whose own run then gave no report, and a file the base cannot load whose head
+runs all gave none. A timed-out measurement runs again only under a larger
+budget, and an entry of an earlier build is measured again.
 Three tests pin #589 (DESIGN §9 *Which failures are new*, step 2) from the
 commands that really ran:
 `test_the_tree_run_is_the_command_as_written_and_only_reruns_are_serial` here

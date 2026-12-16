@@ -1521,6 +1521,15 @@ def _fresh_head_acceptance_results(leerie, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_base_file_misses(leerie, monkeypatch):
+    """Give every test an empty `_BASE_FILE_MISSES`: it is per process, and
+    the run-written cases' synthetic commit is fixed by its content, so a
+    file one test left unmeasured would otherwise be skipped by a later test
+    laying the same files over the same base."""
+    monkeypatch.setattr(leerie, "_BASE_FILE_MISSES", {})
+
+
+@pytest.fixture(autouse=True)
 def _fresh_cgroup_probe(leerie, monkeypatch):
     """Give every test an unprobed broker: `_cgroup_probe` memoizes into
     module globals, and the base-health baseline's peak measurement now
