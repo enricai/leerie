@@ -13524,17 +13524,18 @@ environment limit*.
   than leave a live claim uncounted) and probed with `flock(LOCK_SH |
   LOCK_NB)` — refused only by its holder's exclusive lock, never by
   another probe; one that locks has no holder and is unlinked.
-  `_build_claims_ahead(d, claim) -> (peaks, earlier)` is the peaks of
-  every other `H` claim and every `Q` claim with a lower `(arrival, tag)`,
-  and whether any of those is placed before it. Each pass of the
-  wait: `fits` when that list is empty or its sum plus the claim's peak is
+  `_build_claims_ahead(d, claim) -> (ahead, earlier)` is the peak, by tag,
+  of every other `H` claim and every `Q` claim with a lower `(arrival,
+  tag)`, and whether any of those is placed before it. Each pass of the
+  wait: `fits` when there is none or their sum plus the claim's peak is
   at most the budget; the claim takes the fence once
   (`_take_legacy_fence(d)`, kept as `claim.fence` until release); when it
   fits, holds the fence and `_legacy_high_slots_clear(d)`, it writes `H`
   and counts again, and is admitted if it still fits. A holding claim
-  that no longer fits writes `Q` again when `earlier` (or the fence is
-  gone), and then opens and closes its file for writing
-  (`_ring_build_claim`), so the claims waiting on it are woken.
+  that no longer fits goes back to queued when `earlier` (or the fence is
+  gone): `_requeue_build_claim(claim)` makes a new claim file saying `Q` at
+  the same arrival and peak, gives it to `claim`, and then releases the one
+  that said `H`.
   The fence: `_legacy_slot_fds(d)` opens `slot-0 …
   slot-<_LEGACY_SLOT_FENCE − 1>` (`_LEGACY_SLOT_FENCE` = 64) `O_RDONLY`,
   creating only a missing one, once per process and directory
@@ -13550,15 +13551,16 @@ environment limit*.
   cannot be opened, which locks for no one), unlocking all on any refusal.
   `_take_legacy_fence(d)` / `_drop_legacy_fence(d)` count this process's
   claims holding it (`_BUILD_FENCES`); only the first locks and only the
-  last unlocks. The wait is woken by `_build_wake(d)`, a context manager
-  yielding an `asyncio.Event` from one `_BuildWake` per event loop and
-  directory (`_BUILD_WAKES`, refcounted): an inotify watch (`ctypes`
-  `inotify_init1` / `inotify_add_watch`, `IN_CLOSE_WRITE | IN_DELETE`,
-  read through `loop.add_reader`) that sets every waiter's event on an
-  event for a `claim-*` name — a claim released (unlinked), a holder dead
-  (the kernel closes its write descriptor) or a claim gone back to queued
-  (`_ring_build_claim`). Between events it waits at most
-  `_BUILD_SEM_POLL_SEC` (2 s); without inotify that poll is the wait.
+  last unlocks. The wait is on the locks of the claims counted:
+  `_flock_end(path) -> concurrent.futures.Future` is done once no process
+  holds `path`'s lock, or the file is gone. One daemon thread per path
+  (`_FLOCK_ENDS`, shared by every waiter of the process) opens it
+  `O_RDONLY | O_NOFOLLOW` and takes a blocking `flock(LOCK_SH)`; the future
+  is marked running, so a waiter's cancellation never cancels it. Where the
+  lock cannot be waited on (any other open or `flock` error, or no thread)
+  it is left unresolved and forgotten. The claim is decided again when one
+  of those futures is done (it sets the wait's `asyncio.Event`), or after
+  `_BUILD_SEM_POLL_SEC` (2 s).
   It logs once `build slot: waiting for <peak> of the <budget> GiB budget
   (<held> GiB claimed ahead by <k>[; an older release holds a slot]) —
   <label>`, and on an admission after at least `_BUILD_SEM_POLL_SEC`
@@ -13567,10 +13569,11 @@ environment limit*.
   before it propagates. `_BuildClaim` carries `fd`, `path`, `tag`, `peak`,
   `place` (`(arrival, tag)`), `fence`, `held` (its file says `H`) and
   `ahead` (the claims it counted when admitted);
-  `_release_build_claim(claim)` unlinks its file, drops its fence hold and
-  closes its descriptor; `_host_build_slot` yields `claim.ahead`. None
-  (logged) when the directory or the claim file cannot be made or written —
-  ungated, never fatal. `_build_class_slot(st, *, label)` is
+  `_release_build_claim(claim)` unlinks its file, drops its fence hold,
+  unlocks its descriptor (`LOCK_UN`: a child not yet exec'd may hold a copy,
+  which would keep the lock) and closes it; `_host_build_slot` yields
+  `claim.ahead`. None (logged) when the directory or the claim file cannot be
+  made or written — ungated, never fatal. `_build_class_slot(st, *, label)` is
   the async context manager the three callers use: `_measure_axes`
   (build/tests axes), `_capture_failing_test_ids` (every report run, so every
   B\* rerun) and `_settle_by_execution` (build/test argvs). It is taken
