@@ -129,18 +129,14 @@ def test_a_direct_test_that_failed_on_the_measured_tree_agrees_on_nothing(
     """Agreement is a pass on both trees: a direct test that failed where the
     importers' results were measured and passes now says the two trees ran
     differently, whatever the cause."""
-    marker = run.staging.parent / "hub-a-fails"
-    run.commit(tests__test_hub_a_DOT_py=(
-        "import os, sys\n"
-        "sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))\n"
-        "import hub\n\n"
-        "def test_hub_a():\n"
-        f"    assert not os.path.exists({str(marker)!r})\n"))
-    marker.write_text("x")
-    first = run.measure()
-    marker.unlink()
+    assert run.measure()["passed"] is True
     tree0 = _tree(run)
-    assert first["passed"] is False
+    # A later run of hub_a alone on that tree failed: the passes of the clean
+    # whole run stand beside it (a red whole run would give none, #1312).
+    run.leerie._ledger_record(
+        run.st, tree0, {"passed": False, "failing_ids": [f"{HUB_A} :: t"]},
+        [{"id": f"{HUB_A} :: t", "file": HUB_A, "status": "failed"}],
+        {"files": [HUB_A]}, run.st.data["test_ledger_reads"][tree0])
     assert run.ledger()[tree0][HUB_A] is False
     assert run.ledger()[tree0][FAR] is True
     pre = _head(run)

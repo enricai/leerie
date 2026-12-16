@@ -22864,8 +22864,9 @@ of the integrated tree, and each change that really reaches most of the suite.
 (`_measure_axes` with `carry`: the final conformer, the acceptance gate's
 pre/post check, the delivery ratchet and re-drive, phase 5's refresh) enters
 per-file results in a ledger, by the tree they were measured on: tree → each
-test file measured there and whether it passed, and, beside it, the tracked
-files no import graph holds that anything leerie ran for those results opened
+test file measured there and whether it passed, failed or has no result (*A
+file's pass is evidence only from a run that exited clean*, below), and, beside
+it, the tracked files no import graph holds that anything leerie ran for those results opened
 there: the install and build entries in the tree's view at that tip and the test
 runs themselves (*A file nothing opened changed no result*, below), or nothing
 when not every open was seen. A measurement adds to its own
@@ -22879,7 +22880,8 @@ tree cannot reach. A later tree re-runs:
   is never a stale red, and a flake stays B\*'s to judge;
 - a file the diff to this one from every tree holding a result for it can
   reach, or whose reach from it nobody can say;
-- a file with no result (a new test, one a crashed run did not report).
+- a file with no result (a new test, one a crashed run did not report, one a
+  red run reported without a failure).
 
 The key is content: the diff is read from git between the two trees at every
 use, so a rollback, a re-integration or a revert cannot leave a stale entry
@@ -22938,10 +22940,7 @@ repository's text tells a document from a runner's configuration.* The stores
 a view installs from are shared across tips, but each is keyed by content, so
 it reads a file to know it changed; what a build makes in the tree is gone at
 the next tip (§8 *A view moves to the next tip when the install's inputs are
-unchanged*). A run whose report does not account for its verdict (a red exit
-with no failing case, a failing case with no file) takes from the ledger what
-it ran on its own tree, and nothing another tree measured. A test
-that finds source files by a directory walk or a tree listing, without importing
+unchanged*). A test that finds source files by a directory walk or a tree listing, without importing
 any production file, has a reach nobody can say, whatever files its text names.
 It is reached by every change, as it is coupled to every change under a
 forbidden command (§9 *A command the task forbids*). The replay below found
@@ -22951,6 +22950,28 @@ read for that reason (#605). A test that names a directory whole, or a glob
 (§9 *A test that names a directory whole lists it*), is reached by every
 change under that directory or matching that glob, whatever it imports;
 reaching it makes no changed path's reach known (#670).
+
+**A file's pass is evidence only from a run that exited clean.** A test command
+is one process tree with one exit, and its report accounts only for its cases. A
+red exit can come from something no case records: an error raised between cases, a
+worker that died, a teardown, a threshold over the whole suite. So a red run's
+report says which cases failed, and never that the rest of the run was clean. A
+run is clean when it passed and no case in its report failed. A clean run enters
+a pass for every file its report lists. Any other run enters a failure for each
+file with a failing case, and no result for every other file it lists. Either way
+what it ran replaces what its own tree held for those files, and nothing another
+tree measured changes. No result is not a pass, so a file whose answer is one
+runs again. The ledger keeps its name because the command runs it. Where the
+command gives no file list of its own, those names, with the test cases new
+since the newest tree that holds a pass, are what a narrowing must cover, and a
+file dropped from them would be neither carried nor run. With no pass on any
+tree the whole command runs. The cost is accepted: while a repository's test
+command stays red, nothing is carried from it. *Learned 2026-12-16 (#1312): on a TypeScript repository 62 of 70
+recorded whole runs exited red on an error that belonged to no case, one the
+runner's report left out. Replaying them with reports read gave 3 narrowed runs
+that exited green on a tree whose whole command was red. Two narrower rules, for
+a red run with no failing case and for a failing case with no file, had covered
+only the runs whose report showed the contradiction.*
 
 **A deleted path's reach is read on the tree that still holds it.** The tree
 a result was measured on holds every path deleted since, and its import
@@ -23058,9 +23079,10 @@ is confirmed new under B\*, the round is rejected there: a rollback for the
 acceptance repair and the re-drive, the next round for the final conformer,
 which starts from the tree as measured and does not pay for its closure either.
 If none is, the closure follows, and runs only what the stage did not settle:
-the ledger holds what the stage measured, on this tree, so a keeper pays for no
-test twice. One red run decides nothing: a near failure B\* does not confirm goes
-on to the closure like any other.
+the ledger holds what a clean stage measured, on this tree, so a keeper pays for
+no test twice. One red run decides nothing: a near failure B\* does not confirm
+goes on to the closure like any other, which runs the stage's files again (a red
+run gives no file a pass).
 
 A stage is never a tree's answer. Its result goes in no memo, says `near_stage`,
 and is recorded as the tree's failing-test-ID diff only when it rejects the
@@ -33395,8 +33417,8 @@ delivery re-drive's re-decision until it returns. The reviews whose runner
 calls named files took 3–5 minutes. A broad run would only repeat what
 leerie already measured on that tree. So the user message also carries,
 for each test file of the checkout, the newest result the run's test
-ledger holds, and says whether it was measured on this commit's tree or on
-another. In a run of several repositories the reviewer's checkout is the
+ledger holds (a file it names with no result has none to show), and says
+whether it was measured on this commit's tree or on another. In a run of several repositories the reviewer's checkout is the
 workspace checkout, whose child `<alias>` is that repository's own
 checkout, and the rule is each repository's: a file is checked against the
 repository whose tree holds it, by that repository's test globs, and only

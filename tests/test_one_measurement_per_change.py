@@ -284,15 +284,20 @@ def test_a_deleted_source_file_invalidates_everything(run):
 
 def test_a_carried_failure_is_rerun_and_still_red(leerie, tmp_path,
                                                   monkeypatch):
-    run = Run(leerie, tmp_path, monkeypatch, test_other_ok="False")
+    """The start is clean, so its passes stand beside the failure; the red
+    runs after it give the leaf beside the failure no pass (#1312)."""
+    run = Run(leerie, tmp_path, monkeypatch)
     run.measure()
+    run.commit(tests__test_other_DOT_py=_test_file("other", "other", "False"))
+    run.measure()
+    assert run.ran_files() == {"tests/test_other.py"}
     run.commit(leaf_DOT_py="L = 1\n# touched\n")
     res = run.measure()
     assert run.ran_files() == {"tests/test_leaf.py", "tests/test_other.py"}
     assert res["passed"] is False
     assert any("test_other" in i for i in res["failing_ids"])
     tree = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
-    assert run.ledger()[tree] == {"tests/test_leaf.py": True,
+    assert run.ledger()[tree] == {"tests/test_leaf.py": None,
                                   "tests/test_other.py": False}
 
 
@@ -445,7 +450,7 @@ def test_a_ledger_of_one_tree_per_file_is_read_by_tree(leerie):
         "t2": {"tests/b.py": False}}
 
 
-def test_a_red_run_no_case_accounts_for_is_no_ledger(run):
+def test_a_red_run_no_case_accounts_for_gives_no_pass(run):
     """vitest exits red on an unhandled error with every test passing: that
     says nothing a file can carry, so the next measurement is whole."""
     leerie = run.leerie
@@ -459,10 +464,180 @@ def test_a_red_run_no_case_accounts_for_is_no_ledger(run):
     assert run.ledger() == {tree: {"tests/test_leaf.py": True}}
     leerie._ledger_record(run.st, tree, {"passed": False, "failing_ids": []},
                           cases, None)
-    assert run.ledger() == {}
+    assert run.ledger() == {tree: {"tests/test_leaf.py": None}}
     run.commit(leaf_DOT_py="L = 1\n# touched\n")
     assert "carried" not in run.measure()
     assert run.ran_whole()
+
+
+# --- #1312: a pass is evidence only from a run that exited clean ------------
+
+# Exits 1 when a test raised something pytest has no case for, as a runner
+# does on an error between its cases: no report names it.
+STRAY_CONFTEST = """import sys
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if getattr(sys, "_stray_error", False):
+        session.exitstatus = 1
+"""
+STRAY_TEST = (f"{PREAMBLE}import hub\n\ndef test_hub_a():\n"
+              "    sys._stray_error = True\n")
+
+
+def _tree(run) -> str:
+    return run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD^{tree}")
+
+
+def _measure_near(run, pre: str, cmd: str = CMD) -> dict:
+    return asyncio.run(run.leerie._measure_axes(
+        str(run.staging), {"tests": cmd}, run.st, run.caps,
+        log_path=run.run_dir / "logs" / "m.log", verbosity="quiet",
+        label_prefix="near", log_prefix="near", failing_ids_axes={"tests"},
+        carry=True, near_of=pre))["tests"]
+
+
+def test_a_red_no_case_records_is_not_carried_away(leerie, tmp_path,
+                                                   monkeypatch):
+    """The whole run is red twice over: a failing case the report names, and
+    an error from test_hub_a it does not. Fixing the first used to narrow to
+    that file alone, green on a tree whose whole command is red."""
+    run = Run(leerie, tmp_path, monkeypatch, test_other_ok="False")
+    run.commit(conftest_DOT_py=STRAY_CONFTEST,
+               tests__test_hub_a_DOT_py=STRAY_TEST)
+    first = run.measure()
+    assert first["passed"] is False
+    assert list(first["failing_id_files"].values()) == ["tests/test_other.py"]
+    assert run.ledger() == {_tree(run): {**dict.fromkeys(ALL),
+                                         "tests/test_other.py": False}}
+    run.commit(tests__test_other_DOT_py=_test_file("other", "other"))
+    res = run.measure()
+    assert run.ran_whole(), run.runs[-1]
+    assert "carried" not in res
+    assert res["passed"] is False and res["failing_ids"] == []
+
+
+def test_a_red_run_that_stopped_early_lists_no_whole(run):
+    """`-x` reports only the files up to the first failure. Carried passes
+    used to make that list the suite: test_zz was never run again."""
+    stops = CMD.replace("pytest ", "pytest -x ", 1)
+    run.commit(tests__test_kk_DOT_py=_test_file("leaf", "kk", "False"),
+               tests__test_zz_DOT_py=_test_file("other", "zz", "False"))
+    assert _measure_cmd(run, stops)["passed"] is False
+    assert "tests/test_zz.py" not in run.ledger()[_tree(run)]
+    run.commit(tests__test_kk_DOT_py=_test_file("leaf", "kk"))
+    why: dict = {}
+    assert asyncio.run(run.leerie._carried_selection(
+        run.st, str(run.staging), _tree(run), stops, None, [],
+        log_prefix="x", why=why)) is None
+    assert why == {"reason": "no earlier run exited clean, so none left a pass"}
+    res = _measure_cmd(run, stops)
+    assert "carried" not in res
+    assert res["passed"] is False
+    assert list(res["failing_id_files"].values()) == ["tests/test_zz.py"]
+
+
+def test_a_new_test_a_red_narrowed_run_never_reached_still_runs(run):
+    """The scoped runner stops at test_aa, so no report names test_zz. It is
+    new since the clean start, though not since the red tree measured last."""
+    config = run.st.repo_root / ".leerie" / "config.toml"
+    config.write_text(config.read_text().replace(
+        SCOPED, SCOPED.replace("pytest ", "pytest -x ", 1)))
+    run.measure()
+    run.commit(tests__test_aa_DOT_py=_test_file("leaf", "aa", "False"),
+               tests__test_zz_DOT_py=_test_file("other", "zz", "False"))
+    assert run.measure()["passed"] is False
+    assert run.ran_files() == {"tests/test_aa.py", "tests/test_zz.py"}
+    assert run.ledger()[_tree(run)] == {"tests/test_aa.py": False}
+    run.commit(tests__test_aa_DOT_py=_test_file("leaf", "aa"))
+    res = run.measure()
+    assert run.ran_files() == {"tests/test_aa.py", "tests/test_zz.py"}
+    assert list(res["failing_id_files"].values()) == ["tests/test_zz.py"]
+
+
+def _red_round_then_its_fix(run) -> str:
+    """Clean, then a round adding one passing and one failing test, then the
+    failing one fixed. Returns the red round's commit."""
+    run.measure()
+    run.commit(tests__test_ok_DOT_py=_test_file("other", "ok"),
+               tests__test_bad_DOT_py=_test_file("leaf", "bad", "False"))
+    assert run.measure()["passed"] is False
+    assert run.ledger()[_tree(run)] == {"tests/test_ok.py": None,
+                                        "tests/test_bad.py": False}
+    red = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD")
+    run.commit(tests__test_bad_DOT_py=_test_file("leaf", "bad"))
+    return red
+
+
+def test_a_file_a_red_run_listed_runs_again_beside_the_clean_passes(run):
+    _red_round_then_its_fix(run)
+    res = run.measure()
+    assert run.ran_files() == {"tests/test_ok.py", "tests/test_bad.py"}
+    assert res["passed"] is True and res["carried"]["files"] == len(ALL)
+
+
+def test_a_red_runs_silence_hides_no_earlier_clean_pass(run):
+    """The red round ran the hub's tests and said nothing of them. The hub put
+    back reaches them from that tree, so the clean start's passes answer."""
+    run.measure()
+    start = _tree(run)
+    run.commit(hub_DOT_py="H = 2\n", leaf_DOT_py="L = 2\n")
+    assert run.measure()["passed"] is False
+    assert run.ledger()[_tree(run)] == {"tests/test_hub_a.py": None,
+                                        "tests/test_hub_b.py": None,
+                                        "tests/test_leaf.py": False}
+    run.commit(hub_DOT_py="H = 1\n", leaf_DOT_py="L = 1\n# fixed\n")
+    res = run.measure()
+    assert run.ran_files() == {"tests/test_leaf.py"}
+    assert res["carried"] == {"files": 3, "ran": 1, "from_trees": {start: 3}}
+
+
+def test_a_file_a_red_run_listed_is_not_lost_behind_a_near_stage(run):
+    """The clean near stage is then the newest tree holding a pass, and the
+    file is not new since it: only its name in the ledger says it is to run."""
+    red = _red_round_then_its_fix(run)
+    near = _measure_near(run, red)
+    assert near["passed"] is True and near["near_stage"]["files"] == 1
+    n = len(run.runs)
+    res = run.measure()
+    assert len(run.runs) == n + 1
+    assert run.ran_files() == {"tests/test_ok.py"}
+    assert res["passed"] is True
+    assert res["carried"]["files"] == len(ALL) + 1
+
+
+def test_a_red_base_still_takes_a_near_stage(leerie, tmp_path, monkeypatch):
+    """The files a red run lists are still the command's, and only the failing
+    one is near for having failed."""
+    run = Run(leerie, tmp_path, monkeypatch, test_other_ok="False")
+    run.measure()
+    pre = run_git_cwd_first_stdout(run.staging, "rev-parse", "HEAD")
+    run.commit(leaf_DOT_py="L = 1\n# touched\n")
+    near = _measure_near(run, pre)
+    assert near["near_stage"] == {"files": 2, "of": len(ALL)}
+    assert run.ran_files() == {"tests/test_leaf.py", "tests/test_other.py"}
+
+
+@pytest.mark.parametrize("passed,statuses,want", [
+    (True, {"a": "passed", "b": "skipped"}, {"a": True, "b": True}),
+    (False, {"a": "passed", "b": "failed"}, {"a": None, "b": False}),
+    (False, {"a": "passed", "b": "load_error"}, {"a": None, "b": False}),
+    (False, {"a": "passed"}, {"a": None}),
+    # A failing case that names no file could be any file's.
+    (False, {"a": "passed", None: "failed"}, {"a": None}),
+    # An exit that denies a failure its own report records.
+    (True, {"a": "passed", "b": "failed"}, {"a": None, "b": False}),
+])
+def test_the_ledger_takes_a_pass_only_from_a_clean_run(leerie, passed,
+                                                       statuses, want):
+    class St:
+        data = {"test_ledger": {"t0": {"a": True}}}
+    cases = [{"id": f"{f} :: t", "file": f, "status": s}
+             for f, s in statuses.items()]
+    failing = [c["id"] for c in cases if c["status"] != "passed"]
+    leerie._ledger_record(St, "t1", {"passed": passed, "failing_ids": failing},
+                          cases, None)
+    assert St.data["test_ledger"] == {"t0": {"a": True}, "t1": want}
 
 
 def test_an_unreadable_measured_tree_measures_whole(run):
