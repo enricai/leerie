@@ -507,7 +507,7 @@ def _vote_set(tmp_path):
 
 
 def test_a_vote_rerun_the_budget_cut_is_not_a_run_and_never_a_pass(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """A vote rerun runs under the budget it is given; one the budget cuts
     short is not a run — and never evidence the failure went away. The
     first run failed and no rerun finished to say otherwise: the file stays
@@ -535,7 +535,7 @@ def test_a_vote_rerun_the_budget_cut_is_not_a_run_and_never_a_pass(
                   confirm_budget_sec=0.3, acceptance_intermittent_repeats=0),
         wt, [s_], "t"))
     # Still bounded by the budget: the wall bound did not move.
-    assert len(confirm_timeouts) == 1 and 0 < confirm_timeouts[0] <= 0.3
+    assert confirm_timeouts == [pytest.approx(0.3)]
     assert res["failing_files"] == [REL] and res["passed"] is False
     assert res["unmeasured"] is False
     assert res.get("budget_short_files") == [REL]
@@ -545,7 +545,7 @@ def test_a_vote_rerun_the_budget_cut_is_not_a_run_and_never_a_pass(
 
 
 def test_an_always_failing_set_slower_than_its_reruns_is_unconverged(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """The review's driver (round 5 H1): each run costs 0.4 s and fails
     deterministically on a non-held case (an assertion, no resource
     signature); budget 1.0 s, k = 3, so two reruns finish and the third is
@@ -586,7 +586,7 @@ def test_an_always_failing_set_slower_than_its_reruns_is_unconverged(
 
 
 def test_a_budget_short_vote_that_saw_a_pass_stays_resource_affected(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """Control: a rerun that finished and PASSED the file is evidence,
     budget or not — the shortfall does not confirm it."""
     st = leerie.State(tmp_path / "state", "r")
@@ -636,7 +636,7 @@ def test_a_cut_reruns_finished_file_that_passed_refutes_it(leerie):
 
 
 def test_a_vote_file_seen_failing_only_by_a_timeout_is_unsettled_not_failing(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """Review round 6, unproven suspicion, driven: a vote file whose first
     run timed out (a resource signature, not an assertion) and whose every
     rerun the budget cut was confirmed failing on that timeout alone
@@ -669,8 +669,8 @@ def test_a_vote_file_seen_failing_only_by_a_timeout_is_unsettled_not_failing(
     assert _outcome(leerie, st, [s_], res) == "unconverged"
 
 
-def test_a_timeout_only_vote_file_is_named_in_the_pr(leerie, tmp_path,
-                                                     monkeypatch):
+def test_a_timeout_only_vote_file_is_named_in_the_pr(
+        leerie, tmp_path, monkeypatch, model_time):
     """Review round 7, M3, driven (`held_out_unsettled_pr_silent.patch`):
     after the round-6 fix above, the same file, every rerun cut, left its
     set unmeasured, the run `done`, and the PR's end-state section empty —

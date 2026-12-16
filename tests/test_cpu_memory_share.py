@@ -19,6 +19,7 @@ import sys
 import pytest
 
 from tests.conftest import _run
+from tests.model_time import HANG_SEC
 
 CPUS = sorted(os.sched_getaffinity(0))
 needs_two_cpus = pytest.mark.skipif(
@@ -54,7 +55,7 @@ def _contained(leerie, tmp_path, out, memory_max_bytes):
     return _run(leerie._run_contained(
         _affinity_writer(out), grants=leerie.WorkerGrants(("/",), ()),
         cwd=str(tmp_path), name="exec-t1-1", run_id="abcdef123456",
-        memory_max_bytes=memory_max_bytes, pids_max=64, timeout=30,
+        memory_max_bytes=memory_max_bytes, pids_max=64, timeout=HANG_SEC,
         log_path=tmp_path / "log", label="x"))
 
 

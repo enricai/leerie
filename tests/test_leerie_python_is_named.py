@@ -30,6 +30,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
+
 REPO = Path(__file__).resolve().parent.parent
 ENTRY = REPO / "scripts" / "container-entry.sh"
 COLLECT = REPO / "scripts" / "remote" / "collect-subtrees.sh"
@@ -132,7 +134,7 @@ def _rendered_launch_wrapper() -> str:
               "printf 'child_env = dict(os.environ)\\n'\n"
               "_render_launch_suffix\n")
     return subprocess.run(["/bin/bash", "-c", script], check=True,
-                          capture_output=True, text=True, timeout=30).stdout
+                          capture_output=True, text=True, timeout=HANG_SEC).stdout
 
 
 def _leerie_python_sources() -> list[Path]:

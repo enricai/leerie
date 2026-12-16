@@ -2188,8 +2188,8 @@ def test_write_or_skip_lets_budget_exhaustion_stop_the_run(
 
 
 @pytest.mark.covers("cap:max_total_workers")
-def test_budget_exhaustion_cancels_the_other_writers(leerie, tmp_path,
-                                                    monkeypatch):
+def test_budget_exhaustion_cancels_the_other_writers(
+        leerie, tmp_path, monkeypatch, model_time):
     """`_gather_or_cancel`, not `asyncio.gather`: once one writer stops the
     run, the others must not keep spending workers in the background."""
     repo, head = _repo(tmp_path)

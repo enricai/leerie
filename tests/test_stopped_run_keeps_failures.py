@@ -32,19 +32,20 @@ import pytest
 
 from tests.conftest import needs_landlock, run_git_out as _git
 from tests.conftest import skip_without_landlock
+from tests.model_time import HANG_SEC
 
 REPO = Path(__file__).resolve().parent.parent
 # The measured command is a real pytest; HOME is re-rooted under
 # measurement, so its import path is named.
 PYTEST = (f"env PYTHONPATH={os.path.dirname(os.path.dirname(pytest.__file__))}"
           f" {sys.executable} -m pytest -q -p no:cacheprovider tests")
-BUDGET = 8
+BUDGET = 4321          # a length only the measurements these tests stop have
 RUN_ID = "fix-001-abcdef"
 
 # Collected in this order, serially: two files finish (one failure each,
-# one pass), then the slow file is in flight when the budget runs out —
-# while the flag `SLOW_FLAG` names exists (`_slow`): the base-health run
-# sees it, and nothing after it does.
+# one pass), then the slow file says in the flag `SLOW_FLAG` names that it
+# runs, and the budget runs out (`_slow`): the base-health run sees the
+# flag, and nothing after it does.
 BASE_FILES = {
     "tests/test_a.py": "def test_a_fails():\n    assert 0\n\n"
                        "def test_a_passes():\n    assert 1\n",
@@ -53,9 +54,10 @@ BASE_FILES = {
                        "    assert open('data.txt').read() == 'ok'\n",
     "tests/test_z_slow.py": "import os, time\n\n"
                             "def test_slow():\n"
-                            "    if os.path.exists(os.environ.get("
-                            "'SLOW_FLAG', '/nonexistent')):\n"
-                            "        time.sleep(300)\n",
+                            "    flag = os.environ.get('SLOW_FLAG', '')\n"
+                            "    if os.path.exists(flag):\n"
+                            "        open(flag, 'w').write('running')\n"
+                            "        time.sleep(600)\n",
     "data.txt": "ok",
     # Its own rootdir, wherever the test's temp directory lies.
     "pytest.ini": "[pytest]\n",
@@ -95,6 +97,18 @@ def _slow(tmp_path, monkeypatch):
     flag = tmp_path / "slow.flag"
     flag.write_text("")
     monkeypatch.setenv("SLOW_FLAG", str(flag))
+    real = asyncio.wait_for
+
+    async def wait_for(aw, timeout=None):
+        """The budget runs out once the slow file is running, however long
+        the host took to get there."""
+        if timeout != BUDGET:
+            return await real(aw, timeout)
+        work = asyncio.ensure_future(aw)
+        while not work.done() and not (flag.exists() and flag.read_text()):
+            await asyncio.sleep(0.05)
+        return await real(work, 0)
+    monkeypatch.setattr(asyncio, "wait_for", wait_for)
     return flag
 
 
@@ -149,7 +163,9 @@ def _world(leerie, tmp_path, cmd: str, files: dict[str, str],
     return st, staging, run_dir
 
 
-def _baseline(leerie, st, run_dir, caps) -> dict:
+def _baseline(leerie, st, run_dir, caps, monkeypatch) -> dict:
+    # A run its interrupt does not end outlives the test's hang bound.
+    monkeypatch.setattr(leerie, "_INTERRUPT_GRACE_SEC", 10 * HANG_SEC)
     t0 = time.monotonic()
     asyncio.run(leerie._capture_conformance_baseline(run_dir, st, caps))
     took = time.monotonic() - t0
@@ -165,16 +181,15 @@ def _assert_stopped(rec: dict) -> None:
 
 
 def test_a_stopped_pytest_base_keeps_the_failures_it_finished(
-        leerie, tmp_path, _slow):
+        leerie, tmp_path, _slow, monkeypatch):
     st, staging, run_dir = _world(leerie, tmp_path, PYTEST, BASE_FILES)
-    rec = _baseline(leerie, st, run_dir, _caps(leerie))
+    rec = _baseline(leerie, st, run_dir, _caps(leerie), monkeypatch)
     _assert_stopped(rec)
     # (a) exactly the two failures the runner finished; the slow case it was
     # running when interrupted is no failure.
     assert rec["stopped_failing_ids"] == [A_FAILS, B_FAILS]
-    # The interrupt ended it, not the teardown's grace: well inside the
-    # interrupt grace after the budget.
-    assert rec["_took"] < BUDGET + 20
+    # The interrupt ended it, not the teardown (`_baseline`'s grace).
+    assert rec["_took"] < HANG_SEC
     # The base's own failing IDs stay unknown: a stopped run is no list of
     # every failing case.
     assert st.data["baseline_failing_ids"] is None
@@ -185,7 +200,7 @@ def test_a_stopped_pytest_base_keeps_the_failures_it_finished(
 
 
 def test_the_diff_takes_the_stopped_base_as_the_base_side(leerie, tmp_path,
-                                                         _slow):
+                                                         _slow, monkeypatch):
     """The base side of the failing-test-ID diff: a final failure the stopped
     base run failed too is the base's, not a candidate; one it did not
     record failing stays a candidate, its file measured on the base first
@@ -193,7 +208,7 @@ def test_the_diff_takes_the_stopped_base_as_the_base_side(leerie, tmp_path,
     one*)."""
     st, staging, run_dir = _world(leerie, tmp_path, PYTEST, BASE_FILES)
     caps = _caps(leerie)
-    rec = _baseline(leerie, st, run_dir, caps)
+    rec = _baseline(leerie, st, run_dir, caps, monkeypatch)
     assert rec["stopped_failing_ids"] == [A_FAILS, B_FAILS]
     _slow.unlink()
     # The run's change breaks test_c.
@@ -240,6 +255,7 @@ process.on('SIGINT', () => {
   process.exit(130);
 });
 console.log('running tests/c.test.js');
+fs.writeFileSync(process.env.SLOW_FLAG, 'running');
 setInterval(() => {}, 1000);
 """
 JS_FILES = {"tests/a.test.js": "", "tests/b.test.js": "",
@@ -249,19 +265,19 @@ JS_FILES = {"tests/a.test.js": "", "tests/b.test.js": "",
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 @pytest.mark.parametrize("writes", [True, False])
 def test_a_stopped_js_runner_keeps_what_its_report_holds(
-        leerie, tmp_path, writes):
+        leerie, tmp_path, _slow, writes, monkeypatch):
     files = {**JS_FILES, "node_modules/.bin/jest":
              FAKE_JEST % ("true" if writes else "false")}
     st, staging, run_dir = _world(leerie, tmp_path, "node_modules/.bin/jest",
                                   files, executable=("node_modules/.bin/jest",))
-    rec = _baseline(leerie, st, run_dir, _caps(leerie))
+    rec = _baseline(leerie, st, run_dir, _caps(leerie), monkeypatch)
     _assert_stopped(rec)
     if writes:
         assert rec["stopped_failing_ids"] == ["tests/a.test.js :: a fails"]
     else:
         # A runner that leaves no report keeps nothing, as before.
         assert "stopped_failing_ids" not in rec
-    assert rec["_took"] < BUDGET + 20
+    assert rec["_took"] < HANG_SEC
     assert leerie._CASE_RECORD == {}
 
 
@@ -293,17 +309,17 @@ def test_the_shim_lets_the_command_take_the_interrupt(tmp_path):
     the shim took SIGINT as a stop and SIGTERMed the command mid-trap."""
     out = tmp_path / "out"
     script = (f"trap 'sleep 0.5; echo report > {out}; exit 3' INT; "
-              "sleep 60 & wait")
+              "echo ready; sleep 600 & wait")
     p = subprocess.Popen(
         [sys.executable, str(REPO / "scripts" / "landlock_exec.py"),
          "--rw", str(tmp_path), "--rw", "/dev/null", "--ro", "/",
          "--", "bash", "-c", script],
-        start_new_session=True, stdout=subprocess.DEVNULL,
+        start_new_session=True, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE)
-    time.sleep(1.5)
+    assert p.stdout.readline() == b"ready\n"
     os.killpg(p.pid, signal.SIGINT)
     try:
-        rc = p.wait(20)
+        rc = p.wait(HANG_SEC)
     finally:
         if p.poll() is None:
             os.killpg(p.pid, signal.SIGKILL)

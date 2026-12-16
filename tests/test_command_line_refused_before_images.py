@@ -12,7 +12,6 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -41,21 +40,17 @@ _IMAGE_STEP = (" build ", " save ", " load ", " pull ", " image ", " run ")
 def test_a_refused_command_line_runs_no_image_step(tmp_path, argv, message):
     """The real launcher, against a stub `nerdctl`: the line ends with the
     parser's own message and status 2, and no nerdctl command that builds,
-    copies, inspects or runs an image ran; it takes no longer than the
-    launch's host checks (well under the image steps' minutes). Falsified
-    live (2026-11-03): the check removed from the launcher (status 0: the
-    stub's container "ran" and the image steps were called)."""
+    copies, inspects or runs an image ran. Falsified live (2026-11-03): the
+    check removed from the launcher (status 0: the stub's container "ran" and
+    the image steps were called)."""
     w = make_world(tmp_path)
-    t = time.monotonic()
     rc, out = run_to_end(w, argv)
-    elapsed = time.monotonic() - t
     assert rc == 2, out
     assert message in out, out
     assert out.count("unrecognized arguments") <= 1, out
     assert not [c for c in _calls(w) if any(s in f" {c} " for s in _IMAGE_STEP)], \
         _calls(w)
     assert run_argv(w) == []
-    assert elapsed < 30, elapsed
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
@@ -96,8 +91,7 @@ def test_the_check_is_the_orchestrators_own_parser():
 def test_the_check_reads_no_state_and_starts_nothing(tmp_path):
     """`python3 -I -S` on the checkout's module, as the launcher runs it,
     in an empty directory with an empty HOME: the parse-only path opens no
-    file under them and spawns no process, and answers within a few
-    seconds."""
+    file under them and spawns no process."""
     home = tmp_path / "home"
     home.mkdir()
     code = (
@@ -108,7 +102,6 @@ def test_the_check_reads_no_state_and_starts_nothing(tmp_path):
         "def no(*a, **k): raise AssertionError('spawned')\n"
         "subprocess.Popen = no; os.fork = no\n"
         "sys.exit(m.check_command_line(sys.argv[2:]))\n")
-    t = time.monotonic()
     r = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code,
                         str(REPO_ROOT / "orchestrator" / "leerie.py"),
                         "promptresume", RUN_ID], cwd=tmp_path,
@@ -117,7 +110,6 @@ def test_the_check_reads_no_state_and_starts_nothing(tmp_path):
     assert r.returncode == 2, r.stderr
     assert r.stderr.rstrip().endswith(
         f"leerie: error: unrecognized arguments: {RUN_ID}"), r.stderr
-    assert time.monotonic() - t < 5
     assert list(tmp_path.iterdir()) == [home] and not list(home.iterdir())
 
 

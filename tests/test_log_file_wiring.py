@@ -32,6 +32,7 @@ from tests.log_file_extract_helpers import (
     extract_reap_tail as _extract_reap_tail,
     extract_setup_block as _extract_setup_block,
 )
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -129,7 +130,7 @@ def _run(
     # and how subprocess.run always invokes children.
     return subprocess.run(
         ["bash", str(script)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=env,
     )
 
@@ -207,7 +208,7 @@ def test_falsified_by_reverting_the_tee_wiring(tmp_path, monkeypatch):
     )
     result = subprocess.run(
         ["bash", str(script)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=os.environ.copy(),
     )
     assert result.returncode == 0, result.stderr
@@ -281,7 +282,7 @@ def test_interactive_tty_path_falls_back_when_script_unavailable(tmp_path, monke
     env["PATH"] = str(bin_dir)
     result = subprocess.run(
         [bash_path, str(script_path)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=env,
     )
     assert result.returncode == 0, result.stderr
@@ -366,7 +367,7 @@ def test_darwin_script_path_reports_real_container_exit_code(tmp_path):
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     result = subprocess.run(
         ["bash", str(script_path)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=env,
     )
     assert result.returncode == 0, result.stderr
@@ -406,7 +407,7 @@ def test_darwin_script_path_reports_success_exit_code(tmp_path):
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
     result = subprocess.run(
         ["bash", str(script_path)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=env,
     )
     assert result.returncode == 0, result.stderr

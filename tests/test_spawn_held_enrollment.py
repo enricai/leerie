@@ -17,6 +17,7 @@ import sys
 import time
 
 from tests.conftest import _run
+from tests.model_time import HANG_SEC
 from tests.source_calls import call_at, call_offsets
 
 
@@ -99,7 +100,7 @@ def test_gate_refuses_anything_but_the_release_byte(leerie, tmp_path):
     proc = subprocess.Popen(argv, pass_fds=(r,))
     os.close(r)
     leerie._release_spawn_gate(w, run=False)
-    assert proc.wait(timeout=10) == leerie._SPAWN_GATE_REFUSED_RC
+    assert proc.wait(timeout=HANG_SEC) == leerie._SPAWN_GATE_REFUSED_RC
     assert not marker.exists()
 
 
@@ -109,7 +110,7 @@ def test_gate_reports_a_missing_executable(leerie, tmp_path):
     proc = subprocess.Popen(argv, pass_fds=(r,), stderr=subprocess.PIPE)
     os.close(r)
     leerie._release_spawn_gate(w)
-    _, err = proc.communicate(timeout=10)
+    _, err = proc.communicate(timeout=HANG_SEC)
     assert proc.returncode == 127
     assert b"leerie-no-such-binary-xyz" in err
 
@@ -312,7 +313,7 @@ def test_run_contained_measures_and_destroys(leerie, tmp_path, monkeypatch):
     out = _run(leerie._run_contained(
         [sys.executable, "-c", "import time; time.sleep(1.3)"], grants=leerie.WorkerGrants(("/",), ()),
         cwd=str(tmp_path), name="measure-build", run_id="abcdef123456zz",
-        memory_max_bytes=0, pids_max=0, timeout=30,
+        memory_max_bytes=0, pids_max=0, timeout=HANG_SEC,
         log_path=tmp_path / "log", label="m", measure=True))
     assert out["rc"] == 0 and out["contained"]
     assert out["peak"] == {"memory_bytes": 123456, "pids": 7}
@@ -331,7 +332,7 @@ def test_run_contained_reports_cgroup_kills(leerie, tmp_path, monkeypatch):
     out = _run(leerie._run_contained(
         [sys.executable, "-c", "import sys; sys.exit(137)"], grants=leerie.WorkerGrants(("/",), ()),
         cwd=str(tmp_path), name="exec-t1-1", run_id=None,
-        memory_max_bytes=1 << 30, pids_max=64, timeout=30,
+        memory_max_bytes=1 << 30, pids_max=64, timeout=HANG_SEC,
         log_path=tmp_path / "log", label="x"))
     assert out["rc"] == 137
     assert out["oom_kill"] == 1 and out["pids_denied"] == 5
@@ -347,7 +348,7 @@ def test_run_contained_runs_uncontained_when_containment_is_off(
     out = _run(leerie._run_contained(
         [sys.executable, "-c", "print('hi')"], grants=leerie.WorkerGrants(("/",), ()), cwd=str(tmp_path),
         name="exec-t1-1", run_id=None, memory_max_bytes=1, pids_max=1,
-        timeout=30, log_path=tmp_path / "log", label="x"))
+        timeout=HANG_SEC, log_path=tmp_path / "log", label="x"))
     assert out["rc"] == 0 and not out["contained"] and enrolled == []
     assert "hi" in out["tail"]
 

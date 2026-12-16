@@ -22,11 +22,10 @@ import pytest
 
 from tests.launcher_argv_extract import launch_helpers_span, launch_stage_span
 from tests.launcher_stub_run import launch, make_world, marked_pids, reap
+from tests.model_time import HANG_SEC
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
-
-EOF_CEILING_S = 15.0
 
 
 def test_the_output_pipe_closes_when_the_launcher_exits(tmp_path: Path):
@@ -39,15 +38,13 @@ def test_the_output_pipe_closes_when_the_launcher_exits(tmp_path: Path):
                                   daemon=True)
         reader.start()
         rc = proc.wait(timeout=120)
-        exited = time.monotonic()
-        reader.join(timeout=EOF_CEILING_S)
+        reader.join(timeout=HANG_SEC)
         held = reader.is_alive()
         left = marked_pids(w["mark"])
         assert rc == 0, out
         assert not held, (
             f"the launcher exited but its stdout stayed open for over "
-            f"{EOF_CEILING_S}s; still holding it: {left}")
-        assert time.monotonic() - exited < EOF_CEILING_S
+            f"{HANG_SEC}s; still holding it: {left}")
         # Substance: the run really reached the container, so the keepalive
         # really was started (it is created before staging).
         assert (w["world"] / "run.argv").exists()
@@ -77,7 +74,7 @@ def test_the_keepalive_ends_its_sleep_when_stopped(tmp_path: Path):
                                 "LEERIE_TEST_MARK": mark})
         assert r.returncode == 0, r.stderr
         sleep_pid = int(r.stdout.split("SLEEP ")[1].split()[0])
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + HANG_SEC
         while sleep_pid in marked_pids(mark) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert sleep_pid not in marked_pids(mark), (

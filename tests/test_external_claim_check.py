@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import relocate_into_run_repo
+from tests.model_time import HANG_SEC
 from tests.test_oom_naming import env  # noqa: F401  (pytest fixture)
 
 
@@ -328,11 +329,11 @@ def test_network_probe_never_hangs(leerie, monkeypatch):
     """A probe that never answers is killed at the hard timeout and read as
     `unknown` (unverified), never as unreachable."""
     monkeypatch.setattr(leerie, "_NETWORK_PROBE_SCRIPT",
-                        "import time\ntime.sleep(60)\n")
+                        "import time\ntime.sleep(600)\n")
     monkeypatch.setattr(leerie, "_NETWORK_PROBE_HARD_SEC", 1.0)
     t0 = time.monotonic()
     assert asyncio.run(leerie._network_reach("127.0.0.1", 1)) == "unknown"
-    assert time.monotonic() - t0 < 10
+    assert time.monotonic() - t0 < HANG_SEC
 
 
 # --- grounding and consistency -----------------------------------------------

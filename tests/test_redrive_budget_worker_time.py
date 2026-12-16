@@ -8,14 +8,13 @@ runs the delivery re-drive's charged window had no worker running for 69–82%
 of it, and one stopped on its budget with fixable items open. These tests
 drive the real paths — `_invoke` (only the process boundary mocked), the
 wave-end re-drive round, `phase_execute`'s in-settle clock and a delivery
-re-drive group — with a slow measurement and a short worker, and assert the
-charged value.
+re-drive group — with a slow measurement and a short worker on the model clock
+(`tests/model_time.py`), and assert the charged value.
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import time
 
 from tests.test_delivery_redrive import World
 from tests.test_redrive_budget import _mock_st, _settle_script, patched  # noqa: F401
@@ -62,51 +61,49 @@ _RESULT = json.dumps({"type": "result", "subtype": "success", "num_turns": 1,
 
 
 def test_invoke_counts_its_process_never_its_wait_for_the_lock(
-        leerie, tmp_path, monkeypatch):
-    """A real `_invoke` that waits 1.0 s for the execution lock (a held-out
-    evaluation holds it) and whose process then runs 0.4 s is 0.4 s of
-    worker time on the scope's clock and on the root clock — not 1.4 s."""
+        leerie, tmp_path, monkeypatch, model_time):
+    """A real `_invoke` that waits 9 s for the execution lock (a held-out
+    evaluation holds it for 10, asked for 1 s in) and whose process then runs
+    4 s is 4 s of worker time on the scope's clock and on the root clock —
+    not 13 s."""
     cd = tmp_path / ".leerie"
     (cd / "logs").mkdir(parents=True)
     spawned: dict[str, float] = {}
 
     async def spawn(*cmd, **kw):
-        spawned["at"] = time.monotonic()
-        return _Proc([_RESULT], 0.4)
+        spawned["at"] = model_time.now
+        return _Proc([_RESULT], 4)
     monkeypatch.setattr("asyncio.create_subprocess_exec", spawn)
 
     async def main():
         async def evaluation():
             async with leerie._exec_lock().exclusive():
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(10)
         held = asyncio.ensure_future(evaluation())
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(1)
         root0 = leerie._worker_seconds()
-        t0 = time.monotonic()
+        t0 = model_time.now
         with leerie._worker_clock() as clock:
             out = await leerie._invoke(
                 ["claude", "-p", "x"], cwd=str(tmp_path), timeout=60,
                 sid="w1", leerie_dir=cd, verbosity="quiet",
                 grants=leerie.WorkerGrants(("/",), ()))
-        wall = time.monotonic() - t0
+        wall = model_time.now - t0
         waited = spawned["at"] - t0
         await held
         scoped = clock.seconds()
         root = leerie._worker_seconds() - root0
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(3)
         return out, scoped, root, wall, waited, clock.seconds()
     out, scoped, root, wall, waited, later = asyncio.run(main())
     assert out["structured_output"] == {"ok": True}
-    assert waited >= 0.9                     # it did wait for the lock
-    assert wall >= 1.3
-    # The process (plus its teardown under load), never the 1.0 s wait.
-    assert 0.4 <= scoped < 1.25
-    assert abs(root - scoped) < 0.05
+    assert (waited, wall) == (9, 13)         # it did wait for the lock
+    assert scoped == root == 4
     # The session ended with the process: nothing keeps ticking.
     assert later == scoped
 
 
-def test_overlapping_workers_count_once(leerie):
+def test_overlapping_workers_count_once(leerie, model_time):
     """Two workers of one window running at once charge their union."""
     async def worker(start: float, length: float):
         await asyncio.sleep(start)
@@ -115,19 +112,18 @@ def test_overlapping_workers_count_once(leerie):
 
     async def main():
         with leerie._worker_clock() as clock:
-            await asyncio.gather(worker(0.0, 0.5), worker(0.2, 0.5))
-            await asyncio.sleep(0.5)         # a measurement after them
+            await asyncio.gather(worker(0, 5), worker(2, 5))
+            await asyncio.sleep(5)           # a measurement after them
         return clock.seconds()
-    got = asyncio.run(main())
-    assert 0.7 <= got < 1.0                  # union 0.7, not 1.0 nor 1.7
+    assert asyncio.run(main()) == 7          # the union, not 10 nor 12
 
 
 def test_in_settle_redrive_is_charged_its_own_workers_only(
-        patched, monkeypatch, tmp_path):
+        patched, monkeypatch, tmp_path, model_time):
     """`phase_execute`'s settle of `a` opens its in-settle re-drive clock,
-    measures for 1.0 s and runs a 0.2 s worker, while its sibling `b` runs
-    a 0.8 s worker in the same window: the wave is charged `a`'s 0.2 s —
-    neither its 1.2 s of wall time nor `b`'s worker."""
+    measures for 10 s and runs a 2 s worker, while its sibling `b` runs
+    an 8 s worker in the same window: the wave is charged `a`'s 2 s —
+    neither its 12 s of wall time nor `b`'s worker."""
     leerie = patched
     st = _mock_st([["a", "b"]])
     calls = _settle_script(leerie, monkeypatch,
@@ -138,39 +134,39 @@ def test_in_settle_redrive_is_charged_its_own_workers_only(
                      redrive_note=None):
         if sid == "a":
             leerie._open_redrive_clock(st_, "a")
-            await asyncio.sleep(1.0)                 # measurement
+            await asyncio.sleep(10)                  # measurement
             with leerie._worker_session():
-                await asyncio.sleep(0.2)             # a's re-driven worker
+                await asyncio.sleep(2)               # a's re-driven worker
         else:
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(1)
             with leerie._worker_session():
-                await asyncio.sleep(0.8)             # the sibling's worker
+                await asyncio.sleep(8)               # the sibling's worker
         return await scripted(sid, leerie_dir, caps, st_, models, efforts,
                               redrive_note=redrive_note)
     monkeypatch.setattr(leerie, "_settle_subtask", settle)
     asyncio.run(leerie.phase_execute(tmp_path, st, dict(leerie.DEFAULT_CAPS),
                                      {}, {}))
     assert sorted(c[0] for c in calls) == ["a", "b"]
-    # a's worker only: wall time would be >= 1.2, the union with b 1.0.
-    assert 0.2 <= st.data["redrive_spent_sec"] < 0.9
+    # a's worker only: wall time would be 12, the union with b 10.
+    assert st.data["redrive_spent_sec"] == 2
 
 
 def test_delivery_redrive_group_is_charged_its_worker_not_its_measurements(
-        leerie, tmp_path, monkeypatch):
-    """A delivery re-drive group whose every set measurement takes 1.0 s and
-    whose implementer runs 0.2 s is charged the 0.2 s."""
+        leerie, tmp_path, monkeypatch, model_time):
+    """A delivery re-drive group whose every set measurement takes 10 s and
+    whose implementer runs 2 s is charged the 2 s."""
     w = World(leerie, tmp_path)
     w.install(monkeypatch)
     measure = leerie._evaluate_acceptance_sets
     implementer = leerie.claude_p
 
     async def slow_measure(*a, **k):
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(10)
         return await measure(*a, **k)
 
     async def session(**kw):
         with leerie._worker_session():
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(2)
             return await implementer(**kw)
     monkeypatch.setattr(leerie, "_evaluate_acceptance_sets", slow_measure)
     monkeypatch.setattr(leerie, "claude_p", session)
@@ -179,5 +175,5 @@ def test_delivery_redrive_group_is_charged_its_worker_not_its_measurements(
     rec = w.st.data["delivery_redrive"]
     assert rec["done"] and len(w.calls) == 1
     assert w.st.data["acceptance"]["gate"]["final"][0]["passed"]
-    # The worker only: the group's measurements alone take >= 1.0 s.
-    assert 0.2 <= w.st.data["redrive_spent_sec"] < 1.0
+    # The worker only: the group's measurements alone take >= 10 s.
+    assert w.st.data["redrive_spent_sec"] == 2

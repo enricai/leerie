@@ -29,6 +29,7 @@ import pytest
 
 from tests.conftest import HAS_JQ
 from tests.launcher_stub_run import launch, make_world, reap
+from tests.model_time import HANG_SEC
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -76,7 +77,7 @@ def _start(w: dict, env: dict) -> tuple[subprocess.Popen, Path]:
     return p, log
 
 
-def _init_pid(w: dict, timeout: float = 30.0) -> int:
+def _init_pid(w: dict, timeout: float = HANG_SEC) -> int:
     f = w["world"] / "container.pid"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -155,7 +156,7 @@ def test_a_run_that_has_not_ended_is_waited_on(tmp_path: Path,
         assert _alive(init) == (run_seconds == "300")
         assert "finishing from the run directory" not in log.read_text()
         p.send_signal(signal.SIGTERM)
-        assert p.wait(timeout=45) == 143, log.read_text()
+        assert p.wait(timeout=HANG_SEC) == 143, log.read_text()
     finally:
         reap(w["mark"])
 

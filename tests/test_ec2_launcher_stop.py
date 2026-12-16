@@ -41,6 +41,7 @@ import subprocess
 from pathlib import Path
 
 from tests.ec2_stub import build_ec2_launcher_env, _stub_aws, read_state, seed_running_instance, write_ec2_sidecar
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -51,7 +52,7 @@ RUN_ID = "ec2-run-0001"
 def _run(tmp_path: Path, args: list[str], env: dict) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(LAUNCHER)] + args,
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
 
 

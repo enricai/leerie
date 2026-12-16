@@ -34,6 +34,7 @@ import unittest.mock as mock
 
 import pytest
 from tests.conftest import fake_run_dir, fake_state_root
+from tests.model_time import HANG_SEC
 
 
 @pytest.fixture(autouse=True)
@@ -306,7 +307,7 @@ def test_live_cli_accepts_append_system_prompt_file():
         f.flush()
         r = subprocess.run(
             ["claude", "-p", "--append-system-prompt-file", f.name],
-            input="", capture_output=True, text=True, timeout=15,
+            input="", capture_output=True, text=True, timeout=HANG_SEC,
             check=False,
         )
     assert "unknown option" not in (r.stderr or "")

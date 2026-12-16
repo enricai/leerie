@@ -15,10 +15,13 @@ Coverage:
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import time
 from pathlib import Path
+
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB_SH = REPO_ROOT / "scripts" / "remote" / "lib.sh"
@@ -49,7 +52,7 @@ def _setup_fake_work(tmp_path: Path, run_id: str, *, pid: int | None = None,
 
 def _run_wrapper(tmp_path: Path, script: str, run_id: str,
                  env_extra: dict | None = None,
-                 timeout: float = 10.0) -> subprocess.CompletedProcess:
+                 timeout: float = HANG_SEC) -> subprocess.CompletedProcess:
     """Run the wrapper with run_id as $1. The wrapper hard-codes
     /work/... so we use a `sed` rewrite to point at $tmp_path/work for
     the test.
@@ -72,7 +75,7 @@ def _run_wrapper(tmp_path: Path, script: str, run_id: str,
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
-        stdout, stderr = proc.communicate(timeout=5)
+        stdout, stderr = proc.communicate(timeout=HANG_SEC)
         raise
     return subprocess.CompletedProcess(proc.args, proc.returncode,
                                        stdout, stderr)
@@ -148,7 +151,7 @@ def test_watcher_keeps_watching_when_proc_scan_finds_live(tmp_path):
 
     fake_orch_path = str(tmp_path / "orchestrator" / "leerie.py")
     sleeper = subprocess.Popen(
-        ["python3", "-c", "import time; time.sleep(30)",
+        ["python3", "-c", "import time; time.sleep(600)",
          fake_orch_path, "--run-id", run_id],
     )
     proc = None
@@ -173,16 +176,16 @@ def test_watcher_keeps_watching_when_proc_scan_finds_live(tmp_path):
         # Now kill the sleeper. Wait long enough for the watcher to
         # poll (2 s) and observe the disappearance.
         sleeper.terminate()
-        sleeper.wait(timeout=5)
+        sleeper.wait(timeout=HANG_SEC)
         try:
-            stdout, stderr = proc.communicate(timeout=10)
+            stdout, stderr = proc.communicate(timeout=HANG_SEC)
         except subprocess.TimeoutExpired:
             # Kill the entire process group — bash's background
             # `(tail -F ...) &` child inherits the test's pipes and
             # keeps them open after bash dies, so proc.kill() alone
             # would leave communicate() blocked on EOF forever.
             os.killpg(proc.pid, signal.SIGKILL)
-            stdout, stderr = proc.communicate(timeout=5)
+            stdout, stderr = proc.communicate(timeout=HANG_SEC)
             raise AssertionError(
                 f"watcher hung after live process died; stderr: {stderr!r}"
             )
@@ -191,7 +194,7 @@ def test_watcher_keeps_watching_when_proc_scan_finds_live(tmp_path):
     finally:
         if proc is not None and proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=5)
+            proc.wait(timeout=HANG_SEC)
         if sleeper.poll() is None:
             sleeper.terminate()
             try:
@@ -204,52 +207,32 @@ def test_watcher_keeps_watching_when_proc_scan_finds_live(tmp_path):
 # ----- liveness-scan cost (regression) --------------------------------------
 
 def test_liveness_scan_does_not_fork_per_process(tmp_path):
-    """`_orch_is_alive` must prefilter with ONE grep, not fork `tr` per
-    /proc entry.
+    """One `_orch_is_alive` scan is ONE grep over /proc and a `tr` for each
+    process it names, never a fork per /proc entry.
 
     The per-process form cost 11.8s at 789 processes (measured: sys 9.0s,
     almost entirely fork overhead) and the watcher re-runs it every 2 seconds
     — so the "orchestrator exited" banner the host greps for was delayed by a
     full scan, and the four functional tests above timed out on any host with
     a few hundred processes. They passed on an idle machine, which is why this
-    was mistaken for a flaky-environment problem across several review passes.
-
-    Source-coupled deliberately: the functional tests only expose the
-    regression under real load, so on an idle CI box they would pass against
-    the slow form. This assertion holds regardless of load.
+    was mistaken for a flaky-environment problem across several review passes:
+    so what the scan starts is counted, not timed.
     """
     script = _render(tmp_path)
-    assert 'grep -la "orchestrator/leerie.py" /proc/[0-9]*/cmdline' in script, (
-        "the /proc scan must prefilter with a single grep")
-    assert "for _cmd in /proc/[0-9]*/cmdline" not in script, (
-        "iterating the raw glob reintroduces one fork per process")
-
-
-def test_liveness_scan_completes_promptly(tmp_path):
-    """Functional companion: one scan against the real /proc must be fast.
-
-    Bound is generous (3s) so it cannot flake on a slow-but-correct host,
-    while the fork-per-entry form exceeds it on any machine with more than a
-    couple hundred processes — the condition under which the regression
-    actually bites.
-    """
-    import time
-
-    script = _render(tmp_path)
-    # Extract just the function and call it once with a run-id that matches
-    # nothing, forcing a full scan rather than an early return.
+    # Extract just the function and call it once, with a grep that names no
+    # process: whatever else the scan starts, it starts for every process.
     harness = script.replace("/work/", f"{tmp_path}/work/")
+    ran = tmp_path / "ran"
     probe = (
-        f"ID=no-such-run-id-xyz\nORCH_PID=\n"
+        f"grep() {{ echo \"grep $1 $2 $3\" >> {ran}; }}\n"
+        f"tr() {{ echo tr >> {ran}; }}\n"
+        "ID=no-such-run-id-xyz\nORCH_PID=\n"
         + harness[harness.index("_orch_is_alive() {"):harness.index("\nif [ -n \"$ORCH_PID\" ]")]
         + "\n_orch_is_alive; echo \"rc=$?\"\n"
     )
-    t = time.time()
     r = subprocess.run(["bash", "-c", probe], capture_output=True, text=True,
                        timeout=60)
-    elapsed = time.time() - t
     assert "rc=1" in r.stdout, f"scan should report dead, got: {r.stdout!r}"
-    assert elapsed < 3.0, (
-        f"one liveness scan took {elapsed:.1f}s against "
-        f"{len(list(__import__('pathlib').Path('/proc').glob('[0-9]*')))} "
-        "processes — the scan is forking per process again")
+    (scan,) = ran.read_text().splitlines()
+    assert re.fullmatch(r"grep -la orchestrator/leerie\.py /proc/\d+/cmdline",
+                        scan), scan

@@ -26,6 +26,7 @@ from tests.conftest import SOURCE_SH_SOURCE
 from tests.launcher_argv_extract import (LAUNCHER, launch_helpers_span,
                                          launch_stage_span)
 from tests.launcher_stub_run import launch, make_world, marked_pids, reap
+from tests.model_time import HANG_SEC
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
@@ -83,7 +84,7 @@ def _stages(home: Path) -> list[str]:
 
 def _settled(marks: Path, mark: str) -> None:
     """Until the held `touch` finished, or nothing of the launch is left."""
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + HANG_SEC
     while (not (marks / "touched").exists() and marked_pids(mark)
            and time.monotonic() < deadline):
         time.sleep(0.05)
@@ -262,7 +263,7 @@ def test_nothing_is_removed_while_a_process_of_a_helper_is_left(tmp_path):
     waited for, and every other process of it gone; then the removal."""
     r, home, mark = _launch(
         tmp_path, "local",
-        'quiet() { while :; do /usr/bin/sleep 60; done; }\n'
+        'quiet() { while :; do /usr/bin/sleep 600; done; }\n'
         '_launch_helper quiet; _launch_helper quiet\n'
         'echo "HELPERS$_LAUNCH_HELPERS"; echo "STAGE $STAGE"\n'
         'LAST="${_LAUNCH_HELPERS##* }"\n' + _REPORTING)
@@ -281,7 +282,7 @@ def test_a_build_job_is_ended_the_same_way(tmp_path):
     """No process of a build is left when its directory is removed."""
     r, _home, mark = _launch(
         tmp_path, "local", _fn("_build_job_end")
-        + "build() { /usr/bin/sleep 60; }\nset -m\n"
+        + "build() { /usr/bin/sleep 600; }\nset -m\n"
         "build </dev/null >/dev/null 2>&1 &\n_BUILD_JOB_PID=$!\nset +m\n"
         'echo "$_BUILD_JOB_PID"; LAST="$_BUILD_JOB_PID"\n' + _REPORTING
         + '_build_job_end; echo "ended [$_BUILD_JOB_PID]"\nexec >/dev/null\n')

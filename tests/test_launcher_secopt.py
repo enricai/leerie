@@ -22,6 +22,7 @@ import subprocess
 from pathlib import Path
 
 from tests.launcher_argv_extract import extract_run_argv
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -55,7 +56,7 @@ echo "SECOPT=${{SECOPT[*]}}"
 echo "APPARMOR_OPT=${{APPARMOR_OPT[*]-}}"
 """
     return subprocess.run(["bash", "-c", script], capture_output=True,
-                          text=True, timeout=30)
+                          text=True, timeout=HANG_SEC)
 
 
 def test_seccomp_unconfined_on_every_runtime():
@@ -116,7 +117,7 @@ _runtime_on_kernel() {{ {kernel} }}
 {body}
 """
     return subprocess.run(["bash", "-c", script], capture_output=True,
-                          text=True, timeout=30)
+                          text=True, timeout=HANG_SEC)
 
 
 def test_runtime_has_apparmor_reads_the_lsm_list():

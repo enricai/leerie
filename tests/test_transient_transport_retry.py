@@ -30,7 +30,6 @@ test_terminal_auth_routing.py (stubbed-_invoke routing + ast coupling):
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -152,7 +151,8 @@ class _FakeState:
         pass
 
 
-def _call_claude_p(leerie, monkeypatch, envelopes, tmp_path, caps=None):
+def _call_claude_p(leerie, monkeypatch, model_time, envelopes, tmp_path,
+                   caps=None):
     """Drive claude_p with a stubbed _invoke yielding `envelopes` in order.
 
     Returns (result, exc, elapsed_seconds, invoke_call_count)."""
@@ -182,41 +182,43 @@ def _call_claude_p(leerie, monkeypatch, envelopes, tmp_path, caps=None):
             sid="fit-judge-transport-routing",
         )
 
-    start = time.monotonic()
+    start = model_time.now
     try:
         result = asyncio.run(run())
         exc = None
     except BaseException as e:  # noqa: BLE001
         result = None
         exc = e
-    elapsed = time.monotonic() - start
+    elapsed = model_time.now - start
     return result, exc, elapsed, calls["n"]
 
 
-def test_drop_enters_backoff_then_recovers(leerie, monkeypatch, tmp_path):
+def test_drop_enters_backoff_then_recovers(
+        leerie, monkeypatch, model_time, tmp_path):
     """A transport drop followed by a valid envelope: claude_p must retry
     (more than one _invoke) and return the recovered structured output.
 
     tenacity does not sleep before its first iteration, so a drop→valid
-    sequence exits the loop before any wait — the test stays sub-second
+    sequence exits the loop before any wait — no time passes,
     while still proving the loop was entered (invoke count > 1, and the
     result is the recovered one)."""
     result, exc, elapsed, n = _call_claude_p(
-        leerie, monkeypatch, [_DROP, _VALID], tmp_path)
+        leerie, monkeypatch, model_time, [_DROP, _VALID], tmp_path)
     assert exc is None, f"unexpected exception: {exc!r}"
     assert result == _VALID["structured_output"]
     assert n > 1, "claude_p did not retry the transport drop"
-    assert elapsed < 5.0, (
-        f"took {elapsed:.3f}s — a drop→recover sequence must not sleep")
+    assert elapsed == 0, (
+        f"waited {elapsed:.3f}s — a drop→recover sequence must not sleep")
 
 
-def test_drop_does_not_fail_as_schema_error(leerie, monkeypatch, tmp_path):
+def test_drop_does_not_fail_as_schema_error(
+        leerie, monkeypatch, model_time, tmp_path):
     """The whole point: a drop must NOT reach the generic is_error arm and
     raise 'worker failed schema-valid output twice'. Two drops then a valid
     recovery proves the backoff loop (not the 2-attempt schema loop) owns
     it — the 2-attempt schema loop would have raised after the 2nd drop."""
     result, exc, _, n = _call_claude_p(
-        leerie, monkeypatch, [_DROP, _DROP, _VALID], tmp_path)
+        leerie, monkeypatch, model_time, [_DROP, _DROP, _VALID], tmp_path)
     assert exc is None, f"drop was treated as a terminal schema error: {exc!r}"
     assert result == _VALID["structured_output"]
     assert n >= 3
@@ -224,7 +226,7 @@ def test_drop_does_not_fail_as_schema_error(leerie, monkeypatch, tmp_path):
 
 @pytest.mark.covers("cap:auth_retry_max_sec")
 def test_drop_budget_exhaustion_raises_transport_worker_error(
-        leerie, monkeypatch, tmp_path):
+        leerie, monkeypatch, model_time, tmp_path):
     """When the drop persists past the backoff budget, claude_p raises a
     WorkerError that names the transport disconnect (not a subscription cap)
     and points at the bare `leerie resume <run-id>` verb (not the retired
@@ -233,7 +235,7 @@ def test_drop_budget_exhaustion_raises_transport_worker_error(
     tiny_caps = dict(leerie.DEFAULT_CAPS)
     tiny_caps["auth_retry_max_sec"] = 1
     result, exc, _, n = _call_claude_p(
-        leerie, monkeypatch, [_DROP] * 4, tmp_path, caps=tiny_caps)
+        leerie, monkeypatch, model_time, [_DROP] * 4, tmp_path, caps=tiny_caps)
     assert result is None
     assert isinstance(exc, leerie.WorkerError)
     assert not isinstance(exc, leerie.TerminalAuthFailure)

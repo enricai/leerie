@@ -22,6 +22,7 @@ import pytest
 
 from tests.config_arm_extract import extract_config_arm
 from tests.conftest import LOG_SH_SOURCE
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -258,7 +259,7 @@ def _apt_layer(sp_value: str, tmp_path: Path) -> subprocess.CompletedProcess:
               f'_gen_df_tmp="{tmp_path}/Dockerfile.gen"\n'
               ': > "$_gen_df_tmp"\n' + text[s:e] + 'cat "$_gen_df_tmp"\n')
     return subprocess.run(["bash", "-c", script], capture_output=True,
-                          text=True, cwd=str(tmp_path), timeout=30,
+                          text=True, cwd=str(tmp_path), timeout=HANG_SEC,
                           env={"PATH": "/usr/bin:/bin"})
 
 

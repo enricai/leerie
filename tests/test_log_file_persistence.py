@@ -28,6 +28,7 @@ from tests.log_file_extract_helpers import (
     extract_reap_tail as _extract_reap_tail,
     extract_setup_block as _extract_setup_block,
 )
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -112,7 +113,7 @@ def _run(repo: Path, state_dir: Path, args):
     )
     return subprocess.run(
         ["bash", str(script), *args],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=os.environ.copy(),
     )
 
@@ -221,7 +222,7 @@ def test_falsified_by_reverting_the_tee_wiring(tmp_path):
     )
     result = subprocess.run(
         ["bash", str(script), "--log-file", str(log_file)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=os.environ.copy(),
     )
     assert result.returncode == 0, result.stderr

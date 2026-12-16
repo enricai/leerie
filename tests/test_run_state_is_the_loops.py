@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.test_no_blocking_call_on_the_event_loop import _DEFS, _CallGraph
 
 # ---- the reading ---------------------------------------------------------
@@ -793,7 +794,7 @@ def test_a_cancelled_caller_still_lands_its_threads_change(leerie):
 
     def work() -> None:
         started.set()
-        assert go.wait(10)
+        assert go.wait(HANG_SEC)
         change()
 
     async def main() -> None:
@@ -843,7 +844,7 @@ def test_a_save_never_meets_a_half_kept_answer(leerie, tmp_path,
         if len(stopped) < 3 and threading.current_thread() is not loop_thread:
             mid_save.clear()
             about_to_keep.set()
-            mid_save.wait(1)
+            mid_save.wait(HANG_SEC)
         return got
 
     def encoded(s):
@@ -901,7 +902,7 @@ def test_a_walk_off_the_loop_survives_the_loops_change(leerie, monkeypatch):
                 watch[str(len(watch))] = []
                 grown.set()
             loop.call_soon_threadsafe(grow)
-            assert grown.wait(10)
+            assert grown.wait(HANG_SEC)
             return sample
         monkeypatch.setattr(leerie, "_redrive_flip_probe", probe)
         return await leerie._off_loop(leerie._ratchet_watch, st)

@@ -36,6 +36,7 @@ from unittest.mock import AsyncMock
 from functools import partial
 
 from tests.conftest import judge_checkout_in_place
+from tests.model_time import HANG_SEC
 from tests.test_accept_blocked import (
     _expected_remote_state,
     _flyctl_stub,
@@ -162,7 +163,7 @@ def test_errors_on_missing_run_dir(tmp_path):
     r = subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-integration", "never-existed",
          "feat-001", "--runtime", "local"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert r.returncode != 0
     assert "no run dir" in r.stderr
@@ -179,7 +180,7 @@ def test_rejects_invalid_runtime_value(tmp_path):
     r = subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-integration", run_id, "feat-001",
          "--runtime", "bogus"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert r.returncode != 0
     assert "must be 'local', 'fly', or 'ec2'" in (r.stdout + r.stderr)
@@ -198,7 +199,7 @@ def test_fly_runtime_requires_app_env(tmp_path):
     r = subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-integration", run_id, "feat-001",
          "--runtime", "fly"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert r.returncode != 0
     assert "LEERIE_FLY_APP is required" in (r.stdout + r.stderr)
@@ -306,7 +307,7 @@ def _run_accept_in_leerie_dir(leerie_dir: Path, run_id: str,
     return subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-integration", run_id, sid,
          "--runtime", "local"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
 
 

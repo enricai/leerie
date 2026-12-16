@@ -20,6 +20,7 @@ container (LEERIE_TEST_CONTAINER_IMAGE), with the state beneath
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import importlib.util
@@ -35,6 +36,8 @@ import uuid
 from pathlib import Path
 
 import pytest
+
+from tests.model_time import HANG_SEC, until
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SHIM = REPO_ROOT / "scripts" / "landlock_exec.py"
@@ -224,7 +227,7 @@ def test_outer_processes_cannot_be_signalled(root):
                 open({str(hit)!r}, "w").close()
             signal.signal(signal.SIGUSR1, got)
             print("ready", flush=True)
-            time.sleep(60)
+            time.sleep(600)
             """)], stdout=subprocess.PIPE, text=True)
     try:
         assert outer.stdout.readline().strip() == "ready"
@@ -398,9 +401,18 @@ def test_a_stop_signal_ends_the_whole_namespace(root):
          "sh", "-c", f"setsid sh -c 'sleep 300; : {tag}' & "
                      f"sleep 302; : {tag}"],
         cwd=str(v), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    time.sleep(1.5)
+    detached = f"sh\0-c\0sleep 300; : {tag}".encode()
+
+    def detached_runs() -> bool:
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            with contextlib.suppress(OSError):
+                if Path(f"/proc/{pid}/cmdline").read_bytes().startswith(
+                        detached):
+                    return True
+        return False
+    until(detached_runs)
     p.send_signal(signal.SIGTERM)
-    p.wait(timeout=20)
+    p.wait(timeout=HANG_SEC)
     assert p.returncode == -signal.SIGTERM
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:

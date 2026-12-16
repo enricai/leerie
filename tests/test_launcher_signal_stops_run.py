@@ -28,16 +28,16 @@ import pytest
 
 from tests.launcher_stub_run import (describe_marked, launch, make_world,
                                     marked_pids, reap)
+from tests.model_time import HANG_SEC
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
 
 CONTAINER_SECONDS = "300"
-PROMPT_S = 20.0
 
 
 def _where_it_waits(w: dict) -> str:
-    """What a launcher still running PROMPT_S after the signal was doing:
+    """What a launcher still running HANG_SEC after the signal was doing:
     the stub's calls (a `kill stubcid` means its trap ran) and every process
     of the launch. Taken before `reap`, which kills them."""
     calls = w["world"] / "nerdctl.calls"
@@ -63,17 +63,14 @@ def test_a_signal_stops_the_run_promptly(tmp_path: Path, sig, rc):
         assert pidfile.exists(), "the run never started"
         container = int(pidfile.read_text())
         time.sleep(0.3)
-        sent = time.monotonic()
         proc.send_signal(sig)
         try:
-            got = proc.wait(timeout=PROMPT_S)
+            got = proc.wait(timeout=HANG_SEC)
         except subprocess.TimeoutExpired:
-            pytest.fail(f"the launcher was still running {PROMPT_S}s after "
+            pytest.fail(f"the launcher was still running {HANG_SEC}s after "
                         f"{sig.name}: its trap waits for the run to finish"
                         + _where_it_waits(w))
-        took = time.monotonic() - sent
         assert got == rc, got
-        assert took < PROMPT_S
         calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
         assert "--namespace leerie kill stubcid" in calls, calls
         # The container and its client are gone, not left behind.
@@ -92,7 +89,7 @@ def test_a_signal_in_the_created_window_stops_the_run_promptly(
     try:
         proc = launch(w, ["--no-push", "a task"],
                       env_extra={"STUB_RUN_SECONDS": CONTAINER_SECONDS,
-                                 "STUB_CREATED_SECONDS": "3"},
+                                 "STUB_CREATED_SECONDS": CONTAINER_SECONDS},
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                       stdin=subprocess.DEVNULL)
         deadline = time.monotonic() + 60
@@ -100,17 +97,17 @@ def test_a_signal_in_the_created_window_stops_the_run_promptly(
             assert proc.poll() is None, "launcher exited before the run"
             time.sleep(0.05)
         assert state.read_text().strip() == "created"
-        sent = time.monotonic()
+        assert "nerdctl" in describe_marked(w["mark"])
         proc.send_signal(signal.SIGTERM)
         try:
-            got = proc.wait(timeout=PROMPT_S)
+            got = proc.wait(timeout=HANG_SEC)
         except subprocess.TimeoutExpired:
             pytest.fail("the launcher waited for the run after a TERM in "
                         "the created window" + _where_it_waits(w))
         assert got == 143, got
-        assert time.monotonic() - sent < 5.0
-        # The client was stopped before it started the container.
-        time.sleep(3.5)
+        # The client was stopped before it started the container: none is
+        # left that would start it when its window ends.
+        assert "nerdctl" not in describe_marked(w["mark"])
         assert state.read_text().strip() == "created"
         assert not (w["world"] / "container.pid").exists()
     finally:

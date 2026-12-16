@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SHIM = REPO_ROOT / "scripts" / "landlock_exec.py"
 
@@ -178,7 +180,7 @@ def test_the_running_relay_is_non_dumpable(tmp_path, short_dir):
     os.close(refusal_w)
     try:
         relay = None
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + HANG_SEC
         while relay is None and time.monotonic() < deadline:
             assert p.poll() is None, p.stderr.read()
             for k in _children(p.pid):

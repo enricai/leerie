@@ -26,6 +26,7 @@ import pytest
 
 from tests.conftest import REPO_ROOT
 from tests.conftest import run_git_cwd_kw as git
+from tests.model_time import HANG_SEC
 from tests.test_confined_home import _st, _view
 from tests.test_worker_confinement import _abi as _landlock_abi
 from tests.test_worker_confinement import run  # noqa: F401  (fixture)
@@ -420,7 +421,7 @@ def test_a_stop_while_a_decided_round_ends_leaves_it_decided(
 
     def branch_sha(_st, _sid):
         reading.set()
-        assert go.wait(10)
+        assert go.wait(HANG_SEC)
         return "b"
     monkeypatch.setattr(leerie, "_subtask_branch_sha", branch_sha)
 

@@ -12,7 +12,8 @@ The real `_falsify_items` and `_falsifier_gates` (and the real
 `_confirm_new_failures`, `_ExecLock` and pass-through gates) drive the
 schedule here; only the worker, the probe's runs and the facts read are
 stand-ins, each holding the lock the way the real one does (a worker shared
-with `worker=True`, a run or facts read inside `_held_out_section`).
+with `worker=True`, a run or facts read inside `_held_out_section`) for its
+length on the model clock (`tests/model_time.py`).
 """
 from __future__ import annotations
 
@@ -20,23 +21,21 @@ import asyncio
 import contextvars
 import os
 import random
-import time
 from pathlib import Path
 
 import pytest
 
 CASE = "probe.test.ts :: probe case"
 _ITEM: contextvars.ContextVar[str] = contextvars.ContextVar("_ITEM")
-U = 0.01  # one schedule unit, in seconds
 
 
-def _events_env(leerie, tmp_path, monkeypatch, *, lanes: int,
+def _events_env(leerie, tmp_path, monkeypatch, model_time, *, lanes: int,
                 worker_units, runs: int = 2):
     """Stub everything around the schedule; return (st, caps, events)."""
     events: list[tuple] = []
 
     def ev(kind, who):
-        events.append((time.monotonic(), kind, who))
+        events.append((model_time.now, kind, who))
 
     def checkout(st, label, sha, *, writer):
         d = tmp_path / label
@@ -91,7 +90,7 @@ def _events_env(leerie, tmp_path, monkeypatch, *, lanes: int,
         ev("worker-ask", who)
         async with leerie._exec_lock().shared(worker=True):
             ev("worker-start", who)
-            await asyncio.sleep(worker_units[i] * U)
+            await asyncio.sleep(worker_units[i])
             ev("worker-end", who)
         lane = Path(kw["cwd"])
         (lane / "falsify_probe" / "probe.test.ts").write_text("x")
@@ -106,14 +105,14 @@ def _events_env(leerie, tmp_path, monkeypatch, *, lanes: int,
     async def capture(tree, cmd, st, caps, *, label, **kw):
         async with leerie._held_out_section(st):
             ev("run", label)
-            await asyncio.sleep(1 * U)
+            await asyncio.sleep(1)
         return {"ids": [CASE]}
     monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
 
     async def facts(st, tree, src, rel, case):
         async with leerie._held_out_section(st):
             ev("facts", _ITEM.get())
-            await asyncio.sleep(1 * U)
+            await asyncio.sleep(1)
         return {"reach_src": ["expect(add(2, 3)).toBe(5)"]}
     monkeypatch.setattr(leerie, "_probe_case_facts_placed", facts)
 
@@ -130,17 +129,14 @@ def _events_env(leerie, tmp_path, monkeypatch, *, lanes: int,
     return st, caps, events
 
 
-def _drive(leerie, st, caps, items: int) -> float:
+def _drive(leerie, st, caps, model_time, items: int) -> float:
     normalized = [{"item": "add of two positives returns the sum"}
                   for _ in range(items)]
-
-    async def go():
-        t0 = time.monotonic()
-        await leerie._falsify_items(
-            st, caps, {}, {}, sha="0" * 40, normalized=normalized,
-            indices=list(range(items)), parts_by_idx={}, progress={})
-        return time.monotonic() - t0
-    took = asyncio.run(go())
+    t0 = model_time.now
+    asyncio.run(leerie._falsify_items(
+        st, caps, {}, {}, sha="0" * 40, normalized=normalized,
+        indices=list(range(items)), parts_by_idx={}, progress={}))
+    took = model_time.now - t0
     _assert_pool_given_back(leerie, st)
     return took
 
@@ -183,33 +179,33 @@ def _assert_schedule(events) -> None:
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_a_confirm_is_one_hold_and_queues_on_the_lock(leerie, tmp_path,
-                                                      monkeypatch, seed):
+def test_a_confirm_is_one_hold_and_queues_on_the_lock(
+        leerie, tmp_path, monkeypatch, model_time, seed):
     """Random worker lengths, 4 lanes, 10 items: every item confirms
     (first run, B* rerun, facts read), no worker starts inside a confirm,
     and no worker that asked after a confirm was queued starts before
     it."""
     rnd = random.Random(seed)
     units = [rnd.uniform(3, 12) for _ in range(10)]
-    st, caps, events = _events_env(leerie, tmp_path, monkeypatch, lanes=4,
-                                   worker_units=units)
-    _drive(leerie, st, caps, 10)
+    st, caps, events = _events_env(leerie, tmp_path, monkeypatch, model_time,
+                                   lanes=4, worker_units=units)
+    _drive(leerie, st, caps, model_time, 10)
     assert sum(1 for _, k, _ in events if k in ("run", "facts")) == 10 * 3
     assert len(_per_item(events)) == 10
     _assert_schedule(events)
 
 
 def test_queued_confirms_precede_a_worker_that_asks_after_them(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """The convoy's shape, set up: four workers end together, so three
     confirms queue behind the first; the fifth item's worker asks to spawn
     on the lane the first confirm frees. Every queued confirm runs before
     it — on a lock outside the execution lock, the one queued third waited
     for that whole worker."""
     units = [2, 2.2, 2.4, 2.6, 30]
-    st, caps, events = _events_env(leerie, tmp_path, monkeypatch, lanes=4,
-                                   worker_units=units)
-    _drive(leerie, st, caps, 5)
+    st, caps, events = _events_env(leerie, tmp_path, monkeypatch, model_time,
+                                   lanes=4, worker_units=units)
+    _drive(leerie, st, caps, model_time, 5)
     items = _per_item(events)
     assert all(items[i]["first_run"] < items["4"]["worker-start"]
                for i in "0123"), items
@@ -231,20 +227,20 @@ def _unlocked(leerie, monkeypatch) -> None:
     monkeypatch.setattr(leerie, "_falsifier_gates", serial)
 
 
-def test_wall_time_stays_near_the_inherent_batch_cost(leerie, tmp_path,
-                                                      monkeypatch):
+def test_wall_time_stays_near_the_inherent_batch_cost(
+        leerie, tmp_path, monkeypatch, model_time):
     """The review's measure on the real code: 4 lanes, 16 items, workers
     of 5–40 units, three held-out runs of 1 unit per confirm, against the
     same schedule with confirms serial and workers never held back.
     Inherent (no worker while a confirm runs) is ~1.5x; the convoy measured
-    2.9x. Bounded loosely, at 2.2x, against timing noise."""
+    2.9x, and this schedule 1.71x."""
     rnd = random.Random(7)
     units = [rnd.uniform(5, 40) for _ in range(16)]
-    st, caps, _ = _events_env(leerie, tmp_path, monkeypatch, lanes=4,
-                              worker_units=units)
-    locked = _drive(leerie, st, caps, 16)
+    st, caps, _ = _events_env(leerie, tmp_path, monkeypatch, model_time,
+                              lanes=4, worker_units=units)
+    locked = _drive(leerie, st, caps, model_time, 16)
     _unlocked(leerie, monkeypatch)
-    st2, caps2, _ = _events_env(leerie, tmp_path / "u", monkeypatch,
+    st2, caps2, _ = _events_env(leerie, tmp_path / "u", monkeypatch, model_time,
                                 lanes=4, worker_units=units)
-    unlocked = _drive(leerie, st2, caps2, 16)
-    assert locked / unlocked < 2.2, (locked, unlocked)
+    unlocked = _drive(leerie, st2, caps2, model_time, 16)
+    assert locked / unlocked < 1.8, (locked, unlocked)

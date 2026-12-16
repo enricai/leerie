@@ -46,6 +46,7 @@ from pathlib import Path
 import pytest
 
 from tests.ec2_stub import _stub_aws, seed_running_instance, write_ec2_sidecar
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts" / "remote"
@@ -60,10 +61,10 @@ SYSTEM_BASH = Path("/bin/bash")
 def _bash_major_minor(bash: Path) -> tuple[int, int] | None:
     try:
         out = subprocess.run([str(bash), "-c", "echo $BASH_VERSINFO"],
-                             capture_output=True, text=True, timeout=10)
+                             capture_output=True, text=True, timeout=HANG_SEC)
         major = int(out.stdout.strip())
         out2 = subprocess.run([str(bash), "-c", "echo ${BASH_VERSINFO[1]}"],
-                              capture_output=True, text=True, timeout=10)
+                              capture_output=True, text=True, timeout=HANG_SEC)
         return major, int(out2.stdout.strip())
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -288,7 +289,7 @@ def _launcher_env(tmp_path: Path, aws_dir: Path) -> tuple[dict, Path]:
 def _run_launcher_under_bash32(args: list[str], env: dict) -> subprocess.CompletedProcess:
     return subprocess.run(
         [str(SYSTEM_BASH), str(LAUNCHER)] + args,
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
 
 

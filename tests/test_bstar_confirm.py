@@ -1437,8 +1437,8 @@ def test_final_diff_sizes_out_a_file_too_slow_for_its_pairs(
     assert set(v["candidates"]) == {stable, slow}
 
 
-def test_the_as_written_retry_gets_only_what_is_left(leerie, e3_repo,
-                                                     monkeypatch):
+def test_the_as_written_retry_gets_only_what_is_left(
+        leerie, e3_repo, monkeypatch, model_time):
     """Review round 6 C1: a serial run that wrote no report used to be
     retried as written with the full timeout again, so one B* rerun could
     take twice the budget left. The retry gets what is left; none left,
@@ -1448,19 +1448,18 @@ def test_the_as_written_retry_gets_only_what_is_left(leerie, e3_repo,
 
     async def run(argv, *, timeout, **kw):
         seen.append(timeout)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(3)
         return 0, ""  # exits clean, writes no report
     monkeypatch.setattr(leerie, "_run_streaming", run)
     got = asyncio.run(leerie._capture_failing_test_ids(
         str(e3_repo["staging"]), CMD, st, _caps(leerie), label="t",
-        log_path=st.run_dir / "logs" / "t.log", timeout=2.0, serial=True))
-    assert got is None and len(seen) == 2, seen
-    assert seen[0] == 2.0 and seen[1] <= 2.0 - 0.3 + 0.05, seen
+        log_path=st.run_dir / "logs" / "t.log", timeout=20, serial=True))
+    assert got is None and seen == [20, 17], seen
     seen.clear()
     got = asyncio.run(leerie._capture_failing_test_ids(
         str(e3_repo["staging"]), CMD, st, _caps(leerie), label="t",
-        log_path=st.run_dir / "logs" / "t.log", timeout=1.1, serial=True))
-    assert got is None and seen == [1.1], seen
+        log_path=st.run_dir / "logs" / "t.log", timeout=3.5, serial=True))
+    assert got is None and seen == [3.5], seen
 
 
 @pytest.mark.parametrize("cmd, serial_words, contradicting", [

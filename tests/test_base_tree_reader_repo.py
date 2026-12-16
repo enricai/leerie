@@ -25,6 +25,7 @@ import pytest
 
 from tests.conftest import (REPO_ROOT, needs_landlock, run_git_out,
                             skip_without_landlock)
+from tests.model_time import HANG_SEC, auntil
 
 RUN_ID = "readerrepo00"
 SHIM = REPO_ROOT / "scripts" / "landlock_exec.py"
@@ -284,7 +285,7 @@ def test_a_reader_repository_left_mid_build_is_never_removed_under_a_later_call(
 
     def slow(cwd, commits, d):
         builds.append(1)
-        gate.wait(10)
+        gate.wait(HANG_SEC)
         (d / "repo").mkdir(parents=True)
 
     monkeypatch.setattr(leerie, "_make_reader_repo", slow)
@@ -292,7 +293,7 @@ def test_a_reader_repository_left_mid_build_is_never_removed_under_a_later_call(
     async def scenario() -> tuple[bool, int]:
         first = asyncio.ensure_future(
             leerie._reader_repo_acquire(dest, w["tree"], [w["head"]]))
-        await asyncio.sleep(0.05)
+        await auntil(lambda: builds)
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first

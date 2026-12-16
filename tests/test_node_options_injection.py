@@ -6,6 +6,8 @@ aborts on Node repos even when the container has ample headroom.
 """
 from __future__ import annotations
 
+from tests.model_time import HANG_SEC
+
 
 # ---- _is_node_repo ---------------------------------------------------------
 
@@ -80,7 +82,7 @@ async def _capture_env_and_run(monkeypatch, leerie, cwd, worker_memory_max_bytes
         (leerie_dir / "logs").mkdir()
         try:
             await leerie._invoke(
-                ["echo", "hi"], cwd=cwd, timeout=5, sid="test-sid",
+                ["echo", "hi"], cwd=cwd, timeout=HANG_SEC, sid="test-sid",
                 leerie_dir=leerie_dir, verbosity="quiet",
                 worker_memory_max_bytes=worker_memory_max_bytes,
             grants=leerie.WorkerGrants(("/",), ()))

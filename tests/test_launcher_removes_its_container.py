@@ -27,11 +27,11 @@ import pytest
 from tests.launcher_stub_run import (LAUNCHER, containers, images, launch,
                                      make_world, marked_pids, reap, run_argv,
                                      run_to_end, seed_container)
+from tests.model_time import HANG_SEC
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
 
-PROMPT_S = 30.0
 
 
 def _own_name(w: dict) -> str:
@@ -47,10 +47,10 @@ def _dead_pid() -> int:
     return p.pid
 
 
-def _left_after(w: dict, grace: float) -> dict[int, str]:
-    """The marked processes still alive `grace` seconds on, by command line
+def _left_after(w: dict) -> dict[int, str]:
+    """The marked processes still alive `HANG_SEC` on, by command line
     (a process on its way out is not one left behind)."""
-    deadline = time.monotonic() + grace
+    deadline = time.monotonic() + HANG_SEC
     while marked_pids(w["mark"]) and time.monotonic() < deadline:
         time.sleep(0.1)
     out = {}
@@ -79,7 +79,7 @@ def test_a_signalled_launch_leaves_no_container(tmp_path: Path, sig, rc):
     try:
         proc = launch(w, ["--no-push", "a task"],
                       env_extra={"STUB_RUN_SECONDS": "300",
-                                 "STUB_RM_LAG": "60"},
+                                 "STUB_RM_LAG": "300"},
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                       stdin=subprocess.DEVNULL)
         pidfile = w["world"] / "container.pid"
@@ -92,11 +92,11 @@ def test_a_signalled_launch_leaves_no_container(tmp_path: Path, sig, rc):
         assert containers(w) == {name: "running"}
         time.sleep(0.3)
         proc.send_signal(sig)
-        assert proc.wait(timeout=PROMPT_S) == rc
+        assert proc.wait(timeout=HANG_SEC) == rc
         assert containers(w) == {}, containers(w)
         calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
         assert "--namespace leerie rm -f stubcid" in calls, calls
-        left = _left_after(w, 5.0)
+        left = _left_after(w)
         assert left == {}, left
     finally:
         reap(w["mark"])
@@ -142,7 +142,7 @@ def test_a_container_with_no_id_is_removed_by_its_name(tmp_path: Path):
              f'_cidfile="{cidfile}"\n_container_name=leerie-1793883015-4242\n'
              f'nerdctl() {{ "{stub}" "$@"; }}\n' + fn
              + "_remove_launch_container\n"],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, timeout=HANG_SEC)
         assert r.returncode == 0, r.stderr
         assert calls.read_text().splitlines() == [
             f"--namespace leerie rm -f {want}"], calls.read_text()

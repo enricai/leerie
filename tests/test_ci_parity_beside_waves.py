@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from test_ci_parity import PY, _check, _commit, _git, env  # noqa: E402,F401
 from test_phase_execute_wave_flow import _mock_st, _patch_common  # noqa: E402
 from tests.conftest import _run  # noqa: E402
+from tests.model_time import HANG_SEC
 
 BASE = "b" * 40
 SUITE = {"check_id": "e2e", "argv": ["npx", "playwright", "test"],
@@ -266,7 +267,7 @@ def test_the_base_commit_is_read_before_staging_moves(env, monkeypatch):
     gate: dict = {}
 
     async def held_run(*a, **k):
-        await asyncio.wait_for(gate["release"].wait(), 30)
+        await asyncio.wait_for(gate["release"].wait(), HANG_SEC)
         return await real_run(*a, **k)
     monkeypatch.setattr(leerie, "_ci_run", held_run)
 
@@ -309,7 +310,7 @@ def test_cancelling_gives_the_base_tree_back_and_saves_nothing(env,
         gate["started"].set()
         # Bounded, so a baseline run to its end before it returns fails
         # instead of hanging.
-        await asyncio.wait_for(asyncio.Event().wait(), 20)
+        await asyncio.wait_for(asyncio.Event().wait(), HANG_SEC)
     monkeypatch.setattr(leerie, "_ci_run", held_run)
 
     async def drive():

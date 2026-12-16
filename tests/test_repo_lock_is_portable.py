@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB = REPO_ROOT / "scripts" / "worktree-lib.sh"
 
@@ -53,13 +55,13 @@ def test_the_lock_excludes_another_process(tmp_path):
     """The property the lock exists for, read as an outcome and not as a
     call: while one shell holds it, nobody else can take it."""
     lock = tmp_path / "leerie-worktree.lock"
-    p = _holder(lock, "echo held; read -r _ || sleep 30")
+    p = _holder(lock, "echo held; read -r _ || sleep 600")
     try:
         assert p.stdout.readline().strip() == "held"
         assert _held(lock), "the lock did not exclude a second taker"
     finally:
         p.kill()
-        p.wait(timeout=30)
+        p.wait(timeout=HANG_SEC)
 
 
 def test_the_lock_outlives_the_helper_that_took_it(tmp_path):
@@ -67,13 +69,13 @@ def test_the_lock_outlives_the_helper_that_took_it(tmp_path):
     own descriptor, so it must still be held once the helper has exited."""
     lock = tmp_path / "leerie-worktree.lock"
     # `wait` makes the helper's exit observable before the probe runs.
-    p = _holder(lock, "wait; echo helper-gone; read -r _ || sleep 30")
+    p = _holder(lock, "wait; echo helper-gone; read -r _ || sleep 600")
     try:
         assert p.stdout.readline().strip() == "helper-gone"
         assert _held(lock), "the lock died with the helper that took it"
     finally:
         p.kill()
-        p.wait(timeout=30)
+        p.wait(timeout=HANG_SEC)
 
 
 def test_the_kernel_releases_the_lock_when_the_holder_is_killed(tmp_path):
@@ -82,11 +84,11 @@ def test_the_kernel_releases_the_lock_when_the_holder_is_killed(tmp_path):
     mkdir-as-mutex would not have.
     """
     lock = tmp_path / "leerie-worktree.lock"
-    p = _holder(lock, "echo held; exec sleep 30")
+    p = _holder(lock, "echo held; exec sleep 600")
     assert p.stdout.readline().strip() == "held"
     assert _held(lock)
     p.kill()
-    p.wait(timeout=30)
+    p.wait(timeout=HANG_SEC)
     assert not _held(lock), "the lock survived a SIGKILLed holder"
 
 

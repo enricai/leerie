@@ -60,6 +60,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
+
 STATE_FILENAME = "state.json"
 LOG_FILENAME = "aws.log"
 
@@ -74,7 +76,7 @@ def run_launcher(
     env: dict,
     *,
     launcher: Path = DEFAULT_LAUNCHER,
-    timeout: int = 30,
+    timeout: float = HANG_SEC,
     use_bash: bool = False,
     cwd: Path | None = None,
 ) -> subprocess.CompletedProcess:

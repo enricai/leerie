@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import subprocess
 
+from tests.model_time import HANG_SEC
 from tests.scenarios import harness
 from tests.scenarios.synthetic_repos import build_repo
 
@@ -27,7 +28,7 @@ def _denied(call: dict, command: str) -> bool:
     [hook] = [h["command"] for m in settings["hooks"]["PreToolUse"]
               if m["matcher"] == "Bash" for h in m["hooks"]]
     done = subprocess.run(
-        hook, shell=True, capture_output=True, text=True, timeout=30,
+        hook, shell=True, capture_output=True, text=True, timeout=HANG_SEC,
         input=json.dumps({"tool_name": "Bash", "cwd": call["cwd"],
                           "tool_input": {"command": command}}))
     assert done.returncode in (0, 2), done.stderr

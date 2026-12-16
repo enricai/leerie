@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.test_chain_credential_transport import LAUNCHER, _invoke_helper
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -443,7 +444,7 @@ def _invoke_helper_with_reason(
          f"cat \"$_CLAUDE_CREDS_REJECT_REASON_FILE\" 2>/dev/null "
          f">'{reason_file}'; "
          f"exit $rc"],
-        env=full_env, capture_output=True, text=True, timeout=10,
+        env=full_env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     reason = reason_file.read_text() if reason_file.exists() else ""
     return result.returncode, result.stdout, reason
@@ -656,7 +657,7 @@ def test_reason_survives_a_dollar_paren_subshell_call(tmp_path: Path) -> None:
          f". {helper_file} && "
          f"_=\"$(_extract_claude_credentials_json)\"; "
          f"cat \"$_CLAUDE_CREDS_REJECT_REASON_FILE\" 2>/dev/null"],
-        env=full_env, capture_output=True, text=True, timeout=10,
+        env=full_env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert result.stdout == "keychain-mcp-oauth-only", (
         "the rejection reason did not survive the $(...) subshell boundary "
@@ -780,7 +781,8 @@ def _run_call_site(
         env["AWS_BEARER_TOKEN_BEDROCK"] = bearer_token
 
     result = subprocess.run(
-        ["bash", str(harness)], env=env, capture_output=True, text=True, timeout=10,
+        ["bash", str(harness)], env=env, capture_output=True, text=True,
+        timeout=HANG_SEC,
     )
     return result.returncode, result.stdout
 
@@ -975,7 +977,8 @@ def test_call_site_removes_stale_staged_file_on_die(tmp_path: Path) -> None:
         "TEST_USER_REPO": str(repo_dir),
     }
     result = subprocess.run(
-        ["bash", str(harness)], env=env, capture_output=True, text=True, timeout=10,
+        ["bash", str(harness)], env=env, capture_output=True, text=True,
+        timeout=HANG_SEC,
     )
     assert result.returncode != 0
     assert not stale.exists(), "stale staged credentials file survived a die()"

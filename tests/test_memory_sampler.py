@@ -31,6 +31,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.model_time import HANG_SEC, auntil
+
 
 def _make_st(tmp_path: Path, phase: str = "phase 2: planning",
              worker_count: int = 3) -> SimpleNamespace:
@@ -64,6 +66,11 @@ def _watch(leerie, st, *, sample_sec: float, during) -> None:
             stop.set()
             t.join()
     asyncio.run(run())
+
+
+def _samples(run_dir: Path) -> list[str]:
+    p = run_dir / "memory.ndjson"
+    return p.read_text().splitlines() if p.exists() else []
 
 
 def _sleep(sec: float):
@@ -101,10 +108,13 @@ def test_collect_defaults_when_state_keys_missing(leerie, tmp_path):
 
 
 def test_sampler_writes_ndjson_lines(leerie, tmp_path):
-    """Drive the watch at 50ms samples. Expect at least three valid-JSON
-    lines in memory.ndjson (immediate, one tick, the stop sample)."""
+    """Valid-JSON lines in memory.ndjson: the first at once, the next at a
+    tick, and the stop sample."""
     st = _make_st(tmp_path)
-    _watch(leerie, st, sample_sec=0.05, during=_sleep(0.18))
+
+    async def during(st) -> None:
+        await auntil(lambda: len(_samples(st.run_dir)) >= 2)
+    _watch(leerie, st, sample_sec=0.05, during=during)
     lines = (st.run_dir / "memory.ndjson").read_text().splitlines()
     for line in lines:
         obj = json.loads(line)
@@ -118,12 +128,12 @@ def test_stop_writes_final_sample(leerie, tmp_path):
     st = _make_st(tmp_path, phase="phase 6: finalize", worker_count=11)
 
     async def during(st) -> None:
-        await asyncio.sleep(0.05)
+        await auntil(lambda: _samples(st.run_dir))
         st.data["current_phase"] = "phase 7: done"
 
-    # Interval long enough that only the initial sample fires before the
-    # stop; the stop sample is the second line and sees the later phase.
-    _watch(leerie, st, sample_sec=5.0, during=during)
+    # No tick comes before the stop: the stop sample is the second line and
+    # sees the later phase.
+    _watch(leerie, st, sample_sec=10 * HANG_SEC, during=during)
     samples = [json.loads(l) for l
                in (st.run_dir / "memory.ndjson").read_text().splitlines()]
     assert [x["phase"] for x in samples] == ["phase 6: finalize",
@@ -168,12 +178,11 @@ def test_sampler_follows_run_dir_rename(leerie, tmp_path):
     seen: dict = {}
 
     async def during(st) -> None:
-        await asyncio.sleep(0.08)
-        seen["pre"] = len((original / "memory.ndjson").read_text()
-                          .splitlines())
+        seen["pre"] = len(await auntil(lambda: _samples(original)))
         os.rename(original, final)
         st.run_dir = final
-        await asyncio.sleep(0.18)
+        # Two more: one may have been on its way at the rename.
+        await auntil(lambda: len(_samples(final)) >= seen["pre"] + 2)
 
     _watch(leerie, st, sample_sec=0.03, during=during)
     samples = (final / "memory.ndjson").read_text().splitlines()

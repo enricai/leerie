@@ -18,6 +18,7 @@ import types
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.test_invoke_token_env import _patch_invoke_internals
 from tests.test_per_repo_measurement import _git_tree
 
@@ -117,7 +118,7 @@ def test_a_confined_capture_in_a_tree_reads_its_own_repositorys_file(
     for tree in (trees.alpha, trees.beta):
         asyncio.run(leerie._run_confined_capture(
             ["mise", "ls"], grants=grants, cwd=str(tree), env={VAR: a},
-            timeout=5, label="mise ls"))
+            timeout=HANG_SEC, label="mise ls"))
     assert seen == [a, b]
 
 

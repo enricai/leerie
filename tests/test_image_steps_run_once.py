@@ -25,6 +25,7 @@ from pathlib import Path
 from tests.committed_tree import commit_tree
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
 from tests.launcher_argv_extract import launch_helpers_span
+from tests.model_time import HANG_SEC
 from tests.repo_image_block_extract import BASE_IMAGE_GIVEN, extract_block
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -270,9 +271,9 @@ def test_a_second_taker_waits_until_the_first_lets_go(tmp_path):
         ["bash", "-c", _LOCK + f'leerie_lock "{lock}" "the first" || exit 3\n'
          'echo "GOT $(/usr/bin/date +%s.%N)"\n'
          'leerie_unlock "$LEERIE_LOCK_HOLDER"\n'],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env={"PATH": "/usr/bin:/bin"})
-    rest, _ = first.communicate(timeout=30)
+    rest, _ = first.communicate(timeout=HANG_SEC)
     released = float(rest.split()[1])
     got = float(second.stdout.split()[1])
     assert got >= released, (rest, second.stdout)
@@ -281,30 +282,28 @@ def test_a_second_taker_waits_until_the_first_lets_go(tmp_path):
 
 def test_the_lock_is_let_go_when_its_launch_dies(tmp_path):
     """A launch that took the lock and started a child that outlives it is
-    SIGKILLed: the lock is free within about a second, though the child is
-    still running (it holds no descriptor of the lock), and no ready file
-    is left. Falsified live (2026-11-03): the holder's liveness check of the
-    launch removed (the second taker times out)."""
+    SIGKILLed: the lock is free though the child is still running (it holds
+    no descriptor of the lock), and no ready file is left. Falsified live
+    (2026-11-03): the holder's liveness check of the launch removed (the
+    second taker times out)."""
     lock = tmp_path / "l" / "image.lock"
     first = subprocess.Popen(
         ["bash", "-c", _LOCK + f'leerie_lock "{lock}" x || exit 3\n'
-         '/usr/bin/sleep 30 </dev/null >/dev/null 2>&1 &\n'
-         'echo "CHILD $!"; echo HELD; /usr/bin/sleep 30\n'],
+         f'/usr/bin/sleep {HANG_SEC * 10} </dev/null >/dev/null 2>&1 &\n'
+         f'echo "CHILD $!"; echo HELD; /usr/bin/sleep {HANG_SEC * 10}\n'],
         stdout=subprocess.PIPE, text=True, env={"PATH": "/usr/bin:/bin"},
         start_new_session=True)
     child = int(first.stdout.readline().split()[1])
     assert first.stdout.readline() == "HELD\n"
     os.kill(first.pid, signal.SIGKILL)
-    first.wait(timeout=10)
+    first.wait(timeout=HANG_SEC)
     try:
-        t = time.monotonic()
         second = subprocess.run(
             ["bash", "-c", _LOCK + f'leerie_lock "{lock}" x || exit 3\n'
              'leerie_unlock "$LEERIE_LOCK_HOLDER"; echo GOT\n'],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=HANG_SEC,
             env={"PATH": "/usr/bin:/bin"})
         assert second.stdout == "GOT\n", second.stderr
-        assert time.monotonic() - t < 5
         os.kill(child, 0)  # the child still runs
     finally:
         os.killpg(first.pid, signal.SIGKILL)
@@ -447,7 +446,7 @@ def test_two_sweeps_still_serialize_on_the_image_lock(tmp_path):
     p = _launch(tmp_path, _repo_body(tmp_path), env)
     _, err = p.communicate(timeout=120)
     took = time.monotonic() - t
-    holder.communicate(timeout=30)
+    holder.communicate(timeout=HANG_SEC)
     assert p.returncode == 0, err[-2000:]
     assert took >= 4, took
     assert "waiting for another launch" in err, err[-800:]
@@ -464,7 +463,7 @@ def test_a_launch_that_waited_for_the_copy_finds_it_and_loads_nothing(
                      f': > "{tmp_path}/store/worker-base"')
     p = _launch(tmp_path, _repo_body(tmp_path), env)
     _, err = p.communicate(timeout=120)
-    holder.communicate(timeout=30)
+    holder.communicate(timeout=HANG_SEC)
     assert p.returncode == 0, err[-2000:]
     steps = _steps(tmp_path)
     assert "load" not in steps, steps
@@ -522,7 +521,7 @@ def test_a_base_build_whose_frontend_is_present_never_waits_on_the_image_lock(
         assert holder.poll() is None, "the holder let go before the build ended"
     finally:
         release.touch()
-        holder.communicate(timeout=30)
+        holder.communicate(timeout=HANG_SEC)
     assert p.returncode == 0, err[-2000:]
     assert out.strip().endswith("DONE"), (out, err[-800:])
     steps = _steps(tmp_path)
@@ -541,7 +540,7 @@ def test_a_base_build_whose_frontend_is_absent_still_pulls_under_the_image_lock(
                 {"LEERIE_REPO": str(tmp_path),
                  "LEERIE_STATE_HOST_DIR": str(tmp_path)})
     _, err = p.communicate(timeout=120)
-    holder.communicate(timeout=30)
+    holder.communicate(timeout=HANG_SEC)
     assert p.returncode == 0, err[-2000:]
     steps = _steps(tmp_path)
     assert steps.count("pull") == 1, steps

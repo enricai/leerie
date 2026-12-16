@@ -50,6 +50,7 @@ import time
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.source_calls import call_at, call_offsets
 
 
@@ -216,7 +217,7 @@ def test_only_a_staged_file_survives_a_blocked_event_loop(transport,
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable, "-c", CHILD,
                     stdin=f, stdout=asyncio.subprocess.PIPE)
-                ready = await asyncio.wait_for(proc.stdout.readline(), 30)
+                ready = await asyncio.wait_for(proc.stdout.readline(), HANG_SEC)
                 assert ready.strip() == b"READY", ready
                 time.sleep(BLOCK)          # blocks the whole event loop
                 out = await proc.stdout.read()
@@ -229,7 +230,7 @@ def test_only_a_staged_file_survives_a_blocked_event_loop(transport,
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-c", CHILD,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
-        ready = await asyncio.wait_for(proc.stdout.readline(), 30)
+        ready = await asyncio.wait_for(proc.stdout.readline(), HANG_SEC)
         assert ready.strip() == b"READY", ready
 
         async def feed():

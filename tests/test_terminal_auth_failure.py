@@ -35,7 +35,6 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -212,7 +211,7 @@ class _FakeState:
         pass
 
 
-def _call_claude_p(leerie, monkeypatch, envelopes, tmp_path):
+def _call_claude_p(leerie, monkeypatch, model_time, envelopes, tmp_path):
     """Drive claude_p with a stubbed _invoke yielding `envelopes` in order.
 
     Returns (result_or_exc, elapsed_seconds)."""
@@ -240,39 +239,38 @@ def _call_claude_p(leerie, monkeypatch, envelopes, tmp_path):
             sid="fit-judge-bugfix-016-1-d1",
         )
 
-    start = time.monotonic()
+    start = model_time.now
     try:
         result = asyncio.run(run())
         exc = None
     except BaseException as e:  # noqa: BLE001 - want any exception, incl. BaseException subclasses
         result = None
         exc = e
-    elapsed = time.monotonic() - start
+    elapsed = model_time.now - start
     return result, exc, elapsed
 
 
-def test_real_envelope_never_enters_tenacity_loop(leerie, monkeypatch, tmp_path):
-    """The whole point of the fix: this must complete ~instantly, not burn
-    the ~300s auth_retry_max_sec backoff budget. If the classifier failed
-    to catch it before the backoff loop, this test would hang for minutes
-    (tenacity's stop_after_delay would eventually fire, but only after
-    real sleeps — wait_exponential_jitter's `initial=15` alone would make
-    this test far exceed a sane bound)."""
+def test_real_envelope_never_enters_tenacity_loop(
+        leerie, monkeypatch, model_time, tmp_path):
+    """The whole point of the fix: this waits for nothing, instead of
+    burning the ~300s auth_retry_max_sec backoff budget. If the classifier
+    failed to catch it before the backoff loop, tenacity's sleeps
+    (wait_exponential_jitter's `initial=15`) would move the model clock."""
     result, exc, elapsed = _call_claude_p(
-        leerie, monkeypatch, [dict(_REAL_ENVELOPE)], tmp_path)
+        leerie, monkeypatch, model_time, [dict(_REAL_ENVELOPE)], tmp_path)
     assert isinstance(exc, leerie.TerminalAuthFailure), (
         f"expected TerminalAuthFailure, got {exc!r} (result={result!r})")
-    assert elapsed < 5, (
-        f"took {elapsed:.1f}s — the auth/quota backoff loop must never "
+    assert elapsed == 0, (
+        f"waited {elapsed:.1f}s — the auth/quota backoff loop must never "
         f"have run for a terminal auth failure")
 
 
 def test_real_envelope_exits_terminal_auth_failure_not_worker_error(
-        leerie, monkeypatch, tmp_path):
+        leerie, monkeypatch, model_time, tmp_path):
     """The reported bug: exit 1 blaming schema validation. The fix routes
     through a distinct exception, not the generic 2-attempt WorkerError."""
     _, exc, _ = _call_claude_p(
-        leerie, monkeypatch, [dict(_REAL_ENVELOPE)], tmp_path)
+        leerie, monkeypatch, model_time, [dict(_REAL_ENVELOPE)], tmp_path)
     assert isinstance(exc, leerie.TerminalAuthFailure)
     assert not isinstance(exc, leerie.WorkerError)
     assert "worker failed schema-valid output twice" not in str(exc.raw_message)

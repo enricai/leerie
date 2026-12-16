@@ -24,6 +24,8 @@ import subprocess
 import textwrap
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER_PATH = REPO_ROOT / "leerie"
 ENTRY_PATH = REPO_ROOT / "scripts" / "container-entry.sh"
@@ -173,7 +175,7 @@ def _run_reaper(status: str, pid: str) -> bool:
                                     fn=_reaper_fn_source(),
                                     cns=_container_ns_source())
     out = subprocess.run(
-        ["bash", "-c", script], capture_output=True, text=True, timeout=30
+        ["bash", "-c", script], capture_output=True, text=True, timeout=HANG_SEC
     )
     return "KILLED=yes" in out.stdout
 
@@ -193,7 +195,7 @@ def test_reaper_removes_what_it_killed():
                                     fn=_reaper_fn_source(),
                                     cns=_container_ns_source())
     out = subprocess.run(["bash", "-c", script], capture_output=True,
-                         text=True, timeout=30).stdout
+                         text=True, timeout=HANG_SEC).stdout
     assert "KILLED=yes" in out and "REMOVED=yes" in out, out
 
 

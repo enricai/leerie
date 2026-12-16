@@ -29,11 +29,25 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from tests.conftest import state_root_of
 
-STALL = 0.4      # the watch's threshold in these tests
+from tests.conftest import state_root_of
+from tests.model_time import HANG_SEC
+
+STALL = 2.0      # the watch's threshold in these tests
 PING = 0.02
-HOLD = 1.5       # how long the other process holds the lock
+AFTER = 0.6      # the lock is let go this long after `held_lock`'s wait
+SAMPLES = 3      # memory samples the watch takes while the loop is stopped
+
+
+@pytest.fixture(autouse=True)
+def _a_run_of_its_own(request, monkeypatch):
+    """The watch reads the process's own totals: how long its loop stood
+    still and since when its run log is silent. Neither is an earlier
+    test's, however long this session has taken."""
+    if "leerie" in request.fixturenames:
+        leerie = request.getfixturevalue("leerie")
+        monkeypatch.setattr(leerie, "_LOOP_STALLED_SEC", 0.0)
+        monkeypatch.setattr(leerie, "_LOG_LAST_AT", time.monotonic())
 
 
 def _st(tmp_path: Path) -> SimpleNamespace:
@@ -79,7 +93,10 @@ def _watched(leerie, st, during, stall_sec: float = STALL) -> None:
 
 @pytest.fixture
 def held_lock(tmp_path):
-    """A lock file another process holds for HOLD seconds once started."""
+    """A lock file another process holds until AFTER seconds after the watch
+    of `_st(tmp_path)`'s run wrote a stall down and then took SAMPLES memory
+    samples: what the watch does in a stall still going on is there to read
+    however late it got its turn."""
     lock = tmp_path / "host.lock"
     lock.write_text("")
     holder = subprocess.Popen(
@@ -88,18 +105,31 @@ def held_lock(tmp_path):
          "f = open(sys.argv[1])\n"
          "fcntl.flock(f, fcntl.LOCK_EX)\n"
          "print('held', flush=True)\n"
-         f"time.sleep({HOLD})\n", str(lock)],
-        stdout=subprocess.PIPE, text=True)
+         "sys.stdin.read()\n", str(lock)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     assert holder.stdout.readline().strip() == "held"
+    run = SimpleNamespace(run_dir=tmp_path / "run")
+
+    def let_go() -> None:
+        deadline = time.monotonic() + HANG_SEC
+
+        def until(name: str, count: int) -> None:
+            while (len(_records(run, name)) < count
+                   and time.monotonic() < deadline):
+                time.sleep(0.02)
+        until("stalls.ndjson", 1)
+        until("memory.ndjson", len(_records(run, "memory.ndjson")) + SAMPLES)
+        time.sleep(AFTER)
+        holder.stdin.close()
+    threading.Thread(target=let_go, daemon=True).start()
     try:
         yield lock
     finally:
-        holder.wait(timeout=30)
+        holder.wait(timeout=2 * HANG_SEC)
 
 
 def test_a_loop_stopped_in_a_lock_is_recorded_naming_the_call(
         leerie, tmp_path, monkeypatch, held_lock):
-    monkeypatch.setattr(leerie, "_LOOP_STALLED_SEC", 0.0)
     lines: list[str] = []
     monkeypatch.setattr(leerie, "log", lines.append)
     st = _st(tmp_path)
@@ -107,8 +137,9 @@ def test_a_loop_stopped_in_a_lock_is_recorded_naming_the_call(
     async def during() -> None:
         _hold_the_loop_in_a_lock(held_lock)
 
-    t0 = time.time()
+    t0, at = time.time(), time.monotonic()
     _watched(leerie, st, during)
+    watched_sec = time.monotonic() - at
 
     recs = _records(st, "stalls.ndjson")
     assert [r["event"] for r in recs] == ["start", "end"]
@@ -119,12 +150,14 @@ def test_a_loop_stopped_in_a_lock_is_recorded_naming_the_call(
     assert any(" in _hold_the_loop_in_a_lock" in f for f in start["stack"])
     assert start["main_thread"]["state"] == "S"   # asleep in the kernel
     assert start["phase"] == "phase 5: execute"
-    assert STALL <= start["blocked_sec"] < HOLD
-    # The end has the whole length; the process was blocked, not busy, and
-    # the watch itself ran on time.
-    assert HOLD - 0.6 <= end["blocked_sec"] <= HOLD + 1.0
-    assert end["cpu_sec"] < 0.5
-    assert end["watcher_lag_sec"] < 0.5
+    assert STALL <= start["blocked_sec"]
+    # The end has the whole length, the time the lock was held on after the
+    # start's record included (each is rounded to 0.1 s); the process was
+    # blocked, not busy.
+    assert (start["blocked_sec"] + AFTER - 0.1 <= end["blocked_sec"]
+            <= watched_sec + 0.1)
+    assert end["cpu_sec"] < end["blocked_sec"] / 2
+    assert 0 <= end["watcher_lag_sec"] < end["blocked_sec"]
     # The loop's own total took the stall before anything resumed.
     assert leerie._loop_stalled_sec() == pytest.approx(end["blocked_sec"],
                                                        abs=0.15)
@@ -137,7 +170,7 @@ def test_a_loop_stopped_in_a_lock_is_recorded_naming_the_call(
         s for s in _records(st, "memory.ndjson")
         if t0 + 0.2 < datetime.fromisoformat(s["ts"]).timestamp()
         < t0 + 0.1 + end["blocked_sec"]]
-    assert len(during_stall) >= 3
+    assert len(during_stall) >= SAMPLES
 
 
 def test_a_stall_the_run_stops_right_after_still_gets_its_records(
@@ -146,34 +179,19 @@ def test_a_stall_the_run_stops_right_after_still_gets_its_records(
     watch before its next tick: the stopping pass settles the answer already
     in, so the stall — unseen while it lasted, the watch asleep — still gets
     both records."""
-    monkeypatch.setattr(leerie, "_LOOP_STALLED_SEC", 0.0)
     lines: list[str] = []
     monkeypatch.setattr(leerie, "log", lines.append)
     st = _st(tmp_path)
 
-    async def run() -> None:
-        stop = threading.Event()
-        t = threading.Thread(
-            target=leerie._loop_watch, daemon=True,
-            args=(st, asyncio.get_running_loop(), threading.current_thread(),
-                  stop),
-            # The watch sleeps far past the stall: it never sees it live.
-            kwargs={"stall_sec": 0.3, "ping_sec": 30.0, "sample_sec": 30.0})
-        t.start()
-        # Hold the loop at once: the watch's first question, sent as it
-        # starts, cannot be answered until this returns.
-        time.sleep(1.0)
-        await asyncio.sleep(0)        # the answer runs
-        stop.set()                    # ...and the run stops at once
-        t.join()
-
-    asyncio.run(run())
+    at = time.monotonic()
+    _session_with_one_stall(leerie, st, 1.0)
+    session_sec = time.monotonic() - at
     recs = _records(st, "stalls.ndjson")
     assert [r["event"] for r in recs] == ["start", "end"]
     start, end = recs
     assert (start["frame"], start["stack"], start["main_thread"]) == (
         None, None, None)
-    assert 0.7 <= end["blocked_sec"] <= 1.5
+    assert 1.0 <= end["blocked_sec"] <= session_sec + 0.1
     assert leerie._loop_stalled_sec() == pytest.approx(end["blocked_sec"],
                                                        abs=0.15)
     assert lines[0].startswith("orchestrator event loop was blocked ")
@@ -183,17 +201,16 @@ def test_a_stall_the_run_stops_right_after_still_gets_its_records(
 
 
 def test_a_live_loop_writes_no_stall(leerie, tmp_path, monkeypatch):
-    monkeypatch.setattr(leerie, "_LOOP_STALLED_SEC", 0.0)
     lines: list[str] = []
     monkeypatch.setattr(leerie, "log", lines.append)
     st = _st(tmp_path)
 
     async def during() -> None:
         for _ in range(20):
-            time.sleep(STALL / 4)      # short holds, each under the threshold
+            time.sleep(STALL / 40)     # short holds, far under the threshold
             await asyncio.sleep(0)
 
-    _watched(leerie, st, during)
+    _watched(leerie, st, during, stall_sec=HANG_SEC)
     assert (st.run_dir / "stalls.ndjson").read_text() == ""
     assert lines == []
     assert leerie._loop_stalled_sec() == 0.0
@@ -205,7 +222,6 @@ def test_each_worker_call_carries_the_stall_it_ran_through(
     while it ran: one attempt whose own wait stopped the loop, one that holds
     nothing of its own (leerie's synchronous preparation may still stall
     it, and is then rightly recorded)."""
-    monkeypatch.setattr(leerie, "_LOOP_STALLED_SEC", 0.0)
     monkeypatch.setattr(leerie, "log", lambda *_: None)
     monkeypatch.setattr(leerie.State, "bump_workers", lambda self, caps: None)
     envelope = {"type": "result", "subtype": "success", "num_turns": 1,
@@ -257,18 +273,28 @@ def test_each_worker_call_carries_the_stall_it_ran_through(
 
 
 def _session_with_one_stall(leerie, st, hold: float) -> None:
-    """One invocation's watch over a loop held `hold` s as it starts."""
+    """One invocation's watch over a loop held from before the watch's first
+    question until `hold` s after it, then stopped at once."""
     async def run() -> None:
-        stop = threading.Event()
+        loop, stop, asked = (asyncio.get_running_loop(), threading.Event(),
+                             threading.Event())
+        answer_soon = loop.call_soon_threadsafe
+
+        def ask(*a, **k):
+            asked.set()
+            return answer_soon(*a, **k)
+        loop.call_soon_threadsafe = ask
         t = threading.Thread(
             target=leerie._loop_watch, daemon=True,
-            args=(st, asyncio.get_running_loop(), threading.current_thread(),
-                  stop),
-            kwargs={"stall_sec": 0.3, "ping_sec": 30.0, "sample_sec": 30.0})
+            args=(st, loop, threading.current_thread(), stop),
+            # The watch sleeps far past the stall: it never sees it live.
+            kwargs={"stall_sec": 0.3, "ping_sec": 2 * HANG_SEC,
+                    "sample_sec": 2 * HANG_SEC})
         t.start()
+        assert asked.wait(HANG_SEC)
         time.sleep(hold)
-        await asyncio.sleep(0)
-        stop.set()
+        await asyncio.sleep(0)        # the answer runs
+        stop.set()                    # ...and the run stops at once
         t.join()
     asyncio.run(run())
 

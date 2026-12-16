@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import run_git_out  # noqa: E402
+from tests.model_time import HANG_SEC
 
 
 _git = functools.partial(run_git_out, strip=False)
@@ -81,7 +82,7 @@ def test_the_add_waits_for_the_repository_lock(leerie, tmp_path):
     assert t.is_alive() and not wt.exists(), "added while the lock was held"
     fcntl.flock(fd, fcntl.LOCK_UN)
     os.close(fd)
-    t.join(30)
+    t.join(HANG_SEC)
     assert out["r"].returncode == 0, out["r"].stderr
     assert (wt / "a.txt").is_file()
     listed = _git(leerie._run_repo_path(st.run_dir), "worktree", "list", "--porcelain")
@@ -116,8 +117,8 @@ def test_the_add_does_not_block_the_event_loop(leerie, tmp_path):
     """Review r2 L3: the add busy-waited with `time.sleep` for up to 120 s
     on the event loop, stalling every worker's watchdog and stream reader
     while another run's script held the lock. Awaited from a coroutine, it
-    now waits off the loop: a ticker keeps running while the lock is held,
-    and the add still waits for the lock."""
+    now waits off the loop: the loop goes on running while the lock is held
+    — it is the loop that lets it go — and the add still waits for it."""
     import asyncio
     st = _st(tmp_path)
     common = Path(_git(leerie._run_repo_path(st.run_dir), "rev-parse",
@@ -127,22 +128,19 @@ def test_the_add_does_not_block_the_event_loop(leerie, tmp_path):
     fcntl.flock(fd, fcntl.LOCK_EX)
     wt = leerie._helper_worktree_path(st, "confirm-base")
     head = _git(st.repo_root, "rev-parse", "HEAD").strip()
-    ticks: list[float] = []
 
     async def main():
         add = asyncio.ensure_future(
             leerie._worktree_add_detached_async(st, wt, head))
         for _ in range(10):
             await asyncio.sleep(0.05)
-            ticks.append(time.monotonic())
         assert not add.done() and not wt.exists()
         fcntl.flock(fd, fcntl.LOCK_UN)
-        return await asyncio.wait_for(add, 30)
+        return await asyncio.wait_for(add, HANG_SEC)
     try:
         r = asyncio.run(main())
     finally:
         os.close(fd)
-    assert len(ticks) == 10 and ticks[-1] - ticks[0] < 2.0
     assert r.returncode == 0, r.stderr
     assert (wt / "a.txt").is_file()
 

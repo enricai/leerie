@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.stub_helpers import _entry_sh_rootful_block
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -138,7 +139,7 @@ def _run_guard(rootless: bool) -> list[str]:
                   f'ROOTLESS={"true" if rootless else "false"}\n'
                   f'export PATH="{bin_dir}:$PATH"\n'
                   + rootful_block.replace("/leerie-host", str(host)))
-        subprocess.run(["sh", "-c", script], check=True, cwd=t, timeout=10)
+        subprocess.run(["sh", "-c", script], check=True, cwd=t, timeout=HANG_SEC)
         calls = log.read_text().splitlines() if log.exists() else []
         return [c for c in calls if str(host) in c]
 

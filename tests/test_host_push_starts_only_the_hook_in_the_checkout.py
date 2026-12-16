@@ -18,6 +18,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
+
 REPO = Path(__file__).resolve().parent.parent
 HF = REPO / "scripts" / "host-finalize.sh"
 
@@ -103,7 +105,7 @@ def _local_remote(tmp_path: Path) -> Path:
 def _remote_has(bare: Path, ref: str) -> bool:
     return subprocess.run(["git", "--git-dir", str(bare), "rev-parse", "-q",
                            "--verify", ref], capture_output=True,
-                          timeout=30).returncode == 0
+                          timeout=HANG_SEC).returncode == 0
 
 
 def test_the_hook_runs_as_git_would_run_it(tmp_path: Path) -> None:

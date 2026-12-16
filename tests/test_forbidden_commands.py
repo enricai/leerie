@@ -28,6 +28,7 @@ import types
 import pytest
 from tests.conftest import PerRepoFields, fake_run_dir, fake_state_root, measure_run_dir, measure_state_root
 from tests.conftest import run_git_out  # noqa: E402
+from tests.model_time import HANG_SEC
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 FORBID = ["pnpm run test"]
@@ -745,7 +746,7 @@ def _guard(event, *, scripts="test lint-x"):
         env["npm_lifecycle_event"] = event
     script = REPO / "scripts" / "forbidden-script-shell.sh"
     return subprocess.run([str(script), "-c", "echo ran"], env=env,
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, timeout=HANG_SEC)
 
 
 @pytest.mark.parametrize("event,refused", [
@@ -841,7 +842,7 @@ def _guard_with_pm(tmp_path, answer, *, agent="npm/11.0.0 node/v26",
         env["LEERIE_REPO_SCRIPT_SHELL_npm"] = cached
     script = REPO / "scripts" / "forbidden-script-shell.sh"
     p = subprocess.run([str(script), "-c", "echo ran"], env=env,
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=HANG_SEC)
     calls = log.read_text().splitlines() if log.exists() else []
     return p, calls, str(fake)
 

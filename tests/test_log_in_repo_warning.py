@@ -18,6 +18,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
 
@@ -53,7 +55,7 @@ def _run(repo: Path):
         .replace("__REPO__", str(repo))
     )
     return subprocess.run(["bash", str(script)], capture_output=True,
-                          text=True, timeout=30)
+                          text=True, timeout=HANG_SEC)
 
 
 def test_warns_when_a_tee_log_sits_in_the_repo_root(tmp_path):

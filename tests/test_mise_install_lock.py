@@ -82,20 +82,19 @@ def test_an_install_waits_while_another_run_holds_the_lock(
     lock.parent.mkdir(parents=True)
     other = os.open(str(lock), os.O_RDONLY | os.O_CREAT, 0o644)
     fcntl.flock(other, fcntl.LOCK_EX)
-    released: list[float] = []
+    order: list[str] = []
 
     def release():
         time.sleep(0.5)
-        released.append(time.monotonic())
+        order.append("released")
         os.close(other)
 
-    started: list[float] = []
     t = threading.Thread(target=release)
     t.start()
     _drive(leerie, tmp_path, monkeypatch, data=tmp_path / "mise-data",
-           on_install=lambda: started.append(time.monotonic()))
+           on_install=lambda: order.append("installing"))
     t.join()
-    assert released and started and started[0] >= released[0]
+    assert order == ["released", "installing"]
 
 
 def test_the_lock_is_in_the_host_directory_when_there_is_one(

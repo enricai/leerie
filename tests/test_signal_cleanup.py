@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC, auntil, until
 from tests.source_calls import call_offsets, call_sites, source_tree
 
 
@@ -639,13 +640,13 @@ def test_terminate_proc_tree_reaps_grandchildren(leerie):
     import time
 
     async def _run():
-        # Parent shell: spawn a `sleep 60` in the background, print its
+        # Parent shell: spawn a `sleep 600` in the background, print its
         # PID on stdout, then wait. When we kill the group, the sleep
         # must die too. `exec sleep` would replace the parent — we want
         # a *separate* grandchild PID to verify the group kill reaches
         # past the immediate child.
         script = (
-            "sleep 60 & "
+            "sleep 600 & "
             "child=$!; "
             "echo $child; "
             # Hold the parent alive so the group exists when we signal
@@ -671,7 +672,7 @@ def test_terminate_proc_tree_reaps_grandchildren(leerie):
         finally:
             # Safety net: if the helper somehow didn't reap the
             # grandchild, do it ourselves so a failing test doesn't
-            # leak a 60-second sleeper.
+            # leak a sleeper.
             if _pid_alive(grandchild_pid):
                 try:
                     os.kill(grandchild_pid, _signal.SIGKILL)
@@ -680,10 +681,9 @@ def test_terminate_proc_tree_reaps_grandchildren(leerie):
 
         # The parent must be reaped.
         assert proc.returncode is not None, "parent was not reaped"
-        # The grandchild must be gone within a small window. The
-        # helper's grace is _PROC_TREE_GRACE_SEC (2s) plus the
-        # SIGKILL pass — give 3s total for the kernel to flush.
-        deadline = time.monotonic() + 3.0
+        # The grandchild must go: the helper has sent SIGKILL, the kernel
+        # takes it away.
+        deadline = time.monotonic() + HANG_SEC
         while time.monotonic() < deadline:
             if not _pid_alive(grandchild_pid):
                 break
@@ -731,7 +731,7 @@ def test_terminate_proc_tree_sigkills_after_sigterm_timeout(leerie):
     async def _run():
         script = (
             "trap '' TERM; "
-            "sleep 60"
+            "echo trapped; sleep 600"
         )
         proc = await asyncio.create_subprocess_exec(
             "bash", "-c", script,
@@ -739,8 +739,7 @@ def test_terminate_proc_tree_sigkills_after_sigterm_timeout(leerie):
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
-        # Give bash a moment to install the trap before we signal it.
-        await asyncio.sleep(0.2)
+        assert await proc.stdout.readline() == b"trapped\n"
         assert _pid_alive(proc.pid), "leader died before test could run"
 
         start = time.monotonic()
@@ -944,18 +943,10 @@ def test_terminate_proc_tree_reaps_detached_session_grandchildren(leerie):
             start_new_session=True,
         )
         # Wait for the detached bash + its sleeps to appear
-        for _ in range(40):
-            await asyncio.sleep(0.1)
-            descs = leerie._enumerate_descendants(proc.pid)
-            if len(descs) >= 3:  # bash + 2 sleeps
-                break
-        else:
-            try:
-                proc.kill()
-                await proc.wait()
-            except BaseException:
-                pass
-            pytest.fail("worker never produced expected descendants")
+        def whole_tree() -> set[int]:
+            found = leerie._enumerate_descendants(proc.pid)
+            return found if len(found) >= 3 else set()  # bash + 2 sleeps
+        descs = await auntil(whole_tree)
 
         # Confirm the detached child has its own PGID
         detached_pids = [d for d in descs
@@ -993,7 +984,7 @@ def test_terminate_proc_tree_reaps_detached_session_grandchildren(leerie):
                 except ProcessLookupError: pass
 
         # All sleeps must be gone
-        deadline = time.monotonic() + 3.0
+        deadline = time.monotonic() + HANG_SEC
         while time.monotonic() < deadline:
             alive = [d for d in sleep_descs if _pid_alive(d)]
             if not alive:
@@ -1072,14 +1063,13 @@ def test_descendant_tracker_reaps_orphaned_backgrounded_subprocess(leerie):
     import subprocess
 
     async def _run():
-        # Leader backgrounds a sleep then waits briefly so the tracker has
-        # at least one poll cycle to observe the sleep before the leader
-        # exits.
+        # The leader backgrounds a sleep and lives until the tracker has
+        # observed it.
         proc = await asyncio.create_subprocess_exec(
             "bash", "-c",
             "sleep 38383 < /dev/null > /dev/null 2>&1 & "
-            "echo $! ; "
-            "sleep 1",  # keep parent alive 1s so tracker's 0.5s poll catches the sleep
+            "echo $! ; read _",
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
@@ -1089,12 +1079,10 @@ def test_descendant_tracker_reaps_orphaned_backgrounded_subprocess(leerie):
         # Read the sleep PID off stdout
         line = await proc.stdout.readline()
         sleep_pid = int(line.strip())
-        # Let the leader exit cleanly
+        await auntil(lambda: sleep_pid in tracker._seen)
+        # Let the leader exit cleanly: sleep_pid is orphaned, still alive.
+        proc.stdin.close()
         await proc.wait()
-        # At this point sleep_pid should be orphaned (PPID=1) but still
-        # alive. The tracker should have observed it during its ~0.5s
-        # poll while the parent was alive.
-        await asyncio.sleep(0.1)  # let kernel reparent
         # stop_and_reap must kill the orphaned sleep
         leaked = await tracker.stop_and_reap()
         assert leaked >= 1, (
@@ -1103,13 +1091,8 @@ def test_descendant_tracker_reaps_orphaned_backgrounded_subprocess(leerie):
             f"parent exited). The tracker did not observe the sleep "
             f"during its polling window."
         )
-        # Verify the sleep actually died
-        await asyncio.sleep(0.2)
-        assert not _pid_alive(sleep_pid), (
-            f"sleep PID {sleep_pid} survived tracker.stop_and_reap. The "
-            f"tracker recorded the PID but SIGKILL didn't deliver — "
-            f"likely a permission or signal-delivery bug."
-        )
+        # The sleep actually dies: SIGKILL was delivered.
+        await auntil(lambda: not _pid_alive(sleep_pid))
 
     try:
         asyncio.run(_run())
@@ -1139,16 +1122,10 @@ def test_enumerate_descendants_returns_indirect_children(leerie):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
-    import time
-    time.sleep(1.5)
     try:
-        descs = leerie._enumerate_descendants(leader.pid)
-        # Should find: inner bash (level 1), sleep (level 2)
-        assert len(descs) >= 2, (
-            f"_enumerate_descendants found only {len(descs)} descendants "
-            f"(expected at least 2 — inner bash + sleep). Walk is not "
-            f"transitive."
-        )
+        # Inner bash (level 1) and sleep (level 2): a walk that is not
+        # transitive never finds both.
+        until(lambda: len(leerie._enumerate_descendants(leader.pid)) >= 2)
     finally:
         leader.kill()
         subprocess.run(["pkill", "-9", "-f", "sleep 28282"], capture_output=True)
@@ -1241,21 +1218,13 @@ def test_descendant_tracker_records_descendants_during_lifetime(leerie):
         )
         tracker = leerie._DescendantTracker(leader.pid)
         tracker.start()
-        # Wait for at least 2 poll cycles to catch the sleep
-        await asyncio.sleep(1.5)
-        # Snapshot what tracker has accumulated
-        accumulated = set(tracker._seen)
+        # The polls find the sleep, however late bash starts it.
+        await auntil(lambda: tracker._seen)
         # Clean up
         leader.kill()
         await leader.wait()
-        leaked = await tracker.stop_and_reap()
+        await tracker.stop_and_reap()
         subprocess.run(["pkill", "-9", "-f", "sleep 18181"], capture_output=True)
-
-        assert len(accumulated) >= 1, (
-            f"tracker accumulated 0 descendants during its polling lifetime "
-            f"(expected at least 1 — the sleep was alive for 1.5s and the "
-            f"poll interval is 0.5s)"
-        )
 
     asyncio.run(_run())
 
@@ -1288,12 +1257,13 @@ def test_stop_and_reap_counts_only_the_survivor_not_every_command_run(leerie):
 
     async def _run() -> int:
         # Each short command outlives a 0.5 s poll, so the tracker observes
-        # all three; the setsid'd sleep is the one process left behind.
+        # them; the setsid'd sleep is the one process left behind.
         proc = await asyncio.create_subprocess_exec(
             "bash", "-c",
             "sleep 0.8; sleep 0.8; sleep 0.8; "
             "setsid sleep 47474 </dev/null >/dev/null 2>&1 & echo $!; "
-            "sleep 1.2",
+            "read _",
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True,
@@ -1302,8 +1272,9 @@ def test_stop_and_reap_counts_only_the_survivor_not_every_command_run(leerie):
         tracker.start()
         pid = int((await proc.stdout.readline()).strip())
         survivor.append((pid, leerie._proc_start_time(pid)))
+        await auntil(lambda: pid in tracker._seen)
+        proc.stdin.close()
         await proc.wait()
-        await asyncio.sleep(0.1)
         return await tracker.stop_and_reap()
 
     try:
@@ -1314,7 +1285,7 @@ def test_stop_and_reap_counts_only_the_survivor_not_every_command_run(leerie):
             f"stop_and_reap reported {reaped} survivors; exactly one process "
             "(the backgrounded sleep) outlived the worker — the three exited "
             "`sleep 0.8` commands are not survivors")
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + HANG_SEC
         while (leerie._proc_start_time(pid) == start
                and time.monotonic() < deadline):
             time.sleep(0.05)
@@ -1334,7 +1305,7 @@ def test_stop_and_reap_never_signals_a_pid_now_naming_another_process(leerie):
     not counted; the same process recorded under its real start time is."""
     import asyncio
 
-    other = subprocess.Popen(["sleep", "30"])
+    other = subprocess.Popen(["sleep", "600"])
     try:
         start = leerie._proc_start_time(other.pid)
         assert start is not None
@@ -1350,7 +1321,7 @@ def test_stop_and_reap_never_signals_a_pid_now_naming_another_process(leerie):
             "SIGKILLed: the PID was reused, it is not the observed process")
         # Positive control: the observed process itself IS reaped.
         assert asyncio.run(_reap(start)) == 1
-        assert other.wait(timeout=5) == -_signal.SIGKILL
+        assert other.wait(timeout=HANG_SEC) == -_signal.SIGKILL
     finally:
         if other.poll() is None:
             other.kill()
@@ -1360,7 +1331,7 @@ def test_stop_and_reap_never_signals_a_pid_now_naming_another_process(leerie):
 @pytest.mark.skipif(not _sys0.platform.startswith("linux"),
                     reason="/proc and pidfds are Linux-only")
 def test_mid_run_reaper_never_signals_a_pid_now_naming_another_process(
-        leerie, monkeypatch):
+        leerie, monkeypatch, model_time):
     """The pressure-gated mid-run reaper has the same identity rule: an
     orphan candidate (alive, ppid == the orchestrator, old enough) recorded
     under a start time its process does not have is not killed. After the
@@ -1368,7 +1339,7 @@ def test_mid_run_reaper_never_signals_a_pid_now_naming_another_process(
     bare PID match would take another worker's process."""
     import asyncio
 
-    other = subprocess.Popen(["sleep", "30"])  # ppid == os.getpid()
+    other = subprocess.Popen(["sleep", "600"])  # ppid == os.getpid()
     try:
         start = leerie._proc_start_time(other.pid)
         assert start is not None
@@ -1402,13 +1373,13 @@ def test_mid_run_reaper_never_signals_a_pid_now_naming_another_process(
 def test_proc_start_time_is_the_live_processes_stat_field_22(leerie):
     """A live process's start time is `/proc/<pid>/stat` field 22; a zombie
     or a PID with no process has none."""
-    live = subprocess.Popen(["sleep", "30"])
+    live = subprocess.Popen(["sleep", "600"])
     zombie = subprocess.Popen(["true"])
     try:
         stat = Path(f"/proc/{live.pid}/stat").read_text()
         expected = int(stat[stat.rindex(")") + 2:].split()[19])
         assert leerie._proc_start_time(live.pid) == expected
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + HANG_SEC
         while time.monotonic() < deadline:
             zstat = Path(f"/proc/{zombie.pid}/stat").read_text()
             if zstat[zstat.rindex(")") + 2:].split()[0] == "Z":
@@ -1444,10 +1415,10 @@ def test_signal_pids_swallows_permission_error(leerie, monkeypatch):
 
 def test_signal_pids_delivers_to_a_live_pid(leerie):
     """Sanity: a real, signalable process actually receives the signal."""
-    proc = subprocess.Popen(["sleep", "30"])
+    proc = subprocess.Popen(["sleep", "600"])
     try:
         leerie._signal_pids({proc.pid}, _signal.SIGKILL)
-        proc.wait(timeout=5)
+        proc.wait(timeout=HANG_SEC)
         assert proc.returncode is not None
     finally:
         if proc.poll() is None:
@@ -1557,7 +1528,8 @@ def test_reparented_orphans_skips_malformed_lines(leerie, monkeypatch):
 
 # --- _poll_loop pressure-gated reaping tests -------------------------------
 
-def test_poll_loop_no_reaping_without_cgroup_sid(leerie, monkeypatch):
+def test_poll_loop_no_reaping_without_cgroup_sid(
+        leerie, monkeypatch, model_time):
     """When cgroup_sid is None, _poll_loop must never call _cgroup_stat
     or kill anything — byte-identical to the pre-reaping behavior."""
     import asyncio
@@ -1589,7 +1561,8 @@ def test_poll_loop_no_reaping_without_cgroup_sid(leerie, monkeypatch):
         f"No PIDs should be killed without cgroup_sid; got {kill_calls}")
 
 
-def test_poll_loop_reaps_above_high_water(leerie, monkeypatch):
+def test_poll_loop_reaps_above_high_water(
+        leerie, monkeypatch, model_time):
     """_poll_loop must reap orphans when pressure >= high-water and stop
     killing once pressure drops below low-water."""
     import asyncio
@@ -1664,7 +1637,8 @@ def test_poll_loop_reaps_above_high_water(leerie, monkeypatch):
         f"hysteresis break is gone. got {mid_run}")
 
 
-def test_poll_loop_below_high_water_kills_nothing(leerie, monkeypatch):
+def test_poll_loop_below_high_water_kills_nothing(
+        leerie, monkeypatch, model_time):
     """When pressure is below high-water, zero mid-run kills regardless
     of how many old orphans are present in _seen."""
     import asyncio
@@ -1714,7 +1688,8 @@ def test_poll_loop_below_high_water_kills_nothing(leerie, monkeypatch):
         f"Expected zero mid-run kills below high-water; got {mid_run_killed}")
 
 
-def test_poll_loop_young_orphan_not_reaped(leerie, monkeypatch):
+def test_poll_loop_young_orphan_not_reaped(
+        leerie, monkeypatch, model_time):
     """A reparented PID younger than _PID_REAP_MIN_AGE_SEC must not be reaped
     in the NORMAL tier — armed (>= high-water) but below critical water.
 
@@ -1771,7 +1746,8 @@ def test_poll_loop_young_orphan_not_reaped(leerie, monkeypatch):
     assert 700 not in killed, f"Young PID 700 must not be reaped; killed={killed}"
 
 
-def test_poll_loop_attached_pid_not_reaped(leerie, monkeypatch):
+def test_poll_loop_attached_pid_not_reaped(
+        leerie, monkeypatch, model_time):
     """A PID with ppid != 1 (still attached to the worker tree) must not
     be reaped — only reparented orphans (ppid==1) are eligible."""
     import asyncio
@@ -1825,7 +1801,8 @@ def test_poll_loop_attached_pid_not_reaped(leerie, monkeypatch):
 # `_reparented_orphans` with 20 abandoned setsid trees in a --pids-limit 1024
 # container: 0 candidates at age < 60 s, all 20 at 65 s.
 
-def test_poll_loop_young_orphan_reaped_at_critical_pressure(leerie, monkeypatch):
+def test_poll_loop_young_orphan_reaped_at_critical_pressure(
+        leerie, monkeypatch, model_time):
     """At >= _PID_REAP_CRITICAL_WATER, a young reparented orphan IS reaped:
     the floor drops to _PID_REAP_CRITICAL_AGE_SEC. This is the fix for the
     burst case — without it the candidate list is empty exactly when the

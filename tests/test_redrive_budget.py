@@ -173,21 +173,20 @@ def test_counter_consumed_earlier_is_not_handed_back(patched, monkeypatch,
     assert st.data["subtask_status"]["a"] == "unconverged"
 
 
-def test_redrive_round_worker_time_is_charged(leerie, tmp_path):
+def test_redrive_round_worker_time_is_charged(leerie, tmp_path, model_time):
     """A round is charged its worker's time, not the measurement around it
     (DESIGN §13 *The re-drive budget is worker time, not wall time*)."""
     st = _mock_st([["a"]], redrive_spent_sec=10.0)
 
     async def settle(sid, note):
-        await asyncio.sleep(1.5)               # measurement, no worker
+        await asyncio.sleep(15)                # measurement, no worker
         with leerie._worker_session():
-            await asyncio.sleep(0.3)           # the worker's session
+            await asyncio.sleep(3)             # the worker's session
         return {"status": "complete"}
     asyncio.run(leerie._redrive_blocked_subtasks(
         {"a": {"status": "blocked", "blocker": "x"}}, settle, st,
         dict(leerie.DEFAULT_CAPS), tmp_path))
-    # 10.3 + the session's scheduling slack; wall time would be >= 11.8.
-    assert 10.3 <= st.data["redrive_spent_sec"] < 11.0
+    assert st.data["redrive_spent_sec"] == 13    # wall time would be 28
 
 
 def test_in_settle_redrive_clock_is_charged_once_per_wave(leerie):

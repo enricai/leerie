@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import _run
+from tests.model_time import HANG_SEC, until
 from tests.source_calls import call_at
 
 REPO = Path(__file__).resolve().parent.parent
@@ -408,16 +409,6 @@ def _tree(pid: int) -> list[int]:
     return out
 
 
-def _wait_for(pred, timeout: float = 20.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        got = pred()
-        if got:
-            return got
-        time.sleep(0.05)
-    return pred()
-
-
 @needs_cpus
 def test_a_held_claim_never_changes_and_a_run_arriving_gets_its_whole_share(
         leerie, ledger, tmp_path):
@@ -434,14 +425,14 @@ def test_a_held_claim_never_changes_and_a_run_arriving_gets_its_whole_share(
     holder = _child(_HOLD, str(ledger), "holder", str(out))
     tree: list[int] = []
     try:
-        info = _wait_for(lambda: out.exists() and json.loads(out.read_text()))
+        info = until(lambda: out.exists() and json.loads(out.read_text()))
         assert len(info["cpus"]) == 3
-        tree = _wait_for(lambda: len(_tree(info["pid"])) >= 2
+        tree = until(lambda: len(_tree(info["pid"])) >= 2
                          and _tree(info["pid"]))
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 2
         c = leerie._cpu_claim_start("measurement", None)
-        assert c.granted.wait(5.0)
+        assert c.granted.wait(HANG_SEC)
         assert len(c.cpus) == 2
         assert len(set(c.cpus) & set(info["cpus"])) == 1
         for _ in range(10):
@@ -454,7 +445,7 @@ def test_a_held_claim_never_changes_and_a_run_arriving_gets_its_whole_share(
                       for x in r["cpus"]) == info["cpus"]
         leerie._cpu_release(c)
         Path(str(out) + ".release").write_text("1")
-        assert _wait_for(lambda: (Path(str(out) + ".released")).exists())
+        assert until(lambda: (Path(str(out) + ".released")).exists())
     finally:
         holder.kill()
         holder.wait()
@@ -490,16 +481,16 @@ def test_a_run_arriving_while_another_holds_the_whole_budget_starts_at_once(
     out = tmp_path / "holder.json"
     holder = _child(_HOLD_ALL_AND_QUEUE, str(ledger), "holder", str(out))
     try:
-        info = _wait_for(lambda: out.exists() and json.loads(out.read_text()))
+        info = until(lambda: out.exists() and json.loads(out.read_text()))
         assert len(info["cpus"]) == 4
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 2
         probe = leerie._cpu_claim_start("held-out sandbox probe", 1)
-        assert probe.granted.wait(5.0)
+        assert probe.granted.wait(HANG_SEC)
         assert len(probe.cpus) == 1 and set(probe.cpus) <= set(info["cpus"])
         leerie._cpu_release(probe)
         m = leerie._cpu_claim_start("measurement", None)
-        assert m.granted.wait(5.0)
+        assert m.granted.wait(HANG_SEC)
         assert len(m.cpus) == 2 and set(m.cpus) <= set(info["cpus"])
         recs = {r[1]: r[2] for r in _records(ledger)}
         assert recs[info["next"]]["cpus"] == []
@@ -538,15 +529,15 @@ def test_a_held_claim_whose_record_is_long_holds_back_no_one(
     out = tmp_path / "holder.json"
     holder = _child(_HOLD_UNDER_A_LONG_NAME, str(ledger), "holder", str(out))
     try:
-        assert _wait_for(lambda: Path(str(out) + ".reg").exists())
+        assert until(lambda: Path(str(out) + ".reg").exists())
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 2
         Path(str(out) + ".go").write_text("1")
-        info = _wait_for(lambda: out.exists() and json.loads(out.read_text()))
+        info = until(lambda: out.exists() and json.loads(out.read_text()))
         assert len(info["cpus"]) == 2
         assert os.path.getsize(ledger / info["record"]) > 1 << 16
         m = leerie._cpu_claim_start("measurement", None)
-        assert m.granted.wait(5.0)
+        assert m.granted.wait(HANG_SEC)
         assert len(m.cpus) == 2
         assert sorted(m.cpus + info["cpus"]) == CPUS[:4]
         leerie._cpu_release(m)
@@ -586,9 +577,9 @@ def test_a_record_that_does_not_parse_makes_the_ledger_unusable(
     out = tmp_path / "corrupt"
     kid = _child(_LINK_A_RECORD, str(ledger), "corrupt", str(out), "{}")
     try:
-        assert _wait_for(lambda: out.exists() and out.read_text())
+        assert until(lambda: out.exists() and out.read_text())
         c = leerie._cpu_claim_start("measurement", None)
-        assert c.granted.wait(5.0)
+        assert c.granted.wait(HANG_SEC)
         assert c.cpus == [] and c.record is None
         said = capsys.readouterr().out
         assert f"the ledger {ledger} is unusable" in said
@@ -616,11 +607,11 @@ def test_a_waiter_its_owner_never_admits_holds_back_no_one(
                  json.dumps({"name": "measurement", "want": None,
                              "worker": False, "cpus": []}))
     try:
-        assert _wait_for(lambda: out.exists() and out.read_text())
+        assert until(lambda: out.exists() and out.read_text())
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 2
         m = leerie._cpu_claim_start("measurement", None)
-        assert m.granted.wait(5.0)
+        assert m.granted.wait(HANG_SEC)
         assert sorted(m.cpus) == CPUS[2:4]
         nxt = leerie._cpu_claim_start("next", None)
         assert not nxt.granted.wait(1.5)
@@ -664,11 +655,11 @@ def test_a_waiter_with_no_run_record_its_owner_never_admits_keeps_its_room(
     kid = _child(_LINK_A_WAITER_WITH_NO_RUN, str(ledger), "measurement",
                  str(out))
     try:
-        assert _wait_for(lambda: out.exists() and out.read_text())
+        assert until(lambda: out.exists() and out.read_text())
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 1
         c = leerie._cpu_claim_start("capped", 2)
-        assert c.granted.wait(5.0)
+        assert c.granted.wait(HANG_SEC)
         assert sorted(c.cpus) == CPUS[2:4]
         recs = {r[1]: r[2] for r in _records(ledger)}
         assert recs[out.read_text()]["cpus"] == []
@@ -694,7 +685,7 @@ def test_the_runs_on_the_host_divide_the_budget_and_a_dead_one_stops(
     kids = [_child(_RUN_ONLY, str(ledger), "run", str(tmp_path / f"r{k}"))
             for k in range(3)]
     try:
-        assert _wait_for(lambda: all((tmp_path / f"r{k}").exists()
+        assert until(lambda: all((tmp_path / f"r{k}").exists()
                                      for k in range(3)))
         leerie._cpu_register_run()
         with leerie._cpu_claimed("m1", None) as c:
@@ -712,7 +703,7 @@ def test_the_runs_on_the_host_divide_the_budget_and_a_dead_one_stops(
 
 def _worker_claim(leerie, width):
     c = leerie._cpu_claim_start("worker-command", width, worker=True)
-    assert c.granted.wait(10.0)
+    assert c.granted.wait(HANG_SEC)
     return c
 
 
@@ -791,7 +782,7 @@ def test_a_dead_holders_cpus_free_and_its_waiter_is_admitted(leerie, ledger,
     out = tmp_path / "held.json"
     holder = _child(_HOLD_STILL, str(ledger), "doomed", str(out))
     try:
-        assert len(_wait_for(lambda: out.exists()
+        assert len(until(lambda: out.exists()
                              and json.loads(out.read_text()))) == 2
         c = leerie._cpu_claim_start("waiter", 2)
         # A whole-budget holder is never shrunk: the waiter waits.
@@ -849,7 +840,7 @@ def test_a_record_is_linked_in_only_under_the_ledger_lock(leerie, ledger):
         assert c.record is None and not c.granted.is_set()
     finally:
         os.close(fd)
-    assert c.granted.wait(5.0) and c.record is not None
+    assert c.granted.wait(HANG_SEC) and c.record is not None
     probe = os.open(str(ledger / c.record), os.O_RDONLY)
     try:
         with pytest.raises(BlockingIOError):
@@ -1008,7 +999,7 @@ def test_a_workers_command_claims_its_cpus_through_its_shell(
     assert len(recs) == 1 and sorted(recs[0][2]["cpus"]) == aff
     assert recs[0][2]["want"] == 3
     # Released once that last process is gone.
-    assert _wait_for(lambda: not _records(ledger), 10)
+    assert until(lambda: not _records(ledger))
 
 
 @needs_cpus
@@ -1028,7 +1019,7 @@ def test_a_workers_command_waits_its_turn_however_long_it_takes(
     p = _worker_shell(f"nproc > {mark}",
                       {leerie._CPU_SOCKET_ENV: str(srv.path)}, tmp_path)
     try:
-        assert _wait_for(lambda: len(_records(ledger)) == 2, 5)
+        assert until(lambda: len(_records(ledger)) == 2)
         time.sleep(1.5)
         assert p.poll() is None and not mark.exists()
     finally:
@@ -1060,9 +1051,9 @@ def test_a_waiting_workers_command_that_goes_away_leaves_the_queue(
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.connect(str(srv.path))
         s.sendall(b"claim\n")
-        assert _wait_for(lambda: len(_records(ledger)) == 2, 5)
+        assert until(lambda: len(_records(ledger)) == 2)
         s.close()
-        assert _wait_for(lambda: len(_records(ledger)) == 1, 5)
+        assert until(lambda: len(_records(ledger)) == 1)
     finally:
         leerie._cpu_release(held)
 

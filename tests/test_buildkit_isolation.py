@@ -70,6 +70,7 @@ import pytest
 from tests.conftest import (BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE,
                             run_git_out)
 from tests.launcher_argv_extract import launch_helpers_span, launch_stage_span
+from tests.model_time import HANG_SEC, until
 from tests.repo_image_block_extract import (BASE_IMAGE_GIVEN,
                                             NERDCTL_IMAGE_INSPECT_STUB,
                                             extract_block,
@@ -827,7 +828,7 @@ def test_a_signal_during_the_build_leaves_no_build_directory(tmp_path, sig):
                               "IMAGE_TAG": "leerie:9.9.9",
                               "FIFO": str(fifo), "BUILDING": str(building)})
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + HANG_SEC
         while not building.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert building.exists(), p.stderr.read() if p.poll() is not None \
@@ -835,14 +836,14 @@ def test_a_signal_during_the_build_leaves_no_build_directory(tmp_path, sig):
         dirs = list((state / ".image-build").glob("b.*"))
         assert len(dirs) == 1 and (dirs[0] / "context" / "install.sh").exists()
         os.kill(p.pid, sig)
-        assert p.wait(timeout=10) == -sig
+        assert p.wait(timeout=HANG_SEC) == -sig
         assert not list((state / ".image-build").glob("b.*"))
     finally:
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        p.wait(timeout=10)
+        p.wait(timeout=HANG_SEC)
 
 
 _RELEASED_NERDCTL = r"""
@@ -886,7 +887,7 @@ def test_a_build_does_not_outlive_its_launch(tmp_path):
                               "BUILDING": str(building)})
     build_pid = 0
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + HANG_SEC
         while not (building.exists() and building.read_text().strip()) \
                 and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -894,7 +895,7 @@ def test_a_build_does_not_outlive_its_launch(tmp_path):
             else "the build never started"
         build_pid = int(building.read_text())
         os.kill(p.pid, signal.SIGTERM)
-        assert p.wait(timeout=10) == -signal.SIGTERM
+        assert p.wait(timeout=HANG_SEC) == -signal.SIGTERM
         assert not list((state / ".image-build").glob("b.*"))
         try:
             fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
@@ -916,7 +917,7 @@ def test_a_build_does_not_outlive_its_launch(tmp_path):
                 pg = 0
             if pg and pg != os.getpgrp():
                 os.killpg(pg, signal.SIGKILL)
-        p.wait(timeout=10)
+        p.wait(timeout=HANG_SEC)
 
 
 # --- review round 36, execution X1 and X2: the job on a terminal -------------
@@ -1000,16 +1001,16 @@ def test_a_build_job_on_a_terminal(tmp_path, sh, case):
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, env=env)
         try:
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + HANG_SEC
             while not building.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert building.exists(), "the build never started"
             _release(fifo)
-            out, _ = p.communicate(timeout=30)
+            out, _ = p.communicate(timeout=HANG_SEC)
         finally:
             if p.poll() is None:
                 os.killpg(p.pid, signal.SIGKILL)
-                p.wait(timeout=10)
+                p.wait(timeout=HANG_SEC)
         text = out.decode(errors="replace")
         assert p.returncode == 0, text
         assert "STEP one" in text and "STEP done" in text, text
@@ -1035,7 +1036,7 @@ def test_a_build_job_on_a_terminal(tmp_path, sh, case):
     code = None
     build_pid = 0
 
-    def pump(until: bytes, seconds: float) -> bool:
+    def pump(until: bytes, seconds: float = HANG_SEC) -> bool:
         nonlocal out, code
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
@@ -1054,17 +1055,17 @@ def test_a_build_job_on_a_terminal(tmp_path, sh, case):
         return False
 
     try:
-        assert pump(b"STEP one", 15), \
+        assert pump(b"STEP one"), \
             f"the build's first line never reached the terminal: {out!r}"
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + HANG_SEC
         while not (building.exists() and building.read_text().strip()) \
                 and time.monotonic() < deadline:
             time.sleep(0.05)
         build_pid = int(building.read_text())
         if case == "tostop":
             _release(fifo)
-            assert pump(b"AFTER", 15), out
-            pump(b"", 15)
+            assert pump(b"AFTER"), out
+            pump(b"")
             text = out.decode(errors="replace")
             assert code == 0, text
             assert "STEP done" in text and "rc=3" in text, text
@@ -1074,7 +1075,7 @@ def test_a_build_job_on_a_terminal(tmp_path, sh, case):
             else:
                 os.kill(pid, {"term": signal.SIGTERM,
                               "hup": signal.SIGHUP}[case])
-            pump(b"", 15)
+            pump(b"")
             text = out.decode(errors="replace")
             if case == "piped-ctrl-c":
                 assert code == 0, text
@@ -1098,7 +1099,7 @@ def test_a_build_job_on_a_terminal(tmp_path, sh, case):
                 os.killpg(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            proc.wait(timeout=10)
+            proc.wait(timeout=HANG_SEC)
         for g in _leftover_groups(tmp_path):
             os.killpg(g, signal.SIGKILL)
         os.close(fd)
@@ -1125,7 +1126,7 @@ def _start_job(tmp_path: Path, sh: str) -> tuple[subprocess.Popen, int,
     proc = subprocess.Popen(["/usr/bin/setsid", "--ctty", sh, str(script)],
                             stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + HANG_SEC
     while not (building.exists() and building.read_text().strip()) \
             and time.monotonic() < deadline:
         select.select([fd], [], [], 0.05)
@@ -1140,8 +1141,8 @@ def _twice(pid: int, sig: int, gap: float = 0.0005) -> None:
     """`sig` to `pid` twice, `gap` seconds apart (busy-waited): sent back
     to back, the kernel merges the two into one pending signal."""
     os.kill(pid, sig)
-    end = time.perf_counter() + gap
-    while time.perf_counter() < end:
+    sent = time.perf_counter()
+    while time.perf_counter() - sent < gap:
         pass
     try:
         os.kill(pid, sig)
@@ -1168,7 +1169,7 @@ def test_two_signals_a_millisecond_apart_still_clean_up(tmp_path, sh, sig):
         try:
             build_pid = int(building.read_text())
             _twice(proc.pid, sig)
-            code = proc.wait(timeout=15)
+            code = proc.wait(timeout=HANG_SEC)
             assert code == -sig, (attempt, code)
             assert not list((state / ".image-build").glob("b.*")), attempt
             _release(fifo)
@@ -1180,7 +1181,7 @@ def test_two_signals_a_millisecond_apart_still_clean_up(tmp_path, sh, sig):
                 os.kill(build_pid, signal.SIGKILL)
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=10)
+                proc.wait(timeout=HANG_SEC)
             for g in _leftover_groups(tmp_path):
                 os.killpg(g, signal.SIGKILL)
             os.close(fd)
@@ -1223,7 +1224,7 @@ def test_ctrl_z_stops_the_build_with_the_launcher(tmp_path, sh):
     os.close(slave)
     out = b""
 
-    def pump(until: bytes, seconds: float) -> bool:
+    def pump(until: bytes, seconds: float = HANG_SEC) -> bool:
         """Reads until `until` appears in what arrives from now on."""
         nonlocal out
         start = len(out)
@@ -1240,23 +1241,21 @@ def test_ctrl_z_stops_the_build_with_the_launcher(tmp_path, sh):
 
     build_pid = 0
     try:
-        assert pump(b"OPSHELL$ ", 10), out
+        assert pump(b"OPSHELL$ "), out
         os.write(fd, f"{sh} {script}\n".encode())
-        assert pump(b"tick", 15), out
+        assert pump(b"tick"), out
         build_pid = int(building.read_text())
         os.write(fd, b"\x1a")
-        assert pump(b"OPSHELL$ ", 10), out
+        assert pump(b"OPSHELL$ "), out
         assert b"Stopped" in out, out
-        time.sleep(1)
-        assert _proc_state(build_pid) == "T", _proc_state(build_pid)
+        until(lambda: _proc_state(build_pid) == "T")
         mark = len(out)
-        pump(b"", 2)
-        assert b"tick" not in out[mark:], out[mark:]
+        assert not pump(b"tick", 2), out[mark:]
         n = len(out)
         os.write(fd, b"fg; echo FG-RC=$?\n")
-        assert pump(b"tick", 10), out[n:]
+        assert pump(b"tick"), out[n:]
         Path(f"{fifo}.go").write_text("")
-        assert pump(b"FG-RC=0", 20), out[n:]
+        assert pump(b"FG-RC=0"), out[n:]
         text = out[n:].decode(errors="replace")
         assert "STEP done" in text and "rc=3" in text and "AFTER" in text, \
             text
@@ -1268,7 +1267,7 @@ def test_ctrl_z_stops_the_build_with_the_launcher(tmp_path, sh):
             os.killpg(g, signal.SIGKILL)
         if shell.poll() is None:
             os.killpg(shell.pid, signal.SIGKILL)
-            shell.wait(timeout=10)
+            shell.wait(timeout=HANG_SEC)
         os.close(fd)
 
 def _leftover_groups(tmp_path: Path) -> list[int]:
@@ -1966,7 +1965,7 @@ def buildkit(tmp_path_factory):
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=30)
+            proc.wait(timeout=HANG_SEC)
         for c in (nc, rc):
             ctrs = subprocess.run([*c, "ps", "-aq"], capture_output=True,
                                   text=True).stdout.split()
@@ -2036,7 +2035,7 @@ def _real_repo_build_end(p: subprocess.Popen, ok: bool = True) -> str:
     finally:
         if p.poll() is None:
             p.kill()
-            p.wait(timeout=30)
+            p.wait(timeout=HANG_SEC)
     assert (p.returncode == 0) is ok, err[-4000:]
     return err
 
@@ -2318,7 +2317,7 @@ def test_the_pulled_frontend_builds_without_the_network(buildkit, tmp_path):
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=30)
+            proc.wait(timeout=HANG_SEC)
         shutil.rmtree(sockdir, ignore_errors=True)
 
 
@@ -2548,7 +2547,7 @@ def test_a_repositorys_build_pulls_with_no_operator_credential(
         start_new_session=True, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + HANG_SEC
         while not portfile.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert portfile.exists(), srv.stderr.read() if srv.poll() is not None \
@@ -2579,7 +2578,7 @@ def test_a_repositorys_build_pulls_with_no_operator_credential(
         assert _cat(buildkit, "leerie-test-i4:ctl", "/loot") == secret + "\n"
     finally:
         os.killpg(srv.pid, signal.SIGTERM)
-        srv.wait(timeout=30)
+        srv.wait(timeout=HANG_SEC)
 
 
 # A Docker credential helper standing for the operator's
@@ -2624,7 +2623,7 @@ def test_a_repositorys_build_asks_no_credential_helper_and_reads_no_env(
         start_new_session=True, stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + HANG_SEC
         while not portfile.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert portfile.exists(), srv.stderr.read() if srv.poll() is not None \
@@ -2674,7 +2673,7 @@ def test_a_repositorys_build_asks_no_credential_helper_and_reads_no_env(
         assert f"get {reg}" in log.read_text()
     finally:
         os.killpg(srv.pid, signal.SIGTERM)
-        srv.wait(timeout=30)
+        srv.wait(timeout=HANG_SEC)
 
 
 def _cache_mount_records(bk: dict) -> list[str]:
@@ -2751,7 +2750,7 @@ def _private_containerd_ingest(tmp_path: Path, name: str,
             p.wait(timeout=60)
         except subprocess.TimeoutExpired:
             os.killpg(p.pid, signal.SIGKILL)
-            p.wait(timeout=30)
+            p.wait(timeout=HANG_SEC)
         # The root is owned by the namespace's root; remove it from there.
         subprocess.run([_SETUPTOOL, "nsenter", "--", "/bin/rm", "-rf",
                         str(d)], capture_output=True, timeout=120)

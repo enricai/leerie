@@ -28,7 +28,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -38,9 +37,8 @@ from tests.log_file_extract_helpers import (
     extract_reap_tail as _extract_reap_tail,
     extract_setup_block as _extract_setup_block,
 )
+from tests.model_time import HANG_SEC
 from tests.test_log_file_wiring import _extract_mkdir_line, _HARNESS
-
-CEILING_SECONDS = 5.0
 
 pytestmark = pytest.mark.skipif(
     shutil.which("script") is None, reason="requires script(1) on PATH"
@@ -68,7 +66,7 @@ def _write_lingering_nerdctl_stub(bin_dir: Path) -> None:
     stub.write_text(
         "#!/usr/bin/env bash\n"
         "printf 'hello from container\\nsecond line\\n'\n"
-        "sleep 60 &\n"
+        f"sleep {int(HANG_SEC * 10)} &\n"
         "disown\n"
         "exit 0\n"
     )
@@ -100,18 +98,12 @@ def test_script_teed_path_returns_promptly_even_with_a_lingering_stdout_holder(
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env['PATH']}"
 
-    started = time.monotonic()
+    # A pty that waits for the lingering holder raises TimeoutExpired.
     result = subprocess.run(
         ["bash", str(script_path)],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=env,
     )
-    elapsed = time.monotonic() - started
 
     assert result.returncode == 0, result.stderr
-    assert elapsed < CEILING_SECONDS, (
-        f"script(1)-teed -it branch took {elapsed:.2f}s (ceiling "
-        f"{CEILING_SECONDS}s) with a lingering background stdout holder -- "
-        "the pty is not the hang-proofing DESIGN.md claims it is"
-    )
     assert "hello from container" in result.stdout

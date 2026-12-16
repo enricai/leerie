@@ -481,6 +481,9 @@ inventory itself.
   `@pytest.mark.real_host_pressure`); `_no_tree_build_backoff` likewise
   drops the 30 s/60 s held-out tree-build backoff waits (opt out:
   `@pytest.mark.real_tree_build_backoff`). See `docs/TESTING.md` *CI time*.
+  No verdict rests on the host's speed either: a schedule runs on the
+  `model_time` fixture, and real work is bounded by `HANG_SEC` and nothing
+  tighter (`tests/test_no_verdict_on_host_speed.py`, a repo-wide guard).
 - `shellcheck` runs in CI but isn't on every dev host, and catches things
   `bash -n` cannot (SC1007 on a bare `LANGUAGE=` prefix; see
   `tests/test_launcher_integrity.py`).

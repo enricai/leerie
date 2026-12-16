@@ -18,6 +18,7 @@ import threading
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.test_external_claim_check import (  # noqa: F401  (fixtures)
     _check, _settle_with, ext)
 from tests.test_oom_naming import env  # noqa: F401  (pytest fixture)
@@ -69,7 +70,7 @@ def proxy(monkeypatch):
                        f"{srv.getsockname()[1]}")
     yield {"seen": seen, "port": srv.getsockname()[1]}
     stop.set()
-    t.join(2)
+    t.join(HANG_SEC)
     srv.close()
 
 

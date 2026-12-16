@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from test_ci_parity import (PY, WORKFLOW, _baseline, _check,  # noqa: E402
                             _commit, _git, env)  # noqa: F401
 from tests.conftest import _run  # noqa: E402
+from tests.model_time import HANG_SEC
 
 
 def _record_cut(env) -> str:
@@ -87,7 +88,7 @@ def test_a_baseline_a_stop_cut_short_keeps_what_it_finished(env, monkeypatch):
         labels.append(k["label"])
         if k["label"] == "base-lint":
             gate["started"].set()
-            await asyncio.wait_for(asyncio.Event().wait(), 20)
+            await asyncio.wait_for(asyncio.Event().wait(), HANG_SEC)
         return await real_run(*a, **k)
     monkeypatch.setattr(leerie, "_ci_run", stopped_at_lint)
 

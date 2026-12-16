@@ -24,6 +24,7 @@ import pytest
 
 from tests.conftest import relocate_into_run_repo, run_git_out as _git
 from tests.conftest import per_repo
+from tests.model_time import HANG_SEC
 
 CMD = "python3 -m pytest -q -p no:cacheprovider tests"
 RUN_ID = "fix-001-abcdef"
@@ -428,7 +429,7 @@ def test_an_over_limit_launch_is_typed_with_a_green_or_red_baseline(
 def test_a_missing_working_directory_is_typed(leerie, tmp_path):
     rec = asyncio.run(leerie._measure_blt(
         "tests", "true", str(tmp_path / "gone"),
-        grants=leerie.WorkerGrants((), ()), timeout=30,
+        grants=leerie.WorkerGrants((), ()), timeout=HANG_SEC,
         log_path=tmp_path / "m.log", verbosity="quiet", forbidden=[]))
     assert rec["summary"].startswith("FileNotFoundError")
     _assert_typed_gap(leerie, rec)
@@ -439,7 +440,7 @@ def test_a_shim_that_cannot_exec_is_typed(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie.sys, "executable", str(tmp_path / "no-python"))
     rec = asyncio.run(leerie._measure_blt(
         "tests", "true", str(tmp_path),
-        grants=leerie.WorkerGrants((), ()), timeout=30,
+        grants=leerie.WorkerGrants((), ()), timeout=HANG_SEC,
         log_path=tmp_path / "m.log", verbosity="quiet", forbidden=[]))
     monkeypatch.undo()
     assert rec["summary"].startswith(("FileNotFoundError", "OSError",
@@ -455,7 +456,7 @@ def test_a_command_past_the_whole_argument_area_is_typed(
     cmd = "true " + " ".join(["z" * 99] * (big // 100))
     rec = asyncio.run(leerie._measure_blt(
         "tests", cmd, str(tmp_path), grants=leerie.WorkerGrants((), ()),
-        timeout=30, log_path=tmp_path / "m.log", verbosity="quiet",
+        timeout=HANG_SEC, log_path=tmp_path / "m.log", verbosity="quiet",
         forbidden=[]))
     assert "Argument list too long" in rec["summary"]
     _assert_typed_gap(leerie, rec)

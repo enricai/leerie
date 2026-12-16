@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from tests.launcher_argv_extract import launch_helpers_span, launch_stage_span
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -44,7 +45,7 @@ def _sweep(home: Path) -> None:
     """Run the sweep in the foreground with HOME at `home`."""
     subprocess.run(["/bin/bash", "-c", _sweep_function() + "_sweep_stale_stages"],
                    env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
-                   check=True, timeout=30)
+                   check=True, timeout=HANG_SEC)
 
 
 def _age(p: Path, hours: float) -> None:

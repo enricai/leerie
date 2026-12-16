@@ -29,6 +29,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
 
@@ -68,7 +70,7 @@ def _run(repo: Path, state_dir: Path, args, env=None):
     merged_env.update(env or {})
     return subprocess.run(
         ["bash", str(script), *args],
-        capture_output=True, text=True, timeout=30, env=merged_env,
+        capture_output=True, text=True, timeout=HANG_SEC, env=merged_env,
     )
 
 

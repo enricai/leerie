@@ -24,6 +24,8 @@ import textwrap
 import time
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -60,7 +62,7 @@ def _run_ttl_check(tmp_path: Path, blob: str) -> tuple[int, str, str]:
     result = subprocess.run(
         ["bash", "-c", f'. {helper_file} && _check_claude_credential_ttl "$1"',
          "--", blob],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=HANG_SEC,
     )
     return result.returncode, result.stdout, result.stderr
 

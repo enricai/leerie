@@ -14,20 +14,23 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 import types
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
 
-def _stub_falsifier(leerie, tmp_path, monkeypatch, *, lanes: int,
+
+def _stub_falsifier(leerie, tmp_path, monkeypatch, model_time, *, lanes: int,
                     install_sec, failing=()):
     """Stub everything around the preparation and the samples; return
     (st, caps, events). `install_sec` maps a checkout name to how long its
-    install takes; a name in `failing` fails its install."""
+    install takes; a name in `failing` fails its install. An event is
+    (instant from the call's start, what, which checkout)."""
+    t0 = model_time.now
     events: list[tuple] = []
 
     def ev(kind, who):
-        events.append((time.monotonic(), kind, who))
+        events.append((model_time.now - t0, kind, who))
 
     async def kept_checkout(st, name, sha, *, writer):
         d = tmp_path / name
@@ -100,7 +103,7 @@ def _drive(leerie, st, caps, items: int) -> tuple[dict, dict]:
         return await asyncio.wait_for(leerie._falsify_items(
             st, caps, {}, {}, sha="0" * 40, normalized=normalized,
             indices=list(range(items)), parts_by_idx={},
-            progress=progress), timeout=30)
+            progress=progress), timeout=HANG_SEC)
     meta = asyncio.run(go())
     # The confirm's pool clone is given back, kept, on every exit.
     pool = leerie._MEASURE_POOLS[(os.path.realpath(
@@ -114,32 +117,31 @@ def _at(events, kind, who) -> float:
     return next(t for t, k, w in events if k == kind and w == who)
 
 
-def test_every_checkout_is_prepared_at_once(leerie, tmp_path, monkeypatch):
-    """Four lanes and the confirm checkout, each install 0.4 s: every
-    install starts before any one ends, so the preparation takes the
-    slowest install, not the sum of the five (2 s)."""
+def test_every_checkout_is_prepared_at_once(leerie, tmp_path, monkeypatch,
+                                            model_time):
+    """Four lanes and the confirm checkout, each install 4 s: every install
+    starts at once, so the preparation takes the slowest install, not the
+    sum of the five (20 s)."""
     names = ["falsifier-confirm"] + [f"falsifier-lane{n}" for n in range(4)]
     st, caps, events = _stub_falsifier(
-        leerie, tmp_path, monkeypatch, lanes=4,
-        install_sec={n: 0.4 for n in names})
+        leerie, tmp_path, monkeypatch, model_time, lanes=4,
+        install_sec={n: 4 for n in names})
     meta, progress = _drive(leerie, st, caps, 4)
     assert meta == {"enabled": True, "lanes": 4}
-    starts = [_at(events, "install-start", n) for n in names]
-    ends = [_at(events, "install-end", n) for n in names]
-    assert max(starts) < min(ends), events
-    assert max(ends) - min(starts) < 2.0, events
+    assert {_at(events, "install-start", n) for n in names} == {0}, events
+    assert {_at(events, "install-end", n) for n in names} == {4}, events
     assert sorted(progress["items"]) == ["0", "1", "2", "3"]
 
 
 def test_a_sample_starts_before_the_slowest_lane_is_ready(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """One lane's install takes 2 s, the others' 0.05 s: the samples run on
     the ready lanes meanwhile — every one of the six items is sampled
     before the slow lane is ready, none on it."""
     sec = {"falsifier-confirm": 0.05, "falsifier-lane0": 0.05,
            "falsifier-lane1": 0.05, "falsifier-lane2": 2.0}
     st, caps, events = _stub_falsifier(
-        leerie, tmp_path, monkeypatch, lanes=3,
+        leerie, tmp_path, monkeypatch, model_time, lanes=3,
         install_sec=sec)
     meta, progress = _drive(leerie, st, caps, 6)
     slow_ready = _at(events, "install-end", "falsifier-lane2")
@@ -151,22 +153,23 @@ def test_a_sample_starts_before_the_slowest_lane_is_ready(
 
 
 def test_a_lane_that_fails_leaves_the_others_serving(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     sec = {"falsifier-confirm": 0.05, "falsifier-lane0": 0.05,
            "falsifier-lane1": 0.05}
     st, caps, events = _stub_falsifier(
-        leerie, tmp_path, monkeypatch, lanes=2,
+        leerie, tmp_path, monkeypatch, model_time, lanes=2,
         install_sec=sec, failing={"falsifier-lane0"})
     meta, progress = _drive(leerie, st, caps, 3)
     assert {w for _, k, w in events if k == "sample"} == {"falsifier-lane1"}
     assert sorted(progress["items"]) == ["0", "1", "2"]
 
 
-def test_no_lane_ready_is_a_skip_not_a_hang(leerie, tmp_path, monkeypatch):
+def test_no_lane_ready_is_a_skip_not_a_hang(leerie, tmp_path, monkeypatch,
+                                            model_time):
     sec = {"falsifier-confirm": 0.05, "falsifier-lane0": 0.1,
            "falsifier-lane1": 0.2}
     st, caps, events = _stub_falsifier(
-        leerie, tmp_path, monkeypatch, lanes=2,
+        leerie, tmp_path, monkeypatch, model_time, lanes=2,
         install_sec=sec,
         failing={"falsifier-lane0", "falsifier-lane1"})
     meta, progress = _drive(leerie, st, caps, 2)
@@ -176,14 +179,14 @@ def test_no_lane_ready_is_a_skip_not_a_hang(leerie, tmp_path, monkeypatch):
 
 
 def test_a_confirm_checkout_that_fails_waits_for_the_lanes(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """The confirm checkout's install fails: the call is skipped as before,
     and every lane already being prepared finishes its install first (a
     kept checkout's install is the next call's)."""
     sec = {"falsifier-confirm": 0.05, "falsifier-lane0": 0.3,
            "falsifier-lane1": 0.3}
     st, caps, events = _stub_falsifier(
-        leerie, tmp_path, monkeypatch, lanes=2,
+        leerie, tmp_path, monkeypatch, model_time, lanes=2,
         install_sec=sec, failing={"falsifier-confirm"})
     meta, progress = _drive(leerie, st, caps, 2)
     assert meta == {"enabled": False, "skipped": "dependency install failed"}

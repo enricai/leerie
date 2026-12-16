@@ -41,6 +41,7 @@ import tempfile
 
 import pytest
 from tests.conftest import fake_run_dir, fake_state_root
+from tests.model_time import HANG_SEC
 
 # Linux's per-argument ceiling (PAGE_SIZE * 32 on a 4KB-page kernel).
 # Not a leerie constant — this is the external fact the fix routes
@@ -604,7 +605,7 @@ def test_real_subprocess_150kb_stdin_no_deadlock(leerie, leerie_dir):
 
     cmd = [sys.executable, "-c", _ECHO_CHILD]
     envelope = asyncio.run(leerie._invoke(
-        cmd, cwd=str(leerie_dir.parent), timeout=30, sid="t-e2e",
+        cmd, cwd=str(leerie_dir.parent), timeout=HANG_SEC, sid="t-e2e",
         leerie_dir=leerie_dir, verbosity="quiet", stdin_data=payload, grants=leerie.WorkerGrants(("/",), ())))
 
     assert envelope["type"] == "result"

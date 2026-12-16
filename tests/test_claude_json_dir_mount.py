@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
 from tests.stub_helpers import _entry_sh_rootful_block
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -197,7 +198,7 @@ def _run_entry_copies(rootless: bool) -> dict:
             f'export PATH="{bin_dir}:$PATH"\n'
             + _rw(region) + "\n" + _rw(rootful_block))
         subprocess.run(["sh", "-c", script], check=True, cwd=tmp_path,
-                       timeout=10)
+                       timeout=HANG_SEC)
 
         def _chowned(path: Path) -> bool:
             return chown_log.exists() and any(
@@ -268,6 +269,6 @@ def test_copy_is_a_noop_when_source_mount_absent():
                 "/opt/leerie-home-src", str(tmp_path / "nonexistent"))
                     .replace("/home/leerie", str(home)))
         subprocess.run(["sh", "-c", script], check=True, cwd=tmp_path,
-                       timeout=10)
+                       timeout=HANG_SEC)
         assert not (home / ".claude.json").exists()
         assert cmd_home.is_dir()
