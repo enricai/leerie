@@ -77,10 +77,12 @@ def _review(leerie, env, monkeypatch, commands: dict[str, str]):  # noqa: F811
     _commit_tests(staging)
     tree = run_git_out(staging, "rev-parse", "HEAD^{tree}")
     # The ledger: two files measured on the reviewed tree (one failing), one
-    # on another tree, and one that the reviewed commit does not hold.
+    # on another tree and listed without a result by a red run on the
+    # reviewed one, and one that the reviewed commit does not hold.
     st.data["test_ledger"] = {
         "0" * 40: {"tests/unit/test_c.py": True, "tests/gone.py": False},
-        tree: {"tests/test_a.py": True, "tests/test_b.py": False},
+        tree: {"tests/test_a.py": True, "tests/test_b.py": False,
+               "tests/unit/test_c.py": None},
     }
     st.save()
     seen: dict = {}

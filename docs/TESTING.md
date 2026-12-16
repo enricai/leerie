@@ -12062,7 +12062,15 @@ added on top runs alone; both ran the whole command while the ledger kept one
 tree per file. Its "nobody can scope" cases are each a path no watch can vouch
 for (added, a runner's configuration, a deleted source): the `data.json` case
 there, an *edit* of a file no test reads, was the contract #792 replaced, and is
-now an added fixture.
+now an added fixture. A pass is taken only from a run that exited clean (#1312):
+a `conftest.py` that exits red for a reason no case records, beside a failing
+case the report names, keeps the next measurement whole and red once the case is
+fixed; a real `pytest -x` run that stopped early is no list of the suite; a file
+a red run listed runs again, beside the clean passes and behind a clean near
+stage, while an earlier clean pass still answers for it; a new test a red
+scoped `-x` run never reached still runs; a red base still takes a near stage;
+and `_ledger_record` is pinned by
+value over six shapes of run.
 
 `tests/test_unread_path_reach.py` (DESIGN §8 *A change's reach is never
 guessed*, #792) extends that `Run`, watched as a measurement is: an edited
