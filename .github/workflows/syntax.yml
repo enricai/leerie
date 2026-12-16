@@ -1,19 +1,21 @@
 # Fast-feedback AST parse of the orchestrator and the test suite, plus the
-# undefined-name scan. Runs the exact checks from CLAUDE.md's task-completion
-# checklist without waiting for the full pytest matrix.
+# undefined-name and call-arity scans, without waiting for the full pytest
+# matrix.
 #
-# The two checks answer different questions and neither subsumes the other:
-# ast.parse catches a file that cannot be parsed; the symtable scan catches a
-# name that parses perfectly and raises NameError when its line runs. v0.20.0
-# shipped exactly that (`repo_root` in the fresh-run branch of _run_phases) —
-# green ast.parse, green 6751-test suite, dead on every fresh run.
+# The checks answer different questions and none subsumes another: ast.parse
+# catches a file that cannot be parsed; the symtable scan catches a name that
+# parses perfectly and raises NameError when its line runs. v0.20.0 shipped
+# exactly that (`repo_root` in the fresh-run branch of _run_phases) — green
+# ast.parse, green 6751-test suite, dead on every fresh run. The call-arity
+# scan catches a call that keeps the parameters its function no longer has,
+# which raises TypeError when its line runs (#520, #1306).
 name: syntax
 
 on:
   push:
     branches: [main]
     paths:
-      # chain/ and scripts/ are here because the undefined-name scan reads
+      # chain/ and scripts/ are here because the scans read
       # them; a filter narrower than the check it gates lets a PR touching
       # only those paths skip the fast job (test.yml still runs the suite).
       - 'orchestrator/**/*.py'
@@ -24,7 +26,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      # chain/ and scripts/ are here because the undefined-name scan reads
+      # chain/ and scripts/ are here because the scans read
       # them; a filter narrower than the check it gates lets a PR touching
       # only those paths skip the fast job (test.yml still runs the suite).
       - 'orchestrator/**/*.py'
@@ -58,13 +60,13 @@ jobs:
               ast.parse(p.read_text(), filename=str(p))
           "
 
-      # Runs the test file rather than reimplementing the scan here: one
+      # Runs the test files rather than reimplementing the scans here: one
       # implementation, per this repo's standing rule against a second copy
       # of a rule (tests/launcher_blocks.py, test_no_duplicate_*). pytest is
-      # the only install this job needs — the scan itself is stdlib symtable,
-      # deliberately not ruff/pyflakes (CLAUDE.md: pytest is the sole dev
-      # dependency).
-      - name: Undefined-name scan (ast.parse cannot see this class)
+      # the only install this job needs — the scans themselves are stdlib
+      # symtable and ast, deliberately not ruff/pyflakes (CLAUDE.md: pytest is
+      # the sole dev dependency).
+      - name: Undefined-name and call-arity scans (ast.parse sees neither class)
         run: |
           pip install pytest
-          python -m pytest tests/test_no_undefined_names.py -q
+          python -m pytest tests/test_no_undefined_names.py tests/test_call_arity.py -q

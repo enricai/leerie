@@ -27,21 +27,6 @@ def test_run_bash_is_defined_in_conftest():
     assert callable(conftest.run_bash)
 
 
-def test_run_bash_matches_the_common_call_shape():
-    import inspect
-
-    import tests.conftest as conftest
-
-    sig = inspect.signature(conftest.run_bash)
-    params = sig.parameters
-    assert list(params) == ["script", "env", "cwd", "input"]
-    assert params["env"].default is None
-    assert params["cwd"].default is None
-    assert params["input"].default is None
-    assert params["cwd"].kind == inspect.Parameter.KEYWORD_ONLY
-    assert params["input"].kind == inspect.Parameter.KEYWORD_ONLY
-
-
 def test_no_local_run_bash_reimplementations_outside_the_allowlist():
     """No file under tests/ defines its own `def _run_bash(` unless it is
     a still-unmigrated legacy site named in `_KNOWN_UNMIGRATED`. A new

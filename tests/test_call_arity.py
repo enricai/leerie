@@ -1,16 +1,18 @@
-"""Every call in `orchestrator/leerie.py` to one of its own module-level
-functions must bind that function's parameters exactly.
+"""Every call binds the parameters of the function it names, whichever file of
+this repository defines that function.
 
 The companion of `tests/test_no_undefined_names.py`, for the next class
-`ast.parse` cannot see: a call that leaves out a required argument parses
-perfectly and raises `TypeError` only when its line runs. #520 shipped one —
-`--phase heal` called `phase_judge(phase_run_dir, judge_out_dir, caps, st,
-models)` without `efforts`, so the heal entry died on every run with no judge
-index yet — while the `--phase judge` arm nine lines above passed it.
+`ast.parse` cannot see: a function's parameters change and a call of it keeps
+the old ones. The call parses perfectly and raises `TypeError` only when its
+line runs. #520 shipped one inside leerie.py (`--phase heal` called
+`phase_judge(phase_run_dir, judge_out_dir, caps, st, models)` without
+`efforts`, so the heal entry died on every run with no judge index yet), and
+#1306 six across files: test helpers took a new parameter, and the files that
+import them, which the change did not touch, were red on main.
 
-The rule, applied to every call by plain name that resolves to a module-level
-`def` / `async def` of leerie.py (bound there exactly once and undecorated, so
-the name means that function and its signature is the one written):
+The rule, applied to every call whose name is a function of the repository (a
+name looked up in the scopes around the call, as Python does, or an attribute
+of a module):
 
 - every required positional parameter is bound, by position or by keyword;
 - every required keyword-only parameter is bound by keyword;
@@ -19,24 +21,29 @@ the name means that function and its signature is the one written):
   keyword that is positional-only (absent `**kwargs`, which takes it), and
   none bound twice.
 
-A call that itself spreads `*x` or `**x` binds an unknown set, so it is
-skipped, and the count of skipped calls is reported by the scan. A name the
-calling scope binds itself (a parameter, a local, a nested def) is a different
-object, so `symtable` decides, as in the undefined-name scan, whether the name
-the call reads is the module global.
+A name is one function's when its scope binds it exactly once, by a `def` or
+by an import; a test's parameter called `leerie` is conftest's fixture, the
+module itself. A name bound again in any way is left alone. A call that itself
+spreads `*x` or `**x` binds an unknown set, so it is skipped, and the count of
+skipped calls is reported by the scan; a call under `pytest.raises(TypeError)`
+is one that must not bind.
 
-Stdlib `ast` + `symtable` only, for the same reason as the undefined-name scan:
-pytest is the sole dev dependency. No count of findings is written here; the
-scan re-derives it.
+Stdlib `ast` only, for the same reason as the undefined-name scan: pytest is
+the sole dev dependency. No count of findings is written here; the scan
+re-derives it.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
-import symtable
+from collections import Counter
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+
+from tests.test_no_undefined_names import _python_files
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEERIE = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -70,12 +77,12 @@ def _signature(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> _Sig:
     )
 
 
-def _binding_errors(sig: _Sig, call: ast.Call) -> list[str]:
-    """What binding `call`'s arguments to `sig` raises, as Python would.
-    The caller has already excluded calls that spread `*x` / `**x`."""
+def _binding_errors(sig: _Sig, n_pos: int, keywords: tuple[str, ...]
+                    ) -> list[str]:
+    """What binding `n_pos` positional arguments and `keywords` to `sig`
+    raises, as Python would. The caller has already excluded calls that
+    spread `*x` / `**x`."""
     errors: list[str] = []
-    n_pos = len(call.args)
-    keywords = [k.arg for k in call.keywords]
     if n_pos > len(sig.positional) and not sig.varargs:
         errors.append(
             f"{n_pos} positional argument(s) given, takes {len(sig.positional)}")
@@ -117,73 +124,74 @@ def _preserves_signature(decorator: ast.expr) -> bool:
     return ast.unparse(target) in _SIGNATURE_PRESERVING_DECORATORS
 
 
-def _module_functions(tree: ast.Module) -> dict[str, _Sig]:
-    """The module-level functions a plain-name call can be resolved to: those
-    whose name is bound at module scope by that one `def` alone, undecorated
-    or under a signature-preserving decorator. A second binding (a
-    redefinition, an assignment, an import, a def under `if`/`try`) or any
-    other decorator means the name may not be the signature written.
-    Every form of module-scope binding counts: assignment and `for`/`with`
-    targets, `del`, imports, `except ... as`, `match` captures, a walrus in a
-    module-level comprehension, and a `global` declaration assigned in any
-    function."""
-    bindings: dict[str, int] = {}
-    defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+@dataclass(frozen=True)
+class _Imported:
+    """A name that stands for a module, or with `name` for what a module
+    binds that name to."""
+    module: str
+    name: str | None = None
 
-    def bind(name: str) -> None:
-        bindings[name] = bindings.get(name, 0) + 1
 
-    # Module scope only: no descent into a function, class, lambda or
-    # comprehension body, whose bindings are their own scope's.
-    stack: list[ast.AST] = list(tree.body)
+# What each name of a scope stands for; None when that cannot be told.
+_Scope = dict[str, "_Sig | _Imported | None"]
+
+
+@dataclass(frozen=True)
+class _Call:
+    """A call by a plain or dotted name, and the scopes its name is looked up
+    in, the module's first."""
+    line: int
+    named: tuple[str, ...]
+    n_pos: int
+    keywords: tuple[str, ...]
+    spreads: bool
+    within: str
+    scopes: tuple[_Scope, ...]
+
+
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_OWN_SCOPE = (*_DEFS, ast.ClassDef, ast.Lambda, *_COMPREHENSIONS)
+
+
+def _evaluated_outside(node: ast.AST) -> list[ast.AST]:
+    """What the enclosing scope evaluates of a node with a scope of its own:
+    decorators, defaults, bases, a comprehension's first iterable."""
+    if isinstance(node, _COMPREHENSIONS):
+        return [node.generators[0].iter]
+    if isinstance(node, ast.ClassDef):
+        return [*node.decorator_list, *node.bases,
+                *(k.value for k in node.keywords)]
+    defaults = [*node.args.defaults,
+                *(d for d in node.args.kw_defaults if d is not None)]
+    return defaults + ([] if isinstance(node, ast.Lambda)
+                       else node.decorator_list)
+
+
+def _evaluated_inside(node: ast.AST) -> list[ast.AST]:
+    if isinstance(node, ast.Lambda):
+        return [node.body]
+    if not isinstance(node, _COMPREHENSIONS):
+        return node.body
+    first, *rest = node.generators
+    results = ([node.key, node.value] if isinstance(node, ast.DictComp)
+               else [node.elt])
+    return [*results, first.target, *first.ifs, *rest]
+
+
+def _own_nodes(body: list[ast.AST]) -> list[ast.AST]:
+    """Every node one scope evaluates; a node with a scope of its own is
+    there, what it evaluates itself is not."""
+    out, stack = [], list(body)
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            bind(node.name)
-            if node in tree.body and all(
-                    _preserves_signature(d) for d in node.decorator_list):
-                defs[node.name] = node
-            continue
-        if isinstance(node, ast.ClassDef):
-            bind(node.name)
-            continue
-        if isinstance(node, ast.Lambda):
-            continue
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp,
-                             ast.GeneratorExp)):
-            # Its targets are its own scope's; a walrus inside binds here.
-            for sub in _walk_outside_lambdas(node):
-                if isinstance(sub, ast.NamedExpr):
-                    bind(sub.target.id)
-            continue
-        if isinstance(node, ast.ExceptHandler) and node.name:
-            bind(node.name)
-        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
-            bind(node.name)
-        if isinstance(node, ast.MatchMapping) and node.rest:
-            bind(node.rest)
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                bind((alias.asname or alias.name).split(".")[0])
-            continue
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            bind(node.id)
-        stack.extend(ast.iter_child_nodes(node))
-
-    def global_rebinds(table: symtable.SymbolTable) -> None:
-        for sym in table.get_symbols():
-            if sym.is_declared_global() and sym.is_assigned():
-                bind(sym.get_name())
-        for child in table.get_children():
-            global_rebinds(child)
-
-    for child in symtable.symtable(ast.unparse(tree), "<module>",
-                                   "exec").get_children():
-        global_rebinds(child)
-    return {n: _signature(d) for n, d in defs.items() if bindings.get(n) == 1}
+        out.append(node)
+        stack.extend(_evaluated_outside(node) if isinstance(node, _OWN_SCOPE)
+                     else ast.iter_child_nodes(node))
+    return out
 
 
-def _walk_outside_lambdas(node: ast.AST):
+def _walk_outside_lambdas(node: ast.AST) -> Iterator[ast.AST]:
     """`ast.walk`, not descending into a lambda (its walrus binds there)."""
     stack = [node]
     while stack:
@@ -193,120 +201,203 @@ def _walk_outside_lambdas(node: ast.AST):
                      if not isinstance(c, ast.Lambda))
 
 
-def _bound_names(target: ast.AST) -> set[str]:
-    return {n.id for n in ast.walk(target)
-            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+def _params(node: ast.AST) -> list[str]:
+    a = getattr(node, "args", None)
+    return [] if a is None else [
+        p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg,
+                        a.kwarg) if p is not None]
 
 
-def _lambda_params(fn: ast.Lambda) -> set[str]:
-    a = fn.args
-    names = {p.arg for p in a.posonlyargs + a.args + a.kwonlyargs}
-    names |= {p.arg for p in (a.vararg, a.kwarg) if p is not None}
-    return names
+def _dotted(func: ast.expr) -> tuple[str, ...] | None:
+    if isinstance(func, ast.Name):
+        return (func.id,)
+    of = _dotted(func.value) if isinstance(func, ast.Attribute) else None
+    return None if of is None else (*of, func.attr)
 
 
-def scan(source: str, filename: str) -> tuple[list[str], int]:
-    """Return `(findings, skipped)`: one finding per call that would raise
-    `TypeError` on binding, and the number of resolvable calls skipped because
-    they spread `*x` / `**x`."""
-    tree = ast.parse(source, filename)
-    functions = _module_functions(tree)
-    top = symtable.symtable(source, filename, "exec")
+def _meant_to_fail(nodes: list[ast.AST]) -> set[int]:
+    """The nodes under a `pytest.raises` of a `TypeError`."""
+    return {id(n) for w in nodes if isinstance(w, (ast.With, ast.AsyncWith))
+            and any("raises(" in (asked := ast.unparse(i.context_expr))
+                    and "TypeError" in asked for i in w.items)
+            for stmt in w.body for n in ast.walk(stmt)}
 
-    # A def's/class's symbol table, keyed as symtable reports it.
-    tables: dict[tuple[str, int], symtable.SymbolTable] = {}
 
-    def index(table: symtable.SymbolTable) -> None:
-        for child in table.get_children():
-            tables.setdefault((child.get_name(), child.get_lineno()), child)
-            index(child)
+class _Program:
+    """The scopes and the calls of a set of modules, given as (dotted name,
+    file name, source). What the rule does not read of a module is dropped as
+    soon as it is read: the trees of the whole repository are never held at
+    once."""
 
-    index(top)
+    def __init__(self, modules: Iterable[tuple[str, str, str]]) -> None:
+        self.files: dict[str, str] = {}
+        self.scopes: dict[str, _Scope] = {}
+        self.calls: dict[str, list[_Call]] = {}
+        for module in modules:
+            self.read(*module)
 
-    findings: list[str] = []
-    skipped = 0
+    def read(self, module: str, filename: str, source: str) -> None:
+        self.files[module] = filename
+        self.scopes[module] = {}
+        self.calls[module] = []
+        self._read_scope(module, ast.parse(source, filename).body, [],
+                         (self.scopes[module],), "")
 
-    def reads_global(table: symtable.SymbolTable, name: str) -> bool:
-        if table is top:
-            return True
-        try:
-            return table.lookup(name).is_global()
-        except KeyError:
-            return True
+    def _read_scope(self, module: str, body: list[ast.AST], params: list[str],
+                    scopes: tuple[_Scope, ...], within: str,
+                    is_class: bool = False) -> None:
+        """Read one scope, the last of `scopes`, and those inside it."""
+        nodes = _own_nodes(body)
+        self._bind(module, nodes, params, scopes)
+        refused = _meant_to_fail(nodes)
+        for node in nodes:
+            if isinstance(node, ast.Call):
+                named = _dotted(node.func)
+                if named is not None and id(node) not in refused:
+                    self.calls[module].append(_Call(
+                        node.lineno, named, len(node.args),
+                        tuple(k.arg for k in node.keywords if k.arg),
+                        any(isinstance(a, ast.Starred) for a in node.args)
+                        or any(k.arg is None for k in node.keywords),
+                        within, scopes))
+            elif isinstance(node, _OWN_SCOPE):
+                # The scopes inside a class do not see its names.
+                around = scopes[:-1] if is_class else scopes
+                name = getattr(node, "name", None)
+                self._read_scope(
+                    module, _evaluated_inside(node), _params(node),
+                    (*around, {}), ".".join(filter(None, (within, name))),
+                    isinstance(node, ast.ClassDef))
 
-    def visit(node: ast.AST, table: symtable.SymbolTable, scope: str,
-              shadow: frozenset[str]) -> None:
-        nonlocal skipped
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                             ast.ClassDef)):
-            # Decorators, defaults and bases evaluate in the enclosing scope.
-            outer: list[ast.AST] = list(node.decorator_list)
-            if isinstance(node, ast.ClassDef):
-                outer += node.bases + [k.value for k in node.keywords]
-            else:
-                outer += node.args.defaults + [
-                    d for d in node.args.kw_defaults if d is not None]
-            for n in outer:
-                visit(n, table, scope, shadow)
-            inner = tables.get((node.name, node.lineno))
-            if inner is None and node.decorator_list:
-                inner = tables.get((node.name, node.decorator_list[0].lineno))
-            assert inner is not None, (filename, node.name, node.lineno)
-            inner_scope = f"{scope}.{node.name}" if scope else node.name
-            for stmt in node.body:
-                # The def's own symtable decides what it binds; the
-                # comprehension/lambda shadows of an enclosing expression
-                # never reach a statement body.
-                visit(stmt, inner, inner_scope, frozenset())
-            return
-        if isinstance(node, ast.Lambda):
-            for d in node.args.defaults + [
-                    k for k in node.args.kw_defaults if k is not None]:
-                visit(d, table, scope, shadow)
-            visit(node.body, table, scope, shadow | _lambda_params(node))
-            return
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp,
-                             ast.GeneratorExp)):
-            # The first iterable evaluates outside; every target binds inside.
-            names = set(shadow)
-            for i, gen in enumerate(node.generators):
-                visit(gen.iter, table, scope,
-                      shadow if i == 0 else frozenset(names))
-                names |= _bound_names(gen.target)
-                for cond in gen.ifs:
-                    visit(cond, table, scope, frozenset(names))
-            elts = ([node.key, node.value] if isinstance(node, ast.DictComp)
-                    else [node.elt])
-            for e in elts:
-                visit(e, table, scope, frozenset(names))
-            return
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id in functions
-                and node.func.id not in shadow
-                and reads_global(table, node.func.id)):
-            if (any(isinstance(a, ast.Starred) for a in node.args)
-                    or any(k.arg is None for k in node.keywords)):
-                skipped += 1
-            else:
-                for err in _binding_errors(functions[node.func.id], node):
-                    findings.append(
-                        f"{filename}:{node.lineno}: in {scope or '<module>'}: "
-                        f"{node.func.id}(): {err}")
-        for child in ast.iter_child_nodes(node):
-            visit(child, table, scope, shadow)
+    @staticmethod
+    def _bind(module: str, nodes: list[ast.AST], params: list[str],
+              scopes: tuple[_Scope, ...]) -> None:
+        """Every form of binding counts, and a name the scope binds twice
+        stands for nothing that can be told."""
+        bound: dict[str, list] = {}
 
-    visit(tree, top, "", frozenset())
-    return findings, skipped
+        def bind(name: str, to: object = None) -> None:
+            bound.setdefault(name, []).append(to)
+
+        for name in params:
+            # conftest's `leerie` fixture is the module itself.
+            bind(name, _Imported("orchestrator.leerie")
+                 if name == "leerie" and module.startswith("tests.") else None)
+        outer: dict[str, list[_Scope]] = {}
+        for node in nodes:
+            if isinstance(node, ast.Name):
+                if not isinstance(node.ctx, ast.Load):
+                    bind(node.id)
+            elif isinstance(node, _DEFS):
+                bind(node.name, _signature(node) if all(
+                    map(_preserves_signature, node.decorator_list)) else None)
+            elif isinstance(node, ast.ClassDef):
+                bind(node.name)
+            elif isinstance(node, _COMPREHENSIONS):
+                # Its targets are its own scope's; a walrus inside binds here.
+                for n in _walk_outside_lambdas(node):
+                    if isinstance(n, ast.NamedExpr):
+                        bind(n.target.id)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    top = a.name.split(".")[0]
+                    bind(a.asname or top,
+                         _Imported(a.name if a.asname else top))
+            elif isinstance(node, ast.ImportFrom):
+                package = module.split(".")[:-node.level] if node.level else []
+                of = ".".join([*package, *filter(None, [node.module])])
+                for a in node.names:
+                    bind(a.asname or a.name, _Imported(of, a.name))
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs,
+                                   ast.MatchStar)):
+                if node.name:
+                    bind(node.name)
+            elif isinstance(node, ast.MatchMapping):
+                if node.rest:
+                    bind(node.rest)
+            elif isinstance(node, ast.Global):
+                outer |= {n: [scopes[0]] for n in node.names}
+            elif isinstance(node, ast.Nonlocal):
+                outer |= {n: [s for s in scopes[1:-1] if n in s]
+                          for n in node.names}
+        for name, to in bound.items():
+            if name not in outer:
+                scopes[-1][name] = to[0] if len(to) == 1 else None
+            # Bound by another scope's code: what it stands for, nobody knows.
+            for scope in outer.get(name, ()):
+                scope[name] = None
+
+    def _stands_for(self, named: tuple[str, ...], scopes: Iterable[_Scope],
+                    seen: frozenset = frozenset()) -> _Sig | None:
+        """The signature of the function `named` names where `scopes` are
+        looked up, innermost last; None when it names none of the program's."""
+        scope = next((s for s in reversed(tuple(scopes)) if named[0] in s), {})
+        found = scope.get(named[0])
+        if isinstance(found, _Sig):
+            return found if len(named) == 1 else None
+        if found is None or found in seen:
+            return None
+        seen |= {found}
+        path = (*filter(None, [found.name]), *named[1:])
+        # Tests put `orchestrator/` and `tests/` on their path, and import
+        # `leerie` and each other by the file's own name.
+        for module in (found.module, f"orchestrator.{found.module}",
+                       f"tests.{found.module}"):
+            # `import a.b` and `from a import b` name the module a.b.
+            for n in range(len(path) - 1, -1, -1):
+                at = ".".join((module, *path[:n]))
+                if at in self.scopes:
+                    return self._stands_for(path[n:], [self.scopes[at]], seen)
+        return None
+
+    def findings(self, *modules: str) -> tuple[list[str], int]:
+        """`(findings, skipped)` over the calls of `modules`, all of them when
+        none is named: one finding per call that would raise `TypeError` on
+        binding, and the number of resolvable calls skipped because they
+        spread `*x` / `**x`."""
+        findings, skipped = [], 0
+        for module in modules or sorted(self.calls):
+            for call in sorted(self.calls[module], key=lambda c: c.line):
+                sig = self._stands_for(call.named, call.scopes)
+                if sig is None:
+                    continue
+                if call.spreads:
+                    skipped += 1
+                    continue
+                findings += [
+                    f"{self.files[module]}:{call.line}: in "
+                    f"{call.within or '<module>'}: {'.'.join(call.named)}(): "
+                    f"{err}" for err in _binding_errors(
+                        sig, call.n_pos, call.keywords)]
+        return findings, skipped
+
+
+def _as_module(path: Path) -> tuple[str, str, str]:
+    rel = path.relative_to(REPO_ROOT)
+    return (".".join(rel.with_suffix("").parts), str(rel),
+            path.read_text(encoding="utf-8"))
 
 
 @functools.lru_cache(maxsize=1)
-def _scan_leerie() -> tuple[tuple[str, ...], int]:
-    findings, skipped = scan(LEERIE.read_text(encoding="utf-8"), "leerie.py")
-    return tuple(findings), skipped
+def _repository() -> _Program:
+    return _Program(map(_as_module, _python_files()))
+
+
+@contextlib.contextmanager
+def _rewritten(path: Path, source: str) -> Iterator[_Program]:
+    """The repository with `path`'s source replaced by `source`."""
+    program = _repository()
+    module, filename, _ = _as_module(path)
+    real = program.scopes[module], program.calls[module]
+    try:
+        program.read(module, filename, source)
+        yield program
+    finally:
+        program.scopes[module], program.calls[module] = real
 
 
 def test_every_call_binds_its_function_parameters():
-    findings, skipped = _scan_leerie()
+    findings, skipped = _repository().findings()
     # Reported on every run (`pytest -s`, or `-rP`), and in a failure.
     note = f"call-arity scan: {skipped} call(s) spreading *x/**x skipped"
     print(note)
@@ -317,14 +408,24 @@ def test_every_call_binds_its_function_parameters():
 
 
 def test_the_scan_checks_calls_at_all():
-    """Anti-vacuity: the resolver finds most of leerie.py's functions and the
-    scan reaches calls inside nested scopes, so 'clean' is a real result."""
-    source = LEERIE.read_text(encoding="utf-8")
-    functions = _module_functions(ast.parse(source))
+    """Anti-vacuity: the scan resolves most of leerie.py's functions, and
+    calls of every form the repository names a function in, so 'clean' is a
+    real result."""
+    program = _repository()
+    functions = {n for n, to in program.scopes["orchestrator.leerie"].items()
+                 if isinstance(to, _Sig)}
     assert len(functions) > 1000, len(functions)
     assert "phase_judge" in functions
     # A signature-preserving decorator keeps the function checked.
     assert "_held_out_section" in functions and "_landlock" in functions
+    resolved = Counter(
+        (module.split(".")[0], len(call.named))
+        for module, calls in program.calls.items() for call in calls
+        if program._stands_for(call.named, call.scopes) is not None)
+    assert resolved["orchestrator", 1] > 10_000, resolved
+    # A test's own helper or an imported one, and `leerie.f(...)`.
+    assert resolved["tests", 1] > 10_000, resolved
+    assert resolved["tests", 2] > 10_000, resolved
 
 
 def _drop_last_arg(source: str, call: ast.Call) -> str:
@@ -354,16 +455,15 @@ def _plain_positional_calls(tree: ast.Module,
 def test_the_scan_fires_on_the_520_shape():
     """Mutation on the real module: drop `efforts` from the heal arm's
     `phase_judge` call (#520's exact defect) and the scan names that call
-    and only it; the unmutated module is clean."""
+    and only it."""
     source = LEERIE.read_text(encoding="utf-8")
     heal_arm = source.index("else:  # heal\n")
     calls = [c for c in _plain_positional_calls(ast.parse(source), "phase_judge")
              if len(source[:heal_arm].splitlines()) < c.lineno]
-    mutated = _drop_last_arg(source, calls[0])
-    findings, _ = scan(mutated, "leerie.py")
-    assert findings == [f"leerie.py:{calls[0].lineno}: in main: "
+    with _rewritten(LEERIE, _drop_last_arg(source, calls[0])) as program:
+        findings, _ = program.findings("orchestrator.leerie")
+    assert findings == [f"orchestrator/leerie.py:{calls[0].lineno}: in main: "
                         "phase_judge(): missing required 'efforts'"], findings
-    assert _scan_leerie()[0] == ()
 
 
 def test_the_scan_fires_on_a_dropped_argument_elsewhere():
@@ -372,24 +472,49 @@ def test_the_scan_fires_on_a_dropped_argument_elsewhere():
     only its required positionals, two or more of them, loses its last
     argument at its first such call."""
     source = LEERIE.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    functions = _module_functions(tree)
+    functions = _repository().scopes["orchestrator.leerie"]
     exact: dict[str, list[ast.Call]] = {}
-    for c in _plain_positional_calls(tree, None):
+    for c in _plain_positional_calls(ast.parse(source), None):
         sig = functions.get(c.func.id)
-        if (sig is not None and c.func.id != "phase_judge"
+        if (isinstance(sig, _Sig) and c.func.id != "phase_judge"
                 and len(c.args) == sig.n_required_pos):
             exact.setdefault(c.func.id, []).append(c)
     callee = max(exact, key=lambda k: (len(exact[k]), k))
     call = exact[callee][0]
-    findings, _ = scan(_drop_last_arg(source, call), "leerie.py")
+    with _rewritten(LEERIE, _drop_last_arg(source, call)) as program:
+        findings, _ = program.findings("orchestrator.leerie")
     assert len(findings) == 1, findings
-    assert findings[0].startswith(f"leerie.py:{call.lineno}: "), findings
+    assert findings[0].startswith(
+        f"orchestrator/leerie.py:{call.lineno}: "), findings
     assert f"{callee}(): missing required" in findings[0], findings
 
 
+def test_the_scan_fires_in_every_file_that_kept_the_old_call():
+    """The #1306 shape on the real files: a helper takes one more required
+    parameter, its own file is right and so is every other file's `def`; the
+    calls the files importing it make are what the scan names, an import
+    under another name included."""
+    helper = REPO_ROOT / "tests" / "test_refused_login_waits_for_relay.py"
+    old = "def _drive(leerie, "
+    source = helper.read_text(encoding="utf-8")
+    assert source.count(old) == 1
+    with _rewritten(helper, source.replace(old, old + "added, ")) as program:
+        found = program.findings()[0]
+    files = {f.split(":")[0] for f in found}
+    assert files == {"tests/test_refused_login_waits_for_relay.py",
+                     "tests/test_startup_refusal.py",
+                     "tests/test_gateway_account_refusal.py"}, found
+    assert any("_drive_with_relay(): missing required 'on_spawn'" in f
+               for f in found), found
+
+
+def _scan(sources: dict[str, str]) -> tuple[list[str], int]:
+    return _Program((name, f"{name}.py", source)
+                    for name, source in sources.items()).findings()
+
+
 def _findings(src: str) -> list[str]:
-    return scan(src, "x.py")[0]
+    return _scan({"x": src})[0]
 
 
 def test_binding_rules():
@@ -433,7 +558,7 @@ def test_binding_rules():
 
 def test_spread_calls_are_skipped_and_counted():
     src = "def f(a, b):\n    pass\n\n\nf(*x)\nf(1, **y)\nf(1)\n"
-    findings, skipped = scan(src, "x.py")
+    findings, skipped = _scan({"x": src})
     assert skipped == 2
     assert len(findings) == 1 and "missing required 'b'" in findings[0]
 
@@ -474,8 +599,14 @@ def test_names_that_are_not_the_module_function_are_not_resolved():
         "    f = print\nf(1)\n",
         # defined twice
         "def f(a, b):\n    pass\n\n\ndef f(a):\n    pass\n\n\nf(1)\n",
-        # attribute call, not a plain name
+        # rebound by `nonlocal` in a nested function
+        "def g():\n    def f(a, b):\n        pass\n    def k():\n"
+        "        nonlocal f\n        f = print\n    k()\n    f(1)\n",
+        # an attribute of an object that is no module of the repository
         "def f(a, b):\n    pass\n\n\nx.f(1)\n",
+        # a class's own name, read from inside its method
+        "def f(a):\n    pass\n\n\nclass C:\n    def f(self, a, b):\n"
+        "        pass\n    def m(self):\n        f(1)\n",
     ]
     for src in cases:
         assert _findings(src) == [], src
@@ -495,3 +626,72 @@ def test_calls_in_nested_scopes_are_checked():
            "class C:\n    def m(self):\n        return lambda: [f(1) for _ in ()]\n")
     found = _findings(src)
     assert len(found) == 1 and "in C.m" in found[0], found
+
+
+_LIB = "def f(a, b):\n    pass\n"
+
+
+def test_a_call_is_held_to_the_function_of_another_file():
+    """Every form a function of another file is named in."""
+    for call in (
+            "from pkg.lib import f\nf(1)\n",
+            "from pkg.lib import f as g\ng(1)\n",
+            "from pkg import lib\nlib.f(1)\n",
+            "import pkg.lib as lib\nlib.f(1)\n",
+            "import pkg.lib\npkg.lib.f(1)\n",
+            "from .lib import f\nf(1)\n",
+            "from . import lib\nlib.f(1)\n",
+            # imported where it is used, and through a file that imports it
+            "def g():\n    from pkg.lib import f\n    return f(1)\n",
+            "from pkg.again import f\nf(1)\n"):
+        found, _ = _scan({"pkg.lib": _LIB, "pkg.use": call,
+                          "pkg.again": "from pkg.lib import f\n"})
+        assert len(found) == 1, (call, found)
+        assert found[0].startswith("pkg.use.py:"), found
+        assert found[0].endswith("missing required 'b'"), found
+
+
+def test_a_file_on_the_tests_path_is_named_without_its_directory():
+    for use in ("from test_lib import f\nf(1)\n",
+                "import test_lib\ntest_lib.f(1)\n",
+                "from leerie import f\nf(1)\n"):
+        found, _ = _scan({"tests.test_lib": _LIB, "orchestrator.leerie": _LIB,
+                          "tests.test_use": use})
+        assert len(found) == 1, (use, found)
+        assert found[0].startswith("tests.test_use.py:"), found
+        assert found[0].endswith("missing required 'b'"), found
+
+
+def test_another_files_function_is_resolved_only_where_the_name_is_its():
+    for use in (
+            # bound again after the import, in this file or in the function's
+            "from pkg.lib import f\nf = print\nf(1)\n",
+            "from pkg.lib import f\n\n\ndef g(f):\n    f(1)\n",
+            "from pkg.bound_twice import f\nf(1)\n",
+            # a name that file does not bind, a file that is not there
+            "from pkg.lib import g\ng(1)\n",
+            "from elsewhere import f\nf(1)\n",
+            # two files that import the name from each other
+            "from pkg.use import f\nf(1)\n"):
+        assert _scan({"pkg.lib": _LIB, "pkg.use": use,
+                      "pkg.bound_twice": _LIB + "\n\nf = print\n"}
+                     )[0] == [], use
+
+
+def test_the_leerie_fixture_is_leeries_module():
+    leerie = {"orchestrator.leerie": _LIB}
+    for use in ("def test(leerie):\n    leerie.f(1)\n",
+                "def test(leerie):\n    def g():\n        leerie.f(1)\n",
+                "import leerie\nleerie.f(1)\n"):
+        found, _ = _scan({**leerie, "tests.test_x": use})
+        assert len(found) == 1 and "leerie.f(): missing" in found[0], use
+    # Bound again, it is whatever the test made of it.
+    rebound = "def test(leerie):\n    leerie = object()\n    leerie.f(1)\n"
+    assert _scan({**leerie, "tests.test_x": rebound})[0] == []
+
+
+def test_a_call_that_must_not_bind_is_left_alone():
+    src = ("import pytest\n\n\ndef f(a, b):\n    pass\n\n\n"
+           "with pytest.raises({}):\n    f(1)\n")
+    assert _findings(src.format("TypeError, match='b'")) == []
+    assert len(_findings(src.format("ValueError"))) == 1

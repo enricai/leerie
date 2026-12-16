@@ -57,7 +57,7 @@ _CWD_GONE = {
 
 
 def test_a_refused_start_is_run_again_on_the_hosts_later_login(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     renewed = _login("at-renewed", world["now"] + 8 * HOUR_MS)
 
     def on_spawn(n, token, config):
@@ -67,7 +67,8 @@ def test_a_refused_start_is_run_again_on_the_hosts_later_login(
             return dict(_REFUSED_START)
         return dict(_VALID)
 
-    result, exc, seen, _ = _drive(leerie, monkeypatch, tmp_path, on_spawn)
+    result, exc, seen, _ = _drive(
+        leerie, monkeypatch, model_time, tmp_path, on_spawn)
     assert exc is None, f"the run stopped: {exc!r}"
     # One refusal, then the worker on the later login — no schema re-prompt
     # on the dead login in between.
@@ -76,10 +77,11 @@ def test_a_refused_start_is_run_again_on_the_hosts_later_login(
 
 
 def test_a_refused_start_with_no_later_login_pauses_with_the_clis_sentence(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     monkeypatch.delenv(leerie.LOGIN_RELAY_EVERY_ENV)
     result, exc, seen, _ = _drive(
-        leerie, monkeypatch, tmp_path, lambda n, t, c: dict(_REFUSED_START))
+        leerie, monkeypatch, model_time, tmp_path,
+        lambda n, t, c: dict(_REFUSED_START))
     assert isinstance(exc, leerie.TerminalAuthFailure), repr(exc)
     assert exc.raw_message == _SENTENCE
     # Spawned once: on main it was spawned twice and raised a schema
@@ -88,9 +90,10 @@ def test_a_refused_start_with_no_later_login_pauses_with_the_clis_sentence(
 
 
 def test_a_refused_start_for_another_cause_raises_at_once_naming_it(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     result, exc, seen, _ = _drive(
-        leerie, monkeypatch, tmp_path, lambda n, t, c: dict(_CWD_GONE))
+        leerie, monkeypatch, model_time, tmp_path,
+        lambda n, t, c: dict(_CWD_GONE))
     assert type(exc) is leerie.WorkerError, repr(exc)
     assert str(exc) == ("claude refused to start the session "
                         "(cwd_unavailable): The working directory /work no "
