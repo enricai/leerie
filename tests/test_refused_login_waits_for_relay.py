@@ -121,7 +121,7 @@ def world(leerie, tmp_path, monkeypatch):
     return {"now": now, "host": host, "launched": launched}
 
 
-def _drive(leerie, monkeypatch, tmp_path, on_spawn):
+def _drive(leerie, monkeypatch, model_time, tmp_path, on_spawn):
     """Run the real `claude_p` with `_invoke` replaced by a CLI that reads
     its login from its configuration and lets `on_spawn(n, token, config)`
     decide the envelope. Returns (result, exception, tokens seen, seconds)."""
@@ -144,16 +144,16 @@ def _drive(leerie, monkeypatch, tmp_path, on_spawn):
             max_turns=60, autonomous=False, caps=dict(leerie.DEFAULT_CAPS),
             st=_FakeState(tmp_path), model="sonnet", sid="classifier")
 
-    start = time.monotonic()
+    start = model_time.now
     try:
         result, exc = asyncio.run(run()), None
     except BaseException as e:  # noqa: BLE001 - TerminalAuthFailure is one
         result, exc = None, e
-    return result, exc, seen, time.monotonic() - start
+    return result, exc, seen, model_time.now - start
 
 
 def test_a_worker_refused_in_the_relays_lag_runs_again_on_the_hosts_later_login(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     """The #949 shape: the host refreshed (revoking the worker's token) and
     the relay stages the new login a moment after the refusal."""
     renewed = _login("at-renewed", world["now"] + 8 * HOUR_MS)
@@ -166,7 +166,8 @@ def test_a_worker_refused_in_the_relays_lag_runs_again_on_the_hosts_later_login(
             return dict(_REVOKED)
         return dict(_VALID)
 
-    result, exc, seen, _ = _drive(leerie, monkeypatch, tmp_path, on_spawn)
+    result, exc, seen, _ = _drive(
+        leerie, monkeypatch, model_time, tmp_path, on_spawn)
     assert exc is None, f"the run stopped: {exc!r}"
     assert seen == ["at-launch", "at-renewed"]
     assert result == {"categories": ["feature-implementation"]}
@@ -185,12 +186,12 @@ _DROP = {
 
 
 def test_a_backoff_retry_refused_in_the_relays_lag_runs_again_too(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     """Every spawn of the call follows the rule, a backoff retry's included:
     a transport drop enters the backoff loop, whose retry is refused while
     the relay stages a later login a moment after; the worker runs again on
     it and its result is returned (tenacity does not sleep before its first
-    retry, so this stays fast)."""
+    retry)."""
     renewed = _login("at-renewed", world["now"] + 8 * HOUR_MS)
 
     def on_spawn(n, token, config):
@@ -202,14 +203,15 @@ def test_a_backoff_retry_refused_in_the_relays_lag_runs_again_too(
             return dict(_REVOKED)
         return dict(_VALID)
 
-    result, exc, seen, _ = _drive(leerie, monkeypatch, tmp_path, on_spawn)
+    result, exc, seen, _ = _drive(
+        leerie, monkeypatch, model_time, tmp_path, on_spawn)
     assert exc is None, f"the run stopped: {exc!r}"
     assert seen == ["at-launch", "at-launch", "at-renewed"]
     assert result == {"categories": ["feature-implementation"]}
 
 
 def test_a_later_login_the_workers_copy_took_after_the_refusal_counts(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     """The worker's copy was renewed (the running worker's own renewal tick)
     after its token was refused but before it exited: the copy on disk is
     already later than the login the attempt started on, so it is run on
@@ -223,38 +225,41 @@ def test_a_later_login_the_workers_copy_took_after_the_refusal_counts(
             return dict(_REVOKED)
         return dict(_VALID)
 
-    result, exc, seen, _ = _drive(leerie, monkeypatch, tmp_path, on_spawn)
+    result, exc, seen, _ = _drive(
+        leerie, monkeypatch, model_time, tmp_path, on_spawn)
     assert exc is None, f"the run stopped: {exc!r}"
     assert seen == ["at-launch", "at-renewed"]
     assert result == {"categories": ["feature-implementation"]}
 
 
 def test_with_no_later_login_the_run_still_stops_with_the_message(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     result, exc, seen, took = _drive(
-        leerie, monkeypatch, tmp_path, lambda n, t, c: dict(_REVOKED))
+        leerie, monkeypatch, model_time, tmp_path,
+        lambda n, t, c: dict(_REVOKED))
     assert isinstance(exc, leerie.TerminalAuthFailure), repr(exc)
     assert exc.raw_message == _REVOKED["result"]
     assert seen == ["at-launch"]
     # It waited the relay's chance (one cadence: 1 s here) before stopping.
-    assert took >= 1.0
+    assert took >= 1
 
 
 def test_with_no_relay_the_run_stops_at_once(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     """No relay runs (a remote runtime, a long-lived token): nothing later
     can come, so nothing is waited for."""
     monkeypatch.delenv(leerie.LOGIN_RELAY_EVERY_ENV)
     result, exc, seen, took = _drive(
-        leerie, monkeypatch, tmp_path, lambda n, t, c: dict(_REVOKED))
+        leerie, monkeypatch, model_time, tmp_path,
+        lambda n, t, c: dict(_REVOKED))
     assert isinstance(exc, leerie.TerminalAuthFailure), repr(exc)
     assert exc.raw_message == _REVOKED["result"]
     assert seen == ["at-launch"]
-    assert took < 1.0
+    assert took == 0
 
 
 def test_a_rerun_refused_again_with_nothing_newer_stops(
-        leerie, world, monkeypatch, tmp_path):
+        leerie, world, monkeypatch, model_time, tmp_path):
     """Each re-run needs a login strictly later than the one its refused
     attempt started on: refused again on the relayed login, with no later
     one coming, the run stops after the second spawn."""
@@ -266,7 +271,8 @@ def test_a_rerun_refused_again_with_nothing_newer_stops(
                 0.2, _write, world["host"], renewed)
         return dict(_REVOKED)
 
-    result, exc, seen, _ = _drive(leerie, monkeypatch, tmp_path, on_spawn)
+    result, exc, seen, _ = _drive(
+        leerie, monkeypatch, model_time, tmp_path, on_spawn)
     assert isinstance(exc, leerie.TerminalAuthFailure), repr(exc)
     assert seen == ["at-launch", "at-renewed"]
 

@@ -43,6 +43,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 _BROKER_PATH = (Path(__file__).resolve().parent.parent
                 / "scripts" / "cgroup-broker.py")
 
@@ -75,7 +77,7 @@ class _FakeBrokerServer:
     def stop(self):
         # The orchestrator's end closing is what stops the broker.
         self.client.close()
-        self._thread.join(timeout=2.0)
+        self._thread.join(timeout=HANG_SEC)
         self._theirs.close()
 
 

@@ -23,6 +23,7 @@ import pytest
 
 from tests.conftest import init_git_repo
 from tests.conftest import run_git_cwd_first_stdout as _git
+from tests.model_time import HANG_SEC
 from tests.test_acceptance_gate import _st, _staging
 from tests.test_kill_from_cgroup_counters import _fake_broker
 
@@ -32,7 +33,7 @@ from tests.test_kill_from_cgroup_counters import _fake_broker
 CODE = ("import pathlib, sys, time\n"
         "hang = pathlib.Path(sys.argv[1])\n"
         "pathlib.Path(sys.argv[1] + '.started').touch()\n"
-        "time.sleep(60 if hang.exists() else 0)\n"
+        "time.sleep(600 if hang.exists() else 0)\n"
         "print('fork: Resource temporarily unavailable')\n"
         "sys.exit(int(sys.argv[2]))")
 
@@ -61,7 +62,7 @@ class World:
         return [sys.executable, "-c", CODE, str(self.hang), str(rc)]
 
     async def stream(self, rc: int = 0, *, tree: Path | None = None,
-                     timeout: float = 30) -> None:
+                     timeout: float = HANG_SEC) -> None:
         with self.leerie._command_purpose("measure"):
             await self.leerie._run_streaming(
                 self.argv(rc), grants=self.grants,
@@ -152,7 +153,7 @@ def test_a_killed_command_is_recorded_killed_and_its_rerun_says_so(
                      ["OK 0 0 0", kills], enroll=enroll)
         return asyncio.run(leerie._run_contained(
             world.argv(rc), grants=world.grants, cwd=str(world.tree),
-            name="m", run_id="r", memory_max_bytes=0, pids_max=0, timeout=30,
+            name="m", run_id="r", memory_max_bytes=0, pids_max=0, timeout=HANG_SEC,
             log_path=tmp_path / "m.log", label="m",
             kill_lines=lines))
     lines: list[str] | None = [] if reads_text else None

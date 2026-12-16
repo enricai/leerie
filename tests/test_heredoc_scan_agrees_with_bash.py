@@ -18,6 +18,8 @@ import subprocess
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 STUBS = ("pkill(){ echo RAN-pkill \"$@\" >&2; }\n"
          "kill(){ echo RAN-kill \"$@\" >&2; }\n"
          "pgrep(){ echo 999999; }\n"
@@ -63,7 +65,7 @@ SUITE_FORMS = {
 
 def _bash_runs(cmd: str, marker: str) -> bool:
     r = subprocess.run(["/bin/bash", "-c", STUBS + cmd], capture_output=True,
-                       text=True, cwd="/", env={"PATH": ""}, timeout=30)
+                       text=True, cwd="/", env={"PATH": ""}, timeout=HANG_SEC)
     return marker in r.stderr
 
 

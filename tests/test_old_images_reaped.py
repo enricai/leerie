@@ -353,7 +353,7 @@ def test_a_fly_launch_reaps_nothing_and_holds_nothing(tmp_path):
 def test_version_order(a, b, older):
     r = subprocess.run(
         ["bash", "-c", FRONTEND_SH_SOURCE + '_leerie_version_older "$1" "$2"',
-         "x", a, b], capture_output=True, text=True, timeout=30)
+         "x", a, b], capture_output=True, text=True, timeout=HANG_SEC)
     assert (r.returncode == 0) is older, (a, b, r.stderr)
 
 
@@ -366,6 +366,7 @@ def test_version_order(a, b, older):
 
 from tests.committed_tree import commit_tree  # noqa: E402
 from tests.conftest import BUILDCTL_STUB, LOG_SH_SOURCE  # noqa: E402
+from tests.model_time import HANG_SEC
 from tests.repo_image_block_extract import extract_block  # noqa: E402
 from tests.test_image_steps_run_once import (  # noqa: E402
     _STORE_NERDCTL, REPO_BLOCK)

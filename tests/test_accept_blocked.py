@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from tests.fly_stub import make_fake_flyctl
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -47,7 +48,7 @@ def _run_accept(state_path: Path, sid: str,
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=HANG_SEC,
     )
 
 
@@ -331,7 +332,7 @@ def test_rejects_traversal_run_id(tmp_path):
     r = subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-blocked",
          "../../../etc", "s1", "--runtime", "local"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert r.returncode != 0
     assert "invalid run-id" in (r.stdout + r.stderr)
@@ -409,7 +410,7 @@ def test_errors_on_missing_run_dir(tmp_path):
     r = subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-blocked", "never-existed", "s1",
          "--runtime", "local"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert r.returncode != 0
     assert "no run dir" in r.stderr
@@ -425,7 +426,7 @@ def test_errors_on_missing_state_file(tmp_path):
     r = subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-blocked", "test-run-001", "s1",
          "--runtime", "local"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert r.returncode != 0
     assert "no state.json" in r.stderr
@@ -439,7 +440,7 @@ def test_rejects_invalid_runtime_value(tmp_path):
     r = subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-blocked", run_id, "s1",
          "--runtime", "bogus"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert r.returncode != 0
     assert "must be 'local', 'fly', or 'ec2'" in (r.stdout + r.stderr)
@@ -458,7 +459,7 @@ def test_fly_runtime_requires_app_env(tmp_path):
     r = subprocess.run(
         [str(REPO_ROOT / "leerie"), "accept-blocked", run_id, "s1",
          "--runtime", "fly"],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert r.returncode != 0
     assert "LEERIE_FLY_APP is required" in (r.stdout + r.stderr)

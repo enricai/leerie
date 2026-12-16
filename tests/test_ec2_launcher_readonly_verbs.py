@@ -125,7 +125,7 @@ def _seed_remote_state(work_dest: Path, run_id: str, state: dict) -> Path:
 
 
 def _run(args: list[str], env: dict) -> subprocess.CompletedProcess:
-    return _run_launcher_shared(args, env, launcher=LAUNCHER, use_bash=True, timeout=30)
+    return _run_launcher_shared(args, env, launcher=LAUNCHER, use_bash=True)
 
 
 # --- accept-blocked: EC2 runtime resolution ------------------------------

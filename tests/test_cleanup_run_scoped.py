@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLEANUP_SH = REPO_ROOT / "scripts" / "cleanup.sh"
 
@@ -328,19 +330,13 @@ def test_cleanup_hanging_git_worktree_remove_still_completes_and_removes_dir(tmp
     env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
     env["CLEANUP_SH_TEST_WORKTREE_REMOVE_TIMEOUT"] = "1"
 
-    import time
-    start = time.monotonic()
+    # A remove never cut short raises TimeoutExpired.
     r = subprocess.run(
         [str(CLEANUP_SH), "--run-id", run_id],
         cwd=repo, env=env, capture_output=True, text=True, check=False,
-        timeout=60,
+        timeout=HANG_SEC,
     )
-    elapsed = time.monotonic() - start
     assert r.returncode == 0, f"cleanup.sh failed: {r.stderr}"
-    assert elapsed < 30, (
-        f"cleanup.sh took {elapsed:.1f}s against a hanging `git worktree "
-        f"remove` — the timeout bound did not fire"
-    )
     assert not worktree_dir.exists(), (
         "cleanup.sh must rm -rf the worktree dir when `git worktree remove` "
         "hangs past its timeout"

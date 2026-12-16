@@ -26,6 +26,7 @@ import inspect
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.source_calls import call_at, call_offsets, first_call
 
 
@@ -349,7 +350,7 @@ def test_admission_gives_up_after_max_wait_and_admits_anyway(
     asyncio.run(asyncio.wait_for(
         leerie._await_worker_memory_admission(
             poll_interval_sec=1.0, max_wait_sec=3.0),
-        timeout=5.0))
+        timeout=HANG_SEC))
 
 
 # ---- burst accounting: reservations bounded by WORKER LIFETIME -------------

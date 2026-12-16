@@ -193,12 +193,13 @@ def test_a_log_with_a_recent_line_gets_none(leerie, tmp_path, monkeypatch,
     assert leerie._LOG_QUIET_COMMANDS == 3
 
 
-def test_any_log_line_resets_the_clock_and_the_count(leerie, monkeypatch):
-    monkeypatch.setattr(leerie, "_LOG_LAST_AT", time.monotonic() - 1000)
+def test_any_log_line_resets_the_clock_and_the_count(
+        leerie, monkeypatch, model_time):
+    monkeypatch.setattr(leerie, "_LOG_LAST_AT", model_time.now - 1000)
     monkeypatch.setattr(leerie, "_LOG_QUIET_COMMANDS", 7)
     leerie.log("something")
     assert leerie._LOG_QUIET_COMMANDS == 0
-    assert time.monotonic() - leerie._LOG_LAST_AT < 5
+    assert leerie._LOG_LAST_AT == model_time.now
 
 
 def test_a_kept_trees_teardown_off_the_loop_is_named_and_its_end_said(

@@ -29,6 +29,8 @@ import sys
 from pathlib import Path
 from textwrap import dedent
 
+from tests.model_time import HANG_SEC
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -63,7 +65,7 @@ def _run_driver(driver_path: Path, pid_path: Path,
                 child_argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(driver_path), str(pid_path), *child_argv],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=HANG_SEC,
     )
 
 

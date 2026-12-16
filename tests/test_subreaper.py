@@ -22,11 +22,11 @@ import os
 import subprocess
 import textwrap
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
+from tests.model_time import until
 from tests.source_calls import call_offsets
 
 
@@ -59,8 +59,31 @@ def test_become_subreaper_sets_the_flag(leerie):
     assert out.value == 1, "PR_GET_CHILD_SUBREAPER should read back 1 (set)"
 
 
+def _is_zombie(pid: int) -> bool:
+    """Whether `pid` is ours, has exited and is not waited for yet."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    state, ppid = stat.rpartition(")")[2].split()[:2]
+    return state == "Z" and int(ppid) == os.getpid()
+
+
+def _reaper_ticks(leerie) -> None:
+    """Ten ticks of the real `_zombie_reaper`, on the `model_time` fixture:
+    the reaper is still ticking at the last one."""
+    async def run() -> None:
+        task = asyncio.create_task(leerie._zombie_reaper(interval_sec=1))
+        await asyncio.sleep(9.5)
+        assert not task.done(), "the reaper stopped ticking"
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    asyncio.run(run())
+
+
 @linux_only
-def test_zombie_reaper_reaps_an_orphaned_child(leerie):
+def test_zombie_reaper_reaps_an_orphaned_child(leerie, model_time):
     """A child that exits without being wait()ed becomes a <defunct> zombie.
     One tick of `_zombie_reaper` must reap it so it no longer occupies a task
     slot. This is the exact mechanism that was filling the cgroup pids.max.
@@ -80,33 +103,9 @@ def test_zombie_reaper_reaps_an_orphaned_child(leerie):
         os._exit(0)
     leerie._mark_reapable({pid})  # what _DescendantTracker does in production
 
-    # Give the child a moment to exit and become a zombie.
-    def _is_zombie(p: int) -> bool:
-        try:
-            with open(f"/proc/{p}/stat") as f:
-                # field 3 (0-indexed 2) is state; 'Z' = zombie
-                return f.read().split(")")[-1].split()[0] == "Z"
-        except OSError:
-            return False
-
-    for _ in range(50):
-        if _is_zombie(pid):
-            break
-        import time
-        time.sleep(0.02)
-    assert _is_zombie(pid), "child should be a zombie before reaping"
-
-    async def _one_tick():
-        task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.05))
-        await asyncio.sleep(0.2)  # enough for at least one waitpid drain
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
+    until(lambda: _is_zombie(pid))
     try:
-        asyncio.run(_one_tick())
+        _reaper_ticks(leerie)
 
         # After reaping, the pid must no longer exist at all (zombie cleared).
         with pytest.raises(ProcessLookupError):
@@ -183,7 +182,7 @@ def test_zombie_reaper_does_not_steal_unregistered_subprocess_status(leerie):
 
 
 @linux_only
-def test_zombie_reaper_still_reaps_a_recorded_orphan(leerie):
+def test_zombie_reaper_still_reaps_a_recorded_orphan(leerie, model_time):
     """The reaper must still do its job. Guards against a "fix" that is clean
     only because it reaps nothing (DESIGN §6: orphans pile up against
     pids.max). A pid recorded via `_mark_reapable` must actually be reaped."""
@@ -191,21 +190,10 @@ def test_zombie_reaper_still_reaps_a_recorded_orphan(leerie):
     if pid == 0:
         os._exit(0)
 
-    async def _run() -> None:
-        leerie._mark_reapable({pid})
-        reaper = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.01))
-        try:
-            for _ in range(100):
-                await asyncio.sleep(0.02)
-                if pid not in leerie._REAPABLE_PIDS:
-                    return
-        finally:
-            reaper.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await reaper
-
+    leerie._mark_reapable({pid})
+    until(lambda: _is_zombie(pid))
     try:
-        asyncio.run(_run())
+        _reaper_ticks(leerie)
         assert pid not in leerie._REAPABLE_PIDS, (
             "reaper never reaped a recorded orphan — an allowlist reaper that "
             "reaps nothing is not a fix, it is a disabled reaper")
@@ -342,32 +330,23 @@ asyncio.run(m())
 
 
 @linux_only
-def test_zombie_reaper_survives_no_children(leerie):
+def test_zombie_reaper_survives_no_children(leerie, model_time):
     """With no children to wait on, the reaper must not crash — it swallows
     ChildProcessError and keeps looping."""
-    async def _run():
-        task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.05))
-        await asyncio.sleep(0.15)
-        assert not task.done(), "reaper must keep running when there are no children"
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-    asyncio.run(_run())
+    _reaper_ticks(leerie)
 
 
 @linux_only
-def test_zombie_reaper_retains_pid_on_early_echild_then_reaps_after_reparent(leerie):
+def test_zombie_reaper_retains_pid_on_early_echild_then_reaps_after_reparent(
+        leerie, model_time):
     """N36 regression: an ECHILD for a pid still on `_REAPABLE_PIDS` must not
     be treated as "gone" when the pid is a live grandchild that has not yet
     reparented to us -- only once it's confirmed absent (or successfully
     reaped) may it be dropped.
 
     Reproduces the real shape: this test process becomes a subreaper, forks
-    a `mid` process that forks a `grandchild` and then (deliberately, via a
-    short sleep) stays alive for a beat before exiting. While `mid` is still
+    a `mid` process that forks a `grandchild`, and each stays alive until its
+    pipe is closed here. While `mid` is still
     alive the grandchild is not yet our child, so a `waitpid` on it raises
     ECHILD even though the pid is very much alive and will reparent to us
     shortly. Only after `mid` exits does the grandchild reparent to this
@@ -379,59 +358,42 @@ def test_zombie_reaper_retains_pid_on_early_echild_then_reaps_after_reparent(lee
         "reparent-after-ECHILD race without it")
 
     read_fd, write_fd = os.pipe()
+    mid_held, let_mid_go = os.pipe()
+    grandchild_held, let_grandchild_go = os.pipe()
     mid_pid = os.fork()
     if mid_pid == 0:  # mid
-        os.close(read_fd)
+        os.close(let_mid_go)
+        os.close(let_grandchild_go)
         grandchild_pid = os.fork()
         if grandchild_pid == 0:  # grandchild
-            os.close(write_fd)
-            time.sleep(0.3)
+            os.read(grandchild_held, 1)
             os._exit(0)
         os.write(write_fd, f"{grandchild_pid}\n".encode())
-        os.close(write_fd)
-        # Stay alive briefly so the grandchild is provably still `mid`'s
-        # child (not yet ours) when the parent registers and ticks.
-        time.sleep(0.15)
+        # The grandchild is still `mid`'s child, not yet ours, when the
+        # parent registers it and the reaper ticks.
+        os.read(mid_held, 1)
         os._exit(0)
 
-    os.close(write_fd)
+    for fd in (write_fd, mid_held, grandchild_held):
+        os.close(fd)
     try:
         with os.fdopen(read_fd) as f:
             grandchild_pid = int(f.readline().strip())
 
         leerie._mark_reapable({grandchild_pid})
 
-        async def _early_tick():
-            task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.02))
-            await asyncio.sleep(0.05)  # well within mid's 0.15s hold
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-
-        asyncio.run(_early_tick())
+        _reaper_ticks(leerie)
 
         assert grandchild_pid in leerie._REAPABLE_PIDS, (
             "an early ECHILD (grandchild not yet reparented) must retain the "
             "pid, not discard it -- discarding here means the eventual "
             "orphan is never reaped and rots as a zombie against pids.max")
 
-        async def _wait_for_reap():
-            task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.02))
-            try:
-                for _ in range(100):
-                    await asyncio.sleep(0.02)
-                    if grandchild_pid not in leerie._REAPABLE_PIDS:
-                        return
-            finally:
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-        asyncio.run(_wait_for_reap())
+        os.close(let_mid_go)
+        os.waitpid(mid_pid, 0)
+        os.close(let_grandchild_go)
+        until(lambda: _is_zombie(grandchild_pid))
+        _reaper_ticks(leerie)
 
         assert grandchild_pid not in leerie._REAPABLE_PIDS, (
             "grandchild was never reaped after reparenting and exiting")
@@ -441,9 +403,9 @@ def test_zombie_reaper_retains_pid_on_early_echild_then_reaps_after_reparent(lee
         leerie._REAPABLE_PIDS.discard(grandchild_pid)
         leerie._REAPABLE_PID_FIRST_ECHILD.pop(grandchild_pid, None)
         with contextlib.suppress(ChildProcessError, OSError):
-            os.waitpid(mid_pid, 0)
+            os.waitpid(mid_pid, os.WNOHANG)
         with contextlib.suppress(ChildProcessError, OSError):
-            os.waitpid(grandchild_pid, 0)
+            os.waitpid(grandchild_pid, os.WNOHANG)
 
 
 # ---------------------------------------------------------------------------
@@ -469,20 +431,14 @@ def _echild_forever_pid() -> int:
 
 
 @linux_only
-def test_echild_retention_is_bounded(leerie, monkeypatch):
+def test_echild_retention_is_bounded(
+        leerie, monkeypatch, model_time):
     """A pid that never becomes reapable is dropped once past the window."""
-    monkeypatch.setattr(leerie, "_ECHILD_RETRY_MAX_SEC", 0.05)
+    monkeypatch.setattr(leerie, "_ECHILD_RETRY_MAX_SEC", 5)
     pid = _echild_forever_pid()
     leerie._mark_reapable({pid})
     try:
-        async def _tick_past_the_window():
-            task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.02))
-            await asyncio.sleep(0.35)   # >> 0.05s bound, many ticks
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-
-        asyncio.run(_tick_past_the_window())
+        _reaper_ticks(leerie)
 
         assert pid not in leerie._REAPABLE_PIDS, (
             "a pid stuck in ECHILD past _ECHILD_RETRY_MAX_SEC was retained "
@@ -494,7 +450,8 @@ def test_echild_retention_is_bounded(leerie, monkeypatch):
 
 
 @linux_only
-def test_echild_pid_is_retained_inside_the_window(leerie, monkeypatch):
+def test_echild_pid_is_retained_inside_the_window(
+        leerie, monkeypatch, model_time):
     """Anti-vacuity control for the test above.
 
     Without this, a reaper that dropped every ECHILD pid immediately -- the
@@ -504,14 +461,7 @@ def test_echild_pid_is_retained_inside_the_window(leerie, monkeypatch):
     pid = _echild_forever_pid()
     leerie._mark_reapable({pid})
     try:
-        async def _tick_inside_the_window():
-            task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.02))
-            await asyncio.sleep(0.15)
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-
-        asyncio.run(_tick_inside_the_window())
+        _reaper_ticks(leerie)
 
         assert pid in leerie._REAPABLE_PIDS, (
             "an ECHILD pid well inside the retry window was dropped -- this "
@@ -577,7 +527,8 @@ def test_become_subreaper_returns_false_on_oserror(leerie, monkeypatch):
 # ---------------------------------------------------------------------------
 
 @linux_only
-def test_zombie_reaper_skips_a_pid_that_became_asyncio_managed(leerie):
+def test_zombie_reaper_skips_a_pid_that_became_asyncio_managed(
+        leerie, model_time):
     """A pid can be on `_REAPABLE_PIDS` and simultaneously get claimed by
     `_ASYNCIO_MANAGED_PIDS` (a worker's own process group briefly overlapping
     a pid the tracker already recorded from an earlier, unrelated subtree).
@@ -589,14 +540,7 @@ def test_zombie_reaper_skips_a_pid_that_became_asyncio_managed(leerie):
     leerie._mark_reapable({pid})
     leerie._ASYNCIO_MANAGED_PIDS.add(pid)
     try:
-        async def _one_tick():
-            task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.02))
-            await asyncio.sleep(0.15)
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-
-        asyncio.run(_one_tick())
+        _reaper_ticks(leerie)
 
         # Still on the allowlist -- the reaper skipped it rather than
         # discarding or reaping it.
@@ -611,7 +555,8 @@ def test_zombie_reaper_skips_a_pid_that_became_asyncio_managed(leerie):
 
 
 @linux_only
-def test_zombie_reaper_discards_immediately_when_pid_confirmed_gone(leerie, monkeypatch):
+def test_zombie_reaper_discards_immediately_when_pid_confirmed_gone(
+        leerie, monkeypatch, model_time):
     """An ECHILD for a pid that is confirmed absent from /proc (never ours,
     or already reaped by someone else) must be dropped on the very first
     tick -- it must NOT wait out `_ECHILD_RETRY_MAX_SEC` the way a live,
@@ -621,14 +566,7 @@ def test_zombie_reaper_discards_immediately_when_pid_confirmed_gone(leerie, monk
     leerie._mark_reapable({fake_pid})
     monkeypatch.setattr(leerie, "_ECHILD_RETRY_MAX_SEC", 3600.0)  # would hide the bug if retained
     try:
-        async def _one_tick():
-            task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.02))
-            await asyncio.sleep(0.1)
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-
-        asyncio.run(_one_tick())
+        _reaper_ticks(leerie)
 
         assert fake_pid not in leerie._REAPABLE_PIDS, (
             "a pid confirmed absent from /proc must be discarded immediately, "
@@ -641,7 +579,8 @@ def test_zombie_reaper_discards_immediately_when_pid_confirmed_gone(leerie, monk
 
 
 @linux_only
-def test_zombie_reaper_discards_on_other_oserror(leerie, monkeypatch):
+def test_zombie_reaper_discards_on_other_oserror(
+        leerie, monkeypatch, model_time):
     """Any OSError other than ChildProcessError (e.g. ESRCH from a raw
     os.waitpid) is unambiguous -- the pid must be dropped immediately, same
     as the confirmed-gone ECHILD case, without consulting /proc at all."""
@@ -655,14 +594,7 @@ def test_zombie_reaper_discards_on_other_oserror(leerie, monkeypatch):
 
     monkeypatch.setattr(leerie.os, "waitpid", fake_waitpid)
     try:
-        async def _one_tick():
-            task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.02))
-            await asyncio.sleep(0.1)
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-
-        asyncio.run(_one_tick())
+        _reaper_ticks(leerie)
 
         assert pid not in leerie._REAPABLE_PIDS, (
             "a non-ChildProcessError OSError must discard the pid "
@@ -673,7 +605,8 @@ def test_zombie_reaper_discards_on_other_oserror(leerie, monkeypatch):
 
 
 @linux_only
-def test_zombie_reaper_survives_unexpected_exception_in_loop_body(leerie, monkeypatch):
+def test_zombie_reaper_survives_unexpected_exception_in_loop_body(
+        leerie, monkeypatch, model_time):
     """The whole per-tick body is wrapped in a bare `except Exception: pass`
     (reaping must never crash the orchestrator). Force something other than
     the anticipated ChildProcessError/OSError -- a bug in the loop itself --
@@ -686,18 +619,8 @@ def test_zombie_reaper_survives_unexpected_exception_in_loop_body(leerie, monkey
 
     monkeypatch.setattr(leerie.os, "waitpid", broken_waitpid)
     try:
-        async def _run():
-            task = asyncio.create_task(leerie._zombie_reaper(interval_sec=0.02))
-            await asyncio.sleep(0.15)
-            assert not task.done(), (
-                "an unexpected exception inside the loop body must be "
-                "swallowed by the outer guard, not propagate and kill the "
-                "background task")
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-
-        asyncio.run(_run())
+        # Swallowed by the outer guard, not propagated: it still ticks.
+        _reaper_ticks(leerie)
     finally:
         leerie._REAPABLE_PIDS.discard(pid)
         leerie._REAPABLE_PID_FIRST_ECHILD.pop(pid, None)

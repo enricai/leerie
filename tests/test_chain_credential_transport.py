@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
@@ -114,7 +116,7 @@ def _invoke_helper(
     full_env.update(env)
     result = subprocess.run(
         ["bash", "-c", f". {helper_file} && _extract_claude_credentials_json"],
-        env=full_env, capture_output=True, text=True, timeout=10,
+        env=full_env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     return result.returncode, result.stdout
 

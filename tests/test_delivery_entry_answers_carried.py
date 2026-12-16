@@ -456,7 +456,7 @@ def test_a_refused_entry_follow_up_ends_its_pack(
 
 
 def test_a_failed_call_ends_the_read_at_its_calls(leerie, tmp_path,
-                                                  monkeypatch):
+                                                  monkeypatch, model_time):
     """A read ends at its calls, never inside one (DESIGN §13; #1229): a
     chunk whose first call fails cancels none of its siblings. The chunk
     whose call returned while the failing one was in flight keeps its

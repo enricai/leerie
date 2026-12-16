@@ -240,41 +240,46 @@ def test_destroy_still_reports_error_when_budget_exhausted(broker, monkeypatch):
     assert broker._v2_destroy("stuck") == "Device or resource busy"
 
 
-def test_destroy_on_a_missing_dir_is_fast_and_succeeds(broker, monkeypatch):
+@pytest.fixture
+def broker_clock(broker, monkeypatch, model_time):
+    """The clock the broker's drain polls on, moved by its own sleeps."""
+    monkeypatch.setattr(broker.time, "sleep", model_time.sleep)
+    return model_time
+
+
+def test_destroy_on_a_missing_dir_is_fast_and_succeeds(
+        broker, monkeypatch, broker_clock):
     """An already-gone cgroup is success, not failure — and must not spend
     the drain budget: FileNotFoundError is an OSError like any other, so an
     unguarded retry loop burns the whole 10s (20s on v1's two dirs) in a
     cleanup path that runs for every worker. Asserts elapsed time, because
     the return value alone passes against the unguarded version too."""
-    import time as _time
     monkeypatch.setattr(broker, "_write", lambda *a, **kw: None)
-    # Deliberately larger than any plausible fast path, so the assertion
-    # below is about the early return and not about the fixture's budget.
     monkeypatch.setattr(broker, "_DESTROY_DRAIN_TIMEOUT_SEC", 2.0)
-    t0 = _time.monotonic()
+    t0 = broker_clock.now
     assert broker._v2_destroy("never-created") is None
-    assert _time.monotonic() - t0 < 0.5
+    assert broker_clock.now == t0
 
 
-def test_destroy_v1_on_missing_dirs_is_fast(broker, monkeypatch):
+def test_destroy_v1_on_missing_dirs_is_fast(
+        broker, monkeypatch, broker_clock):
     """Same guard on the v1 path, which loops two controller dirs and so
     doubled the stall."""
-    import time as _time
     monkeypatch.setattr(broker, "_write", lambda *a, **kw: None)
     monkeypatch.setattr(broker, "_DESTROY_DRAIN_TIMEOUT_SEC", 2.0)
-    t0 = _time.monotonic()
+    t0 = broker_clock.now
     assert broker._v1_destroy("never-created") is None
-    assert _time.monotonic() - t0 < 0.5
+    assert broker_clock.now == t0
 
 
-def test_destroy_returns_success_when_dir_vanishes_mid_loop(broker, monkeypatch):
+def test_destroy_returns_success_when_dir_vanishes_mid_loop(
+        broker, monkeypatch, broker_clock):
     """The other half of the missing-dir guard. The guard covers "gone
     before we start"; a concurrent reap can also remove it *during* the
     loop, and FileNotFoundError is an OSError like any other — so without
     a dedicated arm it is retried for the whole budget and then reported
     as a leak, for a dir that is in fact gone. Asserts elapsed time,
     because the wrong version eventually returns an error, not None."""
-    import time as _time
     d = Path(broker.V2_ROOT) / broker.SLICE / "leerie-w-toctou"
     d.mkdir(parents=True)
     monkeypatch.setattr(broker, "_write", lambda *a, **kw: None)
@@ -291,17 +296,17 @@ def test_destroy_returns_success_when_dir_vanishes_mid_loop(broker, monkeypatch)
         raise FileNotFoundError(2, "No such file or directory")
 
     monkeypatch.setattr(broker.os, "rmdir", racing_rmdir)
-    t0 = _time.monotonic()
+    t0 = broker_clock.now
     assert broker._v2_destroy("toctou") is None
-    assert _time.monotonic() - t0 < 0.5
+    assert broker_clock.now == t0
 
 
-def test_v1_drain_budget_is_short(broker, monkeypatch):
+def test_v1_drain_budget_is_short(
+        broker, monkeypatch, broker_clock):
     """v1 has no `cgroup.kill`: _v1_destroy migrates survivors first, so by
     the time the drain runs the outcome is already settled — a long wait
     cannot change it, and v1 pays it twice (one dir per controller). A
     never-draining v1 cgroup must therefore fail fast, unlike v2."""
-    import time as _time
     pdir, mdir = broker._v1_dirs("stuckv1")
     for d in (pdir, mdir):
         Path(d).mkdir(parents=True, exist_ok=True)
@@ -312,13 +317,13 @@ def test_v1_drain_budget_is_short(broker, monkeypatch):
     # Shipped v1 budget, not the fixture's shrunken v2 one.
     monkeypatch.setattr(broker, "_V1_DRAIN_TIMEOUT_SEC", 0.5)
     monkeypatch.setattr(broker, "_DESTROY_DRAIN_TIMEOUT_SEC", 10.0)
-    t0 = _time.monotonic()
+    t0 = broker_clock.now
     err = broker._v1_destroy("stuckv1")
-    elapsed = _time.monotonic() - t0
+    elapsed = broker_clock.now - t0
     assert err is not None, "a never-draining cgroup must still report"
-    # Two dirs x 0.5s budget, with generous slack — and far below the two
-    # x 10s the shared v2 budget would have cost.
-    assert elapsed < 3.0, f"v1 drain took {elapsed:.1f}s; must not use the v2 budget"
+    # Two dirs x 0.5s budget, each past it by at most one poll — not the two
+    # x 10s of the shared v2 budget.
+    assert 1 <= elapsed <= 2 * (0.5 + broker._DESTROY_DRAIN_POLL_SEC) + 1e-6
 
 
 def test_destroy_drain_budget_is_ten_seconds(broker):

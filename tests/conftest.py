@@ -22,12 +22,15 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import zlib
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 
 import pytest
+
+from tests.model_time import ModelTime
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -2150,6 +2153,19 @@ def _quiet_host_pressure(request, monkeypatch):
 
     monkeypatch.setattr(mod, "_host_cpu_psi", quiet)
     yield
+
+
+@pytest.fixture
+def model_time(monkeypatch: pytest.MonkeyPatch) -> ModelTime:
+    """`asyncio.run` and `time.monotonic` on a clock that moves only when
+    nothing can run, so stand-in work lasts its length whatever the host's
+    load (tests/model_time.py). `time.sleep` stays real: the standard library
+    polls a real child with it, which is no length of the schedule's."""
+    clock = ModelTime()
+    monkeypatch.setattr(asyncio.events, "new_event_loop",
+                        clock.new_event_loop)
+    monkeypatch.setattr(time, "monotonic", lambda: clock.now)
+    return clock
 
 
 @pytest.fixture(autouse=True)

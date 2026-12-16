@@ -87,9 +87,9 @@ def _drive_phase_plan(leerie, st, caps, models, efforts, planner_resp,
 
 
 class TestConcurrentDecomposition:
-    def test_two_subtasks_overlap_in_time(self, leerie):
+    def test_two_subtasks_overlap_in_time(self, leerie, model_time):
         """Two top-level subtasks whose _recursive_decompose calls each
-        sleep must overlap — not run strictly back-to-back — under a
+        sleep must run together — not strictly back-to-back — under a
         max_parallel cap that permits both at once. This is exactly the
         sum-of-latencies vs wall-clock parallelism measurement used to
         detect the pre-fix defect (M2 investigation_notes: 143 calls at
@@ -101,42 +101,25 @@ class TestConcurrentDecomposition:
         planner_resp = json.loads(json.dumps(_planner_response(
             [_subtask("feat-001", "a.ts"), _subtask("feat-002", "b.ts")])))
 
-        SLEEP_S = 0.15
+        t0 = model_time.now
         intervals: list[tuple[float, float]] = []
 
         async def fake_recursive_decompose(subtask, depth, st_, caps_,
                                             models_, efforts_, repo_root_,
                                             **kwargs):
-            start = asyncio.get_event_loop().time()
-            await asyncio.sleep(SLEEP_S)
-            end = asyncio.get_event_loop().time()
-            intervals.append((start, end))
+            start = model_time.now
+            await asyncio.sleep(5)
+            intervals.append((start - t0, model_time.now - t0))
             return [subtask]
 
-        import time
-        t0 = time.monotonic()
         _drive_phase_plan(leerie, st, caps, models, efforts, planner_resp,
                            fake_recursive_decompose)
-        wall = time.monotonic() - t0
-
-        assert len(intervals) == 2
-        (s1, e1), (s2, e2) = intervals
-        overlap = min(e1, e2) - max(s1, s2)
-        assert overlap > 0, (
-            f"the two _recursive_decompose calls did not overlap in time "
-            f"(intervals={intervals}); the expansion loop is still "
-            f"strictly sequential"
-        )
-        # Sum of latencies is ~2*SLEEP_S; a strictly sequential loop would
-        # take at least that long. Concurrent execution should land well
-        # under the sum (with generous slack for CI jitter).
-        assert wall < (2 * SLEEP_S) * 0.9, (
-            f"wall clock ({wall:.3f}s) was not meaningfully shorter than "
-            f"strictly-sequential sum-of-latencies ({2 * SLEEP_S:.3f}s)"
-        )
+        assert intervals == [(0, 5), (0, 5)], (
+            "the two _recursive_decompose calls did not run together; the "
+            "expansion loop is still strictly sequential")
 
     @pytest.mark.covers("cap:max_parallel")
-    def test_concurrency_bounded_by_max_parallel(self, leerie):
+    def test_concurrency_bounded_by_max_parallel(self, leerie, model_time):
         """No more than caps['max_parallel'] _recursive_decompose calls may
         be in flight at once, even with many more top-level subtasks
         available to run."""
@@ -174,7 +157,8 @@ class TestConcurrentDecomposition:
             "bound above"
         )
 
-    def test_decompose_snapshot_accumulates_under_concurrency(self, leerie):
+    def test_decompose_snapshot_accumulates_under_concurrency(
+            self, leerie, model_time):
         """st.data['decompose_snapshot'] must still accumulate every
         completed top-level subtask's leaves and be saved on each
         completion under concurrent execution — the accumulate-on-
@@ -212,7 +196,8 @@ class TestConcurrentDecomposition:
         # whatever else phase_plan saves).
         assert st.save.call_count >= 4
 
-    def test_crash_after_partial_completion_preserves_finished_leaves(self, leerie):
+    def test_crash_after_partial_completion_preserves_finished_leaves(
+            self, leerie, model_time):
         """A WorkerError from one top-level subtask's _recursive_decompose
         must not discard leaves already accumulated from top-level
         subtasks that finished before it, even though completion order is

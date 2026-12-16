@@ -40,6 +40,7 @@ import pytest
 from tests.conftest import HAS_JQ, run_git_repo_first as _git
 from tests.ec2_stub import run_launcher as _run_launcher_shared
 from tests.launcher_stub_run import make_world, run_argv, run_to_end
+from tests.model_time import HANG_SEC
 
 REPO_ROOT_LAUNCHER = Path(__file__).resolve().parent.parent / "leerie"
 
@@ -67,7 +68,7 @@ def _run(script: str, state_dir: Path) -> subprocess.CompletedProcess:
         f"{script}\n"
     )
     return subprocess.run(
-        ["bash", "-c", full], capture_output=True, text=True, timeout=30
+        ["bash", "-c", full], capture_output=True, text=True, timeout=HANG_SEC
     )
 
 
@@ -235,7 +236,7 @@ def _make_e2e_run(state_dir: Path, run_id: str, *, ec2: bool = False,
 
 def _launcher(args: list[str], state_dir: Path) -> subprocess.CompletedProcess:
     return _run_launcher_shared(
-        args, _launcher_env(state_dir), launcher=REPO_ROOT_LAUNCHER, timeout=30
+        args, _launcher_env(state_dir), launcher=REPO_ROOT_LAUNCHER
     )
 
 
@@ -505,7 +506,7 @@ def _finalize(args, state_dir: Path, repo: Path):
 
 def _launcher_in(args, env, repo: Path):
     return _run_launcher_shared(
-        args, env, launcher=REPO_ROOT_LAUNCHER, timeout=60, cwd=repo
+        args, env, launcher=REPO_ROOT_LAUNCHER, cwd=repo
     )
 
 

@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from tests.model_time import auntil
 from tests.test_resume_interrupted_redrive import (_commit, _resume,
                                                    _run_branch_file)
 from tests.test_resume_unintegrated_complete import _Crash, _setup
@@ -64,13 +65,10 @@ def _patch(leerie: ModuleType, monkeypatch: pytest.MonkeyPatch, repo: Path,
         if sid == "b" and crash.get("b"):
             await ev().wait()
             # `a`'s settle still releases its trees after the implementer
-            # returns. Wait (bounded) for the loop to have recorded `a`'s
-            # round; the session dies either way — on a loop that keeps the
-            # marker until the gather ends, after the bound.
-            for _ in range(500):
-                if "a" not in (st.data.get("redrive_in_flight") or {}):
-                    break
-                await asyncio.sleep(0.01)
+            # returns, so wait for the loop to have recorded `a`'s round. A
+            # loop that keeps the marker until the gather ends never does.
+            await auntil(lambda: "a" not in (
+                st.data.get("redrive_in_flight") or {}))
             crash["b"] = False
             raise _Crash("killed mid b re-drive, after a's round settled")
         _commit(repo, sid, f"{sid}-redrive.txt", "done\n")

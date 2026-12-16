@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 LAUNCHER = Path(__file__).resolve().parent.parent / "leerie"
 
 
@@ -53,7 +55,7 @@ def _run_block(block: str, argv: list[str], env_value: str | None) -> str:
         capture_output=True,
         text=True,
         env=env,
-        timeout=10,
+        timeout=HANG_SEC,
     )
     assert result.returncode == 0, result.stderr
     return result.stdout.strip().splitlines()[-1]

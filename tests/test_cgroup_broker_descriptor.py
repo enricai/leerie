@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.model_time import HANG_SEC
 
 BROKER = REPO_ROOT / "scripts" / "cgroup-broker.py"
 LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
@@ -127,7 +128,7 @@ def test_the_orchestrator_reaches_the_broker_through_its_descriptor_alone(
 def test_the_broker_stops_when_the_orchestrator_is_gone(tmp_path):
     (out,), _log = _spawn_chain(tmp_path)
     pid = int(out["broker_pids"][0])
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + HANG_SEC
     while time.monotonic() < deadline:
         try:
             st = Path(f"/proc/{pid}/stat").read_text().split()[2]
@@ -157,11 +158,11 @@ def served(leerie, monkeypatch):
     ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     t = threading.Thread(target=mod.serve, args=(theirs,), daemon=True)
     t.start()
-    ours.settimeout(5)
+    ours.settimeout(HANG_SEC)
     monkeypatch.setattr(leerie, "_CGROUP_BROKER", ours)
     yield mod
     ours.close()
-    t.join(5)
+    t.join(HANG_SEC)
     theirs.close()
     assert not t.is_alive(), "serve() did not return once its peer closed"
 
@@ -179,7 +180,7 @@ def test_concurrent_requests_each_get_their_own_answer(leerie, served,
     for t in threads:
         t.start()
     for t in threads:
-        t.join(10)
+        t.join(HANG_SEC)
     assert results == {i: f"OK s{i}" for i in range(16)}
 
 
@@ -192,7 +193,7 @@ def test_a_timed_out_request_leaves_nothing_for_the_next(leerie, served,
     monkeypatch.setattr(served, "_handle", handle)
     with pytest.raises(OSError):
         leerie._cgroup_request("slow", timeout=0.2)
-    assert leerie._cgroup_request("ping", timeout=5) == "OK ping"
+    assert leerie._cgroup_request("ping", timeout=HANG_SEC) == "OK ping"
 
 
 def test_no_descriptor_is_an_unreachable_broker(leerie, monkeypatch):

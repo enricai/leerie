@@ -15,6 +15,7 @@ import time
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.test_acceptance_unmeasured_resume import (EFFORTS, MODELS, TASK,
                                                      _caps, _failing_add,
                                                      _one_set)
@@ -39,7 +40,7 @@ def test_a_failing_build_is_retried_without_the_production_wait(
     assert "synthetic-host-event" in acc["unmeasured"][0]["error"]
     assert "after 3 attempt(s)" in acc["unmeasured"][0]["error"]
     assert len(failed) == 3
-    assert took < 10, took
+    assert took < HANG_SEC, took     # the production waits are 90 s
 
 
 @pytest.mark.real_tree_build_backoff

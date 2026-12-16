@@ -33,6 +33,7 @@ from test_delivery_redrive import World  # noqa: E402
 from test_worker_confinement import run  # noqa: E402,F401  (fixture)
 import functools
 from tests.conftest import run_git_out  # noqa: E402
+from tests.model_time import HANG_SEC, until
 
 MARK = "SETBYTES_7f3c_UNIQUE_MARKER"
 
@@ -179,9 +180,9 @@ def test_a_signal_still_deletes_the_copy(leerie, tmp_path):
     """Clean-up runs on every exit: a SIGTERM to the command mid-run (a
     shell timeout, a cancelled call) unwinds through it."""
     import signal
-    import time
     repo, st, sets = _fixture(tmp_path)
-    (repo / "slow.sh").write_text("sleep 60\n")      # a runner that hangs
+    started = tmp_path / "started"
+    (repo / "slow.sh").write_text(f"touch {started}; sleep 600\n")  # hangs
     (repo / ".leerie" / "config.toml").write_text(
         'test_files_scoped = "bash slow.sh {test_files}"\n')
     sc = leerie._selfcheck_prepare(st, dict(leerie.DEFAULT_CAPS), repo, sets,
@@ -189,16 +190,11 @@ def test_a_signal_still_deletes_the_copy(leerie, tmp_path):
     snap_root = leerie._selfcheck_copies(st.run_dir, "g")
     p = subprocess.Popen([sc["command"]], cwd=repo, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True)
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline and not (
-            snap_root.is_dir() and any(snap_root.iterdir())
-            and any(Path(d).joinpath("tests", "test_add.py").exists()
-                    for d in snap_root.iterdir())):
-        time.sleep(0.1)
-    assert any(snap_root.iterdir()), "the copy was never made"
-    time.sleep(0.5)
+    until(started.exists)
+    assert any(d.joinpath("tests", "test_add.py").exists()
+               for d in snap_root.iterdir()), "the copy was never made"
     p.send_signal(signal.SIGTERM)
-    out, _ = p.communicate(timeout=30)
+    out, _ = p.communicate(timeout=HANG_SEC)
     assert p.returncode == 128 + signal.SIGTERM, out
     # The copy is gone; the call log stays.
     assert list(snap_root.iterdir()) == []

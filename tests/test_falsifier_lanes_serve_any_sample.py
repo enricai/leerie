@@ -7,78 +7,28 @@ last items were left) the other lanes idled while those items' sample chains
 ran. Measured on a finished run: the phase's last ~38 min on at most 2 of 5
 lanes.
 
-The real `_falsify_items` schedules here; only the worker (it answers when
-the test says), the gates (a fixed verdict) and the checkouts around them are
-stand-ins. Each test names, turn by turn, the samples that must be running
-together and which of them ends: timed by sleeps, two samples drawn in order
-could start in the other one on a loaded host.
+The real `_falsify_items` schedules here, on the model clock
+(`tests/model_time.py`); only the worker (a sleep of its sample's length),
+the gates (a fixed verdict) and the checkouts around them are stand-ins.
+Where an order is asserted no two samples end at one instant: two lanes freed
+together draw in order, but the host decides whose worker starts first.
 """
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import types
 from pathlib import Path
 
-Sample = tuple[int, int]  # (item, sample number)
 
-
-class _Stage:
-    """The samples running now, each until `play` ends it."""
-
-    def __init__(self) -> None:
-        self.started: list[Sample] = []
-        self._running: dict[Sample, asyncio.Event] = {}
-        self._over = False
-        self._recorded = 0
-
-    @contextlib.contextmanager
-    def recording(self, real):
-        """`_calls_collected`, which closes around a sample in the same step
-        of the loop that records its verdict and empties the queue of it."""
-        with real() as ids:
-            yield ids
-        self._recorded += 1
-
-    async def run(self, s: Sample) -> None:
-        self.started.append(s)
-        ends = self._running[s] = asyncio.Event()
-        if not self._over:
-            await ends.wait()
-        del self._running[s]
-
-    async def play(self, turns: list[tuple[set[Sample], set[Sample]]]
-                   ) -> None:
-        """For each `(running, ending)`: wait until that many samples run,
-        assert they are those, end `ending` and wait until their verdicts are
-        recorded. A sample started after the last turn ends at once."""
-        async def until(reached) -> None:
-            for _ in range(6000):
-                if reached():
-                    return
-                await asyncio.sleep(0.01)
-
-        try:
-            for running, ending in turns:
-                await until(lambda: len(self._running) == len(running))
-                assert set(self._running) == running
-                recorded = self._recorded + len(ending)
-                for s in ending:
-                    self._running[s].set()
-                await until(lambda: self._recorded == recorded)
-                assert self._recorded == recorded
-        finally:
-            self._over = True
-            for ends in self._running.values():
-                ends.set()
-
-
-def _schedule_stubs(leerie, tmp_path, monkeypatch, *, lanes: int, k: int,
-                    confirms):
-    """Stub everything around the schedule. `confirms(i, n)` is the verdict
-    of sample n of item i. Returns (st, caps, stage, prepared)."""
-    stage = _Stage()
+def _schedule_stubs(leerie, tmp_path, monkeypatch, model_time, *,
+                    lanes: int, k: int, length, confirms):
+    """Stub everything around the schedule. `length(i, n)` is how long sample
+    n of item i runs, `confirms(i, n)` its verdict. Returns
+    (st, caps, ran, prepared); `ran` maps a sample (i, n) to the instants,
+    from the call's start, at which it started and ended."""
+    t0 = model_time.now
+    ran: dict[tuple[int, int], tuple[float, float]] = {}
     prepared: list[str] = []
 
     async def kept_checkout(st, label, sha, *, writer):
@@ -127,12 +77,12 @@ def _schedule_stubs(leerie, tmp_path, monkeypatch, *, lanes: int, k: int,
         return int(i), int(n)
 
     async def claude_p(**kw):
-        await stage.run(ids(kw["sid"]))
+        i, n = ids(kw["sid"])
+        started = model_time.now - t0
+        await asyncio.sleep(length(i, n))
+        ran[i, n] = (started, model_time.now - t0)
         return {"verdict": "unmet_demonstrated", "item_span_quote": "q"}
     monkeypatch.setattr(leerie, "claude_p", claude_p)
-    real_collected = leerie._calls_collected
-    monkeypatch.setattr(leerie, "_calls_collected",
-                        lambda: stage.recording(real_collected))
 
     async def gates(st, caps, *, label, **kw):
         i, n = ids(f"falsifier-{label}")
@@ -147,24 +97,16 @@ def _schedule_stubs(leerie, tmp_path, monkeypatch, *, lanes: int, k: int,
     (st.run_dir / "logs").mkdir(parents=True)
     caps = dict(leerie.DEFAULT_CAPS)
     caps.update(max_parallel=lanes, falsifier_samples=k)
-    return st, caps, stage, prepared
+    return st, caps, ran, prepared
 
 
-def _drive(leerie, st, caps, stage: _Stage, items: int,
-           turns: list[tuple[set[Sample], set[Sample]]]) -> dict:
+def _drive(leerie, st, caps, items: int) -> dict:
     normalized = [{"item": f"item {i} holds"} for i in range(items)]
     progress: dict = {}
-
-    async def go() -> None:
-        phase = asyncio.ensure_future(leerie._falsify_items(
-            st, caps, {}, {}, sha="0" * 40, normalized=normalized,
-            indices=list(range(items)), parts_by_idx={}, progress=progress,
-            persist=None))
-        try:
-            await stage.play(turns)
-        finally:
-            await phase
-    asyncio.run(go())
+    asyncio.run(leerie._falsify_items(
+        st, caps, {}, {}, sha="0" * 40, normalized=normalized,
+        indices=list(range(items)), parts_by_idx={}, progress=progress,
+        persist=None))
     # Every measurement-pool tree the call took is given back, kept.
     pool = leerie._MEASURE_POOLS.get((os.path.realpath(
         leerie._run_worktrees(st.run_dir)), True), [])
@@ -173,17 +115,17 @@ def _drive(leerie, st, caps, stage: _Stage, items: int,
 
 
 def test_two_items_three_samples_on_five_lanes_take_one_sample_length(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """The issue's shape: 2 items x 3 samples, 5 lanes, nothing confirms.
     Five lanes are prepared and serve five samples at once, then the sixth:
     two sample lengths, not the three a chain per item took (2 lanes, 3 in a
     row)."""
-    st, caps, stage, prepared = _schedule_stubs(
-        leerie, tmp_path, monkeypatch, lanes=5, k=3,
-        confirms=lambda i, n: False)
-    five = {(0, 0), (1, 0), (0, 1), (1, 1), (0, 2)}
-    items = _drive(leerie, st, caps, stage, 2, [
-        (five, five), ({(1, 2)}, {(1, 2)})])
+    st, caps, ran, prepared = _schedule_stubs(
+        leerie, tmp_path, monkeypatch, model_time, lanes=5, k=3,
+        length=lambda i, n: 4, confirms=lambda i, n: False)
+    items = _drive(leerie, st, caps, 2)
+    assert ran == {**dict.fromkeys(
+        [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2)], (0, 4)), (1, 2): (4, 8)}
     assert len(prepared) == 5
     for i in ("0", "1"):
         assert items[i]["confirmed"] is False
@@ -192,29 +134,29 @@ def test_two_items_three_samples_on_five_lanes_take_one_sample_length(
 
 
 def test_one_item_alone_draws_its_samples_on_free_lanes_at_once(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """1 item x 3 samples, 5 lanes: three lanes, all three samples at
     once, the phase one sample's length."""
-    st, caps, stage, prepared = _schedule_stubs(
-        leerie, tmp_path, monkeypatch, lanes=5, k=3,
-        confirms=lambda i, n: False)
-    three = {(0, 0), (0, 1), (0, 2)}
-    items = _drive(leerie, st, caps, stage, 1, [(three, three)])
+    st, caps, ran, prepared = _schedule_stubs(
+        leerie, tmp_path, monkeypatch, model_time, lanes=5, k=3,
+        length=lambda i, n: 4, confirms=lambda i, n: False)
+    items = _drive(leerie, st, caps, 1)
+    assert ran == dict.fromkeys([(0, 0), (0, 1), (0, 2)], (0, 4))
     assert len(prepared) == 3
     assert [s["sample"] for s in items["0"]["samples"]] == [0, 1, 2]
 
 
-def test_no_sample_starts_after_its_item_confirmed(leerie, tmp_path,
-                                                   monkeypatch):
+def test_no_sample_starts_after_its_item_confirmed(
+        leerie, tmp_path, monkeypatch, model_time):
     """1 item x 3 samples, 2 lanes: s0 confirms while s1 runs. s2
     never starts; s1 runs to its end and is recorded; the item is
     confirmed."""
-    st, caps, stage, _p = _schedule_stubs(
-        leerie, tmp_path, monkeypatch, lanes=2, k=3,
+    st, caps, ran, _p = _schedule_stubs(
+        leerie, tmp_path, monkeypatch, model_time, lanes=2, k=3,
+        length=lambda i, n: 1 if n == 0 else 4,
         confirms=lambda i, n: n == 0)
-    items = _drive(leerie, st, caps, stage, 1, [
-        ({(0, 0), (0, 1)}, {(0, 0)}), ({(0, 1)}, {(0, 1)})])
-    assert sorted(stage.started) == [(0, 0), (0, 1)]
+    items = _drive(leerie, st, caps, 1)
+    assert ran == {(0, 0): (0, 1), (0, 1): (0, 4)}
     rec = items["0"]
     assert rec["confirmed"] is True
     assert [(s["sample"], s["confirmed"]) for s in rec["samples"]] == [
@@ -222,20 +164,16 @@ def test_no_sample_starts_after_its_item_confirmed(leerie, tmp_path,
 
 
 def test_every_items_first_sample_goes_before_any_second(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """3 items x 2 samples, 2 lanes: item 2's first sample takes the first
     lane that frees, ahead of items 0 and 1's second samples, so the
     early stop still saves work where it can."""
-    st, caps, stage, _p = _schedule_stubs(
-        leerie, tmp_path, monkeypatch, lanes=2, k=2,
-        confirms=lambda i, n: False)
-    _drive(leerie, st, caps, stage, 3, [
-        ({(0, 0), (1, 0)}, {(0, 0)}),
-        ({(1, 0), (2, 0)}, {(1, 0)}),
-        ({(2, 0), (0, 1)}, {(2, 0)}),
-        ({(0, 1), (1, 1)}, {(0, 1)}),
-        ({(1, 1), (2, 1)}, {(1, 1), (2, 1)})])
-    assert len(stage.started) == 6
+    st, caps, ran, _p = _schedule_stubs(
+        leerie, tmp_path, monkeypatch, model_time, lanes=2, k=2,
+        length=lambda i, n: 2 + i, confirms=lambda i, n: False)
+    _drive(leerie, st, caps, 3)
+    assert ran == {(0, 0): (0, 2), (1, 0): (0, 3), (2, 0): (2, 6),
+                   (0, 1): (3, 5), (1, 1): (5, 8), (2, 1): (6, 10)}
 
 
 def _replayed(leerie, monkeypatch, decisions: dict[int, str]) -> None:
@@ -258,18 +196,17 @@ def _replayed(leerie, monkeypatch, decisions: dict[int, str]) -> None:
 
 
 def test_a_resume_prepares_lanes_only_for_the_samples_left_to_draw(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, model_time):
     """Item 0's replayed sample is answered yes (confirmed), item 1's no:
     only item 1's samples 1 and 2 are left, so two lanes are prepared, not
     one per sample of every item, and item 0 draws nothing."""
-    st, caps, stage, prepared = _schedule_stubs(
-        leerie, tmp_path, monkeypatch, lanes=5, k=3,
-        confirms=lambda i, n: False)
+    st, caps, ran, prepared = _schedule_stubs(
+        leerie, tmp_path, monkeypatch, model_time, lanes=5, k=3,
+        length=lambda i, n: 4, confirms=lambda i, n: False)
     _replayed(leerie, monkeypatch, {0: "yes", 1: "no"})
-    two = {(1, 1), (1, 2)}
-    items = _drive(leerie, st, caps, stage, 2, [(two, two)])
+    items = _drive(leerie, st, caps, 2)
     assert len(prepared) == 2
-    assert sorted(stage.started) == [(1, 1), (1, 2)]
+    assert ran == dict.fromkeys([(1, 1), (1, 2)], (0, 4))
     assert items["0"]["confirmed"] is True
     assert [s["sample"] for s in items["0"]["samples"]] == [0]
     assert items["1"]["confirmed"] is False
@@ -277,11 +214,11 @@ def test_a_resume_prepares_lanes_only_for_the_samples_left_to_draw(
 
 
 def test_a_resume_with_every_item_settled_prepares_no_lane(
-        leerie, tmp_path, monkeypatch):
-    st, caps, stage, prepared = _schedule_stubs(
-        leerie, tmp_path, monkeypatch, lanes=5, k=3,
-        confirms=lambda i, n: False)
+        leerie, tmp_path, monkeypatch, model_time):
+    st, caps, ran, prepared = _schedule_stubs(
+        leerie, tmp_path, monkeypatch, model_time, lanes=5, k=3,
+        length=lambda i, n: 4, confirms=lambda i, n: False)
     _replayed(leerie, monkeypatch, {0: "yes", 1: "yes"})
-    items = _drive(leerie, st, caps, stage, 2, [])
-    assert prepared == [] and stage.started == []
+    items = _drive(leerie, st, caps, 2)
+    assert prepared == [] and ran == {}
     assert all(items[i]["confirmed"] is True for i in ("0", "1"))

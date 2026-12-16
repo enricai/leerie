@@ -34,6 +34,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import until
+
 
 def _load_broker():
     """Load scripts/cgroup-broker.py as a module (same technique as
@@ -495,7 +497,8 @@ def test_destroy_err_reply_marks_nothing(leerie, monkeypatch):
     assert leerie._REAPABLE_PIDS == set()
 
 
-def test_a_killed_daemon_is_reaped_so_its_pid_is_free(leerie, monkeypatch):
+def test_a_killed_daemon_is_reaped_so_its_pid_is_free(
+        leerie, monkeypatch, model_time):
     """End to end with a real process: a daemon left the command's session,
     was SIGKILLed by a teardown and is now our zombie. While it is a zombie
     `kill(pid, 0)` still succeeds (which is what makes a PID-lock daemon
@@ -511,11 +514,8 @@ def test_a_killed_daemon_is_reaped_so_its_pid_is_free(leerie, monkeypatch):
         signal.pause()
         os._exit(0)
     os.kill(pid, signal.SIGKILL)
-    deadline = __import__("time").monotonic() + 5
-    while __import__("time").monotonic() < deadline:
-        with open(f"/proc/{pid}/stat") as f:
-            if f.read().rsplit(")", 1)[1].split()[0] == "Z":
-                break
+    until(lambda: Path(f"/proc/{pid}/stat").read_text()
+          .rsplit(")", 1)[1].split()[0] == "Z")
     os.kill(pid, 0)  # a zombie: still "running" to a PID-lock check
 
     _stub_broker(leerie, monkeypatch, f"OK {pid}")

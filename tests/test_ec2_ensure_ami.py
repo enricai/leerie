@@ -2,8 +2,9 @@ import os
 import re
 import signal
 import subprocess
-import time
 from pathlib import Path
+
+from tests.model_time import HANG_SEC, until
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "remote" / "ec2-ami.sh"
 
@@ -25,9 +26,10 @@ case "$1 $2" in
   "ssm get-parameter") echo '{"Parameter":{"Value":"ami-stock"}}' ;;
   "ec2 run-instances")
     # The instance exists (tagged) before the call returns its id; an
-    # interrupt can land in that window.
+    # interrupt can land in that window. `exec`: a SIGINT that lands while
+    # this shell starts a child can be lost, and the stub then hangs on.
     echo "$*" | sed -n 's/.*leerie:bake,Value=\([0-9a-f]*\).*/\1/p' > "$T/inflight"
-    [ -n "$RUN_HANG" ] && sleep 30
+    [ -n "$RUN_HANG" ] && exec sleep 600
     echo '{"Instances":[{"InstanceId":"i-bake"}]}' ;;
   "ec2 describe-instances")
     case "$*" in
@@ -54,7 +56,7 @@ SSH = (
     'n=$(wc -c | tr -d " "); echo "$n" >> "$T/ssh_stdin_bytes"\n'
     # The real bake prints apt/pip output on stdout; so does this stub.
     'echo "Get:1 http://deb.debian.org stub-noise"\n'
-    'case "$*" in *ec2-bake.sh*) [ -n "$SSH_FAIL" ] && exit 1; [ -n "$SSH_HANG" ] && sleep 30 ;; esac\n'
+    'case "$*" in *ec2-bake.sh*) [ -n "$SSH_FAIL" ] && exit 1; [ -n "$SSH_HANG" ] && exec sleep 600 ;; esac\n'
     'exit 0\n'
 )
 
@@ -113,13 +115,16 @@ def test_sigint_terminates(tmp_path):
     p = subprocess.Popen(["bash", "-c", f"source {SCRIPT}; ensure_ami"],
                          env=_ensure_ami_env(tmp_path, SSH_HANG="1"), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, start_new_session=True)
-    for _ in range(100):
-        time.sleep(0.1)
-        if "ec2 run-instances" in _calls(tmp_path):
-            break
-    time.sleep(1)
+    calls, read = tmp_path / "ssh_calls", tmp_path / "ssh_stdin_bytes"
+
+    def baking() -> bool:
+        """The bake script's call has read what it is sent, and runs."""
+        return (read.exists() and "ec2-bake.sh" in calls.read_text()
+                and len(read.read_text().splitlines())
+                == len(calls.read_text().splitlines()))
+    until(baking)
     os.killpg(p.pid, signal.SIGINT)
-    p.wait(timeout=20)
+    p.wait(timeout=HANG_SEC)
     c = _calls(tmp_path)
     assert "ec2 terminate-instances" in c and "ec2 create-image" not in c
 
@@ -173,13 +178,10 @@ def test_sigint_while_run_instances_in_flight_terminates_by_nonce(tmp_path):
     p = subprocess.Popen(["bash", "-c", f"source {SCRIPT}; ensure_ami"],
                          env=_ensure_ami_env(tmp_path, RUN_HANG="1"), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, start_new_session=True)
-    for _ in range(100):
-        time.sleep(0.1)
-        if (tmp_path / "inflight").exists() and (tmp_path / "inflight").read_text().strip():
-            break
-    time.sleep(0.5)
+    inflight = tmp_path / "inflight"
+    until(lambda: inflight.exists() and inflight.read_text().strip())
     os.killpg(p.pid, signal.SIGINT)
-    p.wait(timeout=40)
+    p.wait(timeout=HANG_SEC)
     calls = (tmp_path / "calls").read_text().splitlines()
     nonce = (tmp_path / "inflight").read_text().strip()
     lookup = [l for l in calls if l.startswith("ec2 describe-instances") and "tag:leerie:bake" in l]

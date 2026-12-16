@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.source_calls import has_code
 from tests.test_acceptance_gate import (CONTROL_TEST, DEFECT_TEST, _caps,
                                         _repo, _st)
@@ -146,7 +147,7 @@ def test_a_command_is_refused_any_path_in_a_transcripts_directory(
         with pytest.raises(SystemExit):
             asyncio.run(leerie._run_streaming(
                 ["true"], grants=None, cwd=str(tmp_path), log_path=target,
-                timeout=10, verbosity="quiet"))
+                timeout=HANG_SEC, verbosity="quiet"))
         assert not target.exists()
 
 

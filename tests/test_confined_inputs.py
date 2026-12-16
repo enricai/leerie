@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT
+from tests.model_time import HANG_SEC
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, _git, _grants, _probe, pytestmark, run)
 
@@ -132,10 +133,10 @@ def test_an_input_outside_the_grant_stops_the_run(leerie, run):
         ["node", str(inside), sys.executable], g) is None
     with pytest.raises(SystemExit):
         _held(leerie, leerie._ts_script_run, ["cat", str(f)], tree=view,
-              grants=g, timeout=30)
+              grants=g, timeout=HANG_SEC)
     with pytest.raises(SystemExit):
         asyncio.run(leerie._run_streaming(
-            ["cat", str(f)], grants=g, cwd=str(view), timeout=30,
+            ["cat", str(f)], grants=g, cwd=str(view), timeout=HANG_SEC,
             verbosity="quiet"))
 
 
@@ -151,9 +152,9 @@ def test_an_ast_script_without_the_execution_lock_stops_the_run(leerie,
     inside.write_text("IN-GRANT\n")
     with pytest.raises(SystemExit):
         leerie._ts_script_run(["cat", str(inside)], tree=view, grants=g,
-                              timeout=30, text=True)
+                              timeout=HANG_SEC, text=True)
     r = _held(leerie, leerie._ts_script_run, ["cat", str(inside)],
-              tree=view, grants=g, timeout=30, text=True)
+              tree=view, grants=g, timeout=HANG_SEC, text=True)
     assert r.returncode == 0 and r.stdout == "IN-GRANT\n", r
 
 

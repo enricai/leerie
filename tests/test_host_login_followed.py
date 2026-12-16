@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from tests.launcher_stub_run import launch, make_world, reap, run_argv
+from tests.model_time import until
 
 HOUR_MS = 3600 * 1000
 
@@ -62,16 +63,6 @@ def _stage_of(w: dict) -> Path | None:
     return None
 
 
-def _wait_for(pred, timeout: float):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        got = pred()
-        if got:
-            return got
-        time.sleep(0.1)
-    return pred()
-
-
 def _read_json(p: Path) -> dict | None:
     try:
         return json.loads(p.read_text())
@@ -95,7 +86,7 @@ def test_the_staged_login_follows_the_host_while_the_container_runs(
                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                   stdin=subprocess.DEVNULL)
     try:
-        stage = _wait_for(lambda: _stage_of(w), 90)
+        stage = until(lambda: _stage_of(w))
         assert stage is not None, "the launch never reached the container"
         staged = stage / "cli" / ".claude" / ".credentials.json"
         # The launch's copy: the host's login, its refresh token left out.
@@ -105,12 +96,8 @@ def test_the_staged_login_follows_the_host_while_the_container_runs(
         # The host renews its login (a new access token, a rotated refresh
         # token, a later expiry) while the container runs.
         _write(host, _login("at-renewed", "rt-renewed", now + 18 * HOUR_MS))
-        renewed = _wait_for(
-            lambda: (_read_json(staged) or {}).get("claudeAiOauth", {})
-            .get("accessToken") == "at-renewed", 20)
-        assert renewed, (
-            f"the staged login stayed {_read_json(staged)!r} after the "
-            f"host's changed")
+        until(lambda: (_read_json(staged) or {}).get("claudeAiOauth", {})
+              .get("accessToken") == "at-renewed")
         assert _read_json(staged) == _login("at-renewed", None,
                                             now + 18 * HOUR_MS)
         assert (staged.stat().st_mode & 0o777) == 0o600
@@ -228,7 +215,7 @@ def test_a_staged_login_no_later_than_the_workers_own_leaves_it(
 
 
 def test_a_running_worker_takes_the_hosts_later_login(
-        leerie, relayed, monkeypatch, tmp_path):
+        leerie, relayed, model_time, monkeypatch, tmp_path):
     host, config = relayed
     now = int(time.time() * 1000)
     start = _login("at-start", None, now + HOUR_MS)

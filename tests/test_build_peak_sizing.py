@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import _run, peaks_here
+from tests.model_time import HANG_SEC
 
 GIB = 1024 ** 3
 
@@ -299,7 +300,7 @@ def test_slots_are_shared_through_the_host_dir(leerie, tmp_path, monkeypatch):
                 held.append(slot)
                 if len(held) == 2:
                     both.set()
-                await asyncio.wait_for(both.wait(), 10)
+                await asyncio.wait_for(both.wait(), HANG_SEC)
                 return slot
         return await asyncio.gather(hold("a"), hold("b"))
     assert sorted(_run(go())) == [0, 1]
@@ -328,7 +329,7 @@ def test_a_full_semaphore_waits_and_a_dead_holder_frees_its_slot(
          "import fcntl, os, sys, time; "
          "fd = os.open(sys.argv[1], os.O_RDONLY | os.O_CREAT, 0o644); "
          "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); "
-         "time.sleep(60)", str(host / "build-slots" / "slot-0")],
+         "time.sleep(600)", str(host / "build-slots" / "slot-0")],
         stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "held"
@@ -428,7 +429,7 @@ def test_every_measurement_reads_its_peak(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "_run_contained", _contained)
     res = _run(leerie._measure_blt(
         "build", "pnpm run build", str(tmp_path),
-        grants=leerie.WorkerGrants((), ()), timeout=10,
+        grants=leerie.WorkerGrants((), ()), timeout=HANG_SEC,
         log_path=tmp_path / "log", verbosity="quiet",
         run_id="abc", forbidden=[]))
     assert res["passed"] is True

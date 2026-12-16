@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, _grants, _probe, pytestmark, run)
 
@@ -303,17 +304,14 @@ def test_reads_outside_without_tmp_names_nothing_in_it(leerie, tmp_path):
 def test_a_background_process_is_gone_when_run_streaming_returns(
         leerie, run, ignore_term):
     trap = "trap '' TERM; " if ignore_term else ""
-    t0 = time.monotonic()
+    # The second `sleep` holds the output pipe open: before the shim, the
+    # read loop waited the 300 s out, past the timeout.
     rc, tail = _stream(leerie, _st(run), _view(run), (
         f"setsid bash -c \"{trap}exec sleep 300\" >/dev/null 2>&1 & "
         "echo PID=$!; (sleep 300 &); exit 0"), timeout=60)
-    took = time.monotonic() - t0
     assert rc == 0, tail
     pid = int(tail.split("PID=")[1].split()[0])
     assert not _alive(pid), pid
-    # The second `sleep` held the output pipe open: before the shim, the
-    # read loop waited the 300 s out.
-    assert took < 30, took
 
 
 def test_a_timed_out_commands_processes_are_gone(leerie, run):
@@ -327,7 +325,7 @@ def test_a_timed_out_commands_processes_are_gone(leerie, run):
                            f"echo $! > {pidfile}; sleep 300"],
             grants=g, cwd=str(tree), timeout=2, verbosity="quiet"))
     pid = int(pidfile.read_text())
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + HANG_SEC
     while _alive(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not _alive(pid)
@@ -350,7 +348,7 @@ def test_a_worker_sessions_background_processes_end_with_it(leerie, run):
     r = subprocess.run(leerie._confined_argv(g, [
         "bash", "-c", "setsid sleep 300 >/dev/null 2>&1 & echo $!"]),
         capture_output=True, text=True, env={**os.environ, **run["env"]},
-        timeout=30)
+        timeout=HANG_SEC)
     assert r.returncode == 0, r.stderr
     assert not _alive(int(r.stdout.split()[0]))
 

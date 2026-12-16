@@ -19,6 +19,7 @@ import pytest
 
 from tests.conftest import run_bash
 from tests.fly_stub import make_fake_flyctl
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FORCE_FINALIZE_SH = REPO_ROOT / "scripts" / "remote" / "force-finalize.sh"
@@ -144,7 +145,7 @@ def test_force_stop_kills_alive_pid(tmp_path):
         assert patched.get("recovered_via") == "force-finalize"
 
         # The sleeper should be dead now.
-        sleeper.wait(timeout=5)
+        sleeper.wait(timeout=HANG_SEC)
     finally:
         sleeper.kill()
         sleeper.wait()

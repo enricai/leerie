@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 PRIMITIVES = {("subprocess", "run"), ("subprocess", "check_output"),
               ("subprocess", "call"), ("subprocess", "check_call"),
               ("os", "walk"), ("time", "sleep"),
@@ -245,7 +247,7 @@ def test_a_cancelled_caller_returns_only_once_its_thread_has(leerie):
 
     def work() -> None:
         started.set()
-        release.wait(10)
+        release.wait(HANG_SEC)
         order.append("work ended")
 
     async def main() -> None:
@@ -299,7 +301,7 @@ def test_the_loop_runs_while_the_redrives_ownership_reading_waits(
             # Only a tick after the wait began counts: one before it says
             # nothing about whether the loop runs meanwhile.
             waiting.set()
-            loop_ran.append(ticked.wait(10))
+            loop_ran.append(ticked.wait(HANG_SEC))
         return real(*a, **k)
     monkeypatch.setattr(leerie, "_redrive_location_owners", owners)
 
@@ -404,7 +406,7 @@ def test_a_teardown_cancelled_mid_removal_still_forgets_the_tree(
 
     def slow_rmtree(path):
         started.set()
-        release.wait(10)
+        release.wait(HANG_SEC)
         return real_rmtree(path)
     monkeypatch.setattr(leerie, "_rmtree_owned", slow_rmtree)
     monkeypatch.setattr(leerie, "_run_repo", lambda st: tmp_path / "no-repo")

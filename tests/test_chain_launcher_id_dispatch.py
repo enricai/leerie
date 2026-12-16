@@ -18,6 +18,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from tests.model_time import HANG_SEC
 from tests.stub_helpers import _stub_self_cmd
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -88,7 +89,7 @@ def _run(tmp_path: Path, args: list[str], env_extra: dict | None = None,
         env["LEERIE_SELF_CMD"] = str(stub_path)
     result = subprocess.run(
         ["bash", str(LAUNCHER)] + args,
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
     )
     result.stub_log = stub_log.read_text() if stub_log and stub_log.exists() else ""
     return result

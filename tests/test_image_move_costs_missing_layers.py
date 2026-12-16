@@ -30,6 +30,7 @@ import urllib.request
 from pathlib import Path
 
 from tests.conftest import FRONTEND_SH_SOURCE, LOG_SH_SOURCE
+from tests.model_time import HANG_SEC
 from tests.repo_image_block_extract import NERDCTL_IMAGE_INSPECT_STUB
 
 DIGEST = "sha256:" + "c" * 64
@@ -218,7 +219,7 @@ def test_a_stand_in_that_cannot_start_stops_the_move_with_its_error(tmp_path):
 def _head(url: str, method: str = "HEAD") -> tuple[int, dict[str, str]]:
     try:
         with urllib.request.urlopen(urllib.request.Request(url, method=method),
-                                    timeout=10) as resp:
+                                    timeout=HANG_SEC) as resp:
             return resp.status, dict(resp.headers)
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers)
@@ -231,9 +232,9 @@ def test_the_stand_in_answers_only_the_manifests_head(tmp_path):
     port_file = tmp_path / "port"
     p = _run(tmp_path,
              f'python3 -I -c "$_LEERIE_MOVE_STANDIN" "{port_file}" "{DIGEST}" '
-             f'"{MEDIA}" 777 &\n/usr/bin/sleep 60\n', wait=False)
+             f'"{MEDIA}" 777 &\n/usr/bin/sleep 600\n', wait=False)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + HANG_SEC
         while not (port_file.exists() and port_file.read_text()):
             assert time.monotonic() < deadline, p.stderr
             time.sleep(0.1)
@@ -256,22 +257,22 @@ def test_the_stand_in_answers_only_the_manifests_head(tmp_path):
 
 def test_the_stand_in_ends_when_its_launch_does(tmp_path):
     """A launch killed mid-move (SIGKILL: no trap runs) leaves no stand-in:
-    it ends within a second of its parent."""
-    hold = ('_stub_pull() { : > "$NERDCTL_LOG.pulling"; /usr/bin/sleep 60; }\n')
+    it ends when its parent does."""
+    hold = ('_stub_pull() { : > "$NERDCTL_LOG.pulling"; /usr/bin/sleep 600; }\n')
     p = _run(tmp_path, hold + f'PWD_DIR="{tmp_path}/dir"\n' + _TAKE,
              wait=False)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + HANG_SEC
         while not (tmp_path / "nerdctl.log.pulling").exists():
             assert time.monotonic() < deadline
             time.sleep(0.1)
         port = int(next((tmp_path / "dir").glob("move.*/port")).read_text())
-        with socket.create_connection(("127.0.0.1", port), timeout=5):
+        with socket.create_connection(("127.0.0.1", port), timeout=HANG_SEC):
             pass
     finally:
         p.send_signal(signal.SIGKILL)
         p.wait()
-    deadline = time.monotonic() + 5
+    deadline = time.monotonic() + HANG_SEC
     while True:
         try:
             socket.create_connection(("127.0.0.1", port), timeout=1).close()

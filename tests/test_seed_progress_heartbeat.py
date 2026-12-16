@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="TIOCSCTTY on a fresh session")
 
@@ -47,7 +49,7 @@ def _terminal_output(interval: str | None) -> str:
                          stderr=slave, preexec_fn=own_terminal, env=env)
     os.close(slave)
     out = b""
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + HANG_SEC
     try:
         while time.monotonic() < deadline and b"END" not in out:
             ready, _, _ = select.select([master], [], [], 0.5)
@@ -62,7 +64,7 @@ def _terminal_output(interval: str | None) -> str:
     finally:
         if p.poll() is None:
             p.kill()
-        p.wait(timeout=10)
+        p.wait(timeout=HANG_SEC)
         os.close(master)
     text = out.decode(errors="replace")
     assert "END" in text, text

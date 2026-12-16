@@ -41,6 +41,7 @@ import unittest.mock as mock
 
 import pytest
 from tests.conftest import fake_run_dir, fake_state_root
+from tests.model_time import HANG_SEC
 
 # Linux's per-argument ceiling (PAGE_SIZE * 32 on a 4KB-page kernel).
 # Not a leerie constant — the external fact the fix routes around,
@@ -311,7 +312,7 @@ def test_stubbed_spawn_does_not_raise_e2big_at_incident_scale(
     envelope = asyncio.run(leerie._invoke(
         ["claude", "-p", "--append-system-prompt-file", "/tmp/sp.txt",
          "--json-schema", "{}"],
-        cwd=str(leerie_dir.parent), timeout=30, sid="incident-stub",
+        cwd=str(leerie_dir.parent), timeout=HANG_SEC, sid="incident-stub",
         leerie_dir=leerie_dir, verbosity="quiet", stdin_data=user_prompt, grants=leerie.WorkerGrants(("/",), ())))
 
     assert envelope["type"] == "result"
@@ -343,7 +344,7 @@ def test_stubbed_spawn_stages_full_payload_before_exec(
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
 
     asyncio.run(leerie._invoke(
-        ["claude", "-p"], cwd=str(leerie_dir.parent), timeout=30,
+        ["claude", "-p"], cwd=str(leerie_dir.parent), timeout=HANG_SEC,
         sid="incident-feed", leerie_dir=leerie_dir, verbosity="quiet",
         stdin_data=user_prompt, grants=leerie.WorkerGrants(("/",), ())))
 
@@ -370,7 +371,7 @@ def test_real_subprocess_incident_payload_no_deadlock(leerie, leerie_dir):
     cmd = [sys.executable, "-c", echo_child]
 
     envelope = asyncio.run(leerie._invoke(
-        cmd, cwd=str(leerie_dir.parent), timeout=30, sid="incident-e2e",
+        cmd, cwd=str(leerie_dir.parent), timeout=HANG_SEC, sid="incident-e2e",
         leerie_dir=leerie_dir, verbosity="quiet", stdin_data=user_prompt, grants=leerie.WorkerGrants(("/",), ())))
 
     assert envelope["type"] == "result"

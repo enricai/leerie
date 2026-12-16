@@ -17,12 +17,12 @@ import asyncio
 import json
 import textwrap
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from tests.conftest import REPO_ROOT, peaks_here
+from tests.model_time import HANG_SEC, auntil
 from tests.test_worker_confinement import (  # noqa: F401  (fixture)
     _St, pytestmark, run)
 
@@ -59,11 +59,11 @@ def _worker(leerie, tmp_path: Path, secs: float, events: list,
     """A real `_invoke` of a process that lives `secs` and then emits a
     result event."""
     async def one():
-        events.append((f"{name}-asked", time.monotonic()))
+        events.append(f"{name}-asked")
         await leerie._invoke(
             ["bash", "-c", f"sleep {secs}; echo '{RESULT}'"],
             str(tmp_path), 60, name, tmp_path, "quiet", grants=None)
-        events.append((f"{name}-done", time.monotonic()))
+        events.append(f"{name}-done")
     return one
 
 
@@ -73,7 +73,7 @@ def _command(leerie, st, tree, name, secs, events):
             ["bash", "-c", f"sleep {secs}"],
             grants=leerie._measurement_grants(st, tree), cwd=str(tree),
             timeout=60, verbosity="quiet")
-        events.append((name, time.monotonic()))
+        events.append(name)
     return one
 
 
@@ -85,21 +85,20 @@ def test_no_measurement_runs_during_a_held_out_evaluation(leerie, run):
 
     async def held():
         async with leerie._held_out_section(st):
-            events.append(("held-start", time.monotonic()))
+            events.append("held-start")
             await _command(leerie, st, tree, "held-cmd", 1.0, events)()
-            events.append(("held-end", time.monotonic()))
+            events.append("held-end")
 
     async def later_measurement():
-        await asyncio.sleep(0.3)
-        t = time.monotonic()
+        await auntil(lambda: "held-start" in events)
+        events.append("asked")
         await _command(leerie, st, tree, "measure", 0.0, events)()
-        events.append(("asked", t))
 
     async def go():
         await asyncio.gather(held(), later_measurement())
     asyncio.run(go())
-    at = dict(events)
-    assert at["asked"] < at["held-end"] < at["measure"], events
+    assert events == ["held-start", "asked", "held-cmd", "held-end",
+                      "measure"]
 
 
 def test_a_held_out_evaluation_waits_for_running_measurements(leerie, run):
@@ -109,23 +108,22 @@ def test_a_held_out_evaluation_waits_for_running_measurements(leerie, run):
     events: list = []
 
     async def held():
-        await asyncio.sleep(0.3)
+        await auntil(lambda: leerie._exec_lock().readers or events)
         async with leerie._held_out_section(st):
-            events.append(("held-start", time.monotonic()))
+            events.append("held-start")
             await _command(leerie, st, tree, "held-cmd", 0.5, events)()
-            events.append(("held-end", time.monotonic()))
+            events.append("held-end")
 
     async def asked_later():
-        await asyncio.sleep(0.6)
+        await auntil(lambda: leerie._exec_lock().writers_waiting
+                     or "held-start" in events)
         await _command(leerie, st, tree, "late", 0.0, events)()
 
     async def go():
         await asyncio.gather(_command(leerie, st, tree, "first", 1.2,
                                       events)(), held(), asked_later())
     asyncio.run(go())
-    at = dict(events)
-    assert at["first"] <= at["held-start"] < at["held-end"] <= at["late"], \
-        events
+    assert events == ["first", "held-start", "held-cmd", "held-end", "late"]
 
 
 def test_an_evaluation_waits_for_a_running_worker_and_no_worker_starts(
@@ -136,33 +134,33 @@ def test_an_evaluation_waits_for_a_running_worker_and_no_worker_starts(
     events: list = []
 
     async def held():
-        await asyncio.sleep(0.3)
-        events.append(("held-asked", time.monotonic()))
+        await auntil(lambda: leerie._exec_lock().workers)
+        events.append("held-asked")
         async with leerie._held_out_section(object()):
-            events.append(("held-start", time.monotonic()))
-            await asyncio.sleep(0.5)
-            events.append(("held-end", time.monotonic()))
+            events.append("held-start")
+            await auntil(lambda: "late-asked" in events)
+            events.append("held-end")
 
     async def late_worker():
-        await asyncio.sleep(0.6)
+        await auntil(lambda: "held-asked" in events)
         await _worker(leerie, tmp_path, 0.0, events, "late")()
 
     async def go():
         await asyncio.gather(_worker(leerie, tmp_path, 1.2, events)(),
                              held(), late_worker())
-    asyncio.run(asyncio.wait_for(go(), 30))
-    at = dict(events)
-    assert (at["held-asked"] < at["worker-done"] <= at["held-start"]
-            < at["held-end"] <= at["late-done"]), events
-    assert at["late-asked"] < at["held-end"], events
+    asyncio.run(asyncio.wait_for(go(), HANG_SEC))
+    assert [e for e in events if e != "late-asked"] == [
+        "worker-asked", "held-asked", "worker-done", "held-start",
+        "held-end", "late-done"]
+    assert events.index("late-asked") < events.index("held-end")
 
 
 # A worker whose session outlives its verdict: it emits its genuine result,
 # then stays alive for a background command (one in its process group, one
 # detached into its own session), as `claude -p` does while a
-# `run_in_background` command is pending. TAIL is far longer than any bound
-# asserted below, so only a worker ended at its result can pass.
-TAIL = 30
+# `run_in_background` command is pending. TAIL is past the hang limit, so only
+# a worker ended at its result can pass.
+TAIL = int(HANG_SEC * 10)
 VERDICT = {"verdict": "could_not_demonstrate", "probe_path": ""}
 
 
@@ -197,25 +195,23 @@ def test_a_worker_ends_at_its_result_and_frees_the_evaluation(leerie,
     got: dict = {}
 
     async def worker():
-        events.append(("worker-asked", time.monotonic()))
+        events.append("worker-asked")
         got["envelope"] = await leerie._invoke(
             _outliving_worker_cmd(pids), str(tmp_path), 120, "outliving",
             tmp_path, "quiet", grants=None)
-        events.append(("worker-done", time.monotonic()))
+        events.append("worker-done")
 
     async def held():
-        await asyncio.sleep(0.3)
+        await auntil(lambda: leerie._exec_lock().workers)
         async with leerie._held_out_section(object()):
-            events.append(("held-start", time.monotonic()))
+            events.append("held-start")
 
     async def go():
         await asyncio.gather(worker(), held())
         lock = leerie._exec_lock()
         return lock.readers, lock.workers, lock.writer
-    assert asyncio.run(asyncio.wait_for(go(), 90)) == (0, 0, False)
-    at = dict(events)
-    assert at["held-start"] - at["worker-asked"] < 10, events
-    assert at["worker-done"] - at["worker-asked"] < 10, events
+    assert asyncio.run(asyncio.wait_for(go(), HANG_SEC)) == (0, 0, False)
+    assert sorted(events) == ["held-start", "worker-asked", "worker-done"]
     assert got["envelope"]["structured_output"] == VERDICT
     left = [int(p) for p in pids.read_text().split()]
     assert len(left) == 2
@@ -230,7 +226,7 @@ def test_a_delivered_result_is_not_lost_to_the_timeout(leerie, tmp_path):
         return await leerie._invoke(
             _outliving_worker_cmd(tmp_path / "pids"), str(tmp_path), 3,
             "outliving-timeout", tmp_path, "quiet", grants=None)
-    envelope = asyncio.run(asyncio.wait_for(go(), 90))
+    envelope = asyncio.run(asyncio.wait_for(go(), HANG_SEC))
     assert envelope["structured_output"] == VERDICT
 
 
@@ -246,7 +242,7 @@ def test_a_worker_spawned_inside_an_evaluation_stops_the_run(leerie,
                 ["bash", "-c", f"touch {marker}; echo '{RESULT}'"],
                 str(tmp_path), 60, "inside", tmp_path, "quiet", grants=None)
     with pytest.raises(SystemExit):
-        asyncio.run(asyncio.wait_for(go(), 30))
+        asyncio.run(asyncio.wait_for(go(), HANG_SEC))
     assert not marker.exists()
     assert not (tmp_path / "stdin").exists() or not list(
         (tmp_path / "stdin").iterdir())
@@ -257,21 +253,21 @@ def test_a_worker_spawned_inside_an_evaluation_stops_the_run(leerie,
                              str(tmp_path), 60, "after", tmp_path, "quiet",
                              grants=None)
         return lock.readers, lock.writer
-    assert asyncio.run(asyncio.wait_for(after(), 30)) == (0, False)
+    assert asyncio.run(asyncio.wait_for(after(), HANG_SEC)) == (0, False)
 
 
 def test_a_cancelled_worker_releases_the_lock(leerie, tmp_path):
     async def go():
         lock = leerie._exec_lock()
-        t = asyncio.ensure_future(_worker(leerie, tmp_path, 30, [])())
-        await asyncio.sleep(0.5)
+        t = asyncio.ensure_future(_worker(leerie, tmp_path, 600, [])())
+        await auntil(lambda: lock.readers)
         assert lock.readers == 1
         t.cancel()
         with pytest.raises(asyncio.CancelledError):
             await t
         async with lock.exclusive() as outer:
             return outer, lock.readers
-    assert asyncio.run(asyncio.wait_for(go(), 30)) == (True, 0)
+    assert asyncio.run(asyncio.wait_for(go(), HANG_SEC)) == (True, 0)
 
 
 def _teardown_blocked_in_destroy(leerie, monkeypatch, tmp_path):
@@ -292,7 +288,7 @@ def _teardown_blocked_in_destroy(leerie, monkeypatch, tmp_path):
 
     def destroy(sid):
         entered.set()
-        release.wait(20)
+        release.wait(HANG_SEC)
         destroyed.append(sid)
     monkeypatch.setattr(leerie, "_cgroup_destroy", destroy)
     (tmp_path / "logs").mkdir(exist_ok=True)
@@ -303,11 +299,6 @@ def _teardown_blocked_in_destroy(leerie, monkeypatch, tmp_path):
             tmp_path, "quiet", worker_memory_max_bytes=1 << 30,
             worker_pids_max=64, run_id="deadbeef1234", grants=None)
     return worker, entered, release, created, destroyed
-
-
-async def _until(event: threading.Event) -> None:
-    while not event.is_set():
-        await asyncio.sleep(0.02)
 
 
 async def _exclusive_within(lock, secs: float) -> bool:
@@ -333,7 +324,7 @@ def test_a_worker_cancelled_in_its_teardown_keeps_then_releases_the_lock(
     async def go():
         lock = leerie._exec_lock()
         t = asyncio.ensure_future(worker())
-        await _until(entered)
+        await auntil(entered.is_set)
         t.cancel()
         await asyncio.sleep(0.3)
         # Cancelled mid-destroy: the tree is not gone yet, so neither is
@@ -344,7 +335,7 @@ def test_a_worker_cancelled_in_its_teardown_keeps_then_releases_the_lock(
             await t
         seen["destroyed"] = list(destroyed)
         seen["after"] = (lock.readers, lock.workers)
-        seen["exclusive"] = await _exclusive_within(lock, 5)
+        seen["exclusive"] = await _exclusive_within(lock, HANG_SEC)
     asyncio.run(asyncio.wait_for(go(), 60))
     assert seen == {
         "during": (False, 1, 1),
@@ -363,7 +354,7 @@ def test_a_siblings_budget_stop_leaves_no_hold_behind(leerie, tmp_path,
     seen: dict = {}
 
     async def budget_branch():
-        await _until(entered)
+        await auntil(entered.is_set)
         threading.Timer(0.3, release.set).start()
         raise leerie.WorkerBudgetExhausted("worker budget exhausted (2000).")
 
@@ -373,7 +364,7 @@ def test_a_siblings_budget_stop_leaves_no_hold_behind(leerie, tmp_path,
             await leerie._gather_or_cancel(worker(), budget_branch())
         seen["destroyed"] = len(destroyed)
         seen["after"] = (lock.readers, lock.workers)
-        seen["exclusive"] = await _exclusive_within(lock, 5)
+        seen["exclusive"] = await _exclusive_within(lock, HANG_SEC)
     asyncio.run(asyncio.wait_for(go(), 60))
     assert seen == {"destroyed": 1, "after": (0, 0), "exclusive": True}
 
@@ -385,7 +376,7 @@ def test_nested_sections_and_their_commands_pass_through(leerie):
             async with lock.exclusive() as inner:
                 async with lock.shared():
                     return outer, inner, lock.readers, lock.writer
-    assert asyncio.run(asyncio.wait_for(go(), 5)) == (True, False, 0, True)
+    assert asyncio.run(asyncio.wait_for(go(), HANG_SEC)) == (True, False, 0, True)
 
 
 def test_a_shared_holders_own_commands_pass_through_a_waiting_evaluation(
@@ -407,13 +398,13 @@ def test_a_shared_holders_own_commands_pass_through_a_waiting_evaluation(
         h = asyncio.ensure_future(holder())
         await held.wait()
         w = asyncio.ensure_future(lock.exclusive().__aenter__())
-        await asyncio.sleep(0.05)
+        await auntil(lambda: lock.writers_waiting)
         seen["waiting"] = lock.writers_waiting
         release.set()
         await h
         assert await w is True
         return seen["inner"], seen["waiting"], lock.writer
-    assert asyncio.run(asyncio.wait_for(go(), 5)) == (1, 1, True)
+    assert asyncio.run(asyncio.wait_for(go(), HANG_SEC)) == (1, 1, True)
 
 
 def test_an_evaluation_inside_a_shared_hold_stops_the_run(leerie):
@@ -423,7 +414,7 @@ def test_an_evaluation_inside_a_shared_hold_stops_the_run(leerie):
             async with leerie._held_out_section(object()):
                 pass
     with pytest.raises(SystemExit):
-        asyncio.run(asyncio.wait_for(go(), 5))
+        asyncio.run(asyncio.wait_for(go(), HANG_SEC))
 
 
 def test_a_cancelled_waiter_does_not_wedge_the_lock(leerie):
@@ -438,7 +429,7 @@ def test_a_cancelled_waiter_does_not_wedge_the_lock(leerie):
         h = asyncio.ensure_future(holder())
         await held.wait()
         w = asyncio.ensure_future(lock.exclusive().__aenter__())
-        await asyncio.sleep(0.05)
+        await auntil(lambda: lock.writers_waiting)
         w.cancel()
         with pytest.raises(asyncio.CancelledError):
             await w
@@ -447,7 +438,7 @@ def test_a_cancelled_waiter_does_not_wedge_the_lock(leerie):
         async with lock.shared():
             pass
         return lock.writers_waiting, lock.readers
-    assert asyncio.run(asyncio.wait_for(go(), 5)) == (0, 0)
+    assert asyncio.run(asyncio.wait_for(go(), HANG_SEC)) == (0, 0)
 
 
 # --- the lock is the run's alone (DESIGN §6 *There is no host level*) -------
@@ -475,7 +466,7 @@ def test_two_runs_locks_never_block_each_other(leerie, tmp_path, monkeypatch):
                 took["shared"] = not release.is_set()
             async with leerie._exec_lock().exclusive():
                 took["exclusive"] = not release.is_set()
-        asyncio.run(asyncio.wait_for(go(), 30))
+        asyncio.run(asyncio.wait_for(go(), HANG_SEC))
 
     a = threading.Thread(target=run_a)
     a.start()
@@ -513,14 +504,14 @@ def test_an_evaluation_logs_both_ends_of_its_wait(leerie, monkeypatch):
         await held.wait()
         await asyncio.sleep(0)
         w = asyncio.ensure_future(lock.exclusive().__aenter__())
-        await asyncio.sleep(0.05)
+        await auntil(lambda: lines)
         asked = list(lines)
         await asyncio.sleep(1.1)
         release.set()
         await asyncio.gather(*hs)
         assert await w is True
         return quiet, asked
-    quiet, asked = asyncio.run(asyncio.wait_for(go(), 10))
+    quiet, asked = asyncio.run(asyncio.wait_for(go(), HANG_SEC))
     assert quiet == []
     assert asked == ["  execution lock: held-out evaluation waits for 2 "
                      "shared holder(s) of this run (1 worker(s))"], asked
@@ -808,7 +799,7 @@ def test_a_command_takes_its_slot_under_the_shared_lock(leerie, run,
             async with leerie._build_class_slot(st, label="x") as slot:
                 nested = (lock.readers, slot)
         return inside, nested, lock.readers
-    assert asyncio.run(asyncio.wait_for(main(), 5)) == ((1, 0), (1, 0), 0)
+    assert asyncio.run(asyncio.wait_for(main(), HANG_SEC)) == ((1, 0), (1, 0), 0)
 
 
 def test_an_evaluation_waiting_for_its_runs_workers_holds_no_slot(

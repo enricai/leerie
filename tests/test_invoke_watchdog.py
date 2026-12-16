@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 from tests.conftest import state_root_of
+from tests.model_time import HANG_SEC
 
 
 _MOCK_PID_SENTINEL = 999_999_999
@@ -234,8 +235,8 @@ def test_spawn_heartbeat_suppressed_at_quiet(leerie, leerie_dir,
 # ---- A2 + A4: idle watchdog --------------------------------------------
 
 @pytest.mark.covers("cap:worker_idle_warn_sec")
-def test_idle_watchdog_warns_on_silent_worker(leerie, leerie_dir,
-                                                monkeypatch, capsys):
+def test_idle_watchdog_warns_on_silent_worker(leerie, leerie_dir, model_time,
+                                              monkeypatch, capsys):
     """The watchdog fires when no stdout event arrives within
     `worker_idle_warn_sec`. We simulate a worker that goes silent for
     a controllable interval before finally emitting its result, then
@@ -244,16 +245,13 @@ def test_idle_watchdog_warns_on_silent_worker(leerie, leerie_dir,
                           "num_turns": 1, "is_error": False})]
 
     async def fake(*cmd, **kwargs):
-        # 1.0s of silence before the first (and only) event.
-        return _DelayedProc(events, pre_delay_sec=1.0)
+        return _DelayedProc(events, pre_delay_sec=100)
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
-    # Patch DEFAULT_CAPS so the watchdog fires after 0.3s of silence,
-    # well below the simulated 1.0s gap. Restore on test exit.
-    monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 0.3)
+    monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 30)
     envelope = asyncio.run(leerie._invoke(
         ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-        timeout=10, sid="t-idle", leerie_dir=leerie_dir,
+        timeout=600, sid="t-idle", leerie_dir=leerie_dir,
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
 
     out = capsys.readouterr().out
@@ -265,8 +263,8 @@ def test_idle_watchdog_warns_on_silent_worker(leerie, leerie_dir,
 
 
 def test_idle_watchdog_does_not_fire_on_active_worker(leerie, leerie_dir,
-                                                       monkeypatch,
-                                                       capsys):
+                                                      model_time, monkeypatch,
+                                                      capsys):
     """A worker that emits events steadily must NOT trigger a watchdog
     warning. The watchdog measures *silence*, not total elapsed time."""
     events = [
@@ -278,19 +276,14 @@ def test_idle_watchdog_does_not_fire_on_active_worker(leerie, leerie_dir,
     ]
 
     async def fake(*cmd, **kwargs):
-        # All events flow instantly; gather should complete before the
-        # watchdog ever wakes. warn_sec=10.0 gives ~200x headroom over
-        # the ~50ms a 3-event stream takes in this mock — protects
-        # against soft flakes under heavy CI load while adding no real
-        # wall-clock to the test (asyncio.run returns as soon as the
-        # gather resolves).
-        return _DelayedProc(events)
+        # 60 s in all, never 30 s without an event.
+        return _DelayedProc(events, pre_delay_sec=20, inter_delay_sec=20)
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
-    monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 10.0)
+    monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 30)
     asyncio.run(leerie._invoke(
         ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-        timeout=30, sid="t-active", leerie_dir=leerie_dir,
+        timeout=600, sid="t-active", leerie_dir=leerie_dir,
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
 
     out = capsys.readouterr().out
@@ -321,15 +314,16 @@ def test_idle_watchdog_cancels_cleanly_on_success(leerie, leerie_dir,
         # asyncio.wait_for() will time out.
         return await asyncio.wait_for(leerie._invoke(
             ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-            timeout=10, sid="t-cancel", leerie_dir=leerie_dir,
-            verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())), timeout=5.0)
+            timeout=HANG_SEC, sid="t-cancel", leerie_dir=leerie_dir,
+            verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())),
+            timeout=HANG_SEC)
 
     result = asyncio.run(runner())
     assert result["subtype"] == "success"
 
 
-def test_idle_watchdog_includes_stderr_tail(leerie, leerie_dir,
-                                              monkeypatch, capsys):
+def test_idle_watchdog_includes_stderr_tail(leerie, leerie_dir, model_time,
+                                            monkeypatch, capsys):
     """When the worker is writing to stderr but not stdout (the most
     likely shape of a credential-refresh hang or a `--debug` CLI under
     LEERIE_WORKER_DEBUG=1), the watchdog must surface the stderr tail
@@ -340,14 +334,14 @@ def test_idle_watchdog_includes_stderr_tail(leerie, leerie_dir,
     stderr_payload = b"DEBUG anthropic: retrying token refresh (attempt 3)\n"
 
     async def fake(*cmd, **kwargs):
-        return _DelayedProc(events, pre_delay_sec=1.0,
+        return _DelayedProc(events, pre_delay_sec=100,
                             stderr_payload=stderr_payload)
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
-    monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 0.3)
+    monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 30)
     asyncio.run(leerie._invoke(
         ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-        timeout=10, sid="t-tail", leerie_dir=leerie_dir,
+        timeout=600, sid="t-tail", leerie_dir=leerie_dir,
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
 
     out = capsys.readouterr().out
@@ -681,8 +675,8 @@ def test_stderr_not_echoed_at_quiet(leerie, leerie_dir, monkeypatch, capsys):
         f"log text:\n{log_text}")
 
 
-def test_stderr_activity_resets_idle_watchdog(leerie, leerie_dir,
-                                               monkeypatch, capsys):
+def test_stderr_activity_resets_idle_watchdog(leerie, leerie_dir, model_time,
+                                              monkeypatch, capsys):
     """A worker that emits stderr but no stdout is `recovery-loop`
     shaped — the worker is alive, talking, just stuck before its first
     stream-json event. Stderr activity must refresh `last_event_at` so
@@ -698,21 +692,17 @@ def test_stderr_activity_resets_idle_watchdog(leerie, leerie_dir,
         # long enough that the watchdog WOULD fire if stderr weren't
         # counted as liveness.
         return _DelayedProc(events,
-                            pre_delay_sec=0.5,
+                            pre_delay_sec=50,
                             stderr_payload=stderr_payload,
-                            stderr_delay_sec=0.1)
+                            stderr_delay_sec=25)
 
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
-    # Watchdog window: 0.3s. stderr arrives at 0.1s; stdout at 0.5s.
-    # Without the nonlocal refresh, the watchdog would wake at 0.3s
-    # with a 0.3s-since-spawn gap and warn. With the refresh, the
-    # 0.1s stderr arrival resets the clock so the watchdog wake at
-    # 0.4s sees only 0.3s of silence — under the 0.3s threshold by
-    # the tightest margin; bump warn to 0.4 to be safe.
-    monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 0.4)
+    # stderr arrives at 25 s, stdout at 50 s: no 30 s without either.
+    # Without the refresh the watchdog wakes at 30 s to 30 s of silence.
+    monkeypatch.setitem(leerie.DEFAULT_CAPS, "worker_idle_warn_sec", 30)
     asyncio.run(leerie._invoke(
         ["claude", "-p", "x"], cwd=str(leerie_dir.parent),
-        timeout=10, sid="t-stderr-liveness", leerie_dir=leerie_dir,
+        timeout=600, sid="t-stderr-liveness", leerie_dir=leerie_dir,
         verbosity="quiet", grants=leerie.WorkerGrants(("/",), ())))
 
     out = capsys.readouterr().out

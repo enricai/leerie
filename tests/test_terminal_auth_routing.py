@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import time
 
 import pytest
 
@@ -85,7 +84,7 @@ class _FakeState:
         pass
 
 
-def _call_claude_p(leerie, monkeypatch, envelopes, tmp_path):
+def _call_claude_p(leerie, monkeypatch, model_time, envelopes, tmp_path):
     """Drive claude_p with a stubbed _invoke yielding `envelopes` in order.
 
     Returns (result, exc, elapsed_seconds, invoke_call_count)."""
@@ -115,53 +114,53 @@ def _call_claude_p(leerie, monkeypatch, envelopes, tmp_path):
             sid="fit-judge-terminal-auth-routing",
         )
 
-    start = time.monotonic()
+    start = model_time.now
     try:
         result = asyncio.run(run())
         exc = None
     except BaseException as e:  # noqa: BLE001 - want any exception, incl. BaseException subclasses
         result = None
         exc = e
-    elapsed = time.monotonic() - start
+    elapsed = model_time.now - start
     return result, exc, elapsed, calls["n"]
 
 
 # ---------------------------------------------------------------------------
 # claude_p(): terminal auth never enters the tenacity loop, exactly one
-# _invoke call, sub-second elapsed time
+# _invoke call, no wait
 # ---------------------------------------------------------------------------
 
-def test_terminal_auth_invoked_exactly_once(leerie, monkeypatch, tmp_path):
+def test_terminal_auth_invoked_exactly_once(
+        leerie, monkeypatch, model_time, tmp_path):
     """No retry, no second attempt — the terminal-auth check fires on the
     very first envelope and raises immediately."""
     _, exc, _, n = _call_claude_p(
-        leerie, monkeypatch, [dict(_TERMINAL_ENVELOPE)], tmp_path)
+        leerie, monkeypatch, model_time, [dict(_TERMINAL_ENVELOPE)], tmp_path)
     assert isinstance(exc, leerie.TerminalAuthFailure)
     assert n == 1, f"expected exactly one _invoke call, got {n}"
 
 
-def test_terminal_auth_completes_in_well_under_a_second(
-        leerie, monkeypatch, tmp_path):
+def test_terminal_auth_waits_for_nothing(
+        leerie, monkeypatch, model_time, tmp_path):
     """The 300s tenacity auth/quota budget is never entered — the 300s
     burn IS the bug. A future regression that routes this envelope through
     even a single tenacity sleep (wait_exponential_jitter's initial=15)
-    would blow this bound by more than an order of magnitude, so 1s is a
-    safe, non-flaky threshold."""
+    would move the model clock."""
     _, exc, elapsed, _ = _call_claude_p(
-        leerie, monkeypatch, [dict(_TERMINAL_ENVELOPE)], tmp_path)
+        leerie, monkeypatch, model_time, [dict(_TERMINAL_ENVELOPE)], tmp_path)
     assert isinstance(exc, leerie.TerminalAuthFailure)
-    assert elapsed < 1.0, (
-        f"took {elapsed:.3f}s — the auth/quota backoff loop must never "
+    assert elapsed == 0, (
+        f"waited {elapsed:.3f}s — the auth/quota backoff loop must never "
         f"have run for a terminal auth failure")
 
 
 def test_terminal_auth_raises_distinct_type_not_generic_worker_error(
-        leerie, monkeypatch, tmp_path):
+        leerie, monkeypatch, model_time, tmp_path):
     """The reported bug: a generic WorkerError blaming schema validation.
     The fix raises a distinct exception type whose message does not
     mention schema validation at all."""
     _, exc, _, _ = _call_claude_p(
-        leerie, monkeypatch, [dict(_TERMINAL_ENVELOPE)], tmp_path)
+        leerie, monkeypatch, model_time, [dict(_TERMINAL_ENVELOPE)], tmp_path)
     assert isinstance(exc, leerie.TerminalAuthFailure)
     assert not isinstance(exc, leerie.WorkerError)
     assert "schema-valid output twice" not in str(exc)

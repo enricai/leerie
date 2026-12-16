@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
 
@@ -242,7 +244,7 @@ def _run_chain(
 
     result = subprocess.run(
         ["bash", str(LAUNCHER)] + args,
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
         cwd=str(user_repo),  # launcher derives USER_REPO from cwd
     )
     result.self_log = self_log.read_text() if self_log.exists() else ""
@@ -382,7 +384,7 @@ def test_missing_prompt_file_errors(tmp_path: Path) -> None:
     }
     result = subprocess.run(
         ["bash", str(LAUNCHER), "chain", "--wave", "/no/such/prompt.md"],
-        env=env, capture_output=True, text=True, timeout=10,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
         cwd=str(user_repo),
     )
     assert result.returncode == 1
@@ -452,7 +454,7 @@ def test_wave_already_done_helper(tmp_path: Path) -> None:
              f"source <(awk '/^_wave_already_done\\(\\)/,/^}}$/' '{LAUNCHER}'); "
              f"LEERIE_STATE_HOST_DIR='{state_dir}' "
              f"_wave_already_done '{cid}' {wave_idx} {n_expected}"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=HANG_SEC,
         ).returncode
 
     # Wave 0: all 2 runs pushed → done.
@@ -488,7 +490,7 @@ def test_wave_branches_helper(tmp_path: Path) -> None:
         ["bash", "-c",
          f"source <(awk '/^_wave_branches\\(\\)/,/^}}$/' '{LAUNCHER}'); "
          f"LEERIE_STATE_HOST_DIR='{state_dir}' _wave_branches '{cid}' 0"],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert result.returncode == 0, result.stderr
     branches = sorted(result.stdout.strip().splitlines())
@@ -666,7 +668,7 @@ def test_chain_runs_filter_rejects_unknown_verb(tmp_path: Path) -> None:
          f"source <(awk '/^_chain_runs_filter\\(\\)/,/^}}$/' '{LAUNCHER}'); "
          f"LEERIE_STATE_HOST_DIR=/tmp USER_REPO=/tmp "
          f"_chain_runs_filter 'fake---chain-id' 'stopp'"],  # typo: stopp
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert result.returncode == 2, (
         f"expected rc=2 for unknown verb, got {result.returncode}\n"
@@ -722,7 +724,7 @@ except SynthMergeConflict as exc:
 ''', apostrophed_repo, "main", branches_json, "stage'with-apostrophe"],
         env={**os.environ, "PYTHONPATH": str(fake_chain_dir)},
         cwd=str(tmp_path),  # avoid Python finding the REAL chain.git_ops
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert result.returncode == 0, (
         f"apostrophe in branch name broke synth-merge: rc={result.returncode}\n"
@@ -872,7 +874,7 @@ def test_synth_merge_skipped_when_stage_branch_exists_on_origin(tmp_path: Path) 
     result = subprocess.run(
         ["bash", str(LAUNCHER), "chain",
          "--wave", str(p0), "--wave", str(p1)],
-        env=env, capture_output=True, text=True, timeout=30,
+        env=env, capture_output=True, text=True, timeout=HANG_SEC,
         cwd=str(user_repo),
     )
     assert result.returncode == 0, result.stderr
@@ -1027,7 +1029,7 @@ def test_chain_runs_filter_running_verb(tmp_path: Path) -> None:
          f"source <(awk '/^_chain_runs_filter\\(\\)/,/^}}$/' '{LAUNCHER}'); "
          f"LEERIE_STATE_HOST_DIR='{state_dir}' "
          f"_chain_runs_filter '{cid}' 'running'"],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=HANG_SEC,
     )
     assert result.returncode == 0, result.stderr
     matched = sorted(result.stdout.strip().splitlines())

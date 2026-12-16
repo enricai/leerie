@@ -25,6 +25,7 @@ import pytest
 
 from tests.conftest import (_POPEN_ENV_POS, TEST_PROCESS_ENV, _popen_init,
                             kill_marked, processes_marked)
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -53,7 +54,7 @@ def _alive(pid: int) -> bool:
     return st[st.rindex(b")") + 2:st.rindex(b")") + 3] != b"Z"
 
 
-def _gone(pids: list[int], within: float = 5.0) -> bool:
+def _gone(pids: list[int], within: float = HANG_SEC) -> bool:
     end = time.monotonic() + within
     while time.monotonic() < end:
         if not any(_alive(p) for p in pids):
@@ -63,7 +64,7 @@ def _gone(pids: list[int], within: float = 5.0) -> bool:
 
 
 def _pids(path: Path) -> list[int]:
-    end = time.monotonic() + 10
+    end = time.monotonic() + HANG_SEC
     while time.monotonic() < end:
         if path.exists() and len(path.read_text().split()) == 2:
             return [int(x) for x in path.read_text().split()]
@@ -71,7 +72,7 @@ def _pids(path: Path) -> list[int]:
     raise AssertionError(f"the spawned processes never wrote {path}")
 
 
-def _marked(pids: list[int], marker: str, within: float = 10.0) -> list[int]:
+def _marked(pids: list[int], marker: str, within: float = HANG_SEC) -> list[int]:
     """`processes_marked(marker)` once it can see every pid in `pids`.
 
     A spawn is asynchronous in a way `_pids` and `_alive` do not cover, and

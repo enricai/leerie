@@ -13,6 +13,8 @@ import subprocess
 
 import pytest
 
+from tests.model_time import HANG_SEC
+
 
 def _run(cmd, cwd, check=True):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
@@ -101,10 +103,10 @@ def test_git_helper_bounded_by_timeout_not_unbounded_hang(
         return await asyncio.wait_for(
             leerie._compose_pr_via_llm(
                 st, _caps(leerie), {}, {}, None),
-            timeout=5.0)
+            timeout=HANG_SEC)
 
-    # The whole call must return well within the outer 5s ceiling instead of
-    # hanging forever — proves the fix, not just that a timeout is *possible*.
+    # The whole call must return instead of hanging forever — proves the fix,
+    # not just that a timeout is *possible*.
     asyncio.run(_bounded())
 
     # Fail-open: no PR title/body written, so the launcher's bash fallback

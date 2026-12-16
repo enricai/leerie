@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.model_time import HANG_SEC
 from tests.test_worker_confinement import _St, _grants, run  # noqa: F401
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -166,7 +167,7 @@ def test_connect_tunnels_to_an_allowed_destination(leerie, proxy,
     s.sendall(b"payload")
     assert s.recv(100) == b"ECHO:payload"
     s.close()
-    t.join(10)
+    t.join(HANG_SEC)
     lst.close()
 
 
@@ -196,7 +197,7 @@ def test_a_plain_http_request_is_rewritten_to_origin_form(leerie, proxy,
                 f"Host: 127.0.0.1:{port}\r\nProxy-Connection: keep-alive\r\n"
                 "Proxy-Authorization: Basic eDp5\r\nX-Kept: 1\r\n\r\n"
                 ).encode(), read_all=True)
-    t.join(10)
+    t.join(HANG_SEC)
     srv.server_close()
     assert got.startswith(b"HTTP/1.0 200") and got.endswith(b"ok")
     assert seen["path"] == "/a/b?q=1"
@@ -230,7 +231,7 @@ def test_forward_pipes_a_socket_to_the_orchestrators_port(proxy):
     assert proxy.forward(port) == path
     assert Path(path).parent == proxy.dir
     assert _ask(path, b"hello", read_all=True) == b"strict:hello"
-    t.join(10)
+    t.join(HANG_SEC)
     lst.close()
 
 
@@ -473,7 +474,7 @@ except socket.timeout:
 """
 
 
-def _wait_line(p: subprocess.Popen, want: str, timeout: float = 30) -> None:
+def _wait_line(p: subprocess.Popen, want: str, timeout: float = HANG_SEC) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         line = p.stdout.readline()
@@ -545,7 +546,7 @@ def test_two_concurrent_commands_each_have_the_whole_port_space(root):
         # did, the second command finds the first one's server and uses it).
         m2 = _isolated(b, [b], _SERVER.format(port=port, life=8))
         _wait_line(m2, "LISTENING")
-        m1.communicate(timeout=30)
+        m1.communicate(timeout=HANG_SEC)
         assert m2.poll() is None
     finally:
         for p in (m1, m2):

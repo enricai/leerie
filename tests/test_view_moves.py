@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import in_view_leases
+from tests.model_time import until
 
 from tests.test_run_repo import _git, _setup_run, _St, _user_repo
 
@@ -501,11 +502,7 @@ def _stores_gone(leerie, st) -> None:
     """Wait for the removal leerie runs off the event loop of what a moved
     view's earlier stores held (`<run>/measure/.gone-*`, one per call)."""
     measure = st.run_dir / leerie.MEASURE_DIRNAME
-    for _ in range(300):
-        if not list(measure.glob(".gone*")):
-            return
-        time.sleep(0.1)
-    raise AssertionError(f"{list(measure.glob('.gone*'))} still there")
+    until(lambda: not list(measure.glob(".gone*")))
 
 
 def test_a_view_moved_once_moves_again_when_its_install_links_a_store(

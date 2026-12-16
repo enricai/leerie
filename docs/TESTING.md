@@ -66,14 +66,43 @@ leerie's; it builds what it asserts about instead:
   asked the host's own BuildKit and read whatever 20 s of a launch had
   printed (#1254). A step the launcher gains is answered in the world, once,
   not in the tests it turns red.
-- *An order is asserted as an order:* never as a number of seconds, which
-  measures the host's load (#1275). `test_exec_lock.py` asserts that run B
-  has its slot while run A still waits, not that it took under a second. A
-  waiter that must be woken has its poll put past the test's own hang limit
-  (`test_host_build_budget.py`, `FAR_POLL`), so being admitted at all shows
-  it was woken. Stand-in work ends when the test says
-  (`test_falsifier_lanes_serve_any_sample.py::_Stage`), not after a sleep:
-  two samples drawn in order could start in the other one.
+- *No verdict rests on the host's speed* (#1299). Stand-in work given a
+  length in real seconds (`await asyncio.sleep(0.15)`) lasts that long only
+  on an idle host, and a bound on how long real work took (`elapsed < 5`)
+  measures the host. Each earlier fix mended the file that was red (#428,
+  #439, #1275); the next one went red on the next loaded run. So a test says
+  one of three things about time:
+  - *A schedule* (who runs beside whom, what a wait costs) runs on the
+    `model_time` fixture (`tests/model_time.py`): the event loop's clock and
+    `time.monotonic` move from one timer to the next only when nothing can
+    run and no thread or child process is at work. Every length is exact,
+    costs no real time, and is asserted by `==`. Two samples whose order is
+    asserted are given lengths that end at different instants.
+  - *Real processes, threads and locks* are asserted by the order of what
+    happened: a list appended to, a file that exists, run B holding its slot
+    while run A still waits. A test waits for the event itself (`until`, and
+    `auntil` on an event loop, in `tests/model_time.py`), never for a time in
+    which it should have come: a sleep is right only before asserting that
+    something did not happen. A waiter that must be woken has its poll put
+    past the test's own hang limit (`test_host_build_budget.py`,
+    `FAR_POLL`), so being admitted at all shows it was woken.
+  - *A hang* is bounded by `HANG_SEC` (60 s): a measured duration by exactly
+    that, and every wait of the test's own for a process, a thread, a
+    coroutine or a file by that or longer. What would hold the code up
+    outlives it (ten times as long), so the bound is red only for a hang. A
+    wait that is meant to give up may be as short as it likes.
+
+  `tests/test_no_verdict_on_host_speed.py`, a repo-wide guard with no list of
+  exceptions, refuses any other upper bound on a measured duration, a wait
+  that gives up on real work sooner than `HANG_SEC` (a timeout, a poll with a
+  deadline or with a count of rounds, a short length handed to a helper of
+  the file that waits), and a clock reading kept in a record beside what
+  happened, from which an order would be read. Four things it does not see,
+  so the author must: an order read off a list that real sleeps filled (such
+  work belongs on `model_time`), a fixed sleep taken for an event, which
+  reads like the right sleep before a negative assertion, a short budget
+  handed to leerie's own code over real work, and a duration judged outside
+  an `assert` comparison.
 - *A clock is stepped:* a thread that samples on a timer is given a stop
   object whose `wait` is the test's (`test_run_log_progress.py::_Steps`), so
   each reading is taken where the test asks for it. Sleeping for what the
@@ -999,7 +1028,8 @@ prompt cancellation (not a short default `interval_sec`) lets
 `asyncio.run(_orchestrate(...))` return, across all 4 combinations of
 `_run_phases` returning normally vs. raising `WorkerError`, and plain vs.
 `force_strict_output=True` (which additionally asserts `_STRICT_PROXY` is
-cleared). The wall-clock ceiling is backstopped by a `SIGALRM`-based hard
+cleared). It runs on `model_time` and takes no time at all: the sleep is
+never waited out. A hang is ended by a `SIGALRM`-based hard
 timeout rather than `asyncio.wait_for`, since `wait_for`'s own cancellation
 lands inside the same `contextlib.suppress(asyncio.CancelledError)` the
 regression class already defeats and would hang right along with it. An
@@ -6240,8 +6270,8 @@ false-positive risk noted in the docstring — and for non-string `result`);
 401/429/529 envelopes classify false here while true under
 `_is_auth_or_quota_failure`, proving the two classifiers partition cleanly.
 `claude_p()` routing tests replay the verbatim envelope through a stubbed
-`_invoke`: completes in under 5 seconds rather than entering the ~300s
-tenacity loop, raises `TerminalAuthFailure` not `WorkerError`; a control
+`_invoke` on `model_time`: no time passes, where the tenacity loop would wait
+~300 s, raises `TerminalAuthFailure` not `WorkerError`; a control
 with 401/429/529 envelopes still exhausts the real backoff loop before
 raising `WorkerError`. Guards: an AST-based check (not substring — satisfied
 by explanatory comments alone) that `main()`'s `except TerminalAuthFailure`
@@ -6388,8 +6418,9 @@ stdout stream open past the stub's own exit -- the SSH-mux / broker
 failure mode the file-based `_run_log` + launcher-owned `tail -f` design
 (leerie:8811-8826) exists to route around. This test's stub forks a
 detached grandchild that inherits stdout and sleeps well past the
-harness's own completion, then asserts the harness still returns well
-under a fixed wall-clock ceiling -- proving a lingering fd-holder can't
+harness's own completion, then asserts the harness still returns
+within `HANG_SEC`, which the grandchild outlives -- proving a lingering
+fd-holder can't
 block the harness because `_run_log` redirects to a plain file, not a
 pipe.
 
@@ -8241,8 +8272,8 @@ and the launch sees neither the host's `XDG_RUNTIME_DIR` nor its
 `BUILDKIT_HOST`.
 
 - `tests/test_launcher_stage_keepalive.py` (review round 26 M1): with stdout
-  on a pipe, the reader gets EOF within 15 s of the launcher's exit and no
-  marked process is left. The keepalive as shipped, ended as the launcher
+  on a pipe, the reader gets EOF within `HANG_SEC` of the launcher's exit and
+  no marked process is left. The keepalive as shipped, ended as the launcher
   ends it, takes its `sleep` with it.
 - `tests/test_launch_helpers_end_first.py` (#1291): a launch's helpers have
   ended before what they write is removed (DESIGN §6 *Nothing the launcher
@@ -8260,10 +8291,11 @@ and the launch sees neither the host's `XDG_RUNTIME_DIR` nor its
   A repo guard refuses a background job in the launcher whose PID is not
   taken, which no exit could end.
 - `tests/test_launcher_signal_stops_run.py` (review round 27 O1): TERM and
-  INT to the launcher during a 300 s container exit 143 / 130 within 20 s,
-  after `nerdctl kill`, with the client gone and the cidfile removed. A
+  INT to the launcher during a container that outlives `HANG_SEC` exit
+  143 / 130, after `nerdctl kill`, with the client gone and the cidfile
+  removed. A
   TERM in the created window (the cidfile written, the task not started)
-  ends the launcher with 143 within 5 s, and the container never starts.
+  ends the launcher with 143, and the container never starts.
 - `tests/test_every_launch_exit.py` (#1297; `HAS_JQ`): the real launcher,
   ended in six ways: the run ends, the run fails, INT, TERM, HUP, and the
   `nerdctl` client killed with its container still running, where only the
@@ -8532,19 +8564,20 @@ counter already consumed stops every re-drive; dependents of an unconverged
 subtask settle without running; and the resume filter skips
 `unconverged`/`accepted_external`. The default auto-accept test in
 `tests/test_phase_execute_wave_flow.py` was rewritten to the unconverged
-settle. Its round test charges a settle that measures for 1.5 s and runs a
-0.3 s worker session with the session only (DESIGN §13 *The re-drive budget
+settle. Its round test charges a settle that measures and runs a worker
+session, each a length on `model_time`, with the session only (DESIGN §13
+*The re-drive budget
 is worker time, not wall time*, #604).
 
-`tests/test_redrive_budget_worker_time.py` pins that rule on the real paths:
-a real `_invoke` (only the process boundary mocked) that waits 1.0 s for the
-execution lock and then streams for 0.4 s puts 0.4 s, not 1.4 s, on its
-scope's clock and on the root clock, and nothing more once its process has
-exited. Two overlapping workers count their union. In `phase_execute`, a
-settle whose in-settle re-drive measures for 1.0 s and runs a 0.2 s worker,
-beside a sibling running a 0.8 s worker, is charged the 0.2 s (each settle
-has its own clock). A delivery re-drive group whose set measurements take
-1.0 s each and whose implementer runs 0.2 s is charged the 0.2 s.
+`tests/test_redrive_budget_worker_time.py` pins that rule on the real paths, on
+`model_time`, so each charge is an exact value: a real `_invoke` (only the
+process boundary mocked) that waits 9 s for the execution lock and then
+streams for 4 s puts 4 s, not 13 s, on its scope's clock and on the root clock,
+and nothing more once its process has exited. Two overlapping workers count
+their union. In `phase_execute`, a settle whose in-settle re-drive measures for
+10 s and runs a 2 s worker, beside a sibling running an 8 s worker, is charged
+the 2 s (each settle has its own clock). A delivery re-drive group whose set
+measurements take 10 s each and whose implementer runs 2 s is charged the 2 s.
 Mutations: a clock that reads wall time fails every value test, and with
 the `_invoke` hook or the per-settle scope removed the `_invoke` and
 in-settle tests fail.
@@ -10270,17 +10303,18 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   do. Every item confirms (first run, B\* rerun, facts read), no worker
   starts inside a confirm, and no worker that asked after a confirm was
   queued starts before it — random lengths, and the convoy's shape set
-  up; the wall time stays under 2.2x the same schedule with confirms
-  serial and no worker held back. Live-falsified: the pre-fix shape
+  up; on `model_time`, the schedule's length stays under 1.8x the same
+  schedule with confirms serial and no worker held back (1.71x).
+  Live-falsified: the pre-fix shape
   (a confirm lock outside the execution lock, a section per run) and the
   one-hold-inside-a-confirm-lock shape each turn all five red. Measured
   with the same harness (5 seeds): 1.52x at 4 lanes / 16 items and 1.79x
   at 8 / 32, against 2.86x and 4.88x for the pre-fix shape.
 - `tests/test_falsifier_lanes_serve_any_sample.py` (6 test functions;
   DESIGN §8 *A free lane takes any item's next sample*; #831): the real
-  `_falsify_items` schedules, with each worker answering when the test
-  says (`_Stage`) and the gates a fixed verdict; every test names the samples
-  running together at each turn. 2 items x 3 samples on 5 lanes prepare 5
+  `_falsify_items` schedules on `model_time`, each worker a sleep of a given
+  length and the gates a fixed verdict; every test names the instant each
+  sample starts and ends. 2 items x 3 samples on 5 lanes prepare 5
   lanes, run 5 samples at once and then the sixth; 1 item x 3 samples
   prepares 3 lanes and runs all three at once; with 2 lanes a confirmed
   s0 keeps s2 from ever starting while s1 runs to its end and is
@@ -10298,14 +10332,13 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
 - `tests/test_falsifier_lanes_prepared_at_once.py` (5 test functions;
   DESIGN §8 *A pool's checkouts are prepared at once, and each serves as
   soon as it is ready*; #822): the real `_falsify_items`, with the kept
-  checkout, its install (a stand-in that sleeps for a set time per
-  checkout and records when it starts and ends) and the worker as
-  stand-ins. Every checkout's install starts before any one ends, and the
-  preparation takes less than the serial sum; with one slow lane every
+  checkout, its install (a sleep on `model_time` that records when it starts
+  and ends) and the worker as stand-ins. Every checkout's install starts at
+  the same instant and ends one install later; with one slow lane every
   sample runs on the ready lanes before it is done; a lane whose install
   fails leaves the others serving; no lane ready is the
   `"no falsifier checkout could be prepared"` skip, not a hang (a 30 s
-  `wait_for`); and a failed confirm checkout is the
+  `wait_for` on the model clock); and a failed confirm checkout is the
   `"dependency install failed"` skip only after every lane's install has
   ended. Against the serial preparation (origin/main b4b83aded, before
   #831) the first two and the last fail (installs strictly serial; no lane
@@ -11568,7 +11601,7 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   containerd the stand-in starts through `containerd-rootless-setuptool.sh
   nsenter --`, and one that cannot start stops the move with its own
   error; the stand-in answers only the manifest's HEAD (404 for its
-  GET, a blob, another digest, `/v2/`); it ends within a second of a
+  GET, a blob, another digest, `/v2/`); it ends by itself after a
   SIGKILLed launch.
 - `tests/test_base_kept_where_buildkit_reads.py` (1 function) — leerie's
   base is written into BuildKit's namespace once, by its own build (DESIGN

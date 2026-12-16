@@ -31,6 +31,7 @@ import pytest
 from tests.conftest import SOURCE_SH_SOURCE
 from tests.launcher_argv_extract import (LAUNCHER, extract_run_argv,
                                          launch_helpers_span)
+from tests.model_time import HANG_SEC
 
 OLD_SHIM = "# the shim this run started with\n"
 NEW_SHIM = "# the shim an upgrade installed\n"
@@ -163,7 +164,7 @@ def _end(proc: subprocess.Popen) -> None:
 
 
 def _wait_for(path: Path, proc: subprocess.Popen) -> None:
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + HANG_SEC
     while not path.exists():
         if proc.poll() is not None:
             raise AssertionError(f"the launch ended first: {proc.communicate()}")
@@ -181,7 +182,7 @@ def test_an_upgrade_under_a_running_run_does_not_reach_it(tmp_path):
         (inst / "scripts" / "landlock_exec.py").write_text(NEW_SHIM)
         with open(out / "go", "w") as go:
             go.write("go\n")
-        _stdout, stderr = proc.communicate(timeout=30)
+        _stdout, stderr = proc.communicate(timeout=HANG_SEC)
     finally:
         _end(proc)
     assert proc.returncode == 0, stderr
@@ -201,7 +202,7 @@ def test_an_install_that_changed_version_stops_the_launch(tmp_path):
     inst = _install(tmp_path, version="10.0.0")
     proc, _home, out = _start(tmp_path, inst, "9.9.9")
     try:
-        _stdout, stderr = proc.communicate(timeout=30)
+        _stdout, stderr = proc.communicate(timeout=HANG_SEC)
     finally:
         _end(proc)
     assert proc.returncode == 1
@@ -269,6 +270,6 @@ def test_the_bring_back_sources_the_launchs_copy(tmp_path):
         + _bring_back_fn()
         + "_bring_back_ran_run\n")
     r = subprocess.run(["/bin/bash", "-c", script], capture_output=True,
-                       text=True, env={"PATH": "/usr/bin:/bin"}, timeout=30)
+                       text=True, env={"PATH": "/usr/bin:/bin"}, timeout=HANG_SEC)
     assert r.returncode == 0, r.stderr
     assert r.stdout == "copy\n"

@@ -781,8 +781,7 @@ def test_a_db_reset_check_or_prerequisite_never_runs(leerie, env, tmp_path):
 
 # ---- B* reruns stay inside confirm_budget_sec -----------------------------
 
-def test_a_slow_red_gate_is_confirmed_inside_the_budget(leerie, env,
-                                                        monkeypatch):
+def test_a_slow_red_gate_is_confirmed_inside_the_budget(leerie, env):
     """`_ci_confirm_red`'s reruns share `confirm_budget_sec` (DESIGN §9
     *The repository's own merge checks run too*, step 5): a gate that takes
     longer than the budget is cut at the budget, not run to its own
@@ -792,21 +791,16 @@ def test_a_slow_red_gate_is_confirmed_inside_the_budget(leerie, env,
     on its first observation (review round 6 H1)."""
     env["checks"][:] = [_check("build", [PY, "build.py"], kind="build")]
     _baseline(env)
-    _commit(env, {"build.py": "import sys, time\ntime.sleep(6)\nsys.exit(1)\n"})
+    _commit(env, {"build.py": "import sys, time\ntime.sleep(6)\n"
+                              "print('ran to its end')\nsys.exit(1)\n"})
     env["caps"]["confirm_budget_sec"] = 1.5
-    real = leerie._confirm_new_failures
-    took: list[float] = []
-
-    async def timed(*a, **k):
-        t0 = leerie.time.monotonic()
-        try:
-            return await real(*a, **k)
-        finally:
-            took.append(leerie.time.monotonic() - t0)
-    monkeypatch.setattr(leerie, "_confirm_new_failures", timed)
     unmet = _final(env)
-    # Before the fix the final rerun ran its full 6 s.
-    assert len(took) == 1 and took[0] < 1.5 + 2.0, took
+    # The final measurement ended; its rerun was started, and cut. Before
+    # the fix the rerun ran its full 6 s.
+    logs = {p.name: "\nran to its end\n" in "\n" + p.read_text()
+            for p in env["st"].run_dir.rglob("*final*-build.log")}
+    assert logs.pop("final-build.log") is True
+    assert logs and not any(logs.values()), logs
     b = env["st"].data["ci_parity"]["final"]["b_star"]
     assert b["budget_exhausted"] is True and b["pairs_run"] == 0
     assert b["new"] == [] and b["budget_short_unsettled"] == ["build"]
@@ -860,32 +854,30 @@ def _fake_ci(leerie, monkeypatch, tmp_path, durations, fails):
 
 
 def test_each_check_of_a_ci_rerun_gets_only_the_budget_left(
-        leerie, env, monkeypatch, tmp_path):
+        leerie, env, monkeypatch, tmp_path, model_time):
     """Check `a` finished passing on the cut final rerun, after its own run
     failed it: the reruns disagree, `resource_affected` (never `new`). `b`,
     which the budget alone kept short with nothing finished, is
     `budget_short_unsettled` — not `no_verdict` (review round 7, R7-D5).
     Every check's timeout is what was left."""
-    caps = {**env["caps"], "confirm_pairs": 2, "confirm_budget_sec": 1.2,
+    caps = {**env["caps"], "confirm_pairs": 2, "confirm_budget_sec": 12,
             "worker_timeout_sec": 60}
     seen = _fake_ci(leerie, monkeypatch, tmp_path,
-                    {("final", "a"): 0.2, ("final", "b"): 5.0},
+                    {("final", "a"): 2, ("final", "b"): 50},
                     fails={"b"})
     recs = [_check("a", [PY, "a.py"]), _check("b", [PY, "b.py"])]
     v = _run(leerie._ci_confirm_red(env["st"], caps, "deadbeef",
                                     tmp_path / "final", recs))
-    assert all(t <= 1.2 for _s, _i, t in seen), seen
-    # b's final run was handed less than a's: the rerun shares one budget.
-    t_a = [t for s, i, t in seen if s == "final" and i == "a"][0]
-    t_b = [t for s, i, t in seen if s == "final" and i == "b"][0]
-    assert t_b < t_a
+    # b's final run was handed what a's left: the rerun shares one budget.
+    assert seen == [("base", "a", 12), ("base", "b", 12),
+                    ("final", "a", 12), ("final", "b", 10)]
     assert v["budget_exhausted"] is True
     assert v["new"] == [] and v["budget_short_unsettled"] == ["b"]
     assert v["resource_affected"] == ["a"] and v["no_verdict"] == []
 
 
 def test_a_long_check_is_sized_out_so_it_cannot_starve_the_rest(
-        leerie, env, monkeypatch, tmp_path):
+        leerie, env, monkeypatch, tmp_path, model_time):
     """Review round 6 H1: a long red check first in CI order used to eat
     every rerun's budget, so the short ones behind it were decided on their
     first observation. Sized by the final run's durations, the short check
@@ -912,7 +904,7 @@ def test_a_long_check_is_sized_out_so_it_cannot_starve_the_rest(
 
 
 def test_a_check_timing_out_with_budget_left_is_no_verdict_not_a_cut(
-        leerie, env, monkeypatch, tmp_path):
+        leerie, env, monkeypatch, tmp_path, model_time):
     """A check's own `worker_timeout_sec`, shorter than the budget left,
     is a real timeout: no verdict, never `new` on the strength of a cut, and
     never the flake label — no rerun disagreed (#1182)."""

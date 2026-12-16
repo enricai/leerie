@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import time
 from pathlib import Path
 
 from tests.log_file_extract_helpers import (
@@ -27,16 +26,14 @@ from tests.log_file_extract_helpers import (
     extract_reap_tail as _extract_reap_tail,
     extract_setup_block as _extract_setup_block,
 )
+from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = REPO_ROOT / "leerie"
 
-HANG_CEILING_SECONDS = 5.0
-
-# The grandchild sleeps far past both the ceiling and the harness's own
-# `sleep 0.5` settle window, so a false pass (the process actually exiting
-# before the hold matters) is not possible.
-_HOLDER_SLEEP_SECONDS = 20
+# The grandchild outlives the hang limit, so only a launcher that does not
+# wait for it returns in time.
+_HOLDER_SLEEP_SECONDS = int(HANG_SEC * 10)
 
 _HARNESS = r"""#!/usr/bin/env bash
 set -uo pipefail
@@ -79,22 +76,14 @@ def test_piped_path_returns_promptly_even_with_a_lingering_stdout_holder(tmp_pat
     state_dir.mkdir()
     script = _write_harness(repo, state_dir)
 
-    start = time.monotonic()
+    # Blocked on the lingering stdout holder, this raises TimeoutExpired.
     result = subprocess.run(
         ["bash", str(script)],
-        capture_output=True, text=True, timeout=_HOLDER_SLEEP_SECONDS,
+        capture_output=True, text=True, timeout=HANG_SEC,
         env=os.environ.copy(),
     )
-    elapsed = time.monotonic() - start
 
     assert result.returncode == 0, result.stderr
-    assert elapsed < HANG_CEILING_SECONDS, (
-        f"harness took {elapsed:.2f}s (ceiling {HANG_CEILING_SECONDS}s) -- "
-        "it blocked on the lingering stdout holder instead of returning "
-        f"once nerdctl itself exited; stdout={result.stdout!r} "
-        f"stderr={result.stderr!r}"
-    )
-
     assert "CONTAINER OUTPUT LINE ONE" in result.stdout
     assert "CONTAINER OUTPUT LINE TWO" in result.stdout
     assert "RUN_LOG_GONE=yes" in result.stdout

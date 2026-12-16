@@ -14,7 +14,6 @@ a bare `await proc.communicate()`.
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -54,7 +53,8 @@ def _stub_mise_install(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_run_streaming", _fake_run_streaming)
 
 
-def test_mise_ls_hang_does_not_block_forever(leerie, tmp_path, monkeypatch):
+def test_mise_ls_hang_does_not_block_forever(leerie, tmp_path, monkeypatch,
+                                             model_time):
     # The checkout beside the state root, not holding it: `mise` is
     # confined to it (DESIGN §6 *Leerie's runs of the repository's commands
     # are confined too*).
@@ -68,18 +68,15 @@ def test_mise_ls_hang_does_not_block_forever(leerie, tmp_path, monkeypatch):
         return _HangingProc()
     monkeypatch.setattr(asyncio, "create_subprocess_exec",
                         _fake_create_subprocess_exec)
-    # Bound the test itself well below the real timeout so a regression to
-    # an unbounded wait fails fast instead of hanging the suite.
-    monkeypatch.setattr(leerie, "MISE_LS_TIMEOUT", 0.2)
-
     logged = []
     monkeypatch.setattr(leerie, "log", lambda msg: logged.append(msg))
 
-    start = time.monotonic()
+    start = model_time.now
     asyncio.run(leerie._run_mise_install(repo, log_dir, st))
-    elapsed = time.monotonic() - start
+    waited = model_time.now - start
 
-    assert elapsed < 5, f"provisioning blocked for {elapsed}s on a hung mise ls"
+    assert leerie.MISE_LS_TIMEOUT <= waited < 3600, (
+        f"provisioning blocked for {waited}s on a hung mise ls")
     assert any("skipping version capture" in m for m in logged)
     # The skip-on-timeout path returns before setting `mise_versions` —
     # same shape as the existing non-zero-exit skip a few lines below it.

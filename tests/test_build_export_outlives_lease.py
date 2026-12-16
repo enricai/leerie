@@ -26,6 +26,7 @@ from pathlib import Path
 
 from tests.committed_tree import commit_tree
 from tests.conftest import BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE
+from tests.model_time import HANG_SEC
 from tests.repo_image_block_extract import (BASE_IMAGE_GIVEN,
                                             NERDCTL_IMAGE_INSPECT_STUB,
                                             extract_block)
@@ -262,7 +263,7 @@ def _sweep(tmp_path: Path, host_arg: str) -> tuple[subprocess.CompletedProcess, 
                  "IMAGES": str(images)})
     finally:
         release.touch()
-        holder.communicate(timeout=30)
+        holder.communicate(timeout=HANG_SEC)
     return r, images.read_text().splitlines()
 
 

@@ -23,6 +23,7 @@ import subprocess
 from pathlib import Path
 
 from tests.conftest import run_git_out  # noqa: E402
+from tests.model_time import HANG_SEC
 
 REPO = Path(__file__).resolve().parent.parent
 COMMON = REPO / "scripts" / "remote" / "seed-common.sh"
@@ -142,10 +143,10 @@ def test_the_machine_side_names_the_bundle_the_same(tmp_path: Path) -> None:
         host = subprocess.run(
             ["/bin/bash", "-c", _fn(common, "_seed_bundle_name")
              + '\n_seed_bundle_name "$1"', "x", prefix + sm],
-            capture_output=True, text=True, check=True, timeout=30).stdout
+            capture_output=True, text=True, check=True, timeout=HANG_SEC).stdout
         mach = subprocess.run(
             ["/bin/bash", "-c", 'path=$2; bn=$(printf %s "$1$path" | od -An '
              '-v -tx1 | tr -d " \\n").bundle; printf %s "$bn"', "x", prefix,
              sm], capture_output=True, text=True, check=True,
-            timeout=30).stdout
+            timeout=HANG_SEC).stdout
         assert host == mach == (prefix + sm).encode().hex() + ".bundle"
