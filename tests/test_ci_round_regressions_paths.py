@@ -151,7 +151,7 @@ def test_no_tree_of_the_rounds_commit_is_no_verdict(leerie, tmp_path,
                      no_tree=("ci-round",))
     out = _round(leerie, st, tmp_path)
     assert out == {"pre_sha": PRE, "post_sha": POST, "checks": ["cov"],
-                   "broke": [], "pre_existing": [], "resource_affected": [],
+                   "read": {}, "broke": [], "pre_existing": [], "resource_affected": [],
                    "no_verdict": [], "budget_short_unsettled": [],
                    "unmeasured": "no worktree of the round's commit"}
     assert seen["measured"] == []

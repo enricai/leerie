@@ -69923,6 +69923,30 @@ def _ci_remembered(st: "State", tree: str,
             else None)
 
 
+def _ci_kept_split(st: "State", tree: str, recs: list[dict], *,
+                   where: str) -> tuple[dict[str, dict], list[dict]]:
+    """`(read, run_recs)` for measuring `recs` on a commit whose tree is
+    `tree` (DESIGN §8 *One record per check and tree*): a check the tree's
+    record holds, green when a gate, need not run; a red gate runs, since
+    B* reruns it in the tree that found it red. `run_recs` is `recs` in
+    recorded order up to the last check that must run — every check before
+    it runs as its set-up, since a check may read what an earlier one built
+    — and `read` the kept results of the checks after it, by id. `where`
+    names the commit in the log."""
+    kept: dict[str, dict] = {}
+    for r in recs:
+        kept.update(_ci_remembered(st, tree, [r]) or {})
+    must = [i for i, r in enumerate(recs) if r["id"] not in kept
+            or (r.get("gate") and not kept[r["id"]]["passed"])]
+    run_recs = recs[:must[-1] + 1] if must else []
+    read = {r["id"]: kept[r["id"]] for r in recs[len(run_recs):]}
+    if read:
+        log(f"  ci parity: {len(read)} check(s) on {where} read from "
+            "their kept measurement, not run again: " + ", ".join(
+                f"{i} ({res.get('by')})" for i, res in read.items()))
+    return read, run_recs
+
+
 def _ci_recorded_sec(st: "State") -> float | None:
     """What the gating checks (`_ci_gating_recs`) cost to reach a verdict, as
     this run recorded it (DESIGN §8 *A round's checks run cheapest first*):
@@ -70013,26 +70037,9 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
     final: dict = {"sha": sha, "results": {}, "unmet": [],
                    "resource_affected": [], "pre_existing": [],
                    "no_verdict": [], "unmeasured": []}
-    # The one record of the commit's tree (DESIGN §8 *One record per check
-    # and tree*): a check it holds, green when a gate, is read, whoever
-    # measured it and on whichever commit of that tree. The rest run, with
-    # every check recorded before the last of them, in one tree — a check
-    # may read what an earlier one built — and a red gate always runs
-    # here, since B* reruns it in the tree that found it red.
     tree = await _ci_tree(st, sha)
-    kept: dict[str, dict] = {}
-    for r in recs:
-        kept.update(_ci_remembered(st, tree, [r]) or {})
-    must = [i for i, r in enumerate(recs) if r["id"] not in kept
-            or (r.get("gate") and not kept[r["id"]]["passed"])]
-    run_recs = recs[:must[-1] + 1] if must else []
-    raw: dict[str, dict] = {r["id"]: kept[r["id"]]
-                            for r in recs[len(run_recs):]}
+    raw, run_recs = _ci_kept_split(st, tree, recs, where=sha[:12])
     final["read"] = {i: res.get("by") for i, res in raw.items()}
-    if raw:
-        log(f"  ci parity: {len(raw)} check(s) on {sha[:12]} read from "
-            "their kept measurement, not run again: " + ", ".join(
-                f"{i} ({by})" for i, by in final["read"].items()))
     # A tree of the run's measurement pool at `sha` (DESIGN §8 *Leerie's
     # measurement trees are keyed by what they hold, not by who asks*),
     # held through the checks and their B* confirm, which reruns them in it.
@@ -70401,9 +70408,10 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                 label: str) -> dict:
     """The repository's merge checks a repair round turned red (DESIGN §8 *A
     kept repair keeps the repository's merge checks green*): every gating
-    check and ratchet runs on the round's commit `post_sha` in a pristine
-    worktree of it (`ci-round`, a tree of the run's measurement pool,
-    `_ci_worktree`).
+    check and ratchet on the round's commit `post_sha`, read from the one
+    record of its tree as the final pass reads it (`_ci_kept_split`), the
+    rest measured in a pristine worktree of it (`ci-round`, a tree of the
+    run's measurement pool, `_ci_worktree`), made only when one must run.
     A gate red there is confirmed under B* against the round's
     start `pre_sha` (`_ci_confirm_red`): only one failing every rerun on
     the commit and passing every rerun on the start is the round's — red on
@@ -70416,9 +70424,10 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
     argv, cwd, rc?, located?, diagnostics?, thresholds?, lines[]}` —
     `lines` for a red gate what its run on the commit printed and its
     passing run on the start did not, and `located` whether any of them
-    names a file of the tree (`_ci_new_lines`). The commit's
-    measurement is kept for the next round and the final pass. `{}` when
-    no check gates or the round moved nothing."""
+    names a file of the tree (`_ci_new_lines`). What ran on the commit is
+    kept for the next round and the final pass; `read` names each check
+    read and its writer. `{}` when no check gates or the round moved
+    nothing."""
     recs = _ci_gating_recs(st)
     if not recs or not pre_sha or not post_sha or pre_sha == post_sha:
         return {}
@@ -70427,19 +70436,30 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                  "checks": [r["id"] for r in recs], "broke": [],
                  "pre_existing": [], "resource_affected": [],
                  "no_verdict": [], "budget_short_unsettled": []}
+    post_tree = await _ci_tree(st, post_sha)
+    raw, run_recs = _ci_kept_split(st, post_tree, recs, where=post_sha[:12])
+    out["read"] = {i: res.get("by") for i, res in raw.items()}
     # Trees of the run's measurement pool (DESIGN §8 *Leerie's measurement
     # trees are keyed by what they hold, not by who asks*): the round's
     # commit's, held through its checks, their B* confirm and the lines
     # read from it; the start's, for the ratchets, held while they run.
-    lease = await _ci_worktree(st, "ci-round", post_sha)
-    if lease is None:
+    lease = (await _ci_worktree(st, "ci-round", post_sha) if run_recs
+             else None)
+    if run_recs and lease is None:
         out["unmeasured"] = "no worktree of the round's commit"
         return out
-    wt = lease["path"]
+    wt = lease["path"] if lease is not None else None
     by_id = {r["id"]: r for r in recs}
     try:
-        prep = await _ci_prepare(wt, recs, st, caps, f"{label}-post")
-        raw = await _ci_measure(st, caps, wt, recs, label=f"{label}-post")
+        if wt is not None:
+            prep = await _ci_prepare(wt, run_recs, st, caps, f"{label}-post")
+            ran = await _ci_measure(st, caps, wt, run_recs,
+                                    label=f"{label}-post")
+            _ci_remember(st, post_tree, {_ci_result_id(r): ran[r["id"]]
+                                         for r in run_recs},
+                         f"repair {label}", prep)
+            raw.update(ran)
+        # Every red gate ran (`_ci_kept_split`), so `wt` holds it.
         red = [r["id"] for r in recs
                if r.get("gate") and not raw[r["id"]].get("passed")]
         if red:
@@ -70533,10 +70553,8 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                           f" {f['base']}% at the base)"
                                           for f in fired[:_CI_ERROR_LINES]]})
     finally:
-        _release_measurement_tree(lease)
-    _ci_remember(st, await _ci_tree(st, post_sha),
-                 {_ci_result_id(r): raw[r["id"]] for r in recs},
-                 f"repair {label}", prep)
+        if lease is not None:
+            _release_measurement_tree(lease)
     st.save()
     if out["broke"]:
         log(f"  {label}: {len(out['broke'])} merge check(s) the round turned "

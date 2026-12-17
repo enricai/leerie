@@ -28474,13 +28474,16 @@ the loop (05:47), red 3 of 3 against the base's 0 of 3, and the run
 shipped red and ended `unconverged`.
 
 **The rule.** After every acceptance-repair round and every re-drive group
-that commits and survives its own rules, the ratchet runs every gating
-check and ratchet on the round's commit, in a pristine worktree of it
-(`_ci_round_regressions`; kept and moved, §9 *The merge checks' trees are
-kept too*). It runs them in their recorded order, in one
-tree, as the final pass does: a check may read what an earlier one built.
-B\*'s reruns keep that order (§9 *A merge check's rerun sees what its
-measurement saw*).
+that commits and survives its own rules, the ratchet takes every gating
+check and ratchet on the round's commit (`_ci_round_regressions`) from the
+one record of its tree by the rule the final pass reads it with (*One
+record per check and tree*, below): a check the record holds, green when a
+gate, is read; the rest run in a pristine worktree of the commit (kept and
+moved, §9 *The merge checks' trees are kept too*), with every check
+recorded before the last of them, in their recorded order and in one tree,
+since a check may read what an earlier one built; a red gate always runs
+there. With nothing to run no worktree is made. B\*'s reruns keep that
+order (§9 *A merge check's rerun sees what its measurement saw*).
 A gate red there is confirmed by the final pass's B\* (interleaved reruns,
 same budget), against the round's start instead of the run's base. Only
 a gate that fails every rerun on the commit and passes every rerun on the
@@ -28697,8 +28700,9 @@ by the argv that ran 2026-12-16 (#1307).*
 record of that commit's tree (`ci_parity.measured[tree].results`, the
 tree object `<commit>^{tree}` names), under the check and the argv that ran,
 whichever path measured it, and each result names that path (`by`); every
-reader — the final pass, a round's start, the delivery re-drive, a required
-item whose command is the check's argv — takes it from there. A check kept
+reader — the final pass, a round's commit, a round's start, the delivery
+re-drive, a required item whose command is the check's argv — takes it from
+there. A check kept
 green on a commit is never
 run again there for its own verdict: only as set-up before a later check
 that must run, or, red, for B\*.
@@ -28760,7 +28764,11 @@ pass/fail, a diagnostic ratchet's diagnostics (or its strict run's record
 that it gave no measurement, §9 *A merge check's run that gives no measurement
 is no verdict*), a coverage ratchet's percentages — so an item's run of a gate's argv never stands in for the
 same check's ratchet half. The final pass reads every check whose result
-on the commit stands for it and, for a gate, passed. The rest run; and
+on the commit stands for it and, for a gate, passed, and so does a
+round's commit (`_ci_kept_split`, the one rule both share: #1339 found the
+round measuring again every check its commit's tree already held — 52
+measurements, 41 min over 81 recorded runs — while this section said it
+never would). The rest run; and
 since a check may read what an earlier one built and nothing but the
 recorded order says which (*A merge check's rerun sees what its
 measurement saw*), it measures, in one tree, every check in recorded order
