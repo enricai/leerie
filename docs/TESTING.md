@@ -3494,13 +3494,33 @@ flip test.
 runs, and what it starts from*: which step moved the branch is a fact about
 the commit. Real path on the `tests/test_redecided_defects_are_redriven.py`
 harness: `_run_final_conformance`, a first `_run_delivery_redrive` stopped
-right after round 1 is kept, then the resume's real `_run_delivery_redrive`,
+right after round 1 is kept, then the resume's real `_run_delivery_redrive`.
+Since #1314 the judgment of round 1's commit is its verdict's last step, so
+the stub that makes it judge nothing recognises any group in flight (drive or
+verdict), and the test asserts nothing is in flight at the stop: it is after
+the keep, never inside the verdict (#1329: keyed to `in_flight.drive` alone,
+the stop fell inside the verdict and the premise below failed),
 whose `start_sha` is round 1's commit. The re-decision of that commit records
 `moved_by` "the delivery re-drive" beside the `introduced_by` naming round 1.
 On origin/main it recorded "a step before the delivery re-drive". The unit
 cases added to `tests/test_defect_rollback_is_no_verdict.py::
 test_moved_by_names_the_step` cover a kept and a rolled-back group whose
 `post_sha` is the call's `start_sha`.
+
+### Both resumes of a re-drive group record its stop (#1329)
+
+`tests/test_redrive_verdict_hands_back.py::
+test_a_verdict_resumed_hands_back_to_a_fresh_session` pins DESIGN §6 *A
+delivery re-drive group whose drive is on record is continued* (both resumes
+record the same thing about the stop): a verdict a rate-limit pause cut off
+inside its judgment is finished on resume, and its hand-back goes to a fresh
+`delivery-redrive-r1-g0-cont1` session from the finish itself — the group's
+`continued` is `["rate_limit"]`, and the log has neither "finishing its
+verdict raised" nor a continuation of the drive. On origin/main the finish
+raised `KeyError: 'continued'` (only the continuation wrote it, and the
+hand-back dropped it), and the hand-back's record was continued as a second
+resume that recorded `["process_ended"]`. Mutations, each red: the hand-back
+dropping `continued`; the stop recorded by the continuation alone.
 
 ### A defect a kept fix wrote is handed with that fix (#980)
 
@@ -3674,10 +3694,11 @@ commit only; a repair breaking another case is shown that one, a case shown
 once never again; with the cap at 1 the second break is never shown; a
 hand-back cut off by a stop (broken or own-defect) is continued by a fresh
 `-cont1` session carrying the hand-back's note, kept with one hand-back on
-record and no conflict; a verdict stopped inside the judgment hands back on
-resume to a fresh session; an own-defect hand-back that moves nothing is
-judged once and its `fixed` answer is a conflict; the group in flight is
-named once among a defect's writers; and a run-test follow-up's licence
+record and no conflict; a verdict stopped inside the judgment is finished on
+resume and hands back, itself, to a fresh `-cont1` session (#1329, below);
+an own-defect hand-back that moves nothing is judged once and its `fixed`
+answer is a conflict; the group in flight is named once among a defect's
+writers; and a run-test follow-up's licence
 reaches a later commit's breach read (`_redrive_commit_breaches_at`
 `change`). `tests/scenarios/test_never_converging_breaking.py`'s
 `broke_repaired` runs the same rule end to end. Updated with it:

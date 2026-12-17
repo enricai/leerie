@@ -112045,7 +112045,8 @@ async def _redrive_hand_back(leerie_dir: Path, st: "State", caps: dict,
     gated and judged from the start. What this commit's verdict put on the
     group's entry describes no later one, so it goes; the commit's recorded
     steps stay, read if the worker leaves it where it is."""
-    kept = {*vrec["entry_keys"], "run_test_change", "own_defects"}
+    kept = {*vrec["entry_keys"], "run_test_change", "own_defects",
+            "continued"}
     for k in [k for k in ge if k not in kept]:
         ge.pop(k)
     ge.setdefault(hb["record"], []).append(hb["entry"])
@@ -112076,23 +112077,30 @@ def _redrive_continue_note(pre_sha: str) -> str:
             "commit your work.")
 
 
-def _redrive_resume_taken(rec: dict, flight: dict) -> None:
+def _redrive_resume_taken(rec: dict, flight: dict) -> str:
     """A resume of the group in flight from its record goes ahead (DESIGN §6
-    *A delivery re-drive group whose drive is on record is continued*):
-    after leerie's own account pause it counts toward nothing (`paused` is
-    popped); after any other stop it is the second session of the group's
-    count and of each key it was handed, in place of the redo — `resumes`
-    is raised, and each key draw's once is recorded used (`handed_refunds`)
-    without handing it back, so a rollback after it leaves the keys spent
-    (DESIGN §13). The caller saves."""
+    *A delivery re-drive group whose drive is on record is continued*),
+    finished or continued: what stopped it (the pause's reason, else
+    `process_ended`) joins the group entry's `continued`, which names the
+    sessions it starts, and is returned. After leerie's own account pause it
+    counts toward nothing (`paused` is popped); after any other stop it is
+    the second session of the group's count and of each key it was handed,
+    in place of the redo — `resumes` is raised, and each key draw's once is
+    recorded used (`handed_refunds`) without handing it back, so a rollback
+    after it leaves the keys spent (DESIGN §13). The caller saves."""
+    rd = flight.get("verdict") or flight["drive"]
+    ge = _redrive_group_entry(rec, int(rd["round"]), int(rd["group"]))
+    stop = str(flight.get("paused") or "process_ended")
+    ge["continued"] = [*(ge.get("continued") or []), stop]
     if flight.pop("paused", None):
-        return
+        return stop
     flight["resumes"] = int(flight.get("resumes") or 0) + 1
     used = rec.setdefault("handed_refunds", [])
     for c in flight.get("handed") or []:
         did = f"{c['key']}@{int(c['n'])}"
         if did not in used:
             used.append(did)
+    return stop
 
 
 async def _redrive_continue(leerie_dir: Path, st: "State", caps: dict,
@@ -112130,11 +112138,9 @@ async def _redrive_continue(leerie_dir: Path, st: "State", caps: dict,
             "commits — rolled back, not continued")
         return False
     ge = _redrive_group_entry(rec, rnd, gi)
-    stop = str(flight.get("paused") or "process_ended")
-    _redrive_resume_taken(rec, flight)
+    stop = _redrive_resume_taken(rec, flight)
     flight["charge"] = _redraw_round_charge(st, drive.get("charge_cells")
                                             or [])
-    ge["continued"] = [*(ge.get("continued") or []), stop]
     _repo_record(st.data)["delivery_redrive"] = rec
     st.save()
     label = drive["label"]

@@ -8858,6 +8858,18 @@ group is rolled back, and its count and keys stay spent. A pause is never
 the group's doing (§13 *An account pause is not charged*): a resume after
 one counts toward nothing, however often.
 
+Both resumes record the same thing about the stop, in the same place: the
+group's entry lists what stopped it before each resume that took it up, a
+finish as much as a continuation, and keeps that list through anything its
+verdict gives back, since it is the group's and not a commit's. A session a
+resume's group starts is named by that list. It used to be written by the
+continuation alone, so a finished verdict whose own-defect judgment gave its
+result back (*A round's worker sees the existing test cases its commit
+broke*) had no stop to name the worker's fresh session by: the finish raised,
+was logged as rolled back, and the record it had just written was continued
+as a second resume, counted twice and recorded as a process end after an
+account pause (#1329).
+
 The completeness re-drive inside a subtask's own attempt sets the status
 back to `in_progress` before it loops, so a resume re-runs the attempt and
 every gate after it. It is written ahead too, from the commit the re-drive
