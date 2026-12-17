@@ -919,23 +919,24 @@ def test_a_runner_whose_report_is_its_stdout_reports_in_its_verdict_run(
     assert got["kind"] == kind and got["source"] == cmd
 
 
-@pytest.mark.parametrize("script,inline", [
-    ({"test": "vitest run"}, True),
-    ({"test": "vitest run", "pretest": "tsc"}, False),
-    ({"test": "vitest run", "posttest": "x"}, False),
+@pytest.mark.parametrize("script", [
+    {"test": "vitest run"},
+    {"test": "vitest run", "pretest": "tsc"},
+    {"test": "vitest run", "posttest": "x"},
 ])
-def test_a_script_call_keeps_its_hooks(leerie, tmp_path, monkeypatch, script,
-                                       inline):
-    """The body runs where the report is asked for: a `pretest` hook would
-    be skipped, so that verdict's run stays as written."""
+def test_a_script_call_keeps_its_hooks(leerie, tmp_path, monkeypatch, script):
+    """The request is given to the call, never to its body run in the call's
+    place, so the manager runs a `pretest`/`posttest` hook itself and the
+    verdict's run still gives the report (DESIGN §9 *Which failures are
+    new*, #1321)."""
     import json
     (tmp_path / "package.json").write_text(json.dumps({"scripts": script}))
     monkeypatch.setattr(leerie, "_measure_dir", lambda st, tree: tmp_path / "m")
     got = leerie._axis_report_request(None, str(tmp_path), "pnpm run test",
                                       "l")
-    assert (got is not None) is inline
-    if inline:
-        assert got["source"] == "vitest run"
-        assert "--outputFile.json=" in got["run_cmd"]
-        assert (tmp_path / "node_modules" / ".bin").as_posix() in \
-            got["env"]["PATH"]
+    assert got is not None
+    assert got["source"] == "pnpm run test"
+    assert got["run_cmd"] == (
+        "pnpm run test --reporter=default --reporter=json "
+        f"--outputFile.json={got['report']}")
+    assert got["env"] is None and got["runner"] == "vitest"

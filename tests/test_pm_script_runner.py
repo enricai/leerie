@@ -10,14 +10,15 @@ execution route never ran.
 
 The end-to-end tests use a stand-in `vitest` in the tree's
 `node_modules/.bin` that writes the jest-compatible JSON report vitest
-writes, so the whole path — resolution, report request, PATH, report
-parsing — runs for real.
+writes, run through the real `npm` (which puts `node_modules/.bin` on PATH
+itself), so the whole path — resolution, the request given to the call,
+report parsing — runs for real.
 """
 from __future__ import annotations
 
 import asyncio
 import json
-import os
+import shutil
 import stat
 from pathlib import Path
 
@@ -55,8 +56,14 @@ def _tree(tmp_path: Path, scripts: dict | None = None) -> Path:
     ("bun run test", "vitest run"),
     ("npm run test -- --bail", "vitest run --bail"),
     ("pnpm run test --bail", "vitest run --bail"),
+    # Only npm drops the `--`: pnpm and yarn 2+ pass it on to the script,
+    # and yarn 1 and bun are read as they do (a request then refused,
+    # never misplaced).
+    ("pnpm run test -- --bail", "vitest run -- --bail"),
+    ("yarn test -- --bail", "vitest run -- --bail"),
+    ("bun run test -- --bail", "vitest run -- --bail"),
     # A script calling a script resolves too, arguments carried down.
-    ("pnpm run test:unit", "vitest run --project unit"),
+    ("pnpm run test:unit", "vitest run -- --project unit"),
     ("pnpm run test:all", "eslint . && vitest run"),
 ])
 def test_a_script_call_resolves_to_its_body(leerie, tmp_path, cmd, want):
@@ -82,18 +89,20 @@ def test_the_replay_command_now_names_vitest(leerie, tmp_path):
     tree = _tree(tmp_path)
     assert leerie._acceptance_runner(
         "pnpm run test", leerie._RUNNER_REPORTS) is None
-    cmd, env = leerie._runner_command("pnpm run test", tree,
-                                      leerie._RUNNER_REPORTS)
-    assert cmd == "vitest run"
-    assert env["PATH"].split(os.pathsep)[0] == str(
-        tree / "node_modules" / ".bin")
-    spec = leerie._acceptance_report_spec(cmd, tmp_path / "r.json")
-    assert spec is not None and spec[2] == "jest-json"
-    assert "--reporter=json" in spec[0]
-    # A command that names its runner is left exactly as written.
-    assert leerie._runner_command("pnpm vitest run", tree,
-                                  leerie._RUNNER_REPORTS) == (
-        "pnpm vitest run", None)
+    assert leerie._reached_runner("pnpm run test", tree,
+                                  leerie._RUNNER_REPORTS) == "vitest"
+    rep = tmp_path / "r.json"
+    spec = leerie._acceptance_report_spec("pnpm run test", rep, tree=tree)
+    # The call runs as written, the request given to it (DESIGN §9 *Which
+    # failures are new*), never its body in its place.
+    assert spec == ("pnpm run test --reporter=default --reporter=json "
+                    f"--outputFile.json={rep}", None, "jest-json")
+    # A command that names its runner is left as written, the request after
+    # it.
+    assert leerie._acceptance_report_spec(
+        "pnpm vitest run", rep, tree=tree)[0] == (
+        "pnpm vitest run --reporter=default --reporter=json "
+        f"--outputFile.json={rep}")
 
 
 FAKE_VITEST = VITEST_CLI + r'''
@@ -127,13 +136,18 @@ def _state(leerie, tmp_path, tree):
     return st
 
 
+# The end-to-end runs go through the real manager, as the run does.
+needs_npm = pytest.mark.skipif(shutil.which("npm") is None,
+                               reason="npm is not installed")
+
 WANT = "src/password.test.ts :: every sample has a special other than - or _"
 
 
 @needs_landlock
 @skip_without_landlock
+@needs_npm
 def test_the_axis_ids_are_captured_through_the_script(leerie, tmp_path):
-    """`_attach_failing_ids` on a red `pnpm run test` axis — the call that
+    """`_attach_failing_ids` on a red package-script axis (`npm run test` here) — the call that
     left `baseline_failing_ids` null in all three replay passes."""
     tree = _tree(tmp_path, {"test": "vitest run"})
     _with_fake_vitest(tree)
@@ -141,7 +155,7 @@ def test_the_axis_ids_are_captured_through_the_script(leerie, tmp_path):
     res = {"ran": True, "measured": True, "passed": False,
            "summary": "1 failed"}
     ok = asyncio.run(leerie._attach_failing_ids(
-        res, str(tree), "pnpm run test", st, dict(leerie.DEFAULT_CAPS),
+        res, str(tree), "npm run test", st, dict(leerie.DEFAULT_CAPS),
         log_path=st.run_dir / "logs" / "t.log", label="base-baseline",
         timeout=600))
     assert ok is True
@@ -151,13 +165,15 @@ def test_the_axis_ids_are_captured_through_the_script(leerie, tmp_path):
 
 @needs_landlock
 @skip_without_landlock
+@needs_npm
 def test_a_nested_script_serial_capture_reaches_the_runner(leerie, tmp_path):
-    tree = _tree(tmp_path, {"test": "pnpm run test:inner",
+    # npm passes the script's words on only after its own `--`.
+    tree = _tree(tmp_path, {"test": "npm run test:inner --",
                             "test:inner": "vitest run"})
     _with_fake_vitest(tree)
     st = _state(leerie, tmp_path, tree)
     got = asyncio.run(leerie._capture_failing_test_ids(
-        str(tree), "pnpm run test", st, dict(leerie.DEFAULT_CAPS),
+        str(tree), "npm run test", st, dict(leerie.DEFAULT_CAPS),
         label="t", log_path=st.run_dir / "logs" / "t.log", timeout=60,
         serial=True))
     assert got is not None and got["kind"] == "jest-json"
@@ -167,6 +183,7 @@ def test_a_nested_script_serial_capture_reaches_the_runner(leerie, tmp_path):
 
 @needs_landlock
 @skip_without_landlock
+@needs_npm
 def test_a_held_out_set_file_run_through_a_script_gets_its_cases(leerie,
                                                                  tmp_path):
     """The held-out runs go through the same resolution: a scoped template
@@ -176,7 +193,7 @@ def test_a_held_out_set_file_run_through_a_script_gets_its_cases(leerie,
     _with_fake_vitest(tree)
     (tree / ".leerie").mkdir()
     (tree / ".leerie" / "config.toml").write_text(
-        'test_scoped = "pnpm run test -- {test_files}"\n')
+        'test_scoped = "npm run test -- {test_files}"\n')
     (tree / "src").mkdir()
     (tree / "src" / "password.test.ts").write_text("// placed set file\n")
     st = _state(leerie, tmp_path, tree)

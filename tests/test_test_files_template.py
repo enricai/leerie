@@ -272,8 +272,11 @@ def test_the_tree_the_command_runs_in_decides_the_colliders(leerie,
 @pytest.mark.parametrize("template,colliding,expect", [
     # The operator's `related` form resolves paths, never filters them.
     ("npx vitest related --run {test_files}", True, "as_is"),
-    # Through a package script vitest still filters, but leerie cannot put
-    # flags on vitest's own arguments: no command rather than a wider one.
+    # Through a package script the exclusions are given to the call, in
+    # the form its manager forwards (DESIGN §9 *Which failures are new*).
+    ("npm run test -- {test_files}", True, "excluded"),
+    # pnpm passes the `--` on, so words after it are vitest's operands, not
+    # its options: no command rather than a wider one.
     ("pnpm run test -- {test_files}", True, None),
     ("pnpm run test -- {test_files}", False, "as_is"),
     # A wrapper that execs the runner still receives the flags last.

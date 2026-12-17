@@ -138,7 +138,7 @@ def test_a_held_out_run_end_to_end_reads_its_report_through_the_descriptor(
     monkeypatch.setattr(leerie, "_acceptance_cmd", _bash_cmd)
     captured = {}
 
-    def spec(cmd, report, files, base_env=None):
+    def spec(cmd, report, files, base_env=None, tree=None):
         captured["report"] = report
         return (cmd, {**(base_env or os.environ),
                       "LEERIE_REPORT": str(report)}, "probe")

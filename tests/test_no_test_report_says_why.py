@@ -3,8 +3,10 @@ it (DESIGN §8, #1316).
 
 The observed shape: the test command was a package script behind a wrapper, a
 `pretest` hook beside it, so no run gave a per-test report, nothing was ever
-carried, and every round ran the whole suite with no line saying why. The
-end-to-end tests run the real `_measure_axes` over real git and a real
+carried, and every round ran the whole suite with no line saying why. That
+shape is now asked through the call (#1321,
+`tests/test_report_request_through_pm_call.py`); the end-to-end cases here use
+a wrapper whose words name no runner. The end-to-end tests run the real `_measure_axes` over real git and a real
 command; nothing is stubbed but the host's load reading.
 """
 from __future__ import annotations
@@ -34,13 +36,13 @@ REASONS = [
     ("make test", "no_runner"),
     ("pnpm run other", "no_runner"),
     ("./w.sh pnpm run other", "no_runner"),
-    ("./w.sh pnpm run test", "wrapped_script"),
-    ("./w.sh --db x pnpm run hooked", "wrapped_script"),
-    ("CI=1 npm test", "wrapped_script"),
-    ("cd web && pnpm test", "wrapped_script"),
-    ("pnpm run hooked", "script_hook"),
-    ("npm run outer", "script_hook"),
-    ("tsc && pnpm test", "script_in_list"),
+    # Another `package.json` would be the one read.
+    ("cd web && pnpm test", "no_runner"),
+    # pnpm passes the `--` on: the request would be the runner's operands.
+    ("pnpm run test -- src/a.test.ts", "flags_unplaced"),
+    # `outer` calls `npm run hooked` with no `--`: npm keeps option words as
+    # its own, so the request would never reach the runner.
+    ("npm run outer", "flags_unplaced"),
     ("docker run img vitest run", "runner_in_container"),
     ("vitest run | tee out", "flags_unplaced"),
     ("go test ./... && echo done", "flags_unplaced"),
@@ -55,11 +57,14 @@ def test_each_refused_request_names_the_fact(leerie, tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("cmd", [
     "vitest run", "./w.sh vitest run", "pnpm test", "pnpm lint && pnpm test",
-    "pytest -q", "go test ./..."])
+    "pytest -q", "go test ./...", "./w.sh pnpm run test",
+    "./w.sh --db x pnpm run hooked", "CI=1 npm test", "pnpm run hooked",
+    "tsc && pnpm test", "npm run test -- src/a.test.ts"])
 def test_a_request_that_can_be_placed_has_no_reason(leerie, tmp_path,
                                                     monkeypatch, cmd):
     """One word's difference from a refused one: the reason is the fact's,
-    never the presence of a wrapper or of a script."""
+    never the presence of a wrapper, a hook or a script (DESIGN §9 *Which
+    failures are new*: the request goes through the call)."""
     assert _why(leerie, tmp_path, monkeypatch, cmd) is None
 
 
@@ -80,20 +85,18 @@ def test_every_reason_is_one_some_run_gives(leerie):
 
 # --- End to end -------------------------------------------------------------
 
-WRAPPED = "./w.sh pnpm run test"
+WRAPPED = "./w.sh"
 
 
 class Wrapped(Run):
-    """The repository's test command is a package script behind a wrapper;
-    the wrapper runs the same pytest and exits as it does."""
+    """The repository's test command is a wrapper whose words name no
+    runner; it runs the same pytest and exits as it does."""
 
     command = WRAPPED
 
     def __init__(self, leerie, tmp_path, monkeypatch):
         super().__init__(leerie, tmp_path, monkeypatch)
-        self.commit(w_DOT_sh=f"#!/bin/sh\nexec {CMD}\n",
-                    package_DOT_json=json.dumps({"scripts": {
-                        "test": "pytest -q tests", "pretest": "make db"}}))
+        self.commit(w_DOT_sh=f"#!/bin/sh\nexec {CMD}\n")
         (self.staging / "w.sh").chmod(0o755)
         self.commit()
 
@@ -120,7 +123,7 @@ def test_a_command_with_no_report_is_said_once_and_every_run_counted(
     assert first["passed"] is True, first
     out = _said(capsys)
     assert len(out) == 2, out
-    assert f"`{WRAPPED}` gives no per-test report (wrapped_script)" in out[0]
+    assert f"`{WRAPPED}` gives no per-test report (no_runner)" in out[0]
     assert "WARNING" in out[0] and ".leerie/config.toml" in out[0]
     assert "no earlier run left a per-test result" in out[1]
 
@@ -134,7 +137,7 @@ def test_a_command_with_no_report_is_said_once_and_every_run_counted(
     [entry] = run.st.data["no_test_report"]
     assert entry == {
         "repo": leerie._repo_alias(), "axis": "tests", "command": WRAPPED,
-        "reason": "wrapped_script", "runs": 2,
+        "reason": "no_runner", "runs": 2,
         "seconds": pytest.approx(first["duration_sec"]
                                  + second["duration_sec"], abs=0.01)}
     assert entry["seconds"] > 0
@@ -159,7 +162,7 @@ def test_the_reason_is_said_before_the_run_it_is_about(
                 "unmeasured_reason": "timed_out"}
     monkeypatch.setattr(leerie, "_measure_blt", stopped)
     run.measure()
-    assert [e["reason"] for e in seen[0]] == ["wrapped_script"]
+    assert [e["reason"] for e in seen[0]] == ["no_runner"]
     assert run.st.data["no_test_report"][0]["runs"] == 0
 
 

@@ -156,14 +156,21 @@ def test_a_runner_config_alone_decides_nothing(leerie, tmp_path):
         None, "no_scoped_runner:make")
 
 
-def test_the_axis_report_shares_the_hook_rule(leerie, tmp_path):
-    """`_axis_report_request` runs a script's body only when no script the
-    call reaches has a hook — the same rule, including a nested script's."""
+def test_the_hook_is_the_templates_concern_never_the_reports(leerie,
+                                                             tmp_path):
+    """A template replaces the call by its body, so a hook any script the
+    call reaches has (a nested script's included) leaves no template; the
+    axis's report request goes through the call, whose manager runs the
+    hook, so the same hook is no reason to give the report up (DESIGN §9
+    *Which failures are new*, #1321)."""
     root = _repo(tmp_path, "npm test",
-                 {"test": "npm run unit", "unit": "jest", "preunit": "x"})
-    assert leerie._pm_script_body("npm test", root) is None
-    assert leerie._axis_report_request(_st(root), str(root), "npm test",
-                                       "t") is None
+                 {"test": "npm run unit --", "unit": "jest", "preunit": "x"})
+    assert leerie._pm_script_body("npm test", root) == (None, True)
+    assert leerie._inferred_scoped_test_template(root)[0] is None
+    got = leerie._axis_report_request(_st(root), str(root), "npm test", "t")
+    assert got is not None
+    assert got["run_cmd"] == (
+        f"npm test -- --json --outputFile={got['report']}")
     clean = _repo(tmp_path / "c", "npm test",
                   {"test": "npm run unit", "unit": "jest"})
-    assert leerie._pm_script_body("npm test", clean) == "jest"
+    assert leerie._pm_script_body("npm test", clean) == ("jest", False)

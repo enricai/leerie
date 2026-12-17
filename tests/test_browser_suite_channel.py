@@ -356,16 +356,19 @@ def test_a_suite_with_a_passing_case_here_is_offered(leerie, tmp_path,
     bs = ci["browser_suite"]
     assert bs["viable"] is True
     assert bs["base"]["passed"] == 1 and bs["base"]["failed"] == 1
-    # Its prerequisites ran first, in the base checkout; the suite ran as
-    # its runner, with its report requested, its CI environment, and the
-    # database it requires.
+    # Its prerequisites ran first, in the base checkout; the suite's own
+    # call ran as written, its runner's report requested through it (DESIGN
+    # §9 *Which failures are new*), its CI environment, and the database it
+    # requires.
     assert seen["prep"] == (wt, [[{"argv": ["pnpm", "run", "db:generate"],
                                    "cwd": "."}]])
     assert seen["argv"][:2] == ["bash", "-c"]
     assert shlex.split(seen["argv"][2]) == [
-        "playwright", "test", "--project=chromium", "--reporter=json"]
+        "pnpm", "run", "test:e2e", "--project=chromium", "--reporter=json"]
     assert seen["env"]["K"] == "v" and seen["env"]["CI"] == "true"
-    assert seen["env"]["PATH"].startswith(str(wt / "node_modules" / ".bin"))
+    # The manager puts its own `node_modules/.bin` on PATH: leerie adds none.
+    assert not seen["env"].get("PATH", "").startswith(
+        str(wt / "node_modules" / ".bin"))
     assert "database" in seen["requires"]
 
 
@@ -436,8 +439,9 @@ def test_a_probe_runs_through_the_suites_command_and_environment(
         str(tree), "unused", st, {}, label="probe", log_path=tmp_path / "l",
         timeout=60, serial=True, files=["e2e/nav.spec.ts"], suite=suite))
     joined = " ".join(seen["argv"])
-    assert "playwright test --project=chromium e2e/nav.spec.ts" in joined
-    assert "--workers=1" in joined and "--reporter=json" in joined
+    # The suite's call as written, the serial and report flags given to it.
+    assert ("pnpm run test:e2e --project=chromium e2e/nav.spec.ts "
+            "--workers=1 --reporter=json") in joined
     assert seen["env"]["SECRET_KEY"] == "a b"
     assert "e2e/nav.spec.ts :: header fits" in got["ids"]
 
