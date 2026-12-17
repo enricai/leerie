@@ -12139,14 +12139,19 @@ value over six shapes of run.
 measured whole once*, #1315) extends that `Run`. Its proof that a carried result
 can be wrong uses no contrived dependency: the test command also runs doctests,
 so a product file holds a test that no import reaches and no list of test files
-names. A change breaking that file's own doctest is carried as passed, and a new
-module's failing doctest is in no list though every listed file ran on the tree;
-the whole run finds each. The rest pin that the whole run happens once, that a
+names. A change adding a failing doctest to a product file no run has reported
+yet reaches only its importers, and a new module's failing doctest is in no list
+though every listed file ran on the tree; the whole run finds each. Once the
+runner has reported a file, a change breaking its doctest is found by the
+narrowed run itself (DESIGN §8 *A file the runner reports results for is a test
+case*, #1322), which runs the whole command, so the whole ask after it runs
+nothing: a test whose premise was that carried shape went red on `main` when
+#1322 closed it (#1332). The rest pin that the whole run happens once, that a
 tree already whole runs nothing, that one with no verdict leaves the tree
 unmeasured and the run `unconverged`, that a failure confirmed on the tree
 stands, and that a forbidden command runs all of its replacement. The last test
-drives the real `_run_phases`, its re-drive committing the broken doctest.
-On origin/main all 8 fail: that one by assertion (the run ends `done`), the
+drives the real `_run_phases`, its re-drive adding the failing doctest.
+As #1315 landed, on origin/main all 8 fail: that one by assertion (the run ends `done`), the
 other 7 because the `whole` argument does not exist there. With a carried memo
 entry served to a `whole` ask, or the carried selection still taken, 6 fail;
 with the stamp kept after a run that gave no verdict, 1; with a confirmed

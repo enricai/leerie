@@ -22961,7 +22961,13 @@ measured wrong on a real runner:
 - *What a change reaches.* A product file that holds its own test (a doctest;
   any in-source test) was changed so that test fails. Only the tests importing
   the file ran again; the file's own passed result was carried, and the
-  outcome read "no existing test newly fails".
+  outcome read "no existing test newly fails". A file the runner has already
+  reported results for is now a test case of the reach (*A file the runner
+  reports results for is a test case, whatever its name*, #1322), so that
+  shape is caught by a round's own run. The inference still misses a file whose
+  own test no run has reported yet: a change that adds the first in-source
+  test to a file not named as a test reaches only that file's importers, and
+  the new test runs nowhere but in the whole run.
 - *Which files the command runs.* Without a scoped replacement, the list
   comes from what earlier runs reported and from new files that look like
   tests. A new module with a failing in-source test was in no list, so it

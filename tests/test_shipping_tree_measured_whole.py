@@ -21,6 +21,10 @@ DOCTEST = "python3 -m pytest -q -p no:cacheprovider --doctest-modules"
 ALL = {"tests/test_hub_a.py", "tests/test_hub_b.py", "tests/test_leaf.py"}
 
 
+# `leaf.py` with no test of its own: the runner reports no result for it.
+NO_DOCTEST = "L = 1\n\n\ndef f():\n    return 1\n"
+
+
 def _with_doctest(returns: int) -> str:
     """A module whose own doctest passes only when it returns 1."""
     return ('L = 1\n\n\ndef f():\n    """\n    >>> f()\n    1\n    """\n'
@@ -97,11 +101,12 @@ def test_a_tree_already_measured_whole_is_not_run_again(run):
     assert run.runs == []
 
 
-def test_a_broken_test_carried_as_passed_does_not_ship_unseen(doctests):
-    """The change breaks the changed file's own test; only what imports the
-    file is run again, and its own result is carried."""
+def test_a_test_added_to_an_unreported_file_does_not_ship_unseen(doctests):
+    """The change adds a failing test to a product file no run has reported:
+    nothing knows it is a test case, so only what imports the file is run
+    again and the outcome rests on carried results."""
     run = doctests
-    run.commit(leaf_DOT_py=_with_doctest(1))
+    run.commit(leaf_DOT_py=NO_DOCTEST)
     assert run.measure()["passed"] is True
     run.commit(leaf_DOT_py=_with_doctest(2))
     assert _refresh(run, whole=False)["new"] == []
@@ -111,6 +116,25 @@ def test_a_broken_test_carried_as_passed_does_not_ship_unseen(doctests):
     assert _new_files(diff) == ["leaf.py"]
     assert run.leerie._test_outcome_verdict(
         run.st, _tree(run))["verdict"] == "unmet"
+
+
+def test_a_reported_files_own_broken_test_is_found_before_the_whole_ask(
+        doctests):
+    """Once the runner has reported a product file, a change breaking its own
+    test reaches it (#1322): the narrowed run finds it, running the whole
+    command, and the whole ask after it runs nothing and says the same."""
+    run = doctests
+    run.commit(leaf_DOT_py=_with_doctest(1))
+    assert run.measure()["passed"] is True
+    run.commit(leaf_DOT_py=_with_doctest(2))
+    run.runs.clear()
+    found = _refresh(run, whole=False)
+    assert found["new"] == ["leaf.py :: leaf.leaf.f"]
+    assert found["tree_sha"] == _tree(run)
+    assert run.ran_whole(run.runs[0]), run.runs
+    run.runs.clear()
+    assert _refresh(run, whole=True) == found
+    assert run.runs == []
 
 
 def test_every_listed_file_run_on_the_tree_is_not_the_whole_command(doctests):
@@ -179,10 +203,11 @@ def test_a_forbidden_command_runs_its_whole_replacement(
 
 def test_the_run_takes_it_after_the_redrive_and_before_the_outcome(
         doctests, monkeypatch):
-    """The real `_run_phases`: the re-drive's last commit breaks a test its
-    own measurement carries, and the outcome is decided on the whole run."""
+    """The real `_run_phases`: the re-drive's last commit adds a failing test
+    its own measurement cannot reach, and the outcome is decided on the whole
+    run."""
     run, L, st = doctests, doctests.leerie, doctests.st
-    run.commit(leaf_DOT_py=_with_doctest(1))
+    run.commit(leaf_DOT_py=NO_DOCTEST)
     run.measure()
     seen: dict = {}
 
