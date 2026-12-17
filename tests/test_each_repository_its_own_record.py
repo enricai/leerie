@@ -370,7 +370,7 @@ def test_a_strict_respelling_is_held_to_its_own_repository(
     monkeypatch.setattr(leerie, "claude_p", fake)
     monkeypatch.setattr(leerie, "_judge_checkout", checkout)
     with leerie._bound_repo("alpha"):
-        new, probs = asyncio.run(leerie._ci_respell_strict(
+        new, _prints_all, probs = asyncio.run(leerie._ci_respell_strict(
             ws, _caps(leerie), {}, {}, tree, "a" * 40, rec,
             {"rc": 127, "log": ""}, tree))
     assert (new, probs) == (["ruff", "check", "--strict-from-alpha"], [])

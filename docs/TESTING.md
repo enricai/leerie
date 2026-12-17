@@ -16187,6 +16187,42 @@ the deleted-script run decides `done`. With each part undone alone: the
 baseline's drop, 1 fails; `_ci_measure`'s, 3; the final pass's, 2; the
 shipping-tree reason, 1; the round's, 1.
 
+## A check's diagnostics are read only from a run that prints all of them (#1337)
+
+`tests/test_ci_partial_diagnostics_no_verdict.py` (DESIGN §9 *A check's
+diagnostics are read only from a run that prints all of them*) drives the
+real `_capture_ci_parity_baseline` and `_run_ci_parity_final` with
+`tests/test_ci_parity.py`'s fixture (only `claude_p`, the broker cgroup and
+the host-pressure gate stubbed) on a toy linter that, like real ones, prints
+two of what it finds — which two turns on `LINT_DRAW` — and a count of the
+rest; `--all` lifts the limit. Pinned: a strict form typed as printing part
+of its set (`strict_prints_all: false`), red at the baseline, is dropped
+alone (`strict_unmeasured`), never a ratchet, and three draws of the final
+tree give one verdict, none red
+(`test_a_capped_strict_form_gives_the_same_verdict_on_every_draw`); the form
+with `--all`, typed complete, ratchets on the whole base set and catches, on
+every draw, a new warning the capped print never shows
+(`test_a_complete_strict_form_catches_a_diagnostic_the_cap_would_hide`); a
+red gate whose form prints part of its set is red with no located
+diagnostics (`test_a_red_gate_that_prints_part_of_its_set_names_no_location`)
+and one that prints all keeps all 25, never a first 20
+(`test_a_red_gate_keeps_every_diagnostic_it_printed`); the final conformer's
+list stops at `_CI_DIAG_LIMIT` and says how many it left out
+(`test_a_worker_is_shown_a_bounded_list_that_says_it_is_bounded`); a
+re-drive note shows a group every diagnostic `_redrive_ci_record_handed`
+records as handed
+(`test_a_group_is_shown_every_diagnostic_it_is_recorded_as_handed`); and
+`_ci_diagnostics_unread`'s value for each form (five cases). On origin/main
+10 of the 11 fail; the one that passes is the complete form's catch, which
+main already made. A probe on main measured one final tree on three draws as
+`[]`, `new_diagnostics` (w2, w3) and `new_diagnostics` (w4, w5). With each
+part undone alone: `_ci_diagnostics_unread` always None, 5 fail; the red
+gate's record cut back to 20, 1; the re-drive note cut back to 20, 1. On the
+recorded base of the run that showed the defect, the strict form read 8 of
+28 diagnostic keys (21 of 103 diagnostics, "Diagnostics not shown: 82") on
+each of three runs, and with the tool's own flag that lifts its limit all 28
+(103), the same on both runs.
+
 ## A strict form runs where its plain check runs (#931)
 
 `tests/test_ci_strict_launch_context.py` (DESIGN §9 *A strict form runs

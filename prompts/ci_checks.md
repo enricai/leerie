@@ -113,7 +113,19 @@ Each entry:
   tool through the runner's own exec verb. Never a bare tool name that only
   the runner resolves: outside the runner it is not found and measures
   nothing. Only add flags — every other token must come from the CI file or the manifest that
-  resolves it, and the flag must not write files.
+  resolves it, and the flag must not write files. When the tool stops
+  printing diagnostics after a limit (it prints the first N and only a count
+  of the rest), also add its documented flag that removes that limit: the
+  strict form's diagnostics are compared base to final, so every one it
+  finds must be printed.
+- `prints_all`: true when `argv`, exactly as written, prints every
+  diagnostic it finds; false when the tool it runs stops printing after a
+  limit (by default or through a flag or config the call uses). Decide from
+  the tool's documentation and the repository's config for it, not from
+  its name.
+- `strict_prints_all`: the same for `strict_argv`, exactly as written;
+  false when `strict_argv` is `[]`, or when the tool limits what it prints
+  and has no flag that removes the limit.
 - `source`: `{file, job, step}` — the repo-relative path of the CI file or
   hook that runs the command (never a manifest that resolves it) and the job
   and step names. The orchestrator checks that every `argv`,

@@ -70,6 +70,7 @@ def _world(leerie, tmp_path, monkeypatch, *, todo: bool = False) -> World:
         "baseline_done": True, "base_sha": w.base,
         "checks": [{"id": "lint", "kind": "lint", "cwd": ".", "env": [],
                     "prerequisites": [], "requires": [], "strict_argv": [],
+                    "prints_all": True,
                     "argv": [sys.executable, str(script)], "selected": True,
                     "gate": "plain", "base": {"rc": 0}}]}
     w.st.save()
