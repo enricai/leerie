@@ -109,7 +109,6 @@ EXEMPT = {
     "_run_confined_capture": "the captured-launch primitive; callers are "
                              "checked",
     "_invoke": "spawns the `claude -p` worker argv `claude_p` builds",
-    "_worktree_add_detached": "a `git worktree add` argv",
     "_out": "`_snapshot_repo_state`'s git helper (literal git args)",
     "_network_reach": "leerie's own probe script under sys.executable",
     "_repo_mentions": "a `git grep` argv",

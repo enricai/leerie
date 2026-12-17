@@ -91,7 +91,9 @@ def test_the_add_waits_for_the_repository_lock(leerie, tmp_path):
 
 def test_every_worktree_add_goes_through_the_locked_helper(leerie):
     """Structural, paired with the behavioural test above: no function but
-    `_worktree_add_detached` builds a `worktree add` argv."""
+    `_worktree_add_detached` builds a `worktree add` argv, which it hands to
+    `_worktree_registry_git` (every registry change under the lock;
+    #1334)."""
     tree = ast.parse(inspect.getsource(leerie))
     owners = set()
     for f in ast.walk(tree):
@@ -104,9 +106,10 @@ def test_every_worktree_add_goes_through_the_locked_helper(leerie):
                 if any(words[i:i + 2] == ["worktree", "add"]
                        for i in range(len(words))):
                     owners.add(f.name)
-            elif isinstance(n, ast.Call) and any(
+            elif isinstance(n, ast.Call) and (any(
                     isinstance(a, ast.Constant) and a.value == "worktree"
-                    for a in n.args) and any(
+                    for a in n.args) or getattr(n.func, "id", "")
+                    == "_worktree_registry_git") and any(
                     isinstance(a, ast.Constant) and a.value == "add"
                     for a in n.args):
                 owners.add(f.name)
@@ -161,7 +164,6 @@ def test_a_cancelled_tree_is_removed_after_its_add_not_before(
                        "--path-format=absolute", "--git-common-dir").strip())
     fd = os.open(str(common / "leerie-worktree.lock"),
                  os.O_WRONLY | os.O_CREAT, 0o644)
-    fcntl.flock(fd, fcntl.LOCK_EX)
     head = _git(st.repo_root, "rev-parse", "HEAD").strip()
     wt = leerie._helper_worktree_path(st, "acceptance-1-view")
     started = threading.Event()
@@ -170,6 +172,10 @@ def test_a_cancelled_tree_is_removed_after_its_add_not_before(
     made: list[int] = []
 
     def add(*a, **k):
+        # Taken here, not before: the tree's clean-slate removal ahead of
+        # the add waits on the same lock (#1334), so a lock held from the
+        # start would stop the removal, never the add.
+        fcntl.flock(fd, fcntl.LOCK_EX)
         started.set()
         r = real_add(*a, **k)
         made.append(r.returncode)

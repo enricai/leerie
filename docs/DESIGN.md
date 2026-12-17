@@ -9631,11 +9631,11 @@ pool tree stopped the run; of the evaluation tree, it left the held-out
 sets with no evidence). Removed the other way round, git drops the
 registration of a directory that is gone without reading anything of it,
 whatever the tree held. Every removal of one tree of a run's repository
-goes through that one order. The removals that sweep a run's trees — a
-subtask tree's reset and prune, the abnormal-exit cleanup, `cleanup.sh` —
-remove the registration first but then prune the run's own stale
-registrations (scoped, as above), and `new-worktree.sh` prunes them before
-it makes a tree; either reaches the same end.
+goes through that one order — a subtask tree's reset and prune included.
+`cleanup.sh`, which sweeps every tree of the run at once, removes the
+directories and then lets its scoped prune drop the registrations of
+directories that are gone; the abnormal-exit cleanup removes each
+registration under the lock (below) and then prunes the same way.
 
 **Ignores are per checkout.** A file is part of that shared state too:
 `info/exclude` lives in the common dir, so `git rev-parse --git-path
@@ -9669,11 +9669,23 @@ run deaths across 4 chains. Four rules close it:
 
 - **Every in-container prune names its own run directory.** A stale entry of
   another run is that run's to clean (on resume) or the reaper's (below).
-- **One repository-wide lock.** Every script that adds a worktree
-  (`setup-run.sh`, `new-worktree.sh`, `planning-worktree.sh`), `cleanup.sh`'s
-  prune and the Python prune take an exclusive advisory lock on
-  `<git-common-dir>/leerie-worktree.lock` around the prune → orphan check →
-  add sequence. The per-run lock it replaces serialised one run's siblings
+- **One repository-wide lock, held by every change to the registry.** git
+  does not serialise its own worktree verbs: `worktree add` and `worktree
+  remove` each walk every entry of `<git-common-dir>/worktrees/`, and an
+  entry another verb deletes mid-walk is fatal to the walker. So every git
+  command that changes the registry — an add, a removal, a prune — holds an
+  exclusive advisory lock on `<git-common-dir>/leerie-worktree.lock` for the
+  command: the scripts that add a worktree (`setup-run.sh`,
+  `new-worktree.sh`, `planning-worktree.sh`) around their prune → orphan
+  check → add sequence, `cleanup.sh` around its prune, and every Python add,
+  removal and prune through one function. A removal was the verb left out:
+  a measurement pool tree's removal beside the whole-PR review's checkout
+  (§14 *A step waits only for what it reads*) killed the review's add with
+  `fatal: Invalid path '<repo>/worktrees/<other tree>'` (1 of 200 runs of
+  one test; 0 of 200 with the removal under the lock), and the reverse — a
+  removal that died mid-walk — left a registration of a deleted directory,
+  so the next add at that path failed as "a missing but already registered
+  worktree" (#1334). The per-run lock it replaces serialised one run's siblings
   but not two runs, nor a run's planning worktree against its subtasks. The
   lock file sits where git writes its own worktree admin entries, so it is
   writable wherever `worktree add` is, on every runtime.
@@ -9705,10 +9717,12 @@ run deaths across 4 chains. Four rules close it:
   `confirm-base`, `acceptance-eval`, `redrive-base`, the CI and
   integration trees and the writer/falsifier checkouts' worktree fallback
   ran a bare `git worktree add` under an unprefixed name. Each now goes
-  through one function that takes the repository-wide lock around the add
-  and names the directory `<run-id[:12]>-<name>`. It waits a bounded time
-  for the lock and then adds without it, logged: these trees are
-  fail-open evidence, and a stuck lock holder must not stall the run.
+  through the one function every Python registry change uses, which takes
+  the repository-wide lock around the git command, and names the directory
+  `<run-id[:12]>-<name>`. It waits a bounded time for the lock and then runs
+  the command without it, logged: these trees are fail-open evidence, and a
+  stuck lock holder must not stall the run. A prune alone skips instead,
+  deleting nothing: it is housekeeping.
   Nor may the wait stall the event loop: a lock wait (up to that bound)
   plus the checkout run on the loop froze every worker's watchdog and
   stream reader while another run's script held the lock. The add is one

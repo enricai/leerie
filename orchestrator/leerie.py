@@ -8112,7 +8112,7 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
     # subprocess call. Per-worktree failures are non-fatal — the loop logs
     # and continues — and a closing recovery-hint line tells the user how
     # to finish manually.
-    worktree_remove_timeout = 240
+    worktree_remove_timeout = _WORKTREE_REMOVE_TIMEOUT_SEC
     cleanup_deadline = time.monotonic() + worktree_remove_timeout
     failed_removals = 0
     unfinished: list[str] = []
@@ -8156,12 +8156,9 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
                 remaining = cleanup_deadline - time.monotonic()
                 if own_repo is not None and remaining > 0:
                     try:
-                        subprocess.run(
-                            ["git", "--git-dir", str(own_repo), "worktree",
-                             "remove", "--force", str(entry)],
-                            capture_output=True, check=False,
-                            timeout=remaining,
-                        )
+                        _worktree_registry_git(
+                            ["--git-dir", str(own_repo)], "remove", "--force",
+                            str(entry), timeout=remaining)
                     except (OSError, subprocess.TimeoutExpired) as e:
                         log(f"  cleanup: git worktree remove failed for {entry}: {e}")
                 elif own_repo is not None:
@@ -8226,6 +8223,12 @@ def _cleanup_on_abnormal_exit(st: "State", *, full_purge: bool) -> None:
 # How long the Python prune waits for the repository-wide worktree lock
 # before skipping (a prune is housekeeping; skipping deletes nothing).
 _WORKTREE_LOCK_WAIT_SEC = 30.0
+
+
+# The bound on one `git worktree remove` (a hung git — a stale mount — must
+# never hold a wave or a cleanup forever; 505007d), and on the abnormal-exit
+# cleanup's removals together.
+_WORKTREE_REMOVE_TIMEOUT_SEC = 240
 
 
 # How long a helper worktree's `worktree add` waits for that lock before
@@ -8804,32 +8807,19 @@ def _worker_cache_env(env: Mapping[str, str], run_dir: Path,
     return out
 
 
-def _worktree_add_detached(st: "State", wt: Path, rev: str, *,
-                           repo: Path | None = None
-                           ) -> subprocess.CompletedProcess:
-    """`git worktree add --detach <wt> <rev>` under the repository-wide
-    worktree lock every script's add and every prune takes
-    (`<git-common-dir>/leerie-worktree.lock`, `leerie_repo_lock`): without
-    it a prune of this run racing the add (admin entry written, `.git` link
-    not yet) drops the registration. Waits at most
-    `_WORKTREE_ADD_LOCK_WAIT_SEC`, then adds unlocked, logged — these
-    helpers fail open. `repo` (default the run's repository) is the
-    checkout git is run in — any worktree of the same repository. With no
-    `repo`, the run's repository must exist: `_run_phases` makes it before
-    any helper worktree, so its absence is leerie's own bug, and the run
-    stops naming it rather than letting a gate read "no evidence" (DESIGN
-    §6 *The run's own repository*; review round 17 H1)."""
-    if repo is None and _run_repo_of(Path(st.run_dir)) is None:
-        die(f"the run's own repository {_operator_path(_run_repo(st))} is "
-            f"missing at `git worktree add {wt.name}` — leerie's own "
-            "invariant is broken (DESIGN §6 *The run's own repository*: "
-            "every run makes it before any helper worktree). Report this.")
-    root = str(repo if repo is not None else _run_repo(st))
-    argv = ["git", *_git_at(root), "worktree", "add", "--detach", str(wt),
-            rev]
+@contextlib.contextmanager
+def _worktree_registry_lock(at: list[str], wait: float) -> Iterator[bool]:
+    """The repository-wide worktree lock of the repository `git <at>` names
+    (`<git-common-dir>/leerie-worktree.lock`, the file the scripts'
+    `leerie_repo_lock` takes), held for the block: yields True once taken,
+    False when it was not within `wait` seconds or the file could not be
+    opened. Every change to a repository's worktree registry holds it, since
+    git's own add and remove each walk every entry and die on one another
+    verb deletes mid-walk (DESIGN §6 *One repository-wide lock, held by
+    every change to the registry*; #1334)."""
     lock_fd = None
     try:
-        gd = subprocess.run(["git", *_git_at(root), "rev-parse",
+        gd = subprocess.run(["git", *at, "rev-parse",
                              "--path-format=absolute", "--git-common-dir"],
                             capture_output=True, text=True, check=False,
                             timeout=30)
@@ -8840,24 +8830,68 @@ def _worktree_add_detached(st: "State", wt: Path, rev: str, *,
     except (OSError, subprocess.TimeoutExpired):
         lock_fd = None
     try:
+        held = False
         if lock_fd is not None:
-            deadline = time.monotonic() + _WORKTREE_ADD_LOCK_WAIT_SEC
+            deadline = time.monotonic() + wait
             while True:
                 try:
                     fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held = True
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
-                        log(f"  worktree lock not acquired in "
-                            f"{_WORKTREE_ADD_LOCK_WAIT_SEC:.0f}s; adding "
-                            f"{wt.name} without it")
                         break
                     time.sleep(0.1)
-        return subprocess.run(argv, capture_output=True, text=True,
-                              check=False)
+        yield held
     finally:
         if lock_fd is not None:
             os.close(lock_fd)
+
+
+def _worktree_registry_git(at: list[str], *args: str,
+                           timeout: float | None = None
+                           ) -> subprocess.CompletedProcess:
+    """`git <at> worktree <args>` — an add or a removal — holding the
+    repository-wide worktree lock (`_worktree_registry_lock`): the one way
+    leerie's Python changes a worktree registry (a prune takes the lock
+    itself, `_prune_run_repo_worktrees`). Waits at most
+    `_WORKTREE_ADD_LOCK_WAIT_SEC`, then runs the command unlocked, logged:
+    a stuck lock holder must not stall the run (DESIGN §6 *Never a
+    repository-global git operation*). A `timeout` bounds the whole call,
+    the wait for the lock included: git gets what the wait left."""
+    start = time.monotonic()
+    wait = (_WORKTREE_ADD_LOCK_WAIT_SEC if timeout is None
+            else min(_WORKTREE_ADD_LOCK_WAIT_SEC, timeout))
+    with _worktree_registry_lock(at, wait) as held:
+        if not held:
+            log(f"  worktree lock not taken in {wait:.0f}s; running `git "
+                f"worktree {' '.join(args[:1])}` without it")
+        left = (None if timeout is None
+                else max(timeout - (time.monotonic() - start), 0.001))
+        return subprocess.run(["git", *at, "worktree", *args],
+                              capture_output=True, text=True, check=False,
+                              timeout=left)
+
+
+def _worktree_add_detached(st: "State", wt: Path, rev: str, *,
+                           repo: Path | None = None
+                           ) -> subprocess.CompletedProcess:
+    """`git worktree add --detach <wt> <rev>` through
+    `_worktree_registry_git`, under the repository-wide worktree lock.
+    `repo` (default the run's repository) is the checkout git is run in —
+    any worktree of the same repository. With no `repo`, the run's
+    repository must exist: `_run_phases` makes it before any helper
+    worktree, so its absence is leerie's own bug, and the run stops naming
+    it rather than letting a gate read "no evidence" (DESIGN §6 *The run's
+    own repository*; review round 17 H1)."""
+    if repo is None and _run_repo_of(Path(st.run_dir)) is None:
+        die(f"the run's own repository {_operator_path(_run_repo(st))} is "
+            f"missing at `git worktree add {wt.name}` — leerie's own "
+            "invariant is broken (DESIGN §6 *The run's own repository*: "
+            "every run makes it before any helper worktree). Report this.")
+    root = str(repo if repo is not None else _run_repo(st))
+    return _worktree_registry_git(_git_at(root), "add", "--detach", str(wt),
+                                  rev)
 
 
 async def _worktree_add_detached_async(st: "State", wt: Path, rev: str, *,
@@ -8938,29 +8972,12 @@ def _prune_run_repo_worktrees(run_dir: Path, alias: str, root: str) -> None:
         # concatenation of `r.stdout` and `r.stderr`.)
     except (OSError, subprocess.TimeoutExpired):
         return
-    # The repository-wide worktree lock the scripts take (`leerie_repo_lock`):
-    # without it this prune races a script's `worktree add` exactly as the
-    # scripts' own prunes did. Bounded: a prune is housekeeping, so one that
-    # cannot get the lock within `_WORKTREE_LOCK_WAIT_SEC` is skipped
-    # (nothing deleted).
-    try:
-        lock_fd = os.open(str(git_dir / "leerie-worktree.lock"),
-                          os.O_WRONLY | os.O_CREAT, 0o644)
-    except OSError:
-        return
-    try:
-        deadline = time.monotonic() + _WORKTREE_LOCK_WAIT_SEC
-        while True:
-            try:
-                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    return
-                time.sleep(0.1)
-        _prune_leerie_worktrees_locked(git_dir, root, _env)
-    finally:
-        os.close(lock_fd)
+    # The repository-wide worktree lock (`_worktree_registry_lock`): a prune
+    # that cannot take it within `_WORKTREE_LOCK_WAIT_SEC` is skipped
+    # (nothing deleted) — it is housekeeping.
+    with _worktree_registry_lock(at, _WORKTREE_LOCK_WAIT_SEC) as held:
+        if held:
+            _prune_leerie_worktrees_locked(git_dir, root, _env)
 
 
 def _prune_leerie_worktrees_locked(git_dir: Path, root: str,
@@ -9009,24 +9026,6 @@ def _prune_leerie_worktrees_locked(git_dir: Path, root: str,
         if os.path.lexists(os.path.join(resolved, ".git")):
             continue
         _rmtree_owned(entry)
-
-
-async def _rmtree_fallback_and_prune(worktree: Path, leerie_dir: Path) -> None:
-    """Shared tail of _reset_subtask_worktree/_prune_subtask_worktree: rmtree
-    fallback for a worktree git's remove left behind, then re-prune stale
-    registrations.
-
-    Off the loop (`_off_loop`): this is reached concurrently for every
-    subtask in a wave under `gather`, and _prune_leerie_worktrees is
-    synchronous (two subprocess calls). Measured at ~16 ms, so the mean cost is negligible
-    -- but each call carries a 10 s timeout, and a git that blocks would
-    stall the whole loop for it."""
-    if worktree.exists():
-        try:
-            await _off_loop(_rmtree_owned, worktree)
-        except OSError:
-            pass
-    await _off_loop(_prune_leerie_worktrees, leerie_dir)
 
 
 def _forget_installs(tree: Path) -> None:
@@ -9192,25 +9191,17 @@ async def _reset_subtask_worktree(sid: str, leerie_dir: Path, run_id: str) -> No
     `fatal: a branch ... already exists`, the WorkerError escapes
     _settle_subtask, and _gather_or_cancel takes down the whole wave.
 
-    Tolerates either being absent: both `git worktree remove --force`
-    and `git branch -D` return nonzero when their target is missing,
-    and that is the expected idempotent case. Mirrors the rmtree
-    fallback in `_cleanup_on_abnormal_exit` for the case where git
-    administratively succeeded but left the directory behind."""
+    Tolerates either being absent: the tree's removal
+    (`_remove_worktree`: its directory, then its registration under the
+    repository-wide worktree lock) and `git branch -D` are idempotent."""
     with _bound_subtask(leerie_dir, sid):
         worktree = _subtask_worktree_path(leerie_dir, sid)
         branch = f"leerie/subtasks/{run_id}/{sid}"
         # Named explicitly, not `cwd=`: a repository that is gone is a git
         # error here (the idempotent case), never an exception.
         repo = str(_run_repo_path(Path(leerie_dir)))
-        try:
-            await _run_proc(["git", "--git-dir", repo, "worktree", "remove",
-                            "--force", str(worktree)], timeout=240)
-        except subprocess.TimeoutExpired:
-            log(f"[{sid}] git worktree remove timed out; "
-                "falling back to rmtree")
+        await _off_loop(_remove_worktree, ["--git-dir", repo], worktree)
         await _run_proc(["git", "--git-dir", repo, "branch", "-D", branch])
-        await _rmtree_fallback_and_prune(worktree, leerie_dir)
         # Its tree repository goes too, untaken: the branch is deleted, and the
         # retry's tree is made afresh from the run repository (DESIGN §6 *A
         # repository per committing tree (I6)*).
@@ -9226,10 +9217,11 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
     `_cleanup_on_abnormal_exit` (:3280-3315), scoped to one sid instead of
     every worktree.
 
-    Tolerates the worktree already being absent: `git worktree remove
-    --force` returns nonzero when its target is missing, which is the
-    expected idempotent case. Never raises — a failed prune is disk
-    pressure deferred to run-end cleanup, not a reason to fail the wave."""
+    Tolerates the worktree already being absent: its removal
+    (`_remove_worktree`: the directory, then the registration under the
+    repository-wide worktree lock) is idempotent. Never raises — a failed
+    prune is disk pressure deferred to run-end cleanup, not a reason to
+    fail the wave."""
     with _bound_subtask(leerie_dir, sid):
         worktree = _subtask_worktree_path(leerie_dir, sid)
         # A tree of its own repository: its branch is taken, then the tree and
@@ -9241,15 +9233,9 @@ async def _prune_subtask_worktree(sid: str, leerie_dir: Path) -> None:
                                worktree.name, take=True):
                 await _off_loop(_rmtree_owned, worktree)
             return
-        try:
-            await _run_proc(["git", "--git-dir",
-                            str(_run_repo_path(Path(leerie_dir))),
-                            "worktree", "remove", "--force", str(worktree)],
-                           timeout=240)
-        except subprocess.TimeoutExpired:
-            log(f"[{sid}] git worktree remove timed out; "
-                "falling back to rmtree")
-        await _rmtree_fallback_and_prune(worktree, leerie_dir)
+        await _off_loop(_remove_worktree,
+                        ["--git-dir", str(_run_repo_path(Path(leerie_dir)))],
+                        worktree)
 
 
 def _provider_repos(leerie_dir: Path, sid: str, own: str) -> list[str]:
@@ -73570,8 +73556,10 @@ async def _judge_checkout(st: "State", staging: Path, name: str, *,
         add = (await _worktree_add_detached_async(st, wt, head, repo=reg)
                if head else None)
         if add is None or add.returncode != 0:
-            raise WorkerError(f"{name}: no checkout of the committed tree "
-                              "could be made")
+            raise WorkerError(
+                f"{name}: no checkout of the committed tree could be made ("
+                + ("no commit to check out" if add is None else
+                   (add.stderr or "").strip()[-300:]) + ")")
         if install_caps is not None and not await _ensure_worktree_deps(
                 str(wt), st, install_caps,
                 log_path=_logs_dir(st.run_dir) / f"{name}-install.log",
@@ -80838,11 +80826,21 @@ def _remove_worktree(at: list[str], wt: Path) -> None:
     one that is gone (a move that stopped after removing it, a worker that
     deleted it) is refused, leaving the registration that stops the next
     `git worktree add` at the path (DESIGN §6 *A tree is removed by its
-    directory first, then its registration*). An absent tree is the
-    idempotent case."""
+    directory first, then its registration*). The registration is removed
+    under the repository-wide worktree lock (`_worktree_registry_git`): a
+    removal beside another tree's add kills whichever of the two walks the
+    registry while the other changes it (#1334). An absent tree is the
+    idempotent case. The registration's removal is bounded
+    (`_WORKTREE_REMOVE_TIMEOUT_SEC`): one that times out is left to the
+    run's next scoped prune, its directory being gone."""
     _rmtree_owned(wt)
-    subprocess.run(["git", *at, "worktree", "remove", "--force", str(wt)],
-                   capture_output=True, check=False)
+    try:
+        _worktree_registry_git(at, "remove", "--force", str(wt),
+                               timeout=_WORKTREE_REMOVE_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        log(f"  git worktree remove {wt.name} timed out after "
+            f"{_WORKTREE_REMOVE_TIMEOUT_SEC}s; its registration is left to "
+            "the next prune")
 
 
 async def _reuse_or_rebuild_kept_tree(st: "State", repo: Path, wt: Path,

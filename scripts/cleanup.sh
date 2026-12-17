@@ -124,16 +124,15 @@ _clean_one_run_here() {
     # takes as long as the slowest tree, never the sum (a serial loop under
     # the orchestrator's one 600 s script bound cost every run with kept
     # installed trees the whole 600 s and left a third of them, #871). Each
-    # tree's whole removal is bounded by WORKTREE_REMOVE_TIMEOUT: `git
-    # worktree remove` — a 868MB/41k-file worktree takes ~45-90s
-    # uncontested, but a genuinely hung one (stale mount, held index.lock,
-    # disk contention) must not block the orchestrator — then, when the
-    # directory is still there (a timeout mid-rmtree, or a tree git no
-    # longer tracks, which nonzero-exits without touching disk), the
-    # owner-aware removal, under its own bound. Without that fallback a
-    # stale directory would persist and block `resume`'s new-worktree.sh
-    # from re-creating the tree at the same path. Every path is a child of
-    # this run's worktrees directory.
+    # tree's directory goes first, by the owner-aware removal, bounded by
+    # WORKTREE_REMOVE_TIMEOUT (a genuinely hung one — stale mount, disk
+    # contention — must not block the orchestrator); its registration is
+    # dropped afterwards by the scoped prune below, under the
+    # repository-wide lock. Never a `git worktree remove` here: unlocked and
+    # in parallel, each one walks the registry while the others delete from
+    # it, and a walker that meets a deleted entry dies (DESIGN §6 *One
+    # repository-wide lock, held by every change to the registry*; #1334).
+    # Every path is a child of this run's worktrees directory.
     local rm_fns i
     rm_fns="$(declare -f leerie_rm_owned leerie_drop_tree)"
     for ((i = 0; i < ${#drop_trees[@]}; i += 2)); do
@@ -147,9 +146,8 @@ _clean_one_run_here() {
     done
     for d in ${plain_trees[@]+"${plain_trees[@]}"}; do
       (
-        timeout "$WORKTREE_REMOVE_TIMEOUT" git ${LEERIE_GIT_DIR:+--git-dir="$LEERIE_GIT_DIR"} worktree remove --force "$d" 2>/dev/null || true
         # shellcheck disable=SC2016  # "$1" is the inner shell's
-        if [ -d "$d" ] && ! timeout "$WORKTREE_REMOVE_TIMEOUT" bash -c \
+        if ! timeout "$WORKTREE_REMOVE_TIMEOUT" bash -c \
             "${rm_fns}"'; leerie_rm_owned "$1"' _ "$d"; then
           echo "cleanup: could not remove ${d}" >&2
         fi

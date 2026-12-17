@@ -116,39 +116,44 @@ def test_reset_falls_back_to_rmtree_when_git_leaves_dir_behind(
         "shutil.rmtree fallback")
 
 
-def test_reset_passes_a_bounded_timeout_to_run_proc_for_worktree_remove(
+def test_reset_bounds_the_worktree_removal(
         leerie, monkeypatch):
     """`_reset_subtask_worktree`'s `git worktree remove` call previously
-    called `_run_proc` with no `timeout` (defaults to None / unbounded at
-    leerie.py's _run_proc), so a hung removal could block a wave forever —
-    same hang class 505007d fixed for cleanup.sh/_run_script. It must pass
-    an explicit bounded timeout for the `git worktree remove` call."""
+    had no timeout, so a hung removal could block a wave forever — same
+    hang class 505007d fixed for cleanup.sh/_run_script. The removal is now
+    `_remove_worktree`'s, under the repository-wide worktree lock (#1334):
+    its registry command carries an explicit bounded timeout."""
     captured = {}
 
+    def fake_registry_git(at, *args, timeout=None):
+        if args[:1] == ("remove",):
+            captured["timeout"] = timeout
+        return subprocess.CompletedProcess(["git", *at, *args], 0, "", "")
+    monkeypatch.setattr(leerie, "_worktree_registry_git", fake_registry_git)
+
     async def fake_run_proc(cmd, **kwargs):
-        if cmd[0] == "git" and "worktree" in cmd and "remove" in cmd:
-            captured.update(kwargs)
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
 
     asyncio.run(leerie._reset_subtask_worktree(
         "sid-x", Path("/tmp/leerie-dir"), "run-id"))
 
-    assert captured.get("timeout") is not None, (
-        "_reset_subtask_worktree must pass an explicit, non-None timeout "
-        "to _run_proc for the `git worktree remove` call"
-    )
+    assert captured.get("timeout") == leerie._WORKTREE_REMOVE_TIMEOUT_SEC
     assert captured["timeout"] > 0
 
 
 def test_reset_survives_a_worktree_remove_timeout(leerie, monkeypatch):
     """Execution-level pin: if `git worktree remove` times out,
     `_reset_subtask_worktree` must still complete instead of letting
-    `subprocess.TimeoutExpired` propagate uncaught — falling through to
-    the existing rmtree fallback rather than crashing the wave."""
+    `subprocess.TimeoutExpired` propagate uncaught — the directory is
+    already gone, and the registration is left to the next prune."""
+    def fake_registry_git(at, *args, timeout=None):
+        if args[:1] == ("remove",):
+            raise subprocess.TimeoutExpired(["git", *args], timeout or 240)
+        return subprocess.CompletedProcess(["git", *at, *args], 0, "", "")
+    monkeypatch.setattr(leerie, "_worktree_registry_git", fake_registry_git)
+
     async def fake_run_proc(cmd, **kwargs):
-        if cmd[0] == "git" and "worktree" in cmd and "remove" in cmd:
-            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 240)
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
 
