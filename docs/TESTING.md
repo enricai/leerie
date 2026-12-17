@@ -12204,6 +12204,24 @@ exist there. The four controls pass. With the readers-only walk in
 tree alone, 1 (the failed-on-the-measured-tree test); with `_gap_place`
 counting breaks instead of reading them in order, 2.
 
+`tests/test_self_testing_file_reach.py` (DESIGN §8 *A file the runner reports
+results for is a test case, whatever its name*, #1322) extends
+`test_one_measurement_per_change.py`'s `Run` with `leaf.py` and `mid.py`, each
+holding a doctest (`mid.py`'s reads `leaf.L`), the whole and scoped commands
+both run with `--doctest-modules`. The ledger holds both by their own paths. A
+change breaking `leaf.py`'s own doctest, its importing test still green, runs
+the whole command (no scoped command names `leaf.py`) and reads red with
+`leaf.py` the failing file, recording why: "the scoped test command cannot name
+every file to run". A change to `leaf.L` fails `mid.py`'s doctest beside
+`tests/test_leaf.py`. A change no self-testing file reaches is narrowed to
+`tests/test_other.py` and carries the other six. `_change_reach` and
+`_near_test_files` are pinned with and without `reported` on one tree, and a
+round's near stage with `leaf.py` changed measures the closure at once. On
+origin/main 5 of its 7 fail (the two controls pass: the ledger's paths and the
+unreached change). With the reported files dropped from both `case()` checks,
+the same 5 fail; with the fallback reason's test-file condition undone, 1 (the
+reason test).
+
 `tests/test_near_tests_first.py` extends its `Run` (DESIGN §8 *A round's near
 tests are measured first*, §9 *Discovery on a tree that may not ship*). A broken
 test is really broken on disk, so B\*'s verdict comes from real reruns against a

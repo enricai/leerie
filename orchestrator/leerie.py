@@ -63891,6 +63891,7 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
                if c and _is_test_case_file(c, globs)}
         whole = {f for f in set(listed.get("files") or ()) | new
                  if (Path(tree) / f).is_file()}
+    reported = {f for results in ledger.values() for f in results}
     newest_first = list(reversed(ledger))
 
     async def reach(measured: str) -> set[str] | None:
@@ -63918,8 +63919,11 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
         # round's near stage puts this tree's results in the ledger first.
         here, there = ledger.get(tree_sha) or {}, ledger[measured]
         agreed = {f for f, ok in here.items() if ok and there.get(f)}
+        # No test case: by name or by the report (DESIGN §8 *A file the
+        # runner reports results for is a test case, whatever its name*).
         comment_only = ({c for c in edited
-                         if not _is_test_case_file(c, globs)
+                         if c not in reported
+                         and not _is_test_case_file(c, globs)
                          and _comment_only_in_place(
                              c, await _off_loop(_git_blob_bytes,
                                                 tree, measured, c),
@@ -63936,7 +63940,7 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
                                           if c not in gone], globs,
                                          unread=unread,
                                          comment_only=comment_only,
-                                         agreed=agreed)
+                                         agreed=agreed, reported=reported)
         if unknown:
             log(f"  {log_prefix}: tests: tree {measured[:12]} answers for "
                 f"nothing — nothing says what {len(unknown)} changed "
@@ -63975,7 +63979,10 @@ async def _carried_selection(st: "State", tree: str, tree_sha: str,
                 "carried": carried}
     scoped = await _off_loop(_acceptance_cmd, st, files, tree)
     if not scoped:
-        why["reason"] = "the repository has no scoped test runner"
+        why["reason"] = ("the scoped test command cannot name every file to "
+                         "run" if not all(_is_test_file(f, globs)
+                                          for f in files)
+                         else "the repository has no scoped test runner")
         return None
     if _forbidden_command_hit(scoped, forbidden):
         why["reason"] = "the task forbids the narrowed command"
@@ -64017,16 +64024,16 @@ async def _near_selection(st: "State", tree: str, tree_sha: str, pre_sha: str,
         return None
     changed = [p for p in got.stdout.split("\0") if p]
     globs = resolve_test_file_globs(st.repo_root)
-    _, unknown = _change_reach(tree, head, changed, globs)
-    if unknown:
-        return None
     latest: dict[str, bool | None] = {}
     for results in ledger.values():
         latest.update(results)
+    _, unknown = _change_reach(tree, head, changed, globs, reported=latest)
+    if unknown:
+        return None
     whole = (set((replacement or {}).get("files") or ())
              or {f for f in latest if (Path(tree) / f).is_file()}
              | {c for c in changed if _is_test_case_file(c, globs)})
-    near = (_near_test_files(tree, head, changed, globs)
+    near = (_near_test_files(tree, head, changed, globs, reported=latest)
             | {f for f, ok in latest.items() if ok is False}
             | set(named)) & whole
     here = ledger.get(tree_sha, {})
@@ -77099,7 +77106,8 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
                   globs: list[str] | None = None, *,
                   unread: Iterable[str] = (),
                   comment_only: Iterable[str] = (),
-                  agreed: Iterable[str] = ()
+                  agreed: Iterable[str] = (),
+                  reported: Iterable[str] = ()
                   ) -> tuple[set[str], list[str]]:
     """What a change can affect at `rev` (DESIGN §8 *A test's result is
     measured once per change that can affect it*): `(the test files it
@@ -77133,9 +77141,18 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
     whose direct test importers all agreed (and there is one) is walked from
     its text readers alone, never through its importers (DESIGN §8 *A change
     to a source file's comments alone, with nothing moved, reaches none of
-    its importers when the file's own tests agree*, #948). Never raises: an
-    unreadable graph holds nothing."""
+    its importers when the file's own tests agree*, #948).
+
+    `reported`: the files the runner has reported results for. Each is a
+    test case here whatever its name, walked through as any source (DESIGN
+    §8 *A file the runner reports results for is a test case, whatever its
+    name*). Never raises: an unreadable graph holds nothing."""
     changed = [c for c in changed if isinstance(c, str) and c]
+    reported = set(reported)
+
+    def case(p: str) -> bool:
+        return p in reported or _is_test_case_file(p, globs)
+
     unread = set(unread)
     comment_only = set(comment_only)
     agreed = set(agreed)
@@ -77169,10 +77186,10 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
         while stack:
             cur = stack.pop()
             seen.add(cur)
-            if _is_test_case_file(cur, globs):
+            if case(cur):
                 hit.add(cur)
-                if cur != c:
-                    continue
+            if cur != c and _is_test_case_file(cur, globs):
+                continue
             stack.extend(b for b in importers.get(cur, ()) if b not in seen)
         return hit
 
@@ -77192,9 +77209,8 @@ def _change_reach(repo: str | Path, rev: str, changed: Iterable[str],
         if not hit:
             unknown.append(c)
             continue
-        own = {b for b in importers.get(c, ())
-               if _is_test_case_file(b, globs)}
-        if (c in comment_only and not _is_test_case_file(c, globs)
+        own = {b for b in importers.get(c, ()) if case(b)}
+        if (c in comment_only and not case(c)
                 and own and own <= agreed):
             # Its comments moved nothing an importer runs, and the tests
             # that import it directly saw nothing a toolchain read in them.
@@ -77265,14 +77281,22 @@ def _lone_deleted_cases(repo: str | Path, base: str, deleted: Iterable[str],
 
 
 def _near_test_files(repo: str | Path, rev: str, changed: Iterable[str],
-                     globs: list[str] | None = None) -> set[str]:
+                     globs: list[str] | None = None,
+                     reported: Iterable[str] = ()) -> set[str]:
     """The tests nearest a change at `rev` (DESIGN §8 *A round's near tests
     are measured first*): a changed test case, and a test case importing a
-    changed file itself, the changed file a test helper or not. Never raises:
-    an unreadable graph holds nothing, and everything then waits for the
-    closure."""
+    changed file itself, the changed file a test helper or not; a test case
+    is also any file of `reported`, which the runner reported results for
+    (DESIGN §8 *A file the runner reports results for is a test case,
+    whatever its name*). Never raises: an unreadable graph holds nothing,
+    and everything then waits for the closure."""
     changed = [c for c in changed if isinstance(c, str) and c]
-    near = {c for c in changed if _is_test_case_file(c, globs)}
+    reported = set(reported)
+
+    def case(p: str) -> bool:
+        return p in reported or _is_test_case_file(p, globs)
+
+    near = {c for c in changed if case(c)}
     graphs: list[dict] = []
     for build in (_js_source_graph, _py_source_graph):
         try:
@@ -77284,8 +77308,7 @@ def _near_test_files(repo: str | Path, rev: str, changed: Iterable[str],
             continue
         graphs.append(g)
         for c in changed:
-            near |= {b for b in importers.get(c, ())
-                     if _is_test_case_file(b, globs)}
+            near |= {b for b in importers.get(c, ()) if case(b)}
     # A test case reading a changed non-graph file (data, config) by path,
     # basename or directory is near it too, whatever it imports.
     cands = [c for c in changed if not _is_test_case_file(c, globs)]
