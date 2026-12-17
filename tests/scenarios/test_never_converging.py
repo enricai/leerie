@@ -75,7 +75,8 @@ def _script(repo: SyntheticRepo, *redrives: Answer) -> dict:
 
 
 _LANGUAGE = {"unattempted": "javascript", "claimed": "javascript",
-             "broke_once": "python", "broke_always": "python"}
+             "broke_once": "python", "broke_always": "python",
+             "broke_repaired": "python"}
 
 
 def run_scenarios(leerie, root, names):
@@ -100,9 +101,17 @@ def run_scenarios(leerie, root, names):
         if name == "claimed":
             return _script(r, *[_redrive(r, "fixed")] * 8)
         if name == "broke_once":
+            # Shown the case it broke, the worker repairs nothing; the next
+            # round fixes the item without breaking it.
             return _script(r, _redrive(r, "fixed", breaking(r)),
+                           _redrive(r, "fixed"),
                            _redrive(r, "fixed", fix(r)))
-        return _script(r, *[_redrive(r, "fixed", breaking(r))] * 8)
+        if name == "broke_repaired":
+            return _script(r, _redrive(r, "fixed", breaking(r)),
+                           _redrive(r, "fixed", {"label.py": _LABEL}))
+        # Every round breaks it, and its hand-back repairs nothing.
+        return _script(r, *[_redrive(r, "fixed", breaking(r)),
+                            _redrive(r, "fixed")] * 8)
 
     records = harness.run_together(leerie, root, {
         name: {"repo": repos[name], "script": script(name, repos[name])}

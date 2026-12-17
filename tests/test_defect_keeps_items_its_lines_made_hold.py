@@ -266,7 +266,7 @@ def test_the_drive_and_rollback_paths_wire_the_rule(leerie):
     src = inspect.getsource(leerie._run_delivery_redrive)
     assert 'ge["handed_defect_keeps"] = defect_keeps' in src
     assert "for s_ in [*shown, *probe_sets, *keep_sets]" in src
-    assert "probes=[*probe_sets,\n" in src
+    assert "shown, [*probe_sets, *keep_sets],\n" in src
     assert "key in rec[\"defects_driven\"] or key in conflicted" in src
     assert 'ge_.get("handed_defect_keeps") or {}, flipped_by)' in src
     verdict = inspect.getsource(leerie._redrive_group_verdict)
