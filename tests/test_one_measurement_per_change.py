@@ -530,7 +530,9 @@ def test_a_red_run_that_stopped_early_lists_no_whole(run):
     assert asyncio.run(run.leerie._carried_selection(
         run.st, str(run.staging), _tree(run), stops, None, [],
         log_prefix="x", why=why)) is None
-    assert why == {"reason": "no earlier run exited clean, so none left a pass"}
+    assert why == {"reason": "no run has exited clean over the whole "
+                             "command, so nothing says which test files it "
+                             "runs"}
     res = _measure_cmd(run, stops)
     assert "carried" not in res
     assert res["passed"] is False
@@ -594,7 +596,8 @@ def test_a_red_runs_silence_hides_no_earlier_clean_pass(run):
 
 def test_a_file_a_red_run_listed_is_not_lost_behind_a_near_stage(run):
     """The clean near stage is then the newest tree holding a pass, and the
-    file is not new since it: only its name in the ledger says it is to run."""
+    file is not new since it; it is new since the clean start, the tree that
+    lists what the command runs (#1317)."""
     red = _red_round_then_its_fix(run)
     near = _measure_near(run, red)
     assert near["passed"] is True and near["near_stage"]["files"] == 1

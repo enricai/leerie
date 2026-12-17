@@ -22892,8 +22892,8 @@ tree cannot reach. A later tree re-runs:
   is never a stale red, and a flake stays B\*'s to judge;
 - a file the diff to this one from every tree holding a result for it can
   reach, or whose reach from it nobody can say;
-- a file with no result (a new test, one a crashed run did not report, one a
-  red run reported without a failure).
+- a file with no result (a new test, one a run that stopped early did not
+  reach, one a red run reported without a failure).
 
 The key is content: the diff is read from git between the two trees at every
 use, so a rollback, a re-integration or a revert cannot leave a stale entry
@@ -22904,6 +22904,31 @@ scoped selection that grew): the files added run alone, never the whole set
 again. *Learned 2026-12-05 (#705): the ledger kept one tree per file, so a
 whole run on a rolled-back round replaced the start tree's results, and two
 resumes re-ran every file of a tree measured that day — 46 and 81 minutes.*
+
+**What the command runs is known only from a run that exited clean over all
+of it.** A narrowing must cover every test file the whole command runs, and a
+command with no file list of its own says which only through a report. A red
+run's report may name only part of them: a runner that stops at its first
+failure (`pytest -x`, a `bail` option), a worker that died, a run cut short.
+Nothing in such a report says it is partial, so no report of a run that did not
+exit clean says what the command runs, and neither does a near stage, which runs
+part of it by design. A clean whole run says it: the files its report lists. So
+does a clean closure: the files it carried and the files its report lists. Leerie
+keeps the newest such tree and its list. A narrowing then covers that list and
+every test file changed since that tree (read from git now), those on this tree;
+with no such tree, or a diff git cannot read, the whole command runs. A test
+file the runner never collects leaves the list at the next clean closure, as its
+report does not name it. A scoped replacement names its own files and keeps no
+list. *Learned 2026-12-16 (#1317): the set to cover was the files any measured
+tree named plus the test cases changed since the newest measured tree. After a
+red `pytest -x` run on the first tree, and a fixed test's near stage on the next,
+the closure ran nothing and passed: the three files the `-x` run never reached
+went unrun, one of them failing. After a clean start, a configuration change and
+two failing tests, the closure never ran the one behind the first failure. #1312's
+set, the names any tree holds and the test cases new since the newest tree that
+holds a pass, reached the first case and not the second, whose near stage holds
+one; this rule replaces it.*
+
 A tree the ledger's trees differ from by nothing is a memo hit. The whole command is what the memo and the result
 answer for (`whole_command`); `command` says what ran and `carried` what did
 not. A forbidden command stays forbidden: the whole command there is its scoped
@@ -23024,11 +23049,9 @@ a pass for every file its report lists. Any other run enters a failure for each
 file with a failing case, and no result for every other file it lists. Either way
 what it ran replaces what its own tree held for those files, and nothing another
 tree measured changes. No result is not a pass, so a file whose answer is one
-runs again. The ledger keeps its name because the command runs it. Where the
-command gives no file list of its own, those names, with the test cases new
-since the newest tree that holds a pass, are what a narrowing must cover, and a
-file dropped from them would be neither carried nor run. With no pass on any
-tree the whole command runs. The cost is accepted: while a repository's test
+runs again. Which files a narrowing must cover no red run says (*What the
+command runs is known only from a run that exited clean over all of it*,
+above). The cost is accepted: while a repository's test
 command stays red, nothing is carried from it. *Learned 2026-12-16 (#1312): on a TypeScript repository 62 of 70
 recorded whole runs exited red on an error that belonged to no case, one the
 runner's report left out. Replaying them with reports read gave 3 narrowed runs
