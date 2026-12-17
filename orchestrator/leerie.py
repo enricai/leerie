@@ -16143,6 +16143,45 @@ async def _gather_or_cancel(*aws: Awaitable,
         raise failed
 
 
+class _ReviewFlight(NamedTuple):
+    """A review running beside the step after it: `read` is set once its
+    prompt is built (it has read the test ledger), `done` once it ended."""
+    read: asyncio.Event
+    done: asyncio.Event
+
+
+async def _beside_review(review: Callable[[asyncio.Event], Awaitable[object]],
+                         what: str,
+                         step: Callable[[_ReviewFlight], Awaitable[_T]]
+                         ) -> _T:
+    """`step`'s result, with `review(read)` run beside it (DESIGN §14 *A step
+    waits only for what it reads*): the step waits for the flight's `read`
+    before it measures what the review's prompt reads, and for `done` before
+    it reads the review's record. The review is advisory: an `Exception` of
+    it is logged as `what`'s. An `Exception` of the step is raised once the
+    review has ended, so a review is never cut short to be made again; any
+    other end of either (a stop, a cancellation) stops both at once."""
+    flight = _ReviewFlight(asyncio.Event(), asyncio.Event())
+
+    async def reviewing() -> None:
+        try:
+            await review(flight.read)
+        except Exception as e:
+            log(f"{what} raised {type(e).__name__}: {e} — advisory, "
+                "continuing without it")
+        finally:
+            flight.read.set()
+            flight.done.set()
+
+    async def stepping() -> _T:
+        try:
+            return await step(flight)
+        except Exception:
+            await flight.done.wait()
+            raise
+    return (await _gather_or_cancel(reviewing(), stepping()))[1]
+
+
 # Backstop for `_run_script` invocations of the bundled worktree scripts
 # (cleanup.sh, finalize.sh, etc). Unbounded (`timeout=None`) previously —
 # if the script itself ever hit an unbounded git/filesystem stall, the
@@ -88735,7 +88774,8 @@ def _pr_review_tools(staging: Path, repo_root: Path) -> tuple[str, list[str],
 
 async def _run_pr_review(leerie_dir: Path, st: "State", caps: dict,
                          models: dict[str, str],
-                         efforts: dict[str, str | None]) -> dict | None:
+                         efforts: dict[str, str | None],
+                         read: asyncio.Event | None = None) -> dict | None:
     """One advisory review of the whole PR (DESIGN §9 *An advisory whole-PR
     review feeds the final conformer*), of staging's HEAD
     (`_pr_review_record`). Persists `pr_review` and returns it. Never
@@ -88763,7 +88803,7 @@ async def _run_pr_review(leerie_dir: Path, st: "State", caps: dict,
     head = (_epoch_store(await _workspace_epoch(st)) if _multi_repo()
             else (await _git_out(staging, "rev-parse", "HEAD")).strip())
     record = await _pr_review_record(st, caps, models, efforts, staging,
-                                     base, head, "pr-review")
+                                     base, head, "pr-review", read)
     st.data["pr_review"] = record
     st.save()
     if "error" in record:
@@ -88778,17 +88818,19 @@ async def _run_pr_review(leerie_dir: Path, st: "State", caps: dict,
 
 async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
                                   models: dict[str, str],
-                                  efforts: dict[str, str | None]
+                                  efforts: dict[str, str | None],
+                                  read: asyncio.Event | None = None
                                   ) -> dict | None:
     """The review made again on the tree that ships (DESIGN §9 *The review
     the PR shows is of the tree that ships*): when the run branch's tree is
     not the tree of the commit `pr_review` read, the same review
-    (`_pr_review_record`) of the run branch's head. Made by the final
-    conformance's re-decision (`_redecide_final_defects`, which calls this
-    first) wherever it runs: inside the delivery re-drive and once more
-    after the last step that commits. Persists `pr_review_shipped` and
-    returns it; read by `_record_pr_review_shown` and, through
-    `_shipped_review_new_findings`, by that re-decision — never by a fixer
+    (`_pr_review_record`, `read` passed on) of the run branch's head. Made
+    by the final conformance's re-decision (`_redecide_final_defects`,
+    beside its measurement of that tree) wherever it runs: inside the
+    delivery re-drive and once more after the last step that commits.
+    Persists `pr_review_shipped` and returns it; read by
+    `_record_pr_review_shown` and, through `_shipped_review_new_findings`,
+    by that re-decision — never by a fixer
     or a gate directly: a new finding reaches the re-drive only as a
     solution defect the re-decision's round reports (DESIGN §8 *Delivery
     re-drive* rule 1).
@@ -88835,7 +88877,7 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
     st.save()
     record = await _pr_review_record(st, caps, models, efforts,
                                      _whole_change_staging(leerie_dir),
-                                     base, commit, "pr-review-shipped")
+                                     base, commit, "pr-review-shipped", read)
     _keep_displaced_judgment(st.data, "pr_review_shipped",
                              "pr_review_shipped_earlier", prev_tree)
     st.data["pr_review_shipped"] = record
@@ -89037,7 +89079,8 @@ def _pr_review_test_results(st: "State", trees: Mapping[str | None, str],
 async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
                             efforts: dict[str, str | None],
                             staging: Path | None, base, head,
-                            name: str) -> dict:
+                            name: str, read: asyncio.Event | None = None
+                            ) -> dict:
     """One `pr_reviewer` call on commit `head`: the reviewer reads the
     task, its reports, the required items and the full diff from `base`,
     and may run the repo's build verbs to confirm a suspicion — in its own
@@ -89049,7 +89092,10 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
     and whatever it made goes with the checkout. Each finding is checked
     by `_verify_pr_finding` against that checkout. Returns the record
     `{base, head, model, effort, diff_cut, findings, n_findings,
-    n_verified, at, error?}`; a `WorkerError`/timeout is its `error`."""
+    n_verified, at, error?}`; a `WorkerError`/timeout is its `error`.
+    `read` is set once the prompt is built: what the review reads of the
+    test ledger is read by then (DESIGN §14 *A step waits only for what it
+    reads*)."""
     task = st.data.get("task", "")
     items = _pr_review_items(st)
     diff = await _change_diff(st, staging, base, head)
@@ -89087,6 +89133,8 @@ async def _pr_review_record(st: "State", caps: dict, models: dict[str, str],
                                                        runners)
         parts += await _off_loop(_pr_review_test_results, st, trees, paths)
     parts += ["Review this PR and return your findings per your schema."]
+    if read is not None:
+        read.set()
     record: dict = {"base": base, "head": head,
                     "model": models.get("pr_reviewer", MODEL_DEFAULT),
                     "effort": efforts.get("pr_reviewer"),
@@ -114031,7 +114079,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                                 models: dict[str, str],
                                 efforts: dict[str, str | None],
                                 unmet_required_items:
-                                list[dict] | None = None) -> None:
+                                list[dict] | None = None,
+                                beside: _ReviewFlight | None = None) -> None:
     """Whole-tree conformance pass on the integrated staging worktree
     (DESIGN §6 *Worktree and integration model*, final-tree pass).
 
@@ -114044,7 +114093,10 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     worktree, WorkerError, malformed result, exhausted rounds) is
     recorded under `conformance._final.warnings` of the bound
     repository's record (`_repo_record`), never raised. Per repository:
-    it runs bound, in that repository's staging."""
+    it runs bound, in that repository's staging. `beside`, the whole-PR
+    review running beside it (`_beside_review`): a round's start measures
+    once the review has read and reads its findings once it ended (DESIGN
+    §14 *A step waits only for what it reads*)."""
     staging = (_staging_path(leerie_dir)).resolve()
     if not staging.is_dir():
         log("phase 5: final conformance skipped — staging worktree absent")
@@ -114263,6 +114315,18 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         label = f"round {c_round}"
 
         async def start_step() -> dict:
+            # The review beside the pass reads the test ledger this
+            # measurement writes, so the measurement starts once its prompt
+            # is built; what reads its findings, and the merge checks whose
+            # new failures B* confirms, wait for its end (DESIGN §14 *A step
+            # waits only for what it reads*).
+            if beside is not None:
+                await beside.read.wait()
+            got = (near_rejected if near_rejected is not None
+                   else restored_pre if restored_pre is not None
+                   else await _measure_final(c_round, "pre"))
+            if beside is not None:
+                await beside.done.wait()
             # The findings this round is shown, by the id its `set_aside`
             # names (DESIGN §11 *Intent conflicts are settled with evidence,
             # else asked*): a review finding only while its quote is on the
@@ -114275,9 +114339,6 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 _contract_gate if _contract_gate.get("verdict") == "unmet"
                 else None,
                 lambda p, at=before_sha: _tree_blob(staging, at, p))
-            got = (near_rejected if near_rejected is not None
-                   else restored_pre if restored_pre is not None
-                   else await _measure_final(c_round, "pre"))
             # Failures whose base IDs are unknown get their base side before
             # any conformer sees them (DESIGN §9 *The base side is a
             # measurement; B* never stands in for one*).
@@ -115838,54 +115899,55 @@ def _redecision_moved_by(rd: object, commit: str) -> str:
     return "a step after the delivery re-drive"
 
 
-async def _shipping_review_before_redecision(
-        leerie_dir: Path, st: "State", caps: dict, models: dict[str, str],
-        efforts: dict[str, str | None]) -> None:
-    """`_run_shipping_pr_review` ahead of the final conformance's
-    re-decision, so its findings are in before the decision; a raise is
-    logged and the re-decision judges without it."""
-    try:
-        await _run_shipping_pr_review(leerie_dir, st, caps, models, efforts)
-    except Exception as e:
-        log(f"pr review of the shipping tree raised {type(e).__name__}: {e} "
-            "— the re-decision judges without it")
-
-
 async def _redecide_every_repository(
         leerie_dir: Path, st: "State", caps: dict, models: dict[str, str],
         efforts: dict[str, str | None],
         on_error: Callable[[Exception], None] | None = None) -> None:
     """`_redecide_final_defects` for every repository, each bound. At
     several the review of the tree that ships, which is of the whole change,
-    is made once, unbound, before them all. `on_error`: a re-decision that
-    raises is handed to it and the next repository's runs; without it the
-    raise propagates."""
-    if _multi_repo():
-        await _shipping_review_before_redecision(leerie_dir, st, caps, models,
-                                                 efforts)
-    for alias in _repo_aliases():
-        with _bound_repo(alias):
-            try:
-                await _redecide_final_defects(leerie_dir, st, caps, models,
-                                              efforts)
-            except Exception as e:
-                if on_error is None:
-                    raise
-                on_error(e)
+    is made once, unbound, beside them all (`_beside_review`), each handed
+    its flight. `on_error`: a re-decision that raises is handed to it and the
+    next repository's runs; without it the raise propagates."""
+    async def each(flight: _ReviewFlight | None) -> None:
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                try:
+                    await _redecide_final_defects(leerie_dir, st, caps,
+                                                  models, efforts,
+                                                  flight=flight)
+                except Exception as e:
+                    if on_error is None:
+                        raise
+                    on_error(e)
+    if not _multi_repo():
+        await each(None)
+        return
+    await _beside_review(
+        lambda read: _run_shipping_pr_review(leerie_dir, st, caps, models,
+                                             efforts, read),
+        "pr review of the shipping tree", each)
 
 
 async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                   models: dict[str, str],
-                                  efforts: dict[str, str | None]
+                                  efforts: dict[str, str | None],
+                                  flight: _ReviewFlight | None = None
                                   ) -> dict | None:
     """The final conformance's verdict decided again on the tree that ships
     (DESIGN §9 *The final conformance's verdict is of the tree that
     ships*): the delivery re-drive's judgment of solution defects, made at
     its start and after each of its passes (`_run_delivery_redrive`), and
     once more after the last step that commits (DESIGN §9 *Where it runs,
-    and what it starts from*). It first makes the review of the tree that
-    ships (`_run_shipping_pr_review`, idempotent; a raise is logged), so
-    that review's findings are in before the decision. Its standing defects
+    and what it starts from*). The review of the tree that ships
+    (`_run_shipping_pr_review`, idempotent; a raise is logged) runs beside
+    it (`_beside_review`; `flight`, the caller's review at several
+    repositories), and its findings are in before the decision: what reads
+    them waits for the review's end. A re-decision decided before the review
+    — its standing defects' tree moved or one was handed, with no round of
+    the commit recorded — measures the tree that ships as soon as the
+    review's prompt is built, beside the review (DESIGN §9 *The review and
+    the measurement of the tree that ships run together when the
+    re-decision is already decided*). Its standing defects
     are the latest finished judgment's (`_final_defects_record`: the
     finished re-decision of the tree that ships, else the latest finished
     one, else `_final`). It runs when they are
@@ -115957,8 +116019,9 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     its own tree. Per repository: it runs bound, and its records are the
     bound repository's (`_repo_record`). At several repositories the review
     of the tree that ships is of the whole change, so it is not made here:
-    the caller makes it once, unbound, before every repository's
-    re-decision (`_redecide_every_repository`)."""
+    the caller makes it once, unbound, beside every repository's
+    re-decision (`_redecide_every_repository`), and hands each its
+    `flight`."""
     conf = _repo_record(st.data).get("conformance") or {}
     fin = conf.get("_final")
     if not isinstance(fin, dict) or not fin.get("tree_sha"):
@@ -115967,9 +116030,25 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                                    st), await _off_loop(_shipping_tree, st)
     if not commit or not tree:
         return None
-    if not _multi_repo():
-        await _shipping_review_before_redecision(leerie_dir, st, caps, models,
-                                                 efforts)
+    if flight is not None or _multi_repo():
+        return await _redecision_of(leerie_dir, st, caps, models, efforts,
+                                    conf, commit, tree, flight)
+    return await _beside_review(
+        lambda read: _run_shipping_pr_review(leerie_dir, st, caps, models,
+                                             efforts, read),
+        "pr review of the shipping tree",
+        lambda f: _redecision_of(leerie_dir, st, caps, models, efforts, conf,
+                                 commit, tree, f))
+
+
+async def _redecision_of(leerie_dir: Path, st: State, caps: dict,
+                         models: dict[str, str],
+                         efforts: dict[str, str | None], conf: dict,
+                         commit: str, tree: str,
+                         flight: _ReviewFlight | None) -> dict | None:
+    """`_redecide_final_defects` of `commit` (tree `tree`), from the
+    repository's `conformance` record `conf`, beside the review `flight`
+    (None at several repositories with none handed: no review waits)."""
     # The standing defects are the latest judgment's (DESIGN §9 *Where it
     # runs, and what it starts from*): this runs inside the delivery re-drive
     # and again after it, so an earlier re-decision may have judged them.
@@ -115989,7 +116068,50 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     prev_tree = str(prev.get("tree") or "") if isinstance(prev, dict) else ""
     if not _of_shipping(prev_tree, tree):
         prev = (conf.get("_shipped_earlier") or {}).get(tree)
-    if isinstance(prev, dict) and ("error" in prev or not handed):
+    reuse = isinstance(prev, dict) and ("error" in prev or not handed)
+    moved = latest_tree != tree
+    working_branch = _diff_base(st)
+    staging = (_staging_path(leerie_dir)).resolve()
+    log_path = _logs_dir(leerie_dir) / "final-conformer-shipped-axes.log"
+    verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
+
+    async def shipped_axes() -> dict[str, dict]:
+        """The shipped tree's axes, as the pass's rounds get theirs: measured
+        in staging's committed view, which is that tree (I1), and carried
+        from the refresh that measured it last; none when staging's view is
+        of another tree."""
+        if await _view_tree_sha(st, staging) != tree:
+            return {}
+        blt = resolve_blt(st.repo_root)
+        return await _measure_axes(
+            str(staging),
+            {axis: (blt.get(_AXIS_CMD_KEY[axis]) or "").strip()
+             for axis in ("build", "lint", "tests")},
+            st, caps, log_path=log_path, verbosity=verbosity,
+            label_prefix="final-shipped", log_prefix="final-conformer",
+            failing_ids_axes={"tests"}, carry=True)
+    # Decided before the review, which writes none of what this reads: the
+    # measurement then starts once the review has read the test ledger it
+    # writes, and runs beside the review (DESIGN §14 *A step waits only for
+    # what it reads*). A failure the round would record is held for it, so
+    # it is the round's, as when the round measures.
+    pending0 = conf.get("_shipped_pending")
+    measured: dict[str, dict] | WorkerError | subprocess.TimeoutExpired \
+        | None = None
+    if (not reuse and standing and (moved or handed) and working_branch
+            and staging.is_dir()
+            and not (isinstance(pending0, dict)
+                     and pending0.get("sha") == commit
+                     and f"round@{commit}" in (pending0.get("steps") or {}))):
+        if flight is not None:
+            await flight.read.wait()
+        try:
+            measured = await shipped_axes()
+        except (WorkerError, subprocess.TimeoutExpired) as e:
+            measured = e
+    if flight is not None:
+        await flight.done.wait()
+    if reuse:
         if prev is not conf.get("_shipped"):
             _reinstate_judgment(conf, "_shipped", "_shipped_earlier", tree,
                                 prev_tree)
@@ -115998,12 +116120,9 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
                 f"{tree[:12]} reused — the run branch returned to a tree "
                 "already decided (DESIGN §9)")
         return prev
-    moved = latest_tree != tree
     new_findings = await _off_loop(_shipped_review_new_findings, st)
     if not ((standing and (moved or handed)) or new_findings):
         return None
-    working_branch = _diff_base(st)
-    staging = (_staging_path(leerie_dir)).resolve()
     if not working_branch or not staging.is_dir():
         return None
     why_now = ("the run branch ships " + tree[:12] if moved else
@@ -116052,26 +116171,14 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
         st.save()
         continued = False
     steps = pending.setdefault("steps", {})
-    log_path = _logs_dir(leerie_dir) / "final-conformer-shipped-axes.log"
-    verbosity = st.data.get("verbosity", VERBOSITY_DEFAULT)
 
     async def round_step() -> dict:
         """The round, with what it was shown: the standing defects left
         after the verdicts scoped them, the shown findings and the items
         still unmet. A raise records nothing."""
-        # The shipped tree's axes, as the pass's rounds get theirs: measured
-        # in staging's committed view, which is that tree (I1), and carried
-        # from the refresh that measured it last.
-        pre: dict[str, dict] = {}
-        if await _view_tree_sha(st, staging) == tree:
-            blt = resolve_blt(st.repo_root)
-            pre = await _measure_axes(
-                str(staging),
-                {axis: (blt.get(_AXIS_CMD_KEY[axis]) or "").strip()
-                 for axis in ("build", "lint", "tests")},
-                st, caps, log_path=log_path, verbosity=verbosity,
-                label_prefix="final-shipped", log_prefix="final-conformer",
-                failing_ids_axes={"tests"}, carry=True)
+        if isinstance(measured, BaseException):
+            raise measured
+        pre = measured if measured is not None else await shipped_axes()
         # The conformer's checkout of the commit that ships: a ref-less
         # clone, kept for the run as a falsifier lane is — moved to `commit`
         # with its install reused when the install key there is unchanged,
@@ -126414,36 +126521,43 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
             "surfaced as advisory, continuing")
     # The advisory whole-PR review (DESIGN §9): its findings go to the final
     # conformer below and to the PR; they never gate or touch the outcome.
-    try:
-        await _run_pr_review(leerie_dir, st, caps, models, efforts)
-    except Exception as e:
-        log(f"pr review raised {type(e).__name__}: {e} — surfaced as "
-            "advisory, continuing")
+    # It runs beside the final pass, whose first measurement of the same tree
+    # waits only for the review's prompt (DESIGN §14 *A step waits only for
+    # what it reads*).
     # Final-tree conformance pass on the integrated staging worktree
     # (DESIGN §6 *Worktree and integration model*, final-tree pass).
     # Advisory — never raises; failure modes surface in
     # the repository's `conformance._final` (`_repo_record`).
     # Each repository's pass is handed the unmet items its own subtasks
     # claim, and every item no subtask claims.
-    for alias in _repo_aliases():
-        with _bound_repo(alias):
-            try:
-                await _run_final_conformance(
-                    leerie_dir, st, caps, models, efforts,
-                    unmet_required_items=_unmet_items_of_repo(
-                        leerie_dir, unmet_delivery, alias))
-            except Exception as e:
-                # Defense-in-depth: _run_final_conformance is documented to
-                # never raise, but a bug in its glue (e.g. a future state
-                # mutation that throws) must not block phase_finalize.
-                # Record and move on.
-                log(f"final conformance phase raised {type(e).__name__}: "
-                    f"{e} — surfaced as advisory, finalize proceeds")
-                _repo_record(st.data).setdefault("conformance", {}).setdefault(
-                    "_final", {"result": None, "warnings": []}
-                )["warnings"].append(
-                    f"orchestrator-side exception: {type(e).__name__}: {e}")
-                st.save()
+    async def final_passes(flight: _ReviewFlight) -> None:
+        for alias in _repo_aliases():
+            with _bound_repo(alias):
+                try:
+                    await _run_final_conformance(
+                        leerie_dir, st, caps, models, efforts,
+                        unmet_required_items=_unmet_items_of_repo(
+                            leerie_dir, unmet_delivery, alias),
+                        beside=flight)
+                except Exception as e:
+                    # Defense-in-depth: _run_final_conformance is documented
+                    # to never raise, but a bug in its glue (e.g. a future
+                    # state mutation that throws) must not block
+                    # phase_finalize. Record and move on.
+                    log(f"final conformance phase raised "
+                        f"{type(e).__name__}: {e} — surfaced as advisory, "
+                        "finalize proceeds")
+                    _repo_record(st.data).setdefault(
+                        "conformance", {}).setdefault(
+                        "_final", {"result": None, "warnings": []}
+                    )["warnings"].append(
+                        f"orchestrator-side exception: "
+                        f"{type(e).__name__}: {e}")
+                    st.save()
+    await _beside_review(
+        lambda read: _run_pr_review(leerie_dir, st, caps, models, efforts,
+                                    read),
+        "pr review", final_passes)
     # A set-aside the resolver could not settle is asked now, before the
     # steps that drive what the final pass left (DESIGN §11); a `yes` is
     # then handed to the delivery re-drive.

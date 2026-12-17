@@ -17938,6 +17938,37 @@ end-to-end case uses a wrapper whose words name no runner.
 | the forbidden narrowing's reason not set | 1 |
 | the scoped-tests warning drops its reason | 1 |
 
+## A step waits only for what it reads (#1325)
+
+`tests/test_review_beside_measurement.py` pins DESIGN §14 *A step waits only
+for what it reads* at its two review seams, on the real git, State and run
+repository of `tests/test_defect_standing_from_shipped_tree.py`'s world, with
+only the workers stubbed and the measurement wrapped. Each test asserts the
+order of events (the stubs meet through events bounded by `HANG_SEC`), never a
+clock. A forced re-decision measures the tree that ships beside its review,
+and the outcome is unchanged. The measurement starts only after the review's
+prompt has read the ledger, and that prompt shows no result the measurement
+wrote. A re-decision only new findings call for measures after the review. A
+failed measurement is the round's error, and the review still finishes. A step
+failure is raised after the review has ended. A failed review leaves the round
+to judge without it. A death on either side is raised at once, and a resume
+decides `done`. The final pass's first measurement runs beside the first
+review and after its read. Its findings and merge checks wait for the review's
+end. `_run_phases` runs the two side by side. At several repositories one
+unbound review is shared by every repository's re-decision.
+
+| mutation | red, of the file's 12 |
+|---|---|
+| the re-decision measures before the review's read | 1 |
+| it measures when only new findings could call for a round | 1 |
+| it measures after the review's end | 2 |
+| the pass reads findings before the review's end | 1 |
+| the pass measures before the review's read | 1 |
+| a step's failure cuts the review short | 1 |
+| several repositories: the review before them all | 1 |
+| phase 5: the review before the pass | 1 |
+| the review's prompt never signals its read | 3 |
+
 ## Entry-to-test map
 
 Every `DEFAULT_CAPS` key, every `SCHEMAS` worker type and every DESIGN §12
