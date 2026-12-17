@@ -73,9 +73,8 @@ def test_leerie_sees_no_runner_in_the_wrapper(leerie, tmp_path, monkeypatch):
     """The premise, as on `web`: neither the command's words nor a script
     body name a runner, so no report can be asked of the run itself."""
     w = Wrapped(leerie, tmp_path, monkeypatch)
-    cmd, _env = leerie._runner_command("./bin/test.sh", w.staging,
-                                       leerie._RUNNER_REPORTS)
-    assert leerie._acceptance_runner(cmd, leerie._RUNNER_REPORTS) is None
+    assert leerie._reached_runner("./bin/test.sh", w.staging,
+                                  leerie._RUNNER_REPORTS) is None
 
 
 def test_a_green_tree_behind_a_wrapper_has_its_ids_measured(

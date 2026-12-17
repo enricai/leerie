@@ -218,7 +218,7 @@ def test_a_held_out_report_is_parsed_from_its_descriptor_never_from_disk(
     monkeypatch.setattr(leerie, "_acceptance_cmd", _bash_cmd)
     read = {}
 
-    def spec(cmd, report, files, base_env=None):
+    def spec(cmd, report, files, base_env=None, tree=None):
         return (cmd, {**(base_env or os.environ),
                       "LEERIE_REPORT": str(report)}, "probe")
 

@@ -56730,10 +56730,10 @@ def _inferred_scoped_test_template(repo_root: Path,
     script it reaches has a `pre`/`post` hook the body would skip. `direct`
     asks for the named-test-files form (`_infer_scoped_test_template`)."""
     canonical = _canonical_test_command(repo_root, declared)
-    why: dict = {}
-    body = _pm_script_body(canonical, repo_root, why)
-    if why.get("reason") == "script_hook":
-        return None, f"no_scoped_runner:{_NO_REPORT_WHY['script_hook']}"
+    body, hooked = _pm_script_body(canonical, repo_root)
+    if hooked:
+        return None, ("no_scoped_runner:a package script it runs has a "
+                      "pre/post hook")
     return _infer_scoped_test_template(body or canonical, direct=direct)
 
 
@@ -57266,8 +57266,14 @@ def _package_json_scripts(repo_root: Path) -> dict[str, str]:
 # mechanical string (DESIGN §12); a name that is not in `package.json`'s
 # `scripts` (`pnpm vitest run`, `npm install`) resolves to nothing.
 _PM_SCRIPT_CALL_RE = re.compile(
-    r"\s*(?:npm|pnpm|yarn|bun)\s+(?:(?:run|run-script)\s+)?"
+    r"\s*(npm|pnpm|yarn|bun)\s+(?:(?:run|run-script)\s+)?"
     r"([A-Za-z0-9:_.-]+)(?:\s+(.*?))?\s*", re.S)
+# The managers that pass a script only the words after a `--`, dropping that
+# `--` (npm takes a bare `--flag` as its own setting). Every other manager is
+# read as passing the words on as they are, a `--` among them: pnpm and yarn 2+
+# do; yarn 1 and bun drop it, and reading them as passing it refuses a request
+# rather than misplace one (DESIGN §9 *Which failures are new*).
+_PM_FORWARDS_AFTER_DASHDASH = frozenset({"npm"})
 # Scripts calling scripts: deeper chains than this stay unresolved.
 _PM_SCRIPT_DEPTH = 4
 
@@ -57324,13 +57330,16 @@ def _resolve_pm_script(cmd: str, repo: str | Path,
                        reached: set[str] | None = None) -> str | None:
     """`cmd` with every top-level package-manager script call replaced by
     the script's body from `repo`'s `package.json` (`_package_json_scripts`),
-    recursively — a script calling another script resolves too — and the
-    call's arguments appended to the body as the manager would (a leading
-    `--` dropped). None when nothing resolved, or when a command before the
-    call changes directory (the root `package.json` would then be the wrong
-    one). The caller runs the result with the tree's `node_modules/.bin` on
-    PATH, as the manager does (DESIGN §9 *Which failures are new*).
-    `reached`, when given, collects the name of every script resolved."""
+    recursively — a script calling another script resolves too — the
+    call's arguments appended to the body's text as the manager passes them
+    before the body is read in turn (a `_PM_FORWARDS_AFTER_DASHDASH`
+    manager keeps the option words before a `--` as its own and drops that
+    `--`; every other passes the words on as they are).
+    None when nothing resolved, or when a command before the call changes
+    directory (the root `package.json` would then be the wrong one). The
+    result is read, never run in the call's place (DESIGN §9 *Which failures
+    are new*). `reached`, when given, collects the name of every script
+    resolved."""
     scripts = _package_json_scripts(Path(repo))
     if not scripts:
         return None
@@ -57339,16 +57348,25 @@ def _resolve_pm_script(cmd: str, repo: str | Path,
         m = _PM_SCRIPT_CALL_RE.fullmatch(seg)
         if m is None or depth >= _PM_SCRIPT_DEPTH:
             return None
-        name, rest = m.group(1), (m.group(2) or "").strip()
+        manager, name = m.group(1), m.group(2)
+        rest = (m.group(3) or "").strip()
         if name in seen or name not in scripts:
             return None
         if reached is not None:
             reached.add(name)
-        if rest == "--" or rest.startswith("-- "):
-            rest = rest[2:].strip()
-        body = scripts[name].strip()
-        body = _all(body, seen | {name}, depth + 1) or body
-        return f"{body} {rest}".strip() if rest else body
+        if manager in _PM_FORWARDS_AFTER_DASHDASH:
+            # Before its `--`, npm keeps an option word as its own setting;
+            # after it, everything is the script's, that `--` dropped.
+            words = rest.split()
+            cut = words.index("--") if "--" in words else len(words)
+            parts = rest.split(None, cut + 1)
+            rest = " ".join(
+                [w for w in words[:cut] if not w.startswith("-")]
+                + parts[cut + 1:]).strip()
+        # The manager runs the body as shell text with the call's words
+        # after it, so a call the body makes gets them first.
+        body = f"{scripts[name].strip()} {rest}".strip()
+        return _all(body, seen | {name}, depth + 1) or body
 
     def _all(text: str, seen: frozenset[str], depth: int) -> str | None:
         parts = _shell_top_segments(text)
@@ -57379,10 +57397,6 @@ _NO_REPORT_WHY: dict[str, str] = {
     "merge_check_job": "it runs exactly as the merge check's job does",
     "no_runner": ("it names no test runner leerie reads, nor a package "
                   "script whose body does"),
-    "wrapped_script": ("its package script call stands behind other words "
-                       "(a wrapper, a variable, a change of directory)"),
-    "script_hook": "a package script it runs has a pre/post hook",
-    "script_in_list": "it runs its package script among other commands",
     "runner_in_container": ("its runner starts in a container, on another "
                             "host or as another user"),
     "flags_unplaced": ("the report request cannot be placed as its runner's "
@@ -57391,65 +57405,63 @@ _NO_REPORT_WHY: dict[str, str] = {
     "not_written": "the run left no report leerie can read",
 }
 # The reasons another spelling of the command settles.
-_NO_REPORT_RESPELL = frozenset({"no_runner", "wrapped_script", "script_hook",
-                                "script_in_list", "flags_unplaced"})
+_NO_REPORT_RESPELL = frozenset({"no_runner", "flags_unplaced"})
 
 
-def _pm_script_body(cmd: str, repo: str | Path,
-                    why: dict | None = None) -> str | None:
-    """The body `cmd` runs when it is one package-manager script call
-    (`_resolve_pm_script`), or None — also when a script the call reaches
-    has a `pre<name>` or `post<name>` script, which the manager runs around
-    the body and a run of the body alone would skip (DESIGN §8 *The runner
-    is read from the command the canonical runs*; §9 *Which failures are
-    new*). `why`, a dict, then says what stopped it, as a `_NO_REPORT_WHY`
-    `reason`."""
-    why = {} if why is None else why
+def _pm_script_body(cmd: str, repo: str | Path) -> tuple[str | None, bool]:
+    """`(body, hooked)`: the body `cmd` runs when it is one package-manager
+    script call (`_resolve_pm_script`), else None — also when a script the
+    call reaches has a `pre<name>` or `post<name>` script (`hooked` True),
+    which the manager runs around the body and a command that replaces the
+    call by its body would skip (DESIGN §8 *The runner is read from the
+    command the canonical runs*)."""
     if _PM_SCRIPT_CALL_RE.fullmatch(cmd) is None:
-        why["reason"] = "script_in_list"
-        return None
+        return None, False
     reached: set[str] = set()
     body = _resolve_pm_script(cmd, repo, reached)
     if body is None:
-        why["reason"] = "no_runner"
-        return None
+        return None, False
     scripts = _package_json_scripts(Path(repo))
     if any(f"pre{n}" in scripts or f"post{n}" in scripts for n in reached):
-        why["reason"] = "script_hook"
-        return None
-    return body
+        return None, True
+    return body, False
 
 
-def _wrapped_script_call(cmd: str, tree: str | Path) -> bool:
-    """Whether a package-manager script call that stands behind other words
-    of `cmd` (a wrapper's arguments, an assignment, a `cd`) runs a script
-    whose body names a runner leerie reads: the runner is there, and no
-    reading of `cmd` as a whole reaches it."""
-    return any(
-        (body := _resolve_pm_script(cmd[m.end():], tree)) is not None
-        and _acceptance_runner(body, _RUNNER_REPORTS) is not None
-        for m in re.finditer(r"\s+(?=(?:npm|pnpm|yarn|bun)\s)", cmd))
+def _pm_call_body(cmd: str, tree: str | Path) -> str | None:
+    """`cmd` with the package-manager script call that ends it — the whole
+    command, or the words after a wrapper, an assignment or an earlier
+    command (`./db.sh pnpm run test`, `tsc && npm test`) — read as the body
+    it runs (`_resolve_pm_script` over `tree`'s `package.json`), or None:
+    no such call resolves, or a command before it changes directory, which
+    would make another `package.json` the one read. Read only, to find the
+    runner and prove where words given to the call land; the call is what
+    runs (DESIGN §9 *Which failures are new*)."""
+    starts = [m.start() for m in re.finditer(
+        r"(?:^|(?<=[\s;&|(]))(?=(?:npm|pnpm|yarn|bun)\s)", cmd)]
+    for at in reversed(starts):
+        before = cmd[:at]
+        if any(re.match(r"\s*(?:cd|pushd)\b", seg)
+               for seg, _sep in _shell_top_segments(before)):
+            return None
+        body = _resolve_pm_script(cmd[at:], tree)
+        if body is not None:
+            return before + body
+    return None
 
 
-def _runner_command(cmd: str, tree: str | Path, known: Iterable[str],
-                    files: Iterable[str] = ()
-                    ) -> tuple[str, dict[str, str] | None]:
-    """`(command, env overlay)` to run for a runner report: `cmd` as written
-    when it names one of the `known` runners itself; else, when it is a
-    package-manager script call whose resolved body (`_resolve_pm_script`,
-    read from `tree`'s `package.json`) names one, that body with `tree`'s
-    `node_modules/.bin` put first on PATH, as the manager would; else `cmd`
-    unchanged. The overlay is None when nothing was resolved."""
+def _reached_runner(cmd: str, tree: str | Path | None, known: Iterable[str],
+                    files: Iterable[str] = ()) -> str | None:
+    """Which of the `known` runners `cmd` starts: one named in its own words
+    (`_acceptance_runner`), else, with `tree`, one the body of the
+    package-manager script call that ends it names (`_pm_call_body`)."""
     files = list(files)
-    if _acceptance_runner(cmd, known, files) is not None:
-        return cmd, None
-    resolved = _resolve_pm_script(cmd, tree)
-    if resolved is None or _acceptance_runner(resolved, known,
-                                              files) is None:
-        return cmd, None
-    bin_dir = os.path.join(str(tree), "node_modules", ".bin")
-    return resolved, {"PATH": bin_dir + os.pathsep
-                      + os.environ.get("PATH", "")}
+    known = list(known)
+    runner = _acceptance_runner(cmd, known, files)
+    if runner is None and tree is not None:
+        body = _pm_call_body(cmd, tree)
+        if body is not None:
+            runner = _acceptance_runner(body, known, files)
+    return runner
 
 
 def _declared_node_heap_bytes(repo_root: Path) -> int | None:
@@ -63555,42 +63567,32 @@ def _axis_report_request(st: "State", tree: str, cmd: str,
     """How the run of `cmd` that gives an axis its verdict also gives its
     per-test report (DESIGN §9 *Which failures are new*): `{run_cmd, env,
     source, kind, report, own, runner}`, or None when it cannot, and the
-    verdict's run then stays as written. A package-manager script call runs
-    its body (`_runner_command`, as the report runs always have), but not
-    when a
-    script it reaches has a `pre`/`post` hook, which the body would skip
-    (`_pm_script_body`). `ci_env`:
+    verdict's run then stays as written. A runner a package-manager script
+    call starts is asked through the call (`_acceptance_report_spec` with
+    `tree`), so the manager runs its hooks and the run is the command as
+    written plus the request. `ci_env`:
     the axis's CI environment (`_ci_axis_env`), which the request's own
     variables are composed onto. `why`, a dict, says why a None is one, as a
     `_NO_REPORT_WHY` `reason` (DESIGN §8 *A test run that falls back to a
     wider or blinder form says which fact made it*)."""
     why = {} if why is None else why
-    resolved, path_env = _runner_command(cmd, tree, _RUNNER_REPORTS)
-    runner = _acceptance_runner(resolved, _RUNNER_REPORTS)
-    if runner is None:
-        why["reason"] = ("wrapped_script" if _wrapped_script_call(cmd, tree)
-                         else "no_runner")
-        return None
-    if resolved != cmd and _pm_script_body(cmd, tree, why) is None:
-        return None
     own = _measure_dir(st, tree)
     report = own / "reports" / f"{label}-axis-{uuid.uuid4().hex[:8]}"
-    spec = _acceptance_report_spec(resolved, report,
+    spec = _acceptance_report_spec(cmd, report,
                                    base_env=_with_ci_env(None, ci_env or {}),
-                                   why=why)
+                                   why=why, tree=tree)
     if spec is None:
         return None
     run_cmd, env, kind = spec
-    if path_env:
-        env = {**(env if env is not None else os.environ), **path_env}
     try:
         _mkdir_private(own / "reports", own)
         _unlink_beneath(own, report)
     except OSError:
         why["reason"] = "no_report_dir"
         return None
-    return {"run_cmd": run_cmd, "env": env, "source": resolved, "kind": kind,
-            "report": report, "own": own, "runner": runner}
+    return {"run_cmd": run_cmd, "env": env, "source": cmd, "kind": kind,
+            "report": report, "own": own,
+            "runner": _reached_runner(cmd, tree, _RUNNER_REPORTS)}
 
 
 def _note_no_report(st: "State", axis: str, cmd: str, reason: str,
@@ -65762,12 +65764,10 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
             cmd = scoped
         else:
             run_files = []
-    written = cmd
     # A package-manager script call (`pnpm run test`) names no runner on
-    # its own words: its `package.json` body does (DESIGN §9 *Which
-    # failures are new*).
-    cmd, path_env = _runner_command(cmd, tree, _RUNNER_REPORTS, run_files)
-    runner = _acceptance_runner(cmd, _RUNNER_REPORTS, run_files)
+    # its own words: its `package.json` body does, and the runner is asked
+    # through the call (DESIGN §9 *Which failures are new*).
+    runner = _reached_runner(cmd, tree, _RUNNER_REPORTS, run_files)
     if runner is None:
         return None
     # What its cases are a measurement of: a run of other content than the
@@ -65789,7 +65789,8 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     if serial and runner in _SERIAL_RUNNER_FLAGS:
         flagged = _append_runner_flags(
             cmd, runner, run_files,
-            _serial_runner_flags(cmd, runner, run_files))
+            _serial_runner_flags(_pm_call_body(cmd, tree) or cmd, runner,
+                                 run_files), tree=tree)
         if flagged is not None:
             attempts.append(flagged)
     # Only the serial form's own wall time is a rerun's serial cost.
@@ -65808,15 +65809,12 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
     for i, attempt in enumerate(attempts):
         report = reports / f"{label}-{i}-{uuid.uuid4().hex[:8]}"
         spec = _acceptance_report_spec(attempt, report, run_files,
-                                       base_env=_with_ci_env(None, ci_env))
+                                       base_env=_with_ci_env(None, ci_env),
+                                       tree=tree)
         if spec is None:
             continue
         run_cmd, env, kind = spec
         try:
-            if written != cmd:
-                # The command as the task would see it is checked too: a
-                # resolved body must not run what the task forbids.
-                _blt_shell_argv(written, forbidden)
             # `source` is the command before the serial and report flags,
             # which a whole-suite match would read as test operands.
             argv = _blt_shell_argv(run_cmd, forbidden, source=cmd)
@@ -65828,8 +65826,6 @@ async def _capture_failing_test_ids(tree: str, cmd: str, st: "State",
             if why is not None:
                 why.update(reason="forbidden_by_task", forbidden=e.hit)
             return None
-        if path_env:
-            env = {**(env if env is not None else os.environ), **path_env}
         env = _with_ci_env(env, ci_env)
         if suite is not None:
             env = {**(env if env is not None else os.environ),
@@ -69099,7 +69095,8 @@ def _browser_suite_candidate(recs: list[dict], tree: Path,
                 or _ci_check_problems(r, tree)):
             continue
         cmd = shlex.join(argv)
-        resolved, _env = _runner_command(cmd, tree, BROWSER_SUITE_RUNNERS)
+        resolved = (cmd if _acceptance_runner(cmd, BROWSER_SUITE_RUNNERS)
+                    else _pm_call_body(cmd, tree) or cmd)
         runner = _acceptance_runner(resolved, BROWSER_SUITE_RUNNERS)
         if runner is None:
             continue
@@ -69242,18 +69239,17 @@ async def _establish_browser_suite(st: "State", caps: dict, ci: dict,
     try:
         await _ci_prepare(wt, [_browser_suite_rec(cand)], st, caps,
                           "browser")
-        cmd, path_env = _runner_command(shlex.join(cand["argv"]), wt,
-                                        BROWSER_SUITE_RUNNERS)
+        cmd = shlex.join(cand["argv"])
         own = await _off_loop(_measure_dir, st, wt)
         reports = own / "reports"
         _mkdir_private(reports, own)
         report = reports / f"browser-suite-{uuid.uuid4().hex[:8]}"
-        spec = _acceptance_report_spec(cmd, report)
+        spec = _acceptance_report_spec(cmd, report, tree=wt)
         if spec is None:
             rec["base"] = {"why": "its runner's report cannot be requested"}
             return
         run_cmd, env, kind = spec
-        env = {**(env if env is not None else os.environ), **(path_env or {})}
+        env = dict(env if env is not None else os.environ)
         env = [{"name": k, "value": v} for k, v in {
             **{k: v for k, v in env.items() if k not in os.environ
                or os.environ[k] != v},
@@ -77950,10 +77946,13 @@ def _rough_words(text: str) -> list[str]:
     return words
 
 
-def _acceptance_no_verdict_exits(cmd: str, files: Iterable[str] = ()
+def _acceptance_no_verdict_exits(cmd: str, files: Iterable[str] = (),
+                                 tree: str | Path | None = None
                                  ) -> frozenset[int]:
-    """The no-verdict exit codes of the runner a shell command invokes."""
-    runner = _acceptance_runner(cmd, _RUNNER_NO_VERDICT_EXITS, files)
+    """The no-verdict exit codes of the runner a shell command invokes
+    (`_reached_runner`: through a package-manager script call too, whose
+    manager exits with its script's code)."""
+    runner = _reached_runner(cmd, tree, _RUNNER_NO_VERDICT_EXITS, files)
     return _RUNNER_NO_VERDICT_EXITS[runner] if runner else frozenset()
 
 
@@ -78058,7 +78057,8 @@ _PYTEST_JUNIT_OPTS = frozenset({"--junitxml", "--junit-xml"})
 
 def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
                             *, base_env: Mapping[str, str] | None = None,
-                            why: dict | None = None
+                            why: dict | None = None,
+                            tree: str | Path | None = None
                             ) -> tuple[str, dict[str, str] | None, str] | None:
     """`(command, env, report kind)` asking the invoked runner to write a
     structured report to `path`, or None when the runner has no known report,
@@ -78070,15 +78070,24 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
     holds there — the repository CI's value for the test command among it
     (`_with_ci_env`, DESIGN §9 *An axis command runs in the environment its
     merge check declares*). `why`, a dict, says why a None is one, as a
-    `_NO_REPORT_WHY` `reason`."""
+    `_NO_REPORT_WHY` `reason`. With `tree`, a runner the package-manager
+    script call ending `cmd` starts is asked through the call
+    (`_append_runner_flags`; DESIGN §9 *Which failures are new*); a request
+    made of variables needs no forwarding, since the manager passes its
+    environment on."""
     why = {} if why is None else why
     base = dict(base_env if base_env is not None else os.environ)
-    runner = _acceptance_runner(cmd, _RUNNER_REPORTS, files)
+    files = list(files)
+    runner = _reached_runner(cmd, tree, _RUNNER_REPORTS, files)
     if runner is None:
         why["reason"] = "no_runner"
         return None
     kind, how = _RUNNER_REPORTS[runner]
-    raw = _strip_trailing_blank(cmd)
+    # Where the runner's words are: the body a script call runs, when the
+    # command names no runner itself.
+    raw = _strip_trailing_blank(
+        cmd if tree is None or _acceptance_runner(cmd, _RUNNER_REPORTS, files)
+        else _pm_call_body(cmd, tree) or cmd)
     scanned = _shell_scan(raw)
     tokens = scanned[0] if scanned is not None else None
     if tokens is not None and _runner_in_container(
@@ -78095,7 +78104,7 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
                      "LEERIE_MT_REPORT": str(path)}, kind
     if how.startswith("stdout:"):
         placed = _append_runner_flags(cmd, runner, files,
-                                      how[len("stdout:"):])
+                                      how[len("stdout:"):], tree=tree)
         if placed is None:
             return None
         env = ({**base, **_RUNNER_REPORT_ENV[runner]}
@@ -78114,7 +78123,8 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
         return cmd, {**base,
                      "NODE_OPTIONS": f"{prior} {flags}".strip()}, kind
     if how == "pwenv":
-        placed = _append_runner_flags(cmd, runner, files, "--reporter=json")
+        placed = _append_runner_flags(cmd, runner, files, "--reporter=json",
+                                      tree=tree)
         if placed is None:
             return None
         return placed, {**base, **{v: str(path) for v in
@@ -78133,20 +78143,76 @@ def _acceptance_report_spec(cmd: str, path: Path, files: Iterable[str] = (),
         # ours is the one pytest keeps.
     else:
         flags = how.format(path=shlex.quote(str(path)))
-    placed = _append_runner_flags(cmd, runner, files, flags)
+    placed = _append_runner_flags(cmd, runner, files, flags, tree=tree)
     if placed is None:
         return None
     return placed, (base if base_env is not None else None), kind
 
 
 def _append_runner_flags(cmd: str, runner: str, files: Iterable[str],
-                         flags: str) -> str | None:
+                         flags: str, *, tree: str | Path | None = None
+                         ) -> str | None:
     """`cmd` with `flags` appended as the last arguments of `runner`'s
     simple command, or None when they cannot be placed safely: the command
     does not close, has a heredoc, runs the runner through a container CLI,
     or the runner is not the last command (`_flags_reach_runner`). Shared by
     the report request and the B* serial-rerun flags, so both place flags
-    by one rule."""
+    by one rule.
+
+    With `tree`, a runner `cmd` does not name but the package-manager
+    script call ending it starts (`_pm_call_body`) takes them through the
+    call: they must land as the runner's last arguments in the body the call
+    runs, with the call's own words, and are then appended to `cmd` itself —
+    after a `--` the manager needs (`_PM_FORWARDS_AFTER_DASHDASH`) when the
+    call has none — so the manager runs its hooks and passes them on
+    (DESIGN §9 *Which failures are new*)."""
+    files = list(files)
+    if (tree is not None
+            and _acceptance_runner(cmd, (runner,), files) is None):
+        body = _pm_call_body(cmd, tree)
+        want = (None if body is None
+                else _place_runner_flags(body, runner, files, flags))
+        if want is None:
+            return None
+        raw = _strip_trailing_blank(cmd)
+        scanned = _shell_scan(raw)
+        if scanned is None or scanned[1]:
+            return None
+        tokens = scanned[0]
+        # The call is the last command, its words run to the end.
+        at = max((i for i, (k, t, d) in enumerate(tokens)
+                  if k == "word" and d == 0
+                  and t in _FORBID_PMS), default=None)
+        if (at is None or _takes_runner_as_text(tokens, at)
+                or _runner_in_container(tokens, [at])
+                or any(k == "op" and d == 0 for k, _t, d in tokens[at:])
+                or not _probe_is_last_word(raw, tokens)):
+            return None
+        words = (f"-- {flags}" if tokens[at][1] in _PM_FORWARDS_AFTER_DASHDASH
+                 and not any(t == "--" and d == 0
+                             for _k, t, d in tokens[at + 1:]) else flags)
+        # The call given the words must run the body with them as the
+        # runner's last: a script whose own call keeps them (npm's option
+        # words) never passes them on.
+        if _pm_call_body(f"{raw} {words}", tree) != want:
+            return None
+        return f"{raw} {words}"
+    return _place_runner_flags(cmd, runner, files, flags)
+
+
+def _probe_is_last_word(raw: str, tokens: list[tuple[str, str, int]]
+                        ) -> bool:
+    """Whether a word appended to `raw` (scanned as `tokens`) scans as the
+    last word of its last command — not swallowed by a trailing comment,
+    not joined by a trailing backslash."""
+    probed = _shell_scan(f"{raw} {_PLACEMENT_PROBE}")
+    return probed is not None and probed[0] == [
+        *tokens, ("word", _PLACEMENT_PROBE, 0)]
+
+
+def _place_runner_flags(cmd: str, runner: str, files: Iterable[str],
+                        flags: str) -> str | None:
+    """`_append_runner_flags` for a runner `cmd` names itself."""
     raw = _strip_trailing_blank(cmd)
     scanned = _shell_scan(raw)
     # A heredoc body is text, not commands, which the scan cannot read.
@@ -78158,12 +78224,8 @@ def _append_runner_flags(cmd: str, runner: str, files: Iterable[str],
     if not _flags_reach_runner(tokens, runner, files):
         return None
     # The template runs as written, flags appended: a rewritten command
-    # would run whatever the scan got wrong. So the appended word must scan
-    # as the last word of the same command — not swallowed by a trailing
-    # comment, not joined by a trailing backslash.
-    probed = _shell_scan(f"{raw} {_PLACEMENT_PROBE}")
-    if probed is None or probed[0] != [*tokens,
-                                       ("word", _PLACEMENT_PROBE, 0)]:
+    # would run whatever the scan got wrong.
+    if not _probe_is_last_word(raw, tokens):
         return None
     return f"{raw} {flags}"
 
@@ -79302,14 +79364,16 @@ def _vitest_filter_form(cmd: str, files: list[str], tree: str | Path) -> bool:
     `_VITEST_NON_FILTER_SUBCOMMANDS` (an option's value read as that word
     errs toward filtering, the side on which exclusions only drop files
     nobody named), or a package-manager script call whose body
-    (`_runner_command`) runs vitest, which then receives the files."""
+    (`_pm_call_body`) runs vitest, which then receives the files."""
     scanned = _shell_scan(cmd)
     if scanned is None:
-        return _runner_command(cmd, tree, ("vitest",), files)[1] is not None
+        return _acceptance_runner(_pm_call_body(cmd, tree) or "", ("vitest",),
+                                  files) is not None
     tokens = scanned[0]
     at = _runner_positions(tokens, "vitest", files)
     if not at:
-        return _runner_command(cmd, tree, ("vitest",), files)[1] is not None
+        return _acceptance_runner(_pm_call_body(cmd, tree) or "", ("vitest",),
+                                  files) is not None
     for k, t, d in tokens[max(at) + 1:]:
         if k != "word" or d != 0 or t.startswith("-"):
             continue
@@ -79328,9 +79392,10 @@ def _vitest_exact_selection(cmd: str, files: list[str],
     verdict. Each such file in `tree` (`_vitest_filter_colliders`) is
     excluded by its own escaped absolute path (`--exclude`, which vitest adds
     to its configured excludes). None when there are some and the flags
-    cannot be placed as vitest's own last arguments (`_append_runner_flags`;
-    a package-manager script call, a pipe after it): no command then, never
-    one that runs more than it names. Any other command is returned as is."""
+    cannot be placed as vitest's own last arguments (`_append_runner_flags`,
+    through a package-manager script call too: a call that passes them on as
+    vitest's operands, a pipe after it): no command then, never one that
+    runs more than it names. Any other command is returned as is."""
     if not _vitest_filter_form(cmd, files, tree):
         return cmd
     colliders = _vitest_filter_colliders(tree, files, extra)
@@ -79341,7 +79406,7 @@ def _vitest_exact_selection(cmd: str, files: list[str],
         "--exclude " + shlex.quote(_VITEST_GLOB_META_RE.sub(
             r"\\\1", os.path.join(root, c)))
         for c in colliders)
-    placed = _append_runner_flags(cmd, "vitest", files, flags)
+    placed = _append_runner_flags(cmd, "vitest", files, flags, tree=tree)
     if placed is None:
         log(f"  WARNING: `{cmd}` would also run {len(colliders)} file(s) "
             f"whose path contains a named one ({colliders[0]}"
@@ -79433,11 +79498,9 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
                                 st, [rel], tree, {r: src for src, r in place}))
     if cmd is None:
         return None
-    written = cmd
-    # A scoped template that calls a package script (`pnpm run test --
-    # {test_files}`) is run as its resolved body, so its runner's report
-    # and no-verdict exits are known (DESIGN §9 *Which failures are new*).
-    cmd, path_env = _runner_command(cmd, tree, _RUNNER_REPORTS, [rel])
+    # A scoped template that calls a package script (`npm run test --
+    # {test_files}`) runs as written, its runner asked through the call
+    # (DESIGN §9 *Which failures are new*).
     run_cmd, env, spec = cmd, None, None
     # A path inside the sandbox, in the tree's own measurement directory
     # (never `acceptance/`, which no confined command is granted): the
@@ -79457,11 +79520,10 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
     if validating or cases_out is not None:
         spec = _acceptance_report_spec(
             cmd, report, [rel],
-            base_env=_with_ci_env(None, _ci_axis_env(st, "tests")))
+            base_env=_with_ci_env(None, _ci_axis_env(st, "tests")),
+            tree=tree)
         if spec is not None:
             run_cmd, env, _kind = spec
-    if path_env:
-        env = {**(env if env is not None else os.environ), **path_env}
     # The test runner in the environment the repository's CI gives the test
     # command, as every other run of it (DESIGN §9 *An axis command runs in
     # the environment its merge check declares*).
@@ -79470,8 +79532,6 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
         env = {**(env if env is not None else os.environ),
                **_browser_suite_env(suite)}
     try:
-        if written != cmd:
-            _blt_shell_argv(written, _forbidden_specs(st.data))
         argv = _blt_shell_argv(run_cmd, _forbidden_specs(st.data),
                                source=cmd)
     except ForbiddenByTask as e:
@@ -79555,7 +79615,7 @@ async def _run_acceptance_file(st: "State", caps: dict, tree: str,
         if spec is not None:
             return _unmeasured("the test runner was asked for its per-case "
                                f"report and wrote none (exit {rc})")
-        if rc in _acceptance_no_verdict_exits(cmd, [rel]):
+        if rc in _acceptance_no_verdict_exits(cmd, [rel], tree):
             if observed is not None:
                 observed["ran_nothing"] = True
             return None
@@ -99997,10 +100057,7 @@ def selfcheck_main(argv: list[str]) -> int:
         for files in groups:
             genv: dict[str, str] = {}
             if files[0] in on_suite:
-                cmd, path_env = _runner_command(
-                    _browser_suite_cmd(sc, files), str(snap),
-                    _RUNNER_REPORTS, files)
-                genv.update(path_env or {})
+                cmd = _browser_suite_cmd(sc, files)
                 genv.update(sc.get("env") or {})
             else:
                 cmd = _acceptance_cmd(
@@ -100011,7 +100068,7 @@ def selfcheck_main(argv: list[str]) -> int:
                                "run these files")
                 rc = 2
                 return rc
-            runner = _acceptance_runner(cmd, _RUNNER_REPORTS, files)
+            runner = _reached_runner(cmd, str(snap), _RUNNER_REPORTS, files)
             extra: list[str] = []
             if name is not None:
                 flag = _SELFCHECK_NAME_FLAGS.get(runner or "")
@@ -100026,7 +100083,7 @@ def selfcheck_main(argv: list[str]) -> int:
             if extra:
                 placed = (_append_runner_flags(
                     cmd, runner, files,
-                    " ".join(shlex.quote(x) for x in extra))
+                    " ".join(shlex.quote(x) for x in extra), tree=str(snap))
                     if runner else None)
                 if placed is None:
                     _selfcheck_say("SELF-CHECK ERROR: those arguments cannot "

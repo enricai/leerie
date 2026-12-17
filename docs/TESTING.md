@@ -17883,14 +17883,14 @@ script behind a wrapper is said once across two trees and a reloaded state,
 before its run starts, and its runs and seconds are counted into
 `run-report.json`; a passing run that wrote no report and a merge check's own
 job are named; a tree measured whole says what kept it from carrying.
+The rows for `wrapped_script`, `script_hook` and `script_in_list` went with
+those reasons (#1321): such a command is now asked through its call, and its
+end-to-end case uses a wrapper whose words name no runner.
 
 | mutation | red, of the file's 28 |
 |---|---|
-| `_wrapped_script_call` never consulted | 6 |
-| the hook's reason is `no_runner` | 2 |
 | `runner_in_container` not set | 1 |
 | `flags_unplaced` not set | 2 |
-| `script_in_list` not set | 1 |
 | `no_report_dir` not set | 1 |
 | `_note_no_report` makes an entry every time | 2 |
 | a run is not counted | 3 |
@@ -18253,3 +18253,19 @@ holds the behaviour, both are undone together, and the row says so.
 `harness.run_pair`'s own checks are proven the same way in `harness.py`
 (`test_run_pair_takes_only_runs_it_can_read`): dropping its unanswered-call
 check, its open-round check or its caps each turns the test red.
+
+## A runner a package-manager call starts is asked through the call (#1321)
+
+`tests/test_report_request_through_pm_call.py` pins DESIGN §9 *Which failures
+are new*: the request rides the call as written, in the manager's own
+forwarding form (npm after a `--`, pnpm/yarn/bun bare), bare and behind a
+wrapper, an assignment or an earlier command; a hooked script is asked through
+its call; a request of variables (`PYTEST_ADDOPTS`, playwright's) and a report
+on standard output need no `--` handling beyond the call's; pnpm/yarn/bun keep
+a call's `--` (the request is then refused, never misplaced), npm drops it and
+keeps option words before it as its own, so a script whose npm call has no
+`--` refuses the request. End to end, over real git, a confined command and
+the real `npm` (and `pnpm` where installed): a wrapper starting `npm run test`
+with a `pretest` hook gives its verdict and failing IDs in one run, the hook
+run by the manager, and a clean run fills the ledger; a stand-in vitest gets
+the request through each manager's real call.

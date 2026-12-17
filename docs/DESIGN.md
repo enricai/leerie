@@ -29707,7 +29707,7 @@ dropped as pytest's are.
 beside it.** A canonical test command is very often a package-manager
 script call (`npm test`, `pnpm run test`), whose words name no runner: its
 body in `package.json` does, and that body is what the manager runs. The
-template is inferred from that body — resolved as the report runs resolve
+template is inferred from that body — read as the report request reads
 it (§9 *Which failures are new*), a script calling another script included
 — by the same table as a command written out, so `npm test` running
 `node --test`, `pytest -q tests`, `rspec`, a config-less `jest` or
@@ -29716,7 +29716,9 @@ assignments (`NODE_ENV=test`) are kept in the template: they are part of
 what the canonical runs. Not when a script the call reaches has a `pre` or
 `post` hook: the manager runs the hook around the body and a template over
 the body would skip it (§9 *A subtask's own tests that did not run are no
-evidence for it*), so no template is inferred and the skip says why. Before
+evidence for it*), so no template is inferred and the skip says why. (A
+template replaces the call, so the hook is its concern; the report request
+does not, and goes through the call.) Before
 this rule there were two readings, both beside the command: the argv rule
 read only the literal canonical words, so every script call got
 `no_scoped_runner:npm` however readable its body (#1219), and jest and
@@ -29744,14 +29746,14 @@ red: the only sign is the time.
 
 *The rule.* One vocabulary says why a run of the test command gives no
 per-test report: it runs as a merge check's job, word for word; it names no
-runner leerie reads, nor a package script whose body does; its package script
-call stands behind other words (a wrapper, a variable, a change of directory);
-a script it reaches has a `pre` or `post` hook; it runs its script among other
-commands; the runner is in a container; the request cannot be placed as the
-runner's last arguments; leerie's own measurement directory refused; or the run
-was asked and left no report leerie can read. The reason is decided where the
-fact is known, never worked out again by a reader, and a fact two readers share
-(a hook) has one reason for both. The run log says it once per command and
+runner leerie reads, nor a package script whose body does (a script called
+after a change of directory among them); the runner is in a container; the
+request cannot be placed as the runner's last arguments; leerie's own
+measurement directory refused; or the run was asked and left no report leerie
+can read. A package script call is no reason of its own, behind a wrapper or
+with a hook: the request reaches its runner through the call (§9 *Which
+failures are new*). The reason is decided where the fact is known, never
+worked out again by a reader. The run log says it once per command and
 reason, before the first such run starts, and not again after a resume. The
 run's state counts those runs and their time, and the run report carries the
 count (§14 *Every run leaves one report, derived from its records*). A run with
@@ -31341,7 +31343,9 @@ every shared ancestor as a possible project root, that can only drop
 files nobody named) and excludes each by its own escaped absolute path
 (`--exclude`, added to the configured excludes). jest's `--runTestsByPath`
 already matches exactly. When the flags cannot be placed as vitest's own
-last arguments (a package-manager script call, a pipe after it) and a
+last arguments (a package-manager script call that would pass them on as
+vitest's operands, a pipe after it; a call that forwards them takes them, §9
+*Which failures are new*) and a
 collider exists, there is no command at all, never one that runs more than
 it names. The listing skips what vitest's default exclude skips
 (`node_modules`, `.git`), which keeps it at 0.08 s on funeralworks' 61k-file
@@ -33814,9 +33818,9 @@ IDs — `baseline_failing_ids` and `final_failing_ids`. The runner is found
 on the command's own words, and a package-manager script call
 (`pnpm|npm|yarn|bun [run] <name>`) is first replaced by its `package.json`
 script body, recursively, since a script may call a script. The body is
-then run with the tree's `node_modules/.bin` on PATH, as the manager runs
-it. Without that, `pnpm run test` (whose script is `vitest run`) named no
-runner. On barnacle 7cc87f9a's early replay, all three passes recorded
+read, never run in the call's place: what runs is the command as written.
+Without that reading, `pnpm run test` (whose script is `vitest run`) named
+no runner. On barnacle 7cc87f9a's early replay, all three passes recorded
 `baseline_failing_ids: null` on a red base, and the whole diff below never
 ran. The same resolution serves every place that asks a runner for its
 report: the axis IDs, the delivery ratchet and re-drive, and the held-out
@@ -33834,10 +33838,36 @@ whole run of every failing tree, 36 minutes for a 29-minute run on a2a825c2,
 and the two could disagree: a flake in one and not the other left a red
 verdict with no failing ID. Excusing the runners whose request changes their
 output kept that cost for them (#1230: a red `node --test` axis, and every go
-and cargo one, ran twice on the same tree). The one report run that remains
-is for a command the request cannot reach as written — a script with a
-`pre`/`post` hook, whose body is what takes the flags and would lose the
-hook, or a merge check's own job read back without a report — and it is a
+and cargo one, ran twice on the same tree).
+
+**A runner that a package-manager script call starts is asked through the
+call, never through its body.** The request's words are placed on the body
+only to prove they land as the runner's last arguments; then they are given to
+the call itself, in the one form that manager forwards: npm passes on only the
+words after a `--` (one is added when the call has none) and keeps an option
+word before it as its own setting, and pnpm, yarn and bun pass bare words on.
+The proof reads the call with the words given, through every script it calls,
+so a script whose own npm call has no `--` (which would keep them) is refused. So the manager runs the script's `pre` and `post`
+hooks itself, as it decides (yarn 2 and later run none), and the run that
+gives the verdict is the command as written plus the request. Words before the
+call — a wrapper that starts it, an assignment, an earlier command in a list —
+are trusted to pass it its words, as they already are before a runner named
+directly; a change of directory before it is not, since another `package.json`
+would be the one read. Which words reach the body is read by the same fact:
+npm drops the first `--` of a call, and every other manager is read as passing
+it on, as pnpm and yarn 2 and later do, so a request that would land after it
+is refused rather than misplaced. Before this rule, every place that wanted a
+report ran the body in the call's place, with `node_modules/.bin` put on PATH:
+a call behind a wrapper got no request, and a script with a hook got none
+either, its failing IDs costing a second run that skipped the hook (#1321: on a
+large repository whose test command is a wrapper starting `pnpm run test`, with
+a `pretest` hook, no run of five carried any test result). A test file's pass
+still enters the ledger only from a run that exited clean (§8 *How a result is
+carried*), which is what makes asking more commands for their report safe: a
+hook or a runner error that no report records leaves the run red, and nothing
+of it is carried. The one report run that remains is for a command no request
+reaches — a runner leerie cannot find in the command's words or a script it
+calls, or a merge check's own job read back without a report — and it is a
 declared re-run (`report_run`), never an unasked one (§14 *Every repository
 command leaves one record*), its reason logged and counted (§8 *A test run that
 falls back to a wider or blinder form says which fact made it*). That one way
