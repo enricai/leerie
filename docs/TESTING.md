@@ -12114,6 +12114,24 @@ scoped `-x` run never reached still runs; a red base still takes a near stage;
 and `_ledger_record` is pinned by
 value over six shapes of run.
 
+`tests/test_shipping_tree_measured_whole.py` (DESIGN §8 *The tree that ships is
+measured whole once*, #1315) extends that `Run`. Its proof that a carried result
+can be wrong uses no contrived dependency: the test command also runs doctests,
+so a product file holds a test that no import reaches and no list of test files
+names. A change breaking that file's own doctest is carried as passed, and a new
+module's failing doctest is in no list though every listed file ran on the tree;
+the whole run finds each. The rest pin that the whole run happens once, that a
+tree already whole runs nothing, that one with no verdict leaves the tree
+unmeasured and the run `unconverged`, that a failure confirmed on the tree
+stands, and that a forbidden command runs all of its replacement. The last test
+drives the real `_run_phases`, its re-drive committing the broken doctest.
+On origin/main all 8 fail: that one by assertion (the run ends `done`), the
+other 7 because the `whole` argument does not exist there. With a carried memo
+entry served to a `whole` ask, or the carried selection still taken, 6 fail;
+with the stamp kept after a run that gave no verdict, 1; with a confirmed
+failure's stamp dropped too, 1; with `_run_phases` not asking for a whole run,
+1; with a whole run repeated on a tree already whole, 2.
+
 `tests/test_unread_path_reach.py` (DESIGN §8 *A change's reach is never
 guessed*, #792) extends that `Run`, watched as a measurement is: an edited
 document nothing opened carries every result (`carried` names the tree it came
