@@ -270,18 +270,22 @@ def test_cleanup_finds_run_dir_under_state_dir(tmp_path):
 # --- bounded worktree removal (hang protection) ---------------------------
 
 def test_cleanup_wraps_worktree_remove_in_timeout():
-    """`git worktree remove` inside clean_one_run must be bounded by
-    `timeout 240` (mirrors the calibrated 240s bound on the abnormal-exit
-    Python path, leerie.py:3896-3920), so a stalled removal (stale mount,
-    held index.lock, disk contention) cannot hang the script forever."""
+    """Each tree's removal inside clean_one_run is bounded by `timeout 240`
+    (mirrors the calibrated 240s bound on the abnormal-exit Python path), so
+    a stalled removal (stale mount, disk contention) cannot hang the script
+    forever. The removal is the directory's (`leerie_rm_owned`); the
+    registrations go with the scoped prune under the repository-wide lock,
+    never an unlocked `git worktree remove` (DESIGN §6 *One repository-wide
+    lock, held by every change to the registry*; #1334)."""
     src = _src()
     # The body moved to `_clean_one_run_here`, which `clean_one_run` runs
     # inside the run's own repository (DESIGN §6 *The run's own
     # repository*).
     clean_one_run = src.split("_clean_one_run_here() {")[1].split("\n}")[0]
-    assert ('timeout "$WORKTREE_REMOVE_TIMEOUT" git '
-            '${LEERIE_GIT_DIR:+--git-dir="$LEERIE_GIT_DIR"} worktree remove '
-            '--force') in clean_one_run
+    assert ('timeout "$WORKTREE_REMOVE_TIMEOUT" bash -c \\\n'
+            '            "${rm_fns}"\'; leerie_rm_owned "$1"\'') in clean_one_run
+    assert "worktree remove" not in "\n".join(
+        ln.split("#", 1)[0] for ln in clean_one_run.splitlines())
     assert 'WORKTREE_REMOVE_TIMEOUT="${CLEANUP_SH_TEST_WORKTREE_REMOVE_TIMEOUT:-240}"' in src
 
 

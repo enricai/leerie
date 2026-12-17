@@ -544,9 +544,8 @@ def test_the_orchestrator_has_a_scoped_helper():
     from tests.source_calls import call_sites
     src = (REPO_ROOT / "orchestrator" / "leerie.py").read_text()
     assert "def _prune_leerie_worktrees(" in src
-    # Its calls, direct or through `_off_loop` (`tests/source_calls.py`).
-    # _reset_subtask_worktree and _prune_subtask_worktree share one site via
-    # `_rmtree_fallback_and_prune` rather than each inlining it.
+    # Its calls, direct or through `_off_loop` (`tests/source_calls.py`):
+    # the abnormal-exit cleanup, the idle-run reap and phase_execute's.
     calls = call_sites(src, "_prune_leerie_worktrees")
     assert len(calls) >= 3, f"its three call sites; found {len(calls)}"
 

@@ -134,36 +134,31 @@ def test_prune_falls_back_to_rmtree_when_git_leaves_dir_behind(
         "shutil.rmtree fallback")
 
 
-def test_prune_passes_a_bounded_timeout_to_run_proc(leerie, monkeypatch):
-    """`_prune_subtask_worktree` must pass an explicit, non-None timeout to
-    `_run_proc` for its `git worktree remove` call -- this call site fires
-    unconditionally after every wave's integrate_wave, so an unbounded
-    `_run_proc` (default: no timeout) can hang the orchestrator forever."""
+def test_prune_bounds_the_worktree_removal(leerie, monkeypatch):
+    """`_prune_subtask_worktree` fires unconditionally after every wave's
+    integrate_wave, so an unbounded `git worktree remove` can hang the
+    orchestrator forever. Its removal is `_remove_worktree`'s, under the
+    repository-wide worktree lock (#1334), with an explicit bounded
+    timeout."""
     captured = {}
 
-    async def fake_run_proc(cmd, **kwargs):
-        captured.update(kwargs)
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-    monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
+    def fake_registry_git(at, *args, timeout=None):
+        if args[:1] == ("remove",):
+            captured["timeout"] = timeout
+        return subprocess.CompletedProcess(["git", *at, *args], 0, "", "")
+    monkeypatch.setattr(leerie, "_worktree_registry_git", fake_registry_git)
 
-    async def fake_rmtree_fallback(*args, **kwargs):
-        return None
-    monkeypatch.setattr(leerie, "_rmtree_fallback_and_prune", fake_rmtree_fallback)
+    asyncio.run(leerie._prune_subtask_worktree(
+        "sid-x", Path("/tmp/does-not-matter")))
 
-    asyncio.run(leerie._prune_subtask_worktree("sid-x", Path("/tmp/does-not-matter")))
-
-    assert captured.get("timeout") is not None, (
-        "_prune_subtask_worktree must pass an explicit, non-None timeout "
-        "to _run_proc for the git worktree remove call"
-    )
+    assert captured.get("timeout") == leerie._WORKTREE_REMOVE_TIMEOUT_SEC
     assert captured["timeout"] > 0
 
 
-def test_prune_survives_run_proc_timeout(leerie, tmp_path, monkeypatch):
-    """If `_run_proc` raises `subprocess.TimeoutExpired` for the `git
-    worktree remove` call, `_prune_subtask_worktree` must catch it and fall
-    through to the existing rmtree fallback rather than letting the
-    exception propagate and take down the wave."""
+def test_prune_survives_a_worktree_removal_timeout(leerie, tmp_path, monkeypatch):
+    """If the `git worktree remove` call raises `subprocess.TimeoutExpired`,
+    `_prune_subtask_worktree` must not let it propagate and take down the
+    wave; the directory is removed first, so it is gone either way."""
     repo = _make_repo(tmp_path / "repo")
     monkeypatch.chdir(repo)
     leerie_dir = repo / ".leerie" / "runs" / "run-id"
@@ -171,17 +166,17 @@ def test_prune_survives_run_proc_timeout(leerie, tmp_path, monkeypatch):
     wt_dir.mkdir(parents=True)
     (wt_dir / "leftover.txt").write_text("stray\n")
 
-    async def fake_run_proc(cmd, **kwargs):
-        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 0)
-    monkeypatch.setattr(leerie, "_run_proc", fake_run_proc)
+    def fake_registry_git(at, *args, timeout=None):
+        if args[:1] == ("remove",):
+            raise subprocess.TimeoutExpired(["git", *args], timeout or 0)
+        return subprocess.CompletedProcess(["git", *at, *args], 0, "", "")
+    monkeypatch.setattr(leerie, "_worktree_registry_git", fake_registry_git)
 
     asyncio.run(leerie._prune_subtask_worktree("sid-x", leerie_dir))
 
     assert not wt_dir.exists(), (
         "a TimeoutExpired from the git worktree remove call must not "
-        "propagate -- it must be caught and fall through to the "
-        "shutil.rmtree fallback"
-    )
+        "propagate, and the directory must still be gone")
 
 
 def test_prune_then_reset_of_sibling_still_works(leerie, tmp_path, monkeypatch):

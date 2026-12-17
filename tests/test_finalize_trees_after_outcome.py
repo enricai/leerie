@@ -181,12 +181,15 @@ N_TREES = 4
 
 
 def test_cleanup_removes_trees_at_once(tmp_path):
-    """Each tree's `git worktree remove` waits (up to 3 s, then gives up)
-    until all N have started. Removed one after another, none ever sees
-    another running; removed at once, every one does."""
+    """Each tree's removal (`leerie_rm_owned`'s `rm`) waits (up to 3 s,
+    then goes on) until all N have started. Removed one after another, none
+    ever sees another running; removed at once, every one does. No tree's
+    registration is removed by `git worktree remove` there: the scoped prune
+    under the repository-wide lock drops them (#1334)."""
     repo = tmp_path / "repo"
     repo.mkdir()
     real_git = shutil.which("git")
+    real_rm = shutil.which("rm")
     sleep = shutil.which("sleep")
     subprocess.run([real_git, "init", "-q", "-b", "main"], cwd=repo,
                    check=True)
@@ -201,22 +204,22 @@ def test_cleanup_removes_trees_at_once(tmp_path):
     log = tmp_path / "removals.log"
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
-    (fake_bin / "git").write_text(f"""#!/usr/bin/env bash
-if [ "$1" = worktree ] && [ "$2" = remove ]; then
-  echo "start $$" >> "{log}"
-  SECONDS=0
-  while [ "$SECONDS" -lt 3 ]; do
-    n=0
-    while read -r w _; do [ "$w" = start ] && n=$((n + 1)); done < "{log}"
-    [ "$n" -ge {N_TREES} ] && break
-    "{sleep}" 0.05
-  done
-  echo "end $$" >> "{log}"
-  exit 1
-fi
-exec "{real_git}" "$@"
+    (fake_bin / "rm").write_text(f"""#!/usr/bin/env bash
+case "${{*: -1}}" in
+  */"{wts.name}"/t[0-9]*)
+    echo "start $$" >> "{log}"
+    SECONDS=0
+    while [ "$SECONDS" -lt 3 ]; do
+      n=0
+      while read -r w _; do [ "$w" = start ] && n=$((n + 1)); done < "{log}"
+      [ "$n" -ge {N_TREES} ] && break
+      "{sleep}" 0.05
+    done
+    echo "end $$" >> "{log}" ;;
+esac
+exec "{real_rm}" "$@"
 """)
-    (fake_bin / "git").chmod(0o755)
+    (fake_bin / "rm").chmod(0o755)
     env = {k: v for k, v in os.environ.items() if k != "LEERIE_STATE_DIR"}
     env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
     env["LEERIE_REPO_ALIAS"] = "app"
