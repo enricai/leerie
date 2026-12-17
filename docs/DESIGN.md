@@ -35475,7 +35475,10 @@ on the final tree:
      a diagnostic new on the final tree in a file the run changed is red.
      Only a measured run is compared: a strict run on the final tree (or a
      repair round's commit or start) that gives no measurement is no
-     verdict there — never "no new diagnostics", never red.
+     verdict there — never "no new diagnostics", never red. Only a strict
+     form that prints every diagnostic it finds becomes a ratchet (*A
+     check's diagnostics are read only from a run that prints all of
+     them*, below).
    - A coverage check ratchets **per glob and metric**: a threshold fires
      only when the final percentage is below its minimum, below the base's
      by more than `ci_coverage_epsilon_pct`, and the glob covers a file the
@@ -35852,6 +35855,43 @@ unmeasured side breaks nothing on that ratchet and records it unmeasured.
 One helper (`_ci_run_unmeasured`) decides it for every CI-parity reader,
 the item commands' read included; it reads an exit code and the kill
 counters, so it is the same for every language and tool.
+
+**A check's diagnostics are read only from a run that prints all of them.**
+*Built 2026-12-17 (#1337).* **Invariant:** a set of a check's diagnostics —
+a ratchet's keys on either side, a red gate's located diagnostics, what a
+note hands on, routes by, or settles on — is the whole set the tool found,
+or it is not read at all. A partial reading is never taken as the whole.
+
+**Root cause.** The ratchet compared whatever the tool printed. Some tools
+stop printing after a limit: a linter on recorded runs printed 20 of 102 and
+said how many it withheld, and which 20 varied between runs of one tree (4
+of 67 comparable log pairs). A new diagnostic outside the printed part went
+unseen (false done), and a shifted printed part read as new (a round rolled
+back for a defect that was not there). Re-run on the recorded base, the
+strict form read 8 of the 28 diagnostic keys; with the tool's own flag that
+lifts the limit, all 28, the same on both runs. Leerie cut its own records
+the same way: a red check's diagnostics were kept to the first 20, and the
+handed set, the run-added-test settle (§8 *A red check no kept change can
+close is handed once, then settled*), its outcome line and the routing all
+read those 20 as the whole — a check with more than 20 could never be
+settled and was handed to every group.
+
+**The rule.** Whether a form prints every diagnostic it finds is a fact
+about the tool, read from its documentation, so the worker that writes the
+check surfaces it (`prints_all` for the plain argv, `strict_prints_all` for
+the strict form), and the strict form adds the tool's own flag that lifts
+its print limit when it has one (§9 step 4's ratchet reads only that form).
+Code reads diagnostics only from a form declared complete: a strict form
+red at the baseline that is not is dropped alone, typed as no measurement
+of its diagnostics (`strict_unmeasured`), never a ratchet; a red gate whose
+form is not carries no located diagnostics, so it routes, settles and is
+reported as a check that does not say where. A strict form green at the
+baseline still gates: its verdict is its exit status. Every record keeps
+the whole set, and a re-drive note hands a group the whole set, since the
+settle reads what was handed as what the group was shown; only what a
+report summarises and the final conformer's list are bounded, and the list
+says how many it left out. Nothing reads a tool's name, flag or format: the
+same two typed facts serve every check and every language.
 
 **A strict form runs where its plain check runs.** *Built 2026-12-09
 (#931).* **Root cause.** #815 made a strict form that cannot launch no

@@ -75,12 +75,15 @@ sys.exit(0)
 
 
 def _check(cid, argv, kind="lint", trigger=("pull_request",), requires=(),
-           strict=(), cov=None, env=()):
+           strict=(), cov=None, env=(), prints_all=True,
+           strict_prints_all=True):
     return {"id": cid, "kind": kind, "argv": list(argv), "cwd": ".",
             "env": [{"name": n, "value": v} for n, v in env],
             "prerequisites": [], "trigger": list(trigger),
             "path_filters": [], "requires": list(requires),
             "strict_argv": list(strict),
+            "prints_all": prints_all,
+            "strict_prints_all": bool(strict) and strict_prints_all,
             "source": {"file": ".github/workflows/ci.yml", "job": "checks",
                        "step": cid},
             "coverage": cov or {"summary_path": "", "config_file": "",
