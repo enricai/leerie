@@ -11230,6 +11230,17 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   the way to a confined copy's source refuses it.
   `tests/test_leerie_reads_never_follow_links.py`'s raw-read rule counts
   `os.fwalk` as a listing, as it does `os.walk`.
+- `tests/test_output_entries_walk.py` (4 tests; issue #1338):
+  `_output_entries` reads each entry once, from the `os.scandir` entry that
+  listed it. Three compare its values with the walk before #1338 (kept in
+  the test) on a fixture of every entry an install leaves (nested
+  directories, a file hard-linked from a store, links to a directory, to a
+  file and to nothing, a FIFO, a single-file output, an output never made):
+  the same entries in the same states, links never followed; with `known`,
+  the same entries removed and left out; an unreadable directory gives
+  None. The fourth asserts only the outputs are `lstat`ed by their path.
+  On origin/main 1 of 4 fails (the fourth: every entry was `lstat`ed by
+  path); with links followed, 3 of 4.
 - `tests/test_cgroup_broker_descriptor.py` (7 tests; DESIGN §6 *No leerie
   service is reachable by a path from a process it does not serve*, review
   round 21 isolation R3): the real `scripts/cgroup-broker.py --spawn`
