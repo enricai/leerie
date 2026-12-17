@@ -3636,16 +3636,19 @@ removed the cap-1 test of `tests/test_redrive_defect_continuation.py` fails
 its one record) and *A repeat is a conflict, not another round — and only an
 attempt repeats*. Real git (the run's own repository: a run-added test, the
 round's commit git blame attributes the defect to), the real
-`_redrive_answering_reasker`, `_own_defect_settle`, `_redrive_own_defects`
-and `_redrive_run_test_defect_decisions`; stubbed the re-ask, the judge,
-`_final_defects_record` and the intent resolver. A hand-back answering
-`in_run_test` with the test's lines leaves no conflict, is not judged again,
-and the run-test question is asked of exactly those lines
+`_redrive_answering_reasker`, `_own_defect_settle` and
+`_redrive_run_test_defect_decisions`; stubbed the re-ask,
+`_final_defects_record` and the intent resolver, the settle handed the own
+defects the commit's judgment reports (since #1314 the settle is pure, and a
+commit the hand-back did not move is read from the verdict's recorded step —
+`tests/test_redrive_verdict_hands_back.py` pins that). A hand-back answering
+`in_run_test` with the test's lines leaves no conflict, and the run-test
+question is asked of exactly those lines
 (`intent-run-test-defect-<key>-…`, `run_test_defects` written);
 `not_attempted` and `already_fixed` record nothing; `fixed` on the judged
-commit is a conflict paired with the round's note, with no second
-judgment; on a moved commit the handed defect is a conflict only when
-answered `fixed`, and a defect the repair wrote anew always; a merge-check
+commit is a conflict paired with the round's note; when the judgment also
+reports a defect the repair wrote anew, the handed defect is a conflict only
+when answered `fixed`, and the new one always; a merge-check
 re-ask's answers replace the group's for every key it was shown, its own
 defects included, and drop a key it was not. On origin/main all 8 fail (no
 `_redrive_answering_reasker`), and 2 of the 4 in
@@ -3653,6 +3656,45 @@ defects included, and drop a key it was not. On origin/main all 8 fail (no
 answer filter removed, 5 of these and 1 of those fail; the reasker blind to
 the round's own defects, 4 and 3; the settle judging an unmoved commit
 again, 4 and 2.
+
+### A round's own result is given back in the round; the judgment is the verdict's last step (#1314)
+
+`tests/test_redrive_verdict_hands_back.py` (10 tests) pins DESIGN §8 *A
+round's worker sees the existing test cases its commit broke*, *A defect the
+group's own lines introduce is judged, and given back, in the round* (the
+judgment is the verdict's last step) and §6 *A delivery re-drive group whose
+drive is on record is continued* (a hand-back re-opens the drive). Real
+path on the `tests/test_redecided_defects_are_redriven.py` world (the real
+loop, verdict, hand-back, continuation and resume, real git); scripted the
+worker, the reviews, and `_base_form_regressions` adding a case for a marker
+line. A commit breaking a base case is handed back once in the round's own
+session (`broken_case_reasks` `[{post_sha, cases}]`), left broken is rolled
+back and never judged; repaired, it is kept and judged on the repair's
+commit only; a repair breaking another case is shown that one, a case shown
+once never again; with the cap at 1 the second break is never shown; a
+hand-back cut off by a stop (broken or own-defect) is continued by a fresh
+`-cont1` session carrying the hand-back's note, kept with one hand-back on
+record and no conflict; a verdict stopped inside the judgment hands back on
+resume to a fresh session; an own-defect hand-back that moves nothing is
+judged once and its `fixed` answer is a conflict; the group in flight is
+named once among a defect's writers; and a run-test follow-up's licence
+reaches a later commit's breach read (`_redrive_commit_breaches_at`
+`change`). `tests/scenarios/test_never_converging_breaking.py`'s
+`broke_repaired` runs the same rule end to end. Updated with it:
+`tests/test_redrive_hand_back_answers.py` (the pure settle),
+`broke_once`/`broke_always` and
+`tests/scenarios/test_false_done_unlanded_rollback.py` (their scripted
+hand-back answers, which repair nothing, so the round is still rolled back)
+and one source
+substring in `tests/test_defect_keeps_items_its_lines_made_hold.py`.
+On origin/main 8 of the 10 fail (the writer and judged-once tests hold
+there too) and `broke_repaired` fails. Mutations, each red: the judgment
+run on a commit a check rejects, 4 of these; no broken-case hand-back, 5 and
+the scenario; the group in flight counted among the kept groups, 1 and 1 of
+`tests/test_redrive_defect_continuation.py`; the follow-up's licence
+dropped, 1; probe-contested breaks handed back, 2 of
+`tests/test_withheld_probe_reasked.py`; a case shown twice, 1 and the
+scenario; no cap, 1; the hand-back not put on record as the drive, 3.
 
 ### A re-decision's own change is handed on (#964)
 
@@ -17893,6 +17935,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `cap:redrive_budget_sec` | `tests/test_redrive_budget.py::test_spent_run_budget_stops_every_redrive` |
 | `cap:clean_tree_reasks` | `tests/test_caps_stop_at_their_limit.py::test_the_clean_tree_gate_reasks_exactly_the_cap`<br>`tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
 | `cap:merge_check_reasks` | `tests/test_round_worker_fixes_its_merge_checks.py::test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back` |
+| `cap:broken_case_reasks` | `tests/test_redrive_verdict_hands_back.py::test_the_hand_backs_stop_at_the_cap` |
 | `cap:commit_breach_reasks` | `tests/test_redrive_commit_decided_breach.py::test_a_leak_kept_is_rolled_back_with_nothing_measured` |
 | `cap:withheld_probe_reasks` | `tests/test_withheld_defect_reasked.py::test_a_reask_that_still_withholds_ends_on_the_bound` |
 | `cap:untried_target_reasks` | `tests/test_caps_stop_at_their_limit.py::test_an_attempt_ends_the_reasks_before_the_cap`<br>`tests/test_caps_stop_at_their_limit.py::test_the_untried_target_gate_reasks_exactly_the_cap`<br>`tests/test_redrive_untried_targets.py::test_an_untried_defect_is_reasked_then_handed_to_the_next_group` |
@@ -18095,13 +18138,15 @@ claim the same success, and only leerie's measurement differs. The files are
 ### Mode 2, never converging (`test_never_converging*.py`)
 
 `test_never_converging.py` runs `unattempted` and `claimed`;
-`test_never_converging_breaking.py` runs `broke_once` and `broke_always`.
+`test_never_converging_breaking.py` runs `broke_once`, `broke_always` and
+`broke_repaired`.
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
 | `unattempted` | a re-drive target the worker did not attempt is asked once more | `claimed`: not asked again | handing is not attempting (#1088, #1002) |
 | `claimed` | an unchanged tree keeps its verdict, with no new judge calls | `unattempted`: a changed tree gets a new one | verdict reopened on the same tree (#883, #925, #1066) |
-| `broke_once` | a repair round that breaks a passing test is rolled back and a later round closes the item | `broke_always`: the item stays open | breaking repair round (#892, #1023) |
+| `broke_once` | a repair round that breaks a passing test, shown it and leaving it broken, is rolled back and a later round closes the item | `broke_always`: the item stays open | breaking repair round (#892, #1023) |
+| `broke_repaired` | a repair round shown the passing test its commit broke (in its own session) repairs it and is kept | `broke_once`: rolled back | a break the round never sees (#1314) |
 
 The re-drive, conformance and repair loops beside the delivery re-drive have a
 file each:

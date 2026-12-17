@@ -14,10 +14,13 @@ so the run-written-test question (#1108) was never asked and the fix every
 worker agreed on could never be kept.
 
 Real git (the run's own repository, git blame of the round's commits), the
-real `_redrive_answering_reasker`, `_own_defect_settle`,
-`_redrive_own_defects` and `_redrive_run_test_defect_decisions`. Stubbed:
-the worker's re-ask, the judge (`_own_defect_judge`), the latest judgment's
-record (`_final_defects_record`) and the intent resolver. Synthetic text.
+real `_redrive_answering_reasker`, `_own_defect_settle` and
+`_redrive_run_test_defect_decisions`. Stubbed: the worker's re-ask, the
+latest judgment's record (`_final_defects_record`) and the intent resolver;
+the settle is handed the own defects the verdict's recorded `own_defects`
+step reports (a commit the hand-back left unmoved is that step's, read and
+never judged again: `tests/test_redrive_verdict_hands_back.py`). Synthetic
+text.
 """
 from __future__ import annotations
 
@@ -93,15 +96,8 @@ def world(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "_final_defects_record", lambda _st: (
         {"residual_defects": list(st.data["conformance"]["_shipped"]
                                   ["residual_defects"])}, "tree"))
-    judged: list[str] = []
-
-    async def judge(*_a, **_k):
-        judged.append("judge")
-        raise AssertionError("judged a commit its hand-back did not move")
-    monkeypatch.setattr(leerie, "_own_defect_judge", judge)
     return types.SimpleNamespace(st=st, rec=rec, ge=ge, drive=drive,
-                                 repo=repo, key=key, head=head, pre=pre,
-                                 judged=judged)
+                                 repo=repo, key=key, head=head, pre=pre)
 
 
 def _answer(w, leerie, answer: dict, kind: str = "defect") -> None:
@@ -116,17 +112,19 @@ def _answer(w, leerie, answer: dict, kind: str = "defect") -> None:
     asyncio.run(asked("note", kind))
 
 
-def _settle(w, leerie) -> None:
-    asyncio.run(leerie._own_defect_settle(
-        None, w.st, {}, {}, {}, w.repo, w.rec, w.ge, w.drive, set()))
+def _settle(w, leerie, own: list[dict] | None = None) -> None:
+    """The settle of the commit's judgment, which reports `own` (by
+    default the handed defect, still there)."""
+    leerie._own_defect_settle(w.rec, w.ge, w.drive,
+                              [dict(DEFECT)] if own is None else own)
 
 
 def test_an_in_run_test_hand_back_is_the_run_test_question_not_a_conflict(
         leerie, world, monkeypatch):
     """The issue's sequence on the settle: the hand-back answered
     `in_run_test` with the test's lines and committed nothing. Its answer is
-    the group's; the unmoved commit is not judged again; no conflict is
-    recorded; and the run-test question is asked of exactly those lines."""
+    the group's; no conflict is recorded; and the run-test question is
+    asked of exactly those lines."""
     w = world
     _answer(w, leerie, {"answer": "in_run_test", "test_file": TEST_REL,
                         "start_line": 2, "end_line": 4,
@@ -135,7 +133,6 @@ def test_an_in_run_test_hand_back_is_the_run_test_question_not_a_conflict(
         "answer": "in_run_test", "ran": "tsc: expected 1 argument, got 2",
         "test_file": TEST_REL, "start_line": 2, "end_line": 4}}
     _settle(w, leerie)
-    assert w.judged == []
     assert w.rec.get("conflicts") is None
     assert w.key not in leerie._redrive_conflicted(w.rec)
     assert [o["keys"] for o in w.ge["own_defects"]] == [[w.key]]
@@ -163,55 +160,40 @@ def test_an_in_run_test_hand_back_is_the_run_test_question_not_a_conflict(
 def test_an_answer_other_than_fixed_on_an_unmoved_commit_is_no_conflict(
         leerie, world, answer):
     """Neither `not_attempted` nor a claim is an attempt: nothing repeats,
-    no conflict, the commit not judged again."""
+    no conflict."""
     w = world
     _answer(w, leerie, {"answer": answer})
     _settle(w, leerie)
-    assert w.judged == []
     assert w.rec.get("conflicts") is None
 
 
 def test_a_fixed_answer_on_the_judged_commit_is_a_conflict(
         leerie, world):
     """`fixed`, and the commit already judged still carries it: a repeat,
-    recorded as a conflict paired with each note the round was handed — from
-    the gate's judgment, never a second one."""
+    recorded as a conflict paired with each note the round was handed."""
     w = world
     _answer(w, leerie, {"answer": "fixed"})
     _settle(w, leerie)
-    assert w.judged == []
     [c] = w.rec["conflicts"]
     assert c["own_defect"] is True
     assert c["pairs"] == [[w.key, "item-0"]]
     assert (c["round"], c["group"]) == (1, 0)
-    assert [o["keys"] for o in w.ge["own_defects"]] == [[w.key]]
 
 
 @pytest.mark.parametrize("answer,conflicted", [
     ("fixed", "both"), ("in_run_test", "new"), ("not_attempted", "new")])
-def test_a_moved_commit_is_judged_and_only_attempts_and_new_defects_repeat(
-        leerie, world, monkeypatch, answer, conflicted):
-    """A hand-back that committed is judged again. The handed defect is a
-    conflict only when answered `fixed`; a defect the repair's own commit
-    wrote anew, which no one was shown, is one whatever the answer."""
+def test_only_attempts_and_new_defects_repeat(leerie, world, answer,
+                                              conflicted):
+    """A hand-back that committed is judged again, and that judgment
+    reports the handed defect and one the repair wrote anew. The handed
+    defect is a conflict only when answered `fixed`; the new one, which no
+    one was shown, is one whatever the answer."""
     w = world
     extra = ({"test_file": TEST_REL, "start_line": 2, "end_line": 4}
              if answer == "in_run_test" else {})
     _answer(w, leerie, {"answer": answer, **extra})
-    moved = _commit(w.repo, CODE_REL,
-                    "export function match(v, by) {\n"
-                    "  return by === 'code' ? v.code : v;\n"
-                    "  // by2\n}\n", "repair")
     new_key = leerie._solution_defect_key(NEW)
-
-    async def judge(*_a, **_k):
-        w.judged.append("judge")
-        return moved, [dict(DEFECT), dict(NEW)], {w.key, new_key}
-    monkeypatch.setattr(leerie, "_own_defect_judge", judge)
-    _settle(w, leerie)
-    assert w.judged == ["judge"]
-    assert [o["keys"] for o in w.ge["own_defects"]] == [
-        [w.key], [w.key, new_key]]
+    _settle(w, leerie, [dict(DEFECT), dict(NEW)])
     [c] = w.rec["conflicts"]
     want = [w.key, new_key] if conflicted == "both" else [new_key]
     assert c["pairs"] == [[k, "item-0"] for k in want]

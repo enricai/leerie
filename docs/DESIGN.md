@@ -8812,13 +8812,17 @@ note. Every stop ends the process that owns the run, and every resume finds
 staging rebuilt from the run branch: the group's commits are there, and
 whatever it left uncommitted is gone. A group whose step raised in the
 process that drove it is settled there too, with no reset between: it is
-continued only on a clean tree, as a finish is. A resume that finds that record and no
+continued only on a clean tree, as a finish is. The same record stands for a group whose
+verdict gave a result back to its worker (*A round's worker sees the
+existing test cases its commit broke*), with the note it was given back
+with. A resume that finds that record and no
 verdict record, and staging on its start or descending from it and clean,
 keeps staging as it stands; the clean-tree gate judges what the continued
 session leaves. An implementer starts with the group's prompt and note on
 the group's commits rather than its start, and one note more: the session
 before it was stopped before it finished, and its commits since the group's
-start are where it stands. The stopped session itself cannot be resumed: it
+start are where it stands — with the note of any result its verdict gave
+back. The stopped session itself cannot be resumed: it
 lived in its worker's directory, which goes with the process that owns the
 run (*No copy of the credentials outlives its run's process*); its commits
 are what outlives it. Every gate after the drive, and the verdict, then run
@@ -23156,6 +23160,11 @@ has. Three rounds in three runs (TypeScript repositories, leerie 0.113.79 and
 0.113.84) were rolled back only for a red lint or typecheck that took
 minutes, after their test closures had run for 68 minutes, 76 minutes and
 2 hours 26 minutes; none of that measurement fed the verdict.
+The costliest check a re-drive round has, the judgment of its own lines'
+defects (a review, a conformer round and the whole suite on the shipping
+tree), has a fixed place: last, once every other check kept the round (*A
+defect the group's own lines introduce is judged, and given back, in the
+round*; #1314).
 
 *The rule.* Just before a round's test stage runs (its near stage or its
 closure, when there is something to run), its cost is the sum of the
@@ -26361,12 +26370,21 @@ a breach of its own commit is (above): it belongs to the round's verdict,
 and the one worker who wrote it should see it, in the round. It was left to
 a later judgment and a counter that may already be spent.
 
-*The rule.* After the group's worker returns and every gate above has run —
-I1, the decided breaches given back, the near tests and the merge checks —
-when its commit moved and no gate already decided its rollback, the
+*The rule.* The judgment is the last step of the round's verdict. After the
+group's worker returns, every gate above has run — I1, the decided breaches
+given back, the near tests and the merge checks — and the verdict's other
+checks of that commit (its held-out sets and probes, its base form, its
+tests' new failures, the ratchet, its sets' discovery) keep it, the
 re-decision of the tree that ships (§9 *The final conformance's verdict is
 of the tree that ships*) runs on that commit: the same judgment the pass's
-end makes, not another. Its *own defects* are the rows of its residual
+end makes, not another. A round any of them rolls back is never judged: its
+judgment would describe no tree the run branch keeps, and it is the most
+expensive measurement a round has (a review, a conformer round and the whole
+suite on the shipping tree). Measured (a target repository, TypeScript,
+leerie 0.113.282, #1314): 32 of 34 whole-suite runs of the large-suite runs
+were these in-round judgments, and 16 of them (8.3 of 18.5 h) were of
+commits the group then rolled back, 8 of the 10 for a pinned case its own
+tests found in minutes. Its *own defects* are the rows of its residual
 defects that the latest judgment before the round did not report and that a
 commit of the round's (`pre_sha`..HEAD) wrote — the one mechanical
 attribution rule 1 uses (*A defect a kept fix wrote is handed with that
@@ -26380,10 +26398,12 @@ the round fixed that the repair must keep — the defects it was handed the
 judgment cleared, and the items and probes it was handed, its self-check
 still on its PATH — and the request to answer each defect typed
 (`defect_answers`), as every handed defect is answered (rule 1). Each own
-defect's key joins `defects_handed`. Then I1 again and the decided breaches
-again; a breach still there rolls the round back as above. A repaired
-commit — one the hand-back moved — is judged again, and the round's verdict
-measures it.
+defect's key joins `defects_handed`. The hand-back is the round's own, as
+every result its verdict gives back is (*A round's worker sees the existing
+test cases its commit broke*): the group's drive is open again, on record,
+and the commit the worker leaves goes through every gate above and the
+whole verdict again, from its start — judged last, once more, if every
+other check keeps it.
 
 *A repeat is a conflict, not another round — and only an attempt
 repeats.* The round is given back its own defects once. An own defect the
@@ -26401,8 +26421,9 @@ code no longer has it goes to the re-decision's adjudication (§9 *One
 claim, one decision*); `not_attempted`, or no answer, leaves it open as any
 defect in a kept round's lines is (rule 8). A hand-back that committed
 nothing is judged no second time: the commit the round would be kept on is
-the one already judged, and judging it again reports the same rows by
-construction — that judgment stands. A hand-back that fails (no session to
+the one already judged, its judgment a recorded step of that commit's
+verdict, and judging it again would report the same rows by construction —
+that judgment stands. A hand-back that fails (no session to
 resume, a worker error) showed the worker nothing: no conflict is recorded,
 and the defect is open as above. Measured (a target repository, TypeScript,
 leerie 0.113.282, issue #1144): a round removed a mode flag a review had
@@ -26430,12 +26451,13 @@ round wrote keeps rule 8's one swing; rule 8's continuation still covers a
 defect a later judgment first reports in a kept round's lines.
 
 *A judgment of a commit later rolled back judges nothing that ships.* The
-round is judged before its sets and tests are measured, so a commit judged
-may still be rolled back; its judgment then describes no tree the run branch
-holds and no reader takes it (§9 *A judgment of a commit the run branch no
-longer holds judges nothing that ships*).
+round is judged only once every other check keeps it, so a judged commit is
+rolled back only when a later re-drive judgment, a flip or a re-read undoes
+it; its judgment then describes no tree the run branch holds and no reader
+takes it (§9 *A judgment of a commit the run branch no longer holds judges
+nothing that ships*).
 
-*What it costs.* Every round whose commit reaches the measurements is judged
+*What it costs.* Every round its other checks keep is judged
 once more than before (twice when it is given its defects back): a review of
 that tree and a conformer round, the same calls the pass's end makes. A
 round kept as the pass's last on the commit its round judged is not judged
@@ -28419,6 +28441,61 @@ whatever the checks cost; a round its tests reject pays one measurement
 it skipped before, unless its near tests cost less than the checks and
 rejected it first, when it pays none (issue #900). A re-ask pays a worker turn and, when it
 commits, one more measurement. A run with no gating check pays nothing.
+
+**A round's worker sees the existing test cases its commit broke, and
+fixes them in the round.** *Issue #1314.* **Invariant:** *a re-drive round
+is never rolled back for breaking a test case before its own worker has been
+shown that case once, with what its run reported — unless something else
+already rolls the round back.* A round's own result goes back to the worker
+that made it, in the round, whatever check found it: a merge check (above),
+a breach of its commit (*A breach the group's own commit made is decided,
+and given back, at once*), its own lines' defects (*A defect the group's own
+lines introduce is judged, and given back, in the round*) — and a case its
+commit broke.
+
+*Root cause.* The merge checks a round broke went back to its worker; the
+test cases it broke did not. The one path that ever led a worker to such a
+case was the own-defect judgment, a whole re-decision of the shipping tree,
+and only when the judgment happened to name the line that broke it.
+Measured (a target repository, TypeScript, leerie 0.113.282, #1314): of 76
+decided re-drive groups, one was kept only because that judgment's hand-back
+repaired the two pinned cases its commit broke; 7 of the 11 rolled-back
+groups of the same runs were rolled back for broken cases (1 to 20 each)
+their worker never saw. Shown only the measured failing cases, with no
+judgment, a confined worker repaired that group's break in 5 of 5 trials.
+
+*The rule.* When a group's verdict would roll it back only for cases its
+commit broke — confirmed new failures and base-form changes (B\*, §9 *Which
+failures are new*) — and nothing else rolls it back (no breach, no zero
+progress, no regressed item, no red merge check, no held-out case or control
+it broke), each broken case its worker was not shown yet goes back to it:
+its session resumed (a fresh one continuing the group after a stop), one
+note naming each case, its file, what its run on the commit reported, and,
+for a case run in its base form, where to read that form. The worker fixes
+it in the change, never by editing, skipping or loosening a test. Not
+handed back: a case a required item's probe or a held-out case makes
+task-required, one licensed to the round's run-test follow-up (both are
+decided to change), and a break a passing probe contests — that is a
+question about the probe, the contradiction judge's and the keep-both
+swing's (*A keep-both swing before a reconcilable probe is contested*). At
+most `broken_case_reasks` (2) hand-backs a round, each case once: a near
+stage and the closure after it can each find one. The commit the worker
+leaves goes through every gate above and the whole verdict again, from its
+start; a case still broken rolls the round back as before.
+
+*A hand-back is the round's drive, open again.* Every result a verdict gives
+back is given the same way: the group's drive record is written again, with
+the note it is given back with, in the save that leaves the verdict; the
+commit's measurements stay recorded under it and are read, never made
+again, if the worker leaves it where it is. A stop from there continues the
+group (§6 *A delivery re-drive group whose drive is on record is continued,
+never redone*): the session a stop ends goes with its process, so the
+continuing worker gets the group's note, its commits and the hand-back's
+note.
+
+*What it costs.* A round rolled back for a break pays one worker turn more,
+and, when it commits, the measurement of its repair. A round the hand-back
+repairs pays no further round.
 
 **The lines a check's fixer is handed are the commit's own.** *Issue
 #911.* **Invariant:** the output a round's worker (and a rollback reason,
