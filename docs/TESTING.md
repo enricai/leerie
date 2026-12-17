@@ -12163,6 +12163,22 @@ fail (the two carry cases by assertion, the unit test because the function
 does not exist there); the three whole-run controls pass. With `gone = set()`
 in `_carried_selection`, 2 fail (the two carry cases).
 
+`tests/test_command_list_from_clean_run.py` (DESIGN §8 *What the command runs
+is known only from a run that exited clean over all of it*, #1317) extends the
+same `Run` under `pytest -x`, whose red report names only the files before its
+first failure. A red first run lists nothing, so after the fixed test's clean
+near stage the closure runs whole and finds the failing file `-x` never reached;
+after a clean start, a `pytest.ini` and two failing tests, the second is new
+since the listed tree and runs. A test-named file with no test runs once in a
+clean closure and leaves the list, and `_ledger_record` records a list only
+from a clean whole run or closure of the command itself (never a red run, a near
+stage or a scoped replacement). On origin/main all 4 fail (the first by its
+whole-run assertion); letting any run list, 3; letting a near stage list, 3.
+`tests/test_one_measurement_per_change.py`'s #1312 cases keep their outcomes:
+a red `-x` first run now runs whole for want of a list (its `why` says so), and
+a file a red run listed behind a near stage runs because it is new since the
+clean start.
+
 `tests/test_comment_only_source_reach.py` (DESIGN §8 *A change to a source
 file's comments alone, with nothing moved, reaches none of its importers when
 the file's own tests agree*, #948) extends the same `Run` with `test_far`, which
