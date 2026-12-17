@@ -752,10 +752,16 @@ def test_final_rounds_and_phase_five_measure_only_what_changed(run, leerie,
     assert narrowed, run.runs
     assert not any(run.ran_whole(c) for c in run.runs[1:])
     n = len(run.runs)
-    for label in ("test-id-diff-acceptance", "test-id-diff-final"):
-        asyncio.run(leerie._refresh_shipping_test_id_diff(
-            run.run_dir, run.st, run.caps, label=label))
+    asyncio.run(leerie._refresh_shipping_test_id_diff(
+        run.run_dir, run.st, run.caps, label="test-id-diff-acceptance"))
     assert len(run.runs) == n
+    # Before the outcome the carried tree gets its one whole run (DESIGN §8
+    # *The tree that ships is measured whole once*).
+    for _ in range(2):
+        asyncio.run(leerie._refresh_shipping_test_id_diff(
+            run.run_dir, run.st, run.caps, label="test-id-diff-final",
+            whole=True))
+    assert len(run.runs) == n + 1 and run.ran_whole()
 
 
 # --- `_change_reach` over the JS graph, and what makes it safe --------------

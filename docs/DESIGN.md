@@ -11098,6 +11098,9 @@ from a measurement of that tree, or from an earlier measurement together
 with the mechanical proof that the tree's difference from the one measured
 cannot reach what was measured (§8 *How a result is carried*: each carried
 file keeps the tree it was measured on, and `_change_reach` is the proof).
+The second kind decides the rounds. What the outcome says of the tests of
+the tree that ships is of the first kind alone (§8 *The tree that ships is
+measured whole once*).
 Two pieces implement it, once each. *One stamp*: the commit a measurement
 ran on and that commit's tree, both taken from that commit — never re-read
 afterwards from staging's HEAD or from the run branch's ref, which name
@@ -11153,8 +11156,10 @@ rests on ran on that tree. Each one the run could not take makes the run
 the PR's "Needs human verification" listing it as before:
 
 - *The tests,* when the repository has a test command: a failing-test-ID
-  diff of exactly the tree that ships. No diff, or a diff of another tree,
-  is not measured. `_refresh_test_id_diff` records why it could not take
+  diff of exactly the tree that ships, taken from a whole run on it (§8
+  *The tree that ships is measured whole once*). No diff, a diff of another
+  tree, or one that whole run gave no verdict for, is not measured.
+  `_refresh_test_id_diff` records why it could not take
   one (`shipping_tests_gap`), and the decider names it. Failing tests that
   the base could not be rerun against (`no_verdict`) leave the diff's
   answer unknown for them, so they count too, and so do failing tests the
@@ -22452,10 +22457,11 @@ regressions" item read unknown on every run whose repair kept a commit.
 So the diff is a property of the shipping tree, not a side effect of a
 conformer round. Right after the acceptance gate (so detection and the
 re-drive route from the tree they judge) and again immediately before the
-outcome is decided, it is measured again whenever it is missing or of
-another tree than the one that ships; on the tree it already describes
-this costs nothing. Every row's test-outcome part is then re-read from it,
-as after a re-drive.
+outcome is decided, it is measured again. On a tree already measured this
+is a read of what was recorded and costs nothing; the second time, before
+the outcome, only a whole run on that tree is such a record (*The tree that
+ships is measured whole once*). Every row's test-outcome part is then re-read
+from it, as after a re-drive.
 
 The tree that ships has one definition: the run branch's tree,
 `refs/heads/leerie/runs/<id>^{tree}` (§6 *A delivery verdict counts only
@@ -22812,7 +22818,9 @@ Ctrl-C's cleanup.
 near-whole test runs on a task that forbade the full suite).* The invariant: *a
 test's result is measured once per change that can affect it, and the tree that
 ships has every test's result traceable to a measurement on a tree that the
-later diff could not affect.*
+later diff could not affect. Before the outcome is decided, the whole command
+has also run once on that very tree* (*The tree that ships is measured whole
+once*, below).
 
 Measured on six barnacle runs (about 1,092 test files; every run ≥200 files
 attributed to the code that started it). A summary-counting
@@ -22897,6 +22905,57 @@ answer for (`whole_command`); `command` says what ran and `carried` what did
 not. A forbidden command stays forbidden: the whole command there is its scoped
 replacement, the narrowed form passes the same gate, and a narrowing the task
 forbids is no narrowing.
+
+**The tree that ships is measured whole once.** *Designed 2026-12-16
+(#1315).* The invariant: *what the outcome says of the tests of the tree that
+ships rests on one run of the whole command on that tree, never only on what
+a diff from an earlier tree can reach.*
+
+*Root cause.* Carrying is an inference: this diff cannot reach that test. Each
+round may rest on it, because a later measurement can contradict it. Nothing
+came after the last one, so a wrong inference there shipped unseen, with no
+test run on the tree it was about. The inference has two parts, and each was
+measured wrong on a real runner:
+
+- *What a change reaches.* A product file that holds its own test (a doctest;
+  any in-source test) was changed so that test fails. Only the tests importing
+  the file ran again; the file's own passed result was carried, and the
+  outcome read "no existing test newly fails".
+- *Which files the command runs.* Without a scoped replacement, the list
+  comes from what earlier runs reported and from new files that look like
+  tests. A new module with a failing in-source test was in no list, so it
+  never ran although every listed file had run on that very tree.
+
+A replay over 65 recorded whole runs (24,526 carried files) found one miss, a
+timing flake; but those runs held only 31 real pass-to-fail changes, which
+leaves the rate at which carrying misses one unknown below about 8%. Of 68
+distinct shipped trees in saved runs, 31 shipped with a file's result carried
+from another tree.
+
+*The rule.* After the last step that can commit, the failing-test-ID diff is
+taken again from a whole run on the tree that ships. Every earlier
+measurement carries as above.
+
+- *Whole* means that nothing in the result was carried. Files that ran on this
+  same tree in several runs are not it: the list they were taken from is the
+  second inference above, and files that break each other only together ran
+  apart. (B\* reruns files alone, so it types that last kind
+  `resource_affected`: the test outcome is then unknown, not new failures.)
+- A tree whose recorded result is already whole is not run again.
+- Where the task forbids the command or limits which tests run, its scoped
+  replacement, all of it, is the whole command (§9 *A command the task
+  forbids*).
+- A whole run that gives no verdict (a timeout, a failed install) leaves the
+  tree unmeasured (§6 *`done` rests on measurements that ran*). The carried
+  diff is no substitute, and no longer counts as this tree's. A new failure
+  already confirmed on this tree stands: it was seen there.
+- A failure only this run finds is confirmed under B\* as any other, ends the
+  run `unconverged`, and is in the PR. Nothing repairs it in the same run,
+  since a repair would make another tree to measure.
+
+The cost is at most one run of the whole command for the tree a run ends on:
+over the saved runs above, estimated from each tree's last recorded run, a median of 20 minutes
+where results came from another tree.
 
 **A change's reach is never guessed.** `_change_reach` walks the import graph
 (through test helpers too, which the coupling for a forbidden command does not),
@@ -32535,7 +32594,9 @@ solution defect of its own (`set_aside_unsettled`). The open question waits
 for the operator at the stop after the re-decision (§11, step 4), and the
 answer is applied to the re-decision's own record: `no` removes its
 `set_aside_unsettled` defect, `yes` replaces that defect with a refused
-set-aside. Executable defects are thus re-measured on the shipped tree and the
+set-aside. Executable defects are thus re-measured on the shipped tree (the
+re-decision after the last commit reads the whole run taken just before it,
+§8 *The tree that ships is measured whole once*) and the
 intent ones re-derived from it.
 
 Which findings are shown is itself a fact about the tree. Of the first

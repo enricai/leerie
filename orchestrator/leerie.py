@@ -64034,7 +64034,8 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
                         near_named: Iterable[str] = (),
                         ahead: Callable[..., Awaitable[str | None]]
                         | None = None,
-                        own_tests: Iterable[str] = ()
+                        own_tests: Iterable[str] = (),
+                        whole: bool = False
                         ) -> dict[str, dict]:
     """Measure each axis in `axes` (axis name → command) on `tree`, serving
     repeat measurements of an unchanged tree from `st.data["blt_results"]`.
@@ -64054,6 +64055,11 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
     measured once per change that can affect it*). The result is the tests'
     on this tree, stored under the whole command, and says so: `carried`,
     `whole_command`, and `command`, what really ran.
+
+    `whole`, for the last measurement of the tree that ships: the command
+    runs whole on this tree, so neither a recorded result with `carried`
+    nor a selection answers for it (DESIGN §8 *The tree that ships is
+    measured whole once*).
 
     `near_of`, with `carry`, for a round that started at that commit: `tests`
     runs only its near tests when anything would be left for later
@@ -64195,7 +64201,8 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         key = (_blt_memo_key(axis, cmd, tree_sha, ci_env) if tree_sha
                else None)
         own_here = own if axis == "tests" else []
-        if key and key in store and (
+        if key and key in store and not (
+                whole and store[key].get("carried")) and (
                 not own_here
                 or (store[key].get("own_tests") or {}).get("files")
                 == own_here):
@@ -64283,16 +64290,19 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
         near = (await _near_selection(
             st, tree, tree_sha, near_of, cmd, replacement, forbidden,
             near_named, log_prefix=log_prefix)
-                if (near_of and carry and axis == "tests" and tree_sha
-                    and deps_ok)
+                if (near_of and carry and not whole and axis == "tests"
+                    and tree_sha and deps_ok)
                 else None)
-        whole_why = {"reason": ("the dependency install failed" if tree_sha
-                                else "the tree has uncommitted changes")}
+        whole_why = {"reason": (
+            "the tree that ships is measured whole once"
+            if whole and tree_sha and deps_ok else
+            "the dependency install failed" if tree_sha
+            else "the tree has uncommitted changes")}
         selection = near or (await _carried_selection(
             st, tree, tree_sha, cmd, replacement, forbidden,
             log_prefix=log_prefix, why=whole_why)
-                     if carry and axis == "tests" and tree_sha and deps_ok
-                     else None)
+                     if carry and not whole and axis == "tests" and tree_sha
+                     and deps_ok else None)
         if selection is not None and not selection["files"]:
             res = _all_carried_result(cmd, selection)
             if replacement is not None:
@@ -64353,11 +64363,13 @@ async def _measure_axes(tree: str, axes: dict[str, str], st: "State",
             _note_no_report(st, axis, axis_cmd, report_why["reason"])
         if axis == "tests" and selection is None and (
                 carry or replacement is not None):
-            whole = [whole_why["reason"]] if carry else []
+            whole_reasons = [whole_why["reason"]] if carry else []
             if replacement is not None:
-                whole.append(f"running all {len(replacement['files'])} test "
-                             "file(s) of the scoped replacement")
-            log(f"  {log_prefix}: tests measured whole — {'; '.join(whole)}")
+                whole_reasons.append(
+                    f"running all {len(replacement['files'])} test "
+                    "file(s) of the scoped replacement")
+            log(f"  {log_prefix}: tests measured whole — "
+                f"{'; '.join(whole_reasons)}")
         # What a ledger run opens: a non-graph path it did not open is one no
         # result it gives depended on (DESIGN §8 *A change's reach is never
         # guessed*).
@@ -109654,18 +109666,22 @@ def _final_diff_base_gap(st: "State", diff: dict | None) -> str | None:
 
 async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
                                 log_path: Path, label: str,
-                                log_prefix: str) -> str | None:
-    """Measure the failing-test-ID diff again on the tree that ships when it
-    is missing or of another tree (DESIGN §8 *Delivery re-drive*, *The final
-    diff describes the tree that ships*), and return that tree's sha:
-    the run branch's tree (`_view_tree_sha`; it is measured in staging's
-    committed view, DESIGN §8 *Every measurement reads the committed
-    view*; None only when git fails). Nothing to do when the diff is already of
-    this tree, or when no test command resolves and no diff was ever
+                                log_prefix: str,
+                                whole: bool = False) -> str | None:
+    """Measure the failing-test-ID diff again on the tree that ships
+    (DESIGN §8 *Delivery re-drive*, *The final diff describes the tree that
+    ships*), and return that tree's sha: the run branch's tree
+    (`_view_tree_sha`; it is measured in staging's committed view, DESIGN §8
+    *Every measurement reads the committed view*; None only when git fails).
+    A tree already measured is served by `_measure_axes`'s record and its
+    verdict by `_confirm_final_test_failures`'s; `whole`: only by a whole
+    run on it (DESIGN §8 *The tree that ships is measured whole once*).
+    Nothing to do when no test command resolves and no diff was ever
     recorded (no regression check to miss). When the `tests` axis cannot be
-    measured — no command, an unmeasured run — the old diff is kept,
-    marked `stale_for_tree`, and `_set_final_diff_gap` lists the gap; a tree
-    already tried (`stale_for_tree` is it) is not measured twice."""
+    measured — no command, an unmeasured run — the old diff is kept, marked
+    `stale_for_tree` and no longer of this tree, unless it confirmed a new
+    failure there, and `_set_final_diff_gap` lists the gap; a tree already
+    tried (`stale_for_tree` is it) is not measured twice."""
     diff = _repo_record(st.data).get("test_id_diff")
     diff = diff if isinstance(diff, dict) else None
     cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
@@ -109678,18 +109694,9 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
     # (DESIGN §9 *A failed install is no measurement*): a re-measured
     # baseline, or a diff whose B* base install failed, is measured again.
     rebased = await _retry_failed_baseline(st, caps, log_path=log_path)
-    reusable = (diff is not None and not rebased
-                and not diff.get("base_install_failed"))
-    # A near stage's verdict, one whose discovery waited for the tree that
-    # ships, or one a suspect was recorded since, does not settle this tree: measuring it is a memo hit if the
-    # closure has run, and the closure if it has not.
-    if (tree_sha and reusable and diff.get("tree_sha") == tree_sha
-            and not diff.get("near_stage")
-            and not diff.get("discovery_deferred")
-            and not _discovery_evidence_changed(st, diff)):
-        _set_final_diff_gap(st, _final_diff_base_gap(st, diff))
-        return tree_sha
-    if tree_sha and reusable and diff.get("stale_for_tree") == tree_sha:
+    if (tree_sha and diff is not None and not rebased
+            and not diff.get("base_install_failed")
+            and diff.get("stale_for_tree") == tree_sha):
         return tree_sha
     got = None
     post: dict | None = None
@@ -109703,7 +109710,7 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
             str(staging), {"tests": cmd}, st, caps, log_path=log_path,
             verbosity=st.data.get("verbosity", VERBOSITY_DEFAULT),
             label_prefix=label, log_prefix=log_prefix,
-            failing_ids_axes={"tests"}, carry=True)
+            failing_ids_axes={"tests"}, carry=True, whole=whole)
         got = await _confirm_final_test_failures(
             st, caps, str(staging), post, log_path=log_path, label=label,
             tree_sha=tree_sha, shipping=True)
@@ -109732,14 +109739,19 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
          "skip_kind": skip})
     st.save()
     if got is None:
-        stale = diff is not None and bool(tree_sha)
+        # A diff of this very tree was carried: no whole run answers for it,
+        # so it is of no tree now. A failure it confirmed was seen here.
+        of_tree = diff is not None and diff.get("tree_sha") == tree_sha
+        stale = (diff is not None and bool(tree_sha)
+                 and not (of_tree and diff.get("new")))
         log(f"  {log_prefix}: the failing-test-ID diff could not be measured "
             f"on the tree that ships — {why}"
             + ("; the old diff is kept, marked stale" if stale else
                "; the old diff is kept" if diff is not None else ""))
         if stale:
             _repo_record(st.data)["test_id_diff"] = {
-                **diff, "stale_for_tree": tree_sha}
+                **diff, "stale_for_tree": tree_sha,
+                **({"tree_sha": None} if of_tree else {})}
             st.save()
         if skip.startswith("forbidden_") and any(
                 isinstance(e, dict) and e.get("source") == REGRESSION_GAP_SOURCE
@@ -109750,8 +109762,11 @@ async def _refresh_test_id_diff(st: "State", caps: dict, staging: Path, *,
         else:
             _set_final_diff_gap(
                 st, "failing-test-ID diff: not measured on the tree that "
-                    "ships, so whether the run made an existing test fail "
-                    "is unknown — run the tests on the PR branch and "
+                    "ships, so whether the run made "
+                    + ("another existing test fail than the ones confirmed "
+                       "there" if of_tree and diff.get("new") else
+                       "an existing test fail")
+                    + " is unknown — run the tests on the PR branch and "
                     f"compare with the base. Why: {why}")
     else:
         _set_final_diff_gap(st, _final_diff_base_gap(st, got))
@@ -109768,10 +109783,12 @@ async def _redrive_refresh_test_id_diff(leerie_dir: Path, st: "State",
 
 
 async def _refresh_shipping_test_id_diff(leerie_dir: Path, st: "State",
-                                         caps: dict, *, label: str) -> None:
+                                         caps: dict, *, label: str,
+                                         whole: bool = False) -> None:
     """Phase 5's own refresh of the failing-test-ID diff on staging (DESIGN
     §8 *The final diff describes the tree that ships*): after the acceptance
-    gate, and once more just before the outcome is decided. Every row's
+    gate, and once more just before the outcome is decided, from a `whole`
+    run (*The tree that ships is measured whole once*). Every row's
     test-outcome part is then re-read from the diff of that tree
     (`_resettle_test_outcome_rows`). Advisory: never raises past its
     caller's guard. Per repository: it runs bound and refreshes that
@@ -109783,7 +109800,7 @@ async def _refresh_shipping_test_id_diff(leerie_dir: Path, st: "State",
     tree_sha = await _refresh_test_id_diff(
         st, caps, staging,
         log_path=_logs_dir(st.run_dir) / f"{label}.log", label=label,
-        log_prefix="phase 5")
+        log_prefix="phase 5", whole=whole)
     _resettle_test_outcome_rows(
         st, await _staging_view_trees(st) if _multi_repo() else tree_sha)
     _settle_redrive_unsettled_by_diff(st, tree_sha)
@@ -126268,13 +126285,15 @@ async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,
     await _settle_delivery_verdict(leerie_dir, st, caps, models, efforts)
     # The outcome reads the diff: it must be of the tree that ships, whatever
     # moved HEAD since it was measured (DESIGN §8 *The final diff describes
-    # the tree that ships*). Nothing moves HEAD between here and the
-    # decision in phase_finalize.
+    # the tree that ships*), and from one whole run on it, whatever earlier
+    # rounds carried (*The tree that ships is measured whole once*). Nothing
+    # moves HEAD between here and the decision in phase_finalize.
     for alias in _repo_aliases():
         with _bound_repo(alias):
             try:
                 await _refresh_shipping_test_id_diff(
-                    leerie_dir, st, caps, label="test-id-diff-final")
+                    leerie_dir, st, caps, label="test-id-diff-final",
+                    whole=True)
             except Exception as e:
                 log(f"failing-test-ID diff refresh raised "
                     f"{type(e).__name__}: {e} — surfaced as advisory, "
