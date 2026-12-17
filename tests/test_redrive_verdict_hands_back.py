@@ -208,10 +208,13 @@ def test_a_hand_back_cut_off_is_continued_with_its_note(
 
 
 def test_a_verdict_resumed_hands_back_to_a_fresh_session(
-        leerie, tmp_path, monkeypatch):
+        leerie, tmp_path, monkeypatch, capsys):
     """Stopped in the judgment, after the drive: the session is gone when
     the resumed verdict finds the own defect, and its worker is shown it all
-    the same."""
+    the same — by the finish itself, which records the stop as a
+    continuation does (DESIGN §6; #1329: the finish raised for want of it,
+    and its hand-back was continued as a second resume that recorded the
+    pause as a process end)."""
     w, wk, m, e, seen, ev = _setup(
         leerie, tmp_path, monkeypatch, third=NEW["quote"],
         new_fix=lambda put, ev: put(GOOD_N), reviews=[[dict(NEW)]])
@@ -227,13 +230,19 @@ def test_a_verdict_resumed_hands_back_to_a_fresh_session(
     monkeypatch.setattr(leerie, "_redecide_every_repository", cut)
     with pytest.raises(leerie.RateLimitedExit):
         _pass_and_redrive(leerie, w, m, e)
+    capsys.readouterr()
     _resume(leerie, w, m, e, tmp_path)
+    out = capsys.readouterr()
     g = _group(w)
+    assert g["continued"] == ["rate_limit"]
+    assert "finishing its verdict raised" not in out.out + out.err
+    assert "its drive is on record" not in out.out + out.err
     [reask] = g["own_defect_reasks"]
     key = leerie._solution_defect_key(_reported(NEW))
     assert reask["defects"] == [key]
     assert reask["answers"] == {key: {"answer": "fixed"}}
     last = [c for c in seen if c["sid"].startswith("delivery-redrive")][-1]
+    assert last["sid"] == "delivery-redrive-r1-g0-cont1"
     assert last["resume"] is None and NEW["explanation"] in last["prompt"]
     assert GOOD_N in (w.staging / "src/b.ts").read_text()
     assert g["post_sha"] == _git(w.staging, "rev-parse", "HEAD")
