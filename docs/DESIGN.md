@@ -27267,7 +27267,7 @@ reinstalls.
 
 *A pool's checkouts are prepared at once, and each serves as soon as it is
 ready.* The confirm checkout and the lanes are independent trees, so the
-call prepares them together — each one's checkout, install and
+call prepares them together (§14 *A step waits only for what it reads*) — each one's checkout, install and
 browser-suite prerequisites: the confirm checkout from the start, while a
 resume's samples are replayed, and every lane as soon as the samples left
 to draw size the pool (*A free lane takes any item's next sample*) — and
@@ -32862,8 +32862,27 @@ every defect it reports, so a defect it still finds is open again,
 whichever call made it. A record of the tree that ships is reused while no
 standing defect has been attempted since it was made.
 
+*The review and the measurement of the tree that ships run together when
+the re-decision is already decided* (#1325; §14 *A step waits only for what
+it reads*). The re-decision's round reads the review's findings and the
+measured axes of the tree that ships. The measurement reads nothing the
+review writes, and the review's prompt reads the test ledger, which the
+measurement writes. Whether the first two conditions above hold is known
+before the review starts, since it reads only the standing defects, the
+re-drive's record and the tree that ships, none of which the review writes.
+When one holds, no round of that commit is recorded and staging is present,
+the measurement starts as soon as the review's prompt is built and runs
+beside the review. The round starts once both have ended. A measurement that
+fails is the round's failure, as before, and the review still finishes. When
+only the third condition could hold, the review's new findings decide
+whether there is a round, so the measurement waits for the review: measuring
+on the chance of a round would have measured, in the replayed runs, 17
+reviews that no round followed (about 5.2 hours of whole suites). At
+several repositories the one review of the whole change runs beside every
+repository's re-decision in turn, each measuring once the review has read.
+
 *A finished judgment of a tree is kept with that tree* (#856). The
-re-decision and the review it makes first are judgments of one tree, and the
+re-decision and the review that runs beside it are judgments of one tree, and the
 tree that ships can return to a tree already judged: a re-drive group kept
 and then rolled back, a resume. A finished re-decision, its set-aside
 adjudication and the review of the tree that ships are therefore each kept
@@ -33595,8 +33614,9 @@ of them: it settles the subtask or the run `unconverged`.
 above is anchored to something the run already wrote down — a required
 item, a subtask's criteria, an axis. A bug in code no item names passes
 all of them, and a later human review keeps finding exactly those. So,
-once per run, after the delivery gate's first half and before this final
-pass, a `pr_reviewer` worker reviews the whole PR the way that reviewer
+once per run, after the delivery gate's first half and beside this final
+pass, whose rounds read its findings once it has ended, a `pr_reviewer`
+worker reviews the whole PR the way that reviewer
 would: the task, its referenced reports, the required items (numbered,
 plus the audited defect contract), and the full diff from the working
 branch, in its own disposable checkout of staging's HEAD, which leerie
@@ -33632,7 +33652,13 @@ calls named files took 3–5 minutes. A broad run would only repeat what
 leerie already measured on that tree. So the user message also carries,
 for each test file of the checkout, the newest result the run's test
 ledger holds (a file it names with no result has none to show), and says
-whether it was measured on this commit's tree or on another. In a run of several repositories the reviewer's checkout is the
+whether it was measured on this commit's tree or on another. The
+final pass's first measurement of that same tree reads nothing the review
+writes, so it starts as soon as the review's prompt is built and runs
+beside the review (§14 *A step waits only for what it reads*). The review
+then reads the ledger as it would have alone. The pass's first round reads
+the review's findings, the merge checks (whose new failures B* confirms)
+and the base files only once the review has ended. In a run of several repositories the reviewer's checkout is the
 workspace checkout, whose child `<alias>` is that repository's own
 checkout, and the rule is each repository's: a file is checked against the
 repository whose tree holds it, by that repository's test globs, and only
@@ -33676,8 +33702,10 @@ tree that ships*), and code enforces it in two steps:
   When the run branch's tree is not the tree of the commit the review
   read, the same `pr_reviewer` — same prompt, model, effort, tools and
   quote check — reviews the run branch's head, in its own checkout. The
-  final conformance's re-decision makes it first, wherever the
-  re-decision runs: at the delivery re-drive's start, after each re-drive
+  final conformance's re-decision makes it beside its own measurement
+  of that tree, before its round (*The review and the measurement of the
+  tree that ships run together when the re-decision is already decided*),
+  wherever the re-decision runs: at the delivery re-drive's start, after each re-drive
   pass, and once more after the last step that commits, before finalize
   (*The final conformance's verdict is of the tree that ships*, *Where it
   runs, and what it starts from*). Its record (`pr_review_shipped`) is for
@@ -35484,9 +35512,8 @@ issue #830.* The baseline (step 3, then the browser suite's run at the base)
 was awaited before the first wave, though nothing a wave does reads what it
 executes: on one finished run, the base's checks run one after another took
 45 minutes after the base-health baseline, 24 of them the browser suite alone,
-and the first reader came 1.5 hours after wave 1 started. **Invariant: a
-measurement runs no earlier than its inputs are ready and blocks nothing that
-does not read it.** So the baseline is two halves. Discovery is decided on
+and the first reader came 1.5 hours after wave 1 started. It is §14 *A step
+waits only for what it reads*. So the baseline is two halves. Discovery is decided on
 the untouched staging before the first wave. The base commit is the run's
 recorded cut (`base_sha`, *The run's own repository*, §6), never whatever
 staging holds when the baseline starts. Selection (whose provenance reads the
@@ -38264,6 +38291,47 @@ over the whole module refuses any other. A background loop beside its one
 owner (a worker's idle watchdog, the zombie reaper) is no fan-out: it has no
 result and no sibling, it handles its own errors, and its owner's end is what
 stops it.
+
+### A step waits only for what it reads
+
+*Decided 2026-12-17, from issue #1325.* A step that runs after another one
+whose output it does not read waits for nothing. That wait is still time
+added to the run, and nothing in the step shows it: each instance looked
+like plain sequencing where it was written. The falsifier's checkouts were
+prepared one by one (#822, 32 minutes before its first sample). The base's
+merge checks ran before the first wave, which reads none of them (#830, 45
+minutes). Finished trees were removed one at a time (#871). The whole-PR
+review ran ahead of the measurement of the same tree that the next step
+needs (#1325: 4.66 hours over 85 re-decisions in 15 runs, and 100 to 600
+seconds a run at the final pass).
+
+So the rule is one: **a step starts once the inputs it reads are ready,
+and waits for nothing else.** Each instance above is this rule, and none
+restates it. Three things follow:
+
+- **A dependency is what the step reads, never which step came first.**
+  When two steps share an input, only the part that is read is ordered. A
+  review's prompt reads the test ledger, and a measurement writes it. So the
+  measurement starts once the prompt is built (the review has *read*), never
+  before. Then the review reads exactly what it would have read had it run
+  alone.
+- **Work starts early only when it is already decided.** A step that may
+  not be needed is never started on the chance that it is: work nobody
+  reads is the cost this rule exists to remove (needless tests, mode 4).
+- **Steps beside each other are a fan-out** (above). A step's failure is
+  raised once the review beside it has ended. It never cuts the review
+  short (#1229): a review cancelled by the measurement's failure would be
+  made again for nothing. A stop or a cancellation of either one stops both
+  at once, as it would stop the steps run one after the other.
+
+The review and the step after it are run together by one helper
+(`_beside_review`). It exposes two points of the review: *read* (its prompt
+is built) and *done* (its record is saved, or it ended without one). A step
+waits for *read* before it measures and for *done* before it reads a finding.
+A resume can find the measurement's results recorded while the review's
+record is not. Its review then reads the ledger as it stands, which may
+already hold the tree's results. That review is advisory, and each of its
+findings is checked against its quote.
 
 ### Every run leaves one report, derived from its records
 

@@ -518,19 +518,28 @@ def test_findings_never_change_the_outcome(leerie, tmp_path):
 
 def test_run_phases_order(leerie):
     """After integration: site tokens, contract extraction, the delivery
-    gate's first half, the review, then the final conformer it feeds —
-    each wrapped so it cannot abort the run."""
+    gate's first half, then the review beside the final conformer it feeds
+    (DESIGN §14 *A step waits only for what it reads*: one `_beside_review`,
+    its review `_run_pr_review`, its step every repository's
+    `_run_final_conformance`) — each wrapped so it cannot abort the run.
+    That the pass waits for the review's read and end is
+    tests/test_review_beside_measurement.py's."""
     from tests.source_calls import first_call
     calls = [first_call(leerie._run_phases, name) for name in (
         "phase_execute", "_extract_contract_literals",
-        "_run_delivery_prejudge", "_run_pr_review",
-        "_run_final_conformance")]
+        "_run_delivery_prejudge", "_beside_review")]
     leaks = first_call(leerie._run_phases, "_warn_site_token_leaks", "st",
                        "leerie_dir", after=calls[0])
     calls.insert(1, leaks)
     assert calls == sorted(calls)
+    # The review and the pass are the `_beside_review` call's own: no other
+    # call of either in `_run_phases` before it.
+    beside = calls[-1]
+    review = first_call(leerie._run_phases, "_run_pr_review")
+    passes = first_call(leerie._run_phases, "_run_final_conformance")
+    assert calls[-2] < passes and review.at[0] >= beside.at[0]
     src = inspect.getsource(leerie._run_phases).splitlines()
-    window = "\n".join(src[calls[0].at[0] - 1:calls[-1].at[0]])
+    window = "\n".join(src[calls[0].at[0] - 1:beside.at[0]])
     assert window.count("except Exception") >= 4
 
 
