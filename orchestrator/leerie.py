@@ -62723,19 +62723,22 @@ def _output_entries(tree: str | Path, outputs: Iterable[str],
     """(path, `_output_state`) of every entry at or under each of `outputs`
     in `tree`, links never followed, sorted. With `known`, an entry not in
     it is removed (`_rmtree_owned`) and left out. None when an entry cannot
-    be read or removed."""
-    root = Path(tree)
+    be read or removed. An install's outputs hold tens of thousands of
+    entries, so each is read once, from the `os.scandir` entry that listed
+    it, never again by its path from `tree` (#1338); only an output itself
+    is `lstat`ed."""
     out: list[tuple[str, str]] = []
-    todo = [o.rstrip("/") for o in outputs]
+    todo: list[tuple[str, os.DirEntry | None]] = [
+        (o.rstrip("/"), None) for o in outputs]
     while todo:
-        rel = todo.pop()
-        p = root / rel
+        rel, e = todo.pop()
+        p = os.path.join(tree, rel) if e is None else e.path
         if known is not None and rel not in known:
-            if not _rmtree_owned(p):
+            if not _rmtree_owned(Path(p)):
                 return None
             continue
         try:
-            s = os.lstat(p)
+            s = os.lstat(p) if e is None else e.stat(follow_symlinks=False)
         except FileNotFoundError:
             continue
         except OSError:
@@ -62743,7 +62746,8 @@ def _output_entries(tree: str | Path, outputs: Iterable[str],
         out.append((rel, _output_state(s)))
         if stat.S_ISDIR(s.st_mode):
             try:
-                todo.extend(f"{rel}/{n}" for n in os.listdir(p))
+                with os.scandir(p) as it:
+                    todo.extend((f"{rel}/{c.name}", c) for c in it)
             except OSError:
                 return None
     return sorted(out)
