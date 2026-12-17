@@ -23039,6 +23039,30 @@ read for that reason (#605). A test that names a directory whole, or a glob
 change under that directory or matching that glob, whatever it imports;
 reaching it makes no changed path's reach known (#670).
 
+**A file the runner reports results for is a test case, whatever its name.**
+Which files hold tests is what the runner's report says, not only what a file's
+name looks like: a source file can carry its own tests (a doctest, an in-source
+test block, a self-check), and the runner then reports results under that
+file's own path. Every file any measured tree's ledger holds a result for is a
+test case of a change's reach and of a round's near tests: changed, it reaches
+itself; a change to anything it imports through any chain reaches it; a change
+to it or to what it imports directly makes it near. It is still walked through,
+as any source is, to the tests that import it, and its change to comments alone
+keeps it reaching itself, as a test case's does. The rules that reach a test by
+what its text names or lists, or couple a test importing no product file to
+every change, stay with test-named files: a source names paths for its own work,
+not to read them as a test does (what a run opens outside the graphs is the
+observed fact above), and a module with its own tests that imports nothing would
+otherwise be reached by every change. Reaching it is not naming it:
+a scoped command lists only test-shaped files (a runner handed a source path
+alone may collect nothing and exit red), so a selection that holds such a file
+runs the whole command, which reports it. No language is named and no
+table is kept: the fact is the report's. A name-shaped test file nothing has
+reported yet (a new one) is a test case by its name, as before. *Learned
+2026-12-17 (#1322): a module's own doctest, broken by a change that left its
+importing test green, was carried as a pass from the tree before, because the
+reach knew test cases only by their names; the round read green.*
+
 **A file's pass is evidence only from a run that exited clean.** A test command
 is one process tree with one exit, and its report accounts only for its cases. A
 red exit can come from something no case records: an error raised between cases, a
@@ -23159,7 +23183,9 @@ half the files of the closure (median 56%, by file; 38% by recorded duration).
 
 *The stage.* A round measures first the tests nearest its diff from its own
 start (`_near_test_files`: a changed test case; a test case importing a changed
-file itself, a test helper included), everything the ledger holds failed, and
+file itself, a test helper included — a test case including every file the
+runner has reported results for, *A file the runner reports results for is a
+test case, whatever its name*), everything the ledger holds failed, and
 any test it was named (a control an earlier re-drive group broke). If one of them
 is confirmed new under B\*, the round is rejected there: a rollback for the
 acceptance repair and the re-drive, the next round for the final conformer,
