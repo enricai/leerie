@@ -68419,17 +68419,19 @@ def _axis_ci_check(st: "State", cmd: str,
     """The merge check whose measurement a run of the axis command
     `cmd` (in its CI environment `ci_env`) is, else None (DESIGN §8 *An axis
     whose command is a gate's command is that check, in the same record*):
-    its argv after its leading assignments (`_peel_env_prefix`) is a form of
+    the words the shell reads it as exactly (`_shell_words`; else None, as
+    the shell runs other words than the check exec's, #1346), after their
+    leading assignments (`_peel_env_prefix`), are a form of
     the check (`_ci_check_running`), one of `_ci_exit_checks`, at the
     repository root, with no database to be given, and the same
     environment: `ci_env` is the check's, and every variable the command
     sets itself the check declares with the same value. The form that ran
     names its result (`_ci_result_id`). Mechanical: argv
     words, typed fields."""
-    try:
-        inline, argv = _peel_env_prefix(shlex.split((cmd or "").strip()))
-    except ValueError:
+    words = _shell_words((cmd or "").strip())
+    if words is None:
         return None
+    inline, argv = _peel_env_prefix(words)
     return _ci_check_running(
         [r for r in _ci_exit_checks(st)
          if os.path.normpath((r.get("cwd") or ".").strip() or ".") == "."
@@ -68454,17 +68456,27 @@ def _command_record_id(st: "State", argv: list[str],
         [list(argv), sorted((env or {}).items())]).encode()).hexdigest()[:16]
 
 
-def _shell_free_words(command: str) -> list[str] | None:
-    """The words of the shell string `command` when the shell gives it no
-    meaning its words alone lack — the string is exactly the `shlex.join` of
-    its words and sets no variable itself (`_peel_env_prefix`) — so running
-    it through the shell and exec'ing its words are one run; else None.
+def _shell_words(command: str) -> list[str] | None:
+    """The words of the shell string `command` when the shell reads it as
+    exactly those words — the string is the `shlex.join` of its words, so no
+    glob, expansion, quoting or operator of the shell's changes them — else
+    None. Leading assignments stay words (`_peel_env_prefix` reads them).
     Mechanical: a command string."""
     try:
         words = shlex.split(command)
     except ValueError:
         return None
-    if not words or shlex.join(words) != command:
+    return words if words and shlex.join(words) == command else None
+
+
+def _shell_free_words(command: str) -> list[str] | None:
+    """The words of the shell string `command` when the shell gives it no
+    meaning its words alone lack — `_shell_words`, and it sets no variable
+    itself (`_peel_env_prefix`) — so running it through the shell and
+    exec'ing its words are one run; else None. Mechanical: a command
+    string."""
+    words = _shell_words(command)
+    if words is None:
         return None
     inline, argv = _peel_env_prefix(words)
     return words if not inline and argv == words else None

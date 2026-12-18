@@ -28810,8 +28810,15 @@ and on the shipped commit (410 s and 268 s); about 25 min of the run's
 critical path. **Invariant: an axis run on a commit that runs exactly as a
 merge check's CI job runs is that check's measurement on that commit, kept in
 the commit's one record; the axes, the base's CI baseline and every reader
-above take it from there, whichever ran first.** Exactly: the axis command's argv
-(its leading assignments read off, §9 *An axis command runs in the
+above take it from there, whichever ran first.** Exactly: the axis command
+is a shell string and a check's run exec's its argv, so the two are one run
+only when the shell reads the string as exactly its words: it is the
+shell-quoted join of them, so no glob, expansion, quoting or operator of the
+shell's changes them, its leading assignments aside. Otherwise it keeps its
+own memo (#1346: the axis `shellcheck -x scripts/*.sh` was filed under the
+check that exec's the literal pattern, 51 disagreeing pairs in the recorded
+runs, and an axis read an exec'd green its own run would fail). And the axis
+command's argv (its leading assignments read off, §9 *An axis command runs in the
 environment its merge check declares*) is the check's plain argv, which its CI
 job runs, or its strict one, at the repository
 root, the check's trigger is a merge's and its provenance holds; the environment is
@@ -28860,10 +28867,13 @@ environment, with its prerequisites first, and no database to be given), the
 key is that check and the form that ran. Otherwise the key is the argv's
 words and the environment
 it ran in. Both parts are part of the result's identity, so a run with
-another environment is another record. A shell string (an item's
-`passing_command`) is its words only when it is exactly the shell-quoted
-join of those words and sets no variable itself. Otherwise the shell gives
-it a meaning its words alone do not have, and it keeps its own memo. A settle
+another environment is another record. A shell string is its words only when
+it is exactly the shell-quoted join of those words (`_shell_words`), for an
+axis as for an item; an item's `passing_command` must also set no variable
+itself (`_shell_free_words`), since its record is keyed by its words alone,
+while an axis's assignments are read against the check's environment above.
+Otherwise the shell gives it a meaning its words alone do not have, and it
+keeps its own memo. A settle
 by execution runs an argv that is a check as the check's job does: the
 check's prerequisites go first, in the same put-back as the command. It
 takes a green result that left the tracked tree unchanged, because a

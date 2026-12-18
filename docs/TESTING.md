@@ -16111,7 +16111,13 @@ the baseline and after each thing the baseline can decide
 read under the form that decides it
 (`test_a_checks_verdict_is_read_under_the_form_that_decides_it`), and the
 command of a check that is red at the base, or gated by its strict form, is
-still that check (`test_which_check_an_axis_is`).
+still that check (`test_which_check_an_axis_is`). An axis is a check only as
+the words the shell runs, so a glob, an expansion, quoting or an operator the
+shell reads makes it no check while a leading assignment does not
+(`test_an_axis_is_a_check_only_as_the_words_the_shell_runs`), and a
+shell-expanded axis and the check exec'd never read each other's green in
+either direction (`test_a_shell_axis_green_is_not_the_exec_checks_green`,
+`test_an_exec_check_green_is_not_the_shell_axis_green`; #1346).
 
 `tests/test_ci_one_record_per_check_and_commit.py`, with a strict gate that is
 red where its plain form is green: a required item naming either command runs,
