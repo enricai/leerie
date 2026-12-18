@@ -4682,8 +4682,7 @@ SCHEMAS: dict[str, dict] = {
                 "type": "object", "additionalProperties": False,
                 "required": ["id", "kind", "argv", "cwd", "env",
                              "prerequisites", "trigger", "path_filters",
-                             "requires", "strict_argv", "prints_all",
-                             "strict_prints_all", "source",
+                             "requires", "strict_argv", "source",
                              "coverage", "notes"],
                 "properties": {
                     "id": {"type": "string"},
@@ -4723,8 +4722,6 @@ SCHEMAS: dict[str, dict] = {
                         "type": "string", "enum": list(CI_REQUIRES)}},
                     "strict_argv": {"type": "array",
                                     "items": {"type": "string"}},
-                    "prints_all": {"type": "boolean"},
-                    "strict_prints_all": {"type": "boolean"},
                     "source": {
                         "type": "object", "additionalProperties": False,
                         "required": ["file", "job", "step"],
@@ -68185,8 +68182,7 @@ def _ci_select(checks: list[dict], tree: Path,
     for i, c in enumerate(checks):
         rec = {k: c.get(k) for k in (
             "kind", "argv", "cwd", "env", "prerequisites", "trigger",
-            "requires", "strict_argv", "prints_all", "strict_prints_all",
-            "source", "coverage")}
+            "requires", "strict_argv", "source", "coverage")}
         cid = _CGROUP_NAME_UNSAFE_RE.sub("_", str(c.get("id") or f"check{i}"))
         while cid in seen:
             cid += "_"
@@ -68225,8 +68221,6 @@ def _ci_select(checks: list[dict], tree: Path,
                                 "duplicate_of": kept["id"]})
                     if rec.get("strict_argv") and not kept.get("strict_argv"):
                         kept["strict_argv"] = rec["strict_argv"]
-                        kept["strict_prints_all"] = rec.get(
-                            "strict_prints_all")
                         kept["strict_from"] = cid
                 else:
                     runs[key] = rec
@@ -68736,17 +68730,6 @@ def _ci_run_unmeasured(run: dict) -> str | None:
     return None
 
 
-def _ci_diagnostics_unread(rec: dict, *, strict: bool) -> str | None:
-    """Why check `rec`'s strict form (`strict`) or plain argv prints only
-    part of the diagnostics it finds, so no set of them is read from its
-    run; None when the worker that wrote the check typed that form as
-    printing every one (DESIGN §9 *A check's diagnostics are read only from
-    a run that prints all of them*). A typed field, never the output."""
-    if rec.get("strict_prints_all" if strict else "prints_all") is True:
-        return None
-    return "it prints only part of the diagnostics it finds"
-
-
 def _ci_run_could_not_launch(run: dict) -> bool:
     """True when `run` (a `_ci_run` result) never started its command:
     the spawn failed (`error`) or it exited 126 or 127 (not found, or could
@@ -68761,7 +68744,7 @@ def _ci_run_could_not_launch(run: dict) -> bool:
 async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
                              efforts: dict[str, str | None], staging: Path,
                              base_sha: str, rec: dict, srun: dict,
-                             tree: Path) -> tuple[list[str], bool, list[str]]:
+                             tree: Path) -> tuple[list[str], list[str]]:
     """Ask `ci_checks` once more, for one check whose strict form could not
     launch at the baseline (`_ci_run_could_not_launch`), for a spelling that
     runs where its plain argv runs (DESIGN §9 *A strict form runs where its
@@ -68769,8 +68752,8 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
     answer passes the rules the first form passed — `_ci_strict_problems`
     in `tree` (the baseline's worktree of the base) and no command the task
     forbids — and is neither empty nor the form that failed. Returns `(the
-    new strict argv, its strict_prints_all, [])`, or `([], False,
-    problems)` when it is refused or the worker failed."""
+    new strict argv, [])`, or `([], problems)` when it is refused or the
+    worker failed."""
     old = [str(a) for a in (rec.get("strict_argv") or [])]
     ask = {k: rec.get(k) for k in ("id", "kind", "argv", "cwd", "env",
                                    "source")}
@@ -68809,22 +68792,22 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
 
             res = await _resend_repo_mismatches(_once, caps, "ci_checks")
     except (WorkerError, subprocess.TimeoutExpired) as e:
-        return [], False, [f"ci_checks failed: {_brief_worker_exc(e)}"]
+        return [], [f"ci_checks failed: {_brief_worker_exc(e)}"]
     got = [c for c in res.get("checks") or [] if isinstance(c, dict)]
     pick = next((c for c in got if c.get("id") == rec["id"]),
                 got[0] if got else {})
     new = [str(a) for a in (pick.get("strict_argv") or [])]
     if not new:
-        return [], False, ["no strict form that launches"]
+        return [], ["no strict form that launches"]
     if new == old:
-        return [], False, ["the same strict form again"]
+        return [], ["the same strict form again"]
     hit = _forbidden_command_hit(shlex.join(new), _forbidden_specs(st.data))
     if hit:
-        return [], False, [f"forbidden by the task ({hit})"]
+        return [], [f"forbidden by the task ({hit})"]
     probs = _ci_strict_problems({**rec, "strict_argv": new}, tree)
     if probs:
-        return [], False, probs[:10]
-    return new, pick.get("strict_prints_all") is True, []
+        return [], probs[:10]
+    return new, []
 
 
 def _ci_prereq_step(rec: dict, pre: dict, recs: list[dict],
@@ -69645,7 +69628,7 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                         base["strict_first"] = {
                             "argv": list(r["strict_argv"]), "rc": srun["rc"],
                             "why": unmeasured}
-                        new, prints_all, refused = await _ci_respell_strict(
+                        new, refused = await _ci_respell_strict(
                             st, caps, models, efforts, staging, base_sha, r,
                             srun, wt)
                         if refused:
@@ -69659,7 +69642,6 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                                 f"could not launch ({unmeasured}); running "
                                 f"the respelling {shlex.join(new)[:200]}")
                             r["strict_argv"] = new
-                            r["strict_prints_all"] = prints_all
                             srun = await _ci_run(
                                 new, tree=wt, rec=r, st=st, caps=caps,
                                 label=f"base-{r['id']}-strict-2")
@@ -69676,15 +69658,6 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                             f"measurement at the baseline ({unmeasured})")
                     elif srun["passed"] and not srun["dirty"]:
                         r["gate"] = "strict"
-                    elif not srun["dirty"] and (
-                            partial := _ci_diagnostics_unread(r, strict=True)):
-                        # Red, but what it printed is not every diagnostic
-                        # it found: no ratchet stands on part of a set
-                        # (DESIGN §9 *A check's diagnostics are read only
-                        # from a run that prints all of them*).
-                        base["strict_unmeasured"] = partial
-                        log(f"  ci parity: {r['id']} runs on its plain argv "
-                            f"— its strict form is dropped: {partial}")
                     elif not srun["dirty"]:
                         r["ratchet"] = "diagnostic"
                         keys = _ci_diagnostic_keys(_ci_log_text(srun), wt,
@@ -69807,8 +69780,7 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
                         "killed": run.get("killed"),
                         "duration_sec": round(time.monotonic() - t_gate, 3),
                         "log": run.get("log")})
-            if not run["passed"] and _ci_diagnostics_unread(
-                    r, strict=r.get("gate") == "strict") is None:
+            if not run["passed"]:
                 res["gate_diagnostics"] = _ci_diagnostic_keys(
                     _ci_log_text(run), wt, r.get("cwd") or ".")
         if r.get("ratchet") == "diagnostic":
@@ -70080,13 +70052,13 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                     r, got.get("diagnostics") or {},
                     (r.get("base") or {}).get("diagnostics") or {}, touched)
                 res["strict_rc"] = got.get("strict_rc")
-                res["new_diagnostics"] = new
+                res["new_diagnostics"] = new[:_CI_DIAG_LIMIT]
                 if new:
                     final["unmet"].append({
                         "id": r["id"], "kind": r.get("kind"),
                         "why": "new_diagnostics",
                         "argv": r.get("strict_argv"), "cwd": r.get("cwd"),
-                        "diagnostics": new})
+                        "diagnostics": new[:_CI_DIAG_LIMIT]})
             if r.get("ratchet") == "coverage":
                 pcts = got.get("coverage") or {}
                 fired = _ci_coverage_fired(r, pcts, touched, eps)
@@ -70131,7 +70103,7 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                     "rc": final["results"][cid].get("rc"),
                     "diagnostics": sorted(
                         ((raw or {}).get(cid) or {}).get("gate_diagnostics")
-                        or {})})
+                        or {})[:_CI_DIAG_LIMIT]})
     finally:
         if lease is not None:
             _release_measurement_tree(lease)
@@ -70527,7 +70499,7 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                 "why": "new_diagnostics",
                                 "argv": r.get("strict_argv"),
                                 "cwd": r.get("cwd"),
-                                "diagnostics": new,
+                                "diagnostics": new[:_CI_DIAG_LIMIT],
                                 "lines": [k.replace("\t", ": ") for k
                                           in new[:_CI_ERROR_LINES]]})
                     else:
@@ -107901,11 +107873,7 @@ def _redrive_note(notes: list[dict], *, rnd: int,
         elif k == "ci_check":
             shown.append({"kind": k, "check": n.get("id"),
                           "why": n.get("why"), "command": n.get("command"),
-                          # The whole set: what a group is shown is what
-                          # `ci_handed` records as handed (DESIGN §9 *A
-                          # check's diagnostics are read only from a run
-                          # that prints all of them*).
-                          "diagnostics": list(n.get("diagnostics") or [])})
+                          "diagnostics": list(n.get("diagnostics") or [])[:20]})
         elif k == "solution_defect":
             e_ = {"kind": k, "defect_key": n["key"],
                   "defect_kind": n.get("defect_kind"),
@@ -114048,11 +114016,8 @@ def _format_ci_unmet_feedback(unmet: list[dict]) -> str:
                if isinstance(argv, list) and argv else "(unknown)")
         lines.append(f"- {u.get('id')} ({u.get('why')}): `{cmd}` "
                      f"in {u.get('cwd') or '.'}")
-        diags = list(u.get("diagnostics") or [])
-        for d in diags[:_CI_DIAG_LIMIT]:
+        for d in u.get("diagnostics") or []:
             lines.append("    " + str(d).replace("\t", ": ", 1))
-        if len(diags) > _CI_DIAG_LIMIT:
-            lines.append(f"    … and {len(diags) - _CI_DIAG_LIMIT} more")
         for t in u.get("thresholds") or []:
             if isinstance(t, dict):
                 lines.append(

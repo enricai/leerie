@@ -42,7 +42,6 @@ def _merge_check_run(repo: SyntheticRepo, breaks_it: bool) -> dict:
         "id": "lint", "kind": "lint", "argv": _LINT.split(), "cwd": ".",
         "env": [], "prerequisites": [], "trigger": ["pull_request"],
         "path_filters": [], "requires": [], "strict_argv": [],
-        "prints_all": True, "strict_prints_all": False,
         "source": {"file": ".github/workflows/ci.yml", "job": "lint",
                    "step": _LINT},
         "coverage": {"summary_path": "", "config_file": "", "thresholds": []},
