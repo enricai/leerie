@@ -13,14 +13,16 @@ closed, and nothing is ever finalised un-awaited.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
+import select
 import socket
 import sys
 import threading
 
 import pytest
 
-from tests.model_time import until
+from tests.model_time import HANG_SEC, until
 
 
 def _unraisable(monkeypatch) -> list[str]:
@@ -44,6 +46,25 @@ def _listener(n: int) -> tuple[socket.socket, int, list[socket.socket]]:
             held.append(lst.accept()[0])
     threading.Thread(target=accept, daemon=True).start()
     return lst, lst.getsockname()[1], held
+
+
+def _served(sock: socket.socket, sent: bytes = b"") -> bytes:
+    """Every byte the peer serves `sock`, to the connection's end, once
+    `sent` is sent. A peer's close shows up as EOF on the read, or as a
+    broken pipe or reset on the send or the read, whichever the scheduling
+    gives: each is the same end, and none is a failure of the test's. A
+    peer that never ends it fails the test at the bound `until` has."""
+    got = b""
+    sock.settimeout(HANG_SEC)
+    if sent:
+        # A failed send ends nothing the peer wrote before it closed: what
+        # it served is still read below.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            sock.sendall(sent)
+    with contextlib.suppress(ConnectionResetError):
+        while chunk := sock.recv(4096):
+            got += chunk
+    return got
 
 
 def _stopped(leerie, monkeypatch, p) -> tuple[list, bool, bool]:
@@ -107,24 +128,33 @@ def test_stopping_ends_a_connection_still_being_made(leerie, monkeypatch):
     assert (pending, alive, closed) == ([], False, True)
 
 
+@pytest.mark.parametrize("order", ["close_first", "send_first"])
 def test_a_connection_reaching_a_stopping_proxy_is_closed_unserved(
-        leerie, monkeypatch):
+        leerie, monkeypatch, order):
     """A connection accepted once the stop has begun (in the same loop
     iteration as it, so its task is not yet among those `stop` ends) is
-    closed without being served."""
+    closed without being served, whether the proxy's close lands before the
+    client's request (#1356: a broken pipe on the send) or after it."""
     monkeypatch.setattr(leerie, "_EGRESS", None)
     p = leerie._egress_server()
     p._closing = True
     c = socket.socket(socket.AF_UNIX)
-    c.connect(str(p.socket_path))
-    c.sendall(b"x\r\n\r\n")
-    try:  # unread bytes in a closed socket make it a reset, not an EOF
-        answer = c.recv(4096)
-    except ConnectionResetError:
-        answer = b""
+    if order == "close_first":
+        c.connect(str(p.socket_path))
+        until(lambda: select.select([c], [], [], 0)[0])
+        answer = _served(c, b"x\r\n\r\n")
+    else:
+        # The proxy's loop held until the request is in the socket.
+        sent = threading.Event()
+        p._loop.call_soon_threadsafe(sent.wait)
+        try:
+            c.connect(str(p.socket_path))
+            c.sendall(b"x\r\n\r\n")
+        finally:
+            sent.set()
+        answer = _served(c)
     c.close()
-    assert answer == b""
-    assert p.connections == 0
+    assert (answer, p.connections) == (b"", 0)
     _stopped(leerie, monkeypatch, p)
 
 
@@ -148,13 +178,9 @@ def test_a_connection_that_reaches_its_splice_after_the_stop_began_is_closed(
     monkeypatch.setattr(asyncio, "open_connection", connect_as_the_stop_begins)
     c = socket.socket(socket.AF_UNIX)
     c.connect(path)
-    c.sendall(b"x")
+    answer = _served(c, b"x")
     until(lambda: held)
-    try:  # unread bytes in a closed socket make it a reset, not an EOF
-        piped = held[0].recv(4096)
-    except ConnectionResetError:
-        piped = b""
-    assert piped == b""
+    assert (answer, _served(held[0])) == (b"", b"")
     c.close()
     held[0].close()
     lst.close()
