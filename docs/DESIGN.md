@@ -9139,9 +9139,13 @@ duplicate work.
 
 The architectural property: **at most one orchestrator owns a run
 directory at any time.** The mechanism is an exclusive advisory flock on
-the run directory, acquired in `State.__init__` and released by the kernel
-on process exit (clean, SIGTERM, or SIGKILL — no manual pidfile cleanup, no
-`/proc` liveness check, no PID-recycling false positives). A second
+the run directory, acquired in `State.__init__` and released when the
+invocation that took it ends, after its end record
+(`_records_the_run_death`), and by the kernel on any exit that runs no
+handler (SIGKILL, exec — no manual pidfile cleanup, no `/proc` liveness
+check, no PID-recycling false positives). Never by the collector: what
+keeps the `State` object (a traceback a hook kept, a frame, a cycle) holds
+the object, never the run (#1347). A second
 orchestrator that tries to construct `State` on the same run dir gets
 `StateLockedError` and exits with `EXIT_LOCKED`; the launcher routes the
 user to `leerie resume <run-id>` instead, which attaches to the live log
@@ -9159,7 +9163,7 @@ Why the *directory* and not `state.json`: `State.save()`'s atomic
 state.json's fd would be orphaned from the new inode at every save,
 opening a window where a racing `resume` could acquire the unlocked
 replacement. Directory inodes are never replaced — the lock fd stays
-valid for the process lifetime.
+valid for as long as it is held.
 
 Defense in depth: the launcher heredoc takes an opportunistic flock probe
 before invoking the orchestrator subprocess (fast-path refusal, saves
