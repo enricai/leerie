@@ -61,8 +61,7 @@ def proxy(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_EGRESS", None)
     p = leerie._egress_server()
     yield p
-    if p._loop is not None:
-        p._loop.call_soon_threadsafe(p._loop.stop)
+    p.stop()
     leerie._rmtree_owned(p.dir)
     leerie._PRIVATE_TMPS.pop(str(p.dir), None)
 
@@ -272,8 +271,7 @@ def test_a_second_proxy_never_takes_the_first_ones_socket(leerie,
         assert got.startswith(b"HTTP/1.1 400 "), got
     finally:
         for p in made:
-            if p._loop is not None:
-                p._loop.call_soon_threadsafe(p._loop.stop)
+            p.stop()
             leerie._rmtree_owned(p.dir)
             leerie._PRIVATE_TMPS.pop(str(p.dir), None)
 
