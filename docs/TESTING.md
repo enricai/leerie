@@ -16322,6 +16322,43 @@ With the respelling disabled, the four real-path tests fail; with the PR
 line unwired, the listing test fails; listing a check that gates on nothing,
 the red-at-baseline test fails.
 
+## A check's diagnostics are compared only from a whole reading (#1337)
+
+`tests/test_ci_whole_reading.py` (DESIGN §9 *A check's diagnostics are
+compared only from a whole reading*) drives the real
+`_capture_ci_parity_baseline`, `_run_ci_parity_final` and
+`_ci_round_regressions` with `tests/test_ci_parity.py`'s fixture (only
+`claude_p`, the broker cgroup and the host-pressure gate stubbed) on a toy
+linter that prints the warnings of the biggest files first, stops after two
+and prints `Diagnostics not shown: N.` (`--max-diagnostics=none` lifts the
+limit, `=0` prints none, `--quiet` hides a file's, `--tty` prints a format
+no reader locates, a `CAPPED` file makes it ignore the flag). Pinned: the
+`ci_reading` quote becomes `omitted`, `base.reading_first` records the
+capped reading and the proposal, and the whole form ratchets on all 7
+warnings; #1337's two proofs — a printed part that shifts on a tree adding
+nothing gives the same verdict twice (no new diagnostic), and a warning a
+capped print never shows is `new_diagnostics`; a final reading not whole
+that locates nothing new is `final.unmeasured`, never a pass, while one it
+prints is new; the re-drive neither clears nor settles a check on such a
+reading (`_redrive_checks_read` not green, nothing located); a refused
+proposal is sent back once with why (`ci-reading-lint-2`); a proposal that
+drops a word is never run, one narrower per file is refused after it runs,
+and with none left the strict form drops (`strict_unmeasured`) and is
+listed with every form tried; a red reading locating nothing goes to `_ci_respell_strict` with
+the measured "gave no reading of its diagnostics" wording; a round whose
+commit's reading is not whole breaks only on what it prints and one whose
+start is not whole compares with nothing; a quote that is not a line of the
+output, or is a located diagnostic, is no pattern, and the pattern reads
+any count; the re-drive note shows the first `_CI_DIAG_LIMIT`, files every
+one under the worker's notes (0600) and `ci_handed` records them all; the
+final conformer's note shows the first `_CI_DIAG_LIMIT` and how many more;
+the word after a bare `--` separator must be kept. On origin/main all 17
+fail. Thirteen mutations, each undoing one part (no reading, the final
+rule, `partial` unset, the round rule, the note's file, rule B, the word
+check, the quote check, the re-drive read, the send-back, the conformer
+note's bound, the separator, the PR line's forms tried), each fail at least
+one test.
+
 ## One record per merge check and commit (#828)
 
 Since #1194 the record is the commit's tree's (DESIGN §8 *One record per
@@ -18240,6 +18277,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `schema:scope_judge` | `tests/test_worker_schema_validation_delivery.py::test_scope_judge` |
 | `schema:surrogate_fixer` | `tests/test_worker_schema_validation_delivery.py::test_surrogate_fixer` |
 | `schema:ci_checks` | `tests/test_worker_schema_validation_delivery.py::test_ci_checks` |
+| `schema:ci_reading` | `tests/test_worker_schema_validation_delivery.py::test_ci_reading` |
 | `schema:pr_reviewer` | `tests/test_worker_schema_validation_delivery.py::test_pr_reviewer` |
 | `schema:intent_resolver` | `tests/test_worker_schema_validation_delivery.py::test_intent_resolver` |
 | `schema:restatement_judge` | `tests/test_worker_schema_validation_delivery.py::test_restatement_judge` |

@@ -55,6 +55,9 @@ def _worker(leerie, env, monkeypatch, respelled: list[str]) -> list[dict]:
 
     async def fake_claude_p(**kw):
         calls.append(kw)
+        if kw["sid"].startswith("ci-reading"):
+            # Its red run says nothing was left out: a whole reading.
+            return {"omitted_line": "", "strict_argv": []}
         if kw["sid"].startswith("ci-checks-strict"):
             return {"checks": [_check("lint", ["./run", "lint"],
                                       strict=respelled)], "excluded": []}
@@ -72,7 +75,10 @@ def test_a_strict_form_that_cannot_launch_is_respelled_and_measures(
     # asked once more, with the failure, the plain argv and the form.
     assert rec["base"]["strict_first"] == {
         "argv": BARE, "rc": 127, "why": NOT_FOUND}
-    assert [c["sid"] for c in calls] == ["ci-checks", "ci-checks-strict-lint"]
+    # The respelled form runs red, so `ci_reading` reads it once (DESIGN §9
+    # *A check's diagnostics are compared only from a whole reading*).
+    assert [c["sid"] for c in calls] == [
+        "ci-checks", "ci-checks-strict-lint", "ci-reading-lint"]
     ask = calls[1]["user_prompt"]
     assert NOT_FOUND in ask
     sent = json.loads(ask.split("The check:\n", 1)[1].split("\n\n", 1)[0])

@@ -84,6 +84,16 @@ def test_ci_checks(check_contract):
         wrong=("checks", [{**entry, "argv": []}]))
 
 
+@pytest.mark.covers("schema:ci_reading")
+def test_ci_reading(check_contract):
+    check_contract(
+        "ci_reading",
+        {"omitted_line": "Diagnostics not shown: 5.",
+         "strict_argv": ["make", "lint", "--max-diagnostics=none"]},
+        missing="omitted_line",
+        wrong=("strict_argv", "make lint --max-diagnostics=none"))
+
+
 @pytest.mark.covers("schema:pr_reviewer")
 def test_pr_reviewer(check_contract):
     finding = {"item_id": None, "kind": "bug", "path": "src/helper.py",

@@ -113,7 +113,10 @@ Each entry:
   tool through the runner's own exec verb. Never a bare tool name that only
   the runner resolves: outside the runner it is not found and measures
   nothing. Only add flags — every other token must come from the CI file or the manifest that
-  resolves it, and the flag must not write files.
+  resolves it, and the flag must not write files. When the tool prints only
+  some of its diagnostics by default (it stops after a number of them), also
+  add its documented flag that makes it print every one — with the value its
+  documentation gives for "no limit": for some tools `0` means "print none".
 - `source`: `{file, job, step}` — the repo-relative path of the CI file or
   hook that runs the command (never a manifest that resolves it) and the job
   and step names. The orchestrator checks that every `argv`,

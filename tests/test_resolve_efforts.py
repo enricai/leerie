@@ -299,6 +299,9 @@ def test_judgment_workers_pinned_set(leerie):
         # Enumerates the repository's own merge checks (DESIGN §9), benched
         # at medium (N6).
         "ci_checks",
+        # Reads a red merge-check run for the tool's own "left out" line
+        # (DESIGN §9), measured at medium (#1337).
+        "ci_reading",
         # The report-bounded scope judge (DESIGN §8), benched at medium (P2).
         "scope_judge",
         # Types a worker-flagged contract (DESIGN §8 *Typed evidence for

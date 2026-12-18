@@ -2633,6 +2633,10 @@ EFFORT_DEFAULT_PER_WORKER: dict[str, str] = {
     # Enumerates the repository's own merge checks (DESIGN §9 *The
     # repository's own merge checks run too*); benched at medium (N6).
     "ci_checks": "medium",
+    # Reads one red merge-check run's output for the tool's own line that it
+    # left diagnostics out (DESIGN §9 *A check's diagnostics are compared
+    # only from a whole reading*); measured at medium (#1337).
+    "ci_reading": "medium",
     # The report-bounded scope judge (DESIGN §8 *A task that points at a
     # report is bounded by the report's own scenarios*), benched at medium
     # (P2). Absent from TIMEOUT_DEFAULT_PER_WORKER: no duration corpus yet.
@@ -2807,7 +2811,7 @@ WORKER_TYPES = ("classifier", "planner", "reconciler", "plan_overlap_judge",
                 "integration_judge", "no_work_judge", "delivery_judge",
                 "delivery_enumerator", "delivery_break_check",
                 "defect_scope_auditor", "rebaser", "acceptance_writer",
-                "set_auditor", "surrogate_fixer", "ci_checks",
+                "set_auditor", "surrogate_fixer", "ci_checks", "ci_reading",
                 "scope_judge", "pr_reviewer", "contract_extractor",
                 "falsifier", "verifiability_classifier", "delivery_ratchet",
                 "forbidden_command_extractor", "observability_judge",
@@ -2841,7 +2845,7 @@ PLANNING_WORKER_TYPES = frozenset({
     "plan_overlap_judge", "adherence_judge", "task_coverage_judge",
     "wiring_judge", "satisfied_probe", "integration_judge", "no_work_judge",
     "delivery_judge", "delivery_enumerator", "delivery_break_check",
-    "defect_scope_auditor", "set_auditor", "ci_checks", "scope_judge", "pr_reviewer", "contract_extractor",
+    "defect_scope_auditor", "set_auditor", "ci_checks", "ci_reading", "scope_judge", "pr_reviewer", "contract_extractor",
     "verifiability_classifier", "delivery_ratchet",
     "forbidden_command_extractor", "observability_judge",
     "contradiction_judge", "task_contradiction_judge",
@@ -4662,6 +4666,20 @@ SCHEMAS: dict[str, dict] = {
         "properties": {
             "summary": {"type": "string"},
             "files_changed": {"type": "array", "items": {"type": "string"}},
+        },
+    },
+    "ci_reading": {
+        # One red merge-check run's output, read for the tool's own line that
+        # it left diagnostics out (DESIGN §9 *A check's diagnostics are
+        # compared only from a whole reading*). Code keeps the quote only
+        # when it is one line of the output (`_ci_omitted_pattern_from`) and
+        # runs the proposed form before keeping it.
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["omitted_line", "strict_argv"],
+        "properties": {
+            "omitted_line": {"type": "string"},
+            "strict_argv": {"type": "array", "items": {"type": "string"}},
         },
     },
     "ci_checks": {
@@ -10082,9 +10100,11 @@ def _ci_strict_dropped_lines(state: dict) -> list[str]:
     """The "Not verified by this run" lines for the merge checks whose
     strict form gave no measurement at the baseline, after its one
     respelling when it could not launch (`base.strict_unmeasured`, DESIGN §9
-    *A strict form runs where its plain check runs*) and whose plain run
+    *A strict form runs where its plain check runs*), or that gave no whole
+    reading (`base.reading_first`, DESIGN §9 *A check's diagnostics are
+    compared only from a whole reading*), and whose plain run
     still gates (`gate: plain`): each gated on its plain run only, so
-    whether the run added a warning is unknown. A check that gates on
+    whether the run added a warning is unknown; every form tried is named. A check that gates on
     nothing (red or unmeasured at the baseline) is not listed here."""
     ci = state.get("ci_parity") if isinstance(state, dict) else None
     out: list[str] = []
@@ -10095,9 +10115,16 @@ def _ci_strict_dropped_lines(state: dict) -> list[str]:
                 and base.get("strict_unmeasured")):
             continue
         first = base.get("strict_first")
+        read = base.get("reading_first")
+        read = read if isinstance(read, dict) else {}
         forms: list[str] = []
+        # Every form run for it: the one that could not launch, the one
+        # whose reading was not whole and each proposal for it (DESIGN §9
+        # *A check's diagnostics are compared only from a whole reading*).
         for argv in ((first.get("argv") if isinstance(first, dict) else None),
-                     r.get("strict_argv")):
+                     r.get("strict_argv"), read.get("argv"),
+                     *(p.get("argv") for p in read.get("proposals") or []
+                       if isinstance(p, dict))):
             form = _pr_code(shlex.join(str(a) for a in argv or []))
             if argv and form not in forms:
                 forms.append(form)
@@ -68039,6 +68066,9 @@ CI_STRICT_MANIFESTS = ("package.json", "Makefile", "pyproject.toml",
                        "Taskfile.yml")
 # A CI expression placeholder (`${{ matrix.x }}`) cannot be run as written.
 _CI_PLACEHOLDER = "${{"
+# How many of a check's diagnostics a re-drive note shows; records keep
+# every one (DESIGN §9 *A check's diagnostics are compared only from a whole
+# reading*).
 _CI_DIAG_LIMIT = 20
 # Fixed tool output: `path:line[:col]<sep>rest` (biome, ruff, eslint
 # unix/compact, tsc-style lint) or, under a path header line, an indented
@@ -68593,6 +68623,96 @@ def _ci_diagnostic_keys(output: str, tree: Path, cwd: str) -> dict[str, int]:
     return counts
 
 
+# The longest output line a check's `omitted` pattern is matched against.
+_CI_OMITTED_LINE_MAX = 500
+
+
+def _ci_output_lines(output: str) -> list[str]:
+    """`output`'s lines as the whole-reading rule reads them: colour codes
+    dropped, whitespace stripped, empty ones left out."""
+    return [x for raw in output.splitlines()
+            if (x := _CI_ANSI_RE.sub("", raw).strip())]
+
+
+def _ci_omitted_pattern_from(line: str, output: str) -> str:
+    """The pattern every later run of a check is read with for the tool's
+    own line saying it left diagnostics out (DESIGN §9 *A check's
+    diagnostics are compared only from a whole reading*), from the line
+    `ci_reading` quoted out of `output`: "" unless the quote is one line of
+    `output` and no diagnostic the reader locates; else that line, escaped,
+    each run of digits any number. A quoted line of fixed tool output, never
+    interpreted."""
+    line = (line or "").strip()
+    if (not line or line not in _ci_output_lines(output)
+            or _CI_DIAG_PATH_LINE_RE.match(line)
+            or _CI_DIAG_POS_LINE_RE.match(line)):
+        return ""
+    return "^" + re.sub(r"\d+", lambda _m: r"\d+", re.escape(line)) + "$"
+
+
+def _ci_omitted_line(output: str, pattern: str) -> str:
+    """The first line of `output` the check's `omitted` pattern matches —
+    the tool's own statement that it left diagnostics out — or ""."""
+    if not pattern:
+        return ""
+    try:
+        rx = re.compile(pattern)
+    except re.error:
+        return ""
+    return next((x for x in _ci_output_lines(output)
+                 if rx.search(x[:_CI_OMITTED_LINE_MAX])), "")
+
+
+def _ci_reading_partial(rc: object, output: str, keys: dict[str, int],
+                        pattern: str) -> str | None:
+    """Why the diagnostics one run located (`keys`) are not every one it
+    found, else None (DESIGN §9 *A check's diagnostics are compared only
+    from a whole reading*): it is red and locates none, or its output holds
+    the tool's own line saying it left some out (`_ci_omitted_line`). An
+    exit code, located keys and a quoted line: every language and tool."""
+    if isinstance(rc, int) and rc != 0 and not keys:
+        return f"exit {rc}, and its output locates no diagnostic"
+    line = _ci_omitted_line(output, pattern)
+    if line:
+        return ("its output says diagnostics were left out: "
+                + line[:200])
+    return None
+
+
+def _ci_file_counts(keys: dict[str, int]) -> dict[str, int]:
+    """Located diagnostics per file, from `file\ttext` keys."""
+    out: dict[str, int] = {}
+    for k, n in keys.items():
+        f = k.split("\t", 1)[0]
+        out[f] = out.get(f, 0) + n
+    return out
+
+
+def _ci_strict_narrower(ref: dict[str, int],
+                        keys: dict[str, int]) -> str | None:
+    """Why a form's reading (`keys`) is narrower than `ref`, a reading of
+    the same tree it must contain, else None: a file where it locates fewer
+    diagnostics. A flag leerie adds may only widen a reading."""
+    got = _ci_file_counts(keys)
+    for f, n in sorted(_ci_file_counts(ref).items()):
+        if got.get(f, 0) < n:
+            return (f"it locates {got.get(f, 0)} diagnostic(s) in {f}, "
+                    f"where an earlier reading of the same tree located {n}")
+    return None
+
+
+def _ci_keeps_words(old: list[str], new: list[str]) -> bool:
+    """Whether `new` keeps, in order, every word of `old` that is no flag
+    and no flag's separate value (a bare `--` separator takes none): a form
+    that only changes or adds flags."""
+    need = [t for i, t in enumerate(old)
+            if not t.startswith("-")
+            and not (i and old[i - 1].startswith("--")
+                     and old[i - 1] != "--" and "=" not in old[i - 1])]
+    rest = iter(new)
+    return all(any(t == x for x in rest) for t in need)
+
+
 def _ci_glob_match(rel: str, pattern: str) -> bool:
     return (pattern in ("**", "**/*", "*") or fnmatch.fnmatch(rel, pattern)
             or fnmatch.fnmatch(rel, pattern.replace("/**/", "/*")))
@@ -68838,11 +68958,16 @@ def _ci_run_could_not_launch(run: dict) -> bool:
 async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
                              efforts: dict[str, str | None], staging: Path,
                              base_sha: str, rec: dict, srun: dict,
-                             tree: Path) -> tuple[list[str], list[str]]:
+                             tree: Path, *, why: str | None = None,
+                             refused_before: str = "", n: int = 1
+                             ) -> tuple[list[str], list[str]]:
     """Ask `ci_checks` once more, for one check whose strict form could not
     launch at the baseline (`_ci_run_could_not_launch`), for a spelling that
     runs where its plain argv runs (DESIGN §9 *A strict form runs where its
-    plain check runs*). Its own checkout of the base, as discovery's. The
+    plain check runs*) — or, with `why`, whose red run located no
+    diagnostic (DESIGN §9 *A check's diagnostics are compared only from a
+    whole reading*), `refused_before` naming an earlier answer refused and
+    `n` the ask's ordinal. Its own checkout of the base, as discovery's. The
     answer passes the rules the first form passed — `_ci_strict_problems`
     in `tree` (the baseline's worktree of the base) and no command the task
     forbids — and is neither empty nor the form that failed. Returns `(the
@@ -68854,15 +68979,19 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
     tail = _ci_log_text(srun)[-2000:]
     prompt = (
         "Repository root: the current working directory. One merge check's "
-        "strict form could not launch where its plain command runs.\n\n"
+        "strict form "
+        + ("gave no reading of its diagnostics" if why else "could not launch")
+        + " where its plain command runs.\n\n"
         "The check:\n" + json.dumps(ask, indent=1)
         + "\n\nIts strict form: " + json.dumps(old)
-        + "\nWhy it gave no measurement: " + str(_ci_run_unmeasured(srun))
+        + "\nWhy it gave no measurement: "
+        + (why or str(_ci_run_unmeasured(srun)))
         + "\nThe end of its output:\n" + tail
         + "\n\nReturn `checks` holding exactly this one check, with the "
         "same id and plain argv, whose `strict_argv` runs in the plain "
         "argv's launch context per the system prompt (`[]` when none can), "
         "and `excluded` empty.")
+    again = [refused_before] if refused_before else []
     st.bump_workers(caps)
     try:
         async with _judge_checkout(st, staging, "ci-checks-strict",
@@ -68875,14 +69004,15 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
                 if feedback:
                     st.bump_workers(caps)
                 return _ingest_subtask_result("ci_checks", await claude_p(
-                    user_prompt="\n\n".join([prompt, *feedback]),
+                    user_prompt="\n\n".join([prompt, *again, *feedback]),
                     system_prompt=_load_prompt("ci_checks"),
                     schema_key="ci_checks", cwd=str(cwd),
                     allowed_tools=INSPECT_TOOLS, max_turns=40,
                     autonomous=False, caps=caps, st=st,
                     model=models.get("ci_checks", MODEL_DEFAULT),
                     effort=efforts.get("ci_checks"),
-                    sid=f"ci-checks-strict-{rec['id']}"), _repo_alias())
+                    sid=f"ci-checks-strict-{rec['id']}"
+                        + (f"-{n}" if n > 1 else "")), _repo_alias())
 
             res = await _resend_repo_mismatches(_once, caps, "ci_checks")
     except (WorkerError, subprocess.TimeoutExpired) as e:
@@ -68902,6 +69032,144 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
     if probs:
         return [], probs[:10]
     return new, []
+
+
+async def _ci_read(st: "State", caps: dict, models: dict[str, str],
+                   efforts: dict[str, str | None], argv: list[str],
+                   run: dict, *, sid: str, feedback: str = "") -> dict:
+    """`ci_reading`'s answer for one red run of a check at the baseline
+    (DESIGN §9 *A check's diagnostics are compared only from a whole
+    reading*): `{omitted_line, strict_argv}` — the line where the tool says
+    it left diagnostics out of this output, quoted, and the form that
+    prints every one — or {} when the worker failed. No tools: it reads the
+    command, its exit code and the end of its output, with `feedback` (an
+    earlier proposal refused, and why) after."""
+    prompt = ("The merge check's command: " + json.dumps(argv)
+              + f"\nIts exit code: {run.get('rc')}\nThe end of what it "
+              "printed:\n" + _ci_log_text(run)[-3000:]
+              + (f"\n\n{feedback}" if feedback else "")
+              + "\n\nReturn the JSON object per your schema.")
+    st.bump_workers(caps)
+    try:
+        res = await claude_p(
+            user_prompt=prompt, system_prompt=_load_prompt("ci_reading"),
+            schema_key="ci_reading", cwd=_payload_only_cwd(st),
+            allowed_tools=PAYLOAD_ONLY_TOOLS, max_turns=4, autonomous=False,
+            caps=caps, st=st,
+            model=models.get("ci_reading", MODEL_DEFAULT),
+            effort=efforts.get("ci_reading",
+                               EFFORT_DEFAULT_PER_WORKER.get("ci_reading")),
+            sid=sid)
+    except (WorkerError, subprocess.TimeoutExpired) as e:
+        log(f"  ci parity: {sid} failed ({_brief_worker_exc(e)}); its run "
+            "is read as it printed")
+        return {}
+    return res if isinstance(res, dict) else {}
+
+
+async def _ci_whole_strict(st: "State", caps: dict, models: dict[str, str],
+                           efforts: dict[str, str | None], staging: Path,
+                           base_sha: str, rec: dict, run: dict, srun: dict,
+                           tree: Path, base: dict) -> tuple[dict, str | None]:
+    """A check's strict run `srun` at the baseline — red, launched, clean —
+    made a whole reading, or why none is (DESIGN §9 *A check's diagnostics
+    are compared only from a whole reading*). `ci_reading` reads it, and
+    the plain run `run` when that is red too and the strict one quoted
+    nothing; a quote that checks out is the record's `omitted`. A reading
+    not whole (`_ci_reading_partial`) is `base.reading_first`, and a form
+    that reads it whole is sought: when it located nothing, from
+    `_ci_respell_strict`; otherwise the reader's own proposal — each asked
+    again once with why its answer was refused. A proposal runs before it
+    is kept, and is kept only when its reading is whole and per file no
+    narrower than the first reading or the plain one (`_ci_strict_narrower`);
+    it then replaces `strict_argv`. Returns `(the strict run the check is
+    judged on, None)` or `(srun, why)` when no form reads whole."""
+    cwd = rec.get("cwd") or "."
+    text = _ci_log_text(srun)
+    keys = _ci_diagnostic_keys(text, tree, cwd)
+    said = await _ci_read(st, caps, models, efforts,
+                          list(rec["strict_argv"]), srun,
+                          sid=f"ci-reading-{rec['id']}")
+    pattern = _ci_omitted_pattern_from(str(said.get("omitted_line") or ""),
+                                       text)
+    plain_keys: dict[str, int] = {}
+    if not run.get("passed") and _ci_run_unmeasured(run) is None:
+        ptext = _ci_log_text(run)
+        plain_keys = _ci_diagnostic_keys(ptext, tree, cwd)
+        if not pattern:
+            psaid = await _ci_read(st, caps, models, efforts,
+                                   list(rec["argv"]), run,
+                                   sid=f"ci-reading-{rec['id']}-plain")
+            pattern = _ci_omitted_pattern_from(
+                str(psaid.get("omitted_line") or ""), ptext)
+    if pattern:
+        rec["omitted"] = pattern
+    why = _ci_reading_partial(srun.get("rc"), text, keys, pattern)
+    if why is None:
+        return srun, None
+    first = {"argv": list(rec["strict_argv"]), "rc": srun.get("rc"),
+             "why": why, "omitted_line": str(said.get("omitted_line") or ""),
+             "proposals": []}
+    base["reading_first"] = first
+    log(f"  ci parity: {rec['id']}: its strict form gave no whole reading "
+        f"at the baseline ({why}); seeking a form that does")
+    refused: list[str] = []
+    for n in (1, 2):
+        again = (f"You proposed {json.dumps(first['proposals'][-1]['argv'])}"
+                 ". It was refused: " + "; ".join(refused)
+                 if refused else "")
+        if not keys:
+            new, refused = await _ci_respell_strict(
+                st, caps, models, efforts, staging, base_sha, rec, srun,
+                tree, why=why, refused_before=again, n=n)
+        else:
+            if n == 2:
+                said = await _ci_read(st, caps, models, efforts,
+                                      list(rec["strict_argv"]), srun,
+                                      sid=f"ci-reading-{rec['id']}-2",
+                                      feedback=again)
+            new = [str(a) for a in (said.get("strict_argv") or [])]
+            refused = _ci_proposal_problems(st, rec, new, tree)
+        if not refused:
+            nrun = await _ci_run(new, tree=tree, rec=rec, st=st, caps=caps,
+                                 label=f"base-{rec['id']}-whole-{n}")
+            ntext = _ci_log_text(nrun)
+            nkeys = _ci_diagnostic_keys(ntext, tree, cwd)
+            bad = (_ci_run_unmeasured(nrun)
+                   or ("it changed tracked files" if nrun.get("dirty")
+                       else None)
+                   or _ci_reading_partial(nrun.get("rc"), ntext, nkeys,
+                                          pattern)
+                   or _ci_strict_narrower(keys, nkeys)
+                   or _ci_strict_narrower(plain_keys, nkeys))
+            refused = [bad] if bad else []
+        first["proposals"].append({"argv": new,
+                                   "why": "; ".join(refused) or None})
+        if not refused:
+            log(f"  ci parity: {rec['id']}: {shlex.join(new)[:200]} reads "
+                "every diagnostic; it is the strict form")
+            rec["strict_argv"] = new
+            return nrun, None
+    return srun, f"gave no whole reading: {why}"
+
+
+def _ci_proposal_problems(st: "State", rec: dict, new: list[str],
+                          tree: Path) -> list[str]:
+    """Why `ci_reading`'s proposed strict form `new` is refused before it
+    runs, else []: empty or the form it replaces, a command the task
+    forbids, a word of the form dropped (`_ci_keeps_words`: it may only
+    change or add flags), or `_ci_strict_problems`."""
+    old = [str(a) for a in (rec.get("strict_argv") or [])]
+    if not new:
+        return ["no form that prints every diagnostic"]
+    if new == old:
+        return ["the same strict form again"]
+    hit = _forbidden_command_hit(shlex.join(new), _forbidden_specs(st.data))
+    if hit:
+        return [f"forbidden by the task ({hit})"]
+    if not _ci_keeps_words(old, new):
+        return ["it drops a word of the command; only flags may change"]
+    return _ci_strict_problems({**rec, "strict_argv": new}, tree)[:10]
 
 
 def _ci_prereq_step(rec: dict, pre: dict, recs: list[dict],
@@ -69740,6 +70008,15 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                                 new, tree=wt, rec=r, st=st, caps=caps,
                                 label=f"base-{r['id']}-strict-2")
                             unmeasured = _ci_run_unmeasured(srun)
+                    if (not unmeasured and not srun["passed"]
+                            and not srun["dirty"]):
+                        # Compared only from a whole reading (DESIGN §9 *A
+                        # check's diagnostics are compared only from a whole
+                        # reading*): a form that reads one replaces it, else
+                        # the strict form drops.
+                        srun, unmeasured = await _ci_whole_strict(
+                            st, caps, models, efforts, staging, base_sha, r,
+                            run, srun, wt, base)
                     base["strict_rc"] = srun["rc"]
                     if unmeasured:
                         # No measurement is neither green nor red: the
@@ -69857,7 +70134,9 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
     timed_out, killed, duration_sec, log}` (with `gate_diagnostics`, the
     diagnostic keys its log prints, when it did not pass: where the check
     says the fault is), a diagnostic ratchet's `strict_rc` and its
-    `diagnostics` keys — or, when its strict run gave no measurement
+    `diagnostics` keys — each with `gate_partial`/`partial`, why, when that
+    reading is not whole (`_ci_reading_partial`) — or, when its strict run
+    gave no measurement
     (`_ci_run_unmeasured`), `strict_unmeasured` and no keys — a coverage
     ratchet's `rc` and `coverage` percentages. Log files are `logs/ci/<label>-<id>[-strict].log`."""
     out: dict[str, dict] = {}
@@ -69875,8 +70154,14 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
                         "duration_sec": round(time.monotonic() - t_gate, 3),
                         "log": run.get("log")})
             if not run["passed"]:
+                text = _ci_log_text(run)
                 res["gate_diagnostics"] = _ci_diagnostic_keys(
-                    _ci_log_text(run), wt, r.get("cwd") or ".")
+                    text, wt, r.get("cwd") or ".")
+                part = _ci_reading_partial(run["rc"], text,
+                                           res["gate_diagnostics"],
+                                           r.get("omitted") or "")
+                if part:
+                    res["gate_partial"] = part
         if r.get("ratchet") == "diagnostic":
             srun = await _ci_run(r["strict_argv"], tree=wt, rec=r, st=st,
                                  caps=caps, label=f"{label}-{r['id']}-strict")
@@ -69885,8 +70170,17 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
             if unmeasured:
                 res["strict_unmeasured"] = unmeasured
             else:
+                text = _ci_log_text(srun)
                 res["diagnostics"] = _ci_diagnostic_keys(
-                    _ci_log_text(srun), wt, r.get("cwd") or ".")
+                    text, wt, r.get("cwd") or ".")
+                # Not every diagnostic it found: proves presence, never
+                # absence (DESIGN §9 *A check's diagnostics are compared
+                # only from a whole reading*).
+                part = _ci_reading_partial(srun["rc"], text,
+                                           res["diagnostics"],
+                                           r.get("omitted") or "")
+                if part:
+                    res["partial"] = part
         if r.get("ratchet") == "coverage":
             run = await _ci_run(r["argv"], tree=wt, rec=r, st=st,
                                 caps=caps, label=f"{label}-{r['id']}")
@@ -70146,13 +70440,21 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                     r, got.get("diagnostics") or {},
                     (r.get("base") or {}).get("diagnostics") or {}, touched)
                 res["strict_rc"] = got.get("strict_rc")
-                res["new_diagnostics"] = new[:_CI_DIAG_LIMIT]
+                res["new_diagnostics"] = new
                 if new:
                     final["unmet"].append({
                         "id": r["id"], "kind": r.get("kind"),
                         "why": "new_diagnostics",
                         "argv": r.get("strict_argv"), "cwd": r.get("cwd"),
-                        "diagnostics": new[:_CI_DIAG_LIMIT]})
+                        "diagnostics": new})
+                elif got.get("partial"):
+                    # A reading that is not whole proves presence, never
+                    # absence: locating no new diagnostic, it is no pass
+                    # (DESIGN §9 *A check's diagnostics are compared only
+                    # from a whole reading*).
+                    res["partial"] = got["partial"]
+                    final["unmeasured"].append(
+                        {"id": r["id"], "why": got["partial"]})
             if r.get("ratchet") == "coverage":
                 pcts = got.get("coverage") or {}
                 fired = _ci_coverage_fired(r, pcts, touched, eps)
@@ -70197,7 +70499,7 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                     "rc": final["results"][cid].get("rc"),
                     "diagnostics": sorted(
                         ((raw or {}).get(cid) or {}).get("gate_diagnostics")
-                        or {})[:_CI_DIAG_LIMIT]})
+                        or {})})
     finally:
         if lease is not None:
             _release_measurement_tree(lease)
@@ -70576,24 +70878,30 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                      DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
                 for r in ratchets:
                     got, was = raw[r["id"]], ref.get(r["id"]) or {}
+                    new = (_ci_new_diagnostics(
+                        r, got.get("diagnostics") or {},
+                        was.get("diagnostics") or {}, round_touched)
+                        if r["ratchet"] == "diagnostic" else [])
                     if r["ratchet"] == "diagnostic" and (
                             got.get("strict_unmeasured")
-                            or was.get("strict_unmeasured")):
-                        # A side that read nothing compares with nothing: no
-                        # break, no verdict (DESIGN §9 *A merge check's run that
-                        # gives no measurement is no verdict*).
+                            or was.get("strict_unmeasured")
+                            or was.get("partial")
+                            or (got.get("partial") and not new)):
+                        # A side that read nothing compares with nothing, and
+                        # a reading that is not whole proves presence, never
+                        # absence: no break, no verdict (DESIGN §9 *A merge
+                        # check's run that gives no measurement is no
+                        # verdict*, *A check's diagnostics are compared only
+                        # from a whole reading*).
                         out.setdefault("ratchets_unmeasured", []).append(r["id"])
                     elif r["ratchet"] == "diagnostic":
-                        new = _ci_new_diagnostics(
-                            r, got.get("diagnostics") or {},
-                            was.get("diagnostics") or {}, round_touched)
                         if new:
                             out["broke"].append({
                                 "id": r["id"], "kind": r.get("kind"),
                                 "why": "new_diagnostics",
                                 "argv": r.get("strict_argv"),
                                 "cwd": r.get("cwd"),
-                                "diagnostics": new[:_CI_DIAG_LIMIT],
+                                "diagnostics": new,
                                 "lines": [k.replace("\t", ": ") for k
                                           in new[:_CI_ERROR_LINES]]})
                     else:
@@ -96052,7 +96360,8 @@ def _redrive_checks_read(st: "State", caps: dict, notes: list[dict],
     coverage ratchet with no threshold firing; `diagnostics` every located
     key (`"file\\ttext"`, under the check's cwd) of a red gate
     (`gate_diagnostics`) or every new key of a diagnostic ratchet, sorted,
-    else []. A note with no kept measurement of `head_tree` is absent:
+    else [] — [] and not green too for a reading that is not whole
+    (`gate_partial`, `partial`). A note with no kept measurement of `head_tree` is absent:
     nothing is run here. `touched` is the paths base..the start changed."""
     recs = {r["id"]: r for r in _ci_gating_recs(st)}
     eps = float(caps.get("ci_coverage_epsilon_pct",
@@ -96068,10 +96377,15 @@ def _redrive_checks_read(st: "State", caps: dict, notes: list[dict],
         diags: list[str] = []
         if why == "red":
             green = got.get("passed") is True
-            if not green:
+            if not green and not got.get("gate_partial"):
                 diags = sorted(got.get("gate_diagnostics") or {})
         elif why == "new_diagnostics":
-            if isinstance(got.get("diagnostics"), dict):
+            if got.get("partial"):
+                # Not every diagnostic: read as no measurement, so never
+                # cleared and never settled (DESIGN §9 *A check's
+                # diagnostics are compared only from a whole reading*).
+                green = False
+            elif isinstance(got.get("diagnostics"), dict):
                 diags = sorted(_ci_new_diagnostics(
                     r, got["diagnostics"],
                     (r.get("base") or {}).get("diagnostics") or {}, touched))
@@ -96137,6 +96451,31 @@ def _redrive_ci_unclosable(repo: str | Path, base: str, head: str,
            and _redrive_exists_at(repo, head, f) for f in files):
         return files
     return []
+
+
+def _redrive_ci_diag_files(notes: list[dict], run_dir: Path,
+                           notes_dir: Path) -> dict[str, str]:
+    """Write every diagnostic of each `ci_check` note in `notes` holding
+    more than the re-drive note shows (`_CI_DIAG_LIMIT`), one per line, to
+    `<notes_dir>/ci-<id>-diagnostics.txt` — the group's worker's own notes,
+    which it reads — and return each such note's key -> that path, its
+    `diagnostics_file` (DESIGN §9 *A check's diagnostics are compared only
+    from a whole reading*). Never through a link the worker left
+    (`_write_beneath`)."""
+    out: dict[str, str] = {}
+    for n in notes:
+        diags = [str(k) for k in (n.get("diagnostics") or [])]
+        if n.get("kind") != "ci_check" or len(diags) <= _CI_DIAG_LIMIT:
+            continue
+        _mkdir_private(notes_dir, run_dir)
+        path = notes_dir / ("ci-" + re.sub(r"[^A-Za-z0-9._-]", "_",
+                                           str(n.get("id")))
+                            + "-diagnostics.txt")
+        _write_beneath(run_dir, path,
+                       "".join(k.replace("\t", ": ") + "\n"
+                               for k in diags).encode(), mode=0o600)
+        out[str(n.get("key"))] = str(path)
+    return out
 
 
 def _redrive_ci_record_handed(rec: dict, notes: Iterable[dict]) -> None:
@@ -108062,9 +108401,17 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                 e_["item_keys"] = ak
             shown.append(e_)
         elif k == "ci_check":
-            shown.append({"kind": k, "check": n.get("id"),
-                          "why": n.get("why"), "command": n.get("command"),
-                          "diagnostics": list(n.get("diagnostics") or [])[:20]})
+            diags = list(n.get("diagnostics") or [])
+            e_ = {"kind": k, "check": n.get("id"), "why": n.get("why"),
+                  "command": n.get("command"),
+                  "diagnostics": diags[:_CI_DIAG_LIMIT]}
+            if len(diags) > _CI_DIAG_LIMIT and n.get("diagnostics_file"):
+                # Every one is handed: the rest are in its file (DESIGN §9
+                # *A check's diagnostics are compared only from a whole
+                # reading*).
+                e_["diagnostics_total"] = len(diags)
+                e_["all_diagnostics_file"] = n["diagnostics_file"]
+            shown.append(e_)
         elif k == "solution_defect":
             e_ = {"kind": k, "defect_key": n["key"],
                   "defect_kind": n.get("defect_kind"),
@@ -113858,6 +114205,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                    for c in (n.get("cases")
                                              or [])[:_REDRIVE_CASES_MAX]]
                                   if held_mode else [])
+                    files = await _off_loop(
+                        _redrive_ci_diag_files, list(gnotes),
+                        Path(st.run_dir), _notes_dir(st.run_dir, members[0]))
+                    for n in gnotes:
+                        if str(n.get("key")) in files:
+                            n["diagnostics_file"] = files[str(n.get("key"))]
                     note = _redrive_note(
                         [n for n in gnotes
                          if not n["kind"].startswith("held_")],
@@ -114263,8 +114616,15 @@ def _format_ci_unmet_feedback(unmet: list[dict]) -> str:
                if isinstance(argv, list) and argv else "(unknown)")
         lines.append(f"- {u.get('id')} ({u.get('why')}): `{cmd}` "
                      f"in {u.get('cwd') or '.'}")
-        for d in u.get("diagnostics") or []:
+        diags = list(u.get("diagnostics") or [])
+        for d in diags[:_CI_DIAG_LIMIT]:
             lines.append("    " + str(d).replace("\t", ": ", 1))
+        if len(diags) > _CI_DIAG_LIMIT:
+            # The record keeps every one; the prompt shows the first (DESIGN
+            # §9 *A check's diagnostics are compared only from a whole
+            # reading*).
+            lines.append(f"    ... and {len(diags) - _CI_DIAG_LIMIT} more: "
+                         "run the command to see every one")
         for t in u.get("thresholds") or []:
             if isinstance(t, dict):
                 lines.append(
