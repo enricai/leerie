@@ -10747,6 +10747,17 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   sandbox (and staying without one). Live-falsified in the container, one mechanism
   at a time: no network namespace, the proxy refusing nothing, placement
   following links before the read-only remount.
+- `tests/test_egress_proxy_owns_its_connections.py` (4 test functions, 5
+  cases; DESIGN §6 *A confined process has its own network*, §14 *A
+  fan-out owns every task it starts*; #1351). `_EgressProxy.stop()` with
+  1 and 4 live forwarded connections, and with a `CONNECT` still waiting
+  on an operator's proxy that never answers, leaves no task pending, the
+  thread ended and the loop closed, and nothing in the unraisable hook; a
+  connection accepted once the stop began is closed unserved; a
+  connection whose upstream connect completes as the stop begins (the
+  pre-3.12 lost cancel) pipes nothing at its splice. Mutation-proven on
+  Python 3.10, 3.12 and 3.14: no task end, no `_closing` at the splice or
+  in `_owned`, no tunnel close in `_via_upstream` each fail it.
 - `tests/test_install_reaches_inputs.py` (9 test functions; DESIGN §6 *An
   install reaches its inputs*, *A measurement reaches its inputs too*;
   review round 22 execution H3; funeralworks 2026-11-22). Anywhere:

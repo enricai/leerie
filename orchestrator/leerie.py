@@ -29482,7 +29482,15 @@ class _EgressProxy:
         self.socket_path = self.dir / EGRESS_SOCKET_NAME
         self.pid = os.getpid()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
         self._servers: list[asyncio.base_events.Server] = []
+        # Every connection's handler task, from its start to its end: what
+        # `stop` cancels and waits for (DESIGN §14 *A fan-out owns every
+        # task it starts*). Touched only on the proxy's own loop.
+        self._tasks: set[asyncio.Task] = set()
+        # Whether `stop` has begun: a connection that reaches its splice
+        # after it began is closed there, not served.
+        self._closing = False
         self._forwards: dict[int, str] = {}
         self._refused: set[tuple[str, int]] = set()
         self.connections = 0
@@ -29503,7 +29511,7 @@ class _EgressProxy:
             self._loop = loop
             try:
                 srv = loop.run_until_complete(asyncio.start_unix_server(
-                    self._handle, path=str(self.socket_path),
+                    self._owned(self._handle), path=str(self.socket_path),
                     limit=_EGRESS_HEAD_MAX, backlog=256))
                 self._servers.append(srv)
             except BaseException as e:  # noqa: BLE001 - reported to start()
@@ -29513,9 +29521,12 @@ class _EgressProxy:
                 return
             ready.set()
             loop.run_forever()
+            # Reached only through `stop`, which has ended every task.
+            loop.close()
 
-        threading.Thread(target=serve, name="leerie-egress",
-                         daemon=True).start()
+        self._thread = threading.Thread(target=serve, name="leerie-egress",
+                                        daemon=True)
+        self._thread.start()
         if not ready.wait(_EGRESS_START_TIMEOUT_SEC):
             raise OSError("the egress proxy did not start")
         if failed:
@@ -29536,11 +29547,10 @@ class _EgressProxy:
                         asyncio.open_connection("127.0.0.1", port),
                         _EGRESS_CONNECT_TIMEOUT_SEC)
                 except (OSError, asyncio.TimeoutError):
-                    writer.close()
                     return
                 await self._splice(reader, writer, ur, uw)
             self._servers.append(await asyncio.start_unix_server(
-                handle, path=str(path), backlog=256))
+                self._owned(handle), path=str(path), backlog=256))
 
         assert self._loop is not None
         asyncio.run_coroutine_threadsafe(make(), self._loop).result(
@@ -29548,14 +29558,61 @@ class _EgressProxy:
         self._forwards[port] = str(path)
         return str(path)
 
-    @staticmethod
-    async def _splice(r1: asyncio.StreamReader, w1: asyncio.StreamWriter,
-                      r2: asyncio.StreamReader,
+    def _owned(self, handler: Callable[[asyncio.StreamReader,
+                                        asyncio.StreamWriter],
+                                       Awaitable[None]]
+               ) -> Callable[[asyncio.StreamReader, asyncio.StreamWriter],
+                             Awaitable[None]]:
+        """`handler` as a connection callback whose task is the proxy's
+        (`_tasks`) until it ends, and whose client socket it closes however
+        it ends: a cancelled one by `stop` too."""
+        async def owned(reader: asyncio.StreamReader,
+                        writer: asyncio.StreamWriter) -> None:
+            task = asyncio.current_task()
+            assert task is not None
+            self._tasks.add(task)
+            try:
+                if not self._closing:
+                    await handler(reader, writer)
+            finally:
+                self._tasks.discard(task)
+                with contextlib.suppress(Exception):
+                    writer.close()
+        return owned
+
+    def stop(self) -> None:
+        """Stop serving: close every listening socket, cancel every
+        connection's task and wait for each to end (`_end_tasks`), then end
+        the loop and its thread. Nothing is left pending, so nothing is
+        finalised un-awaited (#1351). This process's proxy only."""
+        loop, thread = self._loop, self._thread
+        if loop is None or thread is None or self.pid != os.getpid():
+            return
+
+        async def close() -> None:
+            # Before the cancel: a task whose cancel is lost (before Python
+            # 3.12, `asyncio.wait_for` returns a result that raced its
+            # cancel) then meets the flag at its splice and ends there.
+            self._closing = True
+            for srv in self._servers:
+                srv.close()
+            await _end_tasks(list(self._tasks))
+        asyncio.run_coroutine_threadsafe(close(), loop).result(
+            _EGRESS_START_TIMEOUT_SEC)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(_EGRESS_START_TIMEOUT_SEC)
+
+    async def _splice(self, r1: asyncio.StreamReader,
+                      w1: asyncio.StreamWriter, r2: asyncio.StreamReader,
                       w2: asyncio.StreamWriter) -> None:
-        await _gather_or_cancel(_egress_pipe(r1, w2), _egress_pipe(r2, w1))
-        for w in (w1, w2):
+        try:
+            if not self._closing:
+                await _gather_or_cancel(_egress_pipe(r1, w2),
+                                        _egress_pipe(r2, w1))
+        finally:
+            # The client's socket (`w1`) is `_owned`'s to close.
             with contextlib.suppress(Exception):
-                w.close()
+                w2.close()
 
     async def _refuse(self, writer: asyncio.StreamWriter, code: int,
                       reason: str, why: str) -> None:
@@ -29565,7 +29622,6 @@ class _EgressProxy:
                          f"text/plain\r\nContent-Length: {len(body)}\r\n"
                          "Connection: close\r\n\r\n".encode() + body)
             await writer.drain()
-            writer.close()
 
     async def _connect(self, host: str, port: int
                        ) -> tuple[asyncio.StreamReader,
@@ -29621,6 +29677,7 @@ class _EgressProxy:
         container's proxy variables, `_egress_proxy`), as the worker's
         tools reached it before they had a namespace of their own."""
         phost, pport, auth = upstream
+        uw: asyncio.StreamWriter | None = None
         try:
             ur, uw = await asyncio.wait_for(
                 asyncio.open_connection(phost, pport),
@@ -29632,9 +29689,16 @@ class _EgressProxy:
             await uw.drain()
             head = await asyncio.wait_for(ur.readuntil(b"\r\n\r\n"),
                                           _EGRESS_CONNECT_TIMEOUT_SEC)
-        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError,
-                asyncio.LimitOverrunError) as e:
-            return f"cannot reach the proxy {phost}:{pport}: {e}"
+        except BaseException as e:
+            # The tunnel's socket is the proxy's to close on every way out
+            # but the answer it hands on: a failure, and a cancel (`stop`).
+            if uw is not None:
+                uw.close()
+            if isinstance(e, (OSError, asyncio.TimeoutError,
+                              asyncio.IncompleteReadError,
+                              asyncio.LimitOverrunError)):
+                return f"cannot reach the proxy {phost}:{pport}: {e}"
+            raise
         first = head.split(b"\r\n", 1)[0]
         status = first.split(b" ")
         if len(status) < 2 or status[1] != b"200":
@@ -29650,8 +29714,6 @@ class _EgressProxy:
             head = await reader.readuntil(b"\r\n\r\n")
         except (asyncio.IncompleteReadError, asyncio.LimitOverrunError,
                 ConnectionError, OSError):
-            with contextlib.suppress(Exception):
-                writer.close()
             return
         lines = head.decode("latin-1").split("\r\n")
         parts = lines[0].split(" ")

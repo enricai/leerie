@@ -7392,6 +7392,20 @@ network*):
   payload is logged. `forward(port) -> str` — a further unix server,
   `fwd-<port>.sock` in the same directory, piping each connection to the
   orchestrator's `127.0.0.1:<port>`; made once per port.
+  `_owned(handler)` wraps every connection callback (`_handle`, each
+  `forward` socket's): it registers `asyncio.current_task()` in `_tasks`,
+  skips the handler once `_closing` is set, and closes the client socket in
+  `finally` (the handlers close nothing of the client's themselves).
+  `_splice` is a method: it splices only when `_closing` is not set and
+  closes the upstream socket in `finally`. `_via_upstream` closes its
+  tunnel socket on every exit but the success it returns (a failure, a
+  cancel). `stop()` sets `_closing`, closes every server, `_end_tasks(
+  _tasks)`, `loop.stop`s and joins the `leerie-egress` thread
+  (`_EGRESS_START_TIMEOUT_SEC` each); `serve()` closes the loop when
+  `run_forever` returns. It is a no-op in a process that did not start the
+  proxy, and nothing in a run calls it: the proxy ends with the process
+  (DESIGN §6 *A confined process has its own network*, §14 *A fan-out owns
+  every task it starts*; #1351).
 - `_own_addresses() -> set[str]` — the `/32 host LOCAL` entries of
   `/proc/net/fib_trie` and every address in `/proc/net/if_inet6`.
 - `_egress_server() -> _EgressProxy` — this process's proxy (module

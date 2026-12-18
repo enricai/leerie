@@ -7063,6 +7063,18 @@ gets it from its grant (`WorkerGrants.egress`):
   `HTTP_PROXY`, `ALL_PROXY` (both cases) to it,
   `NO_PROXY=localhost,127.0.0.1,::1`, and `NODE_USE_ENV_PROXY=1` (Node's
   own `http` and `fetch` read the variables only with it).
+  The proxy owns every connection it serves (§14 *A fan-out owns every
+  task it starts*). Each connection's task is the proxy's from its start to
+  its end, and its sockets are closed however it ends. Stopping the proxy
+  closes its listeners, then cancels every connection's task and waits for
+  each to end. A connection that reaches its splice after the stop began
+  is closed there: before Python 3.12 `asyncio.wait_for` can lose a cancel
+  that races its result, so the cancel alone is not enough. Nothing is
+  left pending, so no coroutine is finalised un-awaited (#1351: a test
+  that stopped the proxy with live connections left coroutines whose
+  finalisation errors landed in later tests, 33 records in 10 chained
+  runs, and kept #1347's frames). The run itself never stops it: it ends
+  with the process.
 - **What it allows.** HTTP `CONNECT` and absolute `http://` requests. It
   resolves names itself, drops every address that is loopback,
   link-local, unspecified, multicast or one of the container's own
@@ -38330,7 +38342,8 @@ One place in the orchestrator starts a group of tasks and ends it; a test
 over the whole module refuses any other. A background loop beside its one
 owner (a worker's idle watchdog, the zombie reaper) is no fan-out: it has no
 result and no sibling, it handles its own errors, and its owner's end is what
-stops it.
+stops it. A server's connection tasks are the server's: started by the
+server, ended by its stop.
 
 ### A step waits only for what it reads
 
