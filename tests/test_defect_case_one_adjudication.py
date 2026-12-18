@@ -67,7 +67,7 @@ def _defect_note(key: str = "solution-defect-aaaa") -> dict:
 
 
 def _both_unless_defects(prompt: str) -> dict:
-    if "SIDES THE FIXING ROUND WAS HANDED, WHOSE FIX BROKE" not in prompt:
+    if "SOLUTION DEFECTS WHOSE FIX BROKE THIS CASE" not in prompt:
         return {"same_behaviour": True, "mutually_exclusive": False,
                 "task_quote": FIRST, "term": "retry",
                 "explanation": "a branch on the status keeps both"}
@@ -105,25 +105,24 @@ def test_the_judge_reads_the_defect_whose_fix_broke_the_case(
         "both_can_hold", "assert should_retry(500) is False")
     bf = copy.deepcopy(rec)
     moved = asyncio.run(leerie._task_required_broken_cases(
-        w.st, w.caps, {}, {}, bf, "redrive-r1g0", sides=[_defect_note()]))
+        w.st, w.caps, {}, {}, bf, "redrive-r1g0", defects=[_defect_note()]))
     assert moved == 1
     assert len(judge.calls) == 2
     call = judge.calls[1]
-    assert ("SIDES THE FIXING ROUND WAS HANDED, WHOSE FIX BROKE "
-            "THIS CASE:") in call["user_prompt"]
-    assert ("Solution defect at client.py:1-2 (`client.py`), on [item 0]:"
+    assert "SOLUTION DEFECTS WHOSE FIX BROKE THIS CASE:" in call["user_prompt"]
+    assert ("At client.py:1-2 (`client.py`), on [item 0]:"
             in call["user_prompt"])
     assert RESOLVER_YES in call["user_prompt"]
     assert call["system_prompt"] == (
         leerie._load_prompt("task_contradiction_judge") + "\n\n"
-        + leerie._load_prompt("_task_contradiction_sides"))
+        + leerie._load_prompt("_task_contradiction_defects"))
     second = w.st.data["task_contradiction_verdicts"][-1]
     assert second["key"] != first["key"]
     assert (second["status"], second["evidence_items"],
-            second["evidence_sides"]) == ("exclusive", [0], 1)
+            second["evidence_defects"]) == ("exclusive", [0], 1)
     assert bf["changed"] == []
     (row,) = bf["task_required"]
-    assert (row["id"], row["item_index"], row["evidence_sides"],
+    assert (row["id"], row["item_index"], row["evidence_defects"],
             row["task_quote"]) == (CID, 0, 1, FIRST)
     # Without a defect side, the input and the verdict are the old ones:
     # the cached `both_can_hold` is reused, no call is made.
@@ -197,9 +196,9 @@ def test_the_pair_is_recorded_by_the_case_and_a_second_rollback_is_a_conflict(
     assert len(rec["conflicts"]) == 1
     # The final check's judge reads every recorded pair's defects, deduped
     # by content: one row (the three notes differ only by key).
-    assert leerie._task_contradiction_side_evidence(w.st, CID) == []
+    assert leerie._task_contradiction_defect_evidence(w.st, CID) == []
     w.st.data["delivery_redrive"] = rec
-    assert leerie._task_contradiction_side_evidence(w.st, CID) == [
+    assert leerie._task_contradiction_defect_evidence(w.st, CID) == [
         {"where": "client.py:1-2", "file": "client.py", "item": 0,
          "concrete_case": _defect_note()["concrete_case"],
          "why": _defect_note()["why"]}]
@@ -374,8 +373,8 @@ def test_a_defect_fix_that_breaks_a_pinned_case_twice_is_one_conflict(
     async def judged(*a, **kw):
         # Whichever path runs the round's base-form check (ahead of its
         # tests or in the ratchet), the task-contradiction judging of its
-        # broken cases is handed the group's defects (its sides, #1336).
-        handed.append([n["key"] for n in kw.get("sides") or ()])
+        # broken cases is handed the group's defects.
+        handed.append([n["key"] for n in kw.get("defects") or ()])
         return await inner(*a, **kw)
     monkeypatch.setattr(leerie, "_task_required_broken_cases", judged)
     w.edits = [_fix, _fix, _fix, _fix]

@@ -10403,9 +10403,9 @@ def _pr_tracked_test_lines(state: dict) -> list[str]:
                        f"{', '.join(r.get('evidence_rounds') or [])} kept it "
                        "passing and were rolled back on required item "
                        f"{r['item_index']}" if r.get("evidence_rounds")
-                       else " — the fix of what a re-drive round was handed "
-                       f"on required item {r['item_index']} broke it"
-                       if r.get("evidence_sides") else ""))
+                       else " — the fix of a solution defect on required "
+                       f"item {r['item_index']} broke it"
+                       if r.get("evidence_defects") else ""))
                 continue
             entries.append(
                 f"- existing test changed because required item "
@@ -101132,7 +101132,7 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
                         efforts: dict, staging: Path, pre_sha: str,
                         post_sha: str, *, label: str, log_path: Path,
                         held: dict, base_form: bool = False,
-                        sides: Iterable[dict] = ()
+                        defects: Iterable[dict] = ()
                         ) -> Callable[..., Awaitable[str | None]]:
     """The `ahead` of one round's test stages (DESIGN §8 *A round's checks
     run cheapest first*): awaited with what the stage about to run costs, it
@@ -101154,8 +101154,8 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
     reading the commit again; a check that raises is kept as `{error,
     post_sha}`, decides nothing and rejects nothing, as in the ratchet. The
     caller passes it only when `post_sha` is the commit that ships if the
-    round is kept. `sides` (a re-drive group's `_redrive_weighed_sides`)
-    reach the base-form check's task-contradiction judge (#1001, #1336)."""
+    round is kept. `defects` (a re-drive group's handed solution defects)
+    reach the base-form check's task-contradiction judge (#1001)."""
     async def merge_checks() -> dict:
         return await _ci_round_regressions(st, caps, staging, pre_sha,
                                            post_sha, label=label)
@@ -101167,7 +101167,7 @@ def _round_checks_ahead(st: "State", caps: dict, models: dict,
         return await _round_base_form(st, caps, staging, pre_sha,
                                       label=label, log_path=log_path,
                                       models=models, efforts=efforts,
-                                      sides=sides)
+                                      defects=defects)
     checks = {"merge_checks": ("merge checks", _ci_recorded_sec,
                                merge_checks),
               "ratchet_read": ("the met items' read",
@@ -101351,7 +101351,7 @@ async def _round_base_form(st: "State", caps: dict, staging: Path,
                            pre_sha: str, *, label: str, log_path: Path,
                            models: dict | None = None,
                            efforts: dict | None = None,
-                           sides: Iterable[dict] = ()) -> dict:
+                           defects: Iterable[dict] = ()) -> dict:
     """A committed round's base-form check (DESIGN §8 *What an existing test
     pins on the base holds on the tree that ships*): the existing tests the
     run changed that the round's diff from `pre_sha` reaches, run in their
@@ -101363,9 +101363,9 @@ async def _round_base_form(st: "State", caps: dict, staging: Path,
     holds only the cases still the round's change. A check that raises is
     `{error, changed: []}`: no verdict. Its wall, when it measured a file (one
     of `files` not `unmeasured`), is kept as `delivery_ratchet.base_form_sec` (`_base_form_recorded_sec`, DESIGN §8
-    *The base-form check is one of these checks*). `sides`: a re-drive
-    group's `_redrive_weighed_sides`, each broken case's other sides for the
-    task-contradiction judge (#1001, #1336)."""
+    *The base-form check is one of these checks*). `defects`: a re-drive
+    group's handed solution defects, each broken case's defect side for the
+    task-contradiction judge (#1001)."""
     t0 = time.monotonic()
     try:
         bf = await _base_form_regressions(
@@ -101396,7 +101396,7 @@ async def _round_base_form(st: "State", caps: dict, staging: Path,
             try:
                 await _task_required_broken_cases(
                     st, caps, models, efforts or {}, bf, label,
-                    sides=sides)
+                    defects=defects)
             except Exception as e:
                 log(f"  {label}: task-contradiction judging raised "
                     f"{type(e).__name__}: {e} — every failing case "
@@ -101432,7 +101432,7 @@ async def _ratchet_exec(st: "State", caps: dict, staging: Path,
                         efforts: dict | None = None,
                         may_keep: bool = False,
                         base_form_first: dict | None = None,
-                        sides: Iterable[dict] = ()) -> dict:
+                        defects: Iterable[dict] = ()) -> dict:
     """The ratchet's execution route: the failing-test-ID diff of one repair
     — IDs failing after it and not before — confirmed by B* against
     `pre_sha` (`_redrive_new_failures`), on staging's commit (staging
@@ -101465,16 +101465,16 @@ async def _ratchet_exec(st: "State", caps: dict, staging: Path,
     cause's question is asked here when `models` is given, never stopped
     on). `base_form_first`: that check's record, run on this commit before
     the round's tests (`_round_checks_ahead`, DESIGN §8 *The base-form check
-    is one of these checks*), read rather than run again. `sides`: a
-    re-drive group's `_redrive_weighed_sides`, each broken case's other
-    sides for the task-contradiction judge (#1001, #1336)."""
+    is one of these checks*), read rather than run again. `defects`: a
+    re-drive group's handed solution defects, each broken case's defect
+    side for the task-contradiction judge (#1001)."""
     bf: dict | None = None
     if base_form and pre_sha:
         bf = (base_form_first if base_form_first is not None
               else await _round_base_form(st, caps, staging, pre_sha,
                                           label=label, log_path=log_path,
                                           models=models, efforts=efforts,
-                                          sides=sides))
+                                          defects=defects))
     before = _ratchet_start(before, after)
     if before is None or after is None:
         out = {"new": [], "pre_existing": [], "no_verdict": [],
@@ -104419,67 +104419,18 @@ def _broken_case_reask_note(rows: list[dict], pre_sha: str,
                       "required item)" if r.get("form") == "run" else ""))
         out += [f"      {ln}" for ln in _BASE_FORM_ANSI_RE.sub(
             "", str(r.get("message") or "")).splitlines() if ln.strip()]
-        # The side it was weighed against holds too (#1336).
-        out += [f"      Keep this too: {w['side']} — an independent judge "
-                "found one implementation keeps both: "
-                + _normalize_risk_text(w["explanation"], 800)
-                for w in r.get("weighed") or []]
     if len(rows) > _BROKEN_CASES_SHOWN:
         out.append(f"  - and {len(rows) - _BROKEN_CASES_SHOWN} more")
     return BROKEN_CASE_REASK_NOTE.format(base=pre_sha[:12],
                                          cases="\n".join(out))
 
 
-def _redrive_weighed_verdicts(rec: dict, newv: dict, *, rnd: int, gi: int
-                              ) -> tuple[dict[str, list[dict]], set[str]]:
-    """What each case a re-drive group's commit broke was weighed against
-    (DESIGN §8 *Every break is weighed against every side the round was
-    handed before it is given back*; #1336): `({case: [{side,
-    explanation}]}, exclusive)`. Each `both_can_hold` contradiction verdict
-    of round `rnd` group `gi` names its probe or held-out case; a case the
-    round's base-form check found both can hold beside the sides it was
-    handed (`newv["base_form"]["sides_hold"]`, `_task_required_broken_cases`)
-    names those; `explanation` is the judge's, the one implementation it
-    found keeps both. `exclusive`: the
-    cases a contradiction verdict of the group ruled `exclusive` — a
-    conflict, the contest's, never handed back."""
-    keep: dict[str, list[dict]] = {}
-    exclusive: set[str] = set()
-    for v in rec.get("contradiction_verdicts") or []:
-        if (not isinstance(v, dict) or v.get("round") != rnd
-                or v.get("group") != gi or not v.get("case")):
-            continue
-        if v.get("status") == "exclusive":
-            exclusive.add(str(v["case"]))
-        if v.get("status") != "both_can_hold":
-            continue
-        s_ = _contradiction_set_side(v)
-        side = (f"required item {v.get('item_index')}'s probe "
-                f"`{v.get('probe_test_file')}`" if s_ is None else
-                f"held-out set {s_[0]}'s case `{s_[1]}`")
-        row = {"side": side, "explanation": str(v.get("explanation") or "")}
-        if row not in keep.setdefault(str(v["case"]), []):
-            keep[str(v["case"])].append(row)
-    for c, why in ((newv.get("base_form") or {}).get("sides_hold")
-                   or {}).items():
-        keep.setdefault(c, []).append({
-            "side": "the required items and solution defects this round "
-                    "was handed",
-            "explanation": why})
-    return keep, exclusive
-
-
 def _redrive_open_breaks(newv: dict, pinned: list[dict],
-                         decided: Iterable[str],
-                         weighed: dict[str, list[dict]] | None = None
-                         ) -> list[dict]:
-    """`[{id, file, form?, base_form?, message?, weighed}]`: the confirmed
-    breaks of a round's commit (`newv`) no decision says must change
-    (`decided`: task-required, ruled `exclusive`, or licensed to its
-    run-test follow-up), typed by `_redrive_pinned_breaks`' rows, each with
-    the sides it was weighed against and found to hold beside (`weighed`,
-    `_redrive_weighed_verdicts`)."""
-    weighed = weighed or {}
+                         decided: Iterable[str]) -> list[dict]:
+    """`[{id, file, form?, base_form?, message?}]`: the confirmed breaks of
+    a round's commit (`newv`) no decision says must change (`decided`:
+    task-required, or licensed to its run-test follow-up), typed by
+    `_redrive_pinned_breaks`' rows."""
     by = {str(r["id"]): r for r in pinned}
     bf = {str(r["id"]): r for r in
           (newv.get("base_form") or {}).get("changed") or []
@@ -104491,8 +104442,7 @@ def _redrive_open_breaks(newv: dict, pinned: list[dict],
                                   or files.get(c) or ""),
              "form": (by.get(c) or {"form": "other"}).get("form"),
              "base_form": c in changed,
-             "message": (bf.get(c) or {}).get("message") or msgs.get(c),
-             "weighed": list(weighed.get(c) or [])}
+             "message": (bf.get(c) or {}).get("message") or msgs.get(c)}
             for c in sorted(ids)]
 
 
@@ -105991,53 +105941,26 @@ def _redrive_defects_refound(rec: dict, again: Iterable[str]) -> None:
             ge["defects_judged"] = True
 
 
-def _redrive_read_parts(row: object) -> list[dict]:
-    """The unmet parts of a `delivery_gate.items` row's latest read — the
-    re-check's when it has one, else detection's judge's — as `{requirement,
-    cites: [{path, line_start, line_end, quote}]}`, in order; `[]` for a row
-    that is not `unmet`. The lines are kept: the task-contradiction judge is
-    shown them as the base has them (`_task_contradiction_side_row`)."""
+def _redrive_read_cites(row: object) -> list[list[str]]:
+    """The cited lines of the unmet parts of a `delivery_gate.items` row's
+    latest read — the re-check's when it has one, else detection's judge's —
+    as `[path, quote]`, the quote whitespace-collapsed, in order, deduped;
+    `[]` for a row that is not `unmet`. No line number: a commit moves lines
+    (DESIGN §8 *Delivery re-drive* rule 4)."""
     if not isinstance(row, dict) or row.get("verdict") != "unmet":
         return []
     rr = row.get("redrive_recheck")
     src = rr if isinstance(rr, dict) else row.get("judge")
-    return [{"requirement": str(p.get("requirement") or ""),
-             "cites": [{k: c.get(k) for k in ("path", "line_start",
-                                              "line_end", "quote")}
-                       for c in p.get("cites") or [] if isinstance(c, dict)]}
-            for p in ((src.get("unmet_parts") or [])
-                      if isinstance(src, dict) else [])
-            if isinstance(p, dict)]
-
-
-def _redrive_read_cites(row: object) -> list[list[str]]:
-    """The cited lines of `_redrive_read_parts(row)` as `[path, quote]`, the
-    quote whitespace-collapsed, in order, deduped. No line number: a commit
-    moves lines (DESIGN §8 *Delivery re-drive* rule 4)."""
     out: list[list[str]] = []
-    for p in _redrive_read_parts(row):
-        for c in p["cites"]:
+    for p in (src.get("unmet_parts") or []) if isinstance(src, dict) else []:
+        for c in (p.get("cites") or []) if isinstance(p, dict) else []:
+            if not isinstance(c, dict):
+                continue
             cite = [str(c.get("path") or ""),
                     " ".join(str(c.get("quote") or "").split())]
             if cite[1] and cite not in out:
                 out.append(cite)
     return out
-
-
-def _redrive_weighed_sides(st: "State", live: Iterable[dict]) -> list[dict]:
-    """The sides of a re-drive group's notes `live` that no test measures,
-    which every case its commit breaks is weighed against before it is given
-    back (DESIGN §8 *Every break is weighed against every side the round was
-    handed before it is given back*; #1336): each `solution_defect` note as
-    it is, then each item handed on a reading (`_redrive_answer_keys`) with
-    `parts`, its latest read's unmet parts (`_redrive_read_parts`)."""
-    live = list(live)
-    rows = {r.get("item_index"): r for r in (
-        st.data.get("delivery_gate") or {}).get("items") or []
-        if isinstance(r, dict)}
-    return ([n for n in live if n.get("kind") == "solution_defect"]
-            + [{**n, "parts": _redrive_read_parts(rows.get(n["item_index"]))}
-               for n in live if _redrive_answer_keys(n)])
 
 
 def _redrive_item_refound(handed: Iterable[list[str]] | None,
@@ -106567,7 +106490,7 @@ def _redrive_defect_case_record(st: "State", rec: dict, live: Iterable[dict],
             "round": rnd, "group": gi, "pre_sha": pre_sha, "commit": commit,
             "test_file": str(r.get("file") or ""),
             "defects": [{"key": n["key"],
-                         **_task_contradiction_side_row(n)}
+                         **_task_contradiction_defect_row(n)}
                         for n in defects],
             "verdict": {"status": v.get("status") or "unsettled",
                         "explanation": str(v.get("explanation") or ""),
@@ -107028,16 +106951,14 @@ def _task_contradiction_prompt(task: str, items: list, rel: str, case: str,
                                line_no: int, line: str, message: str,
                                pinned: str, code: dict[str, str],
                                evidence: list[dict] | None = None,
-                               sides: list[dict] | None = None) -> str:
+                               defects: list[dict] | None = None) -> str:
     """The judge's whole input: the task, the required items, the pinned
     file at the run's base with its case, failing line and failure, and
     the production files the run changed, at the base; with `evidence`
     (`_task_contradiction_evidence`), last, the rolled-back rounds that kept
     the case and the cited unmet parts of the items that rolled each
-    back; with `sides` (`_task_contradiction_side_evidence`), after
-    them, the sides a re-drive round was handed whose fix broke the case
-    (#1336): each item handed on a reading, with the reading and the parts
-    read unmet with their cites, then each solution defect, with the
+    back; with `defects` (`_task_contradiction_defect_evidence`), after
+    them, the solution defects whose fix broke the case, each with the
     required item it is on and why it ships a defect (DESIGN §8 rule 8 *A
     defect's fix that breaks a pinned case is one question*; #1001)."""
     out = ["TASK", "", task.strip(), "", "REQUIRED ITEMS", ""]
@@ -107071,24 +106992,10 @@ def _task_contradiction_prompt(task: str, items: list, rel: str, case: str,
                                    f"{c.get('line_start')}-"
                                    f"{c.get('line_end')}: "
                                    f"{c.get('quote')}")
-    if sides:
-        out += ["", "SIDES THE FIXING ROUND WAS HANDED, WHOSE FIX BROKE "
-                "THIS CASE:"]
-        for d in sides:
-            if "reading" in d:
-                out += ["", f"[item {d['item']}], read unmet; the round was "
-                        "handed this reading:"]
-                if d["reading"]:
-                    out.append(f"- reading: {d['reading']}")
-                for p_ in d.get("parts") or []:
-                    out.append(f"- unmet: {p_.get('requirement')}")
-                    for c in p_.get("cites") or []:
-                        out.append(f"  cites {c.get('path')}:"
-                                   f"{c.get('line_start')}-"
-                                   f"{c.get('line_end')}: "
-                                   f"{c.get('quote')}")
-                continue
-            out += ["", f"Solution defect at {d.get('where')}"
+    if defects:
+        out += ["", "SOLUTION DEFECTS WHOSE FIX BROKE THIS CASE:"]
+        for d in defects:
+            out += ["", f"At {d.get('where')}"
                     + (f" (`{d['file']}`)" if d.get("file") else "")
                     + (f", on [item {d['item']}]" if "item" in d else "")
                     + ":",
@@ -107120,18 +107027,11 @@ def _task_contradiction_evidence(st: "State", cid: str) -> list[dict]:
                                       e.get("group") or 0))
 
 
-def _task_contradiction_side_row(d: dict) -> dict:
-    """A side a re-drive round was handed as the task-contradiction judge is
-    shown it (#1336). An item handed on a reading (a note carrying `parts`,
-    `_redrive_weighed_sides`): its index, the reading that found it unmet and
-    the parts read unmet with their cites. Else a solution defect: where,
+def _task_contradiction_defect_row(d: dict) -> dict:
+    """A solution defect as the task-contradiction judge is shown it: where,
     its typed file, its required item when it has one, its concrete case
     and why it ships a defect (a refused set-aside's `why` is the
     resolver's answer, `_refused_set_aside_defect`)."""
-    if "parts" in d:
-        return {"item": d.get("item_index"),
-                "reading": str(d.get("evidence") or ""),
-                "parts": list(d["parts"] or [])}
     why = d.get("why") if "why" in d else d.get("why_ships_a_defect")
     return {"where": str(d.get("where") or ""),
             "file": str(d.get("file") or ""),
@@ -107140,25 +107040,24 @@ def _task_contradiction_side_row(d: dict) -> dict:
             "why": str(why or "")}
 
 
-def _task_contradiction_side_evidence(st: "State", cid: str,
-                                      sides: Iterable[dict] = ()
-                                      ) -> list[dict]:
-    """The sides whose fix broke case `cid` (DESIGN §8 rule 8 *A defect's fix
-    that breaks a pinned case is one question*; #1001, #1336): the solution
-    defects of every rollback recorded for the case
-    (`delivery_redrive.defect_case_rollbacks[cid]`), then `sides` — what the
-    group whose commit broke it now was handed (`_redrive_weighed_sides`) —
-    each as `_task_contradiction_side_row`, the first of each content
-    only."""
+def _task_contradiction_defect_evidence(st: "State", cid: str,
+                                        defects: Iterable[dict] = ()
+                                        ) -> list[dict]:
+    """The solution defects whose fix broke case `cid` (DESIGN §8 rule 8 *A
+    defect's fix that breaks a pinned case is one question*; #1001): those
+    of every rollback recorded for the case
+    (`delivery_redrive.defect_case_rollbacks[cid]`), then `defects` — the
+    ones the group whose commit broke it now was handed — each as
+    `_task_contradiction_defect_row`, the first of each content only."""
     rec = _repo_record(st.data).get("delivery_redrive")
     pairs = (rec.get("defect_case_rollbacks") or {}).get(cid) \
         if isinstance(rec, dict) else None
     out: list[dict] = []
     for d in [*(dd for e in pairs or [] if isinstance(e, dict)
-                for dd in e.get("defects") or []), *sides]:
+                for dd in e.get("defects") or []), *defects]:
         if not isinstance(d, dict):
             continue
-        row = _task_contradiction_side_row(d)
+        row = _task_contradiction_defect_row(d)
         if row not in out:
             out.append(row)
     return out
@@ -107167,7 +107066,7 @@ def _task_contradiction_side_evidence(st: "State", cid: str,
 async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                                       efforts: dict, row: dict, *,
                                       base: str, head: str,
-                                      sides: Iterable[dict] = (),
+                                      defects: Iterable[dict] = (),
                                       pinned_text: str | None = None
                                       ) -> dict:
     """One `task_contradiction_judge` verdict on a broken pinned case
@@ -107176,11 +107075,9 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     for the same case, failing line and task (a call that failed is asked
     again). Only the task's text is the case's other side, never a test
     the run wrote. A case whose failure names no line of its base form
-    makes no call and is `unsettled`. `sides` (what the group whose commit
-    broke it was handed that no test measures: its solution defects and its
-    items handed on a reading, `_redrive_weighed_sides`) and the defects
-    recorded for the case are its other sides
-    (`_task_contradiction_side_evidence`; #1001, #1336).
+    makes no call and is `unsettled`. `defects` (the solution defects the
+    group whose commit broke it was handed) and those recorded for the case
+    are its defect side (`_task_contradiction_defect_evidence`; #1001).
     `pinned_text`: the pinned file when no commit has it — a held-out
     control file as its set holds it (DESIGN §8 *A held-out control case a
     change breaks is judged against the task before any repair restores
@@ -107206,20 +107103,19 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     line = lines[n - 1]
     out.update(line=n, line_text=line.strip()[:_TASK_CONTRADICTION_TEXT_MAX])
     evidence = _task_contradiction_evidence(st, cid)
-    s_ev = _task_contradiction_side_evidence(st, cid, sides)
-    # A handed item, or a defect's required item, ties as a rolled-back
-    # round's item does: the tie is the measured break (#1001, #1336).
+    d_ev = _task_contradiction_defect_evidence(st, cid, defects)
+    # A defect's required item ties as a rolled-back round's item does: the
+    # tie is the measured break (#1001).
     ev_items = sorted({it["item_index"] for e in evidence
                        for it in e["items"]
                        if isinstance(it.get("item_index"), int)}
-                      | {d["item"] for d in s_ev
-                         if type(d.get("item")) is int})
+                      | {d["item"] for d in d_ev if "item" in d})
     # The evidence is part of the question: a verdict given before it is
     # not reused after it. None keeps every earlier key.
     key = hashlib.sha256("\0".join(
         (cid, rel, base, line, task)
         + ((json.dumps(evidence, sort_keys=True),) if evidence else ())
-        + (("sides", json.dumps(s_ev, sort_keys=True)) if s_ev else ())
+        + (("defects", json.dumps(d_ev, sort_keys=True)) if d_ev else ())
         # Two sets can hold a file of one name: the file is the case's.
         + (("heldout", hashlib.sha256(pinned_text.encode()).hexdigest())
            if pinned_text is not None else ())
@@ -107234,13 +107130,13 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                          EFFORT_DEFAULT_PER_WORKER.get(
                              "task_contradiction_judge"))
     out.update(model=model, effort=effort)
-    if evidence or s_ev:
+    if evidence or d_ev:
         out["evidence_items"] = ev_items
     if evidence:
         out["evidence_rounds"] = [f"r{e.get('round')}g{e.get('group')}"
                                   for e in evidence]
-    if s_ev:
-        out["evidence_sides"] = len(s_ev)
+    if d_ev:
+        out["evidence_defects"] = len(d_ev)
     code = await _off_loop(_task_contradiction_code, repo, base,
                            head, resolve_test_file_globs(
                                st.repo_root))
@@ -107253,14 +107149,14 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                 line, _BASE_FORM_ANSI_RE.sub("", str(row.get("message")
                                                       or "")),
                 pinned[:_TASK_CONTRADICTION_PINNED_MAX], code,
-                evidence=evidence, sides=s_ev),
+                evidence=evidence, defects=d_ev),
             system_prompt=(_load_prompt("task_contradiction_judge")
                            + ("\n\n" + _load_prompt(
                                "_task_contradiction_evidence")
                               if evidence else "")
                            + ("\n\n" + _load_prompt(
-                               "_task_contradiction_sides")
-                              if s_ev else "")
+                               "_task_contradiction_defects")
+                              if d_ev else "")
                            + ("\n\n" + _load_prompt(
                                "_task_contradiction_heldout")
                               if pinned_text is not None else "")),
@@ -107284,7 +107180,7 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
                explanation=str(res.get("explanation") or "")[
                    :_TASK_CONTRADICTION_TEXT_MAX],
                failures=fails, status=_task_contradiction_status(res, fails))
-    if evidence or s_ev:
+    if evidence or d_ev:
         out["item_index"] = res.get("item_index")
     verdicts.append(out)
     return out
@@ -107293,7 +107189,7 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
 async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
                                       efforts: dict, rec: dict,
                                       label: str,
-                                      sides: Iterable[dict] = ()) -> int:
+                                      defects: Iterable[dict] = ()) -> int:
     """Judge every case of a base-form record's `changed` against the task
     (`_task_contradiction_verdict`) and move each `exclusive` one to
     `rec["task_required"]`, with its quote, term and failing line: the task
@@ -107301,13 +107197,10 @@ async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
     restores it and the outcome does not count it (DESIGN §8 *Every broken
     pinned case is judged against the task before anything restores it*).
     A case with a base-form cause (`rec["causes"]`) keeps that route's
-    answer; any other verdict leaves the case a regression, and one
-    `both_can_hold` given sides (`evidence_sides`) is recorded in
-    `rec["sides_hold"][case]` with the judge's explanation. `sides`: what
-    the group whose commit broke the cases was handed that no test measures
-    (`_redrive_weighed_sides`), the cases' other sides (#1001, #1336). How
-    many moved."""
-    sides = list(sides)
+    answer; any other verdict leaves the case a regression. `defects`: the
+    solution defects the group whose commit broke the cases was handed, the
+    cases' defect side (#1001). How many moved."""
+    defects = list(defects)
     rows = rec.get("changed")
     base = str(rec.get("base") or _diff_base(st) or "")
     head = str(rec.get("after") or "")
@@ -107322,7 +107215,7 @@ async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
             continue
         v = await _task_contradiction_verdict(st, caps, models, efforts, r,
                                               base=base, head=head,
-                                              sides=sides)
+                                              defects=defects)
         log(f"  {label}: task-contradiction judge on {r.get('id')}: "
             f"{v.get('status')}"
             + (f" ({'; '.join(v['failures'][:2])})"
@@ -107330,12 +107223,6 @@ async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
             + (f" ({v['error']})" if v.get("error") else ""))
         if v.get("status") != "exclusive":
             keep.append(r)
-            # What this check weighed the case against and found both can
-            # hold beside, read when the case is handed back (#1336): the
-            # verdict this call returned, a cached one included.
-            if v.get("status") == "both_can_hold" and v.get("evidence_sides"):
-                rec.setdefault("sides_hold", {})[str(r.get("id"))] = str(
-                    v.get("explanation") or "")
             continue
         moved.append({**r, "task_quote": v.get("task_quote"),
                       "term": v.get("term"), "line": v.get("line"),
@@ -107343,7 +107230,7 @@ async def _task_required_broken_cases(st: "State", caps: dict, models: dict,
                       # case, when it did (`_task_contradiction_check`).
                       **({"item_index": v["item_index"],
                           **{k: v[k] for k in ("evidence_rounds",
-                                               "evidence_sides")
+                                               "evidence_defects")
                              if v.get(k)}}
                          if v.get("item_index") in (v.get("evidence_items")
                                                     or []) else {})})
@@ -110742,7 +110629,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     label=f"redrive-r{rnd}g{gi}",
                     log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
                     held=checks_first, base_form=bf_decides,
-                    sides=_redrive_weighed_sides(st, live))
+                    defects=[n for n in live
+                             if n["kind"] == "solution_defect"])
             newv = None if may_keep else await _redrive_step(st, rec, vrec, "near", post_sha,
                 lambda: _near_rejection(
                     st, caps, staging, pre_sha, post_sha, ids_before,
@@ -110764,7 +110652,8 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             base_form=True, models=models,
                             efforts=efforts, may_keep=may_keep,
                             base_form_first=checks_first.get("base_form"),
-                            sides=_redrive_weighed_sides(st, live)))
+                            defects=[n for n in live
+                                     if n["kind"] == "solution_defect"]))
             newv = (_first_rejection(checks_first)
                     if _rejected_first(checks_first)
                     else _with_first_checks(newv, checks_first))
@@ -111242,23 +111131,14 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             v = sets_verdict()
             void = void or ge["zero_progress"]
         back: dict | None = None
-        if v["worse"] and not void:
+        if v["worse"] and not void and not pinned:
             # Rejected only for cases its commit broke: its worker sees each
-            # once, before the round is rolled back for it — a break a
-            # passing probe made too — unless a side it was weighed against
-            # makes it task-required or rules it `exclusive` (DESIGN §8 *A
-            # round's worker sees the existing test cases its commit broke*,
-            # *Every break is weighed against every side the round was
-            # handed before it is given back*; #1336). A case left out still
-            # breaks the round (`verdict_less`), so nothing is handed back
-            # beside it.
+            # once, before the round is rolled back for it (DESIGN §8 *A
+            # round's worker sees the existing test cases its commit broke*).
             asked_ = ge.get("broken_case_reasks") or []
-            weighed, exclusive = _redrive_weighed_verdicts(rec, newv, rnd=rnd,
-                                                           gi=gi)
             rows = _redrive_open_breaks(newv, await _off_loop(
                 _redrive_pinned_breaks, _run_repo(st), _diff_base(st) or "",
-                post_sha, newv, pre_sha=pre_sha),
-                {*found, *keeps, *exclusive}, weighed)
+                post_sha, newv, pre_sha=pre_sha), {*found, *keeps})
             ids = {r_["id"] for r_ in rows}
             if (any(r_["form"] is None for r_ in rows)
                     and len(asked_) < int(caps.get(
