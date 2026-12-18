@@ -73,8 +73,7 @@ def test_ci_checks(check_contract):
     entry = {"id": "lint", "kind": "lint", "argv": ["make", "lint"],
              "cwd": ".", "env": [], "prerequisites": [],
              "trigger": ["pull_request"], "path_filters": [], "requires": [],
-             "strict_argv": [], "prints_all": True,
-             "strict_prints_all": False, "notes": "",
+             "strict_argv": [], "notes": "",
              "source": {"file": "ci.yml", "job": "lint", "step": "lint"},
              "coverage": {"summary_path": "", "config_file": "",
                           "thresholds": []}}

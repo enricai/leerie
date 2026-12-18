@@ -685,7 +685,6 @@ def _with_merge_checks(leerie, w, tmp_path, monkeypatch, modes):
                                   "id": m, "kind": "lint", "cwd": ".",
                                   "env": [], "prerequisites": [],
                                   "requires": [], "strict_argv": [],
-                                  "prints_all": True,
                                   "argv": [sys.executable, str(script), m],
                                   "selected": True, "gate": "plain",
                                   "base": {"rc": 0}} for m in modes]}
