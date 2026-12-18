@@ -3679,7 +3679,8 @@ again, 4 and 2.
 
 ### A round's own result is given back in the round; the judgment is the verdict's last step (#1314)
 
-`tests/test_redrive_verdict_hands_back.py` (10 tests) pins DESIGN §8 *A
+`tests/test_redrive_verdict_hands_back.py` (10 tests at #1314; 6 since
+#1336, below) pins DESIGN §8 *A
 round's worker sees the existing test cases its commit broke*, *A defect the
 group's own lines introduce is judged, and given back, in the round* (the
 judgment is the verdict's last step) and §6 *A delivery re-drive group whose
@@ -3701,7 +3702,10 @@ answer is a conflict; the group in flight is named once among a defect's
 writers; and a run-test follow-up's licence
 reaches a later commit's breach read (`_redrive_commit_breaches_at`
 `change`). `tests/scenarios/test_never_converging_breaking.py`'s
-`broke_repaired` runs the same rule end to end. Updated with it:
+`broke_repaired` ran the same rule end to end (removed by #1336: its round
+was handed its item on a reading, whose breaks are no longer given back;
+the rule's real path is `tests/test_redrive_hand_back_measured_sides.py`).
+Updated with it:
 `tests/test_redrive_hand_back_answers.py` (the pure settle),
 `broke_once`/`broke_always` and
 `tests/scenarios/test_false_done_unlanded_rollback.py` (their scripted
@@ -3716,6 +3720,56 @@ the scenario; the group in flight counted among the kept groups, 1 and 1 of
 dropped, 1; probe-contested breaks handed back, 2 of
 `tests/test_withheld_probe_reasked.py`; a case shown twice, 1 and the
 scenario; no cap, 1; the hand-back not put on record as the drive, 3.
+
+### A break is given back only beside sides a check measures, and a hand-back keeps what the round fixed (#1336)
+
+`tests/test_redrive_hand_back_measured_sides.py` (11 tests) pins DESIGN §8
+*A break is given back only beside sides a check measures*, *A break is
+given back only when every judge found both can hold* and *A hand-back keeps
+what the round fixed*. Real path on `tests/test_shown_probe_contest.py`'s
+`World` (the real loop, verdict, hand-back, continuation and resume, B\*,
+the base-form check, the shown set measured, the contradiction judge's
+evidence check; scripted the implementer, the judge's answer and the intent
+resolver) with item 0 met and a shown set the round fixes. Since #1336 a
+round handed only measured sides is the one whose breaks are handed back, so
+the hand-back's mechanics moved here from
+`tests/test_redrive_verdict_hands_back.py`, whose defect-handed world now
+pins the withholding (its first test: `hand_back_withheld` names the
+handed defect, no `-broken` session, rolled back, never judged; its cut-off
+test keeps the own-defect form). Here: a break is given back once and its
+repair, keeping the set case fixed, is kept on the repair's commit; each
+case once and a second break shown too; the cap at 1; a cut-off hand-back
+continued by `-cont1` with its note; a hand-back's commit that gives back
+`add(2, 2) == 4` to restore the pinned case is rolled back with
+`hand_back_traded` naming that case and its reason and typed cause
+(`broke_heldout_case`) saying so (kept on origin/main), and one that
+keeps both fixed cases names no trade; a run-written case the judge ruled
+`exclusive` against the set case is never given back, nor anything beside
+it; one ruled `both_can_hold` goes back with "Keep this too: held-out set
+1's case"; `_redrive_unmeasured_sides` over every note kind; `_redrive_traded_back`
+counting a probe only measured `fail` and a set case only in a set measured
+now, and `_redrive_rollback_why` typing a traded probe
+`regressed_unmet_item`; and the flip
+note's probe placed as a self-check control only when
+`_falsifier_shown_probe` shows it. On the real rollback paths
+`tests/test_flipped_probe_rolls_back_its_group.py` (a flip read after the
+last round) and `tests/test_ratchet_watches_probe_made_pass.py` (a watched
+probe flipped at a group's own keep point) assert the note's probe and the
+next round's prompt naming it. Mutations, each red: the unmeasured-sides
+gate off, 1 of `test_redrive_verdict_hands_back.py`; the trade not voiding,
+1; the non-`both_can_hold` case not set aside, 1; the "Keep this too" line
+dropped, 1; the trade left out of `_redrive_rollback_why`, 2; an
+unmeasured probe counted as traded, 1; a set with no verdict counted, 1; the
+`control_regression` probe not placed, 1; each flip-note
+call site without its probe, 2 and 1. Spot-tested on recorded state: over
+the 22 recorded rounds the hand-back of 0.113.384 gives back, rebuilding
+each round's handed notes from its typed record, the branch's
+`_redrive_unmeasured_sides` withholds 17. Updated with it: the
+scenarios' rounds are handed their item on a reading, so `broke_once`,
+`broke_always` and `tests/scenarios/test_false_done_unlanded_rollback.py`
+lose their scripted hand-back turn and `broke_once` asserts the round was
+never resumed and the next round was told of the case; `broke_repaired`
+(a hand-back of such a round, repaired) is removed.
 
 ### A re-decision's own change is handed on (#964)
 
@@ -18114,7 +18168,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `cap:redrive_budget_sec` | `tests/test_redrive_budget.py::test_spent_run_budget_stops_every_redrive` |
 | `cap:clean_tree_reasks` | `tests/test_caps_stop_at_their_limit.py::test_the_clean_tree_gate_reasks_exactly_the_cap`<br>`tests/test_clean_tree_gate.py::test_redrive_bash_made_file_left_uncommitted_ends_unconverged` |
 | `cap:merge_check_reasks` | `tests/test_round_worker_fixes_its_merge_checks.py::test_a_worker_that_never_fixes_it_is_re_asked_to_the_cap_then_rolled_back` |
-| `cap:broken_case_reasks` | `tests/test_redrive_verdict_hands_back.py::test_the_hand_backs_stop_at_the_cap` |
+| `cap:broken_case_reasks` | `tests/test_redrive_hand_back_measured_sides.py::test_the_hand_backs_stop_at_the_cap` |
 | `cap:commit_breach_reasks` | `tests/test_redrive_commit_decided_breach.py::test_a_leak_kept_is_rolled_back_with_nothing_measured` |
 | `cap:withheld_probe_reasks` | `tests/test_withheld_defect_reasked.py::test_a_reask_that_still_withholds_ends_on_the_bound` |
 | `cap:untried_target_reasks` | `tests/test_caps_stop_at_their_limit.py::test_an_attempt_ends_the_reasks_before_the_cap`<br>`tests/test_caps_stop_at_their_limit.py::test_the_untried_target_gate_reasks_exactly_the_cap`<br>`tests/test_redrive_untried_targets.py::test_an_untried_defect_is_reasked_then_handed_to_the_next_group` |
@@ -18317,15 +18371,13 @@ claim the same success, and only leerie's measurement differs. The files are
 ### Mode 2, never converging (`test_never_converging*.py`)
 
 `test_never_converging.py` runs `unattempted` and `claimed`;
-`test_never_converging_breaking.py` runs `broke_once`, `broke_always` and
-`broke_repaired`.
+`test_never_converging_breaking.py` runs `broke_once` and `broke_always`.
 
 | Scenario (runs) | Guards | Inverse | Issue class |
 | --- | --- | --- | --- |
 | `unattempted` | a re-drive target the worker did not attempt is asked once more | `claimed`: not asked again | handing is not attempting (#1088, #1002) |
 | `claimed` | an unchanged tree keeps its verdict, with no new judge calls | `unattempted`: a changed tree gets a new one | verdict reopened on the same tree (#883, #925, #1066) |
-| `broke_once` | a repair round that breaks a passing test, shown it and leaving it broken, is rolled back and a later round closes the item | `broke_always`: the item stays open | breaking repair round (#892, #1023) |
-| `broke_repaired` | a repair round shown the passing test its commit broke (in its own session) repairs it and is kept | `broke_once`: rolled back | a break the round never sees (#1314) |
+| `broke_once` | a repair round handed its item on a reading that breaks a passing test is never given it back (#1336), is rolled back, and the next round, a fresh session told of the case, closes the item | `broke_always`: the item stays open | breaking repair round (#892, #1023) |
 
 The re-drive, conformance and repair loops beside the delivery re-drive have a
 file each:

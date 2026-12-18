@@ -171,6 +171,11 @@ def test_a_group_breaking_a_probe_an_earlier_kept_group_made_pass_is_rolled_back
     prompts = [c.get("user_prompt", "") for c in r.calls
                if c["schema_key"] == "implementer"]
     assert '"test": "required item 1"' in prompts[2]
+    # ...with the flipped probe to run in its self-check (#1336).
+    assert note["item_index"] == 1
+    assert note["probe"]["file"] == r.sample["probe_saved"]["file"]
+    assert (f"Its probe `{note['probe']['file']}` is in your self-check: "
+            "keep it passing.") in prompts[2]
     # Round 3 runs on round 1's tree, is kept, and its watch accepted item 1.
     assert g3["pre_sha"] == g1["post_sha"] and not g3.get("rolled_back")
     (w3,) = g3["ratchet"]["watch"]

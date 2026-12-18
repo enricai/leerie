@@ -92,10 +92,15 @@ def _judged(events):
     return [s for k, s in events if k == "judged"]
 
 
-def test_a_round_a_check_rejects_is_never_judged(leerie, tmp_path,
-                                                 monkeypatch):
-    """The commit breaks CASE: the round is shown it once, in its own
-    session, leaves it broken and is rolled back — never judged."""
+def test_a_break_beside_a_handed_solution_defect_is_never_given_back(
+        leerie, tmp_path, monkeypatch):
+    """The round was handed a solution defect, which no check of a commit
+    measures: its commit breaks CASE, and the case is never given back —
+    keeping it could only undo the defect's fix, and nothing but a later
+    read would see that (DESIGN §8 *A break is given back only beside sides
+    a check measures*, #1336). The round is rolled back, never judged; the
+    hand-back of a break beside measured sides is
+    tests/test_redrive_hand_back_measured_sides.py's."""
     w, wk, m, e, seen, ev = _setup(leerie, tmp_path, monkeypatch,
                                    third="export const n = 0; // BREAK1")
     start = _git(w.staging, "rev-parse", "HEAD")
@@ -103,65 +108,12 @@ def test_a_round_a_check_rejects_is_never_judged(leerie, tmp_path,
     g = _group(w)
     assert g["rolled_back"] and g["base_form_changed"] == [CASE]
     assert _judged(ev) == []
-    [asked] = g["broken_case_reasks"]
-    assert asked == {"post_sha": g["post_sha"], "cases": [CASE]}
-    [back] = [c for c in seen
-              if c["sid"].startswith("delivery-redrive-r1-g0-broken")]
-    assert back["resume"] == "S-delivery-redrive-r1-g0"
-    assert CASE in back["prompt"]
-    assert "expected 3 to be 4" in back["prompt"]
+    assert g["hand_back_withheld"] == [
+        leerie._solution_defect_key(_reported(LATE))]
+    assert "broken_case_reasks" not in g
+    assert not [c for c in seen
+                if c["sid"].startswith("delivery-redrive-r1-g0-broken")]
     assert _git(w.staging, "rev-parse", "HEAD") == start
-
-
-def test_a_broken_case_is_repaired_in_the_round(leerie, tmp_path,
-                                                monkeypatch):
-    """Shown CASE, the worker repairs it: the round is kept on the repair's
-    commit, judged there and only there."""
-    def fix(put, ev):
-        put(GOOD_N)
-    w, wk, m, e, seen, ev = _setup(
-        leerie, tmp_path, monkeypatch, on_broken=fix,
-        third="export const n = 0; // BREAK1")
-    _pass_and_redrive(leerie, w, m, e)
-    g = _group(w)
-    head = _git(w.staging, "rev-parse", "HEAD")
-    assert not g.get("rolled_back"), g.get("rollback_reason")
-    assert g["post_sha"] == head and not g.get("base_form_changed")
-    assert _judged(ev) == [head]
-    assert g["judged_in_round"]["sha"] == head
-    assert w.st.data["redrive_rounds"] == {"s2": 1}
-
-
-def test_each_case_is_shown_once_and_another_break_is_shown_too(
-        leerie, tmp_path, monkeypatch):
-    """A repair that breaks another case is shown that one too; a case
-    shown once is never shown again, so the round ends rolled back."""
-    turn = iter(["export const n = 0; // BREAK2",
-                 "export const n = 0; // BREAK1"])
-    w, wk, m, e, seen, ev = _setup(
-        leerie, tmp_path, monkeypatch,
-        on_broken=lambda put, ev: put(next(turn)),
-        third="export const n = 0; // BREAK1")
-    _pass_and_redrive(leerie, w, m, e)
-    g = _group(w)
-    assert [a["cases"] for a in g["broken_case_reasks"]] == [[CASE], [OTHER]]
-    assert g["rolled_back"] and _judged(ev) == []
-
-
-@pytest.mark.covers("cap:broken_case_reasks")
-def test_the_hand_backs_stop_at_the_cap(leerie, tmp_path, monkeypatch):
-    """With `broken_case_reasks` at 1, a repair that breaks another case is
-    never shown it: the round is rolled back after its one hand-back."""
-    w, wk, m, e, seen, ev = _setup(
-        leerie, tmp_path, monkeypatch,
-        on_broken=lambda put, ev: put("export const n = 0; // BREAK2"),
-        third="export const n = 0; // BREAK1")
-    w.caps["broken_case_reasks"] = 1
-    _pass_and_redrive(leerie, w, m, e)
-    g = _group(w)
-    assert [a["cases"] for a in g["broken_case_reasks"]] == [[CASE]]
-    assert g["rolled_back"] and g["base_form_changed"] == [OTHER]
-    assert _judged(ev) == []
 
 
 def _resume(leerie, w, m, e, tmp_path):
@@ -172,11 +124,12 @@ def _resume(leerie, w, m, e, tmp_path):
     asyncio.run(leerie._run_delivery_redrive(w.dir, w.st, w.caps, m, e))
 
 
-@pytest.mark.parametrize("kind", ["broken", "defect"])
 def test_a_hand_back_cut_off_is_continued_with_its_note(
-        leerie, tmp_path, monkeypatch, kind):
+        leerie, tmp_path, monkeypatch):
     """The stopped process took the session along: the group is continued by
-    a fresh one, on the repair's commit, with the hand-back's note."""
+    a fresh one, on the repair's commit, with the hand-back's note. (A
+    broken case's hand-back, cut off: the same test in
+    tests/test_redrive_hand_back_measured_sides.py.)"""
     cut = {"n": 0}
 
     def fix(put, ev):
@@ -184,13 +137,9 @@ def test_a_hand_back_cut_off_is_continued_with_its_note(
         if cut["n"] == 1:
             put(GOOD_N)
             raise leerie.RateLimitedExit(None, "rate limited")
-    broken = kind == "broken"
     w, wk, m, e, seen, ev = _setup(
-        leerie, tmp_path, monkeypatch,
-        third="export const n = 0; // BREAK1" if broken else NEW["quote"],
-        on_broken=fix if broken else None,
-        new_fix=None if broken else fix,
-        reviews=[] if broken else [[dict(NEW)]])
+        leerie, tmp_path, monkeypatch, third=NEW["quote"], new_fix=fix,
+        reviews=[[dict(NEW)]])
     with pytest.raises(leerie.RateLimitedExit):
         _pass_and_redrive(leerie, w, m, e)
     repaired = _git(w.staging, "rev-parse", "HEAD")
@@ -199,11 +148,10 @@ def test_a_hand_back_cut_off_is_continued_with_its_note(
     last = [c for c in seen if c["sid"].startswith("delivery-redrive")][-1]
     assert last["sid"] == "delivery-redrive-r1-g0-cont1"
     assert last["resume"] is None
-    assert (CASE if broken else NEW["explanation"]) in last["prompt"]
+    assert NEW["explanation"] in last["prompt"]
     assert not g.get("rolled_back"), g.get("rollback_reason")
     assert g["post_sha"] == repaired == _git(w.staging, "rev-parse", "HEAD")
-    assert len(g["broken_case_reasks" if broken
-                 else "own_defect_reasks"]) == 1
+    assert len(g["own_defect_reasks"]) == 1
     assert not w.st.data["delivery_redrive"].get("conflicts")
 
 

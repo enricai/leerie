@@ -31,10 +31,11 @@ def _run(tmp_path, name: str) -> dict:
     breaking = {repo.source_path: repo.fixed_source,
                 "label.py": _LABEL.replace("crates", "boxes")}
     fix = {repo.source_path: repo.fixed_source}
-    # Shown the case it broke, in the round, the worker repairs nothing, so
-    # the round is rolled back; the next one fixes the item.
+    # The round was handed its item on a reading, so the case it broke is
+    # never given back to it (#1336): it is rolled back; the next one fixes
+    # the item.
     script = _script(repo, _redrive(repo, "fixed", breaking),
-                     _redrive(repo, "fixed"), _redrive(repo, "fixed", fix))
+                     _redrive(repo, "fixed", fix))
     return {"repo": repo, "script": script}
 
 

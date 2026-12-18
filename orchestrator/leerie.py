@@ -104485,18 +104485,107 @@ def _broken_case_reask_note(rows: list[dict], pre_sha: str,
                       "required item)" if r.get("form") == "run" else ""))
         out += [f"      {ln}" for ln in _BASE_FORM_ANSI_RE.sub(
             "", str(r.get("message") or "")).splitlines() if ln.strip()]
+        # The side it was weighed against holds too (#1336).
+        out += [f"      Keep this too: {w['side']} — an independent judge "
+                "found one implementation keeps both: "
+                + _normalize_risk_text(w["explanation"], 800)
+                for w in r.get("weighed") or []]
     if len(rows) > _BROKEN_CASES_SHOWN:
         out.append(f"  - and {len(rows) - _BROKEN_CASES_SHOWN} more")
     return BROKEN_CASE_REASK_NOTE.format(base=pre_sha[:12],
                                          cases="\n".join(out))
 
 
+def _redrive_unmeasured_sides(live: Iterable[dict]) -> list[str]:
+    """The sides of a re-drive group's notes `live` no check of a commit
+    measures: each `solution_defect` note's key and each key of an item
+    handed on a reading (`_redrive_answer_keys`). A group handed any never
+    has its breaks given back in the round (DESIGN §8 *A break is given back
+    only beside sides a check measures*; #1336): the hand-back's commit could
+    keep the case only by undoing such a side, and nothing but a later LLM
+    read would see it."""
+    live = list(live)
+    return sorted({*(str(n["key"]) for n in live
+                     if n.get("kind") == "solution_defect"),
+                   *(k for n in live for k in _redrive_answer_keys(n))})
+
+
+def _redrive_weighed_verdicts(rec: dict, cases: Iterable[str], sides: dict
+                              ) -> tuple[dict[str, list[dict]], set[str]]:
+    """What each case in `cases` a re-drive group's commit broke was weighed
+    against among the round's sides — `sides["probe"]`, the items whose
+    probes its commit made pass; `sides["set"]`, the shown held-out cases it
+    fixed (`set_case`) — as `(weighed, contested)` (DESIGN §8 *A break is
+    given back only when every judge found both can hold*; #1336, #1345).
+    The latest answered `contradiction_verdicts` entry per case and side
+    counts (a reused verdict keeps the round that first asked it).
+    `contested`: the cases with one that is not `both_can_hold` — a break,
+    never handed back. `weighed[case]`: `[{side, explanation}]` of its
+    `both_can_hold` ones, the one implementation the judge found keeps
+    both."""
+    want, probes = set(cases), set(sides.get("probe") or ())
+    sets_ = set(sides.get("set") or ())
+    last: dict[tuple[str, str], dict] = {}
+    for v in rec.get("contradiction_verdicts") or []:
+        if (not isinstance(v, dict) or v.get("error")
+                or str(v.get("case")) not in want):
+            continue
+        if v.get("set_case"):
+            if v["set_case"] not in sets_:
+                continue
+            side = f"set:{v['set_case']}"
+        elif v.get("item_index") in probes:
+            side = f"probe:{v['item_index']}"
+        else:
+            continue
+        last[(str(v["case"]), side)] = v
+    weighed: dict[str, list[dict]] = {}
+    contested: set[str] = set()
+    for (c, _side), v in sorted(last.items()):
+        if v.get("status") != "both_can_hold":
+            contested.add(c)
+            continue
+        s_ = _contradiction_set_side(v)
+        weighed.setdefault(c, []).append({
+            "side": (f"required item {v.get('item_index')}'s probe "
+                     f"`{v.get('probe_test_file')}`" if s_ is None else
+                     f"held-out set {s_[0]}'s case `{s_[1]}`"),
+            "explanation": str(v.get("explanation") or "")})
+    return weighed, contested
+
+
+def _redrive_traded_back(ge: dict, probes_after: dict,
+                         fixed_cases: Iterable[str],
+                         measured: Iterable) -> list[str]:
+    """What the commit a re-drive group was given back had made pass that
+    its hand-back's commit no longer does (DESIGN §8 *A hand-back keeps what
+    the round fixed*; #1336), read from the last `broken_case_reasks`
+    entry: "probe <i>" for each probe it made pass (`made_pass`) measured
+    `fail` now, then each set case it fixed (`fixed_cases`) not fixed now
+    whose set (`measured`, the shown set indices with a verdict now) was
+    measured. No verdict is no evidence. `[]` with no entry."""
+    asked = ge.get("broken_case_reasks") or []
+    if not asked:
+        return []
+    last, now = asked[-1], set(fixed_cases)
+    sets_ = {str(i) for i in measured}
+    return ([f"probe {i}" for i in last.get("made_pass") or []
+             if probes_after.get(i) == "fail"]
+            + [c for c in last.get("fixed_cases") or []
+               if c not in now and str(c).split(":", 1)[0] in sets_])
+
+
 def _redrive_open_breaks(newv: dict, pinned: list[dict],
-                         decided: Iterable[str]) -> list[dict]:
-    """`[{id, file, form?, base_form?, message?}]`: the confirmed breaks of
-    a round's commit (`newv`) no decision says must change (`decided`:
-    task-required, or licensed to its run-test follow-up), typed by
-    `_redrive_pinned_breaks`' rows."""
+                         decided: Iterable[str],
+                         weighed: dict[str, list[dict]] | None = None
+                         ) -> list[dict]:
+    """`[{id, file, form?, base_form?, message?, weighed}]`: the confirmed
+    breaks of a round's commit (`newv`) no decision says must change
+    (`decided`: task-required, contested by a side, or licensed to its
+    run-test follow-up), typed by `_redrive_pinned_breaks`' rows, each with
+    the sides it was weighed against and found to hold beside (`weighed`,
+    `_redrive_weighed_verdicts`)."""
+    weighed = weighed or {}
     by = {str(r["id"]): r for r in pinned}
     bf = {str(r["id"]): r for r in
           (newv.get("base_form") or {}).get("changed") or []
@@ -104508,7 +104597,8 @@ def _redrive_open_breaks(newv: dict, pinned: list[dict],
                                   or files.get(c) or ""),
              "form": (by.get(c) or {"form": "other"}).get("form"),
              "base_form": c in changed,
-             "message": (bf.get(c) or {}).get("message") or msgs.get(c)}
+             "message": (bf.get(c) or {}).get("message") or msgs.get(c),
+             "weighed": list(weighed.get(c) or [])}
             for c in sorted(ids)]
 
 
@@ -106306,7 +106396,9 @@ def _redrive_defect_keep_items(introduced_by: Iterable[dict],
 def _redrive_keep_probe_sets(notes: Iterable[dict],
                              taken: Iterable[str]) -> list[dict]:
     """The watched probes of the items a group's solution defects' lines
-    carry (`keep_items`, `_redrive_defect_keep_items`), as self-check sets
+    carry (`keep_items`, `_redrive_defect_keep_items`), and the flipped probe
+    a `control_regression` note carries (`_redrive_flip_note`; #1336), as
+    self-check sets
     whose file is a control (DESIGN §8 rule 1; #1034): `{index:
     "keep-i<k>-<n>", item_index, dir, defect_files: [], control_files:
     [file], support_files: [], via_browser_suite?}`, one per probe file not
@@ -106316,9 +106408,14 @@ def _redrive_keep_probe_sets(notes: Iterable[dict],
     seen = set(taken)
     out: list[dict] = []
     for n in notes:
-        if n.get("kind") != "solution_defect":
+        if n.get("kind") == "solution_defect":
+            keeps = n.get("keep_items") or ()
+        elif n.get("kind") == "control_regression" and n.get("probe"):
+            keeps = ({"item_index": n["item_index"],
+                      "probes": [n["probe"]]},)
+        else:
             continue
-        for ki in n.get("keep_items") or ():
+        for ki in keeps:
             i = ki["item_index"]
             for p_ in ki["probes"]:
                 if p_["file"] in seen:
@@ -109483,7 +109580,8 @@ def _redrive_read_by_detection_bar(st: "State", indices: Iterable[int]
 
 def _redrive_flip_note(i: int, item: str, smp: dict, *,
                        who: str = "re-drive attempt",
-                       short: str = "attempt", was_met: bool = True) -> dict:
+                       short: str = "attempt", was_met: bool = True,
+                       probe: dict | None = None) -> dict:
     """The pending `control_regression` note a flip leaves for the next
     groups (DESIGN §8 *A kept group that turns a met item's confirmed probe
     from passing to failing is rolled back*): the ratchet's `met-item-<i>`
@@ -109493,7 +109591,11 @@ def _redrive_flip_note(i: int, item: str, smp: dict, *,
     failing is rolled back*). An item unmet before the read that confirmed
     the probe (`was_met` False) was not made unmet by the work: it broke
     behaviour of the item the probe reads, which held before it (*An item
-    already unmet is tried too*)."""
+    already unmet is tried too*). `probe`, the flipped sample as a fixer may
+    be shown it (`_falsifier_shown_probe`), rides on the note with its item
+    so the next group's self-check places it as a control
+    (`_redrive_keep_probe_sets`; #1336): the words alone left its worker
+    unable to run what it must keep."""
     flipped = (f"the falsifier's probe case `{smp.get('case_id')}` passed "
                f"on the tree before the {short} and failed on its commit "
                f"(confirmed under B*), so the {short} was reverted.")
@@ -109509,8 +109611,13 @@ def _redrive_flip_note(i: int, item: str, smp: dict, *,
     if smp.get("failure_message"):
         detail += ("\nIts failure on that commit: "
                    + str(smp["failure_message"])[:400])
+    if probe is not None:
+        detail += (f"\nIts probe `{probe['file']}` is in your self-check: "
+                   "keep it passing.")
     return {"kind": "control_regression", "key": f"met-item-{i}",
-            "test": f"required item {i}", "detail": detail}
+            "test": f"required item {i}", "detail": detail,
+            **({"item_index": i, "probe": probe} if probe is not None
+               else {})}
 
 
 def _redrive_regression_note(i: int, item: str, rat: dict,
@@ -110297,6 +110404,19 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
         why.append(("red_merge_check",
                     "it turned the repository's merge check(s) red: "
                     + _ci_broke_text(broke)))
+    # What a hand-back's commit gave back of the commit it was given (DESIGN
+    # §8 *A hand-back keeps what the round fixed*; #1336): a probe is its
+    # unmet item regressed, a set case a held-out case broken.
+    traded = [str(x) for x in ge.get("hand_back_traded") or []]
+    for cause, got in (("regressed_unmet_item",
+                        [x for x in traded if x.startswith("probe ")]),
+                       ("broke_heldout_case",
+                        [x for x in traded if not x.startswith("probe ")])):
+        if got:
+            why.append((cause,
+                        "its hand-back's commit no longer passes what the "
+                        "commit it was given back had made pass: "
+                        + ", ".join(got[:_BASE_FORM_SHOWN])))
     return why or [("broke_heldout_case",
                     "its verdict was worse: a held-back round that fixed no "
                     "held-back case or broke a control")]
@@ -111078,7 +111198,15 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         # base-form change, both breaks of the verdict's count.
         # A base-form change is a break of the verdict's one
         # count (`worse`), which only restored regressions pay.
-        void = (void or ge["zero_progress"]
+        # A hand-back's commit that gave back what the commit it was given
+        # had made pass is rolled back like the round (DESIGN §8 *A
+        # hand-back keeps what the round fixed*; #1336).
+        traded = _redrive_traded_back(
+            ge, probes_after, v["fixed_cases"],
+            {s_.get("index") for s_ in shown} - set(unm))
+        if traded:
+            ge["hand_back_traded"] = traded
+        void = (void or ge["zero_progress"] or bool(traded)
                 or bool((ge.get("run_test_change") or {})
                         .get("void"))
                 or bool(ge.get("dropped_cases"))
@@ -111196,21 +111324,40 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         if v["worse"] and not void and not pinned:
             # Rejected only for cases its commit broke: its worker sees each
             # once, before the round is rolled back for it (DESIGN §8 *A
-            # round's worker sees the existing test cases its commit broke*).
+            # round's worker sees the existing test cases its commit broke*)
+            # — only beside sides a check measures again on the hand-back's
+            # commit, and only a case every judge found both can hold
+            # beside them (*A break is given back only beside sides a check
+            # measures*; #1336). A case left out still breaks the round
+            # (`verdict_less`), so nothing is handed back beside it.
             asked_ = ge.get("broken_case_reasks") or []
+            unmeasured = _redrive_unmeasured_sides(live)
+            weighed, contested_ = _redrive_weighed_verdicts(
+                rec, {*(newv.get("new") or ()),
+                      *(newv.get("base_form_changed") or ())},
+                {"probe": probe_fixed,
+                 "set": [s_["set_case"] for s_ in set_sides]})
             rows = _redrive_open_breaks(newv, await _off_loop(
                 _redrive_pinned_breaks, _run_repo(st), _diff_base(st) or "",
-                post_sha, newv, pre_sha=pre_sha), {*found, *keeps})
+                post_sha, newv, pre_sha=pre_sha),
+                {*found, *keeps, *contested_}, weighed)
             ids = {r_["id"] for r_ in rows}
-            if (any(r_["form"] is None for r_ in rows)
-                    and len(asked_) < int(caps.get(
-                        "broken_case_reasks",
-                        DEFAULT_CAPS["broken_case_reasks"]))
-                    and not ids & {c for a in asked_ for c in a["cases"]}
-                    and not verdict_less(ids)["worse"]):
+            given = (any(r_["form"] is None for r_ in rows)
+                     and len(asked_) < int(caps.get(
+                         "broken_case_reasks",
+                         DEFAULT_CAPS["broken_case_reasks"]))
+                     and not ids & {c for a in asked_ for c in a["cases"]}
+                     and not verdict_less(ids)["worse"])
+            if given and unmeasured:
+                # Every other condition held: the sides no check measures
+                # are what withheld it, on record.
+                ge["hand_back_withheld"] = unmeasured
+            elif given:
                 back = {"kind": "broken", "record": "broken_case_reasks",
                         "entry": {"post_sha": post_sha,
-                                  "cases": sorted(ids)},
+                                  "cases": sorted(ids),
+                                  "made_pass": list(probe_fixed),
+                                  "fixed_cases": sorted(v["fixed_cases"])},
                         "why": f"its commit broke {len(ids)} test case(s)",
                         "note": _broken_case_reask_note(
                             rows, pre_sha, _diff_base(st) or "")}
@@ -111467,7 +111614,10 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 if i in (rat.get("watch_flipped") or []) and flipped_:
                     rec["pending_controls"].append(
                         _redrive_flip_note(
-                            i, normalized[i]["item"], flipped_[0]))
+                            i, normalized[i]["item"], flipped_[0],
+                            probe=_falsifier_shown_probe(
+                                {"falsifier": {"samples": [flipped_[0]]}},
+                                basis["shown_idx"], _browser_suite(st))))
                     continue
                 rec["pending_controls"].append(
                     _redrive_regression_note(
@@ -113184,7 +113334,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             i = c["item_index"]
             if f"met-item-{i}" not in have and 0 <= i < len(normalized):
                 rec["pending_controls"].append(_redrive_flip_note(
-                    i, normalized[i]["item"], smp, was_met=c["was_met"]))
+                    i, normalized[i]["item"], smp, was_met=c["was_met"],
+                    probe=_falsifier_shown_probe(
+                        {"falsifier": {"samples": [smp]}}, shown_idx,
+                        _browser_suite(st))))
         log(f"  delivery re-drive: {label} rolled back — {reason}")
         _save()
 
