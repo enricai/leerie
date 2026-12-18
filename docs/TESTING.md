@@ -17580,6 +17580,16 @@ to `orchestrator/leerie.py` (its tests go red) and reverting it (green).
   worktree of the round's commit"`. Mutations: `if fired:` → `if False:` (2
   red); the `_ci_remembered` miss branch off (4 red); the `unmeasured` line
   dropped (1 red).
+- `tests/test_ci_round_reads_its_record.py` — a round's commit is measured
+  under the one record of its tree by the final pass's rule
+  (`_ci_kept_split`, #1339; only `_ci_worktree`, `_ci_prepare`,
+  `_ci_measure`, `_ci_confirm_red`, `_ci_touched`, `_ci_tree` and the tree
+  release stubbed): a commit whose tree holds every check green makes no
+  checkout and runs nothing, the record keeping its writer; a check that must
+  run runs after the held check before it (its set-up), the held check after
+  it is read, and only what ran is rewritten; a held red gate runs and B\*
+  gets the tree that found it red. Mutation: the round's `_ci_kept_split`
+  call replaced by "run every check" (3 red); 3 red on origin/main too.
 - `tests/test_pr_review_shown_per_repo.py` — `_record_pr_review_shown_multi`
   over two real bare run repositories: each finding checked in its own
   repository at its run branch head, one quoting the other repository's file

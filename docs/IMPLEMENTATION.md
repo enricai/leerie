@@ -15764,11 +15764,16 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   the step (`_ci_prereq_step`) of a prerequisite of a later selected check
   (`_ci_setup_steps(recs) -> set[str]`, those checks' ids): its run there
   is that check's setup; a strict form
-  still runs. The final pass
-  reads every check whose result on the HEAD holds it and, for a gate,
-  `passed`; the rest must run, and it measures `recs` in recorded order up
-  to the last one that must (a check may read what an earlier one built),
-  in `ci-final`, and reads the checks after it. When nothing must run, no
+  still runs. The final pass and `_ci_round_regressions` split the
+  checks by `_ci_kept_split(st, tree, recs, *, where) -> (read, run_recs)`
+  (DESIGN §8 *One record per check and tree*): a check whose result on
+  `tree` holds it (`_ci_remembered(st, tree, [rec])`) and, for a gate,
+  `passed` need not run; the rest must, and `run_recs` is `recs` in
+  recorded order up to the last one that must (a check may read what an
+  earlier one built), `[]` when none must; `read` is `{id: raw}` for the
+  checks after it, logged `ci parity: <n> check(s) on <where> read from
+  their kept measurement, not run again: <id> (<by>), …` when any. The
+  final pass measures `run_recs` in `ci-final`; when nothing must run, no
   worktree is made and nothing runs. `final.read` is `{id: by}` over the
   checks read, `{}` when none. A gate that B\* confirms red goes to `unmet` as `{id, kind,
   why: "red", argv, cwd, rc, diagnostics}`, `diagnostics` the sorted keys
@@ -15900,11 +15905,15 @@ post_sha`), which it reads instead: the checks ran before the round's tests
 (`_round_checks_ahead`, below, or the gate's measurement seeded there), or
 its `steps` already hold `merge_checks`.
 `{}` when `_ci_gating_recs(st)` is empty, either sha is missing, or
-`pre_sha == post_sha`. Otherwise, in a pool tree at
+`pre_sha == post_sha`. Otherwise the checks are split by
+`_ci_kept_split(st, _ci_tree(post_sha), recs, where=post_sha[:12])`, `read`
+taken as measured and `out["read"] = {id: by}` (`{}` when none); with
+`run_recs` empty no worktree is made and nothing runs. Else, in a pool tree at
 `post_sha` (`_ci_worktree(st, "ci-round", post_sha)`, held through the
 checks, their confirm and `_ci_new_lines`, which reads files there; none →
-`unmeasured: "no worktree of the round's commit"`, nothing broke): `_ci_prepare(…, "<label>-post")`,
-`_ci_measure(…, label="<label>-post")`; the gates not `passed` go to
+`unmeasured: "no worktree of the round's commit"`, nothing broke): `_ci_prepare(<run_recs>, "<label>-post")`,
+`_ci_measure(<run_recs>, label="<label>-post")`, and only those results
+kept (`_ci_remember(…, "repair <label>", <its prepare wall>)`); the gates not `passed` (every one ran) go to
 `_ci_confirm_red(st, caps, pre_sha, wt, <those>, durations=…,
 label="<label>-confirm")`, and each `new` id is broke `{id, kind, why:
 "red", argv: _ci_gate_argv, cwd, rc, lines, located}` (`lines, located =
@@ -15941,14 +15950,11 @@ then lines matching `_CI_ERROR_LINE_RE` (`\berror\b`, any case), then the
 rest, each in log order; up to `_CI_ERROR_LINES = 5`, each cut at
 `_CI_ERROR_LINE_MAX = 300`. `located` is whether any kept line locates.
 For a diagnostic ratchet `lines` is the new keys, for coverage a line per
-threshold; neither carries `located`. The commit's raw measurement is kept
-(`_ci_remember(st, await _ci_tree(st, post_sha), {_ci_result_id(r):
-raw[r["id"]]}, "repair <label>")`). Returns `{pre_sha,
-post_sha, checks[], broke[], pre_existing[], resource_affected[],
+threshold; neither carries `located`. Returns `{pre_sha,
+post_sha, checks[], read, broke[], pre_existing[], resource_affected[],
 no_verdict[], budget_short_unsettled[], b_star?, unmeasured?,
 ratchets_unmeasured?}`. `_ci_broke_text(broke)` is each id with its first
-line in parentheses, `; `-joined. The commit's measurement is kept with its
-`_ci_prepare` wall (`_ci_remember(…, prepare_sec)`).
+line in parentheses, `; `-joined.
 
 **Cheapest first** (DESIGN §8 *A round's checks run cheapest first*).
 `_ci_prepare(...) -> float` returns its wall seconds; `_ci_measure` gives
