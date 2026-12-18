@@ -35978,6 +35978,57 @@ is not asked again, nor is a strict form whose plain run gave no
 measurement either (there is no launch context to match). The rule reads
 an exit code and an argv, so it is the same for every language and tool.
 
+**A check's diagnostics are compared only from a whole reading.** *Built
+2026-12-18 (#1337).* **Root cause.** A diagnostic ratchet compared the
+diagnostics a check's run located on two trees as if each set were every
+diagnostic the tool found. Some tools print only part of them: biome stops
+after 20 and prints a line saying how many it left out, and which 20 it
+prints varies between runs of the same tree (4 of 67 recorded pairs of logs
+of identical trees printed different sets). A new diagnostic outside the
+printed part was not seen — re-run on their real trees, 2 recorded barnacle
+ratchets passed while their final trees held 1 and 2 new diagnostics in
+files the run changed (mode 1) — and a shifted printed part looks like new
+diagnostics (mode 2). A red run whose output the reader locates nothing in
+(an output format it cannot parse, a wrong flag that prints nothing, a limit
+of `0` that some tools read as "print none") read as "no diagnostics" in the
+same way: 58 of 58 recorded shellcheck ratchets compared nothing with
+nothing. #1342 trusted a worker's typed statement that a form prints
+everything; it was wrong for 1 in 5 capped tools and a wrong flag went
+blind, and it was reverted. **Invariant:** a reading — the diagnostics one
+run locates — is *whole* unless (A) the run is red and locates none, or (P)
+its output holds the tool's own line saying it left diagnostics out. That
+line is read, never guessed: at the baseline every red strict reading, and
+the plain reading when that is red too and the strict one quoted no such
+line, is read once by `ci_reading` (no
+tools), which quotes the line word for word, or nothing, and proposes the
+form that prints every diagnostic. Code keeps a quote only when it is one
+line of the output and no located diagnostic, and makes from it the
+check's `omitted` pattern (the line, escaped, each run of digits any
+number), which reads every later run of the check. A strict reading that is
+not whole is never a ratchet's base. A proposed form must pass the strict
+form's rules (provenance, a command the task forbids), keep the command's
+own words, and run: it is kept only when its reading is whole and, per
+file, locates at least as many diagnostics as the reading it replaces and
+the plain red reading (a flag leerie adds may only widen a reading). A
+reading not whole by (A) goes to `ci_checks`' respelling (*A strict form
+runs where its plain check runs*), a (P) one to the reader's proposal; a
+rejected proposal goes back once with why. When no form gives a whole
+reading the strict form is dropped (`strict_unmeasured`), as one that
+cannot launch is. On every later tree — a round's, the final pass, the
+re-drive's start — a reading that is not whole proves presence, never
+absence: a new diagnostic it locates is new (`unmet`, a round's break),
+but one that locates none is unmeasured, never "no new diagnostics", and a
+round whose earlier side is not whole compares with nothing. The re-drive
+reads such a check as unmeasured, locating nothing, so it is neither
+cleared nor settled on it. Records keep every diagnostic; the re-drive's
+note shows the first `_CI_DIAG_LIMIT` and, when there are more, names a
+file in the worker's notes holding all of them, which is what `ci_handed`
+records as handed. The rule reads an exit code, located keys and a line the
+tool printed, quoted by a worker and checked by code, so it is the same for
+every language and tool, with no table of tools. A tool that leaves
+diagnostics out without saying so is the one shape it cannot see; it
+behaves as before.
+
 **A check is the command its file runs.** *Built 2026-11-12 (lane HK;
 found by lane BP).* **Root cause.** The worker was asked for "one entry per
 distinct command" and to read manifests "to resolve what a CI step or hook
