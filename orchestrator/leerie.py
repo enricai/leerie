@@ -11276,6 +11276,10 @@ def _own_the_run_death_record(run_dir: Path) -> None:
 # run, or this end would read as that one's.
 _RUN_END_OWNER: "State | None" = None
 
+# The run locks the running `main()` took (`State._acquire_lock`), released
+# when it ends (`_records_the_run_death`); None outside an invocation.
+_INVOCATION_LOCKS: "list[weakref.ref] | None" = None
+
 
 def _own_the_run_end_record(st: "State") -> None:
     """The run's end record is this invocation's from here: a resumed run's
@@ -11342,11 +11346,14 @@ def _records_the_run_death(
     an invocation that took the run (`_own_the_run_end_record`) then removes
     what the process made there for its own use, and last records the run's
     end (DESIGN §6 *A launch's host-side work starts when its run has
-    ended*)."""
+    ended*). Every exit, after all of that, releases each run lock the
+    invocation took (`_INVOCATION_LOCKS`): never the collector's, whatever
+    still holds its `State` (DESIGN §6 *Single owner per run dir*)."""
     @functools.wraps(main_fn)
     def owner() -> None:
-        global _RUN_DEATH_OWNER, _RUN_END_OWNER
+        global _RUN_DEATH_OWNER, _RUN_END_OWNER, _INVOCATION_LOCKS
         _RUN_DEATH_OWNER = _RUN_END_OWNER = None
+        _INVOCATION_LOCKS = []
         status = 0
         try:
             code = main_fn()
@@ -11363,6 +11370,14 @@ def _records_the_run_death(
                 _release_owned_run_dirs()
                 _record_run_end(_RUN_END_OWNER.run_dir, status)
             _RUN_DEATH_OWNER = _RUN_END_OWNER = None
+            # Every run lock this invocation took goes with it, after its end
+            # record: what else holds its `State` (a traceback a hook kept)
+            # must never hold the run (DESIGN §6 *Single owner per run dir*).
+            held, _INVOCATION_LOCKS = _INVOCATION_LOCKS, None
+            for ref in held:
+                taken = ref()
+                if taken is not None:
+                    taken.release_lock()
         if code:
             sys.exit(code)
     return owner
@@ -42855,8 +42870,9 @@ class State:
     """In-memory run state with atomic on-disk persistence.
 
     Single-owner-per-run-dir: `__init__` acquires an exclusive advisory
-    flock on the run directory and holds it for the life of the
-    process (released by the kernel on exit, including SIGKILL). A
+    flock on the run directory and holds it until the invocation of
+    `main()` that took it ends (`_records_the_run_death`), or the
+    process exits (the kernel releases it, including SIGKILL). A
     second orchestrator that tries to construct State against the same
     run_dir gets `StateLockedError`. This is the load-bearing defense
     against the dual-orchestrator race — see DESIGN §6 *Single owner
@@ -42867,7 +42883,7 @@ class State:
     `os.replace(tmp, self.path)` would orphan a state.json-bound fd from
     the new inode, opening a multi-second window where a racer could
     acquire on the unlocked replacement. Directory inodes are never
-    replaced, so the lock fd stays valid for the process lifetime.
+    replaced, so the lock fd stays valid for as long as it is held.
 
     No async-side lock: coroutines interleave only at `await` points,
     which never fall inside a `st.data[k] = v; st.save()` pair, and a
@@ -42989,11 +43005,15 @@ class State:
             os.close(fd)
             raise StateLockedError(self.run_dir) from None
         self._lock_fd = fd
+        # Taken inside an invocation of `main()`: the invocation releases it
+        # when it ends (`_records_the_run_death`), never the collector.
+        if _INVOCATION_LOCKS is not None:
+            _INVOCATION_LOCKS.append(weakref.ref(self))
 
     def release_lock(self) -> None:
-        """Explicit release. Idempotent. The kernel also releases on
-        process exit; this exists for tests and for callers that want
-        deterministic teardown."""
+        """Explicit release. Idempotent. The end of the invocation that
+        took the lock calls it (`_INVOCATION_LOCKS`); the kernel releases
+        on any exit that runs no handler."""
         if self._lock_fd is not None:
             try:
                 os.close(self._lock_fd)

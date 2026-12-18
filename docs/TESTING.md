@@ -5750,6 +5750,35 @@ the change that caused it — local runs were green because the pollution only
 bites a later scanner. When adding a fixture that shells out to git, assume
 the state root is inside the repo unless the test pins it elsewhere.
 
+## The run lock goes with the invocation that took it (#1347)
+
+`tests/test_confinement_entry.py::test_phase_heal_passes_through_the_entry`
+failed intermittently on CI shard 4 only: its second `main()` on the same run,
+in the same process, was refused as "another orchestrator already owns run"
+before the confinement entry, so its events were `[]`. The run-directory
+flock was released only when its `State` was freed. A finalizer raised during
+a collection inside the first `main()` (on CI, a leaked
+`_EgressProxy` handle coroutine from a test that hashed to the same shard),
+pytest's unraisable-exception hook kept the record, and its traceback kept
+`main()`'s frame and that frame's `State`, so the lock outlived the
+invocation. `_records_the_run_death`'s `finally` now releases every lock the
+invocation took (`_INVOCATION_LOCKS`), after the run's end record (DESIGN §6
+*Single owner per run dir*).
+
+`tests/test_run_lock_released_with_invocation.py` runs with the collector off,
+so no verdict rests on when it fires:
+- `test_a_second_main_takes_a_run_whose_state_is_still_held[kept-state]`:
+  the test itself holds the first invocation's `State`; the `resume`'s
+  events are the full entry list and the held `State`'s `_lock_fd` is None.
+- `[raising-garbage]`: the CI holder, made deterministically (cyclic garbage
+  whose `__del__` raises, collected inside the first `main()`).
+- `test_no_invocation_registry_outside_main`: a `State` taken outside
+  `main()` is not registered, and the registry is None once `main()` returns.
+
+Mutation-proven: with the code fix reverted both parametrized cases fail with
+events `[]` (the CI signature), and so do they with only the release loop
+removed; with the registry's reset removed the third fails.
+
 ## `resume <run-id>` positional argument bug
 
 `leerie resume <run-id>` — the documented positional form — is pinned by
