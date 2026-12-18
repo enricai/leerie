@@ -3677,6 +3677,31 @@ answer filter removed, 5 of these and 1 of those fail; the reasker blind to
 the round's own defects, 4 and 3; the settle judging an unmoved commit
 again, 4 and 2.
 
+### Every break is weighed against every side the round was handed before it is given back (#1336)
+
+`tests/test_redrive_break_weighed_against_every_side.py` (6 tests) pins
+DESIGN §8 *Every break is weighed against every side the round was handed
+before it is given back*. Real `_run_delivery_redrive` over the real git
+worlds of `tests/test_delivery_redrive.py` and
+`tests/test_contradiction_judge.py`; stubbed `claude_p`, the delivery
+judge's model call and which case the base-form check reports broken. An
+item handed on a reading whose cited line the round's fix removed: the
+task-contradiction judge's prompt carries the reading, its unmet part and
+the cited line, its `exclusive` verdict (`evidence_sides` 1) makes the case
+task-required, and nothing is handed back. Ruled `both_can_hold`: the case
+is handed back once, its note naming the round's handed sides and the
+judge's plan ("Keep this too"), and the repaired round is kept. A probe made
+to pass that breaks a pinned case the contradiction judge rules
+`both_can_hold`: handed back in the round, the probe named, before the
+rollback and its keep-both swing. Three value tests: `_redrive_weighed_verdicts`
+(this group's verdicts only, the base-form check's `sides_hold`, an
+`exclusive` case set aside); `_task_contradiction_side_row` (a reading
+with its parts, a defect as before); and the side named is the verdict the
+round's check returned — a cached one — never a later entry for the case
+given other sides (`_task_required_broken_cases` → `sides_hold`). All three scenario tests fail on
+origin/main; mutation-checked: the readings withheld from the judge fail 2,
+the `not pinned` gate restored fails 1, the side left out of the note fails 2.
+
 ### A round's own result is given back in the round; the judgment is the verdict's last step (#1314)
 
 `tests/test_redrive_verdict_hands_back.py` (10 tests) pins DESIGN §8 *A
@@ -13295,9 +13320,9 @@ git, the broken-case row given rather than measured: B* is not this rule):
 a case judged `both_can_hold` without a defect side is judged again when the
 group was handed a solution defect, its prompt carrying the defect's where,
 item and the resolver's answer and its system prompt
-`_task_contradiction_defects.md`, under a new key, and an `exclusive` tied
+`_task_contradiction_sides.md`, under a new key, and an `exclusive` tied
 through the defect's item moves it to `task_required` with `item_index` and
-`evidence_defects`; without a defect the cached verdict is reused.
+`evidence_sides`; without a defect the cached verdict is reused.
 `_redrive_defect_case_record`: the pair recorded by the case with its
 verdict, once per `(round, group)`, and the second rollback under a new
 defect key declares one conflict naming both. Two real

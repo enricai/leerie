@@ -21145,9 +21145,12 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    conflict a sonnet round missed is the same lever), carrying the item's
    probe and the `keep_pinned` case(s) to hold, telling the fixer to make the
    probe pass in the production code while keeping every pinned case exactly
-   as its test wrote it. The group that broke the pinned case is still rolled
-   back; the swing is the *next* group's drive from the rolled-back tree, not
-   a reprieve for the one that failed. A probe whose broken cases are not all
+   as its test wrote it. The group that broke the pinned case is first handed
+   those cases back in its own round, each with the probe it was weighed
+   against (*A round's worker sees the existing test cases its commit broke*,
+   #1336); only a group that leaves one broken is rolled back, and the swing
+   is the *next* group's drive from the rolled-back tree, not a reprieve for
+   the one that failed. A probe whose broken cases are not all
    reconcilable — one `unsettled` or one `exclusive` — gets no swing and
    contests at once, the conservative outcome. For that rule to be
    reachable when a probe broke more than one pinned case, every broken case
@@ -21747,13 +21750,26 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    round was rolled back for the case, and the re-decision found the same
    defect under a new key each time, so the per-key bound above never
    applied. So the pair is one adjudication. A group's base-form check
-   hands the judge, for each case its commit broke, the solution defects
-   the group was handed: each defect's concrete case and why it ships a
-   defect, which for a refused set-aside is the resolver's own answer. The
-   judge's input and its verdict's key carry them, so no verdict given
-   without them is reused, and a defect's required item may stand for the
-   case's other side as a rolled-back keep-both round's item does (the
-   tie is the measured break). `exclusive` moves the case to
+   hands the judge, for each case its commit broke, every side the group
+   was handed that no test measures (#1336): each solution defect — its
+   concrete case and why it ships a defect, which for a refused set-aside
+   is the resolver's own answer — and each required item handed on a
+   reading — the item, the reading that found it unmet, and the parts read
+   unmet with the lines they cite. The judge's input and its verdict's key
+   carry them, so no verdict given without them is reused, and such an
+   item, or a defect's required item, may stand for the case's other side
+   as a rolled-back keep-both round's item does (the tie is the measured
+   break). Until #1336 only the defects were handed: an item handed on a
+   reading — "no defensive fallback", "remove this unused export" — was
+   never the judge's to read, so a case pinning the fallback or the export
+   was judged against the task's general words alone, ruled `both_can_hold`
+   and handed back, and the worker restored what the item told it to
+   remove. Benched on the three recorded groups of that shape (a target
+   repository, TypeScript; 9 broken cases, opus/high, confined): shown the
+   readings, the judge ruled 27 of 27 calls on the two groups whose item
+   named the case's code `exclusive`; without them, 0 of 8. On the third,
+   whose test pins call sites by line number and whose items say nothing of
+   it, it ruled `exclusive` on none either way. `exclusive` moves the case to
    `task_required` before the verdict reads it, so the fix is kept. Any
    other verdict rolls the group back as before, and the pair is recorded
    **by the case** (`delivery_redrive.defect_case_rollbacks[<case>]`: the
@@ -28615,16 +28631,40 @@ it broke), each broken case its worker was not shown yet goes back to it:
 its session resumed (a fresh one continuing the group after a stop), one
 note naming each case, its file, what its run on the commit reported, and,
 for a case run in its base form, where to read that form. The worker fixes
-it in the change, never by editing, skipping or loosening a test. Not
-handed back: a case a required item's probe or a held-out case makes
-task-required, one licensed to the round's run-test follow-up (both are
-decided to change), and a break a passing probe contests — that is a
-question about the probe, the contradiction judge's and the keep-both
-swing's (*A keep-both swing before a reconcilable probe is contested*). At
+it in the change, never by editing, skipping or loosening a test. At
 most `broken_case_reasks` (2) hand-backs a round, each case once: a near
 stage and the closure after it can each find one. The commit the worker
 leaves goes through every gate above and the whole verdict again, from its
-start; a case still broken rolls the round back as before.
+start; a case still broken rolls the round back as before, and what a
+rollback does with it — the keep-both swing, the contest, the conflict —
+is unchanged.
+
+*Every break is weighed against every side the round was handed before it
+is given back (#1336).* A case the round broke may be the other side of
+what the round was asked to do; handing it back then asks the worker to
+undo its own fix. So before any hand-back, each break has been weighed
+against each side the round was handed: a probe or a held-out case its
+commit made pass, by the contradiction judge (above); and an item handed
+on a reading or a solution defect, by the task-contradiction judge, which
+is given them (*Delivery re-drive* rule 8, *A defect's fix that breaks a
+pinned case is one question*). Not handed back: a case some side makes
+task-required (the test changes, not the code), one any judge ruled
+`exclusive` (a conflict, contested as before), and one licensed to the
+round's run-test follow-up. Every other break is handed back, a break a
+passing probe made included: each such case's note names the side it was
+weighed against and, when the judge found both can hold, the one
+implementation it said keeps both — keep this too. Until #1336 the
+task-contradiction judge saw defects but never readings, and a break a
+passing probe made was never handed back at all: the round was rolled back
+and its probe's keep-both swing waited for a next round, its progress
+discarded. Measured: on 3 recorded groups of the first shape 10 of 10
+trials restored the code their item told them to remove; weighed against
+the readings, those groups' cases are task-required and never handed back
+(above). On 2 recorded groups of the second (a probe made to pass, the
+broken cases ruled `both_can_hold`, both rolled back in their runs), the
+round's worker, handed the cases back, repaired them in the round in 16 of
+16 confined trials (sonnet, low), every probe still passing and no test
+edited, with the side named or not.
 
 *A hand-back is the round's drive, open again.* Every result a verdict gives
 back is given the same way: the group's drive record is written again, with
