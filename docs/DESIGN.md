@@ -22285,7 +22285,14 @@ becomes a `control_regression` note for the next groups, the ratchet's
 `met-item-<i>` note naming the case, its assertion and its failure, as
 #355 does for a merge check; for an item already unmet the note says the
 behaviour the probe reads held before the attempt and must hold while the
-item is fixed. Then the items that were open at the start, those the
+item is fixed. The note carries the flipped probe too, as a fixer may be
+shown it (`_falsifier_shown_probe`: a sample that read only shown sets),
+and the next group's self-check places it as a control that must keep
+passing, as the probes a defect's lines keep are placed (*Delivery
+re-drive* rule 1): the note's words alone left the next worker unable to
+run what it must keep (#1336; benched on a recorded flip, confined,
+sonnet/low: the flipped probes passed on the next round's commit in 0 of 5
+trials with the words alone, 5 of 5 with the probe runnable). Then the items that were open at the start, those the
 rolled-back groups drove and the flipped items are read again on the
 restored commit by detection's bar, and the round loop resumes. A flipped
 item is read there by its cited judge and then the falsifier afresh, never
@@ -28605,7 +28612,8 @@ commits, one more measurement. A run with no gating check pays nothing.
 fixes them in the round.** *Issue #1314.* **Invariant:** *a re-drive round
 is never rolled back for breaking a test case before its own worker has been
 shown that case once, with what its run reported — unless something else
-already rolls the round back.* A round's own result goes back to the worker
+already rolls the round back, or the round was handed a side no check
+measures (below, #1336).* A round's own result goes back to the worker
 that made it, in the round, whatever check found it: a merge check (above),
 a breach of its commit (*A breach the group's own commit made is decided,
 and given back, at once*), its own lines' defects (*A defect the group's own
@@ -28634,13 +28642,64 @@ for a case run in its base form, where to read that form. The worker fixes
 it in the change, never by editing, skipping or loosening a test. Not
 handed back: a case a required item's probe or a held-out case makes
 task-required, one licensed to the round's run-test follow-up (both are
-decided to change), and a break a passing probe contests — that is a
+decided to change), a break a passing probe contests — that is a
 question about the probe, the contradiction judge's and the keep-both
-swing's (*A keep-both swing before a reconcilable probe is contested*). At
+swing's (*A keep-both swing before a reconcilable probe is contested*) —
+and a case some judge weighed against a side of the round and did not find
+both can hold (below). At
 most `broken_case_reasks` (2) hand-backs a round, each case once: a near
 stage and the closure after it can each find one. The commit the worker
 leaves goes through every gate above and the whole verdict again, from its
 start; a case still broken rolls the round back as before.
+
+*A break is given back only beside sides a check measures (#1336).* A case
+the round broke may be the other side of what the round was asked to do;
+handed back, the worker can keep it only by undoing its own fix — a
+defensive fallback its item told it to remove, an export its item called
+dead. So a round's breaks go back to it only when every side it was handed
+is one a mechanical check measures again on the hand-back's commit: a probe,
+a held-out set case, a merge check. A round handed a solution defect or a
+required item on a reading (`_redrive_answer_keys`: evidence no test the
+fixer can run measures) never gets its breaks back: it is rolled back as
+before the hand-back existed, and the defect-case record and the contest
+settle the pair (*Delivery re-drive* rule 8, *A defect's fix that breaks a
+pinned case is one question*). Nothing but a later LLM read would see a
+hand-back's commit undo such a side, and none is trusted to. Root cause and
+measurement: the hand-back (#1314) weighed a break only against the probes
+and held-out cases its commit made pass. Replayed over 174 recorded
+rollbacks of 99 runs, 22 would have been handed back, 17 of them beside a
+solution defect or a reading; benched confined (sonnet, low) on 7 recorded
+groups of that shape, 0 of 38 hand-backs came back clean — each restored
+the fallback, guard, alias or export its item forbade, padded source lines
+to a test's line pins, or blocked. #1344 tried to weigh such breaks with the
+task-contradiction judge instead, and was reverted: on the recorded groups
+whose breaks the judge, shown the readings, did not rule `exclusive`, the
+worker handed them back undid or gamed the handed side in 13 of 13
+hand-backs, and an `unsettled` probe break was handed back (#1345).
+
+*A break is given back only when every judge found both can hold.* A case
+some contradiction verdict weighed against a side of the round — a probe
+its commit made pass, a shown held-out case it fixed — is handed back only
+when every such verdict is `both_can_hold`; one `exclusive` or `unsettled`
+keeps it a break, so the round is worse and nothing is handed back beside
+it (the rollback, the keep-both swing and the contest run as before). The
+same rule decides the keep-both swing: the in-round hand-back of such a
+case is that act one round earlier. A case handed back with a
+`both_can_hold` verdict names its side in the note — keep this too — with
+the one implementation the judge said keeps both.
+
+*A hand-back keeps what the round fixed.* The hand-back's commit is gated
+and judged from the start, against the group's start, so a case it
+un-fixes reads as one not fixed, never as a break: a commit that gives back
+the probe it made pass to restore the case would be kept on any other
+progress. So each hand-back records what the commit it was given made pass
+— its probes and its shown set cases — and a hand-back's commit measured
+failing any of them (a probe `fail`, a set case failing in a set measured
+on it; no verdict is no evidence) is rolled back like the round, its trade
+on record (`hand_back_traded`) and named as why (*A rollback says why*): a
+probe given back is its unmet item regressed, a set case given back a
+held-out case broken. Benched on a recorded group whose worker
+traded its probe back in 11 of 16 hand-backs, this rejected all 11.
 
 *A hand-back is the round's drive, open again.* Every result a verdict gives
 back is given the same way: the group's drive record is written again, with

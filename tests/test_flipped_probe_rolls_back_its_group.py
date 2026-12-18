@@ -63,6 +63,9 @@ def test_the_group_that_wrote_the_regression_is_rolled_back_and_redriven(
     assert "required item 0" not in p1
     assert '"test": "required item 0"' in p2 and flip["case_id"] in p2
     assert '"kind": "control_regression"' in p2
+    # ...and handed the flipped probe to run, in its self-check (#1336).
+    assert (f"Its probe `{flip['probe_saved']['file']}` is in your "
+            "self-check: keep it passing.") in p2
     # Its second attempt is kept, and what ships has both items met.
     g2 = rec["rounds"][1]["groups"][0]
     assert not g2.get("rolled_back") and "flip_regressed" not in g2
@@ -98,7 +101,15 @@ def test_with_no_round_left_the_regression_is_still_not_shipped(
     assert [u["item_index"] for u in gate["unmet_final"]] == [1]
     row0 = next(x for x in gate["items"] if x["item_index"] == 0)
     assert row0["verdict"] == "met"
-    assert [n["key"] for n in rec["pending_controls"]] == ["met-item-0"]
+    [note] = rec["pending_controls"]
+    assert note["key"] == "met-item-0"
+    # The flipped probe rides on the note, placed by the next group's
+    # self-check as a control (#1336).
+    (flip,) = g1["flip_regressed"]
+    assert note["item_index"] == 0
+    assert note["probe"]["file"] == flip["probe_saved"]["file"]
+    assert leerie._redrive_keep_probe_sets([note], [])[0][
+        "control_files"] == [flip["probe_saved"]["file"]]
 
 
 def test_a_probe_failing_on_the_groups_start_too_is_a_verdict_only(
