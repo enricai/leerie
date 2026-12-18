@@ -306,6 +306,31 @@ def test_which_check_an_axis_is(leerie, tmp_path, change, matched):
     assert leerie._axis_ci_check(st, INLINE_SAME, {}) is None
 
 
+GLOB_ARGV = ["python3", "build.py", "src/*.txt"]
+GLOB_CMD = "python3 build.py src/*.txt"
+
+
+@pytest.mark.parametrize("cmd, check_argv, matched", [
+    # The shell expands the glob; the check exec's the literal pattern (#1346).
+    (GLOB_CMD, GLOB_ARGV, False),
+    # Quoted, the shell hands the pattern itself: the same words.
+    ("python3 build.py 'src/*.txt'", GLOB_ARGV, True),
+    # Quoting the shell drops is another string of the same words.
+    ("python3 'build.py'", ["python3", "build.py"], False),
+    ("python3 build.py $X", ["python3", "build.py", "$X"], False),
+    ("python3 build.py && true", ["python3", "build.py", "&&", "true"], False),
+    # A leading assignment stays a word the match reads off (#870).
+    (INLINE_SAME, BUILD_CMD.split(), True),
+])
+def test_an_axis_is_a_check_only_as_the_words_the_shell_runs(
+        leerie, tmp_path, cmd, check_argv, matched):
+    rec = {**_check("build", check_argv, "build"), "selected": True,
+           "gate": "plain"}
+    st = _st(leerie, tmp_path, [rec], baseline_done=True)
+    got = leerie._axis_ci_check(st, cmd, {"APP_MODE": "ci-config"})
+    assert (got["id"] if got else None) == ("build" if matched else None)
+
+
 STRICT = ["python3", "build.py", "--strict"]
 
 
@@ -377,3 +402,86 @@ def test_before_the_baseline_only_a_check_the_baseline_selects_matches(
     st.data = {"ci_parity": {"discovery": {"checks": checks}}}
     got = leerie._axis_ci_check(st, INLINE_SAME, {"APP_MODE": "ci-config"})
     assert (got["id"] if got else None) == want
+
+
+# ---- a shell-expanded axis is not the exec'd check (#1346) -----------------
+
+# Green when every argument names a file: the shell's expansion passes, the
+# literal pattern exec'd does not.
+FILES_BUILD = """\
+import os, sys
+missing = [a for a in sys.argv[1:] if not os.path.exists(a)]
+print("missing: %s" % missing if missing else "built"); sys.exit(1 if missing else 0)
+"""
+# Green only when it is handed the pattern itself: exec'd passes, the shell's
+# expansion does not.
+PATTERN_BUILD = """\
+import sys
+ok = any("*" in a for a in sys.argv[1:])
+print("built" if ok else "no pattern"); sys.exit(0 if ok else 1)
+"""
+GLOB_WORKFLOW = """\
+name: ci
+on:
+  pull_request:
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 build.py src/*.txt
+        env:
+          APP_MODE: ci-config
+"""
+
+
+def _glob_setup(leerie, env, monkeypatch, build_py: str) -> str:
+    staging = env["staging"]
+    (staging / ".github" / "workflows" / "ci.yml").write_text(GLOB_WORKFLOW)
+    run_git_out(staging, "add", "-A")
+    run_git_out(staging, "commit", "-q", "-m", "glob step")
+    env["checks"][:] = [_check("build", GLOB_ARGV, "build")]
+    _blt(leerie, monkeypatch, GLOB_CMD)
+    _phase4(env)
+    (staging / "src").mkdir(exist_ok=True)
+    (staging / "src" / "a.txt").write_text("a\n")
+    (staging / "build.py").write_text(build_py)
+    run_git_out(staging, "add", "-A")
+    run_git_out(staging, "commit", "-q", "-m", "work")
+    return run_git_out(staging, "rev-parse", "HEAD").strip()
+
+
+def test_a_shell_axis_green_is_not_the_exec_checks_green(
+        leerie, env, monkeypatch):
+    """The axis's shell run is green, the check exec'd is red: the final pass
+    measures the check, never reads the axis's green as it."""
+    sha = _glob_setup(leerie, env, monkeypatch, FILES_BUILD)
+    st = env["st"]
+    res = _axes(leerie, env, GLOB_CMD, "final-post")["build"]
+    assert res["passed"] is True
+    held = st.data["ci_parity"].get("measured", {}).get(
+        _tree(env["staging"], sha), {}).get("results", {}).get("build")
+    assert not (held and held.get("by") == "final-post-build"), held
+    seen = _count_runs(leerie, monkeypatch)
+    _run(leerie._run_ci_parity_final(env["run_dir"], st, env["caps"]))
+    assert any(s.startswith("ci ") for s in seen), seen
+    final = st.data["ci_parity"]["final"]
+    assert "build" not in (final.get("read") or {}), final
+
+
+def test_an_exec_check_green_is_not_the_shell_axis_green(
+        leerie, env, monkeypatch):
+    """The check exec'd is green on the commit (an item's run of its argv),
+    the axis's shell run is red: the axis runs and is red, never reads the
+    check's green (a false green)."""
+    sha = _glob_setup(leerie, env, monkeypatch, PATTERN_BUILD)
+    st = env["st"]
+    v = _run(leerie._passing_command_verdict(
+        st, env["caps"], sha,
+        {"item": f"`{' '.join(GLOB_ARGV)}` succeeds",
+         "passing_command": "python3 build.py 'src/*.txt'"}))
+    assert v["met"] is True, v
+    seen = _count_runs(leerie, monkeypatch)
+    res = _axes(leerie, env, GLOB_CMD, "final-pre")["build"]
+    assert "ci_check" not in res, res
+    assert seen, "the axis read the exec'd check's green instead of running"
+    assert res["passed"] is False, res

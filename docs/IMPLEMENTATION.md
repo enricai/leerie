@@ -13340,9 +13340,12 @@ about to run; the commit the one record is read and written on):
   `asyncio.Lock` per (run directory, tree, key), one table per event loop
   (`_SETTLE_COMMAND_LOCKS`, a `WeakKeyDictionary` as `_CONFIRM_LOCKS`) —
   and the record is read inside it, so a settle that waited reads what the
-  one before it wrote. `_shell_free_words(command) -> list[str] | None`: the words of a
-  shell string when `shlex.join` of them is the string itself and
-  `_peel_env_prefix` reads no assignment off them, else None.
+  one before it wrote. `_shell_words(command) -> list[str] | None`: the words of a shell
+  string when `shlex.join` of them is the string itself (no glob, expansion,
+  quoting or operator of the shell's changes them; leading assignments stay
+  words), else None. `_shell_free_words(command) -> list[str] | None`:
+  `_shell_words(command)` when `_peel_env_prefix` reads no assignment off
+  them, else None.
 - Each argv's budget is `_measurement_budget(blt_durations[_duration_family(
   "verify", shlex.join(argv), env)], None, *_measurement_bounds(caps))`,
   never `worker_timeout_sec` (DESIGN §8 *A verify command that hits its time
@@ -15717,7 +15720,9 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   is that check, in the same record*) when `_axis_ci_check(st, cmd, ci_env)
   -> dict | None` returns the check: the one of `_ci_exit_checks(st)` that
   `_ci_check_running(recs, argv)` finds for
-  `_peel_env_prefix(shlex.split(cmd))`'s argv, the first whose `argv` equals
+  `_peel_env_prefix(_shell_words(cmd))`'s argv (None when
+  `_shell_words(cmd)` is None: the shell would run other words than the
+  check exec's, #1346), the first whose `argv` equals
   it, else the first whose `strict_argv` does, among those with `cwd`
   normalising to `.`, not
   `_ci_requires_db`, `_ci_check_env(rec)` (its `{name: value}`) equal to
