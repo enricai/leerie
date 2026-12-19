@@ -39,9 +39,11 @@ def _merge_check_run(repo: SyntheticRepo, breaks_it: bool) -> dict:
         cite.update({"line_start": 4, "line_end": 4})
         script["delivery_judge"] = [judged] * 12
     script["ci_checks"] = [{"excluded": [], "checks": [{
-        "id": "lint", "kind": "lint", "argv": _LINT.split(), "cwd": ".",
+        "id": "lint", "kind": "lint", "command": _LINT,
+        "argv": _LINT.split(), "shell": ["bash", "-e", "{0}"], "cwd": ".",
         "env": [], "prerequisites": [], "trigger": ["pull_request"],
         "path_filters": [], "requires": [], "strict_argv": [],
+        "strict_command": "",
         "source": {"file": ".github/workflows/ci.yml", "job": "lint",
                    "step": _LINT},
         "coverage": {"summary_path": "", "config_file": "", "thresholds": []},

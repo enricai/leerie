@@ -70,10 +70,11 @@ def test_surrogate_fixer(check_contract):
 
 @pytest.mark.covers("schema:ci_checks")
 def test_ci_checks(check_contract):
-    entry = {"id": "lint", "kind": "lint", "argv": ["make", "lint"],
+    entry = {"id": "lint", "kind": "lint", "command": "make lint",
+             "argv": ["make", "lint"], "shell": ["bash", "-e", "{0}"],
              "cwd": ".", "env": [], "prerequisites": [],
              "trigger": ["pull_request"], "path_filters": [], "requires": [],
-             "strict_argv": [], "notes": "",
+             "strict_argv": [], "strict_command": "", "notes": "",
              "source": {"file": "ci.yml", "job": "lint", "step": "lint"},
              "coverage": {"summary_path": "", "config_file": "",
                           "thresholds": []}}

@@ -10539,6 +10539,34 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   test; a key without the commit fails the first and new-commit tests; a key
   without the env, and a commit read that ignores untracked files, each
   fail the env/untracked test.
+- `tests/test_ci_check_runs_through_its_shell.py` (20 test functions, 21
+  tests;
+  DESIGN §9 *A check runs through the shell its file runs it with*; #1350):
+  the real baseline and final pass on `tests/test_axis_ci_env.py`'s harness
+  (real git, real child processes). A glob step (`python3 lint.py
+  src/*.txt`, `bash -e {0}`) is green at the base and a strict gate, unmet
+  on a final that removes its only match and met on one that adds one; a
+  prerequisite's glob reaches its generator, so its check is green there; a
+  shell naming no `{0}` runs nothing (`no_shell`, unmeasured). No argv is a
+  form of a shell-run check (`_ci_check_running`), and an item command the
+  shell reads as other words than an exec'd check's argv runs itself
+  (`_passing_command_verdict`). Provenance: a folded block matches only as
+  its one line, a literal block keeps its line breaks, a command the shell
+  reads as its words must be its argv while a shell-run one's argv is never
+  compared, an absent command and a prerequisite's folded copy are refused,
+  an unknown YAML tag is read, and a record without `command` is judged by
+  its words. A respelled strict form drops the old text, a twin gives its
+  strict text with its strict form, a strict text that adds a word no file
+  holds or drops a word of its command drops alone, a shell-run check and its words are two
+  run keys, and the task's forbidden commands read the whole text. On
+  `origin/main` 19 of the 21 fail (the record-without-`command` control and
+  the any-tag reading pass). Mutations, each turning its tests red: no shell
+  run (9), argv always compared (2), whitespace-blind text (3), matcher takes
+  shell-run checks (1), no any-tag constructor (9), strict text kept on a
+  respelling (3), item matched by `shlex.split` (1), a shell without `{0}`
+  runs the words (1), selection drops `command` (6), forbidden read on argv
+  only (1), a prerequisite run without its `command` (1), a strict text
+  unchecked (2).
 - `tests/test_ci_prereq_is_its_step.py` (6 test functions; DESIGN §9 *A
   prerequisite that is a recorded check's step is that step*; #893): the
   real baseline (`_capture_ci_parity_baseline`), final pass
