@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
+import importlib.metadata
 import re
 import subprocess
 import sys
@@ -94,10 +95,19 @@ def _is_test(path: Path) -> bool:
 
 
 def _declared_modules() -> set[str]:
-    """The module of each `name==version` line of `requirements.txt`."""
+    """The modules of each `name==version` line of `requirements.txt`: the
+    name itself, and every top-level module its installed distribution
+    provides, read from its metadata — a distribution's name need not be
+    its module's (`PyYAML` provides `yaml`)."""
     names = re.findall(r"^([A-Za-z0-9._-]+)==", (
         REPO_ROOT / "requirements.txt").read_text(), re.M)
-    return {re.sub(r"[-.]", "_", n).lower() for n in names}
+
+    def norm(n: str) -> str:
+        return re.sub(r"[-_.]+", "_", n).lower()
+    declared = {norm(n) for n in names}
+    return declared | {
+        m for m, dists in importlib.metadata.packages_distributions().items()
+        if any(norm(d) in declared for d in dists)}
 
 
 def _repo_modules(paths: list[Path]) -> set[str]:
@@ -320,9 +330,10 @@ def test_a_module_the_floor_lacks_is_found(source: str) -> None:
 
 
 def test_an_undeclared_package_is_found_and_a_declared_one_is_not() -> None:
-    tree = ast.parse("import yaml\nimport tomli\nimport tree_sitter\n")
+    tree = ast.parse("import numpy\nimport tomli\nimport tree_sitter\n"
+                     "import yaml\n")
     assert unprovided_imports(tree, set(FLOOR_STDLIB) | _declared_modules()
-                              ) == [(1, "yaml")]
+                              ) == [(1, "numpy")]
 
 
 @pytest.mark.parametrize("source", [

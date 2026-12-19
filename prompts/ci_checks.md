@@ -49,12 +49,36 @@ Each entry:
   threshold (a threshold in the runner config, a fail-under flag, or a
   following step that exits non-zero below a number). A coverage run that only
   reports is `"test"`.
+- `command`: the command exactly as the file writes it, copied character for
+  character from the step's `run:` text as YAML decodes it or from the hook's
+  line: the span that `argv` splits. Keep every quote, glob (`src/*.txt`),
+  variable, pipe (`|`), `&&`, redirection and backslash-newline continuation as
+  written, and any leading `VAR=value` assignments; leave out only a leading
+  `cd x &&` that you moved into `cwd`. Never re-quote, re-space, expand or
+  normalise it. A folded block (`>`) is one line: copy it as the folded text,
+  never with the file's line breaks. When the command is inside a control-flow
+  block (`if`, `for`, `while`, `case`), `command` is the whole block, from its
+  first line to its closing keyword (`fi`, `done`, `esac`), so a shell can run
+  it alone. The orchestrator checks that `command` appears in the cited file
+  and, when a shell reads it as exactly its words, that its words are `argv`; a
+  command a shell reads as more than its words (a glob, a variable, a quote, an
+  operator) is run through `shell`, as the CI system runs it.
 - `argv`: the command as an argument vector, exactly as the step runs it (after
   YAML block folding). Strip leading `VAR=value` environment assignments into
   `env`. Do not wrap in `bash -c`. If the step is a multi-line shell script with
   control flow, emit only the command(s) that can fail the job and put the rest
   in `notes`. Keep CI expression placeholders (`${{ ... }}`) verbatim — the
   orchestrator will not run a check that carries one, but it must see it.
+- `shell`: the argument vector the file's CI system runs this step's script
+  with, `{0}` standing for the script file. It is the shell the step declares
+  (`shell:`), else the job's default, else the workflow's default
+  (`defaults.run.shell`), else the default that CI system documents for the
+  job's runner (its operating system). A named shell is written as the
+  argument vector the system documents for that name, with its flags; a
+  custom shell (`shell: perl {0}`) is written as given. For a hook file, it is
+  the interpreter its first line names, followed by `{0}`; with no such line,
+  the shell that hook manager documents for running it. Do not guess: read the
+  file's keys, and use the system's documented values.
 - `cwd`: repo-relative working directory (a `working-directory:` key, or a
   leading `cd x &&`), `.` by default.
 - `env`: the literal non-secret environment values the step sets, as a list of
@@ -62,8 +86,9 @@ Each entry:
   `requires`.
 - `prerequisites`: commands the same job runs first that this check depends on
   (code generation, schema push, browser install, a dependency install in a
-  sub-directory) — each `{argv, cwd, root, rootless_argv, leaves,
-  uses_database}`. Omit the root dependency install. A CI runner has root
+  sub-directory) — each `{command, argv, shell, cwd, root, rootless_argv,
+  leaves, uses_database}`, `command` and `shell` given for its own step
+  exactly as for a check. Omit the root dependency install. A CI runner has root
   (passwordless `sudo`); the
   orchestrator runs commands without `sudo`, so a command cannot install
   operating-system packages — those come from its image. `root` says what of
@@ -117,10 +142,13 @@ Each entry:
   some of its diagnostics by default (it stops after a number of them), also
   add its documented flag that makes it print every one — with the value its
   documentation gives for "no limit": for some tools `0` means "print none".
+- `strict_command`: the strict form written as a command in the same style as
+  `command` (the plain command with the strict flag added where the strict
+  form adds it), or `""` when there is no strict form.
 - `source`: `{file, job, step}` — the repo-relative path of the CI file or
   hook that runs the command (never a manifest that resolves it) and the job
-  and step names. The orchestrator checks that every `argv`,
-  prerequisite and `env` token appears in that file.
+  and step names. The orchestrator checks that every `command` and `env`
+  token appears in that file.
 - `coverage`: for a `"coverage"` check, `{summary_path, config_file,
   thresholds}` — `summary_path` the JSON summary the run writes (the
   json-summary reporter's file, relative to `cwd`), `config_file` the

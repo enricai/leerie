@@ -72,10 +72,11 @@ def _with_merge_check(tmp_path, ci_command: str):
         "item_index": 0, "verifiability": "in_tree",
         "reason": "arithmetic"}]}] * 6
     script["ci_checks"] = [{"excluded": [], "checks": [{
-        "id": "ci-lint", "kind": "lint", "argv": ci_command.split(),
+        "id": "ci-lint", "kind": "lint", "command": ci_command,
+        "argv": ci_command.split(), "shell": ["bash", "-e", "{0}"],
         "cwd": ".", "env": [], "prerequisites": [],
         "trigger": ["pull_request"], "path_filters": [], "requires": [],
-        "strict_argv": [], "notes": "",
+        "strict_argv": [], "strict_command": "", "notes": "",
         "source": {"file": ".github/workflows/ci.yml", "job": "lint",
                    "step": ""},
         "coverage": {"summary_path": "", "config_file": "",

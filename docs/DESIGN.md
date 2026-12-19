@@ -28936,7 +28936,10 @@ axis as for an item; an item's `passing_command` must also set no variable
 itself (`_shell_free_words`), since its record is keyed by its words alone,
 while an axis's assignments are read against the check's environment above.
 Otherwise the shell gives it a meaning its words alone do not have, and it
-keeps its own memo. A settle
+keeps its own memo. The same holds from the check's side: a check whose
+command the shell reads as more than its words runs through its shell, so
+no argv is a form of it (§9 *A check runs through the shell its file runs
+it with*). A settle
 by execution runs an argv that is a check as the check's job does: the
 check's prerequisites go first, in the same put-back as the command. It
 takes a green result that left the tracked tree unchanged, because a
@@ -35513,7 +35516,8 @@ on the final tree:
 1. *Discovery is a worker; trust is code.* A read-only judgment worker,
    `ci_checks`, reads the CI configuration (workflows, CI files, blocking git
    hooks, and the manifests that resolve what a step calls) and emits typed
-   checks: `kind`, the `argv` exactly as the step runs it, `cwd`, literal
+   checks: `kind`, the `command` text the step's shell runs and the
+   `shell` it runs it with, the `argv` exactly as the step runs it, `cwd`, literal
    `env`, prerequisites, `trigger`s, `requires` (external resources), a
    `strict_argv` (the warnings-as-errors form) and, for a coverage check,
    its typed thresholds. It runs only when such a file exists. Each entry
@@ -35521,9 +35525,11 @@ on the final tree:
    stays the script call, and a hook and a CI step are two entries even
    when they run the same command (*A check is the command its file
    runs*, below). Code then
-   checks **provenance**: every argv token, prerequisite token and env value
-   must appear verbatim (whitespace-collapsed) in the CI file the check
-   cites; a strict form's non-flag tokens must appear in that file or a
+   checks **provenance**: a check's and each prerequisite's `command` must
+   appear in the CI file the check cites, and its words be its `argv` when
+   the shell reads it as exactly its words (*A check runs through the shell
+   its file runs it with*, below); every env value must appear verbatim
+   (whitespace-collapsed) there; a strict form's non-flag tokens must appear in that file or a
    manifest beside it; a coverage threshold's glob, metric and minimum must
    appear in the config file it cites. A check that fails provenance, or
    still carries a CI expression placeholder, never runs. A strict form
@@ -36085,6 +36091,54 @@ went missing. Checks selected per sample, before → after: navegando 5–6 →
 environment), funeralworks 9–11 → 11 (the hook's own `pnpm run
 typecheck`), barnacle 5–6 → 5 and api 4 → 4 (identical hook and workflow
 commands merged by code).
+
+**A check runs through the shell its file runs it with.** *Decided from
+#1350.* **Root cause.** A step's `run:` text is a shell script, and its CI
+system hands it to a shell. Discovery recorded only the words the worker
+split it into (`argv`), and leerie exec'd them. Where the shell reads the
+text as other words — a glob, an expansion, a quote the words alone do not
+carry, an operator — leerie ran another command than CI. leerie's own
+`shellcheck -x scripts/*.sh scripts/remote/*.sh` was exec'd with the
+literal patterns and exited 2 at every commit, so in 75 of 75 recorded
+runs it never gated (58 blind diagnostic ratchets, 15 red at the baseline,
+2 read from another command's result). Through `bash -e {0}`, the shell its
+CI job prints, all 29 bases were green, and one final (`347a823c9`) was
+red; GitHub's own run of that check on that commit failed, and leerie
+shipped it. It is the run side of the class #975 and #1346 closed on the
+record side (§8 *An axis whose command is a gate's command is that check,
+in the same record*): a shell string is one run with an exec'd argv only
+when the shell reads it as exactly its words. **Invariant.** A check
+carries its `command`, the text its file's shell runs, and the `shell` its
+file's CI system runs that text with (`{0}` for the script). A command the
+shell reads as exactly its words (`_shell_words`) is exec'd as its words,
+which are its `argv` — one run either way. Any other command runs as its
+CI system runs it: written to a script in the tree's private temp
+directory, which the shell is given as `{0}`, inside the command's own
+grant; its `argv` is never run and never compared, and no argv is a form
+of it, so no axis, item command or other runner's result is filed under it
+or read as it (§8 *One record per check and tree*). A shell named without
+`{0}` runs nothing (`skipped: no_shell`), never the words. **Who decides
+what.** Which shell is the worker's to read from the file (a step's
+`shell:`, a job's or the workflow's `defaults.run.shell`, else the shell
+its CI system documents for the job's runner; for a hook, the interpreter
+its first line names): code holds no table of CI systems or shells. Code
+checks the command's provenance mechanically: it appears in one string
+value of the cited file as decoded (a YAML file through a YAML decoder,
+any other file as its text), compared line by line with runs of blanks
+collapsed and its line breaks kept — so a folded block (`>`), whose line
+breaks are no line breaks of the script, is matched only as the one line
+the shell reads; and, when the shell reads it as exactly its words, those
+words after their leading assignments are its `argv`. A strict form's
+text (`strict_command`) is the command with flags added: it keeps every
+word of the command that is no flag, in order, and each word it adds that
+is no flag appears in the file or a manifest, as a strict argv's words
+must; a respelled strict form has no text and runs as its words. Measured on the 61
+kept draws of the worker's bench (656 checks, 6 repositories): of the 610
+checks today's provenance kept, 605 are kept; the 5 refused are one folded
+`xcodebuild` step given with the file's line breaks, which bash would run as
+four commands; of the 74 strict forms kept, none is dropped by the rule on
+its text. A record from before the field has no `command` and is
+exec'd and judged as before.
 
 **A prerequisite that is a recorded check's step is that step.** *Built
 2026-12-08 (#893).* **Root cause.** A check's prerequisites are commands

@@ -4684,7 +4684,7 @@ SCHEMAS: dict[str, dict] = {
     },
     "ci_checks": {
         # The repository's own merge checks (DESIGN §9 *The repository's own
-        # merge checks run too*). Typed only: code checks every argv token's
+        # merge checks run too*). Typed only: code checks every command's
         # provenance against the cited file (`_ci_check_problems`), selects
         # by trigger and requires (`_ci_select`), and decides by execution
         # which checks gate. Benched as bench n6 `draft/schema.json`, with
@@ -4698,15 +4698,22 @@ SCHEMAS: dict[str, dict] = {
         "properties": {
             "checks": {"type": "array", "items": {
                 "type": "object", "additionalProperties": False,
-                "required": ["id", "kind", "argv", "cwd", "env",
+                "required": ["id", "kind", "command", "argv", "shell",
+                             "cwd", "env",
                              "prerequisites", "trigger", "path_filters",
-                             "requires", "strict_argv", "source",
-                             "coverage", "notes"],
+                             "requires", "strict_argv", "strict_command",
+                             "source", "coverage", "notes"],
                 "properties": {
                     "id": {"type": "string"},
                     "kind": {"type": "string", "enum": list(CI_CHECK_KINDS)},
+                    # The text its file's shell runs, and that shell's argv
+                    # (`{0}`: the script); a command the shell reads as more
+                    # than its words runs through it (DESIGN §9 *A check
+                    # runs through the shell its file runs it with*).
+                    "command": {"type": "string"},
                     "argv": {"type": "array", "items": {"type": "string"},
                              "minItems": 1},
+                    "shell": {"type": "array", "items": {"type": "string"}},
                     "cwd": {"type": "string"},
                     "env": {"type": "array", "items": {
                         "type": "object", "additionalProperties": False,
@@ -4715,11 +4722,14 @@ SCHEMAS: dict[str, dict] = {
                                        "value": {"type": "string"}}}},
                     "prerequisites": {"type": "array", "items": {
                         "type": "object", "additionalProperties": False,
-                        "required": ["argv", "cwd", "root",
-                                     "rootless_argv", "leaves",
+                        "required": ["command", "argv", "shell", "cwd",
+                                     "root", "rootless_argv", "leaves",
                                      "uses_database"],
-                        "properties": {"argv": {"type": "array", "items":
+                        "properties": {"command": {"type": "string"},
+                                       "argv": {"type": "array", "items":
                                                 {"type": "string"}},
+                                       "shell": {"type": "array", "items":
+                                                 {"type": "string"}},
                                        "cwd": {"type": "string"},
                                        "root": {"type": "string", "enum":
                                                 list(CI_PREREQ_ROOT)},
@@ -4740,6 +4750,7 @@ SCHEMAS: dict[str, dict] = {
                         "type": "string", "enum": list(CI_REQUIRES)}},
                     "strict_argv": {"type": "array",
                                     "items": {"type": "string"}},
+                    "strict_command": {"type": "string"},
                     "source": {
                         "type": "object", "additionalProperties": False,
                         "required": ["file", "job", "step"],
@@ -68082,6 +68093,114 @@ def _ci_flat(text: str) -> str:
     return " ".join(text.split())
 
 
+def _ci_command_text(text: str) -> str:
+    """`text` as a command is compared with its file (DESIGN §9 *A check
+    runs through the shell its file runs it with*): per line, runs of
+    blanks collapsed to one space and the line's ends stripped; its line
+    breaks kept, since a shell reads each line as a command of its own.
+    Mechanical: a command string, a file's text."""
+    return "\n".join(" ".join(line.split()) for line in text.split("\n"))
+
+
+def _ci_command_texts(tree: Path, src: Path) -> list[str] | None:
+    """The texts a command of CI file `src` (beneath `tree`) is found in,
+    each `_ci_command_text`: every string value of a YAML file as decoded
+    (a folded block is one line, as its shell reads it; any tag is built as
+    its plain node), else the file's text; None when it cannot be read or a
+    YAML file does not parse. Mechanical: a file's own format."""
+    try:
+        raw = _read_text_beneath(tree, src, limit=READ_LIMIT_CONFIG)
+    except OSError:
+        return None
+    if src.suffix not in (".yml", ".yaml"):
+        return [_ci_command_text(raw)]
+    import yaml  # noqa: PLC0415 — a pinned dependency (IMPLEMENTATION §0)
+
+    class _Loader(yaml.SafeLoader):
+        pass
+
+    def _plain(loader: yaml.SafeLoader, _suffix: str, node: yaml.Node
+               ) -> object:
+        if isinstance(node, yaml.ScalarNode):
+            return loader.construct_scalar(node)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        return loader.construct_mapping(node, deep=True)
+
+    _Loader.add_multi_constructor("", _plain)
+    try:
+        todo = [yaml.load(raw, Loader=_Loader)]  # noqa: S506 — a SafeLoader
+    except (yaml.YAMLError, TypeError):
+        return None
+    out: list[str] = []
+    while todo:
+        x = todo.pop()
+        if isinstance(x, str):
+            out.append(_ci_command_text(x))
+        elif isinstance(x, dict):
+            todo.extend(x.values())
+        elif isinstance(x, list):
+            todo.extend(x)
+    return out
+
+
+def _ci_shell_run(rec: dict) -> bool:
+    """True when check (or prerequisite) record `rec` runs through the shell
+    its file runs it with (DESIGN §9 *A check runs through the shell its
+    file runs it with*): its `command` is one the shell reads as more than
+    its words (`_shell_words` is None). Its argv is then never what runs,
+    so no argv is a form of it (`_ci_check_running`). A record from before
+    the field has no `command` and runs its words. Mechanical."""
+    cmd = rec.get("command")
+    return isinstance(cmd, str) and bool(cmd.strip()) and \
+        _shell_words(cmd) is None
+
+
+def _ci_form(rec: dict) -> list:
+    """What record `rec` runs, as one comparable value: its `command` and
+    `shell` when it runs through its shell (`_ci_shell_run`), else its
+    argv's words."""
+    if _ci_shell_run(rec):
+        return [rec["command"], [str(w) for w in rec.get("shell") or []]]
+    return [str(a) for a in rec.get("argv") or []]
+
+
+def _ci_set_strict(rec: dict, argv: list[str] | None,
+                   command: str | None = None) -> None:
+    """Give check `rec` the strict form `argv` (None: none), with the text
+    its shell runs for it, `command`. A form another worker respelled has
+    none, and runs as its words: the old text is never left beside an argv
+    it is not the text of."""
+    rec["strict_argv"] = argv
+    rec["strict_command"] = command
+
+
+def _ci_shell_argv(rec: dict, argv: list[str], script: Path
+                   ) -> tuple[list[str], str] | None:
+    """How form `argv` of shell-run record `rec` (`_ci_shell_run`) runs, as
+    its CI system runs it: the text of that form (`command` for its
+    `argv`, `strict_command` for its `strict_argv`) written to `script`,
+    and `rec`'s `shell` with every `{0}` the script's path; with that text.
+    None when `argv` is neither form or the form has no text, which then
+    runs as its words; `([], text)` when the shell names no `{0}`, which
+    runs nothing."""
+    words = [str(a) for a in argv]
+    for form, key in (("argv", "command"), ("strict_argv", "strict_command")):
+        if words and words == [str(a) for a in rec.get(form) or []]:
+            text = rec.get(key)
+            if not isinstance(text, str) or not text.strip():
+                return None
+            shell = [str(w) for w in rec.get("shell") or []]
+            if not any("{0}" in w for w in shell):
+                return [], text
+            # Beneath the directory, never through a link a command it
+            # grants left there.
+            _write_beneath(script.parent, script, (text + "\n").encode(),
+                           mode=0o600, make=False)
+            return [w.replace("{0}", str(script)) for w in shell], text
+    return None
+
+
 def _ci_safe_rel(tree: Path, rel: str) -> Path | None:
     """`tree/rel` when `rel` is a relative path staying inside `tree`,
     lexically: it is read beneath `tree` (`_read_beneath`), which refuses a
@@ -68140,10 +68259,52 @@ def _ci_prereq_argv(pre: dict) -> list[str] | None:
     return [str(a) for a in (pre.get("argv") or [])] or None
 
 
+def _ci_prereq_rec(pre: dict) -> dict:
+    """What CI prerequisite `pre` runs, as a record `_ci_form` and `_ci_run`
+    read: its argv (`_ci_prereq_argv`), with its `command` and `shell` when
+    that argv is its own step's — a rootless form is words leerie took
+    from it, run as its words."""
+    argv = _ci_prereq_argv(pre)
+    own = argv is not None and argv == [str(a) for a in pre.get("argv") or []]
+    return {"argv": argv, **({k: pre[k] for k in ("command", "shell")
+                              if k in pre} if own else {})}
+
+
+def _ci_command_problems(rec: dict, texts: list[str] | None, name: str,
+                         what: str = "") -> list[str]:
+    """The provenance of check or prerequisite `rec`'s `command` (DESIGN §9
+    *A check runs through the shell its file runs it with*): non-empty, no
+    CI placeholder, found in one of `texts` (`_ci_command_texts` of file
+    `name`) as `_ci_command_text` reads it, and — when the shell reads it
+    as exactly its words (`_shell_words`) — those words, after their
+    leading assignments, are its `argv`. A command the shell reads as more
+    than its words runs through its shell; its argv is never run, so never
+    compared. [] for a record without the field. Mechanical."""
+    if "command" not in rec:
+        return []
+    cmd = rec.get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        return [f"{what}command is empty"]
+    probs: list[str] = []
+    if _CI_PLACEHOLDER in cmd:
+        probs.append(f"{what}command {cmd!r} is an unresolved CI "
+                     "placeholder")
+    text = _ci_command_text(cmd).strip("\n")
+    if not any(text in t for t in texts or []):
+        probs.append(f"{what}command {cmd!r} does not appear in {name}")
+    words = _shell_words(cmd)
+    if words is not None and _peel_env_prefix(words)[1] != [
+            str(a) for a in rec.get("argv") or []]:
+        probs.append(f"{what}command {cmd!r} is not its argv's words")
+    return probs
+
+
 def _ci_check_problems(check: dict, tree: Path) -> list[str]:
     """Provenance and shape of the check itself, checked in code (DESIGN
-    §9): every argv, prerequisite and env token must appear verbatim
-    (whitespace-collapsed) in the CI file the check cites; a coverage
+    §9): its and each prerequisite's command must appear in the CI file the
+    check cites (`_ci_command_problems`; a record from before the field:
+    every argv and prerequisite token, whitespace-collapsed), and every env
+    token verbatim (whitespace-collapsed); a coverage
     threshold's glob, metric and minimum in the config file it cites. Empty
     list = the check may run. Its optional strict form is judged apart
     (`_ci_strict_problems`): a strict form that fails drops alone and never
@@ -68163,9 +68324,19 @@ def _ci_check_problems(check: dict, tree: Path) -> list[str]:
     argv = [str(a) for a in (check.get("argv") or [])]
     if not argv:
         probs.append("empty argv")
-    tokens = list(argv)
+    texts = (_ci_command_texts(tree, src)
+             if any("command" in r for r in [
+                 check, *(check.get("prerequisites") or [])]) else None)
+    # A record from before `command` is judged by its words (DESIGN §9 *A
+    # check runs through the shell its file runs it with*).
+    tokens = [] if "command" in check else list(argv)
+    probs += _ci_command_problems(check, texts, src.name)
     for pre in check.get("prerequisites") or []:
-        tokens += [str(a) for a in (pre.get("argv") or [])]
+        if "command" in pre:
+            probs += _ci_command_problems(pre, texts, src.name,
+                                          "prerequisite ")
+        else:
+            tokens += [str(a) for a in (pre.get("argv") or [])]
         if _ci_safe_rel(tree, pre.get("cwd") or ".") is None:
             probs.append(f"prerequisite cwd {pre.get('cwd')!r} escapes the "
                          "repo")
@@ -68214,8 +68385,11 @@ def _ci_strict_problems(check: dict, tree: Path) -> list[str]:
     """Provenance of a check's optional strict form (DESIGN §9): every
     non-flag `strict_argv` token must appear (whitespace-collapsed) in the
     CI file the check cites or a `CI_STRICT_MANIFESTS` file in its cwd or
-    at the root. Empty list = the strict form may run. A failure here drops
-    the strict form only; the plain check is `_ci_check_problems`'."""
+    at the root, and so must every non-flag word of a `strict_command`,
+    which keeps every non-flag word of its `command` in order
+    (`_ci_keeps_words`). Empty list = the strict form may run. A failure
+    here drops the strict form only; the plain check is
+    `_ci_check_problems`'."""
     strict = [str(a) for a in (check.get("strict_argv") or [])]
     if not strict:
         return []
@@ -68234,6 +68408,21 @@ def _ci_strict_problems(check: dict, tree: Path) -> list[str]:
                 texts.append(_ci_flat(_read_text_beneath(
                     tree, base / m, limit=READ_LIMIT_CONFIG)))
     probs: list[str] = []
+    scmd = check.get("strict_command")
+    if isinstance(scmd, str) and scmd.strip():
+        # The text a shell-run strict form runs (DESIGN §9 *A check runs
+        # through the shell its file runs it with*): its command with only
+        # flags added, each other word from the file or a manifest.
+        try:
+            swords = shlex.split(scmd)
+            keep = _ci_keeps_words(shlex.split(str(check.get("command")
+                                                   or "")), swords)
+        except ValueError:
+            return [f"strict command {scmd!r} does not split into words"]
+        if not keep:
+            probs.append(f"strict command {scmd!r} drops a word of its "
+                         "command; only flags may be added")
+        strict = strict + swords
     for t in strict:
         ft = _ci_flat(t)
         if ft and not t.startswith("-") and not any(ft in x for x in texts):
@@ -68251,13 +68440,14 @@ def _ci_run_key(check: dict) -> str:
     form when it has none (`_ci_select`). Mechanical (typed fields)."""
     return json.dumps([
         check.get("kind"),
-        [str(a) for a in (check.get("argv") or [])],
+        _ci_form(check),
         os.path.normpath((check.get("cwd") or ".").strip() or "."),
         sorted((str(e.get("name") or ""), str(e.get("value") or ""))
                for e in (check.get("env") or [])),
-        [[argv, os.path.normpath((p.get("cwd") or ".").strip() or ".")]
+        [[_ci_form(_ci_prereq_rec(p)),
+          os.path.normpath((p.get("cwd") or ".").strip() or ".")]
          for p in (check.get("prerequisites") or [])
-         if (argv := _ci_prereq_argv(p)) is not None],
+         if _ci_prereq_argv(p) is not None],
         # Of `requires`, only a database changes what runs (`_ci_run` wraps
         # the check in one); `network` is a fact, not a different command.
         _ci_requires_db(check),
@@ -68269,8 +68459,9 @@ def _ci_select(checks: list[dict], tree: Path,
                forbidden: list[str | dict] | tuple = ()) -> list[dict]:
     """One record per discovered check, with `selected` and, when not, the
     typed `reason`: `left_to_test_axis`, `not_merge_gating`,
-    `external_resource`, `db_reset` (its argv pushes to or resets a
-    database — `_ci_runs_db_reset`), `forbidden_by_task` (its argv runs a
+    `external_resource`, `db_reset` (what it runs — its argv, or a
+    shell-run check's text — pushes to or resets a database —
+    `_ci_runs_db_reset`), `forbidden_by_task` (what it runs runs a
     command the task forbids — never run, so never judged), `provenance`
     (with `problems`), `duplicate` (with `duplicate_of`: it runs exactly
     what an earlier selected check runs — `_ci_run_key`; the worker lists
@@ -68282,8 +68473,13 @@ def _ci_select(checks: list[dict], tree: Path,
     plain argv — a strict form never takes the plain check down with it."""
     forbidden = list(forbidden)
 
-    def _hit(argv: object) -> str | None:
-        if not forbidden or not isinstance(argv, list) or not argv:
+    def _hit(argv: object, command: object = None) -> str | None:
+        # A form its shell runs is its text, not its words.
+        if not forbidden:
+            return None
+        if _ci_shell_run({"command": command}):
+            return _forbidden_command_hit(str(command), forbidden)
+        if not isinstance(argv, list) or not argv:
             return None
         return _forbidden_command_hit(shlex.join(str(a) for a in argv),
                                       forbidden)
@@ -68295,6 +68491,11 @@ def _ci_select(checks: list[dict], tree: Path,
         rec = {k: c.get(k) for k in (
             "kind", "argv", "cwd", "env", "prerequisites", "trigger",
             "requires", "strict_argv", "source", "coverage")}
+        # The text its shell runs and that shell, when discovery gave them
+        # (DESIGN §9 *A check runs through the shell its file runs it
+        # with*); a record from before the fields has neither.
+        rec.update({k: c[k] for k in ("command", "shell", "strict_command")
+                    if k in c})
         cid = _CGROUP_NAME_UNSAFE_RE.sub("_", str(c.get("id") or f"check{i}"))
         while cid in seen:
             cid += "_"
@@ -68307,15 +68508,17 @@ def _ci_select(checks: list[dict], tree: Path,
             rec["reason"] = "not_merge_gating"
         elif set(c.get("requires") or []) & CI_EXTERNAL_REQUIRES:
             rec["reason"] = "external_resource"
-        elif _ci_runs_db_reset(c.get("argv"), reset_pats):
+        elif _ci_runs_db_reset([c["command"]] if _ci_shell_run(c)
+                               else c.get("argv"), reset_pats):
             rec["reason"] = "db_reset"
-        elif _hit(c.get("argv")):
+        elif _hit(c.get("argv"), c.get("command")):
             rec["reason"] = "forbidden_by_task"
-            rec["forbidden"] = _hit(c.get("argv"))
+            rec["forbidden"] = _hit(c.get("argv"), c.get("command"))
         else:
-            if _hit(rec.get("strict_argv")):
-                rec["strict_forbidden"] = _hit(rec["strict_argv"])
-                rec["strict_argv"] = None
+            if _hit(rec.get("strict_argv"), rec.get("strict_command")):
+                rec["strict_forbidden"] = _hit(rec["strict_argv"],
+                                               rec.get("strict_command"))
+                _ci_set_strict(rec, None)
             probs = _ci_check_problems(c, tree)
             if probs:
                 rec["reason"] = "provenance"
@@ -68325,14 +68528,15 @@ def _ci_select(checks: list[dict], tree: Path,
                 sprobs = _ci_strict_problems(rec, tree)
                 if sprobs:
                     rec["strict_problems"] = sprobs[:10]
-                    rec["strict_argv"] = None
+                    _ci_set_strict(rec, None)
                 key = _ci_run_key(rec)
                 if key in runs:
                     kept = runs[key]
                     rec.update({"selected": False, "reason": "duplicate",
                                 "duplicate_of": kept["id"]})
                     if rec.get("strict_argv") and not kept.get("strict_argv"):
-                        kept["strict_argv"] = rec["strict_argv"]
+                        _ci_set_strict(kept, rec["strict_argv"],
+                                       rec.get("strict_command"))
                         kept["strict_from"] = cid
                 else:
                     runs[key] = rec
@@ -68445,9 +68649,12 @@ def _ci_exit_checks(st: "State") -> list[dict]:
 
 def _ci_check_running(recs: list[dict], argv: list[str]) -> dict | None:
     """The check of `recs` that `argv` is a form of: the first whose plain
-    argv it is, which its CI job runs, else the first whose strict one."""
+    argv it is, which its CI job runs, else the first whose strict one;
+    never one its shell runs (`_ci_shell_run`), whose argv is not what runs
+    (DESIGN §9 *A check runs through the shell its file runs it with*)."""
     return next((r for form in ("argv", "strict_argv") for r in recs
-                 if argv and [str(a) for a in r.get(form) or []] == argv),
+                 if argv and not _ci_shell_run(r)
+                 and [str(a) for a in r.get(form) or []] == argv),
                 None)
 
 
@@ -68841,7 +69048,10 @@ def _ci_requires_db(rec: dict) -> bool:
 async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                   st: "State", caps: dict, label: str,
                   kind: str = MEASURE_KIND) -> dict:
-    """Run one check argv in `tree` — exec'd directly, spawn-held in a broker
+    """Run one check argv in `tree` — exec'd directly, or, a form of a
+    check its file's shell runs (`_ci_shell_run`), through that shell
+    (`_ci_shell_argv`; `skipped: no_shell` when it names no `{0}`) —
+    spawn-held in a broker
     cgroup at the worker caps, holding a host build slot (DESIGN §6). Its
     whole output lands in a log file of its own (read back for the
     diagnostic ratchet). Returns `{rc, passed, timed_out, dirty, log}`; a
@@ -68862,9 +69072,26 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                     or DEFAULT_CAPS["worker_timeout_sec"])
     out = {"rc": None, "passed": False, "timed_out": False, "dirty": False,
            "log": str(log_path), "killed": None}
+    grants = await _off_loop(_measurement_grants, st, tree, kind)
+    # A form its file's shell runs runs through that shell, its text a
+    # script in the tree's private temp directory, which the grant names
+    # (DESIGN §9 *A check runs through the shell its file runs it with*).
+    source = None
+    if isinstance(argv, list) and _ci_shell_run(rec):
+        tmp = Path(dict(grants.env)["TMPDIR"])
+        shelled = await _off_loop(_ci_shell_argv, rec, argv,
+                                  tmp / f"ci-{label}.sh")
+        if shelled is not None:
+            argv, source = shelled
+            if not argv:
+                log(f"  ci parity: {label} not run — its shell "
+                    f"{rec.get('shell')!r} names no script ({{0}})")
+                out["skipped"] = "no_shell"
+                return out
     text = (argv if isinstance(argv, str)
-            else shlex.join(str(a) for a in argv))
-    if _ci_runs_db_reset([argv] if isinstance(argv, str) else argv,
+            else source or shlex.join(str(a) for a in argv))
+    if _ci_runs_db_reset([text] if source or isinstance(argv, str)
+                         else argv,
                          await _off_loop(_db_reset_rule_patterns,
                                          st.repo_root)):
         log(f"  ci parity: {label} not run — it pushes to or resets a "
@@ -68872,7 +69099,8 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
         out["skipped"] = "db_reset"
         return out
     try:
-        argv = _blt_shell_argv(argv, _forbidden_specs(st.data))
+        argv = _blt_shell_argv(argv, _forbidden_specs(st.data),
+                               source=source)
     except ForbiddenByTask as e:
         # Never run, and no verdict (DESIGN §9 *A command the task
         # forbids*): `_ci_select` already unselects such a check, so this
@@ -68881,8 +69109,9 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
         out["skipped"] = "forbidden_by_task"
         return out
     # The check's own words name its peak, before a database wrapper whose
-    # name is this run's label.
-    key = shlex.join(argv)
+    # name is this run's label; a shell-run form's text, not its script's
+    # path, which is the tree's.
+    key = source or shlex.join(argv)
     if _ci_requires_db(rec):
         # Its own throwaway database, inside its own confinement: the
         # wrapper exports DATABASE_URL over the check's own env, whose
@@ -68893,8 +69122,7 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
         async with _build_class_slot(st, label=f"ci {label}", cmd=key):
             with _command_purpose("ci_parity"):
                 run = await _run_contained(
-                    argv, grants=await _off_loop(_measurement_grants,
-                                                 st, tree, kind),
+                    argv, grants=grants,
                     cwd=str(cwd), name=f"ci-{label}", run_id=st.run_id,
                     memory_max_bytes=int(caps.get("worker_memory_max_bytes") or 0),
                     pids_max=int(caps.get("worker_pids_max") or 0),
@@ -69028,7 +69256,8 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
     hit = _forbidden_command_hit(shlex.join(new), _forbidden_specs(st.data))
     if hit:
         return [], [f"forbidden by the task ({hit})"]
-    probs = _ci_strict_problems({**rec, "strict_argv": new}, tree)
+    probs = _ci_strict_problems({**rec, "strict_argv": new,
+                                "strict_command": None}, tree)
     if probs:
         return [], probs[:10]
     return new, []
@@ -69148,7 +69377,7 @@ async def _ci_whole_strict(st: "State", caps: dict, models: dict[str, str],
         if not refused:
             log(f"  ci parity: {rec['id']}: {shlex.join(new)[:200]} reads "
                 "every diagnostic; it is the strict form")
-            rec["strict_argv"] = new
+            _ci_set_strict(rec, new)
             return nrun, None
     return srun, f"gave no whole reading: {why}"
 
@@ -69169,7 +69398,8 @@ def _ci_proposal_problems(st: "State", rec: dict, new: list[str],
         return [f"forbidden by the task ({hit})"]
     if not _ci_keeps_words(old, new):
         return ["it drops a word of the command; only flags may change"]
-    return _ci_strict_problems({**rec, "strict_argv": new}, tree)[:10]
+    return _ci_strict_problems({**rec, "strict_argv": new,
+                                "strict_command": None}, tree)[:10]
 
 
 def _ci_prereq_step(rec: dict, pre: dict, recs: list[dict],
@@ -69181,9 +69411,10 @@ def _ci_prereq_step(rec: dict, pre: dict, recs: list[dict],
     step is that step*). Typed fields, compared literally; None when none."""
     src = rec.get("source") or {}
     file, job = src.get("file"), src.get("job")
-    argv = _ci_prereq_argv(pre)
-    if not file or not job or not argv:
+    runs = _ci_prereq_rec(pre)
+    if not file or not job or not runs["argv"]:
         return None
+    form = _ci_form(runs)
     cwd = os.path.normpath((pre.get("cwd") or ".").strip() or ".")
     for c in [*recs, *recorded]:
         if not isinstance(c, dict) or c is rec:
@@ -69192,7 +69423,7 @@ def _ci_prereq_step(rec: dict, pre: dict, recs: list[dict],
         if (csrc.get("file") == file and csrc.get("job") == job
                 and os.path.normpath((c.get("cwd") or ".").strip() or ".")
                 == cwd
-                and [str(a) for a in (c.get("argv") or [])] == argv):
+                and _ci_form(c) == form):
             return c
     return None
 
@@ -69274,11 +69505,15 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
                 # It connects to no database: its dependent's is not its
                 # (DESIGN §9 *A prerequisite's setup is what outlives it*).
                 requires = [r for r in requires or [] if r != "database"]
-            as_rec = {"cwd": pre.get("cwd") or ".",
+            # It runs as its step's file runs it (DESIGN §9 *A check runs
+            # through the shell its file runs it with*).
+            as_rec = {**_ci_prereq_rec(pre), "cwd": pre.get("cwd") or ".",
                       "env": (step if step is not None else rec).get("env"),
                       "requires": requires}
             key = json.dumps([pre.get("cwd") or ".", pre.get("argv") or [],
-                              _ci_requires_db(as_rec)])
+                              _ci_requires_db(as_rec),
+                              *([_ci_form(as_rec)] if _ci_shell_run(as_rec)
+                                else [])])
             if key in done or key in ran:
                 continue
             done.add(key)
@@ -70003,7 +70238,7 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                             log(f"  ci parity: {r['id']}: its strict form "
                                 f"could not launch ({unmeasured}); running "
                                 f"the respelling {shlex.join(new)[:200]}")
-                            r["strict_argv"] = new
+                            _ci_set_strict(r, new)
                             srun = await _ci_run(
                                 new, tree=wt, rec=r, st=st, caps=caps,
                                 label=f"base-{r['id']}-strict-2")
@@ -74392,10 +74627,14 @@ async def _passing_command_verdict(st: "State", caps: dict, sha: str,
         words = shlex.split(command)
     except ValueError:
         words = None
+    # A check only when the shell reads the command as exactly its words
+    # (DESIGN §8 *A command's result on a commit is one record, whoever ran
+    # it*): otherwise it runs other words than any argv.
+    exact = _shell_words(command)
     rec = _ci_check_running(
         [r for r in await _off_loop(_ci_exit_checks, st)
          if os.path.normpath((r.get("cwd") or ".").strip() or ".") == cwd],
-        words) if words else None
+        exact) if exact else None
     quoted = command in _ws_norm(_falsifier_item_text(it))
     env: dict[str, str] = {}
     if rec is None and words:
