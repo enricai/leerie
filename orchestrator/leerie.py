@@ -94568,7 +94568,9 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
                            item_text: str, acc_paths: set[str],
                            label: str, suite: dict | None = None) -> dict:
     """Code decides whether a sample demonstrated anything (bench Q2 F+
-    G1–G5): `{gates{...}, confirmed, case_id?, coupling?}`. The probe is
+    G1–G5): `{gates{...}, confirmed, case_id?, failing_cases?, coupling?}`
+    — `failing_cases` every case B* confirmed failing at the quoted
+    assertion, the named one first (`_probe_cases`). The probe is
     run as a set file is, whatever its writer read: it is placed in a
     held-out sandbox over the pristine installed checkout of the final
     commit, never copied into it, run there with the runner's serial flags,
@@ -94663,12 +94665,26 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
             if cid is None:
                 return out
             out["case_id"] = cid
+            # Every case that failed is put to the same B*, whose reruns run
+            # the whole file anyway: each one confirmed is the item's
+            # evidence too (DESIGN §8 *Every case of a confirmed probe is
+            # its evidence*).
+            others = sorted(c for c in first or () if c != cid
+                            and not c.endswith(_LOAD_FAILURE_CASE))
             verdict = await _confirm_new_failures(
-                [cid], None, _run, caps, label=f"falsifier {label}",
-                observed="asserted")
+                [cid, *others], None, _run, caps,
+                label=f"falsifier {label}", observed="asserted")
             g["fails_under_bstar"] = cid in verdict["confirmed"]
             if not g["fails_under_bstar"]:
                 return out
+            failing = {cid: msgs.get(cid, "")[:_UNMET_MESSAGE_MAX]}
+            for c in others:
+                if c in verdict["confirmed"] and await _rerun_probe_verdict(
+                        st, confirm_tree, src, rel,
+                        str(res.get("assertion_quote") or ""),
+                        {c: runs_msgs.get(c) or [""]}) == "fail":
+                    failing[c] = msgs.get(c, "")[:_UNMET_MESSAGE_MAX]
+            out["failing_cases"] = failing
             if msgs.get(cid):
                 out["failure_message"] = msgs[cid][:_UNMET_MESSAGE_MAX]
                 ln = _evidence_line(msgs[cid], rel)
@@ -94750,16 +94766,17 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
             log(f"  delivery detection: falsifier {label}: every gate but "
                 f"not_coupled passed; not confirmed — coupled: "
                 f"{'; '.join(out['coupling'].get('reasons') or [])[:300]}")
-        if out["confirmed"] and cid not in (verdict.get("budget_short")
-                                            or []):
+        for c in out.get("failing_cases") or () if out["confirmed"] else ():
+            if c in (verdict.get("budget_short") or []):
+                continue
             # B* settled the case failing on this commit: what a later
             # run of the same probe there reads (DESIGN §8 *A saved
             # probe's result on a commit is measured once*).
             _probe_result_put(
                 st, _probe_result_key(
-                    probe_bytes, cid,
+                    probe_bytes, c,
                     "browser_suite" if suite is not None else "tests", sha),
-                "fail", sha=sha, case_id=cid, by="falsifier", settled=True)
+                "fail", sha=sha, case_id=c, by="falsifier", settled=True)
         return out
 
 
@@ -95585,7 +95602,7 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
     kept: list[dict] = []
     for j, smp in ((j, e["sample"])
                    for j, es in sorted(_ratchet_watch(st).items())
-                   for e in es):
+                   for e in _watch_probes(es)):
         src = _probe_tradeoff_source(smp)
         if src is not None:
             kept.append({
@@ -103049,6 +103066,63 @@ async def _ratchet_exec_in(st: "State", caps: dict, staging: Path,
     return newv
 
 
+def _probe_cases(sample: dict) -> list[dict]:
+    """The confirmed sample once per case B* confirmed failing in its probe
+    (`failing_cases`, the reported case first; DESIGN §8 *Every case of a
+    confirmed probe is its evidence*): each a sample of that case alone —
+    its `case_id`, `case_name` (the case ID after ` :: ` for a case the
+    sample did not name), `failure_message` and `failure_line` — so every
+    rule that reads one case reads each. A sample recorded before
+    `failing_cases` is its one case."""
+    cases = sample.get("failing_cases")
+    if not isinstance(cases, dict) or not cases:
+        return [sample]
+    rel = str((sample.get("probe_saved") or {}).get("file")
+              or sample.get("probe_path") or "")
+    base = {k: v for k, v in list(sample.items())
+            if k not in ("failing_cases", "failure_message", "failure_line")}
+    out: list[dict] = []
+    for cid, msg in list(cases.items()):
+        one = {**base, "case_id": str(cid)}
+        if str(cid) == str(sample.get("case_id")):
+            one.update({k: sample[k] for k in ("failure_message",
+                                               "failure_line")
+                        if k in sample})
+            out.append(one)
+            continue
+        one["case_name"] = str(cid).split(" :: ", 1)[-1]
+        if msg:
+            one["failure_message"] = str(msg)
+            ln = _evidence_line(str(msg), rel)
+            if ln is not None:
+                one["failure_line"] = ln
+        out.append(one)
+    return out
+
+
+def _probe_case(sample: dict, case_id: str) -> dict:
+    """The case `case_id` of the confirmed sample (`_probe_cases`): the
+    sample of the case a flip named."""
+    return next(x for x in _probe_cases(sample)
+                if str(x["case_id"]) == str(case_id))
+
+
+def _watch_probes(entries: Iterable[dict]) -> list[dict]:
+    """The watched entries once per saved probe (`{dir, file}`), its first:
+    what is shown of the watch as probes, not as their cases
+    (`_probe_cases`)."""
+    seen: set[tuple[str, str]] = set()
+    out: list[dict] = []
+    for e in entries:
+        saved = ((e.get("sample") or {}).get("probe_saved")
+                 if isinstance(e, dict) else None) or {}
+        k = (str(saved.get("dir")), str(saved.get("file")))
+        if k not in seen:
+            seen.add(k)
+            out.append(e)
+    return out
+
+
 def _ratchet_watch_id(sample: dict) -> tuple[str, str]:
     """A watched probe's identity: its case and its saved probe's evidence
     key (`_redrive_probe_key`), so the same probe confirmed again is the same
@@ -103061,8 +103135,9 @@ def _ratchet_watch(st: "State") -> dict[int, list[dict]]:
     """item_index -> `[{sample, sha, since}]`: the watched set
     (`delivery_ratchet.watch`, DESIGN §8 *An item's confirmed probe that a
     kept repair made pass is watched from that repair on*) — every confirmed
-    probe sample of the item a kept repair measured passing, each with the
-    commit it was measured passing on. Entries whose sample is no confirmed
+    case (`_probe_cases`) of every confirmed probe sample of the item a kept
+    repair measured passing, one entry per case, each with the commit it was
+    measured passing on. Entries whose sample is no confirmed
     saved probe are skipped; an item left with none is absent. The single
     entry a state written before #799 carries is that item's one probe."""
     out: dict[int, list[dict]] = {}
@@ -103098,24 +103173,26 @@ def _ratchet_watch_join(st: "State", passed: dict[int, dict], sha: str,
     passes (DESIGN §8: an unmeasured or timed-out re-run, an unknown,
     crashed or unmet verdict, never joins). The same probe
     (`_ratchet_watch_id`) moves to `sha`; another probe of the item joins
-    beside the ones watched, never in their place (#799). Returns the items
-    whose watched probes changed."""
+    beside the ones watched, never in their place (#799). Each case B*
+    confirmed failing in the probe is one entry (`_probe_cases`; #1371).
+    Returns the items whose watched probes changed."""
     watch = _ratchet_watch(st)
     joined: list[int] = []
     for i, smp in sorted(passed.items()):
         if not (isinstance(i, int) and _redrive_flip_probe(
                 {"falsifier": {"samples": [smp]}})):
             continue
-        e = {"sample": dict(smp), "sha": sha, "since": since}
         es = list(watch.get(i) or [])
-        ident = _ratchet_watch_id(smp)
-        at = next((n for n, x in enumerate(es)
-                   if _ratchet_watch_id(x["sample"]) == ident), None)
-        if at is None:
-            es.append(e)
-        elif es[at] != e:
-            es[at] = e
-        else:
+        for one in _probe_cases(smp):
+            e = {"sample": one, "sha": sha, "since": since}
+            ident = _ratchet_watch_id(one)
+            at = next((n for n, x in enumerate(es)
+                       if _ratchet_watch_id(x["sample"]) == ident), None)
+            if at is None:
+                es.append(e)
+            elif es[at] != e:
+                es[at] = e
+        if es == list(watch.get(i) or []):
             continue
         watch[i] = es
         joined.append(i)
@@ -103161,8 +103238,8 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
     a case B* left unsettled, is `unmeasured` with its typed reason and
     decides nothing (*A probe that gives no verdict decides nothing*); the
     row is not `accepted`, so the read of the tree that ships still tries
-    the repair. Every probe of every watched item is a row (#799); an item
-    is listed once per list. A start measured failing drops that probe from
+    the repair. Every watched entry — each case of each probe of every
+    watched item (#799, #1371) — is a row; an item is listed once per list. A start measured failing drops that probe from
     the set, whatever its commit read: it no longer describes a passing item
     there; the item's other probes stay."""
     out: dict = {"watch": [], "watch_flipped": [], "watch_unchecked": [],
@@ -103224,8 +103301,9 @@ async def _ratchet_run_watch(st: "State", caps: dict, pre_sha: str,
                else "")
             for side, k in (("start", "pre_unmeasured"),
                             ("commit", "post_unmeasured")) if k in row)
-        log(f"  delivery ratchet {label}: watched item {i}'s probe "
-            f"{row['pre']} on its start, {row['post']} on its commit"
+        log(f"  delivery ratchet {label}: watched item {i}'s probe case "
+            f"{row['case_id']} {row['pre']} on its start, {row['post']} on "
+            "its commit"
             + (" — flipped under B*" if row["flip"] else
                " — could not be checked" if unchecked else
                f" — no verdict ({why or 'unmeasured'}), decides nothing"
@@ -107810,7 +107888,7 @@ def _redrive_defect_keep_items(introduced_by: Iterable[dict],
     for i in sorted({i for a in introduced_by
                      for i in a.get("keep_items") or ()}):
         probes: list[dict] = []
-        for e in watched.get(i) or ():
+        for e in _watch_probes(watched.get(i) or ()):
             p_ = _falsifier_shown_probe({"falsifier": {"samples": [
                 e["sample"]]}}, shown_idx, suite)
             if p_ is not None:
@@ -108183,14 +108261,15 @@ def _redrive_item_earlier_probes(watched: Iterable[dict],
                                  shown_idx: Iterable,
                                  suite: dict | None) -> list[dict]:
     """An item's earlier confirmed probes that still pass, as a fixer may be
-    shown them: per watched entry (`_ratchet_watch`, `{sample, sha, since}`)
+    shown them: per watched probe (`_ratchet_watch`'s `{sample, sha, since}`
+    entries once per saved probe, `_watch_probes`)
     whose probe key is not one of the note's own (`own_keys`) and that
     `_falsifier_shown_probe` shows (rule 4), `{test_file, case_name,
     assertion_quote, reason, passes_on}` — `passes_on` the commit it was
     measured passing on (DESIGN §8 rule 8, #848)."""
     own = set(own_keys)
     out: list[dict] = []
-    for e in watched:
+    for e in _watch_probes(watched):
         smp = e.get("sample") if isinstance(e, dict) else None
         if not isinstance(smp, dict) or _ratchet_watch_id(smp)[1] in own:
             continue
@@ -110625,16 +110704,17 @@ def _redrive_flip_probe(row: dict | None) -> dict | None:
     return None
 
 
-def _flip_probe_timeout_key(probe: bytes, case_id: str, channel: str,
-                            sha: str, budget: float) -> str:
+def _flip_probe_timeout_key(probe: bytes, channel: str, sha: str,
+                            budget: float) -> str:
     """The `blt_timeouts` key of one saved-probe run `_redrive_probe_flips`
     makes (DESIGN §9 *A timeout is no verdict*: keyed by axis, command, tree
-    and budget): axis `flip-probe`, the probe's bytes and case, the channel
-    it runs through, the commit and the whole-second budget. A changed
-    probe, commit or budget is another key and measures again."""
+    and budget): axis `flip-probe`, the probe's bytes, the channel it runs
+    through, the commit and the whole-second budget — no case: the run is
+    the whole file, the same for every case of it (`_probe_cases`). A
+    changed probe, commit or budget is another key and measures again."""
     return hashlib.sha256("\x00".join((
-        "flip-probe", hashlib.sha256(probe).hexdigest(), case_id, channel,
-        sha, str(int(budget)))).encode()).hexdigest()[:32]
+        "flip-probe", hashlib.sha256(probe).hexdigest(), channel, sha,
+        str(int(budget)))).encode()).hexdigest()[:32]
 
 
 def _probe_result_key(probe: bytes, case_id: str, channel: str,
@@ -110723,7 +110803,7 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                     or DEFAULT_CAPS["worker_timeout_sec"])
     channel = "browser_suite" if suite is not None else "tests"
     timeouts = st.data.setdefault("blt_timeouts", {})
-    to_keys = {side: _flip_probe_timeout_key(src_bytes, cid, channel, sha,
+    to_keys = {side: _flip_probe_timeout_key(src_bytes, channel, sha,
                                              timeout)
                for side, sha in (("post", post_sha), ("pre", pre_sha))}
     served = {side for side, k in to_keys.items() if k in timeouts}
@@ -110887,6 +110967,17 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                         _probe_result_put(st, res_keys[side], out[side],
                                           sha=shas[side], case_id=cid,
                                           by="flip")
+                    # The probe's other cases this run passed: each read
+                    # once, so its next case on this commit runs nothing
+                    # (`_probe_cases`).
+                    for c in (res.passed if isinstance(res, _SideResult)
+                              else ()):
+                        if c != cid:
+                            _probe_result_put(
+                                st, _probe_result_key(src_bytes, c, channel,
+                                                      shas[side]),
+                                "pass", sha=shas[side], case_id=c,
+                                by="flip")
                 if flips_maybe() and not unprepared():
                     # The readings and B* are one evaluation, under one hold.
                     verdict = await bstar()
@@ -110919,31 +111010,41 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
             _release_measurement_tree(lease)
 
 
-async def _probe_flip_culprit(st: "State", caps: dict,
-                              steps: list[tuple[dict, str, str, str]],
-                              item_index: int, smp: dict, *,
-                              where: str) -> dict | None:
-    """The first of `steps` — `(key, name, pre_sha, post_sha)` per kept
-    commit, in the order they landed — across which `item_index`'s confirmed
-    probe `smp` flips from passing to failing under B*
-    (`_redrive_probe_flips`), as `{item_index, **key, pre_sha, post_sha,
-    case_id, probe_saved, b_star}`, or None: none did, so the probe's
-    failure is detection's verdict and nothing is rolled back. Shared by the
-    re-drive's kept groups and the acceptance gate's kept repair rounds
-    (DESIGN §8 *A kept group that turns a met item's confirmed probe from
-    passing to failing is rolled back*, *A held-out repair round that turns
-    a confirmed probe from passing to failing is rolled back*)."""
-    for key, name, pre, post in steps:
-        got = await _redrive_probe_flips(
-            st, caps, smp, pre, post, label=f"i{item_index}-{name}")
-        log(f"  {where}: item {item_index}'s confirmed probe on {name}: "
-            f"{got['pre']} on its start, {got['post']} on its commit"
-            + (" — flipped under B*" if got["flip"] else ""))
-        if got["flip"]:
-            return {"item_index": item_index, **key, "pre_sha": pre,
-                    "post_sha": post, "case_id": smp["case_id"],
-                    "probe_saved": dict(smp["probe_saved"]),
-                    "b_star": got.get("b_star")}
+async def _probe_flip_culprit(
+        st: "State", caps: dict,
+        steps: list[tuple[dict, str, str, str, set[tuple[int, str]]]],
+        item_index: int, smp: dict, *, where: str) -> dict | None:
+    """The first of `steps` — `(key, name, pre_sha, post_sha, accepted)` per
+    kept commit, in the order they landed, `accepted` the `(item_index,
+    case_id)` its ratchet's watch accepted (`_ratchet_watch_accepted`) —
+    across which a case of `item_index`'s confirmed probe `smp`
+    (`_probe_cases`, every case B* confirmed failing) that the step did not
+    accept flips from passing to failing under B* (`_redrive_probe_flips`),
+    as `{item_index, **key, pre_sha, post_sha, case_id, probe_saved,
+    b_star}` — `case_id` the case that flipped — or None: none did, so the
+    probe's failure is detection's verdict and nothing is rolled back.
+    Shared by the re-drive's kept groups and the acceptance gate's kept
+    repair rounds (DESIGN §8 *A kept group that turns a met item's
+    confirmed probe from passing to failing is rolled back*, *A held-out
+    repair round that turns a confirmed probe from passing to failing is
+    rolled back*, *Every case of a confirmed probe is its evidence*)."""
+    cases = _probe_cases(smp)
+    for key, name, pre, post, accepted in steps:
+        for n, one in enumerate(cases):
+            if (item_index, str(one["case_id"])) in accepted:
+                continue
+            got = await _redrive_probe_flips(
+                st, caps, one, pre, post,
+                label=f"i{item_index}-{name}" + (f"c{n}" if n else ""))
+            log(f"  {where}: item {item_index}'s confirmed probe case "
+                f"{one['case_id']} on {name}: {got['pre']} on its start, "
+                f"{got['post']} on its commit"
+                + (" — flipped under B*" if got["flip"] else ""))
+            if got["flip"]:
+                return {"item_index": item_index, **key, "pre_sha": pre,
+                        "post_sha": post, "case_id": one["case_id"],
+                        "probe_saved": dict(one["probe_saved"]),
+                        "b_star": got.get("b_star")}
     return None
 
 
@@ -110954,10 +111055,9 @@ async def _redrive_flip_culprit(st: "State", caps: dict, rec: dict,
     `group`, or None."""
     return await _probe_flip_culprit(
         st, caps, [({"round": rnd, "group": gi}, f"r{rnd}g{gi}",
-                    ge["pre_sha"], ge["post_sha"])
-                   for rnd, gi, ge in _redrive_kept_groups(rec)
-                   if (item_index, str(smp["case_id"])) not in
-                   _ratchet_watch_accepted(ge.get("ratchet"))],
+                    ge["pre_sha"], ge["post_sha"],
+                    _ratchet_watch_accepted(ge.get("ratchet")))
+                   for rnd, gi, ge in _redrive_kept_groups(rec)],
         item_index, smp, where="delivery re-drive")
 
 
@@ -111187,8 +111287,8 @@ async def _repo_acceptance_item_flips(leerie_dir: Path, st: "State",
                 or gate.get("item_flip_checked") == head):
             return False
         steps = [({"round": int(e.get("round") or 0)},
-                  f"acc-r{e.get('round')}",
-                  e["pre_sha"], e["sha"], e) for e in kept]
+                  f"acc-r{e.get('round')}", e["pre_sha"], e["sha"],
+                  _ratchet_watch_accepted(e.get("ratchet"))) for e in kept]
         culprits: list[tuple[dict, dict]] = []
         for row in sorted((r for r in dg.get("items") or []
                            if isinstance(r, dict)
@@ -111200,14 +111300,10 @@ async def _repo_acceptance_item_flips(leerie_dir: Path, st: "State",
                                and smp.get("repo") != _repo_alias()):
                 continue
             c = await _probe_flip_culprit(
-                st, caps, [s_[:4] for s_ in steps
-                           if (row["item_index"], str(smp["case_id"]))
-                           not in _ratchet_watch_accepted(
-                               s_[4].get("ratchet"))],
-                row["item_index"], smp,
+                st, caps, steps, row["item_index"], smp,
                 where="acceptance gate (repair rounds)")
             if c is not None:
-                culprits.append((c, smp))
+                culprits.append((c, _probe_case(smp, c["case_id"])))
         if not culprits:
             gate["item_flip_checked"] = head
             save_gate(gate)
@@ -114704,7 +114800,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             c = (await _redrive_flip_culprit(st, caps, rec, i, smp)
                  if smp is not None else None)
             if c is not None:
-                out.append(({**c, "was_met": i in met_before}, smp))
+                out.append(({**c, "was_met": i in met_before},
+                            _probe_case(smp, c["case_id"])))
         return out
 
     async def roll_back_flips(culprits: list[tuple[dict, dict]]) -> None:
@@ -126519,6 +126616,51 @@ def _unmet_case(lines: list[str], case: str | None, line: object,
     return out
 
 
+def _unmet_falsifier_entry(st: "State", u: dict, samples: list[dict],
+                           dst: Path, contest: dict | None,
+                           objections: list[dict] | None) -> dict:
+    """One `unmet_evidence` entry of a falsifier-unmet item `u`: one probe
+    — `samples`, the item's confirmed samples of that saved probe — copied
+    whole to `dst`, with every case B* confirmed failing in it, once each
+    (`_probe_cases`), and the item's contest and objections."""
+    s_ = samples[0]
+    i = u.get("item_index")
+    saved = s_.get("probe_saved") or {}
+    rel = str(saved.get("file") or s_.get("probe_path") or "")
+    text = _unmet_copy(st, dst, saved.get("dir"), rel)
+    lines = (text or "").splitlines()
+    cases: dict[str, dict] = {}
+    for x in samples:
+        for one in _probe_cases(x):
+            cid = str(one.get("case_id") or "")
+            if cid in cases:
+                continue
+            cases[cid] = _unmet_case(
+                lines, one.get("case_name"), one.get("failure_line"),
+                one.get("failure_message"),
+                str(one.get("assertion_quote") or ""))
+    entry = {"kind": "falsifier", "item_index": i,
+             "item": str(u.get("item") or ""), "label": f"Item {i}",
+             "file": rel, "bstar": "falsifier", "cases": list(cases.values())}
+    if contest is not None:
+        # Measured (DESIGN §8 *Delivery re-drive* rule 4).
+        entry["conflicts_with"] = [
+            str(x.get("id")) for x in contest.get("tests") or []
+            if isinstance(x, dict)]
+    if objections:
+        # The fixer's words, never taken as true: with leerie's ruling
+        # on them when one was made (DESIGN §8 *A probe is evidence only
+        # while its failure shows its deviation*).
+        entry["objections"] = [
+            {"kind": str(o.get("kind") or ""),
+             "reason": str(o.get("reason") or "")[:_UNMET_MESSAGE_MAX],
+             **({"ruling": str(o["ruling"].get("status") or "")}
+                if isinstance(o.get("ruling"), dict) else {})}
+            for o in objections]
+    _unmet_attach(st, entry, dst, text, _acceptance_set_suite(st, s_))
+    return entry
+
+
 def _collect_unmet_evidence(st: "State",
                             results: (list[dict] | dict[str, list[dict]]
                                       | None) = None
@@ -126552,39 +126694,23 @@ def _collect_unmet_evidence(st: "State",
         fi = (rows.get(i) or {}).get("falsifier")
         samples = [x for x in (fi.get("samples") or [] if isinstance(
             fi, dict) else []) if isinstance(x, dict) and x.get("confirmed")]
-        s_ = next((x for x in samples
-                   if isinstance(x.get("probe_saved"), dict)),
-                  samples[0] if samples else None)
-        if s_ is None:
-            continue
-        saved = s_.get("probe_saved") or {}
-        rel = str(saved.get("file") or s_.get("probe_path") or "")
-        dst = root / f"item-{i}"
-        text = _unmet_copy(st, dst, saved.get("dir"), rel)
-        entry = {"kind": "falsifier", "item_index": i,
-                 "item": str(u.get("item") or ""), "label": f"Item {i}",
-                 "file": rel, "bstar": "falsifier",
-                 "cases": [_unmet_case(
-                     (text or "").splitlines(), s_.get("case_name"),
-                     s_.get("failure_line"), s_.get("failure_message"),
-                     str(s_.get("assertion_quote") or ""))]}
-        if i in contests:
-            # Measured (DESIGN §8 *Delivery re-drive* rule 4).
-            entry["conflicts_with"] = [
-                str(x.get("id")) for x in contests[i].get("tests") or []
-                if isinstance(x, dict)]
-        if i in objections:
-            # The fixer's words, never taken as true: with leerie's ruling
-            # on them when one was made (DESIGN §8 *A probe is evidence only
-            # while its failure shows its deviation*).
-            entry["objections"] = [
-                {"kind": str(o.get("kind") or ""),
-                 "reason": str(o.get("reason") or "")[:_UNMET_MESSAGE_MAX],
-                 **({"ruling": str(o["ruling"].get("status") or "")}
-                    if isinstance(o.get("ruling"), dict) else {})}
-                for o in objections[i]]
-        _unmet_attach(st, entry, dst, text, _acceptance_set_suite(st, s_))
-        entries.append(entry)
+        # Every confirmed probe of the item, each with every case B*
+        # confirmed failing in it — never only the first (DESIGN §6 *What
+        # is still unmet when the run ends is shown as tests the reader can
+        # run*; #1371).
+        probes: dict[tuple[str, str], list[dict]] = {}
+        for x in samples:
+            saved = x.get("probe_saved")
+            if isinstance(saved, dict):
+                probes.setdefault((str(saved.get("dir")),
+                                   str(saved.get("file"))), []).append(x)
+        groups = ((list(probes.values()) or [samples[:1]]) if samples
+                  else [])
+        for n, group in enumerate(groups, 1):
+            entries.append(_unmet_falsifier_entry(
+                st, u, group, root / (f"item-{i}" if n == 1
+                                      else f"item-{i}-{n}"),
+                contests.get(i), objections.get(i)))
     # Every repository's held-out record (`_acceptance_holders`); at several,
     # `results` maps each repository to the verdict it ended on.
     for alias, holder in _acceptance_holders(st.data):
