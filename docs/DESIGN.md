@@ -36140,6 +36140,74 @@ four commands; of the 74 strict forms kept, none is dropped by the rule on
 its text. A record from before the field has no `command` and is
 exec'd and judged as before.
 
+**A CI runner's places are the tree's own.** *Decided from #1352.* **Root
+cause.** A step's text can read variables its CI system's runner supplies to
+it rather than the file setting them — a scratch directory, the checkout, a
+file whose lines set variables or `PATH` for later steps of the job, a
+commit, a ref. Under leerie nothing supplied them, so the step ran with them
+empty: leerie's own "Install typescript" step, `npm install --prefix
+"$RUNNER_TEMP/ts" ...`, recorded as a prerequisite in 75 of the corpus's
+check records and through its shell (above) in 4 of 6 current discovery
+draws, became `--prefix /ts` and failed with EACCES at every commit, so a
+check needing it could only be red at the baseline, whatever the code did;
+its `echo ... >> "$GITHUB_ENV"` hand-off wrote to no file at all. It is the
+same class #1350 closed for the shell and §8 *An axis whose command is a
+gate's command is that check, in the same record* for the step's declared
+environment: an input the CI system gives the step, left absent, so the run
+measures leerie, not the code.
+**Invariant.** `ci_checks` lists each runner variable a check's or
+prerequisite's text reads (`runner_inputs`, `{name, meaning}`), typed by
+what the system's documentation says it means — a provider-neutral set,
+the only table: `temp_dir`, `checkout_dir`, `env_file`, `path_file`,
+`output_file`, `summary_file`, `identity_flag`, `other`. Code supplies each
+place with leerie's own: a temp directory is a directory inside the tree's
+private temp directory, one per measurement directory, which every step
+measured there shares;
+the checkout is the tree; each runner file is a fresh file there, and a
+prerequisite's env file (`NAME=value` lines and `NAME<<DELIMITER` blocks) and
+path file (a directory per line) reach the environment of the later steps of
+its job, its dependent included, where a runner input the step types keeps
+leerie's value; output and summary files are sinks. All of it is beneath the
+command's grant (I5). An identity flag (`CI`, a system's own flag) stays
+unset: leerie is not the CI system, and a tool that branches on one changes
+what it does (retries, `.only`, a frozen lockfile), which would change
+verdicts with no truth gained. A check whose text, or a prerequisite's,
+reads any other runner fact is not selected (`reason: "needs_ci_runner"`):
+it is never run with the fact empty, and never red. Provenance holds a
+typed name to the record: it is read as `$name` or `${name...}` by the
+record's command, argv or an `env` value, so the worker names a variable
+the step reads, never one it invented. **A command never runs with a
+variable it reads unset.** A command run through its shell that reads a
+variable set by nothing — its environment, its runner inputs, what earlier
+steps of its job handed it, the variables its shell sets itself (asked of
+that shell, never listed), or an assignment in its own text — is not run
+(`skipped: "unset_variable"`), and so is no verdict (*A merge check's run
+that gives no measurement is no verdict*). Only a form that supplies a
+default (`${X-y}`, `${X:-y}`, `${X=y}`, `${X:=y}`, `${X+y}`) does not read
+it unset; `${X?}` aborts on it, so it reads it. A typed identity flag is
+the exception, unset on purpose. This is what holds when the worker drops a
+hand-off line (measured: the env-file line kept in 3 of 6 synthetic draws
+and 0 of 10 of leerie's) or misses an input; it costs a check left
+unmeasured, never a verdict (0 of 38 selected shell-run records on six
+repositories flagged). **A runner's scratch is the measurement
+directory's.** A kept tree gets a new private temp directory at every move,
+even back to the same commit, so a prerequisite with a `temp_dir`,
+`env_file` or `path_file` input carries that directory in the key that
+records it ran: it runs again whenever the directory is new, never skipped
+as kept while what it left is gone (a green first use and a red reuse at
+one commit). Its failure at a commit is still decided once, wherever it
+ran (*A prerequisite's failure at a commit is decided
+once, not once per tree*). **Who decides what.**
+Reading what a variable means is the worker's, from the system's
+documentation; code checks that the step reads it, supplies the places,
+reads the two files in their documented form and scans the shell text for
+references mechanically. Benched on the worker (42 draws over six
+repositories and a synthetic one carrying every meaning on three CI
+systems): 88 of 88 inputs typed correctly, no look-alike (a variable the
+file sets) typed, and over 36 real-repository draws none of the 225
+selected checks carries an input, so selection is unchanged. A record from
+before the field has no `runner_inputs` and runs as before.
+
 **A prerequisite that is a recorded check's step is that step.** *Built
 2026-12-08 (#893).* **Root cause.** A check's prerequisites are commands
 its own CI job runs first, and one of them can be a step the run also

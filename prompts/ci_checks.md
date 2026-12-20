@@ -84,12 +84,31 @@ Each entry:
 - `env`: the literal non-secret environment values the step sets, as a list of
   `{name, value}`. Never copy a secret's value; instead add `"secrets"` to
   `requires`.
+- `runner_inputs`: every variable this command (or an `env` value you
+  give) reads that its CI system supplies to the step rather than the file
+  setting it — read the system's documentation of its runner environment,
+  never guess from the name. One `{name, meaning}` per variable, `name`
+  exactly as the command spells it (without `$`), `meaning` one of:
+  `"temp_dir"` (a temporary directory the runner provides), `"checkout_dir"`
+  (the directory the repository is checked out in), `"env_file"` (a file
+  whose lines set variables for later steps), `"path_file"` (a file whose
+  lines add directories to `PATH` for later steps), `"output_file"` (a file
+  whose lines set the step's outputs), `"summary_file"` (a file the step
+  appends a report to), `"identity_flag"` (a variable that only says the
+  command runs under CI or under that system), `"other"` (any other fact the
+  runner supplies: a commit, ref, actor, event, run number, token). A
+  variable the file itself sets (in an `env:` block, or by assigning it
+  earlier in the step) is not a runner input. `[]` when none. A
+  prerequisite lists its own the same way, and its `command` keeps every line
+  of its step that writes to an env file or a path file: a later step reads
+  what it leaves there, and a check reading a variable nothing sets is not
+  run.
 - `prerequisites`: commands the same job runs first that this check depends on
   (code generation, schema push, browser install, a dependency install in a
   sub-directory) — each `{command, argv, shell, cwd, root, rootless_argv,
-  leaves, uses_database}`, `command` and `shell` given for its own step
-  exactly as for a check. Omit the root dependency install. A CI runner has root
-  (passwordless `sudo`); the
+  leaves, uses_database, runner_inputs}`, `command` and `shell` given for its
+  own step exactly as for a check. Omit the root dependency install. A CI
+  runner has root (passwordless `sudo`); the
   orchestrator runs commands without `sudo`, so a command cannot install
   operating-system packages — those come from its image. `root` says what of
   the prerequisite needs root:

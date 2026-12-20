@@ -41,7 +41,7 @@ def _merge_check_run(repo: SyntheticRepo, breaks_it: bool) -> dict:
     script["ci_checks"] = [{"excluded": [], "checks": [{
         "id": "lint", "kind": "lint", "command": _LINT,
         "argv": _LINT.split(), "shell": ["bash", "-e", "{0}"], "cwd": ".",
-        "env": [], "prerequisites": [], "trigger": ["pull_request"],
+        "env": [], "runner_inputs": [], "prerequisites": [], "trigger": ["pull_request"],
         "path_filters": [], "requires": [], "strict_argv": [],
         "strict_command": "",
         "source": {"file": ".github/workflows/ci.yml", "job": "lint",

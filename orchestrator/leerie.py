@@ -3718,6 +3718,13 @@ CI_PREREQ_ROOT = ("none", "part", "all")
 # `tool_store` (files outside it later commands read), `database`. Only the
 # first two outlive the command: each command's database dies with it.
 CI_PREREQ_LEAVES = ("tree", "tool_store", "database")
+# What a variable a CI runner supplies to a step means (DESIGN §9 *A CI
+# runner's places are the tree's own*); and the places a step leaves what
+# later steps of its job read.
+CI_RUNNER_MEANINGS = ("temp_dir", "checkout_dir", "env_file", "path_file",
+                      "output_file", "summary_file", "identity_flag",
+                      "other")
+CI_RUNNER_HANDOFF = frozenset({"temp_dir", "env_file", "path_file"})
 # The browser-suite runners leerie can run one file of (DESIGN §8 *A
 # repository's browser suite is a channel the run provisions*): runner ->
 # the argv prefix that runs its suite, whose positional words are test-file
@@ -3850,6 +3857,15 @@ CONTRADICTION_STATUSES = ("exclusive", "both_can_hold", "unsettled")
 # Read-only in its payload directory, as benched (lane B3).
 CONTRADICTION_JUDGE_TOOLS = "Read,Grep,Glob"
 CONTRADICTION_JUDGE_MAX_TURNS = 60
+
+
+# A check's or prerequisite's runner variables, typed (`CI_RUNNER_MEANINGS`).
+_CI_RUNNER_INPUTS_SCHEMA: dict = {"type": "array", "items": {
+    "type": "object", "additionalProperties": False,
+    "required": ["name", "meaning"],
+    "properties": {"name": {"type": "string"},
+                   "meaning": {"type": "string",
+                               "enum": list(CI_RUNNER_MEANINGS)}}}}
 
 
 SCHEMAS: dict[str, dict] = {
@@ -4699,7 +4715,7 @@ SCHEMAS: dict[str, dict] = {
             "checks": {"type": "array", "items": {
                 "type": "object", "additionalProperties": False,
                 "required": ["id", "kind", "command", "argv", "shell",
-                             "cwd", "env",
+                             "cwd", "env", "runner_inputs",
                              "prerequisites", "trigger", "path_filters",
                              "requires", "strict_argv", "strict_command",
                              "source", "coverage", "notes"],
@@ -4715,6 +4731,7 @@ SCHEMAS: dict[str, dict] = {
                              "minItems": 1},
                     "shell": {"type": "array", "items": {"type": "string"}},
                     "cwd": {"type": "string"},
+                    "runner_inputs": _CI_RUNNER_INPUTS_SCHEMA,
                     "env": {"type": "array", "items": {
                         "type": "object", "additionalProperties": False,
                         "required": ["name", "value"],
@@ -4724,8 +4741,9 @@ SCHEMAS: dict[str, dict] = {
                         "type": "object", "additionalProperties": False,
                         "required": ["command", "argv", "shell", "cwd",
                                      "root", "rootless_argv", "leaves",
-                                     "uses_database"],
+                                     "uses_database", "runner_inputs"],
                         "properties": {"command": {"type": "string"},
+                                       "runner_inputs": _CI_RUNNER_INPUTS_SCHEMA,
                                        "argv": {"type": "array", "items":
                                                 {"type": "string"}},
                                        "shell": {"type": "array", "items":
@@ -68267,7 +68285,134 @@ def _ci_prereq_rec(pre: dict) -> dict:
     argv = _ci_prereq_argv(pre)
     own = argv is not None and argv == [str(a) for a in pre.get("argv") or []]
     return {"argv": argv, **({k: pre[k] for k in ("command", "shell")
-                              if k in pre} if own else {})}
+                              if k in pre} if own else {}),
+            **({"runner_inputs": pre["runner_inputs"]}
+               if own and pre.get("runner_inputs") else {})}
+
+
+def _ci_runner_inputs(rec: dict) -> list[tuple[str, str]]:
+    """Record `rec`'s typed runner inputs, (name, meaning)."""
+    return [(str(x.get("name") or "").lstrip("$"), str(x.get("meaning")))
+            for x in rec.get("runner_inputs") or []
+            if isinstance(x, dict) and str(x.get("name") or "").strip("$")]
+
+
+# `${NAME...}` or `$NAME` in shell text; and a name the text assigns. Both
+# mechanical (a command).
+_SHELL_REF_RE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+_SHELL_SET_RE = re.compile(
+    r"(?:^|[\s;&|(`])(?:(?:export|local|declare|readonly|typeset)"
+    r"(?:\s+-\w+)*\s+)?([A-Za-z_][A-Za-z0-9_]*)\+?="
+    r"|\bread\s+(?:-\w+\s+)*((?:[A-Za-z_]\w*\s*)+)"
+    r"|\b(?:for|select)\s+([A-Za-z_]\w*)\s+in\b"
+    r"|\bgetopts\s+\S+\s+([A-Za-z_]\w*)")
+
+
+def _ci_runner_problems(rec: dict, what: str = "") -> list[str]:
+    """Each runner input `rec` types is read by its command, argv or an
+    `env` value (DESIGN §9 *A CI runner's places are the tree's own*)."""
+    text = " ".join([str(rec.get("command") or ""),
+                     *(str(a) for a in rec.get("argv") or []),
+                     *(str(e.get("value") or "") for e in rec.get("env") or []
+                       if isinstance(e, dict))])
+    read = {m.group(1) or m.group(3) for m in _SHELL_REF_RE.finditer(text)}
+    return [f"{what}runner input {n!r} is not read by its command"
+            for n, _m in _ci_runner_inputs(rec) if n not in read]
+
+
+def _ci_runner_env(rec: dict, tmp: Path, tree: Path, label: str
+                   ) -> tuple[dict[str, str], dict[str, Path]]:
+    """Leerie's value for each of `rec`'s runner inputs, by meaning, all
+    beneath its grant (DESIGN §9 *A CI runner's places are the tree's
+    own*); with the runner files, by meaning (`_ci_runner_handoff`)."""
+    env: dict[str, str] = {}
+    files: dict[str, Path] = {}
+    for name, meaning in _ci_runner_inputs(rec):
+        if meaning == "temp_dir":
+            _mkdir_private(tmp / "ci-runner-temp", tmp)
+            env[name] = str(tmp / "ci-runner-temp")
+        elif meaning == "checkout_dir":
+            env[name] = str(tree)
+        elif meaning.endswith("_file"):
+            f = files.get(meaning) or tmp / f"ci-{label}-{meaning}"
+            _write_beneath(tmp, f, b"", mode=0o600, make=False)
+            files[meaning] = f
+            env[name] = str(f)
+    return env, files
+
+
+def _ci_env_file_vars(text: str) -> dict[str, str]:
+    """An env file's variables, in its documented form: `NAME=value` lines
+    and `NAME<<DELIMITER` blocks. Mechanical (a file format)."""
+    out: dict[str, str] = {}
+    lines = iter(text.split("\n"))
+    for line in lines:
+        eq, hd = line.find("="), line.find("<<")
+        if hd > 0 and (eq < 0 or hd < eq):
+            delim = line[hd + 2:]
+            out[line[:hd]] = "\n".join(iter(lambda: next(lines, delim),
+                                            delim))
+        elif eq > 0:
+            out[line[:eq]] = line[eq + 1:]
+    return out
+
+
+def _ci_runner_handoff(files: dict[str, Path], tmp: Path) -> dict:
+    """What a step left the later steps of its job: its env file's variables
+    and its path file's directories (DESIGN §9 *A CI runner's places are the
+    tree's own*)."""
+    def _read(meaning: str) -> str:
+        with contextlib.suppress(OSError, KeyError):
+            return _read_beneath(tmp, files[meaning],
+                                 limit=READ_LIMIT_CONFIG).decode(
+                                     errors="replace")
+        return ""
+    return {"env": _ci_env_file_vars(_read("env_file")),
+            "path": [ln for ln in _read("path_file").split("\n") if ln]}
+
+
+def _ci_unquoted_text(text: str) -> str:
+    """`text` without its single-quoted spans and escapes, which a shell
+    never expands. Mechanical (a command)."""
+    out: list[str] = []
+    dq = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            dq = not dq
+        elif ch == "'" and not dq:
+            j = text.find("'", i + 1)
+            i = len(text) if j < 0 else j + 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _ci_unset_reads(text: str, env: Mapping[str, str],
+                    own: frozenset[str]) -> list[str]:
+    """The variables shell text `text` reads that nothing sets — not in
+    `env`, not its shell's own (`own`), not assigned in it, never in a form
+    that supplies a default (DESIGN §9 *A command never runs with a variable
+    it reads unset*). Mechanical (a command)."""
+    body = _ci_unquoted_text(text)
+    set_here = {n for m in _SHELL_SET_RE.finditer(body) for g in m.groups()
+                if g for n in g.split()}
+    out: list[str] = []
+    for m in _SHELL_REF_RE.finditer(body):
+        name = m.group(1) or m.group(3)
+        # `${X-y}`, `${X:=y}`, `${X+y}`... default it; `${X?}` reads it.
+        if m.group(1) and m.group(2).lstrip(":")[:1] in ("-", "=", "+"):
+            continue
+        if name not in env and name not in own and name not in set_here \
+                and name not in out:
+            out.append(name)
+    return out
 
 
 def _ci_command_problems(rec: dict, texts: list[str] | None, name: str,
@@ -68331,7 +68476,9 @@ def _ci_check_problems(check: dict, tree: Path) -> list[str]:
     # check runs through the shell its file runs it with*).
     tokens = [] if "command" in check else list(argv)
     probs += _ci_command_problems(check, texts, src.name)
+    probs += _ci_runner_problems(check)
     for pre in check.get("prerequisites") or []:
+        probs += _ci_runner_problems(pre, "prerequisite ")
         if "command" in pre:
             probs += _ci_command_problems(pre, texts, src.name,
                                           "prerequisite ")
@@ -68452,6 +68599,9 @@ def _ci_run_key(check: dict) -> str:
         # the check in one); `network` is a fact, not a different command.
         _ci_requires_db(check),
         check.get("coverage") if check.get("kind") == "coverage" else None,
+        # Only when it has some: an older record's key stays its own.
+        *([sorted(_ci_runner_inputs(check))]
+          if check.get("runner_inputs") else []),
     ], sort_keys=True)
 
 
@@ -68491,6 +68641,8 @@ def _ci_select(checks: list[dict], tree: Path,
         rec = {k: c.get(k) for k in (
             "kind", "argv", "cwd", "env", "prerequisites", "trigger",
             "requires", "strict_argv", "source", "coverage")}
+        if c.get("runner_inputs"):
+            rec["runner_inputs"] = c["runner_inputs"]
         # The text its shell runs and that shell, when discovery gave them
         # (DESIGN §9 *A check runs through the shell its file runs it
         # with*); a record from before the fields has neither.
@@ -68508,6 +68660,10 @@ def _ci_select(checks: list[dict], tree: Path,
             rec["reason"] = "not_merge_gating"
         elif set(c.get("requires") or []) & CI_EXTERNAL_REQUIRES:
             rec["reason"] = "external_resource"
+        elif any(m == "other" for r in [c, *(c.get("prerequisites") or [])]
+                 for _n, m in _ci_runner_inputs(r)):
+            # DESIGN §9 *A CI runner's places are the tree's own*.
+            rec["reason"] = "needs_ci_runner"
         elif _ci_runs_db_reset([c["command"]] if _ci_shell_run(c)
                                else c.get("argv"), reset_pats):
             rec["reason"] = "db_reset"
@@ -69041,6 +69197,49 @@ def _ci_runs_db_reset(argv: Iterable | None, patterns: list[str]) -> bool:
     return bool(joined) and any(_rule_matches(joined, p) for p in patterns)
 
 
+# What a check's earlier steps left it ({"env", "path"}), by (tree, private
+# temp directory, dependent id); and what each prerequisite left, by (tree,
+# directory, its key), for a dependent whose prerequisite ran for another.
+_CI_HANDOFF: dict[tuple[str, str, str], dict] = {}
+_CI_HANDOFF_BY_KEY: dict[tuple[str, str, str], dict] = {}
+# The variables a shell sets itself, asked of it once per process.
+_SHELL_OWN_VARS: dict[tuple[str, ...], frozenset[str] | None] = {}
+
+
+async def _ci_shell_own_vars(rec: dict, tree: Path, grants: "WorkerGrants",
+                             tmp: Path, st: "State", label: str
+                             ) -> frozenset[str] | None:
+    """The names shell-run `rec`'s shell sets itself: its `set` output's,
+    run confined; None when it gives none. Mechanical (fixed CLI output)."""
+    shell = tuple(str(w) for w in rec.get("shell") or [])
+    if shell in _SHELL_OWN_VARS:
+        return _SHELL_OWN_VARS[shell]
+    log_path = _logs_dir(st.run_dir) / "ci" / f"{label}-own.log"
+    names: frozenset[str] | None = None
+    try:
+        shelled = await _off_loop(
+            _ci_shell_argv, {"argv": ["set"], "command": "set",
+                             "shell": list(shell)},
+            ["set"], tmp / f"ci-{label}-own.sh")
+        argv = _blt_shell_argv(shelled[0], _forbidden_specs(st.data))
+        with _command_purpose("ci_parity"):
+            run = await _run_contained(
+                argv, grants=grants, cwd=str(tree), name=f"ci-{label}-own",
+                run_id=st.run_id, memory_max_bytes=0, pids_max=0,
+                timeout=60.0, log_path=log_path,
+                label=f"ci {label}: its shell's variables",
+                env=dict(os.environ))
+        if run.get("rc") == 0:
+            out = await _off_loop(_read_beneath, log_path.parent, log_path,
+                                  limit=READ_LIMIT_CONFIG)
+            names = frozenset(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_]*)=",
+                                         out.decode(errors="replace"))) or None
+    except (OSError, ForbiddenByTask):
+        pass
+    _SHELL_OWN_VARS[shell] = names
+    return names
+
+
 def _ci_requires_db(rec: dict) -> bool:
     return "database" in (rec.get("requires") or [])
 
@@ -69058,13 +69257,15 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
     run that changed tracked files is reset. `kind`: a check is measured
     (`MEASURE_KIND`); a prerequisite sets the tree up (`INSTALL_KIND`).
     `argv` may be a shell string (a required item's `passing_command`,
-    `_passing_command_verdict`), run as `_blt_shell_argv` runs one."""
+    `_passing_command_verdict`), run as `_blt_shell_argv` runs one. Its
+    runner inputs get leerie's places, with what its job's earlier steps
+    handed it, and a passing run returns what it hands on (`handoff`); a
+    shell-run form reading a variable nothing sets is not run
+    (`skipped: unset_variable`; DESIGN §9 *A CI runner's places are the
+    tree's own*)."""
     cwd = tree / (rec.get("cwd") or ".")
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("PRISMA_USER_CONSENT")}
-    for e in rec.get("env") or []:
-        if e.get("name"):
-            env[str(e["name"])] = str(e.get("value") or "")
     log_path = _logs_dir(st.run_dir) / "ci" / f"{label}.log"
     with contextlib.suppress(OSError):
         log_path.unlink()
@@ -69073,12 +69274,31 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
     out = {"rc": None, "passed": False, "timed_out": False, "dirty": False,
            "log": str(log_path), "killed": None}
     grants = await _off_loop(_measurement_grants, st, tree, kind)
+    tmp = Path(dict(grants.env).get("TMPDIR", ""))
+    # Its runner's places, leerie's own (DESIGN §9 *A CI runner's places are
+    # the tree's own*): what its job's earlier steps left it, its env (a
+    # runner input it reads given leerie's value), then the inputs.
+    runner, runner_files = ((await _off_loop(_ci_runner_env, rec, tmp, tree,
+                                             label))
+                            if _ci_runner_inputs(rec) else ({}, {}))
+    left = _CI_HANDOFF.get((os.path.realpath(tree), str(tmp),
+                            str(rec.get("handoff_of") or rec.get("id")))
+                           ) or {}
+    env.update(left.get("env") or {})
+    if left.get("path"):
+        env["PATH"] = os.pathsep.join([*reversed(left["path"]),
+                                       env.get("PATH", "")])
+    for e in rec.get("env") or []:
+        if e.get("name"):
+            env[str(e["name"])] = _SHELL_REF_RE.sub(
+                lambda m: runner.get(m.group(1) or m.group(3), m.group(0))
+                if not m.group(2) else m.group(0), str(e.get("value") or ""))
+    env.update(runner)
     # A form its file's shell runs runs through that shell, its text a
     # script in the tree's private temp directory, which the grant names
     # (DESIGN §9 *A check runs through the shell its file runs it with*).
     source = None
     if isinstance(argv, list) and _ci_shell_run(rec):
-        tmp = Path(dict(grants.env)["TMPDIR"])
         shelled = await _off_loop(_ci_shell_argv, rec, argv,
                                   tmp / f"ci-{label}.sh")
         if shelled is not None:
@@ -69087,6 +69307,21 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                 log(f"  ci parity: {label} not run — its shell "
                     f"{rec.get('shell')!r} names no script ({{0}})")
                 out["skipped"] = "no_shell"
+                return out
+            # Never with a variable it reads unset, which no verdict reads
+            # (DESIGN §9 *A command never runs with a variable it reads
+            # unset*); an identity flag is unset on purpose.
+            unset = _ci_unset_reads(source, _grant_env(env, grants), frozenset(
+                n for n, m in _ci_runner_inputs(rec) if m == "identity_flag"))
+            if unset:
+                own = await _ci_shell_own_vars(rec, tree, grants, tmp, st,
+                                               label)
+                unset = [n for n in unset if own is not None and n not in own]
+            if unset:
+                log(f"  ci parity: {label} not run — it reads "
+                    f"{', '.join('$' + n for n in unset)}, which nothing "
+                    "here sets")
+                out["skipped"] = "unset_variable"
                 return out
     text = (argv if isinstance(argv, str)
             else source or shlex.join(str(a) for a in argv))
@@ -69135,6 +69370,9 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
     except OSError as e:
         out["error"] = f"{type(e).__name__}: {e}"
     out["passed"] = out["rc"] == 0
+    if out["passed"] and runner_files:
+        out["handoff"] = await _off_loop(_ci_runner_handoff, runner_files,
+                                         tmp)
     st_ = await _run_proc(["git", *_tree_git_args(tree), "status", "--porcelain",
                           "--untracked-files=no"], cwd=str(tree))
     if st_.returncode != 0 or st_.stdout.strip():
@@ -69476,6 +69714,8 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
     # uses (DESIGN §9 *What leerie's own setup wrote is the tree's setup
     # state*).
     tkey = os.path.realpath(tree)
+    tmp = str(_private_tmp(await _off_loop(_measure_dir, st, tree)))
+    keys_of: dict[str, list[str]] = {}
     at = _KEPT_TREES.get(tkey)
     held = _KEPT_PREREQS.get(tkey)
     if at is None or held is None or held[0] != at[1]:
@@ -69487,8 +69727,9 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
     # env is the step's, traced to the file it cites.
     recorded = [c for c in (recorded if isinstance(recorded, list) else [])
                 if isinstance(c, dict) and c.get("selected")]
-    # (dependent, index, prerequisite, key, argv, the record it runs as)
-    todo: list[tuple[dict, int, dict, str, list[str] | None, dict]] = []
+    # (dependent, index, prerequisite, key, argv, the record it runs as,
+    # its key wherever it runs)
+    todo: list[tuple[dict, int, dict, str, list[str] | None, dict, str]] = []
     for i, rec in enumerate(recs):
         for j, pre in enumerate(rec.get("prerequisites") or []):
             if not pre.get("argv"):
@@ -69509,25 +69750,44 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
             # through the shell its file runs it with*).
             as_rec = {**_ci_prereq_rec(pre), "cwd": pre.get("cwd") or ".",
                       "env": (step if step is not None else rec).get("env"),
-                      "requires": requires}
-            key = json.dumps([pre.get("cwd") or ".", pre.get("argv") or [],
-                              _ci_requires_db(as_rec),
-                              *([_ci_form(as_rec)] if _ci_shell_run(as_rec)
-                                else [])])
+                      "requires": requires, "handoff_of": rec.get("id")}
+            what = [pre.get("cwd") or ".", pre.get("argv") or [],
+                    _ci_requires_db(as_rec),
+                    *([_ci_form(as_rec)] if _ci_shell_run(as_rec) else [])]
+            # Its outcome at a commit is the step's, wherever it ran; that it
+            # ran is kept only with the runner scratch it left (DESIGN §9 *A
+            # runner's scratch is the measurement directory's*).
+            pkey = json.dumps(what)
+            key = json.dumps([*what, *([tmp] if {m for _n, m in
+                                                 _ci_runner_inputs(pre)}
+                                       & CI_RUNNER_HANDOFF else [])])
+            keys_of.setdefault(str(rec.get("id")), []).append(key)
             if key in done or key in ran:
                 continue
             done.add(key)
             ran.add(key)
-            todo.append((rec, j, pre, key, _ci_prereq_argv(pre), as_rec))
+            todo.append((rec, j, pre, key, _ci_prereq_argv(pre), as_rec,
+                         pkey))
+    def _assemble() -> None:
+        # What each dependent's steps left it, wherever in this directory
+        # they ran.
+        for rid, ks in keys_of.items():
+            got = [g for k in ks
+                   if (g := _CI_HANDOFF_BY_KEY.get((tkey, tmp, k)))]
+            if got:
+                _CI_HANDOFF[(tkey, tmp, rid)] = {
+                    "env": {n: v for g in got for n, v in g["env"].items()},
+                    "path": [d for g in got for d in g["path"]]}
     if not todo:
+        _assemble()
         return round(time.monotonic() - t0, 3)
     before = (await _off_loop(_setup_state_before, tkey, held)
               if at is not None else None)
     commit = await _tree_commit(tree)
     run_dir = os.path.realpath(st.run_dir)
-    for rec, j, pre, key, argv, as_rec in todo:
+    for rec, j, pre, key, argv, as_rec, pkey in todo:
         okey = (run_dir, commit or "",
-                json.dumps([key, as_rec.get("env") or []]))
+                json.dumps([pkey, as_rec.get("env") or []]))
         failed = _PREREQ_OUTCOMES.get(okey) if commit else None
         if failed is not None and failed[0] >= PREREQ_FAILURES_DECIDED:
             # Decided at this commit: it sets nothing up here either.
@@ -69559,6 +69819,9 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
         run = await _ci_run(argv, tree=tree, rec=as_rec, st=st, caps=caps,
                             label=f"{side}-{rec['id']}-pre{j}",
                             kind=INSTALL_KIND)
+        if run.get("handoff"):
+            _CI_HANDOFF_BY_KEY[(tkey, tmp, key)] = run["handoff"]
+            _assemble()
         if not run["passed"] and not run.get("skipped"):
             # Set nothing up: the tree's next use runs it again.
             ran.discard(key)
@@ -69578,6 +69841,7 @@ async def _ci_prepare(tree: Path, recs: list[dict], st: "State", caps: dict,
             _INSTALL_OUTPUTS[tkey] = snap
             await _off_loop(_persist_kept_install, st, tkey)
         _KEPT_PREREQS[tkey] = (at[1], frozenset(ran), setup)
+    _assemble()
     return round(time.monotonic() - t0, 3)
 
 

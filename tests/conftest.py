@@ -1534,6 +1534,11 @@ PER_TEST_MODULE_STATE: dict[str, Callable[[], object]] = {
     "_REAPABLE_PIDS": set,
     "_REAPABLE_PID_FIRST_ECHILD": dict,
     "_ASYNCIO_MANAGED_PIDS": set,
+    # What a CI step handed the later steps of its job, and a shell's own
+    # variables (DESIGN §9 *A CI runner's places are the tree's own*).
+    "_CI_HANDOFF": dict,
+    "_CI_HANDOFF_BY_KEY": dict,
+    "_SHELL_OWN_VARS": dict,
 }
 
 
