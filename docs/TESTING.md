@@ -10583,6 +10583,25 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   runs the words (1), selection drops `command` (6), forbidden read on argv
   only (1), a prerequisite run without its `command` (1), a strict text
   unchecked (2).
+- `tests/test_ci_runner_places.py` (10 tests; DESIGN §9 *A CI runner's
+  places are the tree's own*; #1352): the real baseline and final pass on
+  `tests/test_axis_ci_env.py`'s harness, and the real kept-tree move on
+  `tests/test_view_moves.py`'s. A selected check whose prerequisite writes
+  under `$RUNNER_TEMP` and hands `GEN_DIR` on through `$GITHUB_ENV` is green
+  at the base and gates `plain`, is unmet red when the code breaks and met
+  on an unrelated change; with the hand-off line dropped it is
+  `unmeasured_at_baseline`, never red (`unset_variable`); a typed `CI`
+  identity flag stays unset and the step runs; a `GITHUB_SHA` (`other`)
+  input leaves the check unselected (`needs_ci_runner`); an input its
+  command does not read is a provenance problem; the unset-variable scan
+  (`${X:?}` and `${Y?}` read, `${Z=1}` defaults) and the env-file form are
+  unit-tested; a kept tree's second use at one commit stays green (rc `[0,
+  0]`). On `origin/main` 712077e04 9 of the 10 fail (the identity-flag
+  converse passes). Mutations, each turning its tests red: no runner env
+  (4), no env-file read (3), no temp directory in the prerequisite key (1),
+  no unset-variable guard (1), `?` read as a default (1), no
+  `needs_ci_runner` (1), no runner-input provenance (1), no identity-flag
+  exemption (1).
 - `tests/test_ci_prereq_is_its_step.py` (6 test functions; DESIGN §9 *A
   prerequisite that is a recorded check's step is that step*; #893): the
   real baseline (`_capture_ci_parity_baseline`), final pass

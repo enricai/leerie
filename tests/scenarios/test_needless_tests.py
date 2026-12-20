@@ -74,7 +74,7 @@ def _with_merge_check(tmp_path, ci_command: str):
     script["ci_checks"] = [{"excluded": [], "checks": [{
         "id": "ci-lint", "kind": "lint", "command": ci_command,
         "argv": ci_command.split(), "shell": ["bash", "-e", "{0}"],
-        "cwd": ".", "env": [], "prerequisites": [],
+        "cwd": ".", "env": [], "runner_inputs": [], "prerequisites": [],
         "trigger": ["pull_request"], "path_filters": [], "requires": [],
         "strict_argv": [], "strict_command": "", "notes": "",
         "source": {"file": ".github/workflows/ci.yml", "job": "lint",
