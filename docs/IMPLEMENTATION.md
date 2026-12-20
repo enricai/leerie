@@ -3441,14 +3441,18 @@ rendered, and is the only writer of `state.data["unmet_evidence"]` and of
 finalize writes either, and nothing but `_pr_unmet_evidence_lines` reads
 them. It removes the directory, then collects:
 
-- per `delivery_gate.unmet_final` entry whose `by` names `falsifier`, the
-  first confirmed sample of `items[i].falsifier` with a `probe_saved`: an
-  entry `{kind: "falsifier", item_index, item, label: "item <i>", file,
-  cases[{case, line, assertion, message}], bstar}` — `case` the sample's
-  `case_name`, `line`/`assertion` the probe line the sample's
-  `failure_line` names, else the first line holding its normalised
-  `assertion_quote` (that quote alone when no line does), `message` its
-  `failure_message`; plus `conflicts_with[]` (the test ids of the item's
+- per `delivery_gate.unmet_final` entry whose `by` names `falsifier`, one
+  entry (`_unmet_falsifier_entry(st, u, samples, dst, contest, objections)`)
+  per distinct saved probe (`probe_saved` `{dir, file}`) among the
+  confirmed samples of `items[i].falsifier`, in sample order (the first
+  confirmed sample alone when none has a `probe_saved`): `{kind:
+  "falsifier", item_index, item, label: "item <i>", file, cases[{case,
+  line, assertion, message}], bstar}` — one case per distinct `case_id` of
+  `_probe_cases(sample)` over that probe's samples, `case` its
+  `case_name` for the sample's own case, else the case ID after ` :: `;
+  `line`/`assertion` the probe line its `failure_line` names, else the
+  first line holding the normalised `assertion_quote` (that quote alone
+  when no line does), `message` its `failure_message`; plus `conflicts_with[]` (the test ids of the item's
   first `delivery_redrive.contested_probes` record) and `objections[{kind,
   reason, ruling?}]` (its first 3 `delivery_redrive.probe_objections`,
   `reason` cut to `_UNMET_MESSAGE_MAX`, `ruling` the objection's
@@ -3463,7 +3467,8 @@ them. It removes the directory, then collects:
   and `bstar` from `failing_basis[file]`.
 
 Every such file is copied with `_read_beneath` from its saved directory
-(`probe_saved.dir`, the set's `dir`) to `item-<i>/<file>` or
+(`probe_saved.dir`, the set's `dir`) to `item-<i>/<file>` (the item's
+n-th probe, n ≥ 2, to `item-<i>-<n>/<file>`) or
 `set-<k>/<file>` with `_write_beneath` — for a set, every defect, control
 and support file — and each entry carries `artifact` (the copy's
 `_operator_path`), `lines_total`, an `excerpt` of at most
@@ -14889,7 +14894,7 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   as for a probe the resolver withdrew.
   `_probe_tradeoff_verdict` reads the sample's saved probe and each watched
   sample's — every probe of every watched item, item order then join
-  order (`_probe_tradeoff_source`: `probe_saved{dir, file}` through
+  order, once per saved probe (`_watch_probes`) — (`_probe_tradeoff_source`: `probe_saved{dir, file}` through
   `_read_beneath`, its first `_PROBE_TRADEOFF_SRC_MAX` (40000) characters;
   a watched probe that cannot be read is left out); none readable on either side → `unsettled`, no
   call. `key` = sha256(task, the probed item's index, the new probe's case and source, each kept
@@ -15001,15 +15006,23 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   report=<its report path>)`, `_heldout_grants` and
   `_acceptance_cmd(…, placed=)`: `case_fails`
   (`_falsifier_case_id` finds the named case among the failing IDs, never a
-  load failure), `fails_under_bstar` (`_confirm_new_failures(run_base=None, observed="asserted")` on that ID;
+  load failure), `fails_under_bstar` (`_confirm_new_failures(run_base=None, observed="asserted")` on that ID and every
+  other non-load-failure ID the first run failed, the same reruns;
+  the sample then records `failing_cases: {case id: message}` — that ID
+  first, then each other ID B\* `confirmed` whose failing runs
+  `_rerun_probe_verdict` reads `fail` at the quoted assertion, each message
+  the case's last non-empty one cut to `_UNMET_MESSAGE_MAX`, read through
+  `_probe_cases` (DESIGN §8 *Every case of a confirmed probe is its
+  evidence*);
   with it the sample records `failure_message`, the runner's message for
   that case from the last of its runs that gave one, cut to
   `_UNMET_MESSAGE_MAX` characters, and `failure_line`, the line that message
   names in the probe (`_evidence_line`), or neither when the runner gave
   none — read only by `_record_unmet_evidence`; a sample every gate
-  confirms whose case B\* did not confirm on a budget shortfall
-  (`budget_short`) records `_probe_result_put(st, _probe_result_key(probe
-  bytes, case_id, channel, sha), "fail", settled=True, by="falsifier")`,
+  confirms records, for each case of its `failing_cases` B\* did not
+  confirm on a budget shortfall (`budget_short`),
+  `_probe_result_put(st, _probe_result_key(probe bytes, case, channel,
+  sha), "fail", settled=True, by="falsifier")`,
   DESIGN §8 *A saved probe's result on a commit is measured once*);
   then `_probe_case_facts_placed(st, tree, src, rel, case)`: first the
   case's shape, `_case_shape_facts(rel, text, case)` in leerie's own
@@ -16908,11 +16921,13 @@ proceeds). `_acceptance_kept_rounds(gate) -> list[dict]` is every
 with `verdict: "unmet"` and a sample `_redrive_flip_probe(row)` returns
 goes to `_probe_flip_culprit(st, caps, steps, i, smp, where=) -> dict |
 None`, the culprit search `_redrive_flip_culprit` also calls, over `steps
-= [({round}, "acc-r<round>", pre_sha, sha)]` less every round whose
-`ratchet` accepted the item's probe (`(item_index, case_id)` in
-`_ratchet_watch_accepted(entry.ratchet)`): `_redrive_probe_flips` per
-step in order, the first `flip` returned as `{item_index, round, pre_sha,
-post_sha, case_id, probe_saved, b_star}`. With no culprit,
+= [({round}, "acc-r<round>", pre_sha, sha, accepted)]`, `accepted`
+`_ratchet_watch_accepted(entry.ratchet)`: per step in order, per case of
+`_probe_cases(smp)` whose `(item_index, case_id)` is not in that step's
+`accepted`, `_redrive_probe_flips`; the first `flip` returned as
+`{item_index, round, pre_sha, post_sha, case_id (the case that flipped),
+probe_saved, b_star}`. The caller's flip note takes that case's sample
+(`_probe_case(smp, case_id)`, from `_probe_cases`). With no culprit,
 `gate.item_flip_checked = HEAD`. Otherwise the earliest culprit's round
 (in `_acceptance_kept_rounds` order) is decided: `gate.item_flips[]` gains
 `{round, rollback_to: its pre_sha, from_sha: HEAD, culprits[], reason:
@@ -17159,7 +17174,14 @@ nor void.
   `{sample, sha, since}` a state written before #799 carries is read as that
   item's one probe. A probe's identity is `_ratchet_watch_id(sample) ->
   tuple[str, str]`: its `case_id` and `_redrive_probe_key`.
-  `_ratchet_watch_join(st, passed, sha, since) -> list[int]` adds each
+  `_probe_cases(sample) -> list[dict]` is the sample once per case of its
+  `failing_cases` (the falsifier's record, DESIGN §8 *Every case of a
+  confirmed probe is its evidence*), in that order, each with `case_id`,
+  `failure_message` and `failure_line` (`_evidence_line`) that case's — and,
+  for a case the sample did not name, `case_name` its ID after ` :: ` — and
+  no `failing_cases`; a sample without `failing_cases` is `[sample]`.
+  `_ratchet_watch_join(st, passed, sha, since) -> list[int]` adds each case
+  (`_probe_cases`) of each
   `{i: sample}` of `passed` with a confirmed saved probe: an entry of item
   `i` with the same identity is replaced (moved to `sha`), any other is
   appended beside the item's watched probes, never in their place; it
@@ -17179,10 +17201,10 @@ nor void.
   `new_failures` or `base_form_changed` is non-empty, a non-empty watch
   runs `_ratchet_run_watch(st, caps, pre_sha, post_sha, label=) -> {watch[],
   watch_flipped[], watch_unchecked[], watch_unmeasured[]}` before the `not
-  prior` exit: per watched probe — every probe of every item, in item
-  order then join order — `_redrive_probe_flips(st, caps, sample, pre_sha,
-  post_sha, label="<label>-watch-i<i>")` (the item's first probe;
-  `"<label>-watch-i<i>p<k>"` its k-th, k ≥ 1) as one row `{item_index, case_id,
+  prior` exit: per watched entry — every case entry of every probe of every
+  item, in item order then join order — `_redrive_probe_flips(st, caps,
+  sample, pre_sha, post_sha, label="<label>-watch-i<i>")` (the item's first
+  entry; `"<label>-watch-i<i>p<k>"` its k-th, k ≥ 1) as one row `{item_index, case_id,
   probe_saved, pre, post, flip, b_star?, pre_unmeasured?, post_unmeasured?,
   error?, unchecked, unmeasured, accepted}`. `unchecked` only when it raised
   (`watch_unchecked`, a rollback). Without a flip, a side that is
@@ -17808,8 +17830,9 @@ and saved as it finishes:
   list[dict]` returns, in `_redrive_kept_groups` order, `{round, group,
   pre_sha, post_sha}` of every kept group whose `probes_after[str(i)]` is
   `pass`. `_redrive_item_earlier_probes(watched, own_keys, shown_idx,
-  suite) -> list[dict]` returns, per watched entry (`{sample, sha,
-  since}`) whose sample's `_ratchet_watch_id` key is not in `own_keys` and
+  suite) -> list[dict]` returns, per watched probe (`_watch_probes`: the
+  first `{sample, sha, since}` entry of each saved probe `{dir, file}`, its
+  other cases' entries dropped) whose sample's `_ratchet_watch_id` key is not in `own_keys` and
   that `_falsifier_shown_probe` shows (rule 4: a probe that read a held-back
   set is never listed), `{test_file, case_name, assertion_quote, reason,
   passes_on: sha}`. `_redrive_note` renders them on the entry as
@@ -17991,8 +18014,9 @@ and saved as it finishes:
   `_redrive_defect_keep_items(introduced_by, watched, normalized,
   shown_idx, suite) -> [{item_index, item, probes: [{dir, file, case_name,
   assertion_quote, reason, passes_on}]}]` — each keep item once, in index
-  order, its words `normalized[i]["item"]`, and each watched sample
-  (`_ratchet_watch`) `_falsifier_shown_probe` shows; `_redrive_note`
+  order, its words `normalized[i]["item"]`, and each watched probe
+  (`_ratchet_watch`, once per saved probe, `_watch_probes`)
+  `_falsifier_shown_probe` shows; `_redrive_note`
   renders it as `keep_items: [{item, keep_passing: [{test_file, case,
   assertion, passes_on}]}]`, with a `KEEP ITEMS:` paragraph telling the
   fixer that the earlier attempt wrote those lines to make each listed
@@ -19310,10 +19334,10 @@ and saved as it finishes:
   already unmet is tried too*; #851). For each such item,
   `_redrive_flip_culprit(st, caps, rec, i, smp)` walks
   `_redrive_kept_groups(rec)` — every group with `pre_sha`, a different
-  `post_sha` and no `rolled_back`, in landing order, less those whose
-  `ratchet` accepted item `i`'s probe (`(i, case_id)` in `_ratchet_watch_accepted`) — through
+  `post_sha` and no `rolled_back`, in landing order — through
   `_probe_flip_culprit` (steps `({round, group}, "r<r>g<g>", pre_sha,
-  post_sha)`) and returns the first
+  post_sha, _ratchet_watch_accepted(ratchet))`, a case its group's ratchet
+  accepted not tried there) and returns the first
   whose `_redrive_probe_flips(st, caps, smp, pre_sha, post_sha, label=)`
   says `flip`: the saved probe, copied to a temp file, placed in a held-out
   sandbox over a pristine installed checkout of each commit
@@ -19346,8 +19370,9 @@ and saved as it finishes:
   `case_not_run` (`post`'s report lists the case neither failing nor
   `passed`) or `b_star_unsettled` (with `confirm_budget_sec`). DESIGN §9 *A timeout is
   no verdict*: before a side runs, a record in `blt_timeouts` under
-  `_flip_probe_timeout_key(probe bytes, case_id, channel, sha, budget)`
-  (axis `flip-probe`) serves it as `timed_out` without its checkout,
+  `_flip_probe_timeout_key(probe bytes, channel, sha, budget)` (axis
+  `flip-probe`; no case: the run is the whole probe file, the same for every
+  case of it, so a timeout is served to each) serves it as `timed_out` without its checkout,
   install or run, and a side whose run timed out writes that record
   `{unmeasured_reason: "timed_out", timeout_sec, axis: "flip-probe", sha,
   case_id}`; a failed install is never recorded there (the next checkout
@@ -19358,7 +19383,9 @@ and saved as it finishes:
   its checkout, install or run (logged "the probe's case already read
   <verdict> on <sha> [under B*] — not re-running"); each side measured
   `pass` or `fail` (a `post` fail only after `_rerun_probe_verdict`) writes `_probe_result_put(st, key, verdict,
-  sha=, case_id=, by="flip")`; after B\*, a case `new` puts `post` `fail`
+  sha=, case_id=, by="flip")`, and every other case the side's report lists
+  `passed` is written `pass` under its own key, so the next case of the
+  same probe on that commit is served (`_probe_cases`: one check per case); after B\*, a case `new` puts `post` `fail`
   and one `pre_existing` puts `pre` `fail`, both `settled: True`. Inside
   B\*, a side whose record is `settled` is served by its runner — `{cid}`
   for `post`, `_SideResult({cid}, ∅)` for `pre` — and runs nothing; a side
@@ -23131,7 +23158,7 @@ command line overrides it.
 | `round_refunds` | dict[str, str] | draw id → when it was handed back; a draw found here when its round is interrupted again stays spent (`_refund_round_charge`). A draw handed back after an account pause (`paused`) is never recorded here. |
 | `unsettled` | dict[str, str] | the write-ahead registry of what the bring-back may publish (DESIGN §6 *Only a settled tip is brought back*; *What the bring-back may publish* above): key to the commit a pending step may take the run branch back to. Written by `_unsettle` in the save of the step's own marker or decision, dropped by `_settle` in the save of its outcome. `host_bring_back_run_branch` publishes the merge base of the tip and every value, and nothing when it cannot read it. Absent when nothing is pending. |
 | `integration_unjudged` | dict[str, str] | per-sid write-ahead marker of an integrator merge not yet judged (`_mark_integration_unjudged`, DESIGN §6 *A committed resolution is not a judged one*): the merge's first parent, saved before the integrator is spawned and dropped once the integration is decided (`_clear_integration_unjudged`); a resume that finds it with no `integration_gate[sid]` and the sid merged runs the integration gate on the committed merge. |
-| `delivery_ratchet` | dict \| absent | the delivery ratchet's run-wide record (DESIGN §8 *A repair that regresses met work is rolled back*): `{verifiability?{item_index: in_tree \| execution}, verifiability_sha? (the commit the cached `verifiability` was typed on), evidence?{item_index: {sha, evidence}}, intermittent_regression?[], unverified?{item_index: {sha, label}}, watch?{item_index: [{sample, sha, since}]}}` (`unverified`: items a failed ratchet did not read on the commit it kept, `_ratchet_mark_unverified`; `watch`: the watched set, every confirmed probe of each item a kept repair measured passing, `_ratchet_watch_join`) — `verifiability` the cached `verifiability_classifier` result (`_ratchet_verifiability`); `evidence` the met evidence each kept repair's ratchet judge gave, the next ratchet's prior evidence; `intermittent_regression` the rows kept repairs typed, read by `_intermittent_regression_rows` after `test_id_diff`'s (evidence only). Per-repair verdicts live on `acceptance.gate.rounds[].ratchet` and `delivery_redrive.rounds[].groups[].ratchet`. |
+| `delivery_ratchet` | dict \| absent | the delivery ratchet's run-wide record (DESIGN §8 *A repair that regresses met work is rolled back*): `{verifiability?{item_index: in_tree \| execution}, verifiability_sha? (the commit the cached `verifiability` was typed on), evidence?{item_index: {sha, evidence}}, intermittent_regression?[], unverified?{item_index: {sha, label}}, watch?{item_index: [{sample, sha, since}]}}` (`unverified`: items a failed ratchet did not read on the commit it kept, `_ratchet_mark_unverified`; `watch`: the watched set, every confirmed case of every confirmed probe of each item a kept repair measured passing, one entry per case, `_ratchet_watch_join`) — `verifiability` the cached `verifiability_classifier` result (`_ratchet_verifiability`); `evidence` the met evidence each kept repair's ratchet judge gave, the next ratchet's prior evidence; `intermittent_regression` the rows kept repairs typed, read by `_intermittent_regression_rows` after `test_id_diff`'s (evidence only). Per-repair verdicts live on `acceptance.gate.rounds[].ratchet` and `delivery_redrive.rounds[].groups[].ratchet`. |
 | `round_rollbacks` | list[dict] \| absent | every worker round rolled back (`_record_round_rollback`, DESIGN §8 *A rollback says why*): `[{site, worker, label, reason, causes, pre_sha, post_sha, rolled_back, error?, retaken?}]`; `causes` the sorted typed causes (`ROLLBACK_CAUSES`); `rolled_back` false when the reset did not land, with git's own `error` (the run then stopped, DESIGN §6 *A reset that does not land is pending*); `retaken` true when a resume's `_retake_pending_rewind` then landed it. |
 | `open_rounds` | dict[str, dict] \| absent | the rounds open in the round ledger (`_open_round`, DESIGN §14 *The round ledger*), by round id `"<worker> <label>"`: `{begin, kind, label, group, start_sha, items{key: verdict}, charge[draw ids], refund[draw ids], commands[{what: ran \| reused, label, ...}], rollback?{causes, reason, landed} \| null, paused?, continues?}`; `begin` the `seq` of its `begin` event, `items` keyed as the verdict ledger keys its entries (`item:<n>`, `subtask:<id>`, `case:<key>`, `set:<n>`, `axis:<name>`) and, for every other target a round is handed, by its note's key (`defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<n>`, `case:<set>:<file>::<case>`; DESIGN §14 *A round names every target it was handed*); each removed by its `end` (`_close_round`, or `_end_interrupted_round`). |
 | `round_seq` | int \| absent | the last round-ledger event `seq` assigned (`_round_event`), run-wide. |

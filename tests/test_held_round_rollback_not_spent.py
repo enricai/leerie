@@ -161,7 +161,7 @@ def test_a_kept_held_round_a_flip_rolls_back_runs_again(
         return {i: {"unmet": False, "evidence": "", "by": []} for i in idx}
 
     async def culprit(st, caps, steps, item_index, smp_, where):
-        for key, name, pre, post in steps:
+        for key, name, pre, post, _accepted in steps:
             if not flipped and key["round"] == 2:
                 flipped.append(name)
                 return {"item_index": item_index, **key, "pre_sha": pre,

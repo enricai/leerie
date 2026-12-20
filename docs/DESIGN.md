@@ -10618,11 +10618,15 @@ So `phase_finalize`, after `_decide_outcome` and never earlier, records
 `unmet_evidence` in code, with no worker summarising:
 
 - for each item in `delivery_gate.unmet_final` that the falsifier made
-  unmet, from its confirmed sample: the item's text, the probe's path and
-  case, its failing assertion (the line the runner's failure names in the
-  probe, else the sample's `assertion_quote`, which code already found in
-  the case), the B\* verdict, and the runner's failure message from the
-  confirm runs;
+  unmet, from every one of its confirmed samples — one entry per distinct
+  saved probe, in sample order, never only the first (#1371: a later
+  sample that demonstrated a tuned threshold stayed in the run directory
+  while the PR showed the first): the item's text, the probe's path and
+  every case B\* confirmed failing in it (§8 *Every case of a confirmed
+  probe is its evidence*), each with its failing assertion (the line the
+  runner's failure names in the probe, else the sample's
+  `assertion_quote`, which code already found in the case) and the
+  runner's failure message from the confirm runs, and the B\* verdict;
 - for each held-out set in `acceptance.gate.final` that `_decide_outcome`
   counts as work, each failing file with work: its failing case IDs (the
   counted ones when the scope judge bounded the set), each with the
@@ -10633,7 +10637,8 @@ So `phase_finalize`, after `_decide_outcome` and never earlier, records
 
 Every file — the probe, and each such set's defect, control and support
 files — is copied whole, under its repository path, to
-`<run-dir>/unmet-evidence/` (`item-<i>/`, `set-<k>/`), so a file can be
+`<run-dir>/unmet-evidence/` (`item-<i>/`, then `item-<i>-<n>/` for an
+item's n-th probe, `set-<k>/`), so a file can be
 dropped into a checkout of the branch and run with the repository's own
 scoped command, which the section names when it can render one. The
 section shows each file's source bounded mechanically: a window of lines
@@ -18590,7 +18595,12 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   its named case fails under B* on a pristine installed copy of the
   final commit (B\* with no base side, serial runner, so a load
   flake never confirms), the probe placed in a held-out sandbox over that
-  copy, never written into it (§6 *A held-out evaluation runs alone*); the failing assertion it quotes lies inside
+  copy, never written into it (§6 *A held-out evaluation runs alone*) —
+  and every other case of the probe that failed in the same runs is put
+  to the same B\*, which reruns the whole file anyway, so the sample
+  records every case B\* confirmed failing at the quoted assertion, not
+  only the one it named (*Every case of a confirmed probe is its
+  evidence*, below); the failing assertion it quotes lies inside
   that case's reachable code and is an assertion (*The quoted assertion
   is one the test framework makes*, below); and the AST coupling check is clean —
   the case reads no source or document text, evaluates no code text of
@@ -28457,9 +28467,35 @@ unseen; the next detection confirmed it again and the loop went round, the
 same scenarios recurring. The invariant is about every confirmed probe a
 kept repair measured passing, so the set holds every one.
 
+*Every case of a confirmed probe is its evidence (#1371).* The same
+narrowing went one level further down: a probe that failed under B\* on
+several cases was recorded, watched, searched for a culprit and shown by
+the one case its sample named. An item stating a requirement over a range
+was probed at several values; a later kept repair that made the named
+value pass while another confirmed value still failed (a threshold tuned
+between the two) was watched as holding, and the finished run's PR showed
+only the item's first confirmed sample, so a later sample that
+demonstrated the tuned threshold was never seen. The confirmation already
+reruns the whole probe file, so every case that failed in its runs is put
+to B\* with the named one, and the sample records every case B\* confirmed
+failing whose failing runs failed at the quoted assertion (the one probe
+verdict the re-check reads too, `_probe_verdict`). Each such case is a
+probe for every rule below: it joins the watched set as its own entry (its
+case and its saved probe's evidence key), is re-run and dropped on its
+own, and a flip of any one is the item's regression; the culprit search of
+a flipped item tries every case. The re-check already reads every failing
+case of the file. What a finished run shows lists every confirmed probe of
+the item and every confirmed case of each (§6 *What is still unmet when the
+run ends is shown as tests the reader can run*). The cases are runner case
+IDs, so the rule is the same in every language, and no worker is asked
+anything more. Measured before it was built (bench of 38 re-drive rounds
+over 11 items): watching every confirmed case flipped no verdict on a
+correct tree (0 of 38, Wilson 90% 0–6.6%).
+
 *The rule.* The ratchet keeps a watched set (`delivery_ratchet.watch`):
-item index to every confirmed probe sample of that item a kept repair
-measured passing, each with the commit it was measured passing on. A probe
+item index to every confirmed case of every confirmed probe sample of that
+item a kept repair measured passing, each with the commit it was measured
+passing on. A probe
 is one entry, whichever confirmation it came from: the same case of the same
 saved probe source (its evidence key, `_redrive_probe_key`) measured passing
 again moves its entry to the newer commit; another probe of the item joins
