@@ -108,6 +108,38 @@ def _drive_resend_repo_mismatches(leerie, monkeypatch, tmp_path, request):
         "RESULT_REPO_MISMATCH: entry 2")
 
 
+def _drive_ci_toolchain_settle(leerie, monkeypatch, tmp_path, request):
+    # Every answer read is held to the toolchain rule; a refused tool is
+    # asked about again until `ROUNDS` answers were read in all.
+    seen = [0]
+
+    async def evidence(*_a: object, **_k: object) -> None:
+        return None
+
+    def problems(*_a: object, **_k: object) -> dict[str, str]:
+        seen[0] += 1
+        return {"toolx": f"refused {seen[0]}"}
+    monkeypatch.setattr(leerie, "_ci_toolchain_evidence", evidence)
+    monkeypatch.setattr(leerie, "_ci_toolchain_problems", problems)
+    check = {"id": "c", "command": "toolx", "source": {"file": "f",
+                                                       "job": "j"},
+             "toolchain": [{"tool": "toolx", "version": "1",
+                            "source": "setup_step"}]}
+    sent: list[list[str]] = []
+
+    async def once(feedback: list[str]) -> dict:
+        sent.append(list(feedback))
+        return {"checks": [dict(check)]}
+
+    res = {"checks": [dict(check)]}
+    _run(leerie._ci_toolchain_settle(object(), _caps(leerie), res, tmp_path,
+                                     once))
+    assert seen[0] == ROUNDS
+    assert len(sent) == ROUNDS - 1 and all(sent)
+    assert res["checks"][0]["toolchain_refused"] == [
+        {"tool": "toolx", "why": f"refused {ROUNDS}"}]
+
+
 def _drive_recursive_decompose(leerie, monkeypatch, tmp_path, request):
     from tests.test_subtask_repo_field import _SplitState, _sub
     monkeypatch.setenv("LEERIE_REPO_ALIASES", "svc-a,svc-b")
@@ -661,6 +693,7 @@ def _drive_main(leerie, monkeypatch, tmp_path, request):
 
 DRIVERS: dict[str, Callable[..., None]] = {
     "_resend_repo_mismatches": _drive_resend_repo_mismatches,
+    "_ci_toolchain_settle": _drive_ci_toolchain_settle,
     "_recursive_decompose": _drive_recursive_decompose,
     "_discover_blt": _drive_discover_blt,
     "_discover_tools": _drive_discover_tools,

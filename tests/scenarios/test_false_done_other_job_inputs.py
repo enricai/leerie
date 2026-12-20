@@ -47,7 +47,7 @@ def _run(repo: SyntheticRepo, _flag: bool) -> dict:
         "source": {"file": ".github/workflows/ci.yml", "job": "merge",
                    "step": _MERGE},
         "coverage": {"summary_path": "", "config_file": "", "thresholds": []},
-        "notes": ""}]}] * 3
+        "notes": "", "toolchain": []}]}] * 3
     script["verifiability_classifier"] = [{"items": [{
         "item_index": 0, "verifiability": "in_tree",
         "reason": "the code"}]}] * 6
