@@ -7574,10 +7574,17 @@ an unacted dispute gained one re-dispute).
 
 `tests/test_acceptance_no_work.py`:
 
-- **Hold.** With acceptance available (not skipped, `bug-fixing`, a scoped
-  test template), a confirming judge leaves `no_work_pending` and does not
-  finish; without any of the three it finishes at once, as before.
-  Falsified by disabling the hold.
+- **Hold.** On a `bug-fixing` run whose acceptance is not skipped, a
+  confirming judge leaves `no_work_pending` and does not finish, with or
+  without a scoped test template; without either of the two it finishes at
+  once, as before. Falsified by disabling the hold.
+- **Undiscovered test command (#1372).** `config.toml` declares no `test`
+  and phase 1½ has not read one: the confirmation is held, and once the
+  command is read the sets decide — failing on HEAD is a dispute (no
+  `_finish_no_work_run`), passing ends the run as no work. With no command
+  discovered either, `phase_acceptance_write` records `no_scoped_runner`
+  and the settle asks the falsifier, then ends as no work (`no valid sets`).
+  `tests/test_acceptance_per_repo.py` holds the same at two repositories.
 - **Settle.** Passing sets → no work (`verdict: pass`); failing sets with no
   prior dispute → `acceptance_dispute` plus a `no_work_dispute` whose evidence
   names only the failing cases, pending cleared, planning continues; failing

@@ -262,12 +262,33 @@ def test_a_repository_with_no_evidence_does_not_show_no_work(
         st, dict(leerie.DEFAULT_CAPS))) is False
 
 
-def test_acceptance_can_check_when_any_repository_can(
-        leerie, two_repos, tmp_path):
-    assert leerie._acceptance_can_check(
-        _state(leerie, tmp_path / "one", scoped=("beta",))) is True
-    assert leerie._acceptance_can_check(
-        _state(leerie, tmp_path / "none", scoped=())) is False
+def test_the_hold_reads_no_repository_test_command(
+        leerie, two_repos, tmp_path, monkeypatch):
+    """At two repositories, neither declaring a test command and none read
+    yet (phase 1), a confirmed claim on a defect-fix run is held: whether
+    any repository's sets can be written is learned after phase 1½ (DESIGN
+    §8 *No work is declared on executed evidence*)."""
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
+    finished = []
+    monkeypatch.setattr(leerie, "_finish_no_work_run",
+                        lambda st, m, **k: finished.append(m))
+
+    async def judge(**kw):
+        return {"confirmed": True, "evidence": "verified on HEAD"}
+
+    async def no_reset(st_):
+        return None
+    monkeypatch.setattr(leerie, "claude_p", judge)
+    monkeypatch.setattr(leerie, "_ensure_planning_worktree", no_reset)
+    st = _state(leerie, tmp_path, scoped=(),
+                likely_already_satisfied=True,
+                likely_already_satisfied_evidence="commit abc fixed it")
+    for alias in ("alpha", "beta"):
+        with leerie._bound_repo(alias):
+            assert leerie.resolve_test_files_scoped(st.repo_root) is None
+    assert asyncio.run(leerie._confirm_no_work_on_converged_gate(
+        st.data["task"], st, dict(leerie.DEFAULT_CAPS), {}, {})) is False
+    assert finished == [] and st.data["no_work_pending"] is True
 
 
 # --- every repository's record is read where the whole run is --------------
