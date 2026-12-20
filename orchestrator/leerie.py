@@ -3725,6 +3725,11 @@ CI_RUNNER_MEANINGS = ("temp_dir", "checkout_dir", "env_file", "path_file",
                       "output_file", "summary_file", "identity_flag",
                       "other")
 CI_RUNNER_HANDOFF = frozenset({"temp_dir", "env_file", "path_file"})
+# Where the version of a tool a merge check runs comes from (DESIGN §6½ *A
+# merge check runs under its CI job's toolchain*): a step of its job, a
+# version file that step reads, the published software list of the runner
+# image the job names, or nowhere (`none`: the run's tools file).
+CI_TOOLCHAIN_SOURCES = ("setup_step", "version_file", "runner_image", "none")
 # The browser-suite runners leerie can run one file of (DESIGN §8 *A
 # repository's browser suite is a channel the run provisions*): runner ->
 # the argv prefix that runs its suite, whose positional words are test-file
@@ -3866,6 +3871,23 @@ _CI_RUNNER_INPUTS_SCHEMA: dict = {"type": "array", "items": {
     "properties": {"name": {"type": "string"},
                    "meaning": {"type": "string",
                                "enum": list(CI_RUNNER_MEANINGS)}}}}
+# Each tool a check runs, at the version its CI job states, with where the
+# worker read it: code holds every entry to that source
+# (`_ci_toolchain_problems`, DESIGN §6½ *A merge check runs under its CI
+# job's toolchain*). Benched as conf-R5-1353's V2.
+_CI_TOOLCHAIN_SCHEMA: dict = {"type": "array", "items": {
+    "type": "object", "additionalProperties": False,
+    "required": ["tool", "version", "source", "file", "quote", "url",
+                 "label_url", "label_quote"],
+    "properties": {"tool": {"type": "string"},
+                   "version": {"type": "string"},
+                   "source": {"type": "string",
+                              "enum": list(CI_TOOLCHAIN_SOURCES)},
+                   "file": {"type": "string"},
+                   "quote": {"type": "string"},
+                   "url": {"type": "string"},
+                   "label_url": {"type": "string"},
+                   "label_quote": {"type": "string"}}}}
 
 
 SCHEMAS: dict[str, dict] = {
@@ -4719,10 +4741,11 @@ SCHEMAS: dict[str, dict] = {
                              "other_job_inputs",
                              "prerequisites", "trigger", "path_filters",
                              "requires", "strict_argv", "strict_command",
-                             "source", "coverage", "notes"],
+                             "source", "coverage", "notes", "toolchain"],
                 "properties": {
                     "id": {"type": "string"},
                     "kind": {"type": "string", "enum": list(CI_CHECK_KINDS)},
+                    "toolchain": _CI_TOOLCHAIN_SCHEMA,
                     # The text its file's shell runs, and that shell's argv
                     # (`{0}`: the script); a command the shell reads as more
                     # than its words runs through it (DESIGN §9 *A check
@@ -10218,6 +10241,33 @@ def _ci_unrun_lines(state: dict) -> list[str]:
     return out
 
 
+def _ci_toolchain_fallback_lines(state: dict) -> list[str]:
+    """The "Not verified by this run" lines for the merge checks that gate
+    or ratchet and ran a tool from the run's tools file, not at the version
+    their CI job runs (`toolchain_state`, DESIGN §6½ *A merge check runs
+    under its CI job's toolchain*): CI may judge them otherwise. Every
+    repository's record is read (`_repo_holders`)."""
+    out: list[str] = []
+    for alias, holder in _repo_holders(state):
+        ci = holder.get("ci_parity")
+        for r in (ci.get("checks") or []) if isinstance(ci, dict) else []:
+            if not (isinstance(r, dict) and r.get("selected")
+                    and (r.get("gate") or r.get("ratchet"))):
+                continue
+            ts = r.get("toolchain_state")
+            tools = [f"{_pr_code(str(t))} ({_pr_entry(str(g.get('why')))})"
+                     for t, g in (ts.items() if isinstance(ts, dict) else ())
+                     if isinstance(g, dict) and g.get("state") != "installed"]
+            if tools:
+                out.append(
+                    f"- [ ] {f'{alias}: ' if alias else ''}"
+                    f"{_pr_code(str(r.get('id')))} ran "
+                    + ", ".join(tools) + " from the run's own tools, not "
+                    "at the version its CI job runs, so CI may judge it "
+                    "otherwise")
+    return out
+
+
 def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
                      ) -> dict[str, list[str]]:
     """The "Not verified by this run" checkboxes: every check the run could
@@ -10256,6 +10306,8 @@ def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
     for line in _ci_strict_dropped_lines(state):
         add("Regression checks the run could not settle", line)
     for line in _ci_unrun_lines(state):
+        add("Regression checks the run could not settle", line)
+    for line in _ci_toolchain_fallback_lines(state):
         add("Regression checks the run could not settle", line)
     for row in _intermittent_regression_rows(state):
         add("Intermittent failures the run may have introduced",
@@ -47097,14 +47149,16 @@ async def _ensure_toolchain_installed(st: State) -> None:
     the toolchain grant and the host install lock (`_run_mise_install`).
     A run that recorded no version (none provisioned yet, or nothing
     pinned) installs nothing; `phase_provision` does a fresh run's install.
-    Fails closed, like `_run_mise_install`."""
+    Fails closed, like `_run_mise_install`. Then the versions the merge
+    checks run under, each its CI job's (`_ci_toolchain_restore`, which
+    never stops the run)."""
     tools = sorted({t for a in _repo_aliases() for t in
                     _recorded_mise_tools(_recorded_provision(st, a))})
-    if not tools:
-        return
-    cwd = st.run_dir / "toolchain"
-    _mkdir_private(cwd, st.run_dir)
-    await _run_mise_install(cwd, _logs_dir(st.run_dir), st, tools=tools)
+    if tools:
+        cwd = st.run_dir / "toolchain"
+        _mkdir_private(cwd, st.run_dir)
+        await _run_mise_install(cwd, _logs_dir(st.run_dir), st, tools=tools)
+    await _ci_toolchain_restore(st)
 
 
 async def phase_provision(repo_root: Path, st: State, caps: dict,
@@ -68182,23 +68236,9 @@ def _ci_command_texts(tree: Path, src: Path) -> list[str] | None:
         return None
     if src.suffix not in (".yml", ".yaml"):
         return [_ci_command_text(raw)]
-    import yaml  # noqa: PLC0415 — a pinned dependency (IMPLEMENTATION §0)
-
-    class _Loader(yaml.SafeLoader):
-        pass
-
-    def _plain(loader: yaml.SafeLoader, _suffix: str, node: yaml.Node
-               ) -> object:
-        if isinstance(node, yaml.ScalarNode):
-            return loader.construct_scalar(node)
-        if isinstance(node, yaml.SequenceNode):
-            return loader.construct_sequence(node, deep=True)
-        return loader.construct_mapping(node, deep=True)
-
-    _Loader.add_multi_constructor("", _plain)
     try:
-        todo = [yaml.load(raw, Loader=_Loader)]  # noqa: S506 — a SafeLoader
-    except (yaml.YAMLError, TypeError):
+        todo = [_ci_yaml(raw)]
+    except ValueError:
         return None
     out: list[str] = []
     while todo:
@@ -68638,6 +68678,322 @@ def _ci_strict_problems(check: dict, tree: Path) -> list[str]:
     return probs
 
 
+# What `_ci_toolchain_problems` reads (DESIGN §6½ *A merge check runs under
+# its CI job's toolchain*): a list the worker cites, fetched by code itself,
+# confined under the toolchain grant (it reaches the network), raw text only.
+CI_TOOLCHAIN_FETCH_TIMEOUT = 60
+CI_TOOLCHAIN_FETCH_MAX_BYTES = 1 << 23
+# One `mise install <tool>@<exact>` of a CI job's version: a download and an
+# unpack, bounded like the provision install it sits beside.
+CI_TOOLCHAIN_INSTALL_TIMEOUT = 600
+# A version written in a quoted line: a dotted run of digits, `v` allowed.
+_CI_VERSION_TOKEN_RE = re.compile(r"[vV]?(\d+(?:\.\d+)*)")
+# Markdown link syntax on a label line: an inline `](target)`, a reference
+# `[key]` and the `[key]: target` line that defines it.
+_CI_MD_INLINE_LINK_RE = re.compile(r"\]\(([^)\s]+)")
+_CI_MD_REF_USE_RE = re.compile(r"\[([^\]]+)\](?![(:])")
+_CI_MD_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*(\S+)")
+
+
+def _ci_yaml(raw: str) -> object:
+    """`raw` decoded as YAML, every tag built as its plain node; raises
+    `ValueError` when it does not parse. Mechanical: a file's own format."""
+    import yaml  # noqa: PLC0415 — a pinned dependency (IMPLEMENTATION §0)
+
+    class _Loader(yaml.SafeLoader):
+        pass
+
+    def _plain(loader: yaml.SafeLoader, _suffix: str, node: yaml.Node
+               ) -> object:
+        if isinstance(node, yaml.ScalarNode):
+            return loader.construct_scalar(node)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        return loader.construct_mapping(node, deep=True)
+
+    _Loader.add_multi_constructor("", _plain)
+    try:
+        return yaml.load(raw, Loader=_Loader)  # noqa: S506 — a SafeLoader
+    except (yaml.YAMLError, TypeError) as e:
+        raise ValueError(str(e)) from e
+
+
+def _ci_job_labels(tree: Path, check: dict) -> list[str] | None:
+    """The words a check's job could name its runner by: every value of the
+    job's own block in its CI file (the shallowest mapping keyed by
+    `source.job`) that is one word holding a letter. No key is named, so no
+    provider's spelling of "runner" is leerie's to know; the label line must
+    name one of these as a whole word (`_ci_toolchain_problems`). None when
+    the file is no YAML or holds no such block. Mechanical: a file's own
+    format."""
+    src = _ci_safe_rel(tree, ((check.get("source") or {}).get("file") or ""))
+    job = str((check.get("source") or {}).get("job") or "")
+    if src is None or not job or not _regular_file_beneath(tree, src):
+        return None
+    try:
+        doc = _ci_yaml(_read_text_beneath(tree, src, limit=READ_LIMIT_CONFIG))
+    except (OSError, ValueError):
+        return None
+    level, node = [doc], None
+    while level and node is None:
+        node = next((x[job] for x in level if isinstance(x, dict)
+                     and isinstance(x.get(job), dict)), None)
+        level = [v for x in level for v in (
+            x.values() if isinstance(x, dict) else
+            x if isinstance(x, list) else ())]
+    if node is None:
+        return None
+    words: list[str] = []
+    todo: list[object] = [node]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, dict):
+            todo.extend(x.values())
+        elif isinstance(x, list):
+            todo.extend(x)
+        elif (isinstance(x, str) and x and len(x.split()) == 1
+              and x == x.strip() and any(ch.isalpha() for ch in x)):
+            words.append(x)
+    return sorted(set(words))
+
+
+def _ci_in_one_line(quote: str, doc: str) -> bool:
+    """True when `quote` lies within one line of `doc`, runs of whitespace
+    collapsed on both sides: a fetched list re-renders a table's padding.
+    Mechanical: text comparison."""
+    q = _ci_flat(quote)
+    return bool(q) and any(q in _ci_flat(line) for line in doc.splitlines())
+
+
+def _ci_version_in_quote(version: str, quote: str) -> bool:
+    """True when `version` is a dotted prefix of a version written in
+    `quote` (a packaging suffix such as `-1` is not a version). Mechanical:
+    version strings."""
+    v = version.strip().lstrip("vV")
+    return bool(v) and any(t == v or t.startswith(v + ".")
+                           for t in _CI_VERSION_TOKEN_RE.findall(quote))
+
+
+def _ci_is_html(doc: str) -> bool:
+    """True when a fetched document is an HTML page, not a list's raw
+    text. Mechanical: the document's own markup."""
+    head = doc[:4096].lower()
+    return "<html" in head or "<!doctype html" in head
+
+
+def _ci_label_line_links(label_quote: str, doc: str) -> list[str]:
+    """The link targets on the line of `doc` holding `label_quote`: inline
+    ones and references resolved by their `[key]: target` line. Mechanical:
+    markdown link syntax."""
+    q = _ci_flat(label_quote)
+    lines = doc.splitlines()
+    line = next((x for x in lines if q and q in _ci_flat(x)), "")
+    refs = {m.group(1).lower(): m.group(2) for x in lines
+            if (m := _CI_MD_REF_DEF_RE.match(x))}
+    return [*_CI_MD_INLINE_LINK_RE.findall(line),
+            *(refs[k.lower()] for k in _CI_MD_REF_USE_RE.findall(line)
+              if k.lower() in refs)]
+
+
+def _ci_url_file(url: str) -> str:
+    """A URL's last path segment. Mechanical: a URL."""
+    return urllib.parse.urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _ci_toolchain_problems(check: dict, tree: Path, docs: Mapping[str, str],
+                           exact: Mapping[tuple[str, str], str]
+                           ) -> dict[str, str]:
+    """{tool: why} for each tool of `check`'s `toolchain` whose evidence
+    does not hold (DESIGN §6½ *A merge check runs under its CI job's
+    toolchain*): a `setup_step` / `version_file` entry's quote within one
+    line of the repository file it cites; a `runner_image` entry's lists
+    (`docs`, fetched by `_ci_toolchain_evidence`) read, raw text, its quote
+    within one line of the software list and its `label_quote` within one
+    line of the label list, naming one of the job's labels
+    (`_ci_job_labels`) as a whole word, on a line linking the software list
+    (same last path segment); every versioned entry's version a dotted
+    prefix of a version in its quote that mise resolves (`exact`). A `none`
+    entry states nothing to hold. Empty = every tool's version stands.
+    Mechanical: file and document text, link syntax, version strings."""
+    probs: dict[str, str] = {}
+    labels = functools.cache(lambda: _ci_job_labels(tree, check))
+    for e in check.get("toolchain") or []:
+        if not isinstance(e, dict):
+            continue
+        tool, ver = str(e.get("tool") or ""), str(e.get("version") or "")
+        source, quote = e.get("source"), str(e.get("quote") or "")
+        if source == "none" or tool in probs:
+            continue
+        why = None
+        if not tool:
+            why = "the entry names no tool"
+        elif source in ("setup_step", "version_file"):
+            src = _ci_safe_rel(tree, str(e.get("file") or ""))
+            try:
+                text = (_read_text_beneath(tree, src, limit=READ_LIMIT_CONFIG)
+                        if src is not None
+                        and _regular_file_beneath(tree, src) else None)
+            except OSError:
+                text = None
+            if text is None:
+                why = f"file {e.get('file')!r} is not a file of the repository"
+            elif not _ci_in_one_line(quote, text):
+                why = (f"quote {quote!r} is not within one line of "
+                       f"{e.get('file')}")
+        else:
+            url, lurl = str(e.get("url") or ""), str(e.get("label_url") or "")
+            doc, ldoc = docs.get(url) or "", docs.get(lurl) or ""
+            if not doc:
+                why = f"url {url!r} could not be read as https"
+            elif not ldoc:
+                why = f"label_url {lurl!r} could not be read as https"
+            elif _ci_is_html(doc) or _ci_is_html(ldoc):
+                why = ("a url is an HTML page; give the URL of each list's "
+                       "raw text file")
+            elif not _ci_in_one_line(quote, doc):
+                why = f"quote {quote!r} is not within one line of {url}"
+            elif not _ci_in_one_line(str(e.get("label_quote") or ""), ldoc):
+                why = (f"label_quote {e.get('label_quote')!r} is not within "
+                       f"one line of {lurl}")
+            elif not labels():
+                why = ("its job's runner labels cannot be read from "
+                       f"{(check.get('source') or {}).get('file')}")
+            elif not any(re.search(r"(?<![\w.-])" + re.escape(lab)
+                                   + r"(?![\w.-])",
+                                   str(e.get("label_quote") or ""))
+                         for lab in labels()):
+                why = ("label_quote names none of its job's runner labels "
+                       "as a whole word")
+            elif _ci_url_file(url) not in {
+                    _ci_url_file(t) for t in _ci_label_line_links(
+                        str(e.get("label_quote") or ""), ldoc)}:
+                why = (f"the label line quoted does not link to "
+                       f"{_ci_url_file(url)!r}: url must be the software "
+                       "list that line links to")
+        if why is None and not _ci_version_in_quote(ver, quote):
+            why = (f"version {ver!r} is not a version written in the quote "
+                   "(a dotted prefix of one, no packaging suffix)")
+        if why is None and not exact.get((tool, ver)):
+            why = f"mise resolves no version of {tool}@{ver}"
+        if why:
+            probs[tool] = why
+    return probs
+
+
+async def _ci_fetch_text(st: "State", url: str) -> str:
+    """The text at https `url`, fetched confined under the toolchain grant
+    (it reaches the network); `""` when it cannot be read."""
+    if not url.startswith("https://"):
+        return ""
+    tree = _judgment_cwd(st)
+    try:
+        with _command_purpose("toolchain_query"):
+            r = await _run_confined_capture(
+                ["curl", "-sfL", "--proto", "=https", "--proto-redir",
+                 "=https", "--max-time", str(CI_TOOLCHAIN_FETCH_TIMEOUT),
+                 "--max-filesize", str(CI_TOOLCHAIN_FETCH_MAX_BYTES), url],
+                grants=await _off_loop(_measurement_grants,
+                                       st, tree, TOOLCHAIN_KIND),
+                cwd=tree, env=os.environ,
+                timeout=CI_TOOLCHAIN_FETCH_TIMEOUT + 30,
+                label=f"fetch {url[:200]}")
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return ""
+    return (r.stdout or "") if r.returncode == 0 else ""
+
+
+async def _ci_toolchain_evidence(st: "State", checks: list[dict],
+                                 docs: dict[str, str],
+                                 exact: dict[tuple[str, str], str]) -> None:
+    """Fill `docs` with every list the checks' runner-image entries cite and
+    `exact` with mise's exact version of every versioned entry
+    (`_mise_latest`), each once."""
+    ents = [e for c in checks for e in c.get("toolchain") or []
+            if isinstance(e, dict) and e.get("source") != "none"]
+    for e in ents:
+        if e.get("source") == "runner_image":
+            for k in ("url", "label_url"):
+                u = str(e.get(k) or "")
+                if u not in docs:
+                    docs[u] = await _ci_fetch_text(st, u)
+        req = (str(e.get("tool") or ""), str(e.get("version") or ""))
+        if all(req) and req not in exact:
+            exact[req] = (await _mise_latest(st, *req))[0]
+
+
+def _ci_toolchain_key(check: dict) -> str:
+    """Which check a re-asked answer's entry is: its file, job and what it
+    runs."""
+    src = check.get("source") or {}
+    return json.dumps([src.get("file"), src.get("job"),
+                       check.get("command") or check.get("argv")])
+
+
+async def _ci_toolchain_settle(st: "State", caps: dict, res: dict,
+                               tree: Path,
+                               once: Callable[[list[str]], Awaitable[dict]]
+                               ) -> None:
+    """Hold every check's toolchain in `res` to its evidence
+    (`_ci_toolchain_problems`), asking `ci_checks` again, with why, while a
+    tool is refused, for up to `judgment_check_rounds` answers in all
+    (DESIGN §6½ *A merge check runs under its CI job's toolchain*). Only a
+    refused tool is taken from a new answer, from the check with the same
+    file, job and command: an accepted tool is never replaced, and the
+    re-ask never changes which checks there are. A re-ask that fails keeps
+    what stands. Each tool still refused is recorded on its check
+    (`toolchain_refused`, then run from the run's tools file); each
+    standing versioned entry carries mise's `exact` version."""
+    checks = [c for c in res.get("checks") or [] if isinstance(c, dict)]
+    rounds = caps.get("judgment_check_rounds",
+                      DEFAULT_CAPS["judgment_check_rounds"])
+    docs: dict[str, str] = {}
+    exact: dict[tuple[str, str], str] = {}
+    rnd = 0
+    while True:
+        await _ci_toolchain_evidence(st, checks, docs, exact)
+        refused = [await _off_loop(_ci_toolchain_problems, c, tree, docs,
+                                   exact) for c in checks]
+        issues = [f"TOOLCHAIN: check {c.get('id')!r} tool {t!r} — {why}"
+                  for c, bad in zip(checks, refused)
+                  for t, why in bad.items()]
+        rnd += 1
+        if not issues or rnd >= rounds:
+            break
+        for issue in issues:
+            log(f"  ci_checks: {issue}")
+        try:
+            again = await once([_format_check_feedback(issues, rnd - 1,
+                                                       rounds)])
+        except (WorkerError, subprocess.TimeoutExpired) as e:
+            log(f"  ci_checks: the toolchain re-ask failed "
+                f"({_brief_worker_exc(e)}); keeping what stands")
+            break
+        new = {_ci_toolchain_key(c): c for c in again.get("checks") or []
+               if isinstance(c, dict)}
+        for c, bad in zip(checks, refused):
+            got = new.get(_ci_toolchain_key(c))
+            take = [e for e in (got or {}).get("toolchain") or []
+                    if isinstance(e, dict) and e.get("tool") in bad]
+            swap = {e.get("tool") for e in take}
+            if swap:
+                c["toolchain"] = [*(e for e in c.get("toolchain") or []
+                                    if not isinstance(e, dict)
+                                    or e.get("tool") not in swap), *take]
+    for c, bad in zip(checks, refused):
+        if bad:
+            c["toolchain_refused"] = [{"tool": t, "why": w}
+                                      for t, w in bad.items()]
+            log(f"  ci_checks: {c.get('id')} runs "
+                f"{', '.join(bad)} from the run's tools file — its CI "
+                "job's version did not hold")
+        for e in c.get("toolchain") or []:
+            if not isinstance(e, dict) or e.get("source") == "none":
+                continue
+            req = (str(e.get("tool") or ""), str(e.get("version") or ""))
+            if req[0] not in bad and exact.get(req):
+                e["exact"] = exact[req]
+
+
 def _ci_run_key(check: dict) -> str:
     """What a check runs, as one comparable string: everything that reaches
     its plain command or its judgment, nothing that only says where the
@@ -68703,8 +69059,9 @@ def _ci_select(checks: list[dict], tree: Path,
         rec = {k: c.get(k) for k in (
             "kind", "argv", "cwd", "env", "prerequisites", "trigger",
             "requires", "strict_argv", "source", "coverage")}
-        if c.get("runner_inputs"):
-            rec["runner_inputs"] = c["runner_inputs"]
+        for k in ("runner_inputs", "toolchain", "toolchain_refused"):
+            if c.get(k):
+                rec[k] = c[k]
         # The text its shell runs and that shell, when discovery gave them
         # (DESIGN §9 *A check runs through the shell its file runs it
         # with*); a record from before the fields has neither.
@@ -69317,6 +69674,159 @@ def _ci_requires_db(rec: dict) -> bool:
     return "database" in (rec.get("requires") or [])
 
 
+def _ci_toolchain_wanted(rec: dict) -> dict[str, tuple[str | None, str]]:
+    """{tool: (exact version, why)} of a check's toolchain (DESIGN §6½ *A
+    merge check runs under its CI job's toolchain*): the one version its CI
+    job states that held (`_ci_toolchain_settle`), else None and why the
+    tool runs from the run's tools file: refused, none stated, or more than
+    one (a matrix: no single job is the check's)."""
+    refused = {str(x.get("tool") or ""): str(x.get("why") or "")
+               for x in rec.get("toolchain_refused") or []
+               if isinstance(x, dict)}
+    got: dict[str, set[str]] = {t: set() for t in refused if t}
+    for e in rec.get("toolchain") or []:
+        if isinstance(e, dict) and e.get("tool"):
+            got.setdefault(str(e["tool"]), set()).add(
+                "" if e.get("source") == "none" else str(e.get("exact") or ""))
+    out: dict[str, tuple[str | None, str]] = {}
+    for tool, vs in got.items():
+        if tool in refused:
+            out[tool] = (None, "its CI job's version did not hold: "
+                         + refused[tool])
+        elif len(vs) == 1 and "" not in vs:
+            out[tool] = (next(iter(vs)), "")
+        else:
+            out[tool] = (None, "its CI job states no version"
+                         if vs <= {""} else
+                         "its CI job runs more than one version")
+    return out
+
+
+def _ci_toolchain_path(path: str, dirs: list[str]) -> str:
+    """`path` with `dirs` just ahead of mise's shims, each once, where `mise
+    exec <tool>@<exact> --` puts them: what leads `PATH` before the shims
+    (leerie's own CLI, a hand-off) still leads. Mechanical: path entries."""
+    rest = [p for p in path.split(os.pathsep) if p and p not in dirs]
+    shims = str(_mise_data_dir() / "shims")
+    at = rest.index(shims) if shims in rest else 0
+    return os.pathsep.join([*rest[:at], *dirs, *rest[at:]])
+
+
+async def _ci_toolchain_provision(st: "State", recs: list[dict]) -> None:
+    """Install, at provision, every version the selected checks' CI jobs
+    run (DESIGN §6½ *A merge check runs under its CI job's toolchain*):
+    each `<tool>@<exact>` installed under the toolchain grant, then
+    confirmed installed (`mise where`) and its directories read (`mise
+    bin-paths`). A check runs only confirmed versions (`toolchain_path`,
+    put on its `PATH` by `_ci_run`); every other tool runs from the run's
+    tools file, recorded with why (`toolchain_state`). A check never asks
+    mise to install, and a failure here leaves every check on the run's
+    tools file, never the baseline without its checks."""
+    want = {id(r): _ci_toolchain_wanted(r) for r in recs}
+    for r in recs:
+        r.pop("toolchain_path", None)
+        r.pop("toolchain_state", None)
+        if want[id(r)]:
+            r["toolchain_state"] = {t: {"state": "fallback", "why": why}
+                                    for t, (x, why) in want[id(r)].items()
+                                    if x is None}
+    todo = [r for r in recs if any(x for x, _ in want[id(r)].values())]
+    if todo:
+        try:
+            await _ci_toolchain_install(st, todo, want)
+        except Exception as e:  # noqa: BLE001 — the run's tools file stands
+            for r in todo:
+                r.pop("toolchain_path", None)
+                r["toolchain_state"] = {
+                    t: {"state": "fallback", "why": "installing its CI "
+                        f"job's version failed ({type(e).__name__}: {e})"}
+                    for t in want[id(r)]}
+    for r in recs:
+        for tool, got in (r.get("toolchain_state") or {}).items():
+            if got.get("state") != "installed":
+                log(f"  ci parity: {r['id']} runs {tool} from the run's "
+                    f"tools file — {got.get('why')}")
+
+
+async def _ci_toolchain_restore(st: "State") -> None:
+    """On every entry that continues a run, install again and confirm the
+    CI versions every repository's finished baseline runs its checks
+    under (DESIGN §6½ *A merge check runs under its CI job's toolchain*):
+    the host's toolchain cache is not run state (DESIGN §6 *The host
+    toolchain cache is not run state*), and a version gone from it would
+    leave a later measurement on the run's tools file where the base ran
+    the CI job's. `_ci_toolchain_provision`, so a version that no longer
+    installs is recorded as a fallback, never stops the run. A baseline not
+    yet finished provisions its own checks when it runs."""
+    recs = [r for _alias, holder in _repo_holders(st.data)
+            for ci in [holder.get("ci_parity")]
+            if isinstance(ci, dict) and ci.get("baseline_done")
+            for r in ci.get("checks") or []
+            if isinstance(r, dict) and r.get("selected")
+            and r.get("toolchain")]
+    if not recs:
+        return
+    await _ci_toolchain_provision(st, recs)
+    st.save()
+
+
+async def _ci_toolchain_install(st: "State", recs: list[dict],
+                                want: dict[int, dict]) -> None:
+    """`_ci_toolchain_provision`'s installs, each version once."""
+    tree = _judgment_cwd(st)
+    grants = await _off_loop(_measurement_grants, st, tree, TOOLCHAIN_KIND)
+    env = os.environ.copy()
+    # As `_run_mise_install`: mise's own corepack enable writes beside the
+    # image's Node.
+    env["MISE_NODE_COREPACK"] = "false"
+    done: dict[str, dict] = {}
+
+    async def _q(verb: str, spec: str, timeout: float
+                 ) -> subprocess.CompletedProcess | None:
+        try:
+            with _command_purpose("toolchain_install"):
+                return await _run_confined_capture(
+                    ["mise", verb, spec], grants=grants, cwd=tree, env=env,
+                    timeout=timeout, label=f"mise {verb} {spec}")
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    for r in recs:
+        state = r.setdefault("toolchain_state", {})
+        path: list[str] = []
+        for tool, (exact, _why) in want[id(r)].items():
+            if exact is None:
+                continue
+            spec = f"{tool}@{exact}"
+            if spec not in done:
+                async with _mise_install_lock(st):
+                    ins = await _q("install", spec,
+                                   CI_TOOLCHAIN_INSTALL_TIMEOUT)
+                where = await _q("where", spec, MISE_LS_TIMEOUT)
+                bins = await _q("bin-paths", spec, MISE_LS_TIMEOUT)
+                dirs = [x.strip() for x in (
+                    bins.stdout if bins is not None and bins.returncode == 0
+                    else "").splitlines() if x.strip()]
+                if ins is None or ins.returncode != 0:
+                    got = {"state": "fallback",
+                           "why": f"mise install {spec} failed"}
+                elif (where is None or where.returncode != 0
+                      or not Path(where.stdout.strip()).is_dir()):
+                    got = {"state": "fallback",
+                           "why": f"{spec} is not installed"}
+                elif not dirs or not all(Path(d).is_dir() for d in dirs):
+                    got = {"state": "fallback",
+                           "why": f"{spec} has no bin directory"}
+                else:
+                    got = {"state": "installed", "exact": exact, "bin": dirs}
+                done[spec] = got
+            state[tool] = done[spec]
+            if done[spec]["state"] == "installed":
+                path += [d for d in done[spec]["bin"] if d not in path]
+        if path:
+            r["toolchain_path"] = path
+
+
 async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                   st: "State", caps: dict, label: str,
                   kind: str = MEASURE_KIND) -> dict:
@@ -69367,6 +69877,11 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                 lambda m: runner.get(m.group(1) or m.group(3), m.group(0))
                 if not m.group(2) else m.group(0), str(e.get("value") or ""))
     env.update(runner)
+    # The versions its CI job runs, confirmed installed at provision (DESIGN
+    # §6½ *A merge check runs under its CI job's toolchain*).
+    if rec.get("toolchain_path"):
+        env["PATH"] = _ci_toolchain_path(env.get("PATH", ""),
+                                         list(rec["toolchain_path"]))
     # An identity flag stays unset, whatever leerie's own environment, a
     # hand-off or the step's env holds: leerie is not the CI system.
     flags = frozenset(n for n, m in _ci_runner_inputs(rec)
@@ -69534,7 +70049,8 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
         + "\n\nReturn `checks` holding exactly this one check, with the "
         "same id and plain argv, whose `strict_argv` runs in the plain "
         "argv's launch context per the system prompt (`[]` when none can), "
-        "and `excluded` empty.")
+        "its `toolchain` `[]` (its toolchain was read already; do not "
+        "fetch any list for it), and `excluded` empty.")
     again = [refused_before] if refused_before else []
     st.bump_workers(caps)
     try:
@@ -70006,8 +70522,10 @@ def _retake_setup_snapshots(key: str, held: tuple | None,
 async def _ci_discover(staging: Path, st: "State", caps: dict,
                        models: dict[str, str],
                        efforts: dict[str, str | None]) -> dict:
-    """Spawn `ci_checks` once on the base tree. `{config_files, checks,
-    excluded}` or `{skipped}`."""
+    """Spawn `ci_checks` once on the base tree (asked again only about a
+    foreign repository, `_resend_repo_mismatches`, or a refused toolchain
+    entry, `_ci_toolchain_settle`). `{config_files, checks, excluded}` or
+    `{skipped}`."""
     files = _ci_config_files(staging)
     if not files:
         return {"skipped": "no CI configuration or blocking hook file"}
@@ -70041,6 +70559,10 @@ async def _ci_discover(staging: Path, st: "State", caps: dict,
                     _repo_alias())
 
             res = await _resend_repo_mismatches(_once, caps, "ci_checks")
+            # Each check's toolchain held to what code reads itself, in the
+            # same checkout (DESIGN §6½ *A merge check runs under its CI
+            # job's toolchain*).
+            await _ci_toolchain_settle(st, caps, res, Path(cwd), _once)
     except (WorkerError, subprocess.TimeoutExpired) as e:
         log(f"  ci parity: ci_checks failed ({_brief_worker_exc(e)}) — "
             "skipped (advisory)")
@@ -70486,6 +71008,7 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                 log(f"  ci parity: {r['id']} runs on its plain argv — its "
                     f"strict form is dropped: {why}")
         sel = [r for r in recs if r["selected"]]
+        await _ci_toolchain_provision(st, sel)
         progress = _ci_baseline_progress(st, base_sha)
         # A check that is a later check's prerequisite step runs here: its
         # run is that check's setup in this tree (DESIGN §9 *A prerequisite

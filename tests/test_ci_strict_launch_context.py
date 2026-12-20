@@ -86,6 +86,8 @@ def test_a_strict_form_that_cannot_launch_is_respelled_and_measures(
         "lint", ["./run", "lint"], ".")
     assert "Its strict form: " + json.dumps(BARE) + "\n" in ask
     assert calls[1]["schema_key"] == "ci_checks"
+    # Its answer's toolchain is not read: the respelling fetches no list.
+    assert "its `toolchain` `[]`" in ask
     # The respelling launched and measured: a real diagnostic exit, the
     # base's warning recorded, a per-diagnostic ratchet — not dropped.
     assert rec["strict_argv"] == VIA_RUNNER

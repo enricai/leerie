@@ -86,6 +86,9 @@ LEERIE_OWNED_HEADS = {
     "git": "repository plumbing",
     "claude": "the worker CLI",
     "mise": "toolchain install from the repo's pinned versions",
+    "curl": "an https fetch of a list a merge check's toolchain entry "
+            "cites (`_ci_fetch_text`): the URL is an argument, never a "
+            "program",
     "ps": "process-tree inspection",
     "grep": "a fixed search",
     "node": "leerie's own scripts (TEST_CASE_FACTS, SYMBOL_REFERENCES, "

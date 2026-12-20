@@ -188,6 +188,45 @@ Each entry:
   exactly as in the config (`**` for a global threshold). For any other kind:
   `{"summary_path": "", "config_file": "", "thresholds": []}`.
 - `notes`: anything else worth knowing, or `""`.
+- `toolchain`: the tools the command runs whose version this job decides,
+  each `{tool, version, source, file, quote, url, label_url, label_quote}`.
+  List the tool the command invokes and, for a package manager's script, the
+  package manager and the runtime it runs on; never the shell, and never a
+  tool the package manager installs from the lockfile. `tool` is the tool's
+  name in the version manager mise's registry (normally its own command
+  name, lower case). `source` says where the version comes from:
+  - `"setup_step"`: a step of the same job, or the job's container image,
+    states it. `file` is the CI file, `quote` the one line that states the
+    version (the step's version input, or the image line), copied character
+    for character, and `version` that version as written there (a prefix
+    stays a prefix). `url` is `""`.
+  - `"version_file"`: a step of the job reads the version from a file of the
+    repository. `file` is that file, `quote` its one line holding the
+    version, copied character for character, `version` that version. `url`
+    is `""`.
+  - `"runner_image"`: no step installs the tool; the job runs the copy its
+    hosted runner's image carries. Which image a runner label means changes
+    over time (a "latest" label moves to a newer image), so never answer it
+    from memory: first fetch the runner provider's published list of its
+    labels, and set `label_url` to the exact URL you fetched and
+    `label_quote` to the one line of it, copied character for character,
+    that names the job's label and the image it runs. Then fetch the list of
+    the software that image carries — the list that line links — and set
+    `url` to the exact URL you fetched, `quote` to the one line of it that
+    names the tool and its version, copied character for character (ask each
+    fetch for that line verbatim), and `version` to the upstream version
+    that line states, without a distribution's packaging suffix. Give each
+    list's raw text file, never a web page that renders it: the orchestrator
+    fetches both URLs itself and compares your quotes with what it reads.
+    `file` is the CI file.
+  - `"none"`: neither a step nor a published list states it (a self-hosted
+    runner, an image whose contents are not published). `version`, `quote`
+    and `url` are `""`; `file` is the CI file.
+  `label_url` and `label_quote` are `""` for every other source. When the
+  version is a matrix value, give one entry per value of the matrix, each
+  quoting the matrix line. A tool the command runs that no step installs is
+  still listed: it is `"runner_image"` or `"none"`, never left out. `[]` only
+  when the command runs no tool whose version the job decides.
 
 Also list, in `excluded`, every CI workflow/job you saw that runs commands but
 is NOT a merge gate, each `{file, job, reason}` with `reason` one of

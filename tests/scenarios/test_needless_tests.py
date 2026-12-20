@@ -77,6 +77,7 @@ def _with_merge_check(tmp_path, ci_command: str):
         "cwd": ".", "env": [], "runner_inputs": [], "other_job_inputs": [], "prerequisites": [],
         "trigger": ["pull_request"], "path_filters": [], "requires": [],
         "strict_argv": [], "strict_command": "", "notes": "",
+        "toolchain": [],
         "source": {"file": ".github/workflows/ci.yml", "job": "lint",
                    "step": ""},
         "coverage": {"summary_path": "", "config_file": "",

@@ -15338,6 +15338,59 @@ the CI parity baseline, the browser suite unable to start).
    `typescript`, and parse under 22.19.0 with the bundled one. The
    operator-visible change is that a repository pinning a Node version now
    builds and tests on it.
+
+   **A merge check runs under its CI job's toolchain.** *Designed
+   2026-12-20 (#1353, research conf-R5-1353).* *Root cause.* The run's
+   tools file is one toolchain for the whole repository. Where the
+   repository states no version it says `latest`; where its jobs state
+   different versions it holds one of them. But a merge check
+   (§9 *The repository's own merge checks run too*) reproduces one CI
+   job's verdict, and that job's toolchain is stated: by a setup step's
+   input or a version file the step reads, or, for a tool no step
+   installs, by the runner image the job names, whose software is a
+   published, versioned list. "Unstated" is false for a hosted runner's
+   tool: the version is stated one step away. Measured over 191 runs, 92
+   of 866 check records ran under a version other than their CI job's,
+   by both mechanisms: a linter taken from the runner image ran at mise's
+   newest release (a version CI moved to with no change to the
+   repository, when its `latest` label moved to a newer image), and a
+   syntax gate ran under three interpreter versions where its job runs
+   one. Against 146 real CI verdicts, the runner image's version
+   reproduces CI's 146/146; the repository-wide one misses 2, both CI
+   stricter (a false done). *Invariant.* **Each tool a merge check runs is
+   at the version its CI job states; only a tool for which neither a step
+   nor a published list states one runs from the run's tools file, and is
+   named as such.** The `ci_checks` worker reads the job, so it names the
+   tools the command runs and where each version comes from, with a quote
+   of where it read it: the step's line, the version file's line, or the
+   runner provider's published list of its labels (the line naming the
+   job's label and its image) and that image's software list (the line
+   naming the tool). Code holds every entry to what it reads itself:
+   each quote within one line of its source, whitespace runs collapsed
+   (a fetched list re-renders a table's padding); the label line naming
+   one of the job's own labels as a whole word, so a true line of the
+   wrong image is refused (without it the worker mapped a `latest` label
+   from memory to the older image in 19 of 36 entries); a list fetched as
+   raw text, never an HTML page, and the software list one the label
+   line links; the version a dotted prefix of a version written in the
+   quote, which mise resolves to an exact one. A refused entry is asked
+   again with why, and only the refused tools are taken from the new
+   answer: an accepted tool is never replaced, and the re-ask never
+   changes which checks there are (a re-asked answer dropped a check in 1
+   of 18 bench draws). A tool still refused after the rounds falls back.
+   Each version is installed at provision under the toolchain grant and
+   confirmed installed, and again on every entry that continues the run
+   (the host's toolchain cache is not run state, as for the run's own
+   versions); the check runs with only confirmed versions''
+   directories on its `PATH`, just ahead of mise's shims, where `mise
+   exec` puts them (leerie's own CLI keeps its place). Nothing installs
+   when a check runs: under the measurement grant a missing version made
+   `mise exec` fail to install it and exit 1, a provisioning failure read
+   as red. A failure of the toolchain step leaves every check on the run's
+   tools file, never the baseline without its checks. The base and every
+   later measurement of a check share one toolchain, so a version
+   difference is never a regression. The run's own build, lint and test
+   commands keep the tools file.
 3. **Deterministic install-command detection.** A lockfile-keyed table
    maps observable file presence to the install command(s): a pnpm
    lockfile means `pnpm install`, a `uv.lock` means `uv sync`, a
@@ -35540,7 +35593,17 @@ on the final tree:
    provenance drops alone*, below). Each
    prerequisite is also typed by what of it needs root, and runs in the
    form that needs none (*A prerequisite runs in the form that needs no
-   root*, below).
+   root*, below). Each check also names its **toolchain**: every tool its
+   command runs, at the version its job states (a setup step, a version
+   file the step reads, or the published software list of the runner
+   image the job names) or `none`, with a quote of where it read it. Code
+   holds each entry to its source, asks again about a refused one, and
+   installs each confirmed version at provision; the check runs it ahead
+   of the run's own tools, at the baseline and on every later tree. A tool
+   it could not confirm runs from the run's tools file, and the PR names
+   it among the regression checks the run could not settle (§6½ *A merge
+   check runs under its CI job's toolchain*). A toolchain entry never
+   decides whether a check runs.
 2. *Selection is code.* A check runs only when one of its triggers is a pull
    request or a blocking hook (pre-push / pre-commit) and `requires` names no
    external resource (`browser`, `secrets`, `cloud_credentials`, `gpu`; a
