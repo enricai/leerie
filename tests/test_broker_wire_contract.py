@@ -206,22 +206,12 @@ def test_probe_response_parses_in_leerie(broker, leerie, monkeypatch):
     `tests/test_cgroup_helpers.py` only ever feeds it hand-written
     fixture strings ("OK v2"/"OK v1"), never the real probe's own
     fork+create+enroll+destroy round trip."""
-    leerie._CGROUP_PROBE_RESULT = None
-    leerie._CGROUP_HIERARCHY = None
-    try:
-        resp = broker._handle("probe")
-        assert resp.startswith("OK "), resp
+    resp = broker._handle("probe")
+    assert resp.startswith("OK "), resp
 
-        _feed(leerie, monkeypatch, resp)
-        assert leerie._cgroup_probe() is True
-        assert leerie._CGROUP_HIERARCHY == "v2"
-    finally:
-        # `leerie` is session-scoped (tests/conftest.py); reset the
-        # module-level memo so this probe result doesn't leak into a
-        # later test in a different file (mirrors
-        # tests/test_cgroup_helpers.py's reset_probe_memo autouse fixture).
-        leerie._CGROUP_PROBE_RESULT = None
-        leerie._CGROUP_HIERARCHY = None
+    _feed(leerie, monkeypatch, resp)
+    assert leerie._cgroup_probe() is True
+    assert leerie._CGROUP_HIERARCHY == "v2"
 
 
 # ---- guard-the-guard ------------------------------------------------------

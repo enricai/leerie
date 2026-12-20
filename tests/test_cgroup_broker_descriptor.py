@@ -200,7 +200,6 @@ def test_no_descriptor_is_an_unreachable_broker(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_CGROUP_BROKER", None)
     with pytest.raises(OSError):
         leerie._cgroup_request("ping")
-    monkeypatch.setattr(leerie, "_CGROUP_PROBE_RESULT", None)
     assert leerie._cgroup_probe() is False
 
 

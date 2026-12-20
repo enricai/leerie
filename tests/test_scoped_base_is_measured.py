@@ -50,7 +50,6 @@ def _bare_runner(leerie, monkeypatch):
                         lambda g, cmd, **k: list(cmd))
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda path=None: 0.0)
     monkeypatch.setattr(leerie, "_write_run_json", lambda *a, **k: None)
-    leerie._BASE_FILE_MISSES.clear()
 
 
 def _write(root, files):

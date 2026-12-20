@@ -125,6 +125,23 @@ leerie's; it builds what it asserts about instead:
   block reads come from the launcher's own lines
   (`test_prepush_preflight.py::_run_launcher_preflight`), once, not from a
   preamble per test.
+- *No test starts with another test's leftovers* (#1361). The `leerie`
+  module is session-scoped, so a memo, registry or allowlist it fills as a
+  run goes is the next test's world unless each test is given its own:
+  `tests/conftest.py::PER_TEST_MODULE_STATE` names every such value with
+  its fresh start, and the autouse `_module_state_per_test` gives each test
+  those values through its own `monkeypatch` (`fresh_module_state`). State a
+  test leaks is a row there, never a per-file fixture or a `finally` that
+  puts one value back: five fixtures, each resetting its own one or two
+  values, and `finally` blocks inside single tests, had left the zombie
+  reaper's allowlist to carry every pid an earlier test's
+  `_DescendantTracker` published, and a `test_subreaper` case failed on CI
+  whenever one of them came before its own. A fake that replaces a function
+  of a module leerie shares (`leerie.os` is `os`) calls the original it
+  captured before patching, never the patched name, which is itself
+  (`test_zombie_reaper_discards_on_other_oserror`, its `ci-1361` case
+  seeding the allowlist CI printed). `tests/test_module_state_per_test.py`
+  leaves each value behind and asserts the next test does not see it.
 
 **A test pins behaviour, never an incidental shape of the code or of its
 own fixture (#1241).** Twenty-four tests went red on `main` and stopped
@@ -8076,8 +8093,7 @@ cache a measurement that measured nothing.
 - **The accept message names the bound, not "one dispute"**
   (`test_a_second_failing_run_accepts_no_work`).
 - **A fresh `_HEAD_ACCEPTANCE_RESULTS` per test** (`tests/conftest.py`'s
-  autouse `_fresh_head_acceptance_results`): the `leerie` module is
-  session-scoped.
+  `PER_TEST_MODULE_STATE`): the `leerie` module is session-scoped.
 
 Five reversions, each caught: the container check over the whole command,
 raw-token file comparison, a whole-token operator reading, the note before

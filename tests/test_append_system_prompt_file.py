@@ -37,17 +37,6 @@ from tests.conftest import fake_run_dir, fake_state_root
 from tests.model_time import HANG_SEC
 
 
-@pytest.fixture(autouse=True)
-def _reset_probe_memo(leerie):
-    """The probe result is memoized in a module-level global — reset it
-    before and after every test in this file so tests don't leak state
-    into each other or into other test modules (the `leerie` fixture is
-    session-scoped, so the module object is shared)."""
-    leerie._APPEND_SYSTEM_PROMPT_FILE_SUPPORTED = None
-    yield
-    leerie._APPEND_SYSTEM_PROMPT_FILE_SUPPORTED = None
-
-
 # ---------------------------------------------------------------------------
 # _append_system_prompt_file_supported(): the probe itself
 # ---------------------------------------------------------------------------
