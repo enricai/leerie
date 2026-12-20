@@ -10602,6 +10602,27 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   no unset-variable guard (1), `?` read as a default (1), no
   `needs_ci_runner` (1), no runner-input provenance (1), no identity-flag
   exemption (1).
+- `tests/test_ci_other_job_inputs.py` (6 test functions, 7 tests; DESIGN §9
+  *The repository's own merge checks run too*, item 2; #1363): a check whose
+  job downloads another job's artifact (`other_job_inputs` naming `shard`)
+  is not selected (`reason: "other_job_inputs"`, the list on the record) and
+  the real baseline (`tests/test_axis_ci_env.py`'s harness) never runs it
+  (no `base`, no `gate`); an empty list and a record from before the field
+  are selected as before; a producing job absent from the cited file, or the
+  check's own job, is a provenance problem, the check refused as
+  `provenance` and not listed; `_pr_not_verified` lists an
+  `other_job_inputs` check (what it reads, the job that makes it) and
+  `_ci_unrun_lines` a `needs_ci_runner` one (each `other` runner input of
+  the check and its prerequisites, once), under "Regression checks the run
+  could not settle". `tests/scenarios/test_false_done_other_job_inputs.py`
+  (1): a whole scripted run over a two-job workflow ends `done` with the
+  check never run on either tree and the PR's end-state section listing it.
+  On `origin/main` dee7f4b00 6 of the 7 unit tests fail (the converse
+  passes) and the scenario's discovery answer is refused by the schema.
+  Mutations, each red: no selection branch (3 unit, scenario), selection on
+  the key's presence (1), list not copied (2, scenario), no in-file test
+  (2), no own-job test (1), provenance not consulted (3), no PR line (1,
+  scenario), no `needs_ci_runner` line (1).
 - `tests/test_ci_prereq_is_its_step.py` (6 test functions; DESIGN §9 *A
   prerequisite that is a recorded check's step is that step*; #893): the
   real baseline (`_capture_ci_parity_baseline`), final pass

@@ -4716,6 +4716,7 @@ SCHEMAS: dict[str, dict] = {
                 "type": "object", "additionalProperties": False,
                 "required": ["id", "kind", "command", "argv", "shell",
                              "cwd", "env", "runner_inputs",
+                             "other_job_inputs",
                              "prerequisites", "trigger", "path_filters",
                              "requires", "strict_argv", "strict_command",
                              "source", "coverage", "notes"],
@@ -4732,6 +4733,14 @@ SCHEMAS: dict[str, dict] = {
                     "shell": {"type": "array", "items": {"type": "string"}},
                     "cwd": {"type": "string"},
                     "runner_inputs": _CI_RUNNER_INPUTS_SCHEMA,
+                    # What another job (or an earlier pipeline run) made
+                    # that this check reads: never run, listed (DESIGN §9
+                    # *The repository's own merge checks run too*, item 2).
+                    "other_job_inputs": {"type": "array", "items": {
+                        "type": "object", "additionalProperties": False,
+                        "required": ["job", "what"],
+                        "properties": {"job": {"type": "string"},
+                                       "what": {"type": "string"}}}},
                     "env": {"type": "array", "items": {
                         "type": "object", "additionalProperties": False,
                         "required": ["name", "value"],
@@ -10170,6 +10179,45 @@ def _ci_strict_dropped_lines(state: dict) -> list[str]:
     return out
 
 
+def _ci_unrun_lines(state: dict) -> list[str]:
+    """The "Not verified by this run" lines for the merge checks never run
+    because what they read is made outside their tree: by another job
+    (`reason: "other_job_inputs"`) or by the CI runner as a fact leerie does
+    not supply (`reason: "needs_ci_runner"`) — each with what it reads and
+    who makes it (DESIGN §9 *The repository's own merge checks run too*,
+    item 2). Every repository's record is read (`_repo_holders`)."""
+    out: list[str] = []
+    for alias, holder in _repo_holders(state):
+        ci = holder.get("ci_parity")
+        for r in (ci.get("checks") or []) if isinstance(ci, dict) else []:
+            if not isinstance(r, dict) or r.get("selected"):
+                continue
+            if r.get("reason") == "other_job_inputs":
+                reads = "what another job makes — " + "; ".join(
+                    f"{_pr_entry(str(o.get('what') or ''))} (job "
+                    f"{_pr_code(str(o.get('job') or ''))})"
+                    for o in r.get("other_job_inputs") or []
+                    if isinstance(o, dict))
+            elif r.get("reason") == "needs_ci_runner":
+                reads = ("what its CI runner supplies and leerie does not — "
+                         + ", ".join(dict.fromkeys(
+                             _pr_code(n) for x in [
+                                 r, *(r.get("prerequisites") or [])]
+                             if isinstance(x, dict)
+                             for n, m in _ci_runner_inputs(x)
+                             if m == "other")))
+            else:
+                continue
+            src = r.get("source") if isinstance(r.get("source"), dict) else {}
+            out.append(
+                f"- [ ] {f'{alias}: ' if alias else ''}"
+                f"{_pr_code(str(r.get('id')))} ("
+                f"{_pr_code(str(src.get('file') or ''))} job "
+                f"{_pr_code(str(src.get('job') or ''))}) was not run: it "
+                f"reads {reads}, so this merge check was not measured here")
+    return out
+
+
 def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
                      ) -> dict[str, list[str]]:
     """The "Not verified by this run" checkboxes: every check the run could
@@ -10206,6 +10254,8 @@ def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
     for line in _acceptance_unmeasured_lines(state):
         add("Held-out acceptance sets the run could not measure", line)
     for line in _ci_strict_dropped_lines(state):
+        add("Regression checks the run could not settle", line)
+    for line in _ci_unrun_lines(state):
         add("Regression checks the run could not settle", line)
     for row in _intermittent_regression_rows(state):
         add("Intermittent failures the run may have introduced",
@@ -68449,7 +68499,8 @@ def _ci_check_problems(check: dict, tree: Path) -> list[str]:
     §9): its and each prerequisite's command must appear in the CI file the
     check cites (`_ci_command_problems`; a record from before the field:
     every argv and prerequisite token, whitespace-collapsed), and every env
-    token verbatim (whitespace-collapsed); a coverage
+    token verbatim (whitespace-collapsed); each job an `other_job_inputs`
+    entry names in that file, never the check's own job; a coverage
     threshold's glob, metric and minimum in the config file it cites. Empty
     list = the check may run. Its optional strict form is judged apart
     (`_ci_strict_problems`): a strict form that fails drops alone and never
@@ -68493,6 +68544,15 @@ def _ci_check_problems(check: dict, tree: Path) -> list[str]:
                          "words with some removed")
     for e in check.get("env") or []:
         tokens += [str(e.get("name") or ""), str(e.get("value") or "")]
+    own = str((check.get("source") or {}).get("job") or "")
+    for o in check.get("other_job_inputs") or []:
+        job = str(o.get("job") or "")
+        if not _ci_flat(job) or _ci_flat(job) not in flat:
+            probs.append(f"other job input names job {job!r}, which does "
+                         f"not appear in {src.name}")
+        elif job == own:
+            probs.append(f"other job input names job {job!r}, the check's "
+                         "own")
     for t in tokens:
         ft = _ci_flat(t)
         if ft and ft not in flat:
@@ -68609,7 +68669,9 @@ def _ci_select(checks: list[dict], tree: Path,
                forbidden: list[str | dict] | tuple = ()) -> list[dict]:
     """One record per discovered check, with `selected` and, when not, the
     typed `reason`: `left_to_test_axis`, `not_merge_gating`,
-    `external_resource`, `db_reset` (what it runs — its argv, or a
+    `external_resource`, `other_job_inputs` (it reads what another job
+    made — with the list — and its provenance holds), `needs_ci_runner`,
+    `db_reset` (what it runs — its argv, or a
     shell-run check's text — pushes to or resets a database —
     `_ci_runs_db_reset`), `forbidden_by_task` (what it runs runs a
     command the task forbids — never run, so never judged), `provenance`
@@ -68660,6 +68722,17 @@ def _ci_select(checks: list[dict], tree: Path,
             rec["reason"] = "not_merge_gating"
         elif set(c.get("requires") or []) & CI_EXTERNAL_REQUIRES:
             rec["reason"] = "external_resource"
+        elif c.get("other_job_inputs"):
+            # DESIGN §9 *The repository's own merge checks run too*, item 2:
+            # its job is not whole in one tree. Only a named job its file
+            # holds reaches the PR's list.
+            probs = _ci_check_problems(c, tree)
+            if probs:
+                rec["reason"] = "provenance"
+                rec["problems"] = probs[:10]
+            else:
+                rec["reason"] = "other_job_inputs"
+                rec["other_job_inputs"] = c["other_job_inputs"]
         elif any(m == "other" for r in [c, *(c.get("prerequisites") or [])]
                  for _n, m in _ci_runner_inputs(r)):
             # DESIGN §9 *A CI runner's places are the tree's own*.

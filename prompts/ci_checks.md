@@ -81,6 +81,17 @@ Each entry:
   file's keys, and use the system's documented values.
 - `cwd`: repo-relative working directory (a `working-directory:` key, or a
   leading `cd x &&`), `.` by default.
+- `other_job_inputs`: what this command, its prerequisites, or an earlier
+  step of its own job reads that ANOTHER job (or an earlier pipeline run)
+  made and handed over: files downloaded or attached from another job's
+  artifacts or workspace, a cache that only another job saves, or another
+  job's declared outputs. One `{job, what}` per producing job: `job` that
+  job's id as the CI file names it, `what` a short phrase naming what it
+  reads. `[]` when the command's own job makes everything it reads. A job
+  dependency that only orders jobs (this job waits for another but reads
+  nothing it made) is not an input; neither is a cache this job both
+  restores and saves, nor a hook. Read the job's steps to decide, not its
+  dependency list alone.
 - `env`: the literal non-secret environment values the step sets, as a list of
   `{name, value}`. Never copy a secret's value; instead add `"secrets"` to
   `requires`.
