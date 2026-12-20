@@ -72,7 +72,7 @@ def test_surrogate_fixer(check_contract):
 def test_ci_checks(check_contract):
     entry = {"id": "lint", "kind": "lint", "command": "make lint",
              "argv": ["make", "lint"], "shell": ["bash", "-e", "{0}"],
-             "cwd": ".", "env": [], "runner_inputs": [], "prerequisites": [],
+             "cwd": ".", "env": [], "runner_inputs": [], "other_job_inputs": [], "prerequisites": [],
              "trigger": ["pull_request"], "path_filters": [], "requires": [],
              "strict_argv": [], "strict_command": "", "notes": "",
              "source": {"file": "ci.yml", "job": "lint", "step": "lint"},

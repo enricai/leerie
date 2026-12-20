@@ -35554,6 +35554,28 @@ on the final tree:
    diffs — except as an observation channel: a browser suite the test
    command does not run is the run's browser channel once it ran here (§8
    *A repository's browser suite is a channel the run provisions*).
+   Nor does a check run whose command, a prerequisite, or an earlier step of
+   its own job reads what **another job** (or an earlier pipeline run) made
+   and handed over: an artifact it downloads, a workspace attached to it, a
+   cache only another job saves, another job's declared outputs. Its job is
+   not whole in one tree: run alone it measures nothing (measured: 5 of 5
+   selected such checks ended `coverage_unmeasured`, so none ever gated) or,
+   with a stale file left in the tree, a vacuous green. The worker types each
+   such input (`other_job_inputs`: the producing job as the file names it,
+   and what it reads), reading the job's steps rather than its dependency
+   list — a dependency that only orders jobs hands nothing over; code holds
+   each named job to the cited file, never the check's own job, and does not
+   select the check (`reason: "other_job_inputs"`). A check refused because
+   what it reads is made outside its tree — by another job, or a runner fact
+   leerie does not supply (`needs_ci_runner`, *A CI runner's places are the
+   tree's own*, below) — is listed under "Not verified by this run" with
+   what it reads and who makes it: the merge gate it stands for is not
+   measured, and the PR says so rather than nothing. Running the producing
+   jobs first, to recover the gate, is not built: it is the producer's whole
+   job (for the measured repository, the full suite under coverage over
+   every shard) on every measured tree, plus each provider's artifact-path
+   semantics, against a measured benefit of 0 of 20 commits. A record from
+   before the field has none and is selected as before.
 3. *The baseline decides what gates.* Each selected check runs at the
    baseline in its own detached worktree of the base. A check red there is
    not a gate (the repo was already red; leerie cannot attribute it). The
@@ -36174,7 +36196,9 @@ holds: leerie is not the CI system, and a tool that branches on one changes
 what it does (retries, `.only`, a frozen lockfile), which would change
 verdicts with no truth gained. A check whose text, or a prerequisite's,
 reads any other runner fact is not selected (`reason: "needs_ci_runner"`):
-it is never run with the fact empty, and never red. Provenance holds a
+it is never run with the fact empty, and never red, and is listed under "Not
+verified by this run" with the facts it reads (*The repository's own merge
+checks run too*, item 2). Provenance holds a
 typed name to the record: it is read as `$name` or `${name...}` by the
 record's command, argv or an `env` value, so the worker names a variable
 the step reads, never one it invented. **A command never runs with a
