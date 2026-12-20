@@ -16020,11 +16020,13 @@ built in order: the orchestrator's, then `_CI_HANDOFF[(realpath(tree), tmp,
 rec["handoff_of"] or rec["id"])]` (`env` over it, `path` entries prepended to
 `PATH`), then the record's `env` with each runner input it reads replaced by
 its value (`_SHELL_REF_RE`, never a `${X...}` form with an operator), then
-the inputs. A shell-run form, after `no_shell`, reads `_ci_unset_reads(text,
-env, own) -> list[str]` over its text with the final env (`_grant_env`) and
-the typed identity flags: each `$NAME`/`${NAME...}` outside single quotes
-and escapes (`_ci_unquoted_text`), not set in the text (`_SHELL_SET_RE`:
-`NAME=`, `export`/`local`/`declare`/`readonly`/`typeset`, `read`,
+the inputs; last, each typed identity flag is removed, so it is unset
+whatever leerie's own environment held. A shell-run form, after `no_shell`,
+reads `_ci_unset_reads(text, env, own) -> list[str]` over its text with the
+final env (`_grant_env`) and those same identity flags: each
+`$NAME`/`${NAME...}` outside single quotes and escapes (`_ci_unquoted_text`),
+not set in the text (`_SHELL_SET_RE`: `NAME=`,
+`export`/`local`/`declare`/`readonly`/`typeset`, `read`,
 `for`/`select ... in`, `getopts`) and not in a defaulting form (`-`, `=`,
 `+`, with or without `:`; a `?` form reads it). Only when some remain,
 `_ci_shell_own_vars(rec, tree, grants, tmp, st, label)` asks that shell,

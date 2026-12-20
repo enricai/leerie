@@ -36169,7 +36169,8 @@ path file (a directory per line) reach the environment of the later steps of
 its job, its dependent included, where a runner input the step types keeps
 leerie's value; output and summary files are sinks. All of it is beneath the
 command's grant (I5). An identity flag (`CI`, a system's own flag) stays
-unset: leerie is not the CI system, and a tool that branches on one changes
+unset, whatever leerie's own environment, a hand-off or the step's `env`
+holds: leerie is not the CI system, and a tool that branches on one changes
 what it does (retries, `.only`, a frozen lockfile), which would change
 verdicts with no truth gained. A check whose text, or a prerequisite's,
 reads any other runner fact is not selected (`reason: "needs_ci_runner"`):
