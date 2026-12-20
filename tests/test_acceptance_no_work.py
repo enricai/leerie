@@ -4,7 +4,7 @@
 A confirmed no-work claim used to end the run on the judge's reading alone;
 one such confirmation (generate-1.12.74) declared done a defect that
 report-shaped tests still reproduce on barnacle's HEAD. On a defect-fix task
-with held-out acceptance available the confirmation is now held pending, and
+whose held-out acceptance is not skipped the confirmation is now held pending, and
 settled after the acceptance sets run on HEAD: pass → no work; fail → one
 dispute (plan the work); fail again on the next run → accept with a warning,
 because held-out tests can be wrong and a repeated dispute would loop forever.
@@ -76,9 +76,12 @@ def _confirm(leerie, st):
 
 # --- the converged gate holds a confirmation pending ------------------------
 
-def test_confirmation_is_held_pending_when_acceptance_can_check(
-        leerie, tmp_path, monkeypatch, finished):
-    st = _st(leerie, tmp_path)
+@pytest.mark.parametrize("scoped", [True, False])
+def test_confirmation_is_held_pending_on_a_defect_fix_run(
+        leerie, tmp_path, monkeypatch, finished, scoped):
+    """Held whether or not a scoped test template is known yet: the hold is
+    decided in phase 1, before phase 1½ reads the test command."""
+    st = _st(leerie, tmp_path, scoped=scoped)
     _judge_confirms(leerie, monkeypatch)
     assert _confirm(leerie, st) is False
     assert st.data["no_work_pending"] is True
@@ -89,15 +92,76 @@ def test_confirmation_is_held_pending_when_acceptance_can_check(
 @pytest.mark.parametrize("override", [
     {"skip_acceptance_check": True},
     {"categories": ["feature-implementation"]},
-    {"_no_scoped": True},
 ])
 def test_confirmation_finishes_at_once_when_acceptance_cannot_check(
         leerie, tmp_path, monkeypatch, finished, override):
-    scoped = not override.pop("_no_scoped", False)
-    st = _st(leerie, tmp_path, scoped=scoped, **override)
+    st = _st(leerie, tmp_path, **override)
     _judge_confirms(leerie, monkeypatch)
     assert _confirm(leerie, st) is True
     assert len(finished) == 1 and "no_work_pending" not in st.data
+
+
+# --- a test command not yet discovered is never read as none (#1372) --------
+
+@pytest.mark.parametrize("passed,ends_no_work", [
+    # The held-out sets fail on HEAD: the claim is disputed, the work planned.
+    ([False, True, True], False),
+    # They pass: no work is still reached (no needless run).
+    ([True, True, True], True),
+])
+def test_undiscovered_test_command_still_reaches_the_held_out_check(
+        leerie, tmp_path, monkeypatch, finished, passed, ends_no_work):
+    """`.leerie/config.toml` declares no `test` and phase 1½ has not read
+    the repository's command yet, as at the classification gate. The
+    classifier claims the task done and the `no_work_judge` confirms. The
+    confirmation is held; once discovery reads the command the sets can be
+    written, and their verdict on HEAD decides the run."""
+    st = _st(leerie, tmp_path, scoped=False)
+    (st.repo_root / "package.json").write_text(
+        '{"scripts": {"test": "vitest run"}}')
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
+    _judge_confirms(leerie, monkeypatch)
+    assert leerie.resolve_test_files_scoped(st.repo_root) is None
+    assert _confirm(leerie, st) is False
+    assert finished == [] and st.data["no_work_pending"] is True
+    # Phase 1½ reads the repository's test command.
+    monkeypatch.setitem(leerie._DISCOVERED_BLTS, leerie._repo_alias(),
+                        {"build": "", "lint": "", "test": "npx vitest run"})
+    assert (leerie.resolve_test_files_scoped(st.repo_root)
+            == "npx vitest run {test_files} --passWithNoTests")
+    assert _settle(leerie, monkeypatch, st, _results(passed)) is ends_no_work
+    if ends_no_work:
+        assert len(finished) == 1
+        assert st.data["no_work_acceptance"]["verdict"] == "pass"
+    else:
+        assert finished == []
+        assert "no_work_pending" not in st.data
+        assert st.data["acceptance_dispute"]["failing_sets"] == 1
+        assert "case one" in st.data["no_work_dispute"]["judge_evidence"]
+
+
+def test_a_repository_with_no_test_command_ends_no_work_after_the_falsifier(
+        leerie, tmp_path, monkeypatch, finished):
+    """Discovery finds no test command either: no set can be written, so the
+    held confirmation settles the no-valid-sets way — the falsifier is asked,
+    and with nothing shown the judge's confirmation stands."""
+    st = _st(leerie, tmp_path, scoped=False)
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
+    _judge_confirms(leerie, monkeypatch)
+    assert _confirm(leerie, st) is False
+    asked = []
+
+    async def falsify(st_, caps, models, efforts):
+        asked.append(True)
+        return []
+    monkeypatch.setattr(leerie, "_falsify_no_work", falsify)
+    st.data["acceptance"] = asyncio.run(leerie.phase_acceptance_write(
+        st.data["task"], st, dict(leerie.DEFAULT_CAPS), {}, {}))
+    assert st.data["acceptance"]["skip_kind"] == "no_scoped_runner"
+    assert asyncio.run(leerie._settle_pending_no_work(
+        st, dict(leerie.DEFAULT_CAPS))) is True
+    assert asked == [True] and len(finished) == 1
+    assert st.data["no_work_acceptance"]["verdict"] == "no valid sets"
 
 
 # --- settling on executed evidence -------------------------------------------

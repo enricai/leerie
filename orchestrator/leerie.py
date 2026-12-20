@@ -46520,10 +46520,14 @@ async def _confirm_no_work_on_converged_gate(
             "judge_evidence": judge_evidence,
             "checked": list(out.get("checked", []) or []),
         }
-        if _acceptance_can_check(st):
+        if (not st.data.get("skip_acceptance_check")
+                and "bug-fixing" in (st.data.get("categories") or [])):
             # DESIGN §8 *No work is declared on executed evidence*: hold the
             # confirmation until the held-out sets have run on HEAD, which
-            # needs provisioning first (`_settle_pending_no_work`).
+            # needs provisioning first (`_settle_pending_no_work`). Whether
+            # sets can be written rests on the test command phase 1½ reads,
+            # so it is learned where they are written, never read as absent
+            # here.
             st.data["no_work_pending"] = True
             st.save()
             log("  no-work confirmation held pending the held-out "
@@ -87180,20 +87184,6 @@ def _acceptance_residual_of(basis: list[dict], sets: list[dict]) -> dict:
             str(r["index"]): dict(r["failing_cases"])
             for r in measured if not r["passed"]
             and isinstance(r.get("failing_cases"), dict)}}
-
-
-def _acceptance_can_check(st: "State") -> bool:
-    """Whether held-out acceptance sets can be produced for this run —
-    the precondition for holding a no-work confirmation pending them. True
-    when any repository's can (IMPLEMENTATION Stage 3 *Held-out sets*)."""
-    if (st.data.get("skip_acceptance_check")
-            or "bug-fixing" not in (st.data.get("categories") or [])):
-        return False
-    for alias in _repo_aliases():
-        with _bound_repo(alias):
-            if resolve_test_files_scoped(st.repo_root):
-                return True
-    return False
 
 
 def _restore_write_bits(tree: str | Path) -> None:

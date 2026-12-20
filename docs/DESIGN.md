@@ -16795,12 +16795,26 @@ judge can neither run tests nor, as measured, see the report's contract:
 6 of the 14 no-work confirmations recorded from v0.31.0 through 2026-10-03
 carried no contract item, and one
 of them (generate-1.12.74) declared done a defect that report-shaped tests
-still reproduce on barnacle's HEAD. So on a defect-fix task with held-out
-acceptance available, the judge's confirmation is held as *pending*; the
-run continues through provisioning, the defect-scope audit and the
+still reproduce on one repository's HEAD. So on a defect-fix task whose held-out
+acceptance is not skipped, the judge's confirmation is held as *pending*;
+the run continues through provisioning, the defect-scope audit and the
 acceptance sets (§8 *Held-out acceptance tests* — they need the installed
 dependencies, which is why the decision moves after provisioning), and the
-sets are run on HEAD. Every measured set passing ends the run as no work.
+sets are run on HEAD. Whether sets can be written at all is not part of the
+hold: it rests on the repository's test command, which is read from the
+repository only in phase 1½ (§6½ *A repository's build, lint and test
+commands are read from it*), after the judge has confirmed. It is learned
+where the sets are written, and with none the confirmation goes the
+no-valid-sets way below, falsifier first. This is one case of a general
+rule: no decision taken before phase 1½ reads a command phase 1½ discovers
+as absent; a decision that needs one is taken, or taken again, once the
+commands are read, as the forbidden-command entries are (§9 *A script's
+environment is part of what it runs*). Measured on one repository whose
+`.leerie/config.toml` declares no `test` (leerie 0.113.396): the hold asked
+for a scoped test template before discovery, read none, and ended the run
+as no work on the judge's reading alone, while 0.113.255, whose template
+was read without discovery, held the same confirmation and its held-out
+sets failed 5 of 5 on HEAD. Every measured set passing ends the run as no work.
 Any set failing is a dispute: the failing case names become the
 `no_work_dispute` evidence and the run plans the work. Only the names from
 sets a repair round would be shown are used: the planners' words reach the
