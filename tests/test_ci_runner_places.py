@@ -147,6 +147,19 @@ def test_an_identity_flag_stays_unset_and_the_step_runs(env):  # noqa: F811
     assert rec.get("gate") == "plain", rec
 
 
+def test_leeries_own_identity_flag_stays_unset(env, monkeypatch):  # noqa: F811
+    """#1366: leerie itself running where `CI` is set (a CI service exports
+    `CI=true`) must not hand it to the check: the step sees it unset, so its
+    verdict is the code's, not where leerie runs."""
+    monkeypatch.setenv("CI", "true")
+    c = _check("ci", ["python3", "check_ci.py", "$CI"], "lint", env=())
+    c.update({"command": 'python3 check_ci.py "$CI"', "shell": list(BASH),
+              "runner_inputs": [{"name": "CI", "meaning": "identity_flag"}]})
+    rec = _setup(env, c)["ci"]
+    assert rec["base"]["rc"] == 0, rec
+    assert rec.get("gate") == "plain", rec
+
+
 def test_another_runner_fact_is_never_run(env):  # noqa: F811
     c = _check("sha", ["python3", "check_gen.py", "$GITHUB_SHA"], "lint",
                env=())

@@ -69294,6 +69294,12 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
                 lambda m: runner.get(m.group(1) or m.group(3), m.group(0))
                 if not m.group(2) else m.group(0), str(e.get("value") or ""))
     env.update(runner)
+    # An identity flag stays unset, whatever leerie's own environment, a
+    # hand-off or the step's env holds: leerie is not the CI system.
+    flags = frozenset(n for n, m in _ci_runner_inputs(rec)
+                      if m == "identity_flag")
+    for name in flags:
+        env.pop(name, None)
     # A form its file's shell runs runs through that shell, its text a
     # script in the tree's private temp directory, which the grant names
     # (DESIGN §9 *A check runs through the shell its file runs it with*).
@@ -69311,8 +69317,7 @@ async def _ci_run(argv: list[str] | str, *, tree: Path, rec: dict,
             # Never with a variable it reads unset, which no verdict reads
             # (DESIGN §9 *A command never runs with a variable it reads
             # unset*); an identity flag is unset on purpose.
-            unset = _ci_unset_reads(source, _grant_env(env, grants), frozenset(
-                n for n, m in _ci_runner_inputs(rec) if m == "identity_flag"))
+            unset = _ci_unset_reads(source, _grant_env(env, grants), flags)
             if unset:
                 own = await _ci_shell_own_vars(rec, tree, grants, tmp, st,
                                                label)
