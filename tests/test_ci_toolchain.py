@@ -10,10 +10,13 @@ from the run's tools file, as before, and the PR names it. Tools, versions,
 labels and URLs are synthetic placeholders."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 from tests.conftest import _run, measured_tmp_files
+from tests.test_ci_parity import WORKFLOW, _baseline, _commit
+from tests.test_ci_parity import _check as _parity_check
 from tests.test_ci_parity import env  # noqa: F401
 
 WF = """\
@@ -52,10 +55,10 @@ DOCS = {LURL: LABELS, U99: SOFT99, U88: SOFT88,
         "https://lists.example/page.html": "<!DOCTYPE html><html>" + SOFT99}
 
 
-def _tree(tmp_path: Path) -> Path:
+def _tree(tmp_path: Path, wf: str = WF) -> Path:
     t = tmp_path / "tree"
     (t / ".github" / "workflows").mkdir(parents=True)
-    (t / ".github" / "workflows" / "ci.yml").write_text(WF)
+    (t / ".github" / "workflows" / "ci.yml").write_text(wf)
     (t / ".tool-pin").write_text("lintx 1.4.2\n")
     return t
 
@@ -148,6 +151,84 @@ def test_the_job_labels_are_its_own_blocks_words(leerie, tmp_path):
     assert leerie._ci_job_labels(tree, c) is None
     assert "cannot be read" in leerie._ci_toolchain_problems(
         c, tree, DOCS, EXACT)["lintx"]
+
+
+# A second job on another runner: its label is in the file, not in lintjob.
+WF_TWO_JOBS = WF + """\
+  otherjob:
+    runs-on: runner-8.8
+    steps:
+      - run: lintx other
+"""
+L88 = ("| Box 8.8 | `runner-8.8` | "
+       "[box88](https://lists.example/box88-list.md) |")
+
+
+def test_a_label_is_named_as_a_whole_word(leerie, tmp_path):
+    # A job on `runner-9` is not on `runner-9.9`, though the one label is a
+    # prefix of the other: the line naming `runner-9.9` names no label of it.
+    tree = _tree(tmp_path, WF.replace("runs-on: runner-9.9",
+                                      "runs-on: runner-9"))
+    c = _check("w", [_img("lintx", "1.4.2", "lintx 1.4.2")])
+    assert leerie._ci_job_labels(tree, c) == ["example/setup-rt@v1",
+                                              "runner-9"]
+    assert "runner labels" in leerie._ci_toolchain_problems(
+        c, tree, DOCS, EXACT)["lintx"]
+
+
+def test_a_jobs_labels_are_its_own_never_another_jobs(leerie, tmp_path):
+    tree = _tree(tmp_path, WF_TWO_JOBS)
+    p = leerie._ci_toolchain_problems
+    mine = _check("m", [_img("lintx", "1.1.0", "lintx 1.1.0", url=U88,
+                             label_quote=L88)])
+    got = leerie._ci_job_labels(tree, mine)
+    assert "runner-9.9" in got and "runner-8.8" not in got
+    # The other job's runner, with its own true lines, is not lintjob's.
+    assert "runner labels" in p(mine, tree, DOCS, EXACT)["lintx"]
+    # The same entry on the job that runs on it holds, its label line linking
+    # its software list inline.
+    theirs = _check("t", [_img("lintx", "1.1.0", "lintx 1.1.0", url=U88,
+                               label_quote=L88)], "lintx other")
+    theirs["source"]["job"] = "otherjob"
+    assert leerie._ci_job_labels(tree, theirs) == ["runner-8.8"]
+    assert p(theirs, tree, DOCS, EXACT) == {}
+
+
+def test_a_quote_is_matched_within_one_line_never_across_two(leerie, tmp_path):
+    # Two adjacent lines of the CI file, joined, are in no one line of it.
+    tree = _tree(tmp_path)
+    c = _check("s", [_step("rt", "4.2", "rt-version: '4.2' - run: lintx src")])
+    assert "not within one line" in leerie._ci_toolchain_problems(
+        c, tree, DOCS, EXACT)["rt"]
+
+
+def test_a_version_is_a_dotted_prefix_never_a_digit_prefix(leerie, tmp_path):
+    # `1.4` is not a version of `1.41.0`, though mise resolves `1.4`.
+    tree = _tree(tmp_path)
+    (tree / ".pin41").write_text("lintx 1.41.0\n")
+    c = _check("v", [_step("lintx", "1.4", "lintx 1.41.0", "version_file",
+                           ".pin41")])
+    assert "not a version written" in leerie._ci_toolchain_problems(
+        c, tree, DOCS, EXACT)["lintx"]
+    ok = _check("v", [_step("lintx", "1.41", "lintx 1.41.0", "version_file",
+                            ".pin41")])
+    assert leerie._ci_toolchain_problems(
+        ok, tree, DOCS, {("lintx", "1.41"): "1.41.0"}) == {}
+
+
+def test_an_html_label_list_is_refused(leerie, tmp_path):
+    # A page holding the label list's whole text (a rendered file view) is
+    # not the list's raw text, whatever its lines say.
+    tree = _tree(tmp_path)
+    page = "https://lists.example/labels.html"
+    docs = {**DOCS, page: "<!DOCTYPE html><html>\n" + LABELS}
+    c = _check("h", [{**_img("lintx", "1.4.2", "lintx 1.4.2"),
+                      "label_url": page}])
+    assert "HTML" in leerie._ci_toolchain_problems(c, tree, docs,
+                                                   EXACT)["lintx"]
+    # The same entry, the label list its raw text, holds.
+    raw = _check("r", [_img("lintx", "1.4.2", "lintx 1.4.2")])
+    assert leerie._ci_toolchain_problems(raw, tree, docs, EXACT) == {}
 
 
 def test_a_list_is_fetched_confined_and_only_over_https(
@@ -291,6 +372,78 @@ def test_a_failed_reask_keeps_what_stands(leerie, tmp_path, monkeypatch):
     assert [x["tool"] for x in a["toolchain_refused"]] == ["lintx"]
 
 
+# The CI file of `test_ci_parity`'s harness, its job stating a runtime
+# version, and a check that passes only where an `rt` program is on PATH.
+SETUP_RT = ("      - uses: example/setup-rt@v1\n        with:\n"
+            "          rt-version: '4.2'\n")
+NEEDS_RT = ("import os, sys\n"
+            "sys.exit(0 if any(os.path.isfile(os.path.join(p, 'rt'))\n"
+            "                  for p in os.environ['PATH'].split(':'))\n"
+            "         else 3)\n")
+RT_ENTRY = {"tool": "rt", "version": "4.2", "source": "setup_step",
+            "file": ".github/workflows/ci.yml", "quote": "rt-version: '4.2'",
+            "url": "", "label_url": "", "label_quote": ""}
+
+
+def _mise_boundary(leerie, monkeypatch, tmp_path):
+    """mise as the process boundary, everything else confined for real:
+    `mise latest` resolves rt@4.2 to 4.2.7, `install` makes its `bin/rt`,
+    `where` / `bin-paths` answer for what exists."""
+    real = leerie._run_confined_capture
+    seen: list[list[str]] = []
+
+    async def capture(argv, **kw):
+        if argv[0] != "mise":
+            return await real(argv, **kw)
+        seen.append(list(argv))
+        d = tmp_path / "installs" / argv[-1].replace("@", "-")
+        if argv[1] == "install":
+            (d / "bin").mkdir(parents=True, exist_ok=True)
+            (d / "bin" / "rt").write_text("#!/bin/sh\n")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if not d.is_dir():
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        out = str(d if argv[1] == "where" else d / "bin") + "\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    async def latest(st, tool, version):
+        return {("rt", "4.2"): "4.2.7"}.get((tool, version), ""), ""
+    monkeypatch.setattr(leerie, "_run_confined_capture", capture)
+    monkeypatch.setattr(leerie, "_mise_latest", latest)
+    return seen
+
+
+def test_discovery_holds_each_toolchain_and_asks_again_about_a_refused_one(
+        env, monkeypatch, tmp_path):  # noqa: F811
+    # Through the real `_ci_discover`: only the worker and mise are stubbed.
+    leerie = env["leerie"]
+    _commit(env, {".github/workflows/ci.yml": WORKFLOW.replace(
+        "    steps:\n", "    steps:\n" + SETUP_RT, 1)})
+    _mise_boundary(leerie, monkeypatch, tmp_path)
+    made_up = {**RT_ENTRY, "tool": "lintx", "version": "9.9",
+               "quote": "lintx 9.9"}
+    prompts: list[str] = []
+
+    async def worker(**kw):
+        prompts.append(kw["user_prompt"])
+        c = _parity_check("lint", ["python3", "lint.py", "src"])
+        c["toolchain"] = [dict(RT_ENTRY), dict(made_up)]
+        return {"checks": [c], "excluded": []}
+    monkeypatch.setattr(leerie, "claude_p", worker)
+    out = _run(leerie._ci_discover(env["staging"], env["st"], env["caps"],
+                                   {"ci_checks": "sonnet"},
+                                   {"ci_checks": "medium"}))
+    rounds = env["caps"]["judgment_check_rounds"]
+    assert len(prompts) == rounds
+    assert ["TOOLCHAIN: check 'lint' tool 'lintx'" in x for x in prompts] == \
+        [False] + [True] * (rounds - 1)
+    c = out["checks"][0]
+    assert c["toolchain"][0]["exact"] == "4.2.7"
+    assert "exact" not in c["toolchain"][1]
+    assert [x["tool"] for x in c["toolchain_refused"]] == ["lintx"]
+    assert "not within one line" in c["toolchain_refused"][0]["why"]
+
+
 # --- provision and the check's PATH ---------------------------------------
 
 def _ent(tool, exact, source="runner_image"):
@@ -394,6 +547,44 @@ def test_an_installed_version_leads_path_and_a_fallback_runs_as_today(
         assert "installs" not in path, cid
 
 
+def test_the_baseline_runs_a_check_under_its_ci_jobs_version(
+        env, monkeypatch, tmp_path):  # noqa: F811
+    # Through the real baseline (discovery, selection, provision, the run):
+    # a check that fails without its job's `rt` passes on the base, because
+    # the version its job states was settled, installed and put on its PATH.
+    leerie = env["leerie"]
+    _commit(env, {".github/workflows/ci.yml": WORKFLOW.replace(
+        "    steps:\n",
+        "    steps:\n" + SETUP_RT + "      - run: python3 needs_rt.py\n", 1),
+        "needs_rt.py": NEEDS_RT})
+    seen = _mise_boundary(leerie, monkeypatch, tmp_path)
+    c = _parity_check("rtcheck", ["python3", "needs_rt.py"])
+    c["toolchain"] = [dict(RT_ENTRY)]
+    env["checks"][:] = [c]
+    rec = _baseline(env)["rtcheck"]
+    want = str(tmp_path / "installs" / "rt-4.2.7" / "bin")
+    assert rec["toolchain_path"] == [want]
+    assert rec["toolchain_state"]["rt"] == {"state": "installed",
+                                            "exact": "4.2.7", "bin": [want]}
+    assert (rec["gate"], rec["base"]["rc"]) == ("plain", 0)
+    assert [a[1] for a in seen] == ["install", "where", "bin-paths"]
+
+
+def test_ci_run_keeps_what_leads_path_ahead_of_the_toolchain(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    # What leads PATH ahead of mise's shims (leerie's own CLI) still leads
+    # the command's PATH; the toolchain sits between it and the shims.
+    lead = tmp_path / "leerie-cli"
+    lead.mkdir()
+    shims = str(leerie._mise_data_dir() / "shims")
+    monkeypatch.setenv("PATH", f"{lead}:{shims}:{os.environ['PATH']}")
+    tc = str(tmp_path / "tc" / "bin")
+    rec = {"cwd": ".", "toolchain_path": [tc]}
+    out, path = _path_seen_by(leerie, env, rec, "P-lead")
+    assert out["rc"] == 0
+    assert path.split(":")[:3] == [str(lead), tc, shims]
+
+
 def test_path_prepend_is_ordered_and_deduplicated(leerie, monkeypatch):
     # Where mise exec puts them: just ahead of mise's own shims, so what
     # leads PATH before them (leerie's vendored CLI) still leads.
@@ -483,6 +674,32 @@ def test_an_entry_that_continues_a_run_installs_the_ci_versions_again(
     st.data["ci_parity"]["baseline_done"] = False
     _run(leerie._ensure_toolchain_installed(st))
     assert seen == []
+
+
+def test_a_resume_whose_version_no_longer_confirms_drops_its_old_path(
+        leerie, env, monkeypatch, tmp_path):  # noqa: F811
+    # A version a resume can no longer confirm is a fallback: the directory
+    # the earlier entry confirmed is off the check's PATH, as its state says.
+    _stub_mise(leerie, monkeypatch, tmp_path, where_fails={"lintx@1.4.9"})
+    st = env["st"]
+    old = tmp_path / "old-cache" / "lintx" / "bin"
+    old.mkdir(parents=True)
+    st.data["ci_parity"] = {"baseline_done": True, "checks": [
+        _rec("pinned", [_ent("lintx", "1.4.9")], gate="plain",
+             toolchain_path=[str(old)],
+             toolchain_state={"lintx": {"state": "installed",
+                                        "exact": "1.4.9",
+                                        "bin": [str(old)]}})]}
+    st.save()
+    _run(leerie._ensure_toolchain_installed(st))
+    rec = st.data["ci_parity"]["checks"][0]
+    assert "toolchain_path" not in rec
+    assert rec["toolchain_state"]["lintx"] == {
+        "state": "fallback", "why": "lintx@1.4.9 is not installed"}
+    saved = leerie.json.loads((st.run_dir / "state.json").read_text())
+    assert "toolchain_path" not in saved["ci_parity"]["checks"][0]
+    out, path = _path_seen_by(leerie, env, rec, "P-stale")
+    assert out["rc"] == 0 and str(old) not in path.split(":")
 
 
 # --- the PR ---------------------------------------------------------------

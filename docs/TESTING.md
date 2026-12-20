@@ -10623,36 +10623,48 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   the key's presence (1), list not copied (2, scenario), no in-file test
   (2), no own-job test (1), provenance not consulted (3), no PR line (1,
   scenario), no `needs_ci_runner` line (1).
-- `tests/test_ci_toolchain.py` (17 tests; DESIGN §6½ *A merge check runs
+- `tests/test_ci_toolchain.py` (26 tests; DESIGN §6½ *A merge check runs
   under its CI job's toolchain*; #1353): `_ci_toolchain_problems` accepts a
   setup step's and a version file's line (padding collapsed), a runner-image
   entry whose label line names the job's label and links its software list,
   and a `none` entry; it refuses a true line of another label's image (A), a
   list the label line does not link and an HTML page (D), a quote in no line
   (B), a packaging suffix as the version and a version mise does not
-  resolve; `_ci_job_labels` reads the job's own block and none for a job
-  the file lacks. `_ci_fetch_text` fetches only an https URL, through
-  `curl` restricted to https (redirects too) under the toolchain kind's
+  resolve; a label that only prefixes the job's (`runner-9` against a line
+  naming `runner-9.9`), another job's label, a quote stitched across two
+  lines, a version that is a digit prefix and no dotted one (`1.4` of
+  `1.41.0`) and an HTML label list; it accepts the other job's entry on its
+  own job, its label line linking the software list inline;
+  `_ci_job_labels` reads the job's own block, never another job's, and none
+  for a job the file lacks. `_ci_fetch_text` fetches only an https URL,
+  through `curl` restricted to https (redirects too) under the toolchain kind's
   grant, and reads a failed fetch as no document. `_ci_toolchain_settle` (only `_ci_fetch_text` and
   `_mise_latest` stubbed) takes only the refused tool from a re-ask, never
   replaces an accepted tool nor drops a check the new answer lacks, keeps a
   refused tool the new answer leaves out, records a tool still refused after
-  its rounds, and keeps what stands when the re-ask raises. The real
+  its rounds, and keeps what stands when the re-ask raises; the real
+  `_ci_discover` (only the worker and mise stubbed) settles every check's
+  toolchain, asking again `judgment_check_rounds` times in all about a
+  refused tool. The real baseline (discovery, selection, provision and the
+  run, mise the process boundary) runs a check that fails without its job's
+  `rt` green on the base, under the version it settled and installed. The real
   `_ci_toolchain_provision` (mise as a process boundary) then the real
   `_ci_run` with real child processes on `tests/test_ci_parity.py`'s
   harness: an installed version's directory leads `PATH` just ahead of
-  mise's shims, once; seven fallbacks (not installed, refused, matrix,
+  mise's shims, once, behind what leads `PATH` ahead of the shims; seven
+  fallbacks (not installed, refused, matrix,
   `none`, install failed, `where` failed, no bin directory) run as today; a
   raising install leaves every check on today's tools; nothing installable
   asks nothing; `_ensure_toolchain_installed` on a continuing entry installs
   and confirms a finished baseline's CI versions again and saves them, and
-  not an unfinished one's. `_pr_not_verified` names a gating check's fallback
-  tool. `tests/test_ci_strict_launch_context.py` asserts the respelling's
+  not an unfinished one's, and drops (and saves without) the directory an
+  earlier entry confirmed when its version no longer confirms.
+  `_pr_not_verified` names a gating check's fallback tool. `tests/test_ci_strict_launch_context.py` asserts the respelling's
   prompt asks for `toolchain` `[]`, and
   `tests/test_judgment_check_rounds_every_point.py`'s
   `_drive_ci_toolchain_settle` that the re-ask reads exactly
-  `judgment_check_rounds` answers. On `origin/main` 80795eff6 16 of the
-  file's 17 tests fail; the one that passes is
+  `judgment_check_rounds` answers. On `origin/main` c03b8a2db 25 of the
+  file's 26 tests fail; the one that passes is
   `test_a_record_without_a_toolchain_is_unchanged`, the guard that a record
   from before the field runs as before. Mutations, each red (30):
   no `PATH` prepend, no `where` check, append instead of prepend, a matrix
@@ -10665,7 +10677,13 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   recorded, no PR line, a PR line for a check that gates nothing, no re-ask,
   a left-out tool dropped, no restore on a continuing entry, a restore of an
   unfinished baseline, a restore not saved, the respelling asked for a
-  toolchain, a URL of any scheme fetched, a failed fetch's output read.
+  toolchain, a URL of any scheme fetched, a failed fetch's output read;
+  and, each red since the second commit (10): the quote matched over the whole file, the
+  label as a substring, labels from the whole file, only the software list
+  held to raw text, inline links unread, a digit prefix as the version,
+  `_ci_run` prepending the toolchain ahead of everything, the baseline not
+  provisioning, discovery not settling, a re-provision keeping the old
+  `toolchain_path`.
 - `tests/test_ci_prereq_is_its_step.py` (6 test functions; DESIGN §9 *A
   prerequisite that is a recorded check's step is that step*; #893): the
   real baseline (`_capture_ci_parity_baseline`), final pass
