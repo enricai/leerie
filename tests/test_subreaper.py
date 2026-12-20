@@ -104,14 +104,11 @@ def test_zombie_reaper_reaps_an_orphaned_child(leerie, model_time):
     leerie._mark_reapable({pid})  # what _DescendantTracker does in production
 
     until(lambda: _is_zombie(pid))
-    try:
-        _reaper_ticks(leerie)
+    _reaper_ticks(leerie)
 
-        # After reaping, the pid must no longer exist at all (zombie cleared).
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
-    finally:
-        leerie._REAPABLE_PIDS.discard(pid)
+    # After reaping, the pid must no longer exist at all (zombie cleared).
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 def test_reaper_is_wired_into_orchestrate(leerie):
@@ -198,7 +195,6 @@ def test_zombie_reaper_still_reaps_a_recorded_orphan(leerie, model_time):
             "reaper never reaped a recorded orphan — an allowlist reaper that "
             "reaps nothing is not a fix, it is a disabled reaper")
     finally:
-        leerie._REAPABLE_PIDS.discard(pid)
         try:
             os.waitpid(pid, 0)
         except (ChildProcessError, OSError):
@@ -244,16 +240,11 @@ def test_descendant_tracker_publishes_to_reaper_allowlist(leerie):
 def test_mark_reapable_never_admits_an_asyncio_pid(leerie):
     """`_mark_reapable` must drop anything asyncio owns, even if a caller
     passes it in. Asyncio's watcher owns those exit statuses."""
-    leerie._REAPABLE_PIDS.clear()
     leerie._ASYNCIO_MANAGED_PIDS.add(424242)
-    try:
-        leerie._mark_reapable({424242, 424243})
-        assert 424242 not in leerie._REAPABLE_PIDS, (
-            "an asyncio-managed pid must never enter the reap allowlist")
-        assert 424243 in leerie._REAPABLE_PIDS
-    finally:
-        leerie._ASYNCIO_MANAGED_PIDS.discard(424242)
-        leerie._REAPABLE_PIDS.clear()
+    leerie._mark_reapable({424242, 424243})
+    assert 424242 not in leerie._REAPABLE_PIDS, (
+        "an asyncio-managed pid must never enter the reap allowlist")
+    assert 424243 in leerie._REAPABLE_PIDS
 
 
 def test_reparented_orphans_accepts_orchestrator_ppid(leerie, monkeypatch):
@@ -400,8 +391,6 @@ def test_zombie_reaper_retains_pid_on_early_echild_then_reaps_after_reparent(
         with pytest.raises(ProcessLookupError):
             os.kill(grandchild_pid, 0)
     finally:
-        leerie._REAPABLE_PIDS.discard(grandchild_pid)
-        leerie._REAPABLE_PID_FIRST_ECHILD.pop(grandchild_pid, None)
         with contextlib.suppress(ChildProcessError, OSError):
             os.waitpid(mid_pid, os.WNOHANG)
         with contextlib.suppress(ChildProcessError, OSError):
@@ -437,16 +426,12 @@ def test_echild_retention_is_bounded(
     monkeypatch.setattr(leerie, "_ECHILD_RETRY_MAX_SEC", 5)
     pid = _echild_forever_pid()
     leerie._mark_reapable({pid})
-    try:
-        _reaper_ticks(leerie)
+    _reaper_ticks(leerie)
 
-        assert pid not in leerie._REAPABLE_PIDS, (
-            "a pid stuck in ECHILD past _ECHILD_RETRY_MAX_SEC was retained "
-            "forever -- _REAPABLE_PIDS grows unbounded across a long run, "
-            "which is the leak the bound exists to prevent")
-    finally:
-        leerie._REAPABLE_PIDS.discard(pid)
-        leerie._REAPABLE_PID_FIRST_ECHILD.pop(pid, None)
+    assert pid not in leerie._REAPABLE_PIDS, (
+        "a pid stuck in ECHILD past _ECHILD_RETRY_MAX_SEC was retained "
+        "forever -- _REAPABLE_PIDS grows unbounded across a long run, "
+        "which is the leak the bound exists to prevent")
 
 
 @linux_only
@@ -460,16 +445,12 @@ def test_echild_pid_is_retained_inside_the_window(
     monkeypatch.setattr(leerie, "_ECHILD_RETRY_MAX_SEC", 3600.0)
     pid = _echild_forever_pid()
     leerie._mark_reapable({pid})
-    try:
-        _reaper_ticks(leerie)
+    _reaper_ticks(leerie)
 
-        assert pid in leerie._REAPABLE_PIDS, (
-            "an ECHILD pid well inside the retry window was dropped -- this "
-            "is the original N36 defect (ECHILD read as 'gone' rather than "
-            "'not ours yet'), and the eventual orphan is never reaped")
-    finally:
-        leerie._REAPABLE_PIDS.discard(pid)
-        leerie._REAPABLE_PID_FIRST_ECHILD.pop(pid, None)
+    assert pid in leerie._REAPABLE_PIDS, (
+        "an ECHILD pid well inside the retry window was dropped -- this "
+        "is the original N36 defect (ECHILD read as 'gone' rather than "
+        "'not ours yet'), and the eventual orphan is never reaped")
 
 
 # ---------------------------------------------------------------------------
@@ -548,8 +529,6 @@ def test_zombie_reaper_skips_a_pid_that_became_asyncio_managed(
             "a pid claimed by asyncio must be left alone by the zombie "
             "reaper, not removed or waitpid()ed")
     finally:
-        leerie._ASYNCIO_MANAGED_PIDS.discard(pid)
-        leerie._REAPABLE_PIDS.discard(pid)
         with contextlib.suppress(ChildProcessError, OSError):
             os.waitpid(pid, 0)
 
@@ -565,43 +544,50 @@ def test_zombie_reaper_discards_immediately_when_pid_confirmed_gone(
     assert not os.path.exists(f"/proc/{fake_pid}")
     leerie._mark_reapable({fake_pid})
     monkeypatch.setattr(leerie, "_ECHILD_RETRY_MAX_SEC", 3600.0)  # would hide the bug if retained
-    try:
-        _reaper_ticks(leerie)
+    _reaper_ticks(leerie)
 
-        assert fake_pid not in leerie._REAPABLE_PIDS, (
-            "a pid confirmed absent from /proc must be discarded immediately, "
-            "not retained for the ECHILD retry window meant for live "
-            "not-yet-reparented grandchildren")
-        assert fake_pid not in leerie._REAPABLE_PID_FIRST_ECHILD
-    finally:
-        leerie._REAPABLE_PIDS.discard(fake_pid)
-        leerie._REAPABLE_PID_FIRST_ECHILD.pop(fake_pid, None)
+    assert fake_pid not in leerie._REAPABLE_PIDS, (
+        "a pid confirmed absent from /proc must be discarded immediately, "
+        "not retained for the ECHILD retry window meant for live "
+        "not-yet-reparented grandchildren")
+    assert fake_pid not in leerie._REAPABLE_PID_FIRST_ECHILD
 
 
 @linux_only
+@pytest.mark.parametrize("others", [
+    (),
+    (8,),
+    # The allowlist the two failing CI jobs printed (#1361), less the pid
+    # the test is about: 500 and 501 from another test on that worker.
+    (500, 501, 16083, 16307),
+], ids=["alone", "one-before", "ci-1361"])
 def test_zombie_reaper_discards_on_other_oserror(
-        leerie, monkeypatch, model_time):
+        leerie, monkeypatch, model_time, others):
     """Any OSError other than ChildProcessError (e.g. ESRCH from a raw
     os.waitpid) is unambiguous -- the pid must be dropped immediately, same
-    as the confirmed-gone ECHILD case, without consulting /proc at all."""
+    as the confirmed-gone ECHILD case, without consulting /proc at all,
+    whatever other pids the reaper visits before it."""
     pid = 12345
-    leerie._mark_reapable({pid})
+    leerie._mark_reapable({*others, pid})
+    order = list(leerie._REAPABLE_PIDS)
+    assert all(order.index(o) < order.index(pid) for o in others), (
+        f"the reaper visits {order}: every other pid must come before {pid} "
+        "for this case to be the one it names")
+    # `leerie.os` IS `os`: once patched, `os.waitpid` names the fake itself,
+    # so every other pid on the allowlist must reach the real one (#1361).
+    real_waitpid = os.waitpid
 
     def fake_waitpid(p, flags):
         if p == pid:
             raise ProcessLookupError("no such process")  # OSError subclass, not ChildProcessError
-        return os.waitpid(p, flags)
+        return real_waitpid(p, flags)
 
     monkeypatch.setattr(leerie.os, "waitpid", fake_waitpid)
-    try:
-        _reaper_ticks(leerie)
+    _reaper_ticks(leerie)
 
-        assert pid not in leerie._REAPABLE_PIDS, (
-            "a non-ChildProcessError OSError must discard the pid "
-            "immediately -- it is unambiguous, unlike ECHILD")
-    finally:
-        leerie._REAPABLE_PIDS.discard(pid)
-        leerie._REAPABLE_PID_FIRST_ECHILD.pop(pid, None)
+    assert pid not in leerie._REAPABLE_PIDS, (
+        "a non-ChildProcessError OSError must discard the pid "
+        "immediately -- it is unambiguous, unlike ECHILD")
 
 
 @linux_only
@@ -618,12 +604,8 @@ def test_zombie_reaper_survives_unexpected_exception_in_loop_body(
         raise RuntimeError("boom -- not a subprocess-related error at all")
 
     monkeypatch.setattr(leerie.os, "waitpid", broken_waitpid)
-    try:
-        # Swallowed by the outer guard, not propagated: it still ticks.
-        _reaper_ticks(leerie)
-    finally:
-        leerie._REAPABLE_PIDS.discard(pid)
-        leerie._REAPABLE_PID_FIRST_ECHILD.pop(pid, None)
+    # Swallowed by the outer guard, not propagated: it still ticks.
+    _reaper_ticks(leerie)
 
 
 def test_echild_retry_window_value_is_pinned(leerie):

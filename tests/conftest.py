@@ -1511,33 +1511,46 @@ def _no_operator_claude_config(tmp_path_factory, monkeypatch):
                        str(tmp_path_factory.mktemp("operator-claude")))
 
 
-@pytest.fixture(autouse=True)
-def _fresh_head_acceptance_results(leerie, monkeypatch):
-    """Give every test an empty `_HEAD_ACCEPTANCE_RESULTS`: the `leerie`
-    module is session-scoped, so a measurement cached by one test would
-    otherwise be readable by the next one that reuses its (run dir, sha)
-    key."""
-    monkeypatch.setattr(leerie, "_HEAD_ACCEPTANCE_RESULTS", {})
+# Process-lifetime state of `orchestrator/leerie.py` -- memos, registries and
+# allowlists a run fills as it goes -- and the value each starts at. The
+# `leerie` module is session-scoped, so without a fresh value per test one
+# test's leftovers are the next test's world: a cached measurement answers a
+# later test's (run dir, sha) key, a memoized probe answers every later probe,
+# and pids an earlier test's `_DescendantTracker` published sit on the zombie
+# reaper's allowlist in front of the one a test is about (#1361). One table,
+# so state a test leaks is a row here, never a per-test or per-file reset.
+PER_TEST_MODULE_STATE: dict[str, Callable[[], object]] = {
+    "_HEAD_ACCEPTANCE_RESULTS": dict,
+    # The run-written cases' synthetic commit is fixed by its content, so a
+    # file one test left unmeasured would be skipped by a later test laying
+    # the same files over the same base.
+    "_BASE_FILE_MISSES": dict,
+    # The base-health baseline's peak measurement probes (DESIGN §6 *The
+    # repo's own build peak*): on a host with no broker one test's `False`
+    # would answer every later test's probe.
+    "_CGROUP_PROBE_RESULT": lambda: None,
+    "_CGROUP_HIERARCHY": lambda: None,
+    "_APPEND_SYSTEM_PROMPT_FILE_SUPPORTED": lambda: None,
+    "_REAPABLE_PIDS": set,
+    "_REAPABLE_PID_FIRST_ECHILD": dict,
+    "_ASYNCIO_MANAGED_PIDS": set,
+}
+
+
+def fresh_module_state(mod: types.ModuleType,
+                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give `mod` a fresh value for every `PER_TEST_MODULE_STATE` name,
+    through `monkeypatch`, whose undo puts the previous values back. The
+    test's own monkeypatch, not a nested one, so a test patching one of these
+    names too is undone in order. The mechanism behind the autouse fixture
+    below, a plain function so a test can drive it."""
+    for name, fresh in PER_TEST_MODULE_STATE.items():
+        monkeypatch.setattr(mod, name, fresh())
 
 
 @pytest.fixture(autouse=True)
-def _fresh_base_file_misses(leerie, monkeypatch):
-    """Give every test an empty `_BASE_FILE_MISSES`: it is per process, and
-    the run-written cases' synthetic commit is fixed by its content, so a
-    file one test left unmeasured would otherwise be skipped by a later test
-    laying the same files over the same base."""
-    monkeypatch.setattr(leerie, "_BASE_FILE_MISSES", {})
-
-
-@pytest.fixture(autouse=True)
-def _fresh_cgroup_probe(leerie, monkeypatch):
-    """Give every test an unprobed broker: `_cgroup_probe` memoizes into
-    module globals, and the base-health baseline's peak measurement now
-    probes (DESIGN §6 *The repo's own build peak*) — on a host with no
-    broker one test's `False` would otherwise answer every later test's
-    probe."""
-    monkeypatch.setattr(leerie, "_CGROUP_PROBE_RESULT", None)
-    monkeypatch.setattr(leerie, "_CGROUP_HIERARCHY", None)
+def _module_state_per_test(leerie, monkeypatch):
+    fresh_module_state(leerie, monkeypatch)
 
 
 @pytest.fixture(autouse=True)

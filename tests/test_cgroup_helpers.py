@@ -48,17 +48,6 @@ def _load_broker():
     return mod
 
 
-@pytest.fixture(autouse=True)
-def reset_probe_memo(leerie):
-    """Reset the module-level probe memo + hierarchy before every test so
-    one test's `_CGROUP_PROBE_RESULT` doesn't leak into the next."""
-    leerie._CGROUP_PROBE_RESULT = None
-    leerie._CGROUP_HIERARCHY = None
-    yield
-    leerie._CGROUP_PROBE_RESULT = None
-    leerie._CGROUP_HIERARCHY = None
-
-
 def _stub_broker(leerie, monkeypatch, responses, calls=None):
     """Replace `_cgroup_request` with a stub that records every payload it
     was sent and returns queued responses. `responses` is either a single
@@ -479,7 +468,6 @@ def test_destroy_marks_the_killed_pids_reapable(leerie, monkeypatch):
     """`OK <pid>…` names what cgroup.kill killed; those zombies are ours to
     wait for (DESIGN §6 *Zombie reaping*)."""
     _stub_broker(leerie, monkeypatch, "OK 1761 1764")
-    monkeypatch.setattr(leerie, "_REAPABLE_PIDS", set())
     monkeypatch.setattr(leerie, "_ASYNCIO_MANAGED_PIDS", {1764})
     logged = []
     monkeypatch.setattr(leerie, "log", lambda msg: logged.append(msg))
@@ -491,7 +479,6 @@ def test_destroy_marks_the_killed_pids_reapable(leerie, monkeypatch):
 
 def test_destroy_err_reply_marks_nothing(leerie, monkeypatch):
     _stub_broker(leerie, monkeypatch, "ERR Device or resource busy")
-    monkeypatch.setattr(leerie, "_REAPABLE_PIDS", set())
     monkeypatch.setattr(leerie, "log", lambda msg: None)
     leerie._cgroup_destroy("sid-l")
     assert leerie._REAPABLE_PIDS == set()
@@ -519,8 +506,6 @@ def test_a_killed_daemon_is_reaped_so_its_pid_is_free(
     os.kill(pid, 0)  # a zombie: still "running" to a PID-lock check
 
     _stub_broker(leerie, monkeypatch, f"OK {pid}")
-    monkeypatch.setattr(leerie, "_REAPABLE_PIDS", set())
-    monkeypatch.setattr(leerie, "_ASYNCIO_MANAGED_PIDS", set())
     leerie._cgroup_destroy("sid-z")
 
     async def one_tick():

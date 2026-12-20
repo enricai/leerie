@@ -75,7 +75,6 @@ def _fake_broker(leerie, monkeypatch, kills: list[str],
         return "ERR unknown"
 
     monkeypatch.setattr(leerie, "_cgroup_request", req)
-    monkeypatch.setattr(leerie, "_CGROUP_PROBE_RESULT", None)
     return seen
 
 
