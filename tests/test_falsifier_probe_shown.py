@@ -178,7 +178,7 @@ def test_a_falsifier_sample_is_given_and_records_shown_sets_only(
     asyncio.run(leerie._falsify_items(
         st, caps, {}, {}, sha="0" * 40,
         normalized=[{"item": "add of two positives returns the sum"}],
-        indices=[0], parts_by_idx={}, progress=progress))
+        indices=[0], parts_by_idx={}, reading={}, progress=progress))
     assert len(seen) == 1
     assert seen[0]["lead_dirs"] == ["set-1", "set-2", "set-3"]
     for k in (1, 2, 3):

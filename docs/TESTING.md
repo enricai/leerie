@@ -9586,7 +9586,7 @@ re-ask*, #660), through the real `_run_delivery_detection`: a sample that
 wrote and ran a probe but answered `could_not_demonstrate` with a non-blank
 `observed_deviation`, or a non-blank `untested_scope` span, is resumed in
 the same session with `FALSIFIER_CONCESSION_NOTE` and its own concession
-quoted back as JSON, and its demonstration then puts the item in
+quoted back as JSON (its blank spans left out, #1385), and its demonstration then puts the item in
 `unmet_final`; blank fields are no concession; a sample re-asked for its
 missing probe whose next answer concedes gets `-reask2`; each reason
 re-asks at most once; `_falsifier_conceded` reads the fields, never
@@ -9600,21 +9600,43 @@ is asked only what a probe can observe*, #947). Through the real
 observability sample typed `reading` draws no falsifier call (sample or
 re-ask) while the behaviour item beside it draws all three samples; its row
 keeps the cited judge's `met` and carries `falsifier_not_asked: "reading"`;
-`delivery_gate.observability.reading_only` names it; the observability
+`delivery_gate.observability.reading_parts` types its one part; the observability
 samples run before any falsifier sample. A split vote (two `reading`, one
 `test_command`) and a failed observability sample each keep the item asked.
-The rule `_observability_reading_only`: every part from every one of
-`OBSERVABILITY_SAMPLES` samples; a mixed item, a part or item a sample left
-out, a failed sample and fewer samples all keep the item asked.
-`_falsifier_reading_only` leaves out an item carrying a test outcome (a
+The rule `_observability_reading_parts`: a part every one of
+`OBSERVABILITY_SAMPLES` samples typed `reading`; a part or item a sample
+left out, a failed sample and fewer samples all keep it out.
+`_falsifier_reading_only` names an item only when all its parts are there
+(a mixed item is asked), leaves out an item carrying a test outcome (a
 mixed `part_checks` item and a `test_id_diff` one), and a record without
-`reading_only` leaves every item asked. `_observability_reading_only` is
-derived from `_observability_reading_parts`, the per-part unanimity the
+`reading_parts` leaves every item asked — the per-part unanimity the
 no-work falsifier also reads (`tests/test_no_work_falsified.py`, #1056). The
 re-drive's real
 `_redrive_falsify_met` hands `_falsify_items` the behaviour item only. All 6
 fail on the commit before the rule; with only the two exclusions undone
-(detection's `asked` and the re-drive's `todo`), 2 of 6 fail.
+(detection's `asked` and the re-drive's `todo`), 2 of 6 fail. (#1385
+derived `_falsifier_reading_only` from `reading_parts` and removed the
+record's `reading_only` key and `_observability_reading_only`; these tests
+assert `reading_parts` instead.)
+
+`tests/test_falsifier_concession_settled_parts.py` (6 tests; DESIGN §8 *A
+falsifier is asked only what a probe can observe*, *One re-ask*, #1385),
+through the real `_run_delivery_detection`, only `claude_p` stubbed, over a
+mixed item whose parts are a behaviour, "a test … is added" and a
+`test_id_diff` part: a sample whose only untested span names the
+test-outcome part is not re-asked (the guard the issue names); with a
+behaviour span beside it the sample is re-asked and the note quotes back
+only the behaviour span; a span in the part every observability sample
+typed `reading` is not re-asked, and is when the part is typed
+`test_command`; a span naming no listed part (the item's own words, as the
+#1385 samples quoted it) is held to and re-asked. `_probe_settled_parts`
+is the reading parts plus every test-outcome part (all of a whole
+`test_id_diff` item), and `_no_work_unprobeable` reads it. 4 of 6 fail on
+origin/main (the other two pass there only because a non-string span is no
+concession on main). Mutants, each run on the file: the held filter
+ignoring `settled` (3 fail), `_probe_settled_parts` without test-outcome
+parts (3), without reading parts (2), an unmatched part counted settled
+(1), the note quoting every span (1), detection passing no typing (1).
 
 `tests/test_probe_tradeoff.py` (15 tests; DESIGN §8 *A new probe that pulls
 against a kept probe is a trade-off, not unmet evidence*, #793), through the
@@ -14252,8 +14274,8 @@ probe can observe* at the run's start (#1056), through the same real path
 with `claude_p` (the observability typing) and `_falsify_items` stubbed. The
 three observability samples run on HEAD before any falsifier sample, over
 detection's indices (never the external item nor a whole `test_id_diff`
-one), and record `delivery_gate.observability` with that `sha`, its
-`reading_only` and its `reading_parts`. The falsifier is then asked only
+one), and record `delivery_gate.observability` with that `sha` and its
+`reading_parts`. The falsifier is then asked only
 about the behaviour item and the mixed behaviour-plus-test-outcome item;
 `no_work_falsifier.not_asked` names the text-only item, the text-plus-test-
 outcome item, the test-outcome-only item and the whole `test_id_diff` item.

@@ -561,7 +561,7 @@ def test_falsify_items_keeps_its_checkouts_across_calls(
             st, caps, MODELS, EFFORTS, sha=head,
             normalized=[{"item": ITEM, "span": "S1",
                          "verifiability": "tree"}],
-            indices=[0], parts_by_idx={0: []}, progress={},
+            indices=[0], parts_by_idx={0: []}, reading={}, progress={},
             persist=lambda st_, p: None))
     try:
         assert call()["enabled"] is True

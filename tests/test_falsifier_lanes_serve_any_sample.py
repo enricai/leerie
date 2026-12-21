@@ -105,7 +105,8 @@ def _drive(leerie, st, caps, items: int) -> dict:
     progress: dict = {}
     asyncio.run(leerie._falsify_items(
         st, caps, {}, {}, sha="0" * 40, normalized=normalized,
-        indices=list(range(items)), parts_by_idx={}, progress=progress,
+        indices=list(range(items)), parts_by_idx={}, reading={},
+        progress=progress,
         persist=None))
     # Every measurement-pool tree the call took is given back, kept.
     pool = leerie._MEASURE_POOLS.get((os.path.realpath(

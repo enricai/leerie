@@ -187,7 +187,7 @@ class TestAContestedReadingIsTheResolversQuestion:
             progress: dict = {"items": {}}
             asyncio.run(leerie._falsify_items(
                 st, caps, MODELS, EFFORTS, sha=head, normalized=normalized,
-                indices=[0], parts_by_idx={}, progress=progress,
+                indices=[0], parts_by_idx={}, reading={}, progress=progress,
                 persist=None))
             return progress
         with pytest.raises(SystemExit) as ex:
@@ -413,7 +413,8 @@ def _two_samples(leerie, tmp_path, monkeypatch, answers):
         progress: dict = {"items": {}}
         asyncio.run(leerie._falsify_items(
             st, caps, MODELS, EFFORTS, sha=head, normalized=normalized,
-            indices=[0], parts_by_idx={}, progress=progress, persist=None))
+            indices=[0], parts_by_idx={}, reading={}, progress=progress,
+            persist=None))
         return progress
     return st, q0, q1, asked, falsify
 

@@ -27,13 +27,14 @@ SW_STEP_1_TAIL = """   When the item carries `parts`, each part is one thing it 
    item text that states it (`item_span_quote`, copied
    character-for-character from the item's sentence or from one of its
    parts)."""
-# DESIGN §8 *What ships is what was measured*, item 8 (#660): the two Output
-# lines naming what a sample conceded, as data. Not benched.
+# DESIGN §8 *What ships is what was measured*, item 8 (#660, #1385): the two
+# Output lines naming what a sample conceded, as data. Not benched.
 CONCESSION_OUTPUT_LINES = """- `observed_deviation`: what the finished tree does that differs from the
   item's own words, as you observed it ("" if you observed none)
-- `untested_scope`: each span of the item text, copied verbatim, that a
-  probe through a public entry point could assert and yours did not ([] if
-  none)
+- `untested_scope`: each span of the item text that a probe through a
+  public entry point could assert and yours did not, as `span_quote`, the
+  span copied verbatim, and `part`, the item's part it lies in, copied
+  exactly from its `parts` ("" when the item lists none) ([] if none)
 """
 
 # DESIGN §8 *What ships is what was measured*, item 9 (#699, #760): the three
