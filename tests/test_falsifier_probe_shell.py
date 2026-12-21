@@ -201,17 +201,52 @@ def test_the_self_check_is_granted_only_with_a_command_to_run_it(
     wrapper = str(sc / "bin" / "leerie-selfcheck")
     bare = tmp_path / "bare"
     bare.mkdir()
-    shell = leerie._falsifier_shell_payload(bare, {}, sc)
+    shell = leerie._falsifier_shell_payload(bare, {}, leerie.ACT_TOOLS, sc)
     assert shell["runs"] == []
     assert "leerie-selfcheck" not in leerie._falsifier_shell_notice(shell)
     repo = tmp_path / "repo"
     (repo / ".leerie").mkdir(parents=True)
     (repo / ".leerie" / "config.toml").write_text(
         f'test_scoped = "{RUN} {{test_files}}"\n')
-    shell = leerie._falsifier_shell_payload(repo, {}, sc)
+    shell = leerie._falsifier_shell_payload(repo, {}, leerie.ACT_TOOLS, sc)
     assert shell["runs"] == [
         {"template": f"{RUN} {{test_files}}", "env": []},
         {"template": f"{wrapper} {{test_files}}", "env": [],
          "files": [LEAD]}]
     assert (f"`{wrapper} <held-out lead file>`"
             in leerie._falsifier_shell_notice(shell))
+
+
+# A sample's first probe write, as the audited runs typed it (#1389).
+HEREDOC_WRITE = (f"mkdir -p falsify_probe && cat > {PROBE_REL} <<'EOF'\n"
+                 "def test_add():\n    assert True\nEOF")
+
+
+def test_a_refused_shell_write_is_told_the_tools_that_write(
+        leerie, tmp_path, monkeypatch):
+    """#1389: the shell writes no file, and the sample is asked to write a
+    probe. The deny reason (the notice itself) names the sample's own tools
+    that create and edit files, and those that read them."""
+    seen = _run_sample(leerie, monkeypatch, tmp_path, {"w": HEREDOC_WRITE})
+    decision = seen["decisions"]["w"]
+    assert decision["permissionDecision"] == "deny"
+    reason = decision["permissionDecisionReason"]
+    assert reason in seen["notices"]
+    assert ("Create and edit files (your probe too) with your Write, "
+            "Edit tools." in reason)
+    assert "Read files with your Read, Grep, Glob tools." in reason
+
+
+def test_the_notice_names_the_tools_the_grant_holds(leerie, tmp_path):
+    """The tools named are the grant's own, never a fixed list: a grant of
+    Write without Edit or Glob names Write and Read, Grep alone."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    guard = leerie._worker_guard("Read,Grep,Bash,Write", repo, {},
+                                 worker="falsifier")
+    (notice,) = [n for n in guard["notices"]
+                 if "YOUR SHELL RUNS YOUR PROBE" in n]
+    assert notice.endswith(
+        "Read files with your Read, Grep tools. Create and edit files (your "
+        "probe too) with your Write tool.")
+    assert "Edit" not in notice and "Glob" not in notice

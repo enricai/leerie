@@ -15363,10 +15363,21 @@ sample's own checkout.
   worker (#292); no other acting worker gets the payload or the notice;
   the real `claude_p` argv of a falsifier carries the grant built from
   the repository's `test_scoped`.
+- The shell writes no file, so the notice names the sample's own file tools
+  (#1389): a heredoc probe write (the audited first-write shape) is denied
+  with a reason, the notice itself, naming `Write`, `Edit` and the read
+  tools; and a falsifier granted `Read,Grep,Bash,Write` is told exactly
+  those (`Read, Grep` and `Write`, never `Edit` or `Glob`), so the names
+  come from the grant, not a fixed list.
 
-Against origin/main's code 3 of the 5 are red (the let-through test and the
-other-workers test hold there too). Mutation-checked: turning the hook's
-deny off turns 2 red; `_names_tracked_test` always False turns 1 red.
+Against the code before #622, 3 of its original 5 are red (the let-through
+test and the other-workers test hold there too); against the code before
+#1389, both #1389 tests are red.
+Mutation-checked: turning the hook's deny off turns 2 red;
+`_names_tracked_test` always False turns 1 red; the notice's fixed read-tools
+sentence restored turns both #1389 tests red; the payload naming every file
+tool whatever the grant turns 1 red; the write tools left out of the notice
+turns both red.
 
 ## A "no regressions" item is always a falsifier item, confirmed base against head
 
