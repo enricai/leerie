@@ -766,7 +766,10 @@ check out is driven again as `other`, with the reason.
   types the set's own is rewritten; one it types the change's stays a case
   to fix.
 - `defect_answers` is only for a delivery re-drive note that hands you a
-  `solution_defect`; omit it otherwise. Answer every one by its
+  `solution_defect`; omit it otherwise. A defect's `member_claims`, when it
+  has them, are that same defect as other checks reported it, in their own
+  words: its `concrete_case` is one example of it, and what you answer is
+  about all of them. Answer every one by its
   `defect_key`, one entry each, with what you actually did: `fixed` (your
   commit fixes it; `quote` the exact code, as you leave it, that no longer
   has the defect), `already_fixed` (the code you started from no longer

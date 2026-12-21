@@ -119,9 +119,11 @@ def test_a_finding_the_judge_finds_a_reported_row_is_that_one_row(
     wk.rejudge = reports
     wk.same = {"prs-0": "reported-0"}
     rec = _redecide(leerie, w, m, e)
-    # The group's one row keeps the finding's item (#1007).
+    # The group's one row keeps the finding's item (#1007) and its words
+    # (#1376).
     assert rec["residual_defects"] == [
-        dict(leerie._residual_defect_row(reported), item=0)]
+        dict(leerie._residual_defect_row(reported), item=0,
+             member_claims=[SHIPPED["explanation"]])]
     assert rec["same_defects"] == {"prs-0": "reported-0"}
 
 
