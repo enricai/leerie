@@ -13722,12 +13722,24 @@ rewrites them from the record's `item_index`.
 `tests/test_redrive_unjudged_break_not_contested.py` drives the real
 `_run_delivery_redrive` over `tests/test_shown_probe_contest.py`'s world with
 a base test pinning `_REDRIVE_CONTEST_TESTS_MAX + 1` cases the honest fix
-breaks (DESIGN §8 *A break too wide to judge contests nothing*, #602): the
-round is rolled back with `pinned_unjudged`, nothing contested, no judge
-called; the next round is driven with every broken case and the rolled-back
-commit in its prompt, its fix that keeps both is kept, and the outcome is
-`done`. A break of exactly the bound still contests. The first fails on the
-pre-fix code (one implementer call, the probe contested).
+breaks (DESIGN §8 *A pinned case no verdict reads is no evidence either
+way*, #602, #1383): the round is rolled back, nothing contested, no judge
+called, and its item's one keep-both swing is scheduled with every broken
+case in `keep_pinned`; the swing runs on `MODEL_KEEP_BOTH_ESCALATION` at
+`EFFORT_KEEP_BOTH_ESCALATION` with every case in its prompt, its fix that
+keeps both is kept, and the outcome is `done`. When the swing breaks the
+same unjudged cases again it is `not_kept`, the item is still not contested,
+and the next round's fix is kept. A break of exactly the bound (judged)
+still contests. Both swing tests fail with the wide-break branch restored
+(no swing; #1383's spent turn). `tests/test_unadjudicated_break_no_evidence.py`
+drives the pure decision functions: two broken cases with no verdict get one
+swing keeping both; a failed judge call (`error`) is no verdict; after a
+spent swing only an item a verdict reads contests (`_redrive_contest_items`)
+and the other is a passing rollback (`_redrive_passing_rollback`); an
+verdict neither `both_can_hold` nor task-required still withholds the swing;
+a case an earlier group's verdict settled task-required (reached past the
+bound without judging it again, as in #1383's saved run) withholds nothing
+and is no case to keep; another item's or case's verdict reads nothing.
 `tests/test_escalation_own_budget.py` drives the real
 `_run_delivery_redrive` with `subtask_redrive_rounds = 1`, so the round that
 schedules an escalation is its owners' last (DESIGN §8 *Delivery re-drive*

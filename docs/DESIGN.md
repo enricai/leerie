@@ -20377,10 +20377,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    group started (a *run-written* case, *A test the run wrote is judged
    too*, below), unless that case is one the base's file already holds
    unchanged, which is a base case like any other. When the probe now
-   passes and any such case fails (no more of them than the judge reads:
-   *A break too wide to judge contests nothing*, below), satisfying the
+   passes and any such case fails, satisfying the
    probe is measured to break what an existing test pins: the group is
-   rolled back, and the
+   rolled back, and — once a verdict reads the break and no keep-both swing
+   is left for it (*A pinned case no verdict reads is no evidence either
+   way*, below) — the
    probe is recorded as contested (`delivery_redrive.contested_probes[]`,
    `{item_index, probe_test_file, tests[], round, group}`, `tests` only the
    broken cases no verdict settled task-required: *A case the task requires
@@ -20394,28 +20395,43 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    fails is no conflict, whatever else broke: that commit is rolled back
    as worse, or as zero progress (below), and the probe stays shown.
 
-   *A break too wide to judge contests nothing.* The contest rests on the
-   adjudication below: a contradiction judge is asked, per broken pinned
-   case, whether the case and the probe can both hold, and a reconcilable
-   break first earns a keep-both swing. The judge reads at most
-   `_REDRIVE_CONTEST_TESTS_MAX` cases per group, a bound on its cost and
-   nothing more. A commit that breaks more pinned cases than that is not
-   adjudicated, and an unadjudicated break is no evidence that the test
-   and the item conflict: it is evidence against that implementation. So
-   such a group contests no probe and schedules no swing; it is rolled
-   back like any group whose new failures make it worse, its new failures
-   are handed to the next group as regressions to keep passing, the
-   rolled-back commit is handed on with why it was undone (rule 8), and
-   the probe stays shown, the item driven again within its rounds
-   (`delivery_redrive.rounds[].groups[].pinned_unjudged`, `{items,
-   cases}`, records it). A later group whose commit breaks no more than
-   the bound is judged as usual and can still contest. Measured (#602,
-   two runs of a TypeScript repository on 0.113.39/40): one round broke
-   13 pinned cases, another 21; each probe was contested with no judge
-   and no swing, "not driven again" — and a later session met the same
-   items without touching those test files, its CI green. Reading the
-   bound as a verdict sent exactly the rounds most likely to be bad
-   implementations to a person.
+   *A pinned case no verdict reads is no evidence either way.* The contest
+   rests on the adjudication below: a contradiction judge is asked, per
+   broken pinned case, whether the case and the probe can both hold, and a
+   break no verdict calls irreconcilable first earns a keep-both swing. A
+   broken case can carry no verdict: the judge reads at most
+   `_REDRIVE_CONTEST_TESTS_MAX` cases per group (a bound on its cost and
+   nothing more, so a commit breaking more is not judged at all), a judge
+   call can fail (`error`), and judging can stop before a case. Such a case
+   is unadjudicated, and an unadjudicated break is evidence neither that
+   the test and the item conflict nor that they can both hold, nor that the
+   implementation is hopeless. So it contests nothing, and it withholds
+   nothing: a probe whose open broken cases carry no verdict that calls one
+   of them irreconcilable gets its item's one keep-both swing, told to keep
+   every one of them, however many (below). Only a verdict contests. Once
+   that swing is spent, a probe whose break no verdict reads is still not
+   contested: the group is rolled back like any group whose new failures
+   make it worse, its new failures are handed to the next group as
+   regressions to keep passing, the rolled-back commit is handed on with
+   why it was undone (rule 8), and the item is driven again within its
+   rounds. Measured (#602, two runs of a TypeScript repository on
+   0.113.39/40): one round broke 13 pinned cases, another 21; each probe
+   was contested with no judge and no swing, "not driven again" — and a
+   later session met the same items without touching those test files, its
+   CI green. Reading the bound as a verdict sent exactly the rounds most
+   likely to be bad implementations to a person. The first repair (rolled
+   back, driven again, no swing) read the same absence the other way: as a
+   verdict against the implementation. Measured (#1383, one repository on
+   0.113.284–0.113.303): a round made an item's probe pass and broke 20
+   cases of one test file the run had changed; nothing judged it, no swing
+   was scheduled, and the rollback spent the item's last turn, the pair
+   never reaching the keep-both adjudication. A replay of every recorded
+   group's keep-both and contest decisions over 58 runs' state (37
+   decisions) under this rule changes exactly three, each a contest that
+   rested on a broken case with no verdict for its item: two whose judge had
+   in fact answered `both_can_hold` under a sibling item sharing the probe
+   (the recording #1097 fixed), one whose second case was never judged (the
+   #795 gap, below).
 
    Nothing else contests a probe. A fixer may still say why it thinks a
    probe is itself wrong — an input the product never gives the entry
@@ -20838,8 +20854,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    task-required on the tree that ships (`_redrive_task_required_cases`
    reads base-form verdicts only). The judge-call cap is the same
    `_REDRIVE_CONTEST_TESTS_MAX` per group, over base and run-written cases
-   together, and a break over it contests nothing (*A break too wide to
-   judge contests nothing*, above). In a keep-both swing (whose notes
+   together, and a case over it is unadjudicated, which contests nothing
+   (*A pinned case no verdict reads is no evidence either way*, above). In
+   a keep-both swing (whose notes
    are `keep_both_case`, not
    `unmet_item`), a run-written case is judged against the swing's probes
    too; a base case is judged against `unmet_item` probes only, as before.
@@ -21251,8 +21268,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    probe can pass while the pinned case still holds. That the implementer's
    own round did not find it is not evidence that none exists — the same gap
    a base-form case faces when a sonnet round cannot restore it (*A fix that
-   keeps both, on opus when sonnet could not*). So before a probe that broke
-   only reconcilable cases is contested, its item gets exactly one escalated
+   keeps both, on opus when sonnet could not*). So before a probe whose
+   broken cases no verdict calls irreconcilable is contested, its item gets
+   exactly one escalated
    keep-both swing: a typed `keep_both_case` note driven alone on
    `MODEL_KEEP_BOTH_ESCALATION` at `EFFORT_KEEP_BOTH_ESCALATION` (opus at
    effort high, the same tier a base-form escalation uses — a reconcilable
@@ -21262,16 +21280,23 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    as its test wrote it. The group that broke the pinned case is still rolled
    back; the swing is the *next* group's drive from the rolled-back tree, not
    a reprieve for the one that failed. A probe whose broken cases are not all
-   reconcilable — one `unsettled` or one `exclusive` — gets no swing and
-   contests at once, the conservative outcome. For that rule to be
-   reachable when a probe broke more than one pinned case, every broken case
-   must carry a verdict: `_redrive_task_required` is all-or-nothing for the
-   task-required route (a case no item settles ends that route), but while
-   every case judged so far is `both_can_hold` it keeps judging the rest, so
-   the swing sees the whole set; it stops at the first case that is neither.
-   Measured (barnacle batch, #795 round 5): a probe broke two pinned cases,
-   the first was judged `both_can_hold`, the second was never judged, and the
-   item contested — the swing could fire only on a single broken case.
+   reconcilable by its verdicts — one `unsettled`, or one a verdict leaves a
+   regression — gets no swing and contests at once, the conservative
+   outcome. A broken case with no verdict (past the judge's bound, a failed
+   judge call, judging stopped before it) is no such verdict: it neither
+   blocks the swing nor contests, and the swing's `keep_pinned` names every
+   open broken case, judged or not (*A pinned case no verdict reads is no
+   evidence either way*, above). The verdicts still decide what is open: a
+   case some verdict settles task-required is no case to keep (*A case the
+   task requires to change conflicts with no item*), so
+   `_redrive_task_required`, all-or-nothing for the task-required route (a
+   case no item settles ends that route), keeps judging the rest while every
+   case judged so far is `both_can_hold`, so a task-required case among them
+   is left out of the swing; it stops at the first case that is neither,
+   which contests whatever the rest say. Measured (barnacle batch, #795
+   round 5): a probe broke two pinned cases, the first was judged
+   `both_can_hold`, the second was never judged, and the item contested —
+   the swing could fire only on a single broken case.
 
    *A case the task requires to change conflicts with no item.* A pinned
    case some side settles task-required — an item's probe the case cannot

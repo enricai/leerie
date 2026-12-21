@@ -271,9 +271,10 @@ def _note(i: int = 0):
 
 
 def test_schedule_only_when_every_broken_case_is_both_can_hold(leerie):
-    """All of an item's broken pinned cases must be `both_can_hold`; one
-    `unsettled`/`exclusive`/unjudged case means no clean joint target, so no
-    swing — it contests."""
+    """No verdict on an item's broken pinned cases may be other than
+    `both_can_hold`; one `unsettled`/`exclusive` case means no clean joint
+    target, so no swing — it contests. A case with no verdict blocks
+    nothing."""
     pinned = [{"id": "f.ts :: a"}, {"id": "f.ts :: b"}]
     rec = {"contradiction_verdicts": [
         {"item_index": 0, "case": "f.ts :: a", "status": "both_can_hold"},
@@ -291,15 +292,22 @@ def test_schedule_only_when_every_broken_case_is_both_can_hold(leerie):
     assert n["kind"] == "keep_both_case" and n["key"] == "keep_both:0"
     assert n["escalation"] is True and n["claimed_by"] == ["s1"]
     assert n["keep_pinned"] == ["f.ts :: a", "f.ts :: b"]
-    # A pinned case left UNJUDGED — no verdict at all (it sat behind a case
-    # that was neither task-required nor both_can_hold) — is not confirmed
-    # reconcilable: no swing (testing only the verdicts that exist, as the
-    # gate did before, would schedule on the lone both_can_hold).
+    # A pinned case left UNJUDGED — no verdict at all — is no evidence
+    # either way (DESIGN §8 *A pinned case no verdict reads is no evidence
+    # either way*, #1383): it blocks nothing, and the swing keeps it too.
     rec2 = {"contradiction_verdicts": [
         {"item_index": 0, "case": "f.ts :: a", "status": "both_can_hold"}]}
     assert leerie._redrive_keep_both_schedule(
-        rec2, [_note(0)], [0], pinned, rnd=1, gi=0) == set()
-    assert rec2.get("keep_both_open", []) == []
+        rec2, [_note(0)], [0], pinned, rnd=1, gi=0) == {0}
+    assert rec2["keep_both_open"][0]["keep_pinned"] == [
+        "f.ts :: a", "f.ts :: b"]
+    # Judging stops behind a case no item reconciles, and that case's own
+    # verdict blocks the swing: what sits behind it never decides.
+    rec3 = {"contradiction_verdicts": [
+        {"item_index": 0, "case": "f.ts :: a", "status": "unsettled"}]}
+    assert leerie._redrive_keep_both_schedule(
+        rec3, [_note(0)], [0], pinned, rnd=1, gi=0) == set()
+    assert rec3.get("keep_both_open", []) == []
 
 
 def test_schedule_is_bounded_to_one_per_item(leerie):
