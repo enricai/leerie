@@ -72,6 +72,10 @@ def main(argv: list[str]) -> int:
             # the guard then carries no task-specific forbidden commands.
             state = {}
     leerie = _loader().load_leerie()
+    # The commands the run read, from its record: the guard is built from
+    # them as the orchestrator's is (DESIGN §6½ *Every process that acts
+    # for the run holds the commands the run read*).
+    leerie._adopt_discovered_blts(leerie._recorded_blts(state))
     guard = leerie._worker_guard(allowed_tools, repo_root, state,
                                  worker="integrator")
     lk = leerie._landlock()

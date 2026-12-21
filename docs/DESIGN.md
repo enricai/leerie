@@ -15625,6 +15625,27 @@ answer is recorded with the recipe (`provision.blt`) and applied again on
 `resume`. A declared axis still wins. There is no table. Benched before
 it shipped (lane LG2: ten fixtures, OLD = the table's output).
 
+*Every process that acts for the run holds the commands the run read.*
+*Designed 2026-12-21 (#1375).* *Root cause.* The commands read are held in
+the orchestrator's process. A script leerie starts in a fresh interpreter
+to act for the run — the delivery re-drive's self-check, the Fly
+integrator's guard — loaded leerie and resolved the test command again
+from nothing it was given: no command read, no repository bound. Not
+received read as none. On one repository with no `test` in
+`.leerie/config.toml`, every self-check call of three re-drive rounds
+exited "no test command here can run these files" while the orchestrator
+measured the same files, and a round committed blind and was rolled back.
+Reproduced besides: in a run of several repositories the same call would
+have no repository at all, and the integrator's whole-suite deny would name
+no command. *Invariant.* A process
+that loads leerie to act for the run is handed what its parent resolved
+with, never left to resolve it again from nothing: the commands read (from
+its parent, or from the run's record, `provision.blt`) and, where the
+parent acted bound to one repository, that repository. One function sets
+them from either source, the one `resume` uses. A process handed a value
+the parent already resolved whole (the forbidden-command hook's payload)
+needs neither.
+
 **A command read from the repository keeps every option it is run with,
 and the run installs what those options need.** *Designed 2026-12-02
 (#594).* *Root cause.* Every test command leerie builds — the scoped
@@ -24299,7 +24320,10 @@ orchestrator); one call:
    never placed over the tree's own file;
 4. runs the repository's scoped runner over the sets' test files
    (`_acceptance_cmd`, the same command the evaluation runs, exact file
-   selection included), with its worker's own throwaway database
+   selection included, resolved from the commands the run read and the
+   repository its group is driven in, both handed to it by the
+   orchestrator — §6½ *Every process that acts for the run holds the
+   commands the run read*), with its worker's own throwaway database
    (`claude_p(db=True)`: `DATABASE_URL` and `DIRECT_URL` name the socket in
    that worker's `/tmp`) when the repository has one, else the caller's
    own. In such a repository, a channel the evaluation runs with a

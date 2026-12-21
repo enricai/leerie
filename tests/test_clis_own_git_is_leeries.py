@@ -338,6 +338,38 @@ def test_the_fly_integrators_cli_gets_the_same(leerie, run):
 
 
 
+def test_the_fly_integrators_guard_holds_the_commands_the_run_read(
+        leerie, run, monkeypatch):
+    """#1375: `worker-guard.py` builds the integrator's guard in a fresh
+    interpreter, after the orchestrator exited. A test command phase 1½ read
+    (none declared in `.leerie/config.toml`) is in the run's record
+    (`provision.blt`), and the guard is built from it as the orchestrator's
+    is: its whole-suite deny names that command (DESIGN §6½ *Every process
+    that acts for the run holds the commands the run read*)."""
+    staging = run["wts"]["staging"]
+    assert "test" not in (leerie._load_blt_config(staging) or {})
+    state = run["run_dir"] / "state.json"
+    data = json.loads(state.read_text()) if state.exists() else {}
+    data.setdefault("provision", {})["blt"] = {
+        "build": "", "lint": "", "test": "python3 -m pytest -q"}
+    state.write_text(json.dumps(data))
+    p = subprocess.run(
+        [sys.executable, "-I", str(REPO_ROOT / "scripts" / "worker-guard.py"),
+         leerie.ACT_TOOLS, str(staging), str(state), "integrator-y"],
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, **run["env"],
+             "LEERIE_STATE_DIR": str(run["state_root"])})
+    assert p.returncode == 0, p.stderr
+    got = subprocess.run(
+        ["bash", "-c", p.stdout + '\nprintf "%s" "$guard_disallowed"'],
+        capture_output=True, text=True, timeout=60).stdout
+    # The rules the orchestrator itself builds once it holds the command.
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {
+        os.environ["LEERIE_REPO_ALIAS"]: data["provision"]["blt"]})
+    want = leerie._full_suite_denials(staging)
+    assert "Bash(python3 -m pytest" in want, want
+    assert want in got, got
+
 @pytest.mark.parametrize("composed", [True, False])
 def test_no_settings_layer_below_leeries_steers_the_clis_git(
         leerie, run, planted, tmp_path, composed):

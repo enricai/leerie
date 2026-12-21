@@ -44699,11 +44699,7 @@ def _resume_provision_env(st: "State",
     # and worker sets `MISE_*` to its own repository's (`_tree_tools_file_env`).
     if not _multi_repo():
         _use_run_tools_file(env, _recorded_provision(st).get("tools_file"))
-    for alias in _repo_aliases():
-        blt = _recorded_provision(st, alias).get("blt")
-        if isinstance(blt, dict):
-            _DISCOVERED_BLTS[alias] = {
-                ax: str(blt.get(ax) or "") for ax in ("build", "lint", "test")}
+    _adopt_discovered_blts(_recorded_blts(st.data))
 
 
 async def _discover_tools(st: "State", caps: dict, models: dict[str, str],
@@ -56467,6 +56463,30 @@ def _discovered_blt(alias: str | None = None) -> dict[str, str] | None:
     """The commands read from `alias`'s repository (the bound one when
     none is named); None before phase 1½ has read them."""
     return _DISCOVERED_BLTS.get(alias or _repo_alias())
+
+
+def _recorded_blts(state_data: Mapping) -> dict[str, dict]:
+    """{alias: commands} the run recorded (`provision.blt` of each
+    repository's record, `_repo_holders`), for each repository that has
+    them."""
+    out: dict[str, dict] = {}
+    for alias, rec in _repo_holders(state_data):
+        blt = (rec.get("provision") or {}).get("blt")
+        if isinstance(blt, dict):
+            out[alias or _repo_alias()] = blt
+    return out
+
+
+def _adopt_discovered_blts(blts: Mapping[str, Mapping]) -> None:
+    """Hold `blts` ({alias: commands}) as the commands read this run: every
+    process acting for the run — a resume, and each script that loads leerie
+    for it (the self-check, the Fly integrator's guard) — from its parent or
+    the run's record (`_recorded_blts`), never resolving them again as none
+    (DESIGN §6½ *Every process that acts for the run holds the commands the
+    run read*; #1375)."""
+    for alias, blt in blts.items():
+        _DISCOVERED_BLTS[alias] = {ax: str(blt.get(ax) or "")
+                                   for ax in ("build", "lint", "test")}
 
 
 def _infer_build_lint_test(repo_root: Path,
@@ -101408,7 +101428,11 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
     bin_dir.mkdir(parents=True, exist_ok=True)
     (root / "run").mkdir(mode=0o700, exist_ok=True)
     target = _test_db_target(st, str(staging), label)
+    # What the command above was resolved with, so the call resolves the
+    # same one (DESIGN §6½ *Every process that acts for the run holds the
+    # commands the run read*; #1375).
     cfg = {"tree": str(staging), "repo_root": str(st.repo_root),
+           "repo": _repo_alias(), "discovered_blts": dict(_DISCOVERED_BLTS),
            "sets": sets, "run_files": run_files,
            "snap_root": str(_selfcheck_copies(st.run_dir, label)),
            "env": {}, "database_url": target[2] if target else None,
@@ -101667,6 +101691,7 @@ def selfcheck_main(argv: list[str]) -> int:
                        "[runner args…]")
         return 2
     cfg = json.loads(Path(argv[1]).read_text())
+    _adopt_discovered_blts(cfg["discovered_blts"])
     tree = os.path.realpath(cfg["tree"])
     sets = cfg["sets"]
     run_files = list(cfg["run_files"])
@@ -101725,9 +101750,9 @@ def selfcheck_main(argv: list[str]) -> int:
                 cmd = _browser_suite_cmd(sc, files)
                 genv.update(sc.get("env") or {})
             else:
-                cmd = _acceptance_cmd(
-                    types.SimpleNamespace(repo_root=Path(cfg["repo_root"])),
-                    files, str(snap))
+                with _bound_repo(cfg["repo"]):
+                    cmd = _acceptance_cmd(types.SimpleNamespace(
+                        repo_root=Path(cfg["repo_root"])), files, str(snap))
             if not cmd:
                 _selfcheck_say("SELF-CHECK ERROR: no test command here can "
                                "run these files")
