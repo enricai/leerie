@@ -10193,32 +10193,52 @@ def _pr_needs_human(state: dict, in_pr: Callable[[str], bool]
             add(_pr_entry(e.get("resource")),
                 f"- [ ] **{e['subtask']}** was not done, waiting on it: "
                 f"{_pr_entry(e.get('blocker')) or 'no reason recorded'}")
-    for sid, e in _pr_open_risks(state, in_pr):
+    for who, repo, e in _pr_open_risks(state, in_pr):
         resource = _pr_entry(e.get("resource"))
         # External only with the resource a human must supply: an entry
         # recorded without one (an older leerie typed every unexercised
         # path external) is a gap the run's own checks answer (DESIGN §9).
         if e.get("gap") == "unverified_external" and resource:
-            add(resource, f"- [ ] **{sid}**: {_pr_entry(e.get('detail'))}"
-                + _pr_paths(e.get("where_paths"), _planned_repo(state, sid))
+            add(resource, f"- [ ] **{who}**: {_pr_entry(e.get('detail'))}"
+                + _pr_paths(e.get("where_paths"), repo)
                 + (" — tests simulate the interleaving"
                    if e.get("simulated_interleaving") is True else ""))
     return groups
 
 
 def _pr_open_risks(state: dict, in_pr: Callable[[str], bool]
-                   ) -> list[tuple[str, dict]]:
-    """`(sid, entry)` for every unaddressed `risk_register` entry with a
-    detail, of a subtask whose work the PR contains."""
-    out: list[tuple[str, dict]] = []
+                   ) -> list[tuple[str, str | None, dict]]:
+    """`(who, repo, entry)` for every unaddressed risk with a detail of
+    work the PR contains: each `risk_register` entry of a subtask in the
+    PR, then each kept delivery re-drive group's (`_kept_group_risks`).
+    `repo` is the repository its paths are relative to."""
+    out: list[tuple[str, str | None, dict]] = []
     register = state.get("risk_register")
     for sid, entries in (register.items()
                          if isinstance(register, dict) else ()):
         if not in_pr(sid) or not isinstance(entries, list):
             continue
-        out += [(sid, e) for e in entries
+        out += [(sid, _planned_repo(state, sid), e) for e in entries
                 if isinstance(e, dict) and e.get("addressed") is not True
                 and _pr_entry(e.get("detail"))]
+    return out + _kept_group_risks(state)
+
+
+def _kept_group_risks(state: dict) -> list[tuple[str, str | None, dict]]:
+    """`(who, repo, entry)` for every entry with a detail on a delivery
+    re-drive group still in staging's history (`_redrive_kept_groups`,
+    every repository's record), `who` its members and round: a group
+    rolled back took its entries with its commit (DESIGN §9 *Every call of
+    a committing worker hands its risks to what it committed*)."""
+    out: list[tuple[str, str | None, dict]] = []
+    for alias, holder in _repo_holders(state):
+        rd = holder.get("delivery_redrive")
+        for r, g, ge in (_redrive_kept_groups(rd)
+                         if isinstance(rd, dict) else ()):
+            who = (", ".join(str(m) for m in ge.get("members") or [])
+                   + f" (delivery re-drive r{r}g{g})")
+            out += [(who, alias, e) for e in ge.get("risks") or []
+                    if isinstance(e, dict) and _pr_entry(e.get("detail"))]
     return out
 
 
@@ -10382,13 +10402,13 @@ def _pr_not_verified(state: dict, in_pr: Callable[[str], bool]
             "base; it imports "
             + ", ".join(_pr_code(p) for p in row.get("imports_changed") or [])
             + " (changed here). Re-run it repeatedly before merging.")
-    for sid, e in _pr_open_risks(state, in_pr):
+    for who, repo, e in _pr_open_risks(state, in_pr):
         if (e.get("simulated_interleaving") is True
                 and not (e.get("gap") == "unverified_external"
                          and _pr_entry(e.get("resource")))):
             add("Concurrency the tests only simulate",
-                f"- [ ] **{sid}**: {_pr_entry(e.get('detail'))}"
-                + _pr_paths(e.get("where_paths"), _planned_repo(state, sid))
+                f"- [ ] **{who}**: {_pr_entry(e.get('detail'))}"
+                + _pr_paths(e.get("where_paths"), repo)
                 + " — tests simulate the interleaving")
     for line in _untyped_site_lines(state):
         add("Fix sites resting on an untyped change the run did not settle",
@@ -10406,7 +10426,8 @@ def _unmeasured_gap_lines(state: dict, in_pr: Callable[[str], bool]
     `test_weak` risks no settle could measure — a command the task forbids,
     no runner — each with why, of a subtask whose work the PR contains
     (DESIGN §9 *Changed lines no test executes are re-driven*): never a
-    coverage round, and never dropped silently."""
+    coverage round, and never dropped silently; then each such entry of a
+    kept delivery re-drive group (`_kept_group_risks`)."""
     recs = state.get("coverage_redrive") if isinstance(state, dict) else None
     out: list[str] = []
     for sid, rec in sorted(recs.items() if isinstance(recs, dict) else []):
@@ -10421,6 +10442,15 @@ def _unmeasured_gap_lines(state: dict, in_pr: Callable[[str], bool]
                                        _planned_repo(state, sid))
                            + (f" — {_pr_entry(g.get('how'))}"
                               if _pr_entry(g.get("how")) else ""))
+    # A kept re-drive group's test gaps: no coverage measurement follows a
+    # delivery re-drive (DESIGN §9 *Every call of a committing worker hands
+    # its risks to what it committed*).
+    out += [f"- [ ] **{who}**: [{e['gap']}] {_pr_entry(e.get('detail'))}"
+            + _pr_paths(e.get("where_paths"), repo)
+            + " — disclosed by a delivery re-drive round, which no coverage "
+            "measurement follows"
+            for who, repo, e in _kept_group_risks(state)
+            if e.get("gap") in ("test_missing", "test_weak")]
     return out
 
 
@@ -23006,6 +23036,53 @@ def _verify_risk_paths(entries: list[dict], worktree: str | Path
             e["where_paths_unverified"] = (
                 list(e.get("where_paths_unverified") or []) + dropped)
     return entries
+
+
+def _add_group_risks(ge: dict, res: dict | None, tree: str | Path) -> None:
+    """Put one call's typed risks (`_typed_risks`, both tiers, paths
+    verified in `tree`) on a delivery re-drive group's record
+    `ge["risks"]`, each entry once: the group's calls commit to staging,
+    and its entries are the PR's while the group is kept
+    (`_kept_group_risks`; DESIGN §9 *Every call of a committing worker
+    hands its risks to what it committed*). A call reporting
+    `production_evidence` again replaces the group's earlier `evidence`
+    entry (`_kept_prior_risks`)."""
+    have = _kept_prior_risks(ge.get("risks"), res, None)
+    for e in _verify_risk_paths(_typed_risks(res, "implementer"), tree):
+        if e not in have:
+            have.append(e)
+    if have:
+        ge["risks"] = have
+    else:
+        ge.pop("risks", None)
+
+
+def _fold_risks(res: dict, items: list[dict]) -> None:
+    """Join earlier calls' disclosures (`self_reported_risks` items) to the
+    result `res`, each once, so its conformer and register read them with
+    its own (DESIGN §9 *Every call of a committing worker hands its risks
+    to what it committed*)."""
+    have = [x for x in res.get("self_reported_risks") or []
+            if isinstance(x, dict)]
+    for x in items:
+        if x not in have:
+            have.append(x)
+    if have:
+        res["self_reported_risks"] = have
+
+
+def _keeping_risks(reask: Callable[..., Awaitable[dict | None]],
+                   keep: Callable[[dict | None], None]
+                   ) -> Callable[..., Awaitable[dict | None]]:
+    """A re-ask (`_clean_tree_reasker`) whose every result is handed to
+    `keep` before its caller reads it: a re-ask is a call of a committing
+    worker, and its risks go where its commit goes (DESIGN §9 *Every call
+    of a committing worker hands its risks to what it committed*)."""
+    async def asked(note: str, kind: str = "clean") -> dict | None:
+        res = await reask(note, kind)
+        keep(res)
+        return res
+    return asked
 
 
 def _kept_prior_risks(prior: list | None, impl_res: dict | None,
@@ -101228,15 +101305,16 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
     rec_["implementer"] = await _redrive_drive(
         leerie_dir, st, caps, models, staging, members,
         note if note is not None else
-        _redrive_run_test_note(licensed, files, items), effort=effort,
-        label=f"{label}-run-test")
-    reask = _clean_tree_reasker(
+        _redrive_run_test_note(licensed, files, items), ge=ge,
+        effort=effort, label=f"{label}-run-test")
+    reask = _keeping_risks(_clean_tree_reasker(
         st, caps, log_sid=f"{label}-run-test", cwd=str(staging),
         schema_key="implementer", system_prompt=_load_prompt("implementer"),
         model=models.get("implementer", MODEL_DEFAULT), effort=effort,
         max_turns=120,
         session_kw=_redrive_session(members, label=f"{label}-run-test",
-                                    bin_dir=None, db=False))
+                                    bin_dir=None, db=False)),
+        lambda r: _add_group_risks(ge, r, staging))
     unclean = await _clean_tree_gate(
         staging, caps=caps, label=f"{label} run-test follow-up",
         reask=reask, branch=_compute_run_branch(st.run_id), base=pre_sha)
@@ -111032,7 +111110,7 @@ def _redrive_session(members: list[str], *, label: str,
 
 async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
                          models: dict, staging: Path, members: list[str],
-                         note: str, *, effort: str | None,
+                         note: str, *, ge: dict, effort: str | None,
                          label: str, bin_dir: str | None = None,
                          db: bool = False, sid: str | None = None,
                          continue_note: str | None = None) -> dict:
@@ -111051,7 +111129,8 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
     *A delivery re-drive group whose drive is on record is continued, never
     redone*): its session gets the prompt and `note`,
     then `continue_note`. `sid` names the call (default `label`); its
-    database stays keyed by `label`."""
+    database stays keyed by `label`. Its typed risks go on the group's
+    record `ge` (`_add_group_risks`)."""
     if db and not await _ensure_worktree_deps(
             str(staging), st, caps,
             log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
@@ -111081,6 +111160,7 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
             effort=effort, sid=sid or label, notes_id=s.notes_id, db=s.db,
             db_key=s.db_key, measured=s.measured, env_extra=s.env_extra,
             selfcheck_dir=s.selfcheck_dir)
+        _add_group_risks(ge, res, staging)
         out = {"status": res.get("status"),
                "summary": str(res.get("summary") or "")[:500]}
         if isinstance(res.get("probe_objections"), list):
@@ -114450,8 +114530,8 @@ async def _redrive_drive_and_gates(leerie_dir: Path, st: "State", caps: dict,
     drive["sids"] = [sid or label]
     ge["implementer"] = await _redrive_drive(
         leerie_dir, st, caps, {**models, "implementer": model}, staging,
-        members, drive["note"], effort=effort, label=label, bin_dir=bin_dir,
-        db=db, sid=sid, continue_note=continue_note)
+        members, drive["note"], ge=ge, effort=effort, label=label,
+        bin_dir=bin_dir, db=db, sid=sid, continue_note=continue_note)
     # Its worker ran with its red checks' diagnostics: a later group handed
     # the same ones can close nothing more when they lie in the run's own
     # tests (#958). A worker error or timeout is no attempt: it hands
@@ -114544,15 +114624,17 @@ def _redrive_group_reasker(st: "State", caps: dict, staging: Path, ge: dict,
                            drive: dict, bin_dir: str | None
                            ) -> Callable[..., Awaitable[dict | None]]:
     """The re-ask of a re-drive group's worker, whoever asks: its newest
-    session (`drive["sids"]`), with what its first call was given."""
+    session (`drive["sids"]`), with what its first call was given; its
+    typed risks go on the group's record (`_add_group_risks`)."""
     label = drive["label"]
-    return _redrive_answering_reasker(_clean_tree_reasker(
+    return _redrive_answering_reasker(_keeping_risks(_clean_tree_reasker(
         st, caps, log_sid=drive["sids"][0], cwd=str(staging),
         schema_key="implementer", system_prompt=_load_prompt("implementer"),
         model=drive["model"], effort=drive["effort"], max_turns=120,
         session_kw=_redrive_session(list(drive["members"]), label=label,
                                     bin_dir=bin_dir, db=bool(drive["db"])),
-        sids=drive["sids"]), ge, drive["live"])
+        sids=drive["sids"]), lambda r: _add_group_risks(ge, r, staging)),
+        ge, drive["live"])
 
 
 async def _redrive_commit_gates(st: "State", caps: dict, staging: Path,
@@ -123653,6 +123735,20 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                     "summary": "subtask continuation cap exceeded"}
         return None
 
+    # The disclosures of every earlier call on the subtask's branch in this
+    # settle, joined to the next result, and the newest `production_evidence`
+    # report a re-ask gave after that result (DESIGN §9 *Every call of a
+    # committing worker hands its risks to what it committed*); a reset
+    # that deletes the branch empties both.
+    held_risks: list[dict] = []
+    held_evidence: list[dict] = []
+
+    def hold(r: dict | None) -> None:
+        held_risks.extend(x for x in (r or {}).get("self_reported_risks")
+                          or [] if isinstance(x, dict))
+        if isinstance((r or {}).get("production_evidence"), dict):
+            held_evidence.append(r["production_evidence"])
+
     async def fail(kind: str, reason: str) -> dict | None:
         """Record a failed attempt. `kind` is the structured discriminator
         `_retryable_failure` dispatches on (see `_RETRYABLE_FAILURE_KINDS`);
@@ -123695,6 +123791,8 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
             # risk (DESIGN §9 *A subtask's risks outlive the pass that
             # disclosed them*).
             st.data.get("risk_register", {}).pop(sid, None)
+            held_risks.clear()
+            held_evidence.clear()
             st.save()
             continuation = False
             note = f"Previous attempt failed: {reason}"
@@ -123713,13 +123811,14 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
         resumed worker is one worker*)."""
         left = await _clean_tree_gate(
             worktree, caps=caps, label=sid,
-            reask=_clean_tree_reasker(
+            reask=_keeping_risks(_clean_tree_reasker(
                 st, caps, log_sid=sid, cwd=worktree,
                 schema_key="implementer",
                 system_prompt=_load_prompt("implementer"),
                 model=models.get("implementer", MODEL_DEFAULT),
                 effort=efforts.get("implementer"), max_turns=120,
                 session_kw=WorkerSession(notes_id=sid), sids=sids),
+                hold),
             branch=_compute_subtask_branch(st.run_id, sid),
             base=fork_base or None)
         if not left:
@@ -123785,6 +123884,8 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
             res = await _run_implementer(sid, leerie_dir, caps, st, models,
                                         efforts, continuation=continuation,
                                         note=note)
+            # A re-ask before this result reported on an older tree.
+            held_evidence.clear()
         except WorktreeSetupError as e:
             # `new-worktree.sh` failed. Tagged as its own retryable kind
             # rather than the generic "broken" below: no worker ran, so the
@@ -123946,6 +124047,15 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
             unclean = await _implementer_gate(str(status), sessions)
             if unclean is not None:
                 return unclean
+        # Every call on this branch before the pass settles — a re-ask, a
+        # continuation after a handoff or a retry in place — hands its
+        # disclosures to this result, and this result to the next call's; a
+        # re-ask after it gave the newer report on its exercise.
+        _fold_risks(res, held_risks)
+        held_risks[:] = res.get("self_reported_risks") or []
+        if held_evidence:
+            res["production_evidence"] = held_evidence[-1]
+            held_evidence.clear()
 
         # Settle-time declared-command check (DESIGN §"A declared command
         # must also have been executed"): a `complete` claim on a subtask
