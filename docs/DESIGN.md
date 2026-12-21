@@ -10455,7 +10455,7 @@ retries, 65 s). A failure gh does not frame as a GraphQL rejection
 
 **The PR's end-state section is rendered by code, from typed state, on
 every composition path.** `_format_pr_end_state_section` turns what the run
-recorded into at most sixteen short lists, each under its own heading,
+recorded into at most seventeen short lists, each under its own heading,
 each present only when it has an entry:
 
 - `## Unconverged` — every `unconverged` subtask with its own reason, after
@@ -10472,6 +10472,12 @@ each present only when it has an entry:
   be the operator's call and not leerie's.
 - `## Held-out controls the task changes` — each held-out case the task
   itself changes, with the task's line and sentence (§8).
+- `## Named in the task, not done` — each unit of the task the classifier
+  typed `optional` (a change the task's own words make optional) that the
+  run did not make an item, quoted whole, with the words that made it
+  optional and the intent question that decided it (§8 *Requirement
+  coverage*). While one is listed, the closing lines below say the issue
+  is fixed only in part.
 - `## Scope reading` — when the audit found that the task admits a narrow
   and a broad reading (§8 *A sweep's instances are items*): what each
   covers, and that the run took the broad one, which contains the narrow
@@ -10526,8 +10532,9 @@ each present only when it has an entry:
   site-token hits (§8, §9), labelled advisory because nothing waited on
   them.
 - `## Issues this PR fixes` — one closing line per issue the task says
-  this run fixes, in the host's syntax (below, *The PR closes the issues
-  its task says it fixes*).
+  this run fixes, in the host's syntax, or, when the task names work the
+  run did not do, a line saying so and a non-closing reference per issue
+  (below, *The PR closes the issues its task says it fixes*).
 
 *The PR closes the issues its task says it fixes.* The invariant: when the
 task says which issue the run fixes, merging the PR closes that issue, and
@@ -10556,6 +10563,33 @@ the issue when the PR merges into the repository's default branch. It is a
 section of the end-state text, so every composition path carries it with
 no second renderer, a `pr_writer` copy of the heading is stripped, and a
 task that names no issue to fix renders nothing.
+
+*A PR that does part of what its task names does not close the issue.*
+The invariant: the closing line claims no more than the run did. A run on
+0.113.401 (enricai/leerie#1405) took a task that pasted an issue report
+naming two gaps; the report gave a patch for the first and called the
+second "a recommendation". The classifier made items of gap 1 only and
+typed every gap-2 span `background`, with "Optional recommendation" as its
+reason. The run ended `done` with half the report's work, and its PR still
+said `Fixes <repo>#<n>`. Nothing in the run recorded that named work was
+left out, so nothing could say so. Replayed on the same text and base, 12
+of 12 classifier draws set gap 2 aside the same way. That is a stable
+reading of the task, not a coin flip, and it was silent.
+
+So work the task names and the run does not do is typed (§8 *Requirement
+coverage*: the `optional` disposition, asked once of the intent resolver),
+and each unit the resolver did not make an item is recorded in
+`optional_work` and listed under `## Named in the task, not done`. While
+that list has an entry, the closing section opens with a line saying the
+PR does only part of what the task names, and gives `Part of
+<owner/name>#<n>` per issue in place of `Fixes`. GitHub does not close an
+issue on that line, so a reviewer decides whether merging closes it. The
+rule is keyed on that record only. An unconverged run's PR still carries
+`Fixes`: it is opened as a draft, which a person takes out of draft before
+anyone can merge it, and its `## Unconverged` section says why. Work the
+operator settled (`accept-blocked`, `accept-heldout`) is the operator's
+own call and is listed as such. Only a set-aside made at classification is
+both undisclosed and decided by no one.
 
 *What the base already had is stated from the run's records.* The
 invariant: what the PR says about whether the task's work was delivered
@@ -16997,13 +17031,18 @@ itself:
   `span_dispositions` entry per span: `items` when the span states
   something the delivered work must do, contain, preserve or never
   contain — a negative constraint ("never X", "out of scope: X") is an
-  item — or `no_requirement` with a typed `kind` (`heading`,
+  item — `optional` when it states a change to make that the task's own
+  words make optional (they call it a recommendation, say "consider",
+  "optionally"), or `no_requirement` with a typed `kind` (`heading`,
   `background`, `restatement` with the S/R id it `restates`, or
   `process_note`). One `section_roles` entry per report section:
-  `requirement`, `evidence`, `suggestion` or `context`, the last three
-  carrying the requirement section they `supports`. Exactly one
-  `required_items` entry per `items` span and per `requirement`
-  section, anchored on it by `span`. A findings table whose rows the
+  `requirement`, `optional` (as for a span), `evidence`, `suggestion` or
+  `context`, the last three carrying the requirement section they
+  `supports`. An `optional` span or section carries `optional_quote`: the
+  words that make it optional, copied verbatim. Exactly one
+  `required_items` entry per `items` span, `optional` span,
+  `requirement` section and `optional` section, anchored on it by `span`
+  — for an optional unit, the item it would be. A findings table whose rows the
   task asks to address yields one item per row, typed by `table_row`
   (the row's first cell, copied). Each item is typed
   `verifiability: tree | external | execution` and, when its whole
@@ -17039,9 +17078,11 @@ itself:
   more than one, unless each carries a distinct `table_row`), item
   anchored elsewhere, `no_requirement` span without a valid `kind`,
   `restates`/`supports` link that resolves to no requirement, nested
-  span typed a restatement of its own ancestor, and `table_row` that is
+  span typed a restatement of its own ancestor, `table_row` that is
   not found verbatim in its anchor span (a quote check after whitespace
-  normalisation, never a parse of the table). These ride the
+  normalisation, never a parse of the table), and `optional` unit whose
+  `optional_quote` is empty or found, after the same normalisation, in no
+  span or section the classifier was shown. These ride the
   classifier's existing `judgment_check_rounds` loop. A report with no
   `requirement` section is asked about **once**; a second answer of no
   requirement stands, since a referenced file can be pure background.
@@ -17051,6 +17092,34 @@ itself:
   is persisted in `state.data["requirement_coverage"]` with any
   residual holes. Residual holes after the rounds are logged and the
   run proceeds: the gate improves the item list, it never stops a run.
+- **Work the task names but does not order is typed, asked once and
+  disclosed, never dropped silently** (enricai/leerie#1405). The
+  task is the user's instruction, so the classifier never discounts a
+  span on its own judgment; the one exception is a change the task's own
+  words make optional, and those words are the contract, quote-checked
+  like `table_row`. Each optional unit is one intent question (§11, source
+  `optional`), keyed on the unit's text, so a redraw or a re-classify asks
+  it once: does the task require the run to do this work? The resolver
+  answers it from the task, its files and the code, as any intent
+  question. `yes` keeps the unit's item; otherwise the item is taken out
+  of `required_items` before anything is derived from their order (the
+  sweeps, the needs-human list, the coverage record), and the unit — its
+  text whole, its quote, its item, its question — is recorded in
+  `optional_work`, written on every classification. The PR lists it under
+  `## Named in the task, not done` and says the issue is fixed only in
+  part (§6 *A PR that does part of what its task names does not close
+  the issue*). An open question is asked there and then, as §11 step 4
+  does; unattended, the run exits for answers before its classification
+  checkpoint, and the resume classifies again and reads the answer.
+  Measured on #1405's task text (sonnet, confined, 6 draws each): the
+  current prompt typed the optional work `background` 12 of 12 times;
+  with the disposition offered, 6 of 6 typed it `optional` with a quote
+  that holds, and the resolver answered `no`, settled, 5 of 5. Replayed
+  on nine other recorded tasks against the current prompt, it took no
+  ordered span out of the items (item counts within draw noise at 6 draws
+  per arm); the spans it typed `optional` all call themselves optional
+  ("worth checking", "might", "should probably"), which the current
+  prompt types `background`.
 
 Measured (bench D1, sonnet, frozen designs). v6 (top-level list items
 only) on 22 fresh tasks, 2 samples each: deliverable-closure Jaccard
@@ -37053,7 +37122,7 @@ the evidence, and its answer is applied by code:
    `high` answered report-wins or unsettled 6/6, sonnet 2/6; the band-aid
    and responsive-header questions and four narrow controls 6/6 each, every
    code/task/report quote verifying. So it runs on opus at `high` (§12).
-2. **Six sources ask it.**
+2. **Seven sources ask it.**
    - **(a) The plan against the items, explicit conflicts only.** Once the
      plan is scheduled and before its specs are written, a tool-less
      `plan_item_checker` on opus at `high` reads the required items and
@@ -37178,6 +37247,19 @@ the evidence, and its answer is applied by code:
      makes the item unmet on every later read where those lines stand,
      `no` keeps it met there; an open question stops the run where the
      read is made, and the answer decides the same read on a resume.
+   - **(g) Work the task names but makes optional** (§8 *Requirement
+     coverage*). The classifier typed a span or section `optional`, with
+     the task's words that make it optional, checked verbatim. The
+     question, asked during classification and keyed on the unit's text:
+     the unit whole and those words — does the task require the run to do
+     this work, so it must be one of the run's required items? `yes` keeps
+     the unit's item; any other decision takes it out before planning and
+     lists the unit in the PR as named but not done. An open question
+     stops the run there, before its classification checkpoint, and the
+     resume classifies again and reads the answer. A question of an earlier
+     draw that the classification now in force no longer types optional is
+     dropped: it is about no unit of the run, so no later stop asks it and
+     the PR does not list it.
 3. **A settled verdict is applied.** For (a), `yes` amends the plan: each
    conflicting quoted span is struck from its field and replaced by the
    ruling, and a `verify` criterion containing it is dropped, before the

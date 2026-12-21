@@ -135,7 +135,8 @@ there is nothing to say.
 Do **not** write any of these sections yourself: `## Unconverged`,
 `## Needs human verification`, `## Not verified by this run`,
 `## Untested after re-drive`,
-`## Already on the base`, `## Integration content loss`,
+`## Named in the task, not done`, `## Already on the base`,
+`## Integration content loss`,
 `## Repository merge checks still red`,
 `## Existing tests changed by this run`,
 `## Advisory (not verified by this run)`, `## Issues this PR fixes` (nor a
@@ -147,7 +148,9 @@ render it twice, so any you write is removed.
 Do not write an issue-closing line (a closing keyword followed by an issue
 reference) either: the orchestrator writes one for each issue the task says
 this run fixes, under `## Issues this PR fixes`, and never for an issue the
-task only mentions.
+task only mentions. When the task names work this run did not do, it writes
+a non-closing reference there instead; do not say the PR fixes the whole
+issue.
 
 ## Output
 
