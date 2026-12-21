@@ -77057,7 +77057,9 @@ async def _settle_reading_splits(
     the code that replaced them and answered `yes` there, rule 5) decides
     the read once answered: `yes` unmet, `no` met when the read is met or
     its unmet lines are among the settled ones — never a carried
-    question's `no`. Otherwise a
+    question's `no`. After them, a `set_aside` question of the item's
+    reading (`_set_aside_reading`) whose lines all stand decides it by its
+    `no` alone (rule 6; #1413). Otherwise a
     read that splits with the item's last read of the other verdict on the
     same lines (`_reads_split`) registers the question and is decided by
     it (`_decide_split`). Each read is kept in `item_reads`; a decided
@@ -77081,25 +77083,44 @@ async def _settle_reading_splits(
         decision: str | None = None
         qid: str | None = None
         pair: list = []
-        for q_id, q in sorted((st.data.get("intent_questions") or {}).items()):
+        # A split's question first, then a set-aside's of the same reading,
+        # whose `yes` is its row's, not this rule's (DESIGN §8 rule 6).
+        for q_id, q in sorted(
+                (st.data.get("intent_questions") or {}).items(),
+                key=lambda kv: (not isinstance(kv[1], dict)
+                                or kv[1].get("source") != "split", kv[0])):
             ctx = q.get("context") if isinstance(q, dict) else None
-            if (not isinstance(ctx, dict) or q.get("source") != "split"
+            split = isinstance(q, dict) and q.get("source") == "split"
+            if (not isinstance(ctx, dict)
+                    or not (split or q.get("source") == "set_aside")
+                    # A set-aside one repository's pass asked is of that
+                    # repository's lines (`context.repo`): only a read bound
+                    # to it applies it.
+                    or ctx.get("repo") not in (None, _BOUND_REPO.get())
                     or ctx.get("item_index") != i):
                 continue
-            s_id = await _split_standing(
-                st, staging, head, q_id, memo, caps, models, efforts,
-                str(normalized[i].get("item") or ""))
-            if s_id is None:
-                continue
-            d = await _decide_split(st, s_id, caps, models, efforts)
+            if split:
+                s_id = await _split_standing(
+                    st, staging, head, q_id, memo, caps, models, efforts,
+                    str(normalized[i].get("item") or ""))
+                if s_id is None:
+                    continue
+                d = await _decide_split(st, s_id, caps, models, efforts)
+            else:
+                # A set-aside's `no` holds only while its own lines stand:
+                # a `no` is never carried (DESIGN §8 rules 5-6).
+                if not ctx.get("lines") or not await _off_loop(
+                        _lines_present_at, staging, head, ctx["lines"], memo):
+                    continue
+                s_id, d = q_id, _intent_decision(st, q_id)
             ruled = st.data["intent_questions"][s_id]["context"]
             covered = drawn == "met" or (
                 cur["lines"] is not None and _read_lines_key(cur["lines"])
                 <= _read_lines_key(ruled["lines"]))
             # A carried question's `no` says only that the rewrite removed
             # what its ruling forbade (DESIGN §8 rule 5).
-            if d == "yes" or (d == "no" and covered
-                              and not ruled.get("carries")):
+            if (d == "yes" and split) or (d == "no" and covered
+                                         and not ruled.get("carries")):
                 decision, qid, pair = d, s_id, list(ruled.get("reads") or [])
                 break
         if decision is None and isinstance(other, dict):
@@ -92839,12 +92860,34 @@ def _set_aside_pinned_text(pinned: list[dict]) -> str:
         + "." for c in pinned)
 
 
+def _set_aside_reading(st: "State", finding: dict, entry: dict) -> dict:
+    """The reading a set-aside of a required item's unmet verdict is asked
+    of: the item's last unmet read (`item_reads`), as a split question keeps
+    its own — `{item_index, lines, unmet_parts, reads}` — when the reason is
+    about scope and the read's lines are comparable; `{}` otherwise. Its
+    `no` then decides the item's later reads of those lines
+    (`_settle_reading_splits`; DESIGN §8 *Reads that split on unchanged
+    lines*, rule 6; #1413)."""
+    i = finding.get("item")
+    if (finding.get("kind") != "unmet_required_item" or type(i) is not int
+            or _set_aside_claims_code(entry)):
+        return {}
+    r = ((st.data.get("item_reads") or {}).get(str(i)) or {}).get("unmet")
+    if not isinstance(r, dict) or not r.get("lines"):
+        return {}
+    return {"item_index": i, "lines": list(r["lines"]),
+            "unmet_parts": list(r.get("parts") or []),
+            "reads": [{k: r.get(k) for k in ("sha", "verdict", "phase")}]}
+
+
 def _set_aside_question(finding: dict, entry: dict, st: "State") -> str:
     """The question for a set-aside of `finding` on a required item, or of
     a standing defect on none (`_standing_defect_finding`; #885): for one
     about the code (`_set_aside_claims_code`), whether the code it is about
     still has the defect (#962); for any other, whether the task requires
-    resolving what the finding reports."""
+    resolving what the finding reports — of the lines its unmet reading
+    rests on, named, for a required item's unmet verdict
+    (`_set_aside_reading`; #1413)."""
     item = finding["item"]
     if item == "contract":
         on = "the run's audited defect contract"
@@ -92891,13 +92934,17 @@ def _set_aside_question(finding: dict, entry: dict, st: "State") -> str:
     # not whether its suggested remedy is required: asked about the remedy,
     # the resolver accepted the band-aid set-aside of barnacle e7512406 in
     # 2 of 6 replays (bench RS attempt 1).
+    lines = "".join(f"\n- {x['path']}: {x['text']}" for x in
+                    _set_aside_reading(st, finding, entry).get("lines") or [])
     return ("An independent check of this run's change reported, on "
             f"{on}: {finding['text']} (at {where}).{quote} The run's final "
             "fixer left the code as it is, setting this finding aside as "
             f"`{entry.get('reason_kind')}`"
             + (f", resting on: \"{why}\"" if why else "") + "."
-            + pinned + " "
-            "Does the task require the run to resolve what this finding "
+            + pinned
+            + ("\nThe reads that found it unmet rest on these lines:" + lines
+               + "\n" if lines else " ")
+            + "Does the task require the run to resolve what this finding "
             "reports — in whatever way the task allows, not necessarily the "
             "one the finding suggests — rather than leave the code as it "
             "is?")
@@ -93072,7 +93119,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
              "quote": entry.get("quote"),
              **({"about": about, "at": commit} if about else {}),
              **({"pinned": pinned} if pinned else {}),
-             **({"repo": alias} if alias else {})})
+             **({"repo": alias} if alias else {}),
+             **_set_aside_reading(st, finding, entry)})
         await _settle_intent_question(st, qid, caps, models, efforts)
         if _intent_decision(st, qid) == "yes":
             # A new list: `res` shares the worker's own (telemetry) list.
@@ -93332,8 +93380,22 @@ async def _apply_set_aside_answers(st: "State", caps: dict,
     question id, under that repository's binding). One the judge names a
     recorded row for adds none; of a group, only its first adds a row,
     keeping the others' typed anchors (`_fill_group_anchors`). Without a
-    complete answer every row is added. Each is marked `driven`.
-    Idempotent."""
+    complete answer every row is added. Each is marked `driven`. First, a
+    set-aside `no` on an item's unmet reading (`_set_aside_reading`) drops
+    the item's kept reads, once (`reads_dropped`; #1413). Idempotent."""
+    # A set-aside's `no` on an item's unmet reading was decided after the
+    # read it was asked of: only a fresh read applies it (DESIGN §8 *A
+    # finished read of an item is reused on the commit it was made on*;
+    # #1413).
+    for qid, q in sorted((st.data.get("intent_questions") or {}).items()):
+        ctx = q.get("context") if isinstance(q, dict) else None
+        if (isinstance(ctx, dict) and q.get("source") == "set_aside"
+                and type(ctx.get("item_index")) is int and ctx.get("lines")
+                and not q.get("reads_dropped")
+                and _intent_decision(st, qid) == "no"):
+            _drop_item_reads(st, [ctx["item_index"]])
+            q["reads_dropped"] = True
+            st.save()
     added = 0
     for alias, holder in _repo_holders(st.data):
         fin = (holder.get("conformance") or {}).get("_final")

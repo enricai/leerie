@@ -22319,12 +22319,17 @@ re-drive pass, a rollback back to it, the re-stamp of the tree that ships,
 detection on a resume — takes that read instead of drawing another. A new
 read happens only on another commit, or when no finished read exists there:
 the read crashed, was cut off, no sample inspected the item, or
-(detection) left the item unknown. One
-event changes an item's evidence without changing its commit: a probe
-withdrawn as not required by the task (*A probe the task does not ask for
-is withdrawn*) drops the item's kept reads, and it is read again without
-the probe. A read that raises an open intent question never finishes (the
-run stops inside it), so no kept read predates a reading's ruling.
+(detection) left the item unknown. Two
+events change an item's evidence without changing its commit, and each
+drops the item's kept reads, so the item is read again. One is a probe
+withdrawn as not required by the task (*A probe the task does not ask
+for is withdrawn*): the item is read again without the probe. The other
+is a set-aside's settled `no` on the item's unmet reading (*Reads that
+split on unchanged lines*, rule 6): it is decided after the read it was
+asked of, and only a fresh read applies it. Its reads are dropped once,
+after the final conformance, when every set-aside is decided (#1413).
+Otherwise no kept read predates a reading's ruling: a read that raises an
+open intent question never finishes, because the run stops inside it.
 
 Each such repeat is a fresh draw of judge and falsifier samples on an
 unchanged tree. A verdict that can change only by resampling is variance,
@@ -22571,6 +22576,31 @@ reached the other verdict, and keeps both:
    question about the rewrite, the resolver answered `yes` 5 of 5; about
    the same tree with the catch removed, `no` 5 of 5; and about two other
    recorded rewrites that did fix what their rulings asked, `no` 10 of 10.
+
+6. *The same question, asked by a set-aside, is the same ruling* (#1413).
+   The final conformer may set aside an item's unmet verdict, and a
+   set-aside whose reason is about scope asks the resolver whether the task
+   requires resolving what the unmet reading reports (§11 source (b)).
+   That is this question by another path: the run reached it through the
+   set-aside, not through two reads. So when the item's last unmet read is
+   comparable (rule 1), the set-aside's question names that read's lines
+   and keeps them, with its parts and its commit, as a split question
+   does, and a settled `no` decides every later read by rule 4: the item
+   is met while every one of those lines is still present and the read is
+   met or quotes only them. A read quoting any other line is new evidence
+   and stands. A read on which a ruled line is gone is judged afresh: a
+   `no` is not carried (rule 5).
+   Measured (#1413): the set-aside path's `no` on a style constraint was
+   recorded beside "1 required item still unmet". An earlier run of the
+   same task got the same `no` through the split path and ended `done`.
+   Only the `no` is shared. A set-aside's `yes` asks to resolve the
+   finding in any way the task allows, which is no claim that these lines
+   must change. Its row carries it (§9), as before. A set-aside as
+   `incorrect` is a claim about the code, not this question (§9 *One
+   claim, one decision*), and keeps no lines. A split question on the
+   item is applied first, so no split verdict is overridden. At several
+   repositories a pass's set-aside is of its own repository's lines, so
+   it decides only a read of that repository.
 
 The item's detail on each read records the settlement, `reading_split`:
 the question, its decision, the two reads that disagreed (commit and
@@ -37288,7 +37318,14 @@ the evidence, and its answer is applied by code:
      is not about the finding's suggested remedy, which a first bench
      showed the resolver can reject while the band-aid it reported
      stands). That is the question for a set-aside whose reason is about
-     scope (`deliberate`, `out_of_scope`, `larger_change`). A set-aside as
+     scope (`deliberate`, `out_of_scope`, `larger_change`). A required
+     item's unmet verdict, set aside for such a reason, is asked of the
+     lines its unmet reading rests on, when that read's lines are
+     comparable (§8 rule 1). Its `no` then decides the item's
+     later reads of those lines, as a split's does (§8 *Reads that split on
+     unchanged lines are a reading of the task, asked once*, rule 6): one
+     question about what the task requires of an item gets one answer,
+     whichever path asked it. A set-aside as
      `incorrect` is a different claim: not that the task does not ask
      for it, but that the code does not have the defect. So it is asked
      as a question about the code, of the resolver reading the commit
