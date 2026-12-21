@@ -9904,6 +9904,42 @@ open-question cases); with the met-overlap condition dropped from
 `_reads_split` 1 fails (the met read on other lines); with the re-check's
 copy of `reading_split` removed 1 fails.
 
+`tests/test_set_aside_ruling_binds_item_reading.py` (7 tests; DESIGN §8
+*Reads that split on unchanged lines are a reading of the task, asked once*,
+rule 6, *A finished read of an item is reused on the commit it was made on*,
+§11 source (b), #1413) drives the real `_set_aside_findings`,
+`_adjudicate_set_asides`, `_delivery_judge_unmet` (through
+`_settle_reading_splits`) and `_apply_set_aside_answers` over a real git
+tree. Only `claude_p` and the resolver's checkout (`_intent_reading`) are
+stubbed. It checks:
+- A `deliberate` set-aside of `unmet-0` after a 3-of-3 unmet read is asked
+  of that read's line. Its context holds `{item_index, lines, reads}`, and
+  its question names the line. Its `no` settles the next 3-of-3 unmet read
+  of the same line met (`reading_split` naming the set-aside's qid), with
+  no second resolver call and no split question.
+- A read that also quotes a line the ruling did not cover stays unmet.
+- A set-aside `yes` still adds its `set_aside_refused` row, and a met read
+  stays met.
+- An `incorrect` set-aside keeps no reading and settles nothing.
+- A `no` drops the item's kept reads on every commit, and no other item's.
+  It marks the question `reads_dropped`, and a second call drops nothing.
+- A ruling whose `context.repo` names another repository settles nothing.
+  Bound to its own repository, it settles the read.
+- A `no` on two lines settles nothing once one of them changes: a read
+  quoting only the line left stays unmet (a `no` is not carried, rule 5).
+
+On origin/main 4 of 7 fail: the `no` case, the drop, the repository case
+and the changed-line case (main keeps no lines in the set-aside's
+context). The other 3 pass there, because they pin today's behaviour.
+Mutations, each run on its own:
+- the `set_aside` source not accepted in the loop: 2 fail;
+- a set-aside `yes` applied like a split's: 1 fails;
+- no reading in the question's context: 3 fail;
+- no drop: 1 fails;
+- the `incorrect` exclusion removed: 1 fails;
+- the repository check removed: 1 fails.
+- a set-aside's lines not required to stand at HEAD: 1 fails.
+
 `tests/test_ratchet_reads_split_with_judge_reads.py` (4 tests; DESIGN §8
 *Reads that split on unchanged lines are a reading of the task, asked once*,
 *The ratchet's judge reads are reads of the item too*, #876), through the
