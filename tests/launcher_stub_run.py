@@ -256,13 +256,13 @@ case "$1" in
     if [ -n "${STUB_CREATED_SECONDS:-}" ]; then
       # nerdctl writes the cidfile at create, before the task starts; a
       # created container cannot be killed.
-      [ -z "$cid" ] || printf 'stubcid\n' > "$cid"
-      c_put "$name" stubcid created "$label" "$image"
+      [ -z "$cid" ] || printf '__CID__\n' > "$cid"
+      c_put "$name" __CID__ created "$label" "$image"
       printf 'created\n' > "$w/container.state.tmp"
       "__MV__" -f "$w/container.state.tmp" "$w/container.state"
       "__SLEEP__" "$STUB_CREATED_SECONDS"
     fi
-    c_put "$name" stubcid running "$label" "$image"
+    c_put "$name" __CID__ running "$label" "$image"
     printf 'running\n' > "$w/container.state.tmp"
     "__MV__" -f "$w/container.state.tmp" "$w/container.state"
     # The run the orchestrator names in its run-id file (STUB_RUN_ID), at
@@ -284,9 +284,9 @@ case "$1" in
     if [ -n "${STUB_SHIM:-}" ]; then
       # The runtime's shim, the parent of the container's init, and what
       # the client waits on (`_SHIM`).
-      [ -z "$cid" ] || printf 'stubcid\n' > "$cid"
+      [ -z "$cid" ] || printf '__CID__\n' > "$cid"
       "$w/shim/containerd-shim-runc-v2" -I -S "$w/shim/shim.py" \
-        -namespace "$ns" -id stubcid -address /stub &
+        -namespace "$ns" -id __CID__ -address /stub &
       wait "$!"
       rc=$?
     else
@@ -295,7 +295,7 @@ case "$1" in
       # sees the pid: the tests poll for its existence.
       printf '%s\n' "$!" > "$w/container.pid.tmp"
       "__MV__" -f "$w/container.pid.tmp" "$w/container.pid"
-      [ -z "$cid" ] || printf 'stubcid\n' > "$cid"
+      [ -z "$cid" ] || printf '__CID__\n' > "$cid"
       wait "$!"
       rc=$?
     fi
@@ -317,7 +317,7 @@ case "$1" in
       if [ -n "$crm" ] && [ "${STUB_CLIENT_RM:-1}" = 1 ]; then
         c_del "$name"
       else
-        c_put "$name" stubcid exited "$label" "$image"
+        c_put "$name" __CID__ exited "$label" "$image"
       fi
     fi
     exit $rc ;;
@@ -361,7 +361,7 @@ case "$1" in
       if [ "$2" != -f ]; then
         printf 'Error: cannot remove a %s container\n' "$C_ST" >&2; exit 1
       fi
-      if [ "$C_ID" = stubcid ] && [ -f "$w/container.pid" ]; then
+      if [ "$C_ID" = __CID__ ] && [ -f "$w/container.pid" ]; then
         kill -KILL "$(< "$w/container.pid")" 2>/dev/null
       fi
     fi
@@ -375,7 +375,8 @@ esac
 
 # The runtime's shim, for `STUB_SHIM=1`: python by its absolute path, run
 # through a link named as containerd's runc shim is, so its comm reads
-# `containerd-shim` and its argv carries `-id stubcid`, as the real one's do.
+# `containerd-shim` and its argv carries `-id <the world's container ID>`, as
+# the real one's do.
 # It forks the container's init, which sleeps STUB_RUN_SECONDS, records the
 # run's end (STUB_END_CODE into STUB_END_FILE, a line written whole, as the
 # orchestrator's `orchestrator.exit_code`), lives STUB_LINGER more (the
@@ -451,6 +452,11 @@ def make_world(tmp_path: Path, *, apparmor: str = "current",
     `buildctl` whose daemon answers, and the kernel's AppArmor answers
     (`apparmor`: one of `APPARMOR_STATES`)."""
     world = tmp_path / "world"
+    # The world's own container ID, as containerd's is the container's own: the
+    # launcher finds the container's shim by it in the host's /proc, where
+    # every other world's shim, a concurrent test's or a leaked one, also is
+    # (#1420).
+    cid = uuid.uuid4().hex + uuid.uuid4().hex
     repo, home, bindir = world / "repo", world / "home", world / "bin"
     for d in (repo / "sub", home / ".claude", bindir):
         d.mkdir(parents=True)
@@ -466,7 +472,8 @@ def make_world(tmp_path: Path, *, apparmor: str = "current",
     stub = bindir / "nerdctl"
     stub.write_text(_STUB.replace("__WORLD__", str(world))
                     .replace("__SLEEP__", SLEEP)
-                    .replace("__MV__", MV))
+                    .replace("__MV__", MV)
+                    .replace("__CID__", cid))
     stub.chmod(0o755)
     (bindir / "buildctl").write_text(
         "#!/bin/bash\n" + BUILDCTL_STUB + 'buildctl "$@"\n')
@@ -477,7 +484,7 @@ def make_world(tmp_path: Path, *, apparmor: str = "current",
     _kernel(world, bindir, apparmor)
     _shim(world)
     return {"world": world, "repo": repo, "home": home, "bin": bindir,
-            "state": world / "state", "mark": uuid.uuid4().hex}
+            "state": world / "state", "mark": uuid.uuid4().hex, "cid": cid}
 
 
 def launch_env(w: dict, **extra: str) -> dict:

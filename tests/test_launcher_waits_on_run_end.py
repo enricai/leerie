@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import HAS_JQ
-from tests.launcher_stub_run import launch, make_world, reap
+from tests.launcher_stub_run import launch, make_world, marked_pids, reap
 from tests.handshake import published
 from tests.model_time import HANG_SEC
 
@@ -123,7 +123,7 @@ def test_an_ended_run_is_finished_though_the_runtime_never_answers(
         assert f"finalize: run {RID} is already pushed" in out, out
         assert "finalize: skipped" not in out, out
         assert ("could not remove container" in out
-                and "nerdctl --namespace leerie rm -f stubcid" in out), out
+                and f"nerdctl --namespace leerie rm -f {w['cid']}" in out), out
         calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
         # Its processes are gone: no kill waits on the runtime.
         assert not any(c.startswith("--namespace leerie kill") for c in calls), calls
@@ -185,7 +185,7 @@ def test_an_ended_run_whose_container_still_runs_is_stopped(
         assert rc == 0, out
         assert "cannot show that none of the container's processes" in out, out
         calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
-        assert "--namespace leerie kill stubcid" in calls, calls
+        assert f"--namespace leerie kill {w['cid']}" in calls, calls
         assert f"finalize: run {RID} is already pushed" in out, out
     finally:
         reap(w["mark"])
@@ -214,3 +214,60 @@ def test_the_run_finishes_with_its_own_code(tmp_path: Path, end_code,
         assert line in out, out
     finally:
         reap(w["mark"])
+
+
+def _shim_pid(mark: str) -> int:
+    """The stub shim among the processes carrying `mark`."""
+    for pid in marked_pids(mark):
+        try:
+            comm = Path(f"/proc/{pid}/comm").read_text().strip()
+        except OSError:
+            continue
+        if comm == "containerd-shim":
+            return pid
+    raise AssertionError("no shim carries the mark")
+
+
+def test_another_worlds_shim_never_answers_for_this_one(tmp_path: Path):
+    """Another launch's container is on the host first: its run never
+    recorded an end, and its shim, which no longer answers, has reaped its
+    init, so it has no process left; the shape of a shim a killed test
+    session leaves behind (#1420). This world's run then ends while its
+    container's processes go on. The launcher reads its own container's
+    shim, whose init still runs, and stops the container. Falsified: every
+    world's container ID one constant (the launcher, scanning the host's
+    /proc, reads the other world's empty shim first and finishes "from the
+    run directory", leaving this world's init running)."""
+    other, _ = _world(tmp_path / "other")
+    op = None
+    w, run_dir = _world(tmp_path / "this")
+    try:
+        op, _ = _start(other, _shim_env(other["state"] / "runs" / RID,
+                                        STUB_RUN_SECONDS="0",
+                                        STUB_SHIM_HANG="1"))
+        _init_pid(other)
+        decoy = _shim_pid(other["mark"])
+        p, log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS="1",
+                                STUB_END_CODE="0", STUB_LINGER="600"))
+        init = _init_pid(w)
+        shim = _shim_pid(w["mark"])
+        if str(decoy) > str(shim):
+            pytest.skip(f"this host's PIDs put this world's shim ({shim}) "
+                        f"before the other's ({decoy}) in /proc's order")
+        try:
+            rc = p.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("the launcher is still waiting on an ended "
+                                 "run's container:\n" + log.read_text())
+        out = log.read_text(errors="replace")
+        assert not _alive(init), out
+        assert rc == 0, out
+        assert "cannot show that none of the container's processes" in out, out
+        assert "no process of its container" not in out, out
+        calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
+        assert f"--namespace leerie kill {w['cid']}" in calls, calls
+    finally:
+        reap(w["mark"])
+        reap(other["mark"])
+        if op is not None:
+            op.wait(timeout=HANG_SEC)
