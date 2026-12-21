@@ -26820,14 +26820,36 @@ note handed to the group cites (*Delivery re-drive* rule 2, the per-recipient
 `locations` the note carries). There the verdict found the test's own lines
 violating a constraint over the whole change, so the test is the code at
 fault, and a round that may not touch it can never fix it. The licence is
-the cited lines and nothing else, read at the group's start: a file every
-hunk of whose change (`git diff -U0`, by line number) lies inside one cited
-range — a changed line within it, an insertion next to or within it — and
-that the round leaves in place is not counted
-(`_redrive_located_test_licence`); a change outside the cited lines, or a
-deletion, still is. That keeps the reason above: a round can rewrite only
-what the verdict cited as wrong, never an assertion the verdict did not
-name, and the item is judged again on the tree it leaves (#685). The same
+the cited lines and nothing else, every one the note handed the group (no
+cap: a licence narrower than what the group was handed asks for a change it
+may not keep), read at the group's start on the file's parse tree: every
+token of the change — a name, literal, operator, keyword or comment, the
+leaves `_layout_form` keeps — lies inside one cited range, a deleted or
+replaced token on a cited line, an inserted one next to a token on one.
+Layout is no token (whitespace, line breaks, a separator, a string's quote
+marks), so the re-wrap a formatter makes of a licensed edit, which moves the
+lines around it, is inside the licence, while any token changed outside the
+cited lines is not. A file that does not parse on either side is read at
+line grain: every hunk of its change (`git diff -U0`) lies inside one cited
+range — a changed line within it, an insertion next to or within it. The
+token reading never licenses less than the line grain: a changed token run
+whose every meeting hunk lies inside a cited range is inside too (a token
+spanning several lines, a block comment or a string, changed only on its
+cited line). A file whose change is all inside and that the round leaves in place is not
+counted (`_redrive_located_test_spans`, `_redrive_located_test_licence`); a
+change outside the cited lines, or a deletion, still is. That keeps the
+reason above: a round can rewrite only what the verdict cited as wrong,
+never an assertion the verdict did not name, and the item is judged again
+on the tree it leaves (#685). Each group is handed only the located lines
+its members wrote (*Delivery re-drive* rule 2) while the item's evidence
+describes the whole item, so its note says the lines its entries do not
+cite are another group's, whatever the evidence describes. Found on the
+real path (#1409, a TypeScript run, explicit return types read unmet in two
+test files the run added, the lines split between their two writers): the
+groups' line-grain licence, defeated by a formatter's re-wrap of an
+annotated cited line (its hunks lay on the twelve lines below it), by a
+whole-file restore asked for a single line outside the licence, and by
+evidence naming the other group's file, voided all four rounds. The same
 licence holds for the lines a handed solution defect is located at in a
 run-added test file once the intent resolver answered that handling the
 defect requires them to change (*A defect located in a test the run wrote
@@ -26877,7 +26899,7 @@ the next round reads; at worst the run ends `unconverged`, never `done` on a
 weakened test.
 
 **A red check no kept change can close is handed once, then settled.**
-*Issue #958.* **Invariant:** *a re-drive hands a finding to a group only if
+*Issues #958, #1409.* **Invariant:** *a re-drive hands a finding to a group only if
 some change that group may keep can close it; a red merge check located
 only in tests the run added, which a group was already handed, is recorded
 once with a typed reason and handed to no later group.* The licences above
@@ -26915,6 +26937,29 @@ kept reading (no verdict is read from a measurement that was not taken).
 Settling decides nothing about the check: it is still red, and a later
 measurement that reads it green, or reads a diagnostic outside the run's
 tests, reads it as it is.
+
+The invariant is the note's, not the check's: a process item's located note
+whose every cited line lies in a test file the run added, and that carries
+no shown probe (a change to the code that makes a probe pass may close the
+item), is closable only by the located licence above, which is the same for every group handed
+the same lines. So it settles the same way, on one shared reading
+(`_redrive_unclosable_files`: every unit already handed, every unit's file a
+test file the run added, absent at the base, present at the start). Its unit
+is a cited line range by its path and the bytes of those lines at the
+group's start, so a kept change to them is a new unit. A unit is handed
+only by an attempt under the licence, recorded at the group's end
+(`_redrive_record_located_handed`): its worker tried the item's keys, and
+its group was kept or was rolled back for changing a test the run added
+past the licence after the precise re-ask. A group rolled back for anything
+else, or whose worker left the item untried or did not run, hands nothing:
+its rollback says nothing about whether those lines can be changed within
+the licence. When every unit of a group's own located note is handed, the
+item is recorded once in the re-drive record (`item_unclosable`, reason
+`locations_only_in_run_added_tests`, with its locations, files and where it
+was settled), handed to no later group, and charges no draw; the run stays
+`unconverged` on it and the outcome names it with its reason. Nothing is
+waived: the item is still unmet, and a later read citing other lines, or the
+same lines changed, reads it as it is (#1409).
 
 **A breach the group's own commit made is decided, and given back, at
 once.** *Issues #861, #892.* **Invariant:** *every rollback rule whose
@@ -26999,7 +27044,11 @@ out:
 Anything left is a breach no later stage can undo. While one is there, the
 same worker is asked again — its session resumed, one note naming each
 breach's files — to put each test file back exactly as it was at the
-round's start and put any new case in a new test file, to take a shown
+round's start and put any new case in a new test file (but a file a handed
+located note cites: there it keeps its change to the cited lines and puts
+back only the spans of the round's start the note names as outside them,
+`_redrive_located_test_spans` — a whole-file restore would undo the one
+change the note licenses, #1409), to take a shown
 set's or probe's source out of every commit since the round's start (a
 later commit deleting a file leaves it in history, so the commits are
 redone, as by `git reset --soft` to the round's start and a new commit),

@@ -15171,6 +15171,28 @@ agreement stubbed, the restore real) is not put back. Unit cases pin
 beside the cited range is licensed; a change outside it, a deletion, a
 non-process note or a line-less cite is not.
 
+`tests/test_redrive_located_licence_closable.py` (#1409) pins that a located
+item in a test the run added is handed only while a kept change can close
+it. On real git and the real parser: a formatter's re-wrap of an annotated
+cited line (hunks on the lines below it) is licensed, a token changed on an
+uncited line is not and `_redrive_located_test_spans` names that line, and
+`_redrive_commit_breaches_at` carries it as `located_spans`; with no parse
+the same licence is read on line hunks, and a block comment spanning lines
+changed only on its cited line is licensed (the token reading never licenses
+less than the line reading); the fifteenth of fifteen cites is
+licensed and shown (no cap); the note says the located lines are the
+group's share. `_commit_breach_parts` names only the lines outside the
+licence for a cited file and keeps the cited ones, and asks an uncited file
+back whole. `_redrive_located_units` is keyed by the cited lines' bytes,
+a note carrying a shown probe has none, `_redrive_unclosable_files`
+settles only every-unit-handed run-added test files, and `_redrive_located_attempts` counts a kept group or a licence
+breach, never another rollback or an untried key. On the real
+`_run_delivery_redrive`: a round fixing the cited line with a re-wrap is
+kept; a round that breaks the licence past its re-ask is rolled back, its
+unchanged line recorded in `located_handed`, and the next round's group is
+not handed it — `item_unclosable` records the settlement and that group
+`items_settled`.
+
 `tests/test_redrive_ci_located_test_layout.py` (#700) drives the real
 `_run_ci_parity_final` (a real lint gate over the run's own test, red while
 its imports are unsorted) and the real `_run_delivery_redrive` with a real
