@@ -94,6 +94,33 @@ def test_a_streamed_command_records_what_it_ran_on_and_how_it_ended(
     assert "env" not in first and "environment" not in first
 
 
+def test_the_record_names_the_directory_inside_its_checkout(
+        leerie, tmp_path, monkeypatch):
+    """The directory a command ran in relative to its checkout's root, read
+    by the git that names its tree: `""` at the root, the package path
+    below it; the checkout's own path stays in `cwd` only (#1394)."""
+    run_dir = _recording(leerie, monkeypatch, tmp_path)
+    tree = init_git_repo(tmp_path / "tree")
+    deep = tree / "pkg" / "sub"
+    deep.mkdir(parents=True)
+    (deep / "f.txt").write_text("f\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "pkg")
+    want_tree = _git(tree, "rev-parse", "HEAD^{tree}")
+
+    async def go():
+        with leerie._command_purpose("install"):
+            for cwd in (tree, deep):
+                await _streamed(leerie, _py("pass"), cwd)
+    _run(go())
+
+    root, below = _records(run_dir)
+    assert (root["subdir"], root["tree"]) == ("", want_tree)
+    assert (below["subdir"], below["tree"]) == ("pkg/sub/", want_tree)
+    assert below["cwd"] == str(deep)
+    assert leerie._command_key(root) != leerie._command_key(below)
+
+
 def test_the_record_never_rehashes_the_tree(leerie, tmp_path, monkeypatch):
     """The record's dirty reading is I1's without the fresh-index rehash,
     whose cost is the tree's size: an untracked file still reads dirty,

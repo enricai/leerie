@@ -194,6 +194,34 @@ def test_only_a_run_of_the_same_command_on_the_same_clean_tree_counts(
         [], [], [], [], ["previous_timeout"]]
 
 
+def test_the_directory_in_the_checkout_is_part_of_the_same_command(
+        leerie, world, tmp_path):
+    """The same argv at a checkout's root and in a package directory of the
+    same tree acts on different files: two commands (#1394). Where the tree
+    is checked out is not: the root of a second checkout of that tree is the
+    same command as the first's root, and so is its package directory as the
+    first's."""
+    pkg = world.tree / "pkg"
+    pkg.mkdir()
+    (pkg / "lock.txt").write_text("nested\n")
+    _git(world.tree, "add", "-A")
+    _git(world.tree, "commit", "-qm", "pkg")
+    view = tmp_path / "view"
+    _git(world.tree, "worktree", "add", "-q", "--detach", str(view))
+    world.time_out()                                  # the root, cut off
+    world.run(tree=pkg)                               # its package directory
+    world.run(tree=view)                              # the root, elsewhere
+    world.run(tree=view / "pkg")                      # the package, elsewhere
+    recs = _records(world.run_dir)
+    assert [(r["subdir"], r["rerun_reasons"]) for r in recs] == [
+        ("", []), ("pkg/", []), ("", ["previous_timeout"]), ("pkg/", [])]
+    assert len({r["tree"] for r in recs}) == 1
+    red = leerie._report_commands(recs)["redundant"]
+    assert (red["count"], red["asked"]["count"],
+            red["unasked"]["count"]) == (2, 1, 1)
+    assert [c["runs"] for c in red["commands"]] == [2, 2]
+
+
 def test_held_out_content_is_part_of_the_same_command(leerie, world):
     """A held-out file's run that was cut off says nothing of the run of
     another version of the file."""

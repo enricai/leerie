@@ -15715,19 +15715,25 @@ async def _command_facts(cwd: str | None,
                          sandbox: HeldOutSandbox | None) -> dict:
     """What a command's record says about what it ran on, read before it
     runs: the tree (`HEAD^{tree}` of `cwd`, the identity a measurement's
-    memo uses) and whether it was dirty by I1's reading without the
-    fresh-index rehash (`_tree_dirt(rehash=False)`), null when git cannot
+    memo uses), the directory `cwd` is relative to its checkout's root
+    (`subdir`, `""` at the root) and whether it was dirty by I1's reading
+    without the fresh-index rehash (`_tree_dirt(rehash=False)`), null when git cannot
     say; the install `cwd` holds — its key and whether
     it ran over what a moved view kept — or, for a recipe's own commands,
     the one declared where the recipe started (`_command_install`); and for
     a held-out sandbox the
     SHA-256 of every file placed or replaced in it (DESIGN §14 *Every
     repository command leaves one record*)."""
-    facts: dict = {"cwd": cwd, "tree": None, "dirty": None,
+    facts: dict = {"cwd": cwd, "tree": None, "subdir": None, "dirty": None,
                    "install_key": None, "install_reused": None}
     if cwd is not None:
         tree = os.path.abspath(cwd)
-        facts["tree"] = await _committed_tree_sha(tree)
+        r = await _run_proc(["git", *_tree_git_args(tree), "rev-parse",
+                             "--show-prefix", "HEAD^{tree}"], cwd=tree)
+        # The tree is the last line: a directory's name may hold a newline.
+        subdir, nl, tree_sha = r.stdout.rstrip("\n").rpartition("\n")
+        if r.returncode == 0 and nl and tree_sha:
+            facts["subdir"], facts["tree"] = subdir, tree_sha
         if facts["tree"] is not None:
             # I1's reading but the fresh-index rehash, whose cost is the
             # tree's size (`_tree_dirt(rehash=False)`).
@@ -15791,14 +15797,14 @@ def _record_identity(r: dict) -> object:
 
 def _command_key(r: dict) -> str | None:
     """What makes two command records runs of the same command on the same
-    tree: the identity, the clean tree and, for a held-out file, the placed
-    and replaced content; None for a tree that was dirty or that git could
-    not name. The working directory is no part of it: two views of one tree
-    are one tree."""
+    tree: the identity, the clean tree, the directory in it the command ran
+    in and, for a held-out file, the placed and replaced content; None for a
+    tree that was dirty or that git could not name. Where the tree is
+    checked out is no part of it: two views of one tree are one tree."""
     if not r.get("tree") or r.get("dirty") is not False:
         return None
-    return json.dumps([_record_identity(r), r.get("tree"), r.get("placed"),
-                       r.get("replaced")], sort_keys=True)
+    return json.dumps([_record_identity(r), r.get("tree"), r.get("subdir"),
+                       r.get("placed"), r.get("replaced")], sort_keys=True)
 
 
 def _note_command_end(ended: dict[str, list[tuple[str, str]]],

@@ -16242,7 +16242,7 @@ fourth passes.
 DESIGN §14 *Every repository command leaves one record* (#717): the facts of
 each command leerie ran — on which tree, with which install, for what, how it
 ended — existed only where it was started, so a re-run on a tree already
-measured could not be counted. `tests/test_command_record.py` (13 tests)
+measured could not be counted. `tests/test_command_record.py` (14 tests)
 drives the real spawners (`_run_streaming`, `_run_confined_capture`,
 `_ts_script_run`) on real git trees and reads `commands.ndjson` back: the
 tree against `git rev-parse HEAD^{tree}`, the dirty flag read before the
@@ -16362,7 +16362,7 @@ same 6 fail, and without the log line the toolchain test does.
 A rerun whose latest run on the same tree gave no result says so (#1253). Only
 the code that repeats a command declared why, and it does not know that an
 earlier run was cut off, so a whole suite run again after a timeout read
-`rerun_reasons: []`. `tests/test_rerun_after_no_result.py` (16 tests) drives
+`rerun_reasons: []`. `tests/test_rerun_after_no_result.py` (17 tests) drives
 the real spawners on real git trees: after a timeout the rerun records
 `["previous_timeout"]` and the one after it `[]`, in one process and with the
 index dropped as a resume drops it; a cancelled run gives `previous_error`; a
@@ -16379,6 +16379,20 @@ alone turns tests red: no lookup (12), an index not read from the file (3) or
 not extended (10), no start-time comparison (1), no `killed` outcome (3), the
 output never read for a kill (2) or always (1), a key without the placed
 content (1) or with dirty trees (1).
+
+The directory a command ran in, inside its checkout, is part of "the same
+command" (#1394): the key held the identity and the tree but not where in the
+tree, so one install argv at a checkout's root and in a nested package was one
+group. `test_command_record.py::test_the_record_names_the_directory_inside_its_checkout`
+runs the real `_run_streaming` at a checkout's root and two directories down
+and reads `subdir` `""` and `"pkg/sub/"` beside one tree, and two keys.
+`test_rerun_after_no_result.py::test_the_directory_in_the_checkout_is_part_of_the_same_command`
+times out a command at the root of one checkout, then runs it in `pkg/`, at
+the root of a second checkout of the same commit and in its `pkg/`: only the
+second root says `previous_timeout`, and the real `_report_commands` gives
+two groups of two runs, 1 asked and 1 unasked repeat. Both fail on the parent
+commit; each of a key without `subdir`, `subdir` always `""` and `subdir`
+never recorded turns both red.
 
 The run log says the run is working while it works (#834, #1234): a
 held-out discovery reran quiet commands every ~40 s for 1.1 h, and a resumed

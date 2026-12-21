@@ -3029,8 +3029,10 @@ record*): one line per confined repository command, at
   same command that had ended by this one's `start` has an outcome other
   than `exited`. "The same command" is `_command_key(record)`, the one key
   `_report_commands` groups by too: the JSON of (`_record_identity`,
-  `tree`, `placed`, `replaced`), None unless `tree` is set and `dirty` is
-  `false`. The earlier runs are `_commands_ended(run_dir)`, `{key: [(end,
+  `tree`, `subdir`, `placed`, `replaced`), None unless `tree` is set and
+  `dirty` is `false`; `cwd` is no part of it (two checkouts of one tree are
+  one tree), `subdir` is (a record written before it existed has none).
+  The earlier runs are `_commands_ended(run_dir)`, `{key: [(end,
   outcome)]}` in the order they ended, read from the run's
   `commands.ndjson` at the process's first use (`_COMMANDS_ENDED`, by run
   directory) and extended by `_record_command` after each append, so a
@@ -3053,7 +3055,7 @@ record*): one line per confined repository command, at
 | `identity` | `_command_identity(argv, run_dir)`: the argv with leerie's own output locations and test-database name replaced by `"<leerie>"` |
 | `start`, `end`, `duration_sec` | wall times (ISO-8601) and monotonic seconds |
 | `outcome`, `rc` | `exited` with its status; `killed` with its non-zero status (`_resource_killed` over the cgroup's kill counters, `_run_streaming(killed=)`, else over the output of a caller that passed `kill_lines`); `timeout` or `error` with `rc` null |
-| `tree`, `dirty` | `_committed_tree_sha(cwd)` and `_tree_dirt(cwd, rehash=False) != []` (I1's reading without `_fresh_status`), read inside the execution lock just before the spawn; null when git cannot say |
+| `tree`, `subdir`, `dirty` | one `git rev-parse --show-prefix HEAD^{tree}` in `cwd` (`_tree_git_args`): `tree` its last line, `subdir` all before it, the directory relative to the checkout root (`""` at the root, `"pkg/"` below it); and `_tree_dirt(cwd, rehash=False) != []` (I1's reading without `_fresh_status`), read inside the execution lock just before the spawn; null when git cannot say |
 | `install_key`, `install_reused` | the key of the install `cwd` holds (`_KEPT_INSTALLS`) and `_INSTALL_REUSED` (the install is one a moved view kept: not run again, `_DEPS_REUSED`, or run again over its outputs, `_DEPS_KEPT`); null for a tree with no recorded install. For a recipe entry (purpose `install`), the values `_command_install` declared instead: the held key and `true` for a kept install, `null` and `false` for a fresh one |
 | `placed`, `replaced`, `removed` | held-out sandbox only: `{rel: sha256}` of each placed / replacing file, the removed paths |
 | `test_files` | only on a run of the `tests` axis `_measure_axes` makes (its measurement and its failing-ID report run), declared by `_command_tests(files)`: the test files the run named (a selection's, else a scoped replacement's), or null when it ran the axis command whole; absent on every other command. Read by `_test_selection_limit_check` (DESIGN §9 *A limit the task puts on which tests run binds leerie's own runs*) |
@@ -24053,7 +24055,7 @@ anywhere else and nothing adds to it while the run goes on.
 | `_report_rounds(rounds, events)` | From `rounds.ndjson`: one attempt per `begin` (by `seq`); its outcome is its `end`'s (`end.begin` names it), `open` with none; a `rollback` with `round_open: false` turns the latest attempt of that round id that ended `kept` into `kept_then_rolled_back` with the rollback's `causes`/`reason`. `per_item`: attempts whose `begin.items` name each key. With no `rounds.ndjson`: `source` `verdicts.ndjson`, `per_item` the number of distinct `round` values on each `item:`/`subtask:` key's events, `by_outcome`/`not_kept` null. |
 | `_report_loop_stalls(records)` | Pure. `{stalls, blocked_sec}`: the number of distinct `stall` values over `start`/`end` records, and the sum over them of each stall's largest `blocked_sec` (so a stall the run died in still counts), rounded to 0.1 s. |
 | `_report_is_no_work(body)` | Pure. Whether a folded verdict is a no-work decision: kind `task` or `satisfied`, or kind `subtask` with a check other than `operator` (its `dropped_subtasks` reason: a subtask dropped before it ran). |
-| `_report_commands(records)` | `count`, `seconds`, `by_purpose` `{purpose: {count, seconds}}`, `by_outcome`; `redundant`: records grouped by `_command_key` (`identity` — `argv` for a record written before it existed —, `tree`, `placed`, `replaced`; a record with no `tree`, or whose `dirty` is not `false`, is in no group); every record after the first by `start` is redundant — `count`, `seconds`, split `asked` (non-empty `rerun_reasons`) / `unasked`, and `commands` `[{argv, tree, purposes, runs, redundant_seconds}]` (`argv` the group's identity), most redundant time first. |
+| `_report_commands(records)` | `count`, `seconds`, `by_purpose` `{purpose: {count, seconds}}`, `by_outcome`; `redundant`: records grouped by `_command_key` (`identity` — `argv` for a record written before it existed —, `tree`, `subdir`, `placed`, `replaced`; a record with no `tree`, or whose `dirty` is not `false`, is in no group); every record after the first by `start` is redundant — `count`, `seconds`, split `asked` (non-empty `rerun_reasons`) / `unasked`, and `commands` `[{argv, tree, purposes, runs, redundant_seconds}]` (`argv` the group's identity), most redundant time first. |
 
 Report fields:
 
