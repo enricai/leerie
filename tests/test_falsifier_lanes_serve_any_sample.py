@@ -59,8 +59,8 @@ def _schedule_stubs(leerie, tmp_path, monkeypatch, model_time, *,
     monkeypatch.setattr(leerie, "resolve_test_files_scoped",
                         lambda root: "vitest run {files}")
     monkeypatch.setattr(leerie, "_acceptance_own_start", lambda st: None)
-    monkeypatch.setattr(leerie, "_falsifier_place_leads",
-                        lambda *a, **kw: ("", []))
+    monkeypatch.setattr(leerie, "_falsifier_place_references",
+                        lambda *a, **kw: [])
     monkeypatch.setattr(leerie, "_falsifier_user_prompt",
                         lambda *a, **kw: "u")
     monkeypatch.setattr(leerie, "_falsifier_probe_activity",

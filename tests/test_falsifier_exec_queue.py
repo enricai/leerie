@@ -66,8 +66,8 @@ def _events_env(leerie, tmp_path, monkeypatch, model_time, *, lanes: int,
     monkeypatch.setattr(leerie, "resolve_test_files_scoped",
                         lambda root: "vitest run {files}")
     monkeypatch.setattr(leerie, "_acceptance_own_start", lambda st: None)
-    monkeypatch.setattr(leerie, "_falsifier_place_leads",
-                        lambda *a, **k: ("", []))
+    monkeypatch.setattr(leerie, "_falsifier_place_references",
+                        lambda *a, **k: [])
     monkeypatch.setattr(leerie, "_falsifier_user_prompt",
                         lambda *a, **k: "u")
     monkeypatch.setattr(leerie, "_falsifier_probe_activity",

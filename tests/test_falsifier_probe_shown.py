@@ -150,28 +150,26 @@ def test_lead_sets_are_the_shown_sets_not_broken(leerie, tmp_path):
 
 def test_a_falsifier_sample_is_given_and_records_shown_sets_only(
         leerie, tmp_path, monkeypatch, model_time):
-    """The real `_falsify_items`, `_falsifier_place_leads` and
-    `_falsifier_user_prompt`: what the worker's checkout holds and what its
-    prompt lists, read while it runs, carry no held-back set; the sample
-    records the sets it was given."""
-    real_place = leerie._falsifier_place_leads
+    """The real `_falsify_items`, its self-check (`_selfcheck_prepare`) and
+    `_falsifier_user_prompt`: what the worker's checkout and its self-check
+    hold and what its prompt lists, read while it runs, carry no held-back
+    set; the sample records the sets it was given."""
     real_prompt = leerie._falsifier_user_prompt
     st, caps, _events = _events_env(leerie, tmp_path, monkeypatch, model_time,
                                     lanes=1, worker_units=[1])
-    monkeypatch.setattr(leerie, "_falsifier_place_leads", real_place)
     monkeypatch.setattr(leerie, "_falsifier_user_prompt", real_prompt)
     st.data["acceptance"]["sets"] = _five_sets(tmp_path / "sets")
     seen: list[dict] = []
     inner = leerie.claude_p
 
     async def spy(**kw):
-        lane = Path(kw["cwd"])
+        lane, sc = Path(kw["cwd"]), Path(kw["selfcheck_dir"])
         text = "".join(p_.read_text(errors="replace")
-                       for p_ in lane.rglob("*") if p_.is_file())
+                       for root in (lane, sc)
+                       for p_ in root.rglob("*") if p_.is_file())
         seen.append({"prompt": kw["user_prompt"], "text": text,
                      "lead_dirs": sorted(
-                         p_.name for p_ in (lane / leerie.FALSIFIER_LEADS_DIR
-                                            / "acceptance").iterdir())})
+                         p_.name for p_ in (sc / "sets").iterdir())})
         return await inner(**kw)
     monkeypatch.setattr(leerie, "claude_p", spy)
     progress: dict = {}
@@ -315,7 +313,8 @@ def test_a_forced_note_with_a_held_back_probe_is_raised(leerie, tmp_path,
 def test_no_held_back_set_reaches_a_fixer_through_a_probe(
         leerie, tmp_path, monkeypatch):
     """An adversarial falsifier: its probe copies every byte of every lead
-    it was given. Placed by the real `_falsifier_place_leads`, saved by the
+    it was given. Given by its real self-check (`_selfcheck_prepare`), saved
+    by the
     real `_falsifier_save_probe`, its lead record from the real
     `_falsifier_lead_sets`, then routed and driven by the real re-drive.
     The fixer's prompt and its whole self-check carry the shown sets' bytes
@@ -323,14 +322,17 @@ def test_no_held_back_set_reaches_a_fixer_through_a_probe(
     def row(w):
         lane = tmp_path / "lane"
         lane.mkdir()
-        leerie._falsifier_place_leads(w.st, lane, w.sets, "")
-        leads = sorted(p_ for p_ in (lane / leerie.FALSIFIER_LEADS_DIR)
-                       .rglob("*") if p_.is_file())
+        sc = leerie._selfcheck_prepare(
+            w.st, dict(leerie.DEFAULT_CAPS), lane,
+            leerie._falsifier_lead_sets(w.sets), "falsifier-i0-s0")
+        leads = sorted(p_ for p_ in Path(sc["src"]).rglob("*")
+                       if p_.is_file())
         probe = lane / PROBE_REL
         probe.parent.mkdir(parents=True, exist_ok=True)
         probe.write_text(PROBE_SRC + "".join(
             "// " + p_.read_text().replace("\n", " ") + "\n"
             for p_ in leads))
+        leerie._selfcheck_cleanup(sc)
         saved = leerie._falsifier_save_probe(
             w.st, lane, 0, {"probe_path": PROBE_REL})
         r = _row(Path(saved["dir"]), lead_sets=sorted(

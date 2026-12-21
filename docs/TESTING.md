@@ -9174,6 +9174,27 @@ pins `facts_read: false` with no `assertion_in_case` / `not_coupled`, and
 `test_the_image_ships_the_bundled_typescript_where_leerie_looks` pins the
 Dockerfile's extraction path to the constant.
 
+## A held-out file a worker may run is run where, and as, the evaluation runs it
+
+`tests/test_heldout_lead_runs_where_evaluation_runs.py` (DESIGN §8, issue
+#1384). The real `_falsify_items`, only the worker stubbed, on a pytest
+repository whose runner collects only `src/**` (a rooted include pattern):
+the sample's self-check run of its lead is granted by the hook its settings
+carry, and run for real it collects the lead's cases (one fails, one
+passes), where the copy under `.leerie-falsifier/` the falsifier was given
+before collected none and exited 0; the lead the sample reads is the
+self-check's read-only copy listed in its input, never a file in its
+checkout. And the real `leerie-selfcheck` over two shown sets naming one
+path with different contents runs each placed alone — set 1 whole, then
+set 2's own file, whose failure is the call's — where placing every set
+together ran set 1's file under both names; naming the shared file runs it
+in each set, naming set 1's other file runs set 1 alone. Both fail on
+origin/main. Mutation-checked, each killing a test: placing every set at
+once, keeping a set placed while the next runs, giving the falsifier no
+self-check, granting no self-check run, letting the self-check run the
+sample's own tests, letting every run run only the sample's own tests, and
+granting the self-check with no scoped test command.
+
 ## I3: a held-out set never enters a tree a worker commits from
 
 `tests/test_redrive_selfcheck_out_of_tree.py` (DESIGN §8 *A held-out set
@@ -15291,19 +15312,26 @@ witness check turns 7 red.
 `tests/test_falsifier_probe_shell.py` (DESIGN §8 *A falsifier's shell runs
 its probe and reads*, issue #622) runs the real `_falsify_items` on the
 synthetic pytest repository of `tests/test_regression_item_falsified.py`,
-only `claude_p` and the TS AST facts stubbed. Inside the sample, after it
-writes its probe and a lead, the settings are built as `claude_p` builds
-them (`_worker_guard` for the call's own tools and worker) and the real
+only `claude_p` and the TS AST facts stubbed, with one shown held-out set.
+Inside the sample, after it writes its probe, the settings are built as
+`claude_p` builds them (`_worker_guard` for the call's own tools, worker and
+self-check) and the real
 `scripts/forbidden-command-hook.py` decides real PreToolUse events in the
 sample's own checkout.
 
 - Denied, each with the reason naming the repository's scoped form: the
   tracked test file alone or beside the probe, the whole suite, the root,
   a file list in a shell variable (the #622 shape), a loop over test
-  files, a background batch, a substitution, `sh -c`, `xargs`, and an
-  ad-hoc interpreter call.
+  files, a background batch, a substitution, `sh -c`, `xargs`, an
+  ad-hoc interpreter call, a lead run by the test command, and the
+  self-check over an existing test, over a lead and an existing test, with
+  no lead named, or over the probe (#1384).
 - Let through: the probe (with options and a `::case`), the probe after a
-  `cd` into its directory, a lead, `git diff`, and reads.
+  `cd` into its directory, a lead through the self-check (with a name
+  filter too), `git diff`, and reads.
+- The self-check's run is granted and announced only when the repository
+  has a scoped test-file command, which it runs a set through
+  (`test_the_self_check_is_granted_only_with_a_command_to_run_it`).
 - The deny reason is one of the notices `_worker_guard` sends the same
   worker (#292); no other acting worker gets the payload or the notice;
   the real `claude_p` argv of a falsifier carries the grant built from

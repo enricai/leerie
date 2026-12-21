@@ -603,7 +603,7 @@ def test_the_converted_sites_write_only_beneath():
     for fn in ("_restore_tracked_content", "_remove_new_untracked",
                "_restore_settings", "_place_set", "_unplace",
                "_copy_task_references", "_checkout_ignore",
-               "_falsifier_place_leads", "_falsifier_save_probe",
+               "_falsifier_place_references", "_falsifier_save_probe",
                "_collect_acceptance_set", "_stage_worktree_extras",
                "_overlay_other_side", "_try_json_key_merge",
                "_measure_subtask_coverage", "_vitest_run",

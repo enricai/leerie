@@ -1,6 +1,6 @@
 """The falsifier ships the prompt and payload bench Q2 F+ measured (DESIGN §8
 *What ships is what was measured*): the frozen `falsifier_prompt.md` +
-`fplus_addendum.md`, verbatim but for the leads directory, and the frozen
+`fplus_addendum.md`, verbatim but for the listed edits, and the frozen
 user prompt line for line. The Q2 numbers describe only that text, so any
 other edit must first be listed in DESIGN — and this pin updated with it."""
 from __future__ import annotations
@@ -15,6 +15,23 @@ ROOT = Path(__file__).resolve().parents[1]
 FROZEN_SHA256 = (
     "2e6bbf4db44f68a3132ec1452a6c0e21170914e5d549993e78709586950923df")
 
+
+# DESIGN §8 *What ships is what was measured*, item 1 (#1384): the leads are
+# the self-check's, read at the paths the input lists and run by its command,
+# never a copy under a leads directory the repository's runner may not
+# collect. Not benched.
+F_PLUS_LEADS = """  work, copied read-only under `.q2ctx/acceptance/`. You may read and run them to find where the
+  finished tree misbehaves. They are leads only: never report one of them (or a copy) as your probe,
+  and never assert anything they assert that the ITEM does not itself state. Your probe is a new file
+  outside `.q2ctx/`.
+"""
+SELFCHECK_LEADS = """  work, copied read-only to the paths your input lists, outside your working directory. You may read
+  them, and run them with the self-check command your shell notice names (it places each set at its
+  repository paths in a copy of your working directory, as leerie runs them), to find where the
+  finished tree misbehaves. They are leads only: never report one of them (or a copy) as your probe,
+  and never assert anything they assert that the ITEM does not itself state. Your probe is a new file
+  in your working directory.
+"""
 
 # Step 1 as F+ froze it, and as bench SW measured it with the item's parts
 # (DESIGN §8 *The falsifier gets the item whole*).
@@ -73,18 +90,17 @@ COUPLING_DISCARD_BULLET = """   - Do NOT read source or documentation files as t
 
 
 def test_system_prompt_is_the_frozen_one_but_for_the_listed_edits(leerie):
-    """The frozen F+ text but for the leads directory, bench SW's step-1
+    """The frozen F+ text but for the leads sentence (#1384), bench SW's step-1
     sentence on the item's parts, the concession Output lines, the
     reading Output lines and the coupling discard sentence (#929) — each
     edit present exactly once."""
     shipped = (ROOT / "prompts" / "falsifier.md").read_text()
-    lead = leerie.FALSIFIER_LEADS_DIR + "/"
-    assert shipped.count(lead) == 2
+    assert shipped.count(SELFCHECK_LEADS) == 1
     assert shipped.count(SW_STEP_1_TAIL) == 1
     assert shipped.count(CONCESSION_OUTPUT_LINES) == 1
     assert shipped.count(READING_OUTPUT_LINES) == 1
     assert shipped.count(COUPLING_DISCARD_BULLET) == 1
-    frozen = (shipped.replace(lead, ".q2ctx/")
+    frozen = (shipped.replace(SELFCHECK_LEADS, F_PLUS_LEADS)
               .replace(SW_STEP_1_TAIL, F_PLUS_STEP_1_TAIL)
               .replace(CONCESSION_OUTPUT_LINES, "")
               .replace(READING_OUTPUT_LINES, "")
@@ -130,7 +146,7 @@ def test_user_prompt_is_the_frozen_one(leerie):
     parts = [{"requirement": "sum", "status": "unmet"}]
     for refs, ctx, prt, stat in (
             ([], [], [], ""),
-            (["docs/spec.md"], [".leerie-falsifier/acceptance/set-1/a.test.ts"],
+            (["docs/spec.md"], ["/run/selfcheck/s/sets/set-1/a.test.ts"],
              parts, " src/add.ts | 2 +-\n")):
         got = leerie._falsifier_user_prompt(
             "Fix add.", {"item": item["item"], "span": item["source_ref"]},

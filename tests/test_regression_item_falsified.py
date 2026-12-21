@@ -855,10 +855,10 @@ def test_a_mixed_items_falsifier_is_told_the_existing_tests_are_leeries(
     assert '"The cause is fixed"' not in note
     assert ("do not run the repository's existing test files or suites"
             in note)
-    # The held-out leads stay runnable: the system prompt allows them.
-    assert (f"the held-out acceptance files under "
-            f"{leerie.FALSIFIER_LEADS_DIR}/ are not among those tests: you "
-            "may still run them as leads" in note)
+    # The held-out leads stay runnable, through the self-check.
+    assert ("the held-out acceptance files in your leads are not among "
+            "those tests: you may still run them with the self-check"
+            in note)
     assert note in mixed
     # After the reviewer's parts, before the closing line.
     assert mixed.index(note) < mixed.index(
