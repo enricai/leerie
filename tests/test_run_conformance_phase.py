@@ -1097,6 +1097,49 @@ def test_no_risks_means_no_challenge_block(env):
     assert captured.get("risk_challenge") is None
 
 
+def test_earlier_open_risks_are_put_to_the_conformer(env):
+    """DESIGN §9 *A subtask's risks outlive the pass that disclosed them*:
+    a later pass's conformer is asked about every earlier entry still open
+    — ahead of this pass's own disclosures — but not about an addressed
+    one, nor an earlier `exercised: false` entry (its source's next report
+    answers it). On main the block came from the implementer result alone:
+    a pass that disclosed nothing put nothing to its conformer."""
+    c = env["leerie"]
+    captured = {}
+
+    async def _stub(sid, leerie_dir, worktree, caps, st, models, efforts,
+                    **kw):
+        captured.update(kw)
+        return _clean_result()
+
+    c._run_conformer = _stub
+    _stub_measure_axes(c, {})
+    env["st"].data["risk_register"] = {env["sid"]: [
+        {"kind": "external_contract_assumption", "source": "implementer",
+         "detail": "earlier accepted risk", "gap": "test_weak",
+         "where_paths": [], "disposition": "accepted", "addressed": False},
+        {"kind": "untested_change", "source": "implementer",
+         "detail": "earlier mitigated risk", "gap": "none",
+         "where_paths": [], "disposition": "mitigated", "addressed": True},
+        {"kind": "unexercised_behavior", "source": "conformer",
+         "detail": "earlier unexercised note", "gap": "test_missing",
+         "where_paths": [], "evidence": True, "addressed": False}]}
+    impl_res = {"subtask_id": env["sid"], "status": "complete",
+                "self_reported_risks": [
+                    {"kind": "untested_change", "detail": "this pass's risk",
+                     "gap": "none", "where_paths": []}]}
+    asyncio.run(c._run_conformance_phase(
+        env["sid"], env["run_dir"], str(env["worktree"]), env["subtask"],
+        env["caps"], env["st"], env["models"], env["efforts"],
+        impl_res=impl_res))
+    block = captured.get("risk_challenge") or ""
+    assert "  0. [external_contract_assumption] earlier accepted risk" \
+        in block
+    assert "  1. [untested_change] this pass's risk" in block
+    assert "earlier mitigated risk" not in block
+    assert "earlier unexercised note" not in block
+
+
 def test_risk_challenge_lands_in_the_conformer_user_prompt(env, monkeypatch):
     """The second consumer: the REAL _run_conformer must render the block
     into the worker's user prompt (execute the consumer, don't read its

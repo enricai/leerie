@@ -31026,8 +31026,8 @@ Two further disciplines sit at the §12 axis:
      already-typed tier (`production_evidence.exercised == false`, from the
      implementer and the conformer) together with an explicit typed
      `self_reported_risks` field on the implementer result, keyed by
-     subtask, set and cleared on the same settle path as
-     `symptom_findings`. (Measured across 2,627 implementer calls on three
+     subtask and accumulated over the subtask's passes (*A subtask's risks
+     outlive the pass that disclosed them*, below). (Measured across 2,627 implementer calls on three
      repos: the `exercised: false` tier fires on 3.2% of results; on the
      motivating run — a fourth, separate corpus — it flagged exactly the
      defect-bearing subtasks. A low-noise, high-recall signal.) Each typed
@@ -31080,8 +31080,9 @@ Two further disciplines sit at the §12 axis:
      not the `pr_writer`'s: an LLM composer can summarize a caveat away; an
      append cannot.
   3. **Conformer challenge items, answered through a typed disposition.**
-     The implementer's disclosed risks are injected into its conformer's
-     context, and the conformer must answer each through a positional
+     The implementer's disclosed risks, after every earlier entry of the
+     subtask still open, are injected into its conformer's context, and
+     the conformer must answer each through a positional
      `risk_dispositions` field (`confirmed_defect` — the risk is real and
      outstanding, escalated by also filing an actionable
      `solution_defects` entry into the gating completeness channel;
@@ -31147,6 +31148,38 @@ Two further disciplines sit at the §12 axis:
      whose unrelated fix in the same pass co-occurs with a `mitigated`
      answer to a different risk — is bounded by the PR section rendering
      every entry, addressed or not, with its disposition visible.
+
+  **A subtask's risks outlive the pass that disclosed them.** A subtask is
+  settled more than once — a completeness re-drive inside its settle, a
+  wave-end blocked re-drive, a coverage re-drive — and each pass returns
+  its own results. An entry is retired by an act on it, never by its
+  absence from a later result: the register holds every entry the passes
+  its branch still carries disclosed. A pass adds its own entries after
+  the earlier ones, which keep their place. Every earlier entry still
+  open is handed to that pass's conformer in the same positional
+  challenge, ahead of the pass's own disclosures, and the answer it gets
+  is its disposition — so a later conformer can mitigate it through a
+  recorded repair, and one that does not leaves it open. An addressed
+  entry is kept, annotated, and not asked again. The one entry a later
+  result does answer by itself is an earlier `exercised: false` entry: it
+  is one worker's report on whether it ran the subtask's path, and the
+  same worker's next `production_evidence` report is the newer answer to
+  that question, so it replaces the older entry; a result carrying no
+  such report leaves it in place. Since its answer is that report, not a
+  disposition, an earlier one is not put to the conformer — which keeps
+  the challenge list known before the conformer runs. An entry goes with the commits of the pass
+  that disclosed it: a re-drive round that is rolled back, or that a crash
+  interrupted and the resume undoes, restores the register the round
+  started from, and a retry that deletes the subtask's branch to start
+  fresh empties it. Measured (#1395): a coverage re-drive's settle
+  rewrote the register from its own pass, which disclosed nothing, so a
+  `test_weak` contract risk the first pass disclosed and its conformer
+  `accepted` vanished — its typed gap was never settled, its contract was
+  never typed, and the PR listed no risk. Replayed over 42 recorded runs,
+  139 of 533 subtasks settled more than once, and accumulating keeps 198
+  entries the rewrite erased, 89 of them open test gaps naming verified
+  files; no entry the rewrite kept is lost, and none it left addressed
+  loses it.
 
 - **Changed lines no test executes are re-driven.** A worker's own risk
   disclosure misses the commonest gap: in Q7/G v6, 15 subtasks whose test

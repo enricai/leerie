@@ -378,10 +378,12 @@ of the 5 repos this project manages use**, returned nothing on the two repos
 whose crashes motivated it, and passed six conformance reviews — including a
 whole-tree final pass — before anyone noticed.
 
-### 5c. Answer the implementer's disclosed risks — `risk_dispositions`
+### 5c. Answer the subtask's disclosed risks — `risk_dispositions`
 
-When your context carries a `SELF_REPORTED_RISKS` block, the implementer
-disclosed specific risks about its own diff. Treat each as a challenge to
+When your context carries a `SELF_REPORTED_RISKS` block, it lists the
+specific risks disclosed about this subtask's diff: any an earlier pass
+disclosed that no recorded repair has addressed yet, then the ones this
+pass's implementer disclosed. Treat each as a challenge to
 investigate, **not** as a limitation someone already signed off on — a
 disclosed weakness is still a weakness, and "the author knew" is not a
 disposition. Answer every item, in order, via `risk_dispositions` (a

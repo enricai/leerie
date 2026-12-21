@@ -8500,12 +8500,13 @@ strings stay optional, since many required params mixed with verbose strings
 triggers anthropics/claude-code#49747's decoder corruption.
 `tests/test_production_evidence.py` pins both.
 
-`_collect_subtask_risks(impl_res, conf_res) -> list[dict]`
+`_collect_subtask_risks(impl_res, conf_res, prior=None) -> list[dict]`
 (DESIGN §9 *Self-reported risk is routed, not read*) is the pure routing
 helper beside the two checks above. It folds two typed tiers into risk
-entries `{kind, detail, where?, source, disposition?, addressed}`: tier 1 is
-`production_evidence.exercised == false` on either result (kind
-`unexercised_behavior`, detail = the `unexercisable_reason`); tier 2 is the
+entries `{kind, detail, where?, source, evidence?, disposition?,
+addressed}`: tier 1 is `production_evidence.exercised == false` on either
+result (kind `unexercised_behavior`, detail = the `unexercisable_reason`,
+`evidence: true`); tier 2 is the
 implementer's optional `self_reported_risks` array
 (`_self_reported_risks_schema()`: max 8 items, each a `$ref` to the
 implementer schema's `$defs.risk` = `_risk_item_schema()`: `{kind:
@@ -8532,8 +8533,21 @@ register. Every detail/where is normalized on ingestion by
 `_normalize_risk_text` (whitespace runs — including newlines — collapsed;
 length-capped at `_RISK_DETAIL_MAX` = 300 / `_RISK_WHERE_MAX` = 120
 characters) so a disclosure can never inject markdown structure into the
-PR section or bloat it. The conformer's positional `risk_dispositions`
-(bare strings, read from `conf_res`) answers the implementer-side entries
+PR section or bloat it. `prior` is the subtask's register before this pass (DESIGN §9 *A
+subtask's risks outlive the pass that disclosed them*): the result is
+`prior` in its order (`_kept_prior_risks`) — an `evidence` entry dropped
+when this pass's result from the same `source` carries a
+`production_evidence` dict, the newer report on it — then this pass's
+entries. The challenge list,
+`_open_risks(prior, impl_res)`, is every `prior` entry `_reasked` (not
+`addressed` and not `evidence` — an earlier `evidence` entry's answer is its
+source's next report, so the list never depends on the conformer's result)
+followed by the implementer's own entries; it is what
+`_format_self_reported_risks(risks)` renders and what the dispositions
+answer, so an earlier entry re-asked takes this pass's answer (its old
+`disposition` discarded) and an addressed one is kept as it is.
+The conformer's positional `risk_dispositions`
+(bare strings, read from `conf_res`) answers the challenge list
 in order (index i answers risk i): an entry is marked `addressed: true`
 ONLY for `"mitigated"` with the repair recorded in a structured field — a
 `fixed: true` `solution_defects` entry or a `kind: "tests"`
@@ -8563,11 +8577,15 @@ the completeness gate owns; a confirmation filed with NO actionable
 entry draws an advisory warning at settle (the §12 code check behind
 the prompt rule) — see DESIGN §9, which also names the
 unrelated-repair residual class and why per-risk linkage was rejected.
-`_settle_subtask`'s success path persists the result to
-`state.json.risk_register[sid]` with the same set / pop-on-clean shape as
-`symptom_findings`, and threads the implementer-side entries into
-`_run_conformance_phase` → `_run_conformer`, which renders them as a
-`SELF_REPORTED_RISKS` context block the conformer must answer. The register
+`_settle_subtask`'s success path persists
+`_collect_subtask_risks(res, conf_res, prior=register[sid])` (this pass's
+entries through `_verify_risk_paths` first) to
+`state.json.risk_register[sid]`, merged by pass, never replaced from one
+pass's results (popped only while it holds nothing); `fail()`'s
+fresh-subtask reset, which deletes the branch, pops it. The settle threads
+the implementer result into `_run_conformance_phase`, which builds
+`_open_risks(register[sid], impl_res)` and has `_run_conformer` render it as
+a `SELF_REPORTED_RISKS` context block the conformer must answer. The register
 is routed by type: `gap: unverified_external` with a `resource` reaches the
 PR's "Needs human verification" list through `_format_pr_end_state_section`,
 and an entry with `simulated_interleaving: true` and no such resource its
@@ -10486,9 +10504,13 @@ is undone, never integrated*): `_redrive_uncovered_subtasks` and
 `_redrive_blocked_subtasks` call `_mark_redrive_in_flight(st, sid, kind,
 pre_sha, round, status, path=None)` for each due sid —
 `redrive_in_flight[sid] = {kind: "coverage" | "blocked", pre_sha, round,
-status, charges}`,
+status, charges, risks}`,
 `pre_sha` the subtask worktree's HEAD and `status` its `subtask_status`
-before the round, `charges` the round's draw id
+before the round, `risks` a copy of its `risk_register` entries then (`[]`
+for none; `_restore_round_risks(st, sid)` puts them back wherever the
+round's commits are taken back — the coverage re-drive's rollback and
+`_undo_interrupted_redrives`; DESIGN §9 *A subtask's risks outlive the pass
+that disclosed them*), `charges` the round's draw id
 (`_round_draw_id(path, round)`, `path` the counter the round drew from:
 `_coverage_draw_path(sid)` for a coverage round, `["redrive_rounds", sid]`
 otherwise) — saved before any settle runs, and
@@ -23246,7 +23268,7 @@ command line overrides it.
 | `unreviewed_subtasks` | list[str] | subtask ids whose conformer produced no result at all (worker crash, or the 5400 s timeout), so a subtask that was never reviewed is distinguishable from one that passed. |
 | `symptom_absence` | dict[str, dict] | subtask id -> `{"falsifier": {"confirmed": bool, "samples": [...]}, "proceeded"?: str}` (`proceeded`: why the check let the run go on, written on every fix subtask at once so the check is decided once): the base-tree falsifier's outcome on a fix subtask whose implementer reported the symptom absent (`_finish_if_every_fix_absent_on_base`, written by `_falsify_satisfied_drops`; seeded from `satisfied_probe_cache[sid]["falsifier"]` when that entry's `base_sha` is the run's `base_sha`), so a resume does not sample it again (DESIGN §8 *A plan whose fixes are all already on HEAD ends as no work*). |
 | `symptom_findings` | dict[str, list[str]] | subtask id -> `check_symptom_evidence` findings, for subtasks whose plan entry declares `fixes_reported_symptom: true` (NOT those whose id begins `bugfix-`: ids are re-homed by plan merges and synthesised for verification-only work, so the prefix is not evidence a symptom exists) (DESIGN §9 *A stale finding is not a bug*). |
-| `risk_register` | dict[str, list[dict]] | subtask id -> `_collect_subtask_risks` entries after `_verify_risk_paths` (`{kind, detail, where?, source, gap, where_paths[], where_paths_unverified?, settle_by?, resource?, simulated_interleaving?, disposition?, addressed}`): every worker self-reported risk (typed `self_reported_risks`, `process_note` excluded, plus the `production_evidence.exercised == false` tier, typed `unverified_external` with its `resource` only when it names `unexercisable_resource`, else `test_missing`); entries the conformer's `risk_dispositions` cleared through a verifiable act carry `addressed: true` and the rest stay unaddressed (DESIGN §9 *Self-reported risk is routed, not read*). Set and popped on the same settle path as `symptom_findings`. Routed by `gap`: `unverified_external` with a non-empty `resource` (or `simulated_interleaving`) to the PR's "Needs human verification", grouped by that resource (an `unverified_external` entry stored with none, by an older leerie, is not rendered); `test_missing` / `test_weak` to the coverage re-drive. Also carries `integration_content_loss` entries (`_record_integration_loss`), rendered under the PR's "Integration content loss". |
+| `risk_register` | dict[str, list[dict]] | subtask id -> `_collect_subtask_risks` entries after `_verify_risk_paths` (`{kind, detail, where?, source, gap, where_paths[], where_paths_unverified?, settle_by?, resource?, simulated_interleaving?, evidence?, disposition?, addressed}`): every worker self-reported risk (typed `self_reported_risks`, `process_note` excluded, plus the `production_evidence.exercised == false` tier, typed `unverified_external` with its `resource` only when it names `unexercisable_resource`, else `test_missing`); entries the conformer's `risk_dispositions` cleared through a verifiable act carry `addressed: true` and the rest stay unaddressed (DESIGN §9 *Self-reported risk is routed, not read*). Accumulated over the subtask's passes by `_settle_subtask` (earlier entries keep their place, open ones re-answered by each later conformer, an `evidence` entry replaced by the same source's next `production_evidence` report), restored with a rolled-back or undone re-drive round (`redrive_in_flight[sid].risks`) and popped by a fresh-subtask reset (DESIGN §9 *A subtask's risks outlive the pass that disclosed them*). Routed by `gap`: `unverified_external` with a non-empty `resource` (or `simulated_interleaving`) to the PR's "Needs human verification", grouped by that resource (an `unverified_external` entry stored with none, by an older leerie, is not rendered); `test_missing` / `test_weak` to the coverage re-drive. Also carries `integration_content_loss` entries (`_record_integration_loss`), rendered under the PR's "Integration content loss". |
 | `coverage_redrive` | dict[str, dict] | per-sid coverage re-drive record (`_redrive_uncovered_subtasks`, DESIGN §9 *Changed lines no test executes are re-driven*): `{rounds[{round, share, uncovered, gaps_open, pre_sha}], drawn, last, final, uncovered, open_gaps?, rolled_back?{status, reason}}` (`drawn`: the subtask's own coverage re-drive counter, capped by `coverage_redrive_rounds`, never the shared `redrive_rounds`); `last` is the latest `_measure_subtask_coverage` record plus its `gaps`; `final` `covered` / `untested` / `rolled_back` / `unmeasured`, set once (the resume skip). |
 | `existing_behaviour` | dict | the existing tests the run changed, run in their base form on the tree that ships, and on each tree a final-conformer round reads (`_check_existing_behaviour`, DESIGN §8 *What an existing test pins on the base holds on the tree that ships*): `{tree_sha, also[], base, before, after, files[], unsupported[], changed: [{id, file, message, line}], moved_literal?{id: [{literal, kind, ci, file, message_file, key}]}, causes?{id: [cause]}, run_form?{id: "" \| why}, cause_open?{id: [qid]}, cause_unkept?{id: why}, literal_restored?[{literal, file, qid}], task_required?[{id, file, message, line, item_index, probe_test_file, quote} \| {id, file, message, line, cause[], qids[]} \| {id, file, message, line, task_quote, term, item_index?, evidence_rounds?[]}], unmeasured[], unsettled[], verdict, unmeasured_reason?, error?, classify_pending?}`. `also`: the unchanged test-case files it ran as their own base form (`_unchanged_new_failure_files`), the record's reuse key beside `tree_sha`. `classify_pending`: True from the save that follows the measurement until `_base_form_classify` and `_base_form_questions` have run on it (DESIGN §8 *The record is saved before anything consumes it*); absent otherwise. `line`: the line of the base form the runner's failure names (`_evidence_line`), None when it names none. A `task_quote` row is moved by `_task_required_broken_cases` (DESIGN §8 *Every broken pinned case is judged against the task before anything restores it*) and listed by `_pr_tracked_test_lines` as "- existing test changed because the task asks for what it contradicts: `<id>` — line <n> fails, and the task says `<task_quote>`", followed, for a row with `evidence_rounds`, by " — re-drive round(s) <r1g0, …> kept it passing and were rolled back on required item <item_index>". `task_required`: the `changed` rows, and the `unsettled` ids, whose case `_redrive_task_required_cases(delivery_redrive)` names, moved there by `_existing_behaviour_task_required(st, rec) -> bool` (after the record is stored, on a fresh measurement and on a reused one alike; true when either list lost a case), `quote` the verdict's `quotes.independent`; a moved `unsettled` id becomes `{id, file, message: "", item_index, probe_test_file, quote}`, `file` the verdict's `file` (the task's change whichever way B* would settle it, so it is neither unmeasured nor "Not verified"; DESIGN §8 *What an existing test pins on the base holds on the tree that ships*, #532); `_pr_tracked_test_lines` lists each first under its file as "- existing test changed because required item <i> contradicts it: `<id>` — the item's probe `<file>` asserts `<quote>`", and nothing counts it. `changed` makes the run `unconverged` (`_decide_outcome`); `error`, `unmeasured` or another tree is a reason of `_unmeasured_on_shipping_tree`, and so is `unsettled` (after the task-required ids left it) on the tree that ships: "<n> case(s) of the existing tests the run changed were not settled against the base in their base form on the tree that ships within the B* budget: <ids> (<k> never rerun within the budget; <k> cut short by the budget; B* budget <s>s)", `<ids>` the first 5 then "(+<m> more)" (`_budget_unsettled_why` over `verdict` and `budget_sec`; DESIGN §9 step 4, #532). |
 | `task_contradiction_verdicts` | list | one `task_contradiction_judge` verdict per broken pinned case and evidence (`_task_contradiction_verdict`): `{case, file, status: exclusive\|both_can_hold\|unsettled, line, line_text, key, model, effort, code_files, evidence_items?[], evidence_rounds?[], evidence_defects?, item_index?, same_behaviour?, mutually_exclusive?, task_quote?, term?, explanation?, failures[]?, error?}`; reused by `key` (the case, its failing line, the base, the task, the evidence of rolled-back keep-both rounds, `_task_contradiction_evidence`, and the solution defects whose fix broke the case, `_task_contradiction_defect_evidence`), one with `error` asked again |
@@ -23254,7 +23276,7 @@ command line overrides it.
 | `tracked_test_report` | dict | existing tests the run changed (`_tracked_test_report`, DESIGN §8 *Existing tests the run changed are listed in the PR*): `{files: [{file, deleted?, removed[], cases_removed[], added[], cases_added[], skips_added?, lines_removed?, lines_added?, omitted?}], files_omitted}`, stored once at `phase_finalize` (base to final tree), report-only; rendered by `_pr_tracked_test_lines` under `## Existing tests changed by this run`. Lists are source-ordered and bounded by `_TRACKED_TEST_ITEMS_MAX` / `_TRACKED_TEST_FILES_MAX`; the PR shows at most `_PR_TRACKED_TEST_SHOWN` entries and counts the rest. |
 | `settled_heads` | dict[str, str] | per-sid subtask branch tip at the moment the subtask settled `complete` (`_record_settled_head`, DESIGN §6 *Integrated means the settled commit is on the run branch*); `integrate_wave` requires it to be an ancestor of staging after the merge; reset to the round's `pre_sha` by `_undo_interrupted_redrives`. |
 | `pending_subtask_resets` | dict[str, dict] \| absent | per-sid write-ahead of a reset of the subtask's branch leerie decided (`_roll_back_round` on a subtask branch, DESIGN §6 *A reset that does not land is pending*): `{rev, where}`, saved before the reset and dropped once it has landed; one that did not land stays and the run stops; `_retake_pending_subtask_resets` takes it again on the resume, before any wave. The key goes when it empties. |
-| `redrive_in_flight` | dict[str, dict] | per-sid write-ahead marker of a re-drive round on the subtask's branch (`_mark_redrive_in_flight`, DESIGN §6 *A re-drive interrupted mid-round is undone, never integrated*): `{kind: "coverage" \| "blocked" \| "completeness", pre_sha, round, status, charges}` (`charges` the round's draw ids), saved before the round's settle and dropped, its charges closed with it, as soon as that subtask's round is decided — each sibling of a wave-end round on its own, right after its own settle returns, never at the end of the round's gather; settled by `_undo_interrupted_redrives` at the top of each execute wave, not by delivery detection; a resume rolls the branch back to `pre_sha`, restores `status` and hands the charges back once (`_undo_interrupted_redrives`). |
+| `redrive_in_flight` | dict[str, dict] | per-sid write-ahead marker of a re-drive round on the subtask's branch (`_mark_redrive_in_flight`, DESIGN §6 *A re-drive interrupted mid-round is undone, never integrated*): `{kind: "coverage" \| "blocked" \| "completeness", pre_sha, round, status, charges, risks}` (`charges` the round's draw ids, `risks` the sid's `risk_register` entries as the round started), saved before the round's settle and dropped, its charges closed with it, as soon as that subtask's round is decided — each sibling of a wave-end round on its own, right after its own settle returns, never at the end of the round's gather; settled by `_undo_interrupted_redrives` at the top of each execute wave, not by delivery detection; a resume rolls the branch back to `pre_sha`, restores `status` and `risks` and hands the charges back once (`_undo_interrupted_redrives`). |
 | `round_charges` | dict[str, dict] | the open draw of every round-charged round (`_charge_round`, DESIGN §13 *A round a crash interrupted hands its charge back, once*), by draw ids: `{cells: [{path, n}], undecided?: {path, equals}, paused?: "login" | "out_of_credits" | "rate_limit", round?: <round id the ledger tied it to>}`, one record per group, written in the draw's save and dropped by the round's verdict (`_close_round_charge`) or its refund (`_refund_round_charge`; `State.load()` refunds every record left open). |
 | `round_refunds` | dict[str, str] | draw id → when it was handed back; a draw found here when its round is interrupted again stays spent (`_refund_round_charge`). A draw handed back after an account pause (`paused`) is never recorded here. |
 | `unsettled` | dict[str, str] | the write-ahead registry of what the bring-back may publish (DESIGN §6 *Only a settled tip is brought back*; *What the bring-back may publish* above): key to the commit a pending step may take the run branch back to. Written by `_unsettle` in the save of the step's own marker or decision, dropped by `_settle` in the save of its outcome. `host_bring_back_run_branch` publishes the merge base of the tip and every value, and nothing when it cannot read it. Absent when nothing is pending. |

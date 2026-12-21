@@ -7211,11 +7211,38 @@ both repair records → not addressed); the renderer's
 work-not-in-the-PR filters (a `blocked` sid skipped; an
 `accepted_blocked` sid skipped despite its rewritten `complete`
 status; malformed status/registry values degrade instead of raising);
-and the EXECUTED settle path (`test_settle_success_path_populates_and_pops_the_register`
-drives the real `_settle_subtask` — mutation-
-probed: dropping the `impl_res` threading, the register write, or the
-pop each kills it — plus the confirmed-without-filing advisory
-warning).
+and the EXECUTED settle path (`test_settle_success_path_populates_and_keeps_the_register`
+drives the real `_settle_subtask` twice — mutation-probed: dropping the
+`impl_res` threading or the register write kills it, and so does
+rebuilding the register from the later pass alone, since that pass's
+silence must not retire the first pass's disclosure — plus the
+confirmed-without-filing advisory warning).
+
+**A subtask's risks outlive the pass that disclosed them** (DESIGN §9,
+#1395: a coverage re-drive's settle rewrote the register from its own
+pass, erasing an `accepted` `test_weak` contract risk). In
+`tests/test_risk_register.py`: a later pass's conformer is asked about
+the earlier open entry ahead of its own pass's disclosures and a
+`mitigated` answer with a recorded repair addresses it
+(`test_a_later_conformer_mitigates_an_earlier_risk`, real
+`_settle_subtask`); an addressed entry is kept and never re-asked; an
+earlier `exercised: false` entry is replaced only by its own source's
+next `production_evidence` report, never re-asked, and kept by a result
+carrying none; the real `fail()` fresh-subtask reset empties the
+register. In `tests/test_run_conformance_phase.py`: the real
+`_run_conformance_phase` builds the challenge from the register, open
+earlier entries first, addressed and evidence entries left out. In
+`tests/test_coverage_redrive.py`: the producer-side guard — the real
+`_redrive_uncovered_subtasks` over the real `_settle_subtask` keeps the
+first pass's entry through the re-drive's silent pass, settles its gap
+by its own rule and still reaches `_contract_risks`; and a rolled-back
+coverage round puts back the register it started from. In
+`tests/test_resume_interrupted_redrive.py`: the resume's undo of a
+crash-cut round restores it too. Mutation-probed, eight mutants, each
+killed: the register rebuilt per pass, the challenge built without the
+register, no restore on a coverage rollback, no restore on an undo, no
+pop on the reset, evidence entries never replaced, evidence entries
+re-asked, addressed entries re-asked.
 
 **Conformer threading**, in `tests/test_run_conformance_phase.py`:
 behavioral probes that execute both consumers — `_run_conformance_phase`
@@ -18712,7 +18739,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `check:every-worker-result-is-schema-validated-before-it-is-acted-on` | `tests/test_enforcement_checks.py::test_schema_invalid_output_is_never_returned`<br>`tests/test_enforcement_checks.py::test_schema_valid_output_is_returned_as_is` |
 | `check:the-orchestrator-does-not-trust-a-planner-to-keep-files-likely-touched` | `tests/test_filter_offtree_subtasks.py::test_every_check_reports_every_escape`<br>`tests/test_filter_offtree_subtasks.py::test_happy_path_no_drop`<br>`tests/test_filter_offtree_subtasks.py::test_inside_and_inspect_paths_are_not_hard_issues`<br>`tests/test_filter_offtree_subtasks.py::test_inspect_dir_leak_drops_subtask`<br>`tests/test_off_repo_path_every_point.py::test_every_off_repo_point_fires` |
 | `check:the-orchestrator-does-not-trust-the-reconciler-to-verify-its` | `tests/test_enforcement_checks.py::test_an_acyclic_reconciliation_is_not_respawned`<br>`tests/test_reconciler_cycle_gate.py::test_cycle_retry_loop_integration_with_stubbed_reconciler` |
-| `check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach` | `tests/test_compose_pr_body.py::test_end_state_section_renders_details_verbatim`<br>`tests/test_compose_pr_body.py::test_no_risk_section_when_register_empty`<br>`tests/test_risk_register.py::test_no_risks_means_empty_register_entry`<br>`tests/test_risk_register.py::test_settle_success_path_populates_and_pops_the_register` |
+| `check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach` | `tests/test_compose_pr_body.py::test_end_state_section_renders_details_verbatim`<br>`tests/test_compose_pr_body.py::test_no_risk_section_when_register_empty`<br>`tests/test_risk_register.py::test_no_risks_means_empty_register_entry`<br>`tests/test_risk_register.py::test_settle_success_path_populates_and_keeps_the_register` |
 | `check:the-orchestrator-does-not-trust-a-worker-s-confidence-score-at` | `tests/test_check_functions.py::TestCheckPlannerOutput::test_clean_plan`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_intra_domain_cycle`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_no_cycle_when_linear`<br>`tests/test_check_functions.py::TestCheckPlannerOutput::test_phantom_path`<br>`tests/test_enforcement_checks.py::test_a_self_score_neither_raises_nor_clears_a_structural_issue`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_a_clean_result_passes_plans_through`<br>`tests/test_phase_planning_coverage_gate.py::TestAdvisoryContract::test_findings_are_still_recorded` |
 | `check:the-orchestrator-does-not-trust-the-dep-capture-worker-to-self-select` | `tests/test_capture_deps.py::TestCaptureRepoDeps::test_never_clobber_existing_setup_packages`<br>`tests/test_capture_deps.py::TestCaptureRepoDeps::test_writes_setup_packages_on_new_repo`<br>`tests/test_capture_validation.py::test_a_hostile_capture_is_never_recorded`<br>`tests/test_capture_validation.py::test_a_recorded_capture_holds_packages_only`<br>`tests/test_capture_validation.py::test_merge_refuses_a_hostile_capture` |
 | `check:judgment-worker-isolation` | `tests/test_judgment_worker_isolation.py::TestCwdGuard::test_judgment_worker_in_the_real_checkout_is_refused`<br>`tests/test_judgment_worker_isolation.py::TestCwdGuard::test_the_same_worker_elsewhere_reaches_invoke` |
