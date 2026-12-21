@@ -30,18 +30,20 @@ Clarification:
 Output: `items`, one entry per item you were given, each with `item_index` (copied from the input),
 `verifiability` (`in_tree` or `execution`) and `reason` (one sentence saying why).
 
-Command:
+Commands:
 - Your working directory is the repository as the run has changed it. On an `execution` item whose whole content
-  is a fact that one command's success decides on this tree, set `command` to that command: a check passes ("the
-  build succeeds", "`<lint>` is clean"), or a measurement meets the level the item requires where this
-  repository's own configuration, as it stands here, checks that level (a coverage, size or time threshold).
-- Copy it character for character from the item's own words or from a file of this repository that runs or
+  is that each of one or more commands succeeds on this tree, set `commands` to those commands, one entry each: a
+  check passes ("the build succeeds", "`<lint>` is clean", "typecheck, lint and build are clean" — one entry per
+  check named), or a measurement meets the level the item requires where this repository's own configuration, as
+  it stands here, checks that level (a coverage, size or time threshold).
+- Copy each character for character from the item's own words or from a file of this repository that runs or
   documents it (a CI workflow step, a README or contributing doc, a task-runner target as the repository invokes
-  it). Never compose or reword it: the run takes it only where those exact characters appear. Set `command_dir`
-  to the repository-relative directory that file runs it from when that is not the repository root (a CI step's
-  working directory).
-- The run settles such an item by running that command on the tree judged, in the environment the repository's
-  CI declares for it and with the database its tests get; its exit code is the verdict. So leave both unset when
-  no one command's success is the item's whole content, when the item also asks for anything else, when a pass
-  would not establish the level the item names (read the configuration that sets it), and on every `in_tree`
-  item.
+  it). Never compose or reword one: the run takes it only where those exact characters appear. Set an entry's
+  `command_dir` to the repository-relative directory that file runs it from when that is not the repository root
+  (a CI step's working directory).
+- The run settles such an item by running every listed command on the tree judged, in the environment the
+  repository's CI declares for it and with the database its tests get; the item is met only when every one exits
+  0. So every part of the item must be one listed command's success. Leave `commands` unset when the item also
+  asks for anything else — "no regressions" and "existing tests still pass" among them, which no command's exit code
+  decides (the base may already fail some tests) — when a pass would not establish the level the item names (read
+  the configuration that sets it), and on every `in_tree` item.

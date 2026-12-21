@@ -78,8 +78,8 @@ def test_the_next_round_is_told_what_the_judge_found_unmet(
     assert INVENTED not in note
 
 
-def _detail(leerie, rat: dict, command: str | None = None) -> str:
-    return leerie._redrive_regression_note(2, ITEM, rat, command)["detail"]
+def _detail(leerie, rat: dict) -> str:
+    return leerie._redrive_regression_note(2, ITEM, rat)["detail"]
 
 
 HEAD = ("an earlier re-drive attempt made this required item, verified met "
@@ -124,14 +124,21 @@ def test_untouched_paths_route_names_the_changed_files(leerie):
 
 
 def test_passing_command_route_names_command_and_exit_code(leerie):
-    rat = {"commands": [{"item_index": 2, "met": False, "rc": 3},
-                        {"item_index": 0, "met": False, "rc": 9}]}
-    assert _detail(leerie, rat, "make check") == (
+    # The command that failed is the last the item ran: the ones before it
+    # passed, and none after it ran.
+    rat = {"commands": [
+        {"item_index": 2, "met": False,
+         "runs": [{"command": "make lint", "rc": 0},
+                  {"command": "make check", "rc": 3}]},
+        {"item_index": 0, "met": False,
+         "runs": [{"command": "make other", "rc": 9}]}]}
+    assert _detail(leerie, rat) == (
         HEAD + "\nOn that attempt's commit `make check` exited 3.")
 
 
 def test_a_route_that_found_nothing_for_the_item_adds_nothing(leerie):
     rat = {"judge": {"unmet": {"0": {"parts": [], "evidence": "x"}}},
            "untouched": [{"item_index": 2, "met": True, "files": []}],
-           "commands": [{"item_index": 2, "met": True, "rc": 0}]}
-    assert _detail(leerie, rat, "make check") == HEAD
+           "commands": [{"item_index": 2, "met": True,
+                         "runs": [{"command": "make check", "rc": 0}]}]}
+    assert _detail(leerie, rat) == HEAD

@@ -43,7 +43,8 @@ RUNS = 4
 
 def _quoting(command: str) -> dict:
     """A required item whose whole content quotes `command` succeeding."""
-    return {"item": f"`{command}` succeeds", "passing_command": command}
+    return {"item": f"`{command}` succeeds",
+            "passing_command": [{"command": command}]}
 
 def _commit(env, name, text):  # noqa: F811
     stg = env["staging"]
@@ -108,7 +109,7 @@ def test_a_settles_pass_is_read_by_the_item_commands_on_its_commit(
     for command in (BUILD_CMD, "python3 show.py"):
         v = _run(lr._passing_command_verdict(st, env["caps"], head,
                                              _quoting(command)))
-        assert (v["met"], v["rc"], v["source"]) == (True, 0, "ci_parity")
+        assert (v["met"], v["runs"][0]["rc"], v["runs"][0]["source"]) == (True, 0, "ci_parity")
 
 
 def test_an_item_commands_run_is_read_by_a_settle_on_its_commit(
@@ -121,7 +122,7 @@ def test_an_item_commands_run_is_read_by_a_settle_on_its_commit(
     for command in (BUILD_CMD, "python3 show.py"):
         v = _run(lr._passing_command_verdict(st, env["caps"], head,
                                              _quoting(command)))
-        assert (v["met"], v["source"]) == (True, "run")
+        assert (v["met"], v["runs"][0]["source"]) == (True, "run")
     labels = _spy_runs(env, monkeypatch)
     rec = _settle(env, [BUILD_CMD.split(), ["python3", "show.py"]])
     assert rec["verdict"] == "pass"
@@ -156,10 +157,10 @@ def test_a_failed_settle_keeps_its_green_and_its_confirmed_red(
     monkeypatch.setattr(lr, "_passing_command_run", no_run)
     v = _run(lr._passing_command_verdict(st, env["caps"], head,
                                          _quoting("python3 fail.py")))
-    assert (v["met"], v["rc"], v["source"]) == (False, 3, "ci_parity")
+    assert (v["met"], v["runs"][0]["rc"], v["runs"][0]["source"]) == (False, 3, "ci_parity")
     v = _run(lr._passing_command_verdict(st, env["caps"], head,
                                          _quoting(BUILD_CMD)))
-    assert (v["met"], v["rc"], v["source"]) == (True, 0, "ci_parity")
+    assert (v["met"], v["runs"][0]["rc"], v["runs"][0]["source"]) == (True, 0, "ci_parity")
 
 
 def _settle_runs(labels):
@@ -258,7 +259,7 @@ def test_a_kept_pass_that_rewrote_tracked_files_is_run_by_the_settle(
     head = _commit(env, "fix.py", REWRITE)
     v = _run(lr._passing_command_verdict(st, env["caps"], head,
                                          _quoting("python3 fix.py")))
-    assert (v["met"], v["source"]) == (True, "run")
+    assert (v["met"], v["runs"][0]["source"]) == (True, "run")
     key = lr._command_record_id(st, ["python3", "fix.py"], {})
     got = _results(env, head)[key]
     assert (got["passed"], got["dirty"], got["by"]) == (True, True,

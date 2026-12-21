@@ -150,8 +150,9 @@ def test_the_axis_reads_the_checks_green_result_on_the_commit(
     sha = _commit_work(env["staging"])
     v = _run(leerie._passing_command_verdict(
         st, env["caps"], sha,
-        {"item": f"`{BUILD_CMD}` succeeds", "passing_command": BUILD_CMD}))
-    assert (v["met"], v["source"]) == (True, "run")
+        {"item": f"`{BUILD_CMD}` succeeds",
+         "passing_command": [{"command": BUILD_CMD}]}))
+    assert (v["met"], v["runs"][0]["source"]) == (True, "run")
     seen = _count_runs(leerie, monkeypatch)
     res = _axes(leerie, env, INLINE_SAME, "final-pre")["build"]
     assert seen == []
@@ -478,7 +479,7 @@ def test_an_exec_check_green_is_not_the_shell_axis_green(
     v = _run(leerie._passing_command_verdict(
         st, env["caps"], sha,
         {"item": f"`{' '.join(GLOB_ARGV)}` succeeds",
-         "passing_command": "python3 build.py 'src/*.txt'"}))
+         "passing_command": [{"command": "python3 build.py 'src/*.txt'"}]}))
     assert v["met"] is True, v
     seen = _count_runs(leerie, monkeypatch)
     res = _axes(leerie, env, GLOB_CMD, "final-pre")["build"]

@@ -129,15 +129,15 @@ def test_a_command_that_exits_0_is_met_and_never_shown_to_the_judge(
         leerie, tmp_path, monkeypatch):
     st, repo, head, prompts, runs = _setup(leerie, tmp_path, monkeypatch)
     item = {"item": "`test -f src.py` passes", "span": "S1",
-            "verifiability": "tree", "passing_command": "test -f src.py"}
+            "verifiability": "tree", "passing_command": [
+                {"command": "test -f src.py"}]}
     unmet, routing = _judge(leerie, st, repo, _items(item))
     assert 0 not in unmet
     # The judge still ran for the other item, and called it unmet.
     assert unmet[1]["evidence"] == NO_RECORD
     assert prompts and not any("test -f src.py" in p for p in prompts)
-    assert routing["commands"] == [{"item_index": 0,
-                                    "command": "test -f src.py",
-                                    "met": True, "rc": 0, "source": "run"}]
+    assert routing["commands"] == [{"item_index": 0, "met": True, "runs": [
+        {"command": "test -f src.py", "rc": 0, "source": "run"}]}]
     assert runs == [["bash", "-c", "test -f src.py"]]
     assert st.data["passing_command_runs"][head]["test -f src.py"][
         "met"] is True
@@ -148,19 +148,20 @@ def test_a_command_that_fails_is_unmet_on_its_exit_code(
     st, repo, head, prompts, runs = _setup(leerie, tmp_path, monkeypatch)
     item = {"item": "`test -f missing.txt` passes", "span": "S1",
             "verifiability": "tree",
-            "passing_command": "test -f missing.txt"}
+            "passing_command": [{"command": "test -f missing.txt"}]}
     unmet, routing = _judge(leerie, st, repo, _items(item))
     assert unmet[0]["settled_by"] == "passing_command"
     assert unmet[0]["evidence"] == f"`test -f missing.txt` exits 1 on {head[:12]}"
     assert routing["commands"][0]["met"] is False
-    assert routing["commands"][0]["rc"] == 1
+    assert routing["commands"][0]["runs"][-1]["rc"] == 1
     assert not any("test -f missing.txt" in p for p in prompts)
 
 
 def test_one_run_per_commit_and_command(leerie, tmp_path, monkeypatch):
     st, repo, head, prompts, runs = _setup(leerie, tmp_path, monkeypatch)
     item = {"item": "`test -f src.py` passes", "span": "S1",
-            "verifiability": "tree", "passing_command": "test -f src.py"}
+            "verifiability": "tree", "passing_command": [
+                {"command": "test -f src.py"}]}
     _judge(leerie, st, repo, _items(item))
     unmet, routing = _judge(leerie, st, repo, _items(item))
     assert 0 not in unmet and routing["commands"][0]["met"] is True
@@ -182,13 +183,12 @@ def test_leeries_own_measurement_of_the_same_argv_is_reused(
             "typecheck": {"rc": 0, "passed": True, "timed_out": False}}}}}
     st.save()
     item = {"item": "`make typecheck` passes", "span": "S1",
-            "verifiability": "tree", "passing_command": "make typecheck"}
+            "verifiability": "tree",
+            "passing_command": [{"command": "make typecheck"}]}
     unmet, routing = _judge(leerie, st, repo, _items(item))
     assert 0 not in unmet
-    assert routing["commands"] == [{"item_index": 0,
-                                    "command": "make typecheck",
-                                    "met": True, "rc": 0,
-                                    "source": "ci_parity"}]
+    assert routing["commands"] == [{"item_index": 0, "met": True, "runs": [
+        {"command": "make typecheck", "rc": 0, "source": "ci_parity"}]}]
 
 
 def test_a_timeout_is_no_verdict_and_the_item_is_judged(
@@ -202,7 +202,8 @@ def test_a_timeout_is_no_verdict_and_the_item_is_judged(
     st, repo, head, prompts, runs = _setup(
         leerie, tmp_path, monkeypatch, contained=timed_out)
     item = {"item": "`test -f src.py` passes", "span": "S1",
-            "verifiability": "tree", "passing_command": "test -f src.py"}
+            "verifiability": "tree", "passing_command": [
+                {"command": "test -f src.py"}]}
     unmet, routing = _judge(leerie, st, repo, _items(item))
     # Never recorded as a failure: the judge decides, as before.
     assert unmet[0]["evidence"] == NO_RECORD
@@ -221,8 +222,9 @@ def test_a_command_neither_the_item_nor_the_commit_holds_is_not_run(
     repository's: its words in the item or in a file of the commit."""
     st, repo, head, prompts, runs = _setup(leerie, tmp_path, monkeypatch)
     item = {"item": "the lint passes", "span": "S1",
-            "verifiability": "tree", "passing_command": "test -f src.py"}
-    assert leerie._item_passing_command(item) == "test -f src.py"
+            "verifiability": "tree", "passing_command": [
+                {"command": "test -f src.py"}]}
+    assert leerie._item_passing_commands(item) == [("test -f src.py", ".")]
     unmet, routing = _judge(leerie, st, repo, _items(item))
     assert unmet[0]["evidence"] == NO_RECORD
     assert runs == [] and "commands" not in routing
@@ -231,28 +233,42 @@ def test_a_command_neither_the_item_nor_the_commit_holds_is_not_run(
         "commit hold the command"}
 
 
-def test_the_command_is_read_whitespace_normalised_from_the_items_words(
+def test_the_commands_are_read_whitespace_normalised_from_the_items_words(
         leerie):
     item = {"item": "x", "parts": ["`make   lint` exits 0"],
-            "passing_command": " make lint "}
-    assert leerie._item_passing_command(item) == "make lint"
-    assert leerie._item_passing_command(
-        {"item": "`make lint` passes", "passing_command": ""}) is None
+            "passing_command": [{"command": " make  lint "},
+                                {"command": "make build", "dir": "web/"}]}
+    assert leerie._item_passing_commands(item) == [("make lint", "."),
+                                                   ("make build", "web")]
+    assert leerie._item_passing_commands(
+        {"item": "`make lint` passes", "passing_command": [
+            {"command": ""}]}) == []
+    # An entry that is no command leaves the item none: a list missing one
+    # of its commands is not the item's whole content.
+    assert leerie._item_passing_commands(
+        {"item": "lint and build pass", "passing_command": [
+            {"command": "make lint"}, {"command": " "}]}) == []
+    # A state written before the list form: no commands, the item judged.
+    assert leerie._item_passing_commands(
+        {"item": "`make lint` passes", "passing_command": "make lint"}) == []
 
 
 def test_the_falsifier_is_not_asked_about_a_command_item(leerie):
     item = {"item": "`make lint` passes", "verifiability": "tree",
-            "passing_command": "make lint"}
+            "passing_command": [{"command": "make lint"}]}
     assert leerie._falsifier_item(item) is False
     # Whatever command it is typed with: code settles it (#1177).
-    assert leerie._falsifier_item({**item, "passing_command": "make x"}) is False
-    assert leerie._falsifier_item({**item, "passing_command": ""}) is True
+    assert leerie._falsifier_item(
+        {**item, "passing_command": [{"command": "make x"}]}) is False
+    assert leerie._falsifier_item(
+        {**item, "passing_command": [{"command": ""}]}) is True
     # Typed by the verifiability classifier on the tree read, never by the
     # classifier from the base.
     props = leerie.SCHEMAS["verifiability_classifier"]["properties"][
         "items"]["items"]["properties"]
-    assert (props["command"], props["command_dir"]) == (
-        {"type": "string"}, {"type": "string"})
+    assert props["commands"]["type"] == "array"
+    assert props["commands"]["items"]["required"] == ["command"]
+    assert "command" not in props and "command_dir" not in props
     assert "passing_command" not in leerie.SCHEMAS["classifier"][
         "properties"]["required_items"]["items"]["properties"]
 
@@ -260,10 +276,11 @@ def test_the_falsifier_is_not_asked_about_a_command_item(leerie):
 # --- the other passes that read the item ------------------------------------
 
 OK_ITEM = {"item": "`test -f src.py` passes", "span": "S1",
-           "verifiability": "tree", "passing_command": "test -f src.py"}
+           "verifiability": "tree", "passing_command": [
+                {"command": "test -f src.py"}]}
 BAD_ITEM = {"item": "`test -f missing.txt` passes", "span": "S1",
             "verifiability": "tree",
-            "passing_command": "test -f missing.txt"}
+            "passing_command": [{"command": "test -f missing.txt"}]}
 
 
 def test_the_ratchet_settles_prior_met_command_items_by_exit_code(
@@ -287,8 +304,11 @@ def test_the_ratchet_settles_prior_met_command_items_by_exit_code(
     rat = asyncio.run(leerie._delivery_ratchet(
         st, dict(leerie.DEFAULT_CAPS), MODELS, EFFORTS, repo, head, head,
         exec_result={"new": []}, label="t"))
-    assert rat["commands"] == [{"item_index": 0, "met": True, "rc": 0},
-                               {"item_index": 1, "met": False, "rc": 1}]
+    assert rat["commands"] == [
+        {"item_index": 0, "met": True,
+         "runs": [{"command": "test -f src.py", "rc": 0}]},
+        {"item_index": 1, "met": False,
+         "runs": [{"command": "test -f missing.txt", "rc": 1}]}]
     assert rat["regressed"] == [1]
     assert rat["unverified"] == []
     assert prompts == []
@@ -330,9 +350,11 @@ def test_a_crashed_final_judge_leaves_command_items_settled_not_unknown(
     st.data["repo_state_before_planning"] = {"head": head}
     base_items = list(st.data["required_items"])
     ok = {"item": "`test -f calc.py` passes", "span": "S5",
-          "verifiability": "tree", "passing_command": "test -f calc.py"}
+          "verifiability": "tree",
+          "passing_command": [{"command": "test -f calc.py"}]}
     bad = {"item": "`test -f missing.txt` passes", "span": "S5",
-           "verifiability": "tree", "passing_command": "test -f missing.txt"}
+           "verifiability": "tree",
+           "passing_command": [{"command": "test -f missing.txt"}]}
     st.data["required_items"] = base_items + [ok, bad]
     st.save()
     i_ok, i_bad = len(base_items), len(base_items) + 1
@@ -406,7 +428,8 @@ def test_detection_reads_the_commands_its_judge_typed_on_the_commit(
     async def type_item_commands(st_, caps_, models_, efforts_, staging,
                                  normalized):
         for i, cmd in typed.items():
-            st_.data["required_items"][i]["passing_command"] = cmd
+            st_.data["required_items"][i]["passing_command"] = [
+                {"command": cmd}]
         return head
 
     falsified: list[list[int]] = []
