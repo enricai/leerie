@@ -106,9 +106,11 @@ def test_a_change_to_the_code_it_is_about_reopens_it(
         leerie, tmp_path, monkeypatch):
     """The control: the next commit changes the finding's own line, its quote
     still there. The decision was about the old code, so the finding is
-    shown again, and the round's silence is a row (#968 holds for it)."""
+    shown again, the round's silence is asked again of the new code (#1381),
+    and the code still having it makes it a row (#968 holds for it)."""
     w, wk, m, e, standing = _world(leerie, tmp_path, monkeypatch)
     fid, _ = _decided(leerie, w, wk, m, e, resolve="no")
+    asked = len(_resolver_calls(wk))
     text = (w.staging / "src/b.ts").read_text()
     _commit(w, "src/b.ts",
             text.replace(EMPTY["quote"], EMPTY["quote"] + " // touched"),
@@ -117,10 +119,47 @@ def test_a_change_to_the_code_it_is_about_reopens_it(
     wk.reviews.append([])
     prompts: list[str] = []
     wk.rejudge = _then_silent(prompts)
+    wk.resolve = "yes"
     rec2 = _redecide(leerie, w, m, e)
     [prompt] = prompts
     assert fid in prompt
+    assert len(_resolver_calls(wk)) == asked + 3
     assert leerie.FINDING_UNANSWERED_KIND in _kinds(rec2)
+
+
+def test_1381_a_silence_decided_no_binds_the_next_silent_round(
+        leerie, tmp_path, monkeypatch):
+    """#1381: the round never answers the finding; its silence is asked of
+    the code that ships and decided `no`, so no row. A later commit leaves
+    that code as it was and the next round is silent again: the decision on
+    the silence binds it as any decision does (#1164) — the finding is not
+    shown, nothing is asked again, and no row comes back (on main each
+    silent round made a `finding_unanswered` row, re-decision after
+    re-decision)."""
+    w, wk, m, e, standing = _world(leerie, tmp_path, monkeypatch)
+    fid = _on_item(leerie, w)
+    first: list[str] = []
+    wk.rejudge = _then_silent(first)
+    wk.resolve = "no"
+    rec1 = _redecide(leerie, w, m, e)
+    assert fid in first[0]
+    assert rec1["residual_defects"] == [
+        leerie._residual_defect_row(standing)]
+    asked = len(_resolver_calls(wk))
+    assert asked == 3
+    _commit(w, "src/c.ts", "export const c = 1;\n", "later: unrelated")
+    _restamp(w)
+    wk.reviews.append([])
+    prompts: list[str] = []
+    wk.rejudge = _then_silent(prompts)
+    wk.resolve = "yes"
+    rec2 = _redecide(leerie, w, m, e)
+    assert rec2["sha"] != rec1["sha"]
+    [prompt] = prompts
+    assert fid not in prompt
+    assert len(_resolver_calls(wk)) == asked
+    assert rec2["residual_defects"] == [
+        leerie._residual_defect_row(standing)]
 
 
 def test_a_settled_yes_is_still_shown(leerie, tmp_path, monkeypatch):

@@ -39,6 +39,15 @@ def _review_run(repo: SyntheticRepo, on_new_code: bool) -> dict:
              _finding("label.py", 2, "return f'{n} crates'"))
     script["pr_reviewer"] = [{"findings": []}, {"findings": [found]}] + [
         {"findings": []}] * 6
+    # The re-decision's round leaves the finding unanswered; its silence is
+    # asked whether the code that ships has it (#1381), and the lines that
+    # commit wrote do.
+    script["intent_resolver"] = [{
+        "decision": "the code that ships still miscounts an empty crate",
+        "answer": "yes", "task_asks": "all", "base_has_it": False,
+        "status": "settled",
+        "evidence": [{"source": "task", "locator": "task",
+                      "quote": harness.TASK}]}] * 12
     return {"repo": repo, "script": script}
 
 

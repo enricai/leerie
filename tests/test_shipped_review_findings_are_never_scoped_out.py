@@ -85,6 +85,10 @@ def test_a_shipped_only_finding_on_a_met_item_is_shown_and_counted(
     F2) in the very same round."""
     w, wk, m, e = _met_world(leerie, tmp_path, monkeypatch, [dict(NEW_ON_0)])
     wk.rejudge = _shown_only
+    # The round reports the finding in its own words and leaves `prs-0`
+    # unanswered by id: the judge finds them one defect, so the reported
+    # row is its one row and the silence is asked nothing (#1381).
+    wk.same = {"prs-0": "reported-0"}
     out, reasons, new = H._finalize_tail(leerie, w, wk, m, e)
     # Its rows are asked whether they are a standing defect first
     # (DESIGN §9 *Every row a re-decision adds is asked first*).
@@ -319,6 +323,10 @@ def test_scoped_out_findings_take_no_place_from_the_shipped_reviews(
     wk.reviews.append([{**H.NEW, "item_id": "0",
                         "line_start": n + 1, "line_end": n + 1}])
     wk.rejudge = _shown_only
+    # The round reports the finding in its own words and leaves `prs-0`
+    # unanswered by id: the judge finds them one defect, so the reported
+    # row is its one row and the silence is asked nothing (#1381).
+    wk.same = {"prs-0": "reported-0"}
     out, reasons, new = H._finalize_tail(leerie, w, wk, m, e)
     # Its rows are asked whether they are a standing defect first
     # (DESIGN §9 *Every row a re-decision adds is asked first*).

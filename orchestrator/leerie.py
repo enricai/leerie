@@ -91964,9 +91964,9 @@ def _stop_for_intent_questions(st: "State") -> None:
 # residual-defect channel carries them (never conformer-reported kinds).
 SET_ASIDE_REFUSED_KIND = "set_aside_refused"
 SET_ASIDE_UNSETTLED_KIND = "set_aside_unsettled"
-# A shown finding the shipping-tree re-decision's round left unanswered: an
-# unfixed defect of the tree that ships (DESIGN §9 *What the re-decision
-# judges, and how a defect leaves it*; #968).
+# A shown finding the shipping-tree re-decision's round left unanswered that
+# the code that ships still has: an unfixed defect of that tree (DESIGN §9
+# *What the re-decision judges, and how a defect leaves it*; #968, #1381).
 FINDING_UNANSWERED_KIND = "finding_unanswered"
 
 
@@ -92232,6 +92232,12 @@ def _set_aside_question(finding: dict, entry: dict, st: "State") -> str:
             "have this defect"
             + (f", having run: \"{ran}\"" if ran else "")
             if entry.get("redrive_answer") else
+            # Silence is no claim either way: the question says so (#1381).
+            "The run's final conformance, shown this finding on that code, "
+            "neither reported it nor set it aside, and nothing it commits "
+            "ships, so its silence says nothing about whether the code has "
+            "this defect"
+            if entry.get("unanswered") else
             "The run's final fixer left the code as it is, setting this "
             "finding aside as `incorrect`, a claim that the code does not "
             "have this defect")
@@ -92267,7 +92273,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                                  restated_findings: set[str] | None = None,
                                  same_defect: dict[str, tuple[str, ...]]
                                  | None = None,
-                                 commit: str = ""
+                                 commit: str = "",
+                                 unanswered: Iterable[str] = ()
                                  ) -> list[dict]:
     """Source (b), one final-conformance round: every `set_aside` entry
     naming a shown finding on a required item is a question; one decided
@@ -92305,10 +92312,15 @@ async def _adjudicate_set_asides(st: "State", res: dict,
     same judge (#1007); there a finding in `restated_findings` (its group
     led by a reported row) is not asked either: that row is its group's one
     row whatever the answer. A row a group's question adds keeps the typed
-    anchors of the group's other members (`_fill_group_anchors`). DESIGN
-    §9, §11."""
+    anchors of the group's other members (`_fill_group_anchors`).
+
+    `unanswered`: the re-decision's findings its round left unanswered,
+    each decided as a claim about the code that ships (`incorrect`), its
+    `yes` a `FINDING_UNANSWERED_KIND` row (#968, #1381). DESIGN §9, §11."""
     still_open: list[dict] = []
-    for entry in res.get("set_aside") or []:
+    for entry in [*(res.get("set_aside") or []),
+                  *({"finding_id": fid, "reason_kind": "incorrect",
+                     "unanswered": True} for fid in unanswered)]:
         if not isinstance(entry, dict):
             continue
         fid = str(entry.get("finding_id") or "").strip()
@@ -92335,6 +92347,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
             log(f"  intent: set-aside of {fid} is the same defect as {lead} "
                 "— that reported row is its one row; not asked")
             continue
+        what = (f"{fid} not answered" if entry.get("unanswered")
+                else f"set-aside of {fid}")
         if shipping_tree:
             about = await _off_loop(_set_aside_about,
                                     st, finding, entry, commit)
@@ -92351,6 +92365,8 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                      "reason_kind_known": entry.get("reason_kind")
                      in SET_ASIDE_REASON_KINDS,
                      "quote": entry.get("quote"), "shipping_tree": True,
+                     **({"unanswered": True} if entry.get("unanswered")
+                        else {}),
                      **({"about": about, "at": commit} if about else {}),
                      **({"pinned": pinned} if pinned else {})})
                 await _settle_intent_question(st, qid, caps, models, efforts)
@@ -92366,20 +92382,29 @@ async def _adjudicate_set_asides(st: "State", res: dict,
                     res["solution_defects"] = [
                         *(res.get("solution_defects") or []), row]
                 still_open.append({"qid": qid, "finding": finding,
-                                   "row": row})
-                log(f"  intent: set-aside of {fid} unresolved — the resolver "
+                                   "row": row,
+                                   **({"unanswered": True}
+                                      if entry.get("unanswered") else {})})
+                log(f"  intent: {what} unresolved — the resolver "
                     f"left {qid} open; the operator is asked")
                 continue
             if decision != "yes":
+                if entry.get("unanswered"):
+                    log(f"  intent: {fid} not answered, and the code that "
+                        f"ships does not have it ({qid}) — no row")
                 continue
             if not restated:
                 res["solution_defects"] = [
                     *(res.get("solution_defects") or []),
                     _fill_group_anchors(
-                        _refused_set_aside_defect(st, qid, finding), anchors)]
+                        _refused_set_aside_defect(
+                            st, qid, finding,
+                            unanswered=bool(entry.get("unanswered"))),
+                        anchors)]
             st.data["intent_questions"][qid]["driven"] = True
             st.save()
-            log(f"  intent: set-aside of {fid} refused — "
+            log(f"  intent: {what}"
+                + ("" if entry.get("unanswered") else " refused") + " — "
                 f"{_set_aside_refused_why(entry)} ({qid}); it stays open"
                 + (" as the standing defect it restates" if restated
                    else ""))
@@ -92587,18 +92612,22 @@ def _fill_group_anchors(row: dict, locations: Iterable[dict]) -> dict:
 
 def _unsettled_set_aside_defect(finding: dict, entry: dict) -> dict:
     """A set-aside of the shipping-tree re-decision whose question the
-    resolver left open, as an unfixed solution defect until the operator's
+    resolver left open, or a finding its round left unanswered (`entry`
+    marked `unanswered`), as an unfixed solution defect until the operator's
     answer is applied (`_apply_shipped_set_aside_answers`; DESIGN §9 *The
     final conformance's verdict is of the tree that ships*)."""
     return {"fixed": False, "kind": SET_ASIDE_UNSETTLED_KIND,
             "where": str(finding.get("where") or ""),
             "concrete_case": f"[{finding.get('finding_id')}] "
                              f"{finding.get('text', '')}",
-            "why_ships_a_defect": "set aside as "
-                                  f"`{entry.get('reason_kind')}` on a "
-                                  "required item, and no settled verdict "
-                                  "says yet that the task does not require "
-                                  "it",
+            "why_ships_a_defect": ("not answered" if entry.get("unanswered")
+                                   else "set aside as "
+                                   f"`{entry.get('reason_kind')}`")
+                                  + " on a required item, and no settled "
+                                  "verdict says yet that "
+                                  + ("the code it is about does not have it"
+                                     if _set_aside_claims_code(entry) else
+                                     "the task does not require it"),
             **_finding_location(finding),
             **_finding_identity(finding)}
 
@@ -92624,26 +92653,14 @@ def _unanswered_findings(res: dict, findings: dict[str, dict],
                      and f["item"] in vetoed_items)]
 
 
-def _unanswered_finding_defect(finding: dict) -> dict:
-    """A shown finding the re-decision's round left unanswered, as an
-    unfixed solution defect of the tree that ships (#968)."""
-    return {"fixed": False, "kind": FINDING_UNANSWERED_KIND,
-            "where": str(finding.get("where") or ""),
-            "concrete_case": f"[{finding.get('finding_id')}] "
-                             f"{finding.get('text', '')}",
-            "why_ships_a_defect": "a verified finding of this run's change "
-                                  "on a required item, which the final "
-                                  "conformance neither reported nor set "
-                                  "aside; nothing it commits ships",
-            **_finding_location(finding),
-            **_finding_identity(finding)}
-
-
 def _refused_set_aside_defect(st: "State", qid: str,
-                              finding: dict | None = None) -> dict:
+                              finding: dict | None = None,
+                              unanswered: bool = False) -> dict:
     """A refused set-aside as an unfixed solution defect; `finding` (the
     re-decision's, the same by content as the question's) names it by its id
-    in that round."""
+    in that round. `unanswered`: the finding was left unanswered by the
+    re-decision's round and the code that ships still has it — a
+    `FINDING_UNANSWERED_KIND` row (#968, #1381)."""
     q = st.data["intent_questions"][qid]
     ctx = q.get("context") or {}
     f = finding or ctx.get("finding") or {}
@@ -92651,11 +92668,14 @@ def _refused_set_aside_defect(st: "State", qid: str,
     refused = _set_aside_refused_why(ctx)
     why = (v.get("decision") if _intent_decided_by(st, qid) == "resolver"
            else f"the user answered that {refused}")
-    return {"fixed": False, "kind": SET_ASIDE_REFUSED_KIND,
+    return {"fixed": False,
+            "kind": (FINDING_UNANSWERED_KIND if unanswered
+                     else SET_ASIDE_REFUSED_KIND),
             "where": str(f.get("where") or ""),
             "concrete_case": f"[{f.get('finding_id')}] {f.get('text', '')}",
-            "why_ships_a_defect": f"set aside, but {refused} "
-                                  f"({qid}): {why}",
+            "why_ships_a_defect": ("not answered" if unanswered
+                                   else "set aside")
+                                  + f", but {refused} ({qid}): {why}",
             **_finding_location(f),
             **_finding_identity(f)}
 
@@ -92763,7 +92783,9 @@ def _apply_shipped_set_aside_answers_to(st: "State", rec: dict) -> None:
             # A linked finding's one row is the standing defect it restates,
             # which stays (#789): linked by the round or by the judge.
             if not (o.get("restated") or o.get("same_as")):
-                d = _refused_set_aside_defect(st, qid, o.get("finding"))
+                d = _refused_set_aside_defect(
+                    st, qid, o.get("finding"),
+                    unanswered=bool(o.get("unanswered")))
                 rows.append(_residual_defect_row(d))
             st.data["intent_questions"][qid]["driven"] = True
         rec["residual_defects"] = rows
@@ -117655,7 +117677,8 @@ def _restatement_candidates(res: dict, standing: list[dict],
     (`findings`) on a required item that a `set_aside` entry names — the
     ones `_adjudicate_set_asides` may make a refused or unsettled row of —
     then of each one the round left unanswered (`_unanswered_findings`,
-    which becomes a row of its own; #968).
+    decided by whether the code that ships still has it, a row of its own
+    when it does; #968, #1381).
     Each as the content the judge is shown. Asked of one another as well as
     of the standing defects, so they are collected with none standing too
     (*Two new rows of one defect are one row*; #886).
@@ -118023,11 +118046,14 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     #789). Without a complete answer the re-decision has no verdict.
     Silence never decides a shown finding (#968): one on a required item no
     `set_aside` entry names by its id (`_unanswered_findings`), which the
-    round may have fixed only in its checkout, is an unfixed
-    `FINDING_UNANSWERED_KIND` row of the tree that ships — asked of the
+    round may have fixed only in its checkout, is decided by whether the
+    code that ships still has it (`_adjudicate_set_asides(unanswered=...)`,
+    #1381): `yes` an unfixed `FINDING_UNANSWERED_KIND` row, `no` none, open
+    an unsettled row the operator is asked — first asked of the
     `restatement_judge` as every row is, so one it names a standing defect or
-    another row for adds none, and none on an item still unmet on that tree,
-    which the outcome already vetoes. A finding a settled decision answers
+    another row for is decided with that row, and none asked on an item
+    still unmet on that tree, which the outcome already vetoes. A finding a
+    settled decision answers
     `no` on the tree that ships is never shown, so never re-asked
     (`_finding_decided`; DESIGN §9 *A decision on a finding binds every
     later round that reads the same code*; #1164).
@@ -118407,36 +118433,31 @@ async def _redecision_of(leerie_dir: Path, st: State, caps: dict,
         restated |= {c for c in judged if c in shown_findings}
         restated |= {c for c, g in groups.items()
                      if c in shown_findings and g[0] not in shown_findings}
-        async def set_asides() -> dict:
-            # It adds a refused set-aside to `res`: the step's result is
-            # `res` as it left it.
-            got = await _adjudicate_set_asides(
-                st, res, shown_findings, caps, models, efforts,
-                shipping_tree=True, vetoed_items=still_unmet or set(),
-                restated_findings=restated, same_defect=groups,
-                commit=commit)
-            return {"res": res, "opened": got}
-        sa = await _recorded_step(st, steps, f"set_asides@{commit}",
-                                  set_asides)
-        res, opened = sa["res"], sa["opened"]
-        # Silence never decides a finding (DESIGN §9 *What the re-decision
-        # judges, and how a defect leaves it*; #968): nothing this round
-        # commits ships, so a shown finding it neither reported nor set
-        # aside is still on the tree that ships — one row, unless the
-        # restatement judge found it a standing defect or another row.
+        # Silence never decides a finding, and is no answer either way
+        # (DESIGN §9 *What the re-decision judges, and how a defect leaves
+        # it*; #968, #1381): nothing this round commits ships, so a shown
+        # finding it neither reported nor set aside is decided by whether
+        # the code that ships still has it — unless the restatement judge
+        # found it a standing defect or another row, which decides it.
         unanswered = [
             fid for fid in _unanswered_findings(res, shown_findings,
                                                 still_unmet or set())
             if fid not in restated
             and _restatement_owner(fid, groups, shown_findings) == fid]
-        for fid in unanswered:
-            log(f"  final conformance (shipping tree): {fid} not answered — "
-                "an unfixed defect of the tree that ships")
-        if unanswered:
-            res["solution_defects"] = [
-                *(res.get("solution_defects") or []),
-                *(_unanswered_finding_defect(shown_findings[fid])
-                  for fid in unanswered)]
+
+        async def decisions() -> dict:
+            # It adds a refused set-aside, and an unanswered finding the
+            # code that ships still has, to `res`: the step's result is
+            # `res` as it left it.
+            got = await _adjudicate_set_asides(
+                st, res, shown_findings, caps, models, efforts,
+                shipping_tree=True, vetoed_items=still_unmet or set(),
+                restated_findings=restated, same_defect=groups,
+                commit=commit, unanswered=unanswered)
+            return {"res": res, "opened": got}
+        sa = await _recorded_step(st, steps, f"decisions@{commit}",
+                                  decisions)
+        res, opened = sa["res"], sa["opened"]
     except (WorkerError, subprocess.TimeoutExpired) as e:
         record["error"] = _brief_worker_exc(e)
     else:
