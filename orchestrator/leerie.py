@@ -98153,7 +98153,9 @@ def _redrive_passing_rollback(ge: dict, live: Iterable[dict]
     An item whose passing probe broke a pinned case keeps its own path —
     contested (`probe_conflict`), given a keep-both swing
     (`keep_both_scheduled`), or its probe withdrawn (`probe_withdrawn`) —
-    and is not one."""
+    and is not one; one whose break no verdict reads, its swing spent, is
+    none of those, and is one (DESIGN §8 *A pinned case no verdict reads is
+    no evidence either way*)."""
     after = ge.get("probes_after") or {}
     own = (set((ge.get("probe_conflict") or {}).get("items") or ())
            | set(ge.get("keep_both_scheduled") or ())
@@ -98528,10 +98530,10 @@ _REDRIVE_CONTEST_TESTS_MAX = 10
 def _redrive_break_judged(pinned: list[dict]) -> bool:
     """Whether a group's broken pinned cases are few enough for the
     contradiction judge to read (`_REDRIVE_CONTEST_TESTS_MAX`, base and
-    run-written together). Only such a break can contest a probe: one past
-    the bound is not adjudicated, so it is no evidence that the test and the
-    item conflict — it is the commit's regression, and the item is driven
-    again (DESIGN §8 *A break too wide to judge contests nothing*)."""
+    run-written together). One past the bound is not adjudicated: no
+    evidence either way, it contests nothing and withholds no keep-both
+    swing (DESIGN §8 *A pinned case no verdict reads is no evidence either
+    way*)."""
     return len(pinned) <= _REDRIVE_CONTEST_TESTS_MAX
 
 
@@ -99619,14 +99621,16 @@ async def _redrive_task_required(st: "State", caps: dict, models: dict,
     contest leave it out either way (DESIGN §8 *A case the task requires to
     change conflicts with no item*). A case no item settles ends the
     judging, but while every case judged so far has a
-    `both_can_hold` verdict the rest are judged too: the keep-both swing
-    (`_redrive_keep_both_schedule`) needs a verdict on every broken case, and
-    stopping at the first would leave a second case unjudged and the swing
-    unreachable (DESIGN §8 *A keep-both swing before a reconcilable probe is
-    contested*). Cases `_redrive_break_judged` refuses (more than
+    `both_can_hold` verdict the rest are judged too, so a later case some
+    verdict settles task-required is left out of the keep-both swing's
+    cases to keep (`_redrive_keep_both_schedule`; DESIGN §8 *A keep-both
+    swing before a reconcilable probe is contested*). Cases
+    `_redrive_break_judged` refuses (more than
     `_REDRIVE_CONTEST_TESTS_MAX`, base and run-written together) are not
-    judged. A case of a test the run wrote
-    (`form: run`) is judged against `run_probes` when given (the group's
+    judged: unadjudicated, they contest nothing and block no swing (DESIGN
+    §8 *A pinned case no verdict reads is no evidence either way*). A case
+    of a test the run wrote (`form: run`) is judged against `run_probes`
+    when given (the group's
     keep-both probes too), a base case against `probes` only; a case with
     none ends the route like a case no item settles. A run-written case is
     judged, after its probes, against each shown held-out set case the
@@ -107495,9 +107499,9 @@ def _redrive_keep_both_open(rec: dict) -> list[dict]:
     """The keep-both notes still to drive: an item one escalated keep-both
     swing has not yet finished (DESIGN §8 *A keep-both swing before a
     reconcilable probe is contested*). A probe whose made-to-pass form broke
-    only pinned cases the contradiction judge found reconcilable
-    (`both_can_hold`) gets exactly one swing on opus at effort high — the
-    fixer should be able to keep both and did not this round — before the
+    pinned cases no verdict calls irreconcilable gets exactly one swing on
+    opus at effort high — the fixer should be able to keep both and did not
+    this round — before the
     conflict rule contests it. A pair with a finished attempt
     (`keep_both_driven`) is offered no more: the normal path contests it."""
     out: list[dict] = []
@@ -107510,35 +107514,59 @@ def _redrive_keep_both_open(rec: dict) -> list[dict]:
     return out
 
 
+def _redrive_adjudicated(rec: dict, i: int, pinned: list[dict]) -> list[dict]:
+    """The verdicts that adjudicate item `i`'s probe against the broken
+    pinned cases still in question (`pinned`): those this run recorded
+    (`contradiction_verdicts`) for the item on one of those cases, less a
+    failed call (`error`), which adjudicated nothing, and less one that
+    settles its case task-required (`_contradiction_rule`), which conflicts
+    with no item (DESIGN §8 *A case the task requires to change conflicts
+    with no item*) — a verdict an earlier group recorded, which a break past
+    the judge's bound reaches without judging it again. A case with none —
+    past the bound, judging stopped before it — is unadjudicated (DESIGN §8
+    *A pinned case no verdict reads is no evidence either way*)."""
+    ids = {str(c.get("id")) for c in pinned}
+    return [v for v in rec.get("contradiction_verdicts") or []
+            if isinstance(v, dict) and v.get("item_index") == i
+            and str(v.get("case")) in ids and not v.get("error")
+            and _contradiction_rule(v) != "task_required"]
+
+
+def _redrive_contest_items(rec: dict, items: Iterable[int],
+                           pinned: list[dict]) -> list[int]:
+    """Of `items` — probe items a rolled-back group made pass, given no
+    keep-both swing this time — those whose break a verdict reads
+    (`_redrive_adjudicated`): only a verdict contests. One with none is no
+    evidence of a conflict: rolled back, driven again (DESIGN §8 *A pinned
+    case no verdict reads is no evidence either way*)."""
+    return [i for i in items if _redrive_adjudicated(rec, i, pinned)]
+
+
 def _redrive_keep_both_schedule(rec: dict, live: list[dict],
                                 probe_fixed: Iterable[int],
                                 pinned: list[dict], *, rnd: int,
                                 gi: int) -> set[int]:
     """Schedule one escalated keep-both swing for each probe item whose
-    made-to-pass probe broke only pinned cases the contradiction judge found
-    `both_can_hold` — reconcilable, so the fixer should be able to keep both
+    made-to-pass probe broke pinned cases no verdict calls irreconcilable
     (DESIGN §8 *A keep-both swing before a reconcilable probe is
-    contested*). Reads the verdicts this group's `_redrive_task_required`
-    already recorded (`contradiction_verdicts`; a `both_can_hold` is never
-    task-required, so `settled` was empty for it). Every pinned case this item
-    broke must carry a `both_can_hold` verdict for it; one that is unsettled or
-    exclusive, or one left unjudged behind `_redrive_task_required`'s
-    short-circuit (no verdict), means no clean joint target — it is not
-    scheduled, and contests normally. `pinned` is the group's cases still in
-    question: a case some verdict settled task-required, for this item or
-    another, is not one (DESIGN §8 *A case the task requires to change
-    conflicts with no item*), so a verdict another item's settling made
-    unnecessary is never missing here. A pair already given its one swing
-    (`keep_both_driven`) or already open is not scheduled again. Returns the item indices scheduled, which the contest
+    contested*): every verdict this group's `_redrive_task_required`
+    recorded for the item on a case still in question
+    (`_redrive_adjudicated`) is `both_can_hold`. A case with no verdict
+    blocks nothing — it is no evidence either way (DESIGN §8 *A pinned case
+    no verdict reads is no evidence either way*) — and the swing keeps it
+    too: `keep_pinned` is every case of `pinned` but one the item wins over.
+    `pinned` is the group's cases still in question: a case some verdict
+    settled task-required, for this item or another, is not one (DESIGN §8
+    *A case the task requires to change conflicts with no item*). A pair
+    already given its one swing (`keep_both_driven`) or already open is not
+    scheduled again. Returns the item indices scheduled, which the contest
     skips this round. The group is still rolled back: a scheduled item is
     re-offered next round as an escalated `keep_both_case` note, never kept
     with a pinned case broken."""
-    verdicts = rec.get("contradiction_verdicts") or []
     by_item = {n["item_index"]: n for n in live
                if n.get("kind") == "unmet_item"
                and isinstance(n.get("probe"), dict)
                and isinstance(n.get("item_index"), int)}
-    pinned_ids = {str(c.get("id")) for c in pinned}
     driven = rec.get("keep_both_driven") or {}
     open_keys = {n["key"] for n in rec.get("keep_both_open") or []}
     scheduled: set[int] = set()
@@ -107546,37 +107574,25 @@ def _redrive_keep_both_schedule(rec: dict, live: list[dict],
         src = by_item.get(i)
         if src is None:
             continue
-        vs = [v for v in verdicts if isinstance(v, dict)
-              and v.get("item_index") == i
-              and str(v.get("case")) in pinned_ids]
-        # EVERY pinned case the group broke must carry a both_can_hold verdict
-        # for this item. One that is unsettled or exclusive means no clean
-        # joint target: no swing, and it contests (DESIGN §8 *A keep-both
-        # swing before a reconcilable probe is contested*).
-        # `_redrive_task_required` keeps judging while every case so far is
-        # both_can_hold, so a case still in question is unjudged only behind
-        # one that is not (a case it stopped at as task-required for an
-        # earlier item is not in `pinned`);
-        # an unjudged case still blocks — testing only the verdicts that exist
-        # would schedule a swing against a case the judge never cleared.
-        judged = {str(v.get("case")) for v in vs
-                  if v.get("status") == "both_can_hold"}
-        if judged != pinned_ids:
+        if any(v.get("status") != "both_can_hold"
+               for v in _redrive_adjudicated(rec, i, pinned)):
             continue
         key = _keep_both_key(i)
         if key in driven or key in open_keys:
             continue
+        # A case the item wins over (`_contradiction_rule`) is no case
+        # to keep (DESIGN §8 *"Both can hold" does not keep a
+        # run-written case against an item*).
+        won = {str(v.get("case")) for v in rec.get("contradiction_verdicts")
+               or [] if isinstance(v, dict) and v.get("item_index") == i
+               and _contradiction_rule(v) == "task_required"}
         rec.setdefault("keep_both_open", []).append({
             "kind": "keep_both_case", "key": key, "escalation": True,
             "item_index": i, "item": src.get("item"),
             "claimed_by": list(src.get("claimed_by") or []),
             "probe": src["probe"], "evidence": src.get("evidence"),
-            # A case the item wins over (`_contradiction_rule`) is no case
-            # to keep (DESIGN §8 *"Both can hold" does not keep a
-            # run-written case against an item*).
-            "keep_pinned": sorted({str(v.get("case")) for v in vs
-                                   if _contradiction_rule(v)
-                                   != "task_required"}),
+            "keep_pinned": sorted({str(c.get("id")) for c in pinned}
+                                  - won),
             "round": rnd, "group": gi})
         scheduled.add(i)
     return scheduled
@@ -109769,9 +109785,10 @@ def _redrive_note(notes: list[dict], *, rnd: int,
         "the test file is allowed). kind=keep_both_case means a required "
         "item's probe (shown with the entry) was made to pass on an earlier "
         "attempt and doing so broke the listed `keep_pinned` case(s) of an "
-        "existing test, and a judge found both CAN hold together: this is "
-        "the escalated swing to deliver both. Make the probe pass by fixing "
-        "the item in the production code AND keep every `keep_pinned` case "
+        "existing test, and no judge found that both cannot hold together: "
+        "this is the escalated swing to deliver both. Make the probe pass by "
+        "fixing the item in the production code AND keep every `keep_pinned` "
+        "case "
         "passing exactly as its test already wrote it — an implementation "
         "that branches on the inputs each case actually supplies can satisfy "
         "both; never weaken, edit or delete the pinned test to make room, "
@@ -113016,21 +113033,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
         if v["worse"] or void:
             contested: list[dict] = []
             withdrawn: set[int] = set()
-            if pinned and not _redrive_break_judged(pinned):
-                # A break too wide for the judge to read is no
-                # evidence of a conflict: the commit's regression,
-                # rolled back with its new failures handed on, and
-                # the items driven again (DESIGN §8 *A break too
-                # wide to judge contests nothing*).
-                ge["pinned_unjudged"] = {"items": list(probe_fixed),
-                                         "cases": len(pinned)}
-                log(f"  delivery re-drive r{rnd} g{gi}: probe(s) of "
-                    f"item(s) {probe_fixed} made to pass, but the "
-                    f"change broke {len(pinned)} pinned case(s), "
-                    "more than the contradiction judge reads — a "
-                    "regression of this change, not a conflict: "
-                    "rolled back, driven again")
-            elif pinned:
+            if pinned:
                 # A probe the intent resolver found the task does
                 # not ask for is no evidence: no swing for it, no
                 # contest, and its item is re-judged without it
@@ -113051,11 +113054,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                             "without it")
                 live_fixed = [i for i in probe_fixed
                               if i not in withdrawn]
-                # A probe whose made-to-pass form broke only pinned
-                # cases a judge found reconcilable (`both_can_hold`)
-                # gets one escalated keep-both swing before it is
-                # contested (DESIGN §8 *A keep-both swing before a
-                # reconcilable probe is contested*). Only a group
+                # A probe whose made-to-pass form broke pinned cases
+                # no verdict calls irreconcilable gets one escalated
+                # keep-both swing before it is contested (DESIGN §8
+                # *A keep-both swing before a reconcilable probe is
+                # contested*, *A pinned case no verdict reads is no
+                # evidence either way*). Only a group
                 # that is rolled back schedules one or contests: a
                 # group its restored regressions keep (rule 4) is
                 # neither, its broken pinned cases handed on. The
@@ -113068,11 +113072,19 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                     _save()
                     for i in sorted(kb_sched):
                         log(f"  delivery re-drive r{rnd} g{gi}: probe "
-                            f"of item {i} broke only reconcilable "
-                            "(both_can_hold) pinned case(s) — one "
+                            f"of item {i} broke pinned case(s) no "
+                            "verdict calls irreconcilable — one "
                             "keep-both swing scheduled on opus/high, "
                             "not contested")
-                contest = [i for i in live_fixed if i not in kb_sched]
+                rest = [i for i in live_fixed if i not in kb_sched]
+                contest = _redrive_contest_items(rec, rest, open_pinned)
+                for i in rest:
+                    if i not in contest:
+                        log(f"  delivery re-drive r{rnd} g{gi}: probe "
+                            f"of item {i} broke {len(open_pinned)} "
+                            "pinned case(s) no verdict reads — no "
+                            "evidence of a conflict: rolled back, "
+                            "driven again")
                 if contest:
                     ge["probe_conflict"] = {
                         "items": contest, "tests": open_pinned}

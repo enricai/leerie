@@ -69,14 +69,31 @@ def test_second_case_is_judged_and_the_swing_is_scheduled(leerie, monkeypatch):
 
 
 def test_second_case_not_reconcilable_gets_no_swing(leerie, monkeypatch):
-    for second in ("exclusive", "unsettled"):
-        calls = _stub(leerie, monkeypatch, {
-            "a.test.ts :: one": "both_can_hold", "b.test.ts :: two": second})
-        rec: dict = {}
-        _run(leerie, rec, PINNED)
-        assert calls == ["a.test.ts :: one", "b.test.ts :: two"]
+    calls = _stub(leerie, monkeypatch, {
+        "a.test.ts :: one": "both_can_hold", "b.test.ts :: two": "unsettled"})
+    rec: dict = {}
+    _run(leerie, rec, PINNED)
+    assert calls == ["a.test.ts :: one", "b.test.ts :: two"]
+    assert leerie._redrive_keep_both_schedule(
+        rec, [_note()], [3], PINNED, rnd=5, gi=0) == set()
+
+
+def test_second_case_task_required_is_left_out_of_the_swing(leerie,
+                                                            monkeypatch):
+    """A base case judged `exclusive` is task-required (`_contradiction_rule`)
+    and conflicts with no item (DESIGN §8 *A case the task requires to
+    change conflicts with no item*): it withholds no swing and is no case to
+    keep, whether or not the caller already took it out of `pinned`."""
+    calls = _stub(leerie, monkeypatch, {
+        "a.test.ts :: one": "both_can_hold", "b.test.ts :: two": "exclusive"})
+    rec: dict = {}
+    assert set(_run(leerie, rec, PINNED)) == {"b.test.ts :: two"}
+    assert calls == ["a.test.ts :: one", "b.test.ts :: two"]
+    for pinned in (PINNED, PINNED[:1]):
+        r = {**rec, "keep_both_open": []}
         assert leerie._redrive_keep_both_schedule(
-            rec, [_note()], [3], PINNED, rnd=5, gi=0) == set()
+            r, [_note()], [3], pinned, rnd=5, gi=0) == {3}
+        assert r["keep_both_open"][0]["keep_pinned"] == ["a.test.ts :: one"]
 
 
 def test_first_case_not_reconcilable_stops_judging(leerie, monkeypatch):
