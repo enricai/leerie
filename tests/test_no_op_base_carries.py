@@ -63,6 +63,7 @@ def base(leerie, tmp_path):
          f"leerie/subtasks/{RUN_ID}/{SID}", str(worktree), run_branch)
     st = leerie.State(leerie_root, RUN_ID)
     st.data = {"task": "x", "answers": {"source_of_truth": "codebase"}}
+    st.repo_set("base_sha", _git(repo, "rev-parse", "main"))
     st.save()
     caps = dict(leerie.DEFAULT_CAPS)
     caps["failed_retries"] = 0

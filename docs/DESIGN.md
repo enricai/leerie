@@ -10682,8 +10682,9 @@ Two parts. `## Already on the base` lists each subtask dropped or settled
 because a check of the base found it already there — the record's typed
 reason is `already_satisfied` (the satisfied probe, standing against the
 falsifier), `equivalent_coverage` (its substance is on the base under
-another name) or `satisfied_on_base` (a no-op no other subtask's work
-touched) — by its title and id, with that check's evidence. A drop
+another name) or `satisfied_on_base` (a no-op none of whose files the
+run branch changed since the base, §8 *Whether the base had it is read
+from the base*) — by its title and id, with that check's evidence. A drop
 recorded on the run branch (`satisfied_by_sibling`, a settle by execution,
 a pre-spawn or mid-run probe) is not a statement about the base and is not
 listed; nor is the run-level no-work confirmation, which never reaches a
@@ -25831,10 +25832,9 @@ under it is settled the same way as one a sibling delivered:
    the criterion asks that they do not show. Code filters the locations
    mechanically (a relative path to a file on the tree, positive line
    numbers) and never reads the text. `satisfied` settles `complete`,
-   recorded as `satisfied_on_base` — or `satisfied_by_sibling`, with the
-   `satisfied_by` merges, when a sibling did change its surface: check 1
-   above is now provenance, not a gate. `cannot_verify` that leerie's own
-   passing commands answer in full settles too, as above. A gap re-drives,
+   recorded as `satisfied_on_base` or `satisfied_by_sibling` by the rule
+   below: check 1 above is now provenance, not a gate. `cannot_verify`
+   that leerie's own passing commands answer in full settles too, as above. A gap re-drives,
    with the probe's typed `gaps` (criterion id, file, lines, what is
    missing) in the note.
 3. **`cannot_verify` with no command covering it settles `unconverged` at
@@ -25843,6 +25843,28 @@ under it is settled the same way as one a sibling delivered:
    decides it; a re-driven worker reports the same tree, and nothing in
    another round changes what can be read or run. A round spent there buys
    nothing but the delay of the dependents.
+
+**Whether the base had it is read from the base.** The probe reads HEAD,
+which holds every sibling the run has integrated, so its verdict says
+the work is on the run branch, not who put it there. A settle is
+`satisfied_on_base` only when no commit on the run branch since the run's
+base (`base_sha` of the subtask's repository) changed any file the settle
+rests on: the subtask's planned files, the files the implementer's claim
+cites, and the files the probe says it read (`checked`). Then the probe's
+read of those files is a read of the base. Otherwise it is
+`satisfied_by_sibling`, and `satisfied_by` names the integration merges
+since the base that changed them. A settle that names no file rests on the
+whole tree, which is the base's only when nothing has landed since it.
+Only mechanical strings are read: paths and git's own output. *Decided
+2026-12-21 (enricai/leerie#1414):* the reason was decided from the planned
+files alone, over all history, before the probe ran. A sibling that added
+the subtask's test in another file was invisible, and the PR's `## Already
+on the base` credited the base with a test the PR itself adds; a subtask
+with no planned files was credited to the base at once. Every
+`satisfied_on_base` in the recorded runs (five) cited lines the base did
+not have: four replayed at their recorded settle HEAD are
+`satisfied_by_sibling` under this rule, and the fifth, with no history
+left, cites two files its base lacks. No `satisfied_by_sibling` changed.
 
 **A dependent of an `undecidable_no_op` runs.** Every other `unconverged`
 predecessor keeps its dependents from running, because they would be
@@ -38544,7 +38566,7 @@ prose:
 
 | `blocker_kind` | Routing |
 |---|---|
-| `nothing_to_change` | settled `complete` on evidence when its `verify` commands pass on HEAD and the satisfied-probe, shown the implementer's per-criterion evidence (files and lines), finds its criteria met there — or, when every criterion has a command and each passed, finds no gap, answering only `cannot_verify` with every criterion it could not check one a passing command exercises in full; recorded `satisfied_by_sibling` when a sibling changed its surface this run, else `satisfied_on_base` (§8 *A no-op a sibling already delivered is settled on evidence*, *A no-op the base already carries*) |
+| `nothing_to_change` | settled `complete` on evidence when its `verify` commands pass on HEAD and the satisfied-probe, shown the implementer's per-criterion evidence (files and lines), finds its criteria met there — or, when every criterion has a command and each passed, finds no gap, answering only `cannot_verify` with every criterion it could not check one a passing command exercises in full; recorded `satisfied_on_base` only when no commit since the base changed a file the settle rests on, else `satisfied_by_sibling` (§8 *A no-op a sibling already delivered is settled on evidence*, *A no-op the base already carries*) |
 | `nothing_to_change`, not settled | a failing `verify` command re-drives once with its output tail, then `unconverged` (`no_op_refuted`); a probe gap re-drives with its typed gaps; `cannot_verify` no passing command answers settles `unconverged` at once (`undecidable_no_op`), spending no round, and its dependents still run (zero commits); an environment limit settles `unconverged` (§8 *A no-op the base already carries*) |
 | `external_precondition` (+ `external_resource`, `external_resource_claim`) | the only kind that may be accepted, and only when code verifies the typed resource (below): settled `accepted_external` and listed under "Needs human verification"; a claim the check does not verify is `other`, except that the same claim unverified for an environmental reason on two blocked attempts in a row (no completed attempt between them) settles `unconverged` (`external_unverified`, below) |
 | `environment_limit` | retried in place once, then `unconverged` (the rule of §6 *At the measured ceiling, a resource kill is an environment limit*) |

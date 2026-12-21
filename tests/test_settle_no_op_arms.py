@@ -64,6 +64,15 @@ def _stubs(c, monkeypatch, *, verdict="pass", probe=None) -> list[str]:
     return ran
 
 
+def _record_base(env) -> None:
+    """The run's base, recorded at the cut as a real run does: whether the
+    base had the work is read from it (DESIGN §8 *Whether the base had it is
+    read from the base*)."""
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=env["repo"],
+                          check=True, capture_output=True, text=True)
+    env["st"].repo_set("base_sha", head.stdout.strip())
+
+
 def _efforts(c) -> dict:
     return {w: None for w in c.WORKER_TYPES}
 
@@ -106,6 +115,7 @@ def test_settle_nothing_to_change_arm(env, monkeypatch, case, commits,  # noqa: 
                                       verify, verdict, probe, refuted,
                                       status, why, ran):
     c, st, sid = env["leerie"], env["st"], env["sid"]
+    _record_base(env)
     order = _stubs(c, monkeypatch, verdict=verdict, probe=probe)
     if commits:
         _commit(env["worktree"])
@@ -157,6 +167,7 @@ ROUTE_ARMS = [
 def test_route_blocker_kind_arm(env, monkeypatch, kind, commits, verdict,  # noqa: F811
                                 probe, status, text, ran):
     c, st, sid = env["leerie"], env["st"], env["sid"]
+    _record_base(env)
     order = _stubs(c, monkeypatch, verdict=verdict, probe=probe)
     if commits:
         _commit(env["worktree"])
