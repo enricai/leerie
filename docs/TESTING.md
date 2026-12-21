@@ -7254,6 +7254,31 @@ register, no restore on a coverage rollback, no restore on an undo, no
 pop on the reset, evidence entries never replaced, evidence entries
 re-asked, addressed entries re-asked.
 
+**Every call of a committing worker hands its risks to what it committed**
+(DESIGN §9, #1408: a kept delivery re-drive round's `unverified_external`
+risk, naming the real connection it needs, was read by nothing). In
+`tests/test_every_call_hands_its_risks.py`, over the real
+`_run_delivery_redrive` (`World` of `tests/test_delivery_redrive.py`) into
+the real `_format_pr_end_state_section`: a kept round's drive disclosure is
+listed under "Needs human verification" as `**<members> (delivery re-drive
+r<r>g<g>)**`; a rolled-back round's is recorded on its group and rendered
+nowhere; a merge-check re-ask's disclosure is the group's; a kept round's
+test gap, disclosed twice in one call, is one entry, listed under "Reported
+test gaps the run could not measure"; a kept round's `exercised: false`
+report naming its resource is listed under "Needs human verification",
+and a re-ask's newer report of the path exercised removes it. Over the
+real `_settle_subtask` (`settle_env` of `tests/test_risk_register.py`): an
+I1 re-ask's disclosure reaches the conformer's result and
+`risk_register`, and so does its newer `exercised: false` report; a first
+call sent back on the same branch hands its disclosure to the call that
+completes. Eight of the nine fail on `origin/main` (the replacement test
+passes there, where nothing is recorded to replace). Mutation-probed,
+eleven mutants, each killed: the drive keeps no risks, a group re-ask
+keeps none, rolled-back groups read, no group test-gap line, a settle
+re-ask keeps none, a continuation carries none, the PR reads the register
+only, no de-duplication, a group's newer report replaces nothing, an
+emptied group list not written, a settle re-ask's report dropped.
+
 **Conformer threading**, in `tests/test_run_conformance_phase.py`:
 behavioral probes that execute both consumers — `_run_conformance_phase`
 threads the challenge text (detail values, not a key) into the

@@ -31335,7 +31335,9 @@ Two further disciplines sit at the §12 axis:
      implementer and the conformer) together with an explicit typed
      `self_reported_risks` field on the implementer result, keyed by
      subtask and accumulated over the subtask's passes (*A subtask's risks
-     outlive the pass that disclosed them*, below). (Measured across 2,627 implementer calls on three
+     outlive the pass that disclosed them*, below), and from every call of
+     a committing worker, whichever loop makes it (*Every call of a
+     committing worker hands its risks to what it committed*, below). (Measured across 2,627 implementer calls on three
      repos: the `exercised: false` tier fires on 3.2% of results; on the
      motivating run — a fourth, separate corpus — it flagged exactly the
      defect-bearing subtasks. A low-noise, high-recall signal.) Each typed
@@ -31488,6 +31490,42 @@ Two further disciplines sit at the §12 axis:
   entries the rewrite erased, 89 of them open test gaps naming verified
   files; no entry the rewrite kept is lost, and none it left addressed
   loses it.
+
+  **Every call of a committing worker hands its risks to what it
+  committed.** A risk is disclosed by a call, not by a loop: the
+  subtask's first implementer call is one of several that commit, and
+  whichever loop makes a call, its typed risks (both tiers) go to the
+  record of the work that call committed. A subtask's calls — its first,
+  every re-ask of the same worker (§8 *A worker leaves its tree clean*),
+  every continuation after a handoff or a clarification and every retry
+  in place — make one pass on one branch: each call's disclosures join
+  the next result, so the result the pass settles on carries every
+  earlier call's, its conformer challenges them and the register keeps
+  them; a retry that deletes the branch starts empty. A call's
+  `production_evidence` is, as above, the newer answer to whether the
+  path ran: a re-ask's report after the result replaces the result's,
+  and in a group a later call's report replaces the group's earlier
+  `exercised: false` entry. A delivery re-drive group's calls — its drive, every re-ask
+  whatever gate asks, and its run-test follow-up with its re-asks — commit
+  to staging, not to a subtask's branch, and have no conformer: their
+  entries go on the group's own record, paths verified in staging, each
+  once. The group's entries are the PR's exactly while the group is kept
+  (its commit still in staging's history): a group rolled back, at its
+  verdict or later for harm elsewhere, takes its entries with its commit,
+  with nothing to add or remove. They are routed by the same types as the
+  register's, listed under the group's members and the round:
+  `unverified_external` with its `resource` under "Needs human
+  verification", a simulated interleaving under its concurrency group,
+  and `test_missing` / `test_weak` under "Reported test gaps the run could
+  not measure" — no coverage measurement follows a delivery re-drive, so
+  the run measured none of them. Measured (#1408): the one kept re-drive
+  round of a run fixed a defect through a dependency's private method,
+  and its implementer disclosed `unverified_external` naming the real
+  connection it needs; nothing read it, and the PR asked for no check —
+  the merged human fix added exactly that test. Replayed over 41 recorded
+  runs, 72 of 115 delivery re-drive implementer calls and 32 of 74
+  implementer re-asks disclosed typed risks, among them 16 entries naming
+  an external resource, and none reached state.
 
 - **Changed lines no test executes are re-driven.** A worker's own risk
   disclosure misses the commonest gap: in Q7/G v6, 15 subtasks whose test

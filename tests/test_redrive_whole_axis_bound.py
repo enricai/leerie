@@ -96,7 +96,8 @@ def test_the_redrive_implementer_is_bounded(leerie, monkeypatch, tmp_path):
     out = asyncio.run(leerie._redrive_drive(
         Path("/leerie-state/runs/r1"), st, dict(leerie.DEFAULT_CAPS), {},
         Path("/leerie-state/runs/r1/worktrees/staging"), ["s1"],
-        "DELIVERY RE-DRIVE (round 1).", effort="low", label="r1g0"))
+        "DELIVERY RE-DRIVE (round 1).", ge={}, effort="low",
+        label="r1g0"))
     assert out == {"status": "complete", "summary": "s"}
     _assert_bounded(leerie, captured, root)
 
