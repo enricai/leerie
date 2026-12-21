@@ -39059,13 +39059,26 @@ fsynced like every telemetry line, and carries:
   killed it, as §9 *A kill is read from the cgroup's kill counters* decides
   for its verdict, its status kept beside it — or `error` (it never started,
   or the run stopped while it ran);
-- the tree it ran on as a measurement's memo names it — `HEAD^{tree}` of
-  its working directory — and whether that tree was dirty, both read as
-  it starts. Dirty is I1's reading (*A worker leaves its tree clean*)
+- the tree it ran on as a measurement's memo names it (`HEAD^{tree}` of
+  its working directory), the directory it ran in relative to that
+  checkout's root, and whether that tree was dirty, all read as it starts.
+  Dirty is I1's reading (*A worker leaves its tree clean*)
   without the fresh-index read, which hashes every tracked file again: a
   cost of the tree's size (measured 1.1–2.4 s on a 1,160-file checkout,
   where the rest of the reading took under 0.3 s) that a record must not
-  add to every command — the needless time it exists to count;
+  add to every command — the needless time it exists to count. Two runs
+  are the same command on the same tree when their identity, their tree
+  and that directory are the same. Where the tree is checked out is no
+  part of it: two checkouts of one tree are one tree. The directory inside
+  it is: the same argv at a checkout's root and in a package directory
+  beneath it acts on different files, and is two commands. Measured
+  (#1394): a repository with a lockfile at its root and another in a nested
+  package ran one install argv in both directories of every checkout, and
+  with the directory left out the two installs on each tree were one group,
+  29 install repeats where there were 26; the re-run reasons the records
+  give read the same key, so a root run that was cut off would also have
+  named the nested package's run a re-run of it, and left the next root
+  run, which was one, without that reason;
 - the install that tree holds — its key (*An install's output outside the
   tree is a store keyed by the install inputs*) and whether it is one a
   moved view kept, not run again or run again over its outputs (*A view
@@ -39410,7 +39423,8 @@ It carries:
 - the repository commands' time by purpose and by how they ended, and the
   redundant time: each run of a command after the first with the same
   identity (its argv without leerie's own output locations, above) on the
-  same clean tree (and, for a held-out file, the same placed content), split
+  same clean tree, in the same directory of it (and, for a held-out file,
+  the same placed content), split
   by whether the run asked for it (a recorded re-run reason) or not;
 - the test commands that gave no per-test report: each with the reason, how
   many runs it had and their time (§8 *A test run that falls back to a wider or
