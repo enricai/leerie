@@ -16880,9 +16880,13 @@ case"`. Otherwise `broken_cases = _acceptance_broken_cases(prev, results)`
 (the same keys, counted by `_redrive_broken_cases`; a set passing before
 contributes every case it now fails, and a file that failed with named
 cases before and fails as a whole after contributes its key, unless its
-entry carries `no_case_evidence`) is recorded, and a non-empty list sets
-`rollback_reason: "broke previously passing held-out case(s)"` (DESIGN §8:
-worse is counted in cases). The entry is saved, then `_undo_round` resets
+entry carries `no_case_evidence`), less what `_audit_heldout_breaks(st,
+caps, models, efforts, <the commit's _acceptance_failing_keys>, broken,
+entry["sha"], label="acceptance-r<n>")` excuses (recorded as
+`excused_breaks`; see *The break audit*), is recorded, and a non-empty list
+sets `rollback_reason: "broke previously passing held-out case(s)"` (DESIGN
+§8: worse is counted in cases). `judge_sets` is a coroutine, awaited at both
+of its calls (before and after the deferred discovery). The entry is saved, then `_undo_round` resets
 (`_roll_back_round(staging, pre_sha)`, *One restore*) and `final`/`final_sha` return to the verdict before the round. A
 reset that does not land stops the run with git's error (*What the
 bring-back may publish*). On resume, a last entry with `rollback_reason` and no `rolled_back`
@@ -16961,18 +16965,74 @@ measurement and `_run_ci_parity_final`, evaluates the sets on its commit
 (`_acceptance_sets_on(st, caps, staging, sets, head, "conformer-r<round>")`)
 and compares them with the verdict on `before_sha`: the pass's start is
 evaluated lazily, at the first committing round (label `conformer-start`);
-afterwards the start verdict is the previous kept round's commit verdict,
-or, after a rollback, the rolled-back round's start verdict. A non-empty
-`_acceptance_broken_cases(start verdict, commit verdict)` rolls the round
-back with `_roll_back_round(worker="final conformer", label="round <n>",
-reason="broke previously passing held-out case(s)",
-causes=("broke_heldout_case",), where="final conformer held-out rollback")`
-(its `rewind` entry is the write-ahead; a reset that does not land stops the
-run), appends a `final conformer round <n>: rolled back — broke
-<k> previously passing held-out case(s)` warning, and the loop goes on to
-the next round with the round's `pre` measurement reused as the next
-round's (same tree) and no feedback changed. The round consumes its place
-in `caps["conformance_rounds"]`.
+afterwards the start verdict is the previous kept round's commit verdict.
+A non-empty `_acceptance_broken_cases(start verdict, commit verdict)` is
+audited first: `_audit_heldout_breaks(st, caps, models, efforts,
+_acceptance_failing_keys(commit verdict, <its indices>), broken, head,
+label="conformer-r<round>", handed=_break_audit_leads([*<the round's shown
+findings>, *handed_defects]))`; the cases it excuses are dropped from the
+break (a `final conformer round <n>: <k> held-out case(s) its commit turned
+failing are the set's own (set audit) — not a break` warning). What is left,
+when non-empty, rolls the round back with `_roll_back_round(worker="final
+conformer", label="round <n>", reason="broke previously passing held-out
+case(s)", causes=("broke_heldout_case",), where="final conformer held-out
+rollback")` (its `rewind` entry is the write-ahead; a reset that does not
+land stops the run), appends a `final conformer round <n>: rolled back —
+broke <k> previously passing held-out case(s)` warning, and ends the pass
+(`_end_round(c_round, True)`), as the protected-path rollback does: the next
+round would have the rolled-back round's inputs.
+
+### The break audit — `_audit_heldout_breaks`
+
+DESIGN §8 *A case a round's commit turns failing is audited before it rolls
+the round back* (#1403). `_audit_heldout_breaks(st, caps, models, efforts,
+after, broken, rev, *, label, handed=None) -> list[dict]`: `after` is the
+commit's failing files (`"<index>:<file>"` → `{failing_cases, ...}`, as
+`_acceptance_failing_keys` and `_redrive_failing` give them), `broken` the
+breaks as `_redrive_broken_cases` names them (a key, or `<key>::<case>`).
+Each break is resolved to its set, file and case (a whole-file key to
+`_audit_file_case_id(file)`); a case of a set that is `_acceptance_set_broken`,
+`settled_bar`, wholly operator-accepted, or whose case `_acceptance_excused`
+names, is not audited. Per remaining set, inside one
+`_acceptance_reader_trees`: `_acceptance_audit_on_rev(..., rev, set_,
+"<label>-break-<index>", tree_note=ACCEPTANCE_AUDIT_TREE_ROUND,
+cases={(file, case)}, handed=handed)` (`_acceptance_audit_in` restricts its
+failing cases to `cases` and adds a `WHAT THE ROUND WAS HANDED` lead block
+when `handed` is given; measured from `_heldout_results_on`, else measured
+there). Fresh audits are reconciled (`_reconcile_audit_verdicts`) and
+recorded as `acceptance.break_audits[_heldout_result_key(st, set_, rev)] =
+{cases: [[file, case], ...], audit: <_AUDIT_RECORD_KEYS>}`; a record with
+the same `cases` is read instead of auditing. Returns, sorted by `break`,
+one `{break, key, set_index, file, case, defect_kind, test_quote,
+failure_quote, reason}` per break whose case is among its set's `findings`
+(`test_quote` the finding's quote text; each text capped at 1200), and logs
+them.
+`_break_audit_leads(handed) -> list[dict]`: each handed finding as `{kind,
+finding}`, `finding` its `item`/`text`/`evidence`/`where`/`concrete_case`
+joined (capped at `_AUDIT_FAILURE_MSG_MAX`). `_less_excused(after,
+excused) -> dict`: `after` without excused failures — a file excused whole,
+or left with no failing case, is gone.
+
+Callers: the final-conformer round check (above), `_run_acceptance_gate`'s
+`judge_sets` (`excused_breaks`, the excused breaks' keys, on the round
+entry), and
+`_redrive_group_verdict`: its `audited(v, step)` audits
+`v["broke_cases"] + v["held_broke_cases"]` on `sets_sha` as the
+`_redrive_step` `break_audit` (after the first `sets_verdict()`) or
+`break_audit_discovered` (after the deferred discovery), handed
+`_break_audit_leads(live)`, adds each excused `break` to
+`ge["excused_breaks"]`, appends each excused case not already claimed as a
+set objection (`{key, set_index, file, case, defect_kind, test_quote,
+failure_quote, reason}`) to `ge["set_objections"]` and, with `round` and
+`group`, to `delivery_redrive.set_objections` — so the group's
+`_redrive_rule_set_objections` rules on it and `_redrive_contested_cases`
+holds it contested until then — and takes `sets_verdict()` again; `verdict_less` passes
+`excused=ge["excused_breaks"]` to `_redrive_verdict(..., excused=)`, which
+counts every break (`broke`, `broke_cases`, `ctl_new`, the held-back
+breaks, `whole_file_broke`) over `_less_excused` of `F1`/`held_after` and
+progress (`fixed`, `fixed_cases`, the held-back fixes) over the raw ones.
+`tests/conftest.py`'s autouse `_no_break_audit` stubs it to excuse nothing
+(opt out: `@pytest.mark.real_break_audit`).
 
 ### The final pass's record — `conformance._final_pass`
 
@@ -16986,7 +17046,7 @@ read from the record on a resume. `round` is the round in flight
 what="final conformer")`), whose `sha` is the round's `before_sha` and
 whose steps are `_recorded_step`s: `pre` — `{shown, pre, pre_tree,
 ci_unmet, base_form}`, the round's `_set_aside_findings`, its start
-measurement (or the `near_rejected`/`restored_pre` it reuses), the base
+measurement (or the `near_rejected` it reuses), the base
 files it measured, its tree, merge checks and base-form notes; `worker` —
 `{sha, res, error, unclean}`, `bump_workers`, the `conformer` call (a
 `WorkerError` or timeout is `error`), `_clean_tree_gate` with its re-asks,
@@ -17006,15 +17066,15 @@ repository; `restatements` — `[res, restated, groups]`
 checks, unprefixed subjects, bash-axis warnings) are reads of the recorded
 commit and run again on a continuation. A rollback (unclean tree,
 protected path, strict clobber, broken held-out case) is recorded first as
-`round.rollback = {rev, reason, causes, where, warnings, stop, last_res,
+`round.rollback = {rev, reason, causes, where, warnings, last_res,
 clobbered}` (`warnings` the round's so far, its own included) and saved,
 then `_roll_back_round` resets; a continued round holding it takes the same
 reset again, puts back those warnings, `last_res` and clobbered files, and
-ends the same way (`stop` false: the next round reuses `pre`). Every round
+ends the pass the same way (every rollback of the pass ends it). Every round
 ends in `_end_round(c_round, stop)`: the ledger round settles
 (`_settle_round`), `carry` becomes `{warnings, last_res, settled_res,
 blt_feedback, defect_feedback, handed_defects, pre, post_taken, pre_tree,
-post_stamp, near_rejected, restored_pre, heldout_start, clobbered_files,
+post_stamp, near_rejected, heldout_start, clobbered_files,
 skipped_round, clean_red, c_round, stop}` (`clean_red`: the clean check's
 baseline is the red-tests refinement), `next` is `c_round + 1`, and `round`
 is popped, in one save. A resume starts those variables from `carry` and the

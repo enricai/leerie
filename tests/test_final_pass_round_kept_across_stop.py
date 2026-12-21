@@ -194,8 +194,10 @@ def test_a_rollback_recorded_before_a_stop_is_taken_again(env, monkeypatch):
     monkeypatch.setattr(leerie, "_roll_back_round", roll_back)
     conf = _stop_then_reload(env)
     rb = conf["_final_pass"]["round"]["rollback"]
-    assert (rb["rev"], rb["causes"], rb["stop"]) == (
-        start, ["protected_path"], True)
+    # Every rollback of the pass ends it (#1403): the record carries no
+    # `stop` choice.
+    assert (rb["rev"], rb["causes"], "stop" in rb) == (
+        start, ["protected_path"], False)
     assert _head(env) != start                   # the reset never ran
 
     _pass(env)

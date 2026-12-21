@@ -1594,6 +1594,30 @@ def _no_real_item_command_typing(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_break_audit(request, monkeypatch):
+    """Keep a round's held-out break from being audited
+    (`_audit_heldout_breaks`, `set_audit_samples` `set_auditor` calls per
+    set with a broken case; DESIGN §8 *A case a round's commit turns failing
+    is audited before it rolls the round back*): it excuses nothing, so a
+    break stands as it did before the audit.
+
+    Every test driving the final conformer, the acceptance repair rounds or
+    a delivery re-drive stubs `claude_p` for the workers its subject is
+    about, and pops one edit or counts one call per worker; the audit is no
+    part of those subjects. Opt out with `@pytest.mark.real_break_audit`
+    when the audit is the subject.
+    """
+    if request.node.get_closest_marker("real_break_audit"):
+        return
+    leerie = request.getfixturevalue("leerie")
+
+    async def _stub(*a, **k):
+        return []
+
+    monkeypatch.setattr(leerie, "_audit_heldout_breaks", _stub)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_planning_worktree(request, monkeypatch):
     """Keep `_ensure_planning_worktree` from shelling out to real git.
 

@@ -17051,13 +17051,47 @@ post-measurement never runs (axis labels `["final-pre", "final-post"]` for the
 whole pass), round 1's commit has the pass's start as its parent and its file
 reaches the gate; evaluations are exactly `conformer-start`, `conformer-r0`,
 `conformer-r1`, and the gate's `initial` is round 1's verdict taken from the
-record (no `gate-initial` evaluation). A harmless round is kept; only a
+record (no `gate-initial` evaluation) — since #1403 a standing break ends the
+pass, so the replay pins one conformer call and the gate starting from the
+restored start. A harmless round is kept; only a
 breaking round 1 goes, to round 0's commit, whose verdict is not measured again;
 no sets, or no committing round, evaluates nothing.
 `tests/test_settled_bring_back.py::test_the_final_conformer_held_out_rollback_writes_ahead`
 pins that the reset's target is on disk as `rewind` when the reset runs. Three
 of the five fail on the base commit; disabling the rollback (`if False and
 broken`) fails two.
+
+## A case a round's commit turns failing is audited before it rolls the round back (#1403)
+
+Every loop comparing a round's held-out verdict with its start's took a
+passing case the round made fail as a break, unaudited; the final conformer
+then re-ran the rolled-back round on byte-identical inputs.
+`tests/test_heldout_break_audited.py` (9 tests, `real_break_audit`) drives the
+real `_run_final_conformance`, `_run_acceptance_gate`, `_audit_heldout_breaks`,
+`_acceptance_audit_in` and `_verify_set_audit_case` on real git and real pytest
+sets, with `claude_p` answering the conformer, the repair and a `set_auditor`
+that quotes the set. Pinned by value: a round-0 break of sets 2-5 typed
+`test_bug` keeps round 0 (HEAD its commit, no `round_rollbacks`, axes
+`["final-pre", "final-post"]`, one audit per set per sample told
+`ACCEPTANCE_AUDIT_TREE_ROUND`, one finding per `break_audits` record); typed
+an implementation gap it is rolled back and the pass ends with one conformer
+call though the round left a defect; a settled-bar set is never audited; a
+second `_audit_heldout_breaks` on the same commit and cases reads its record
+and the handed leads reach the auditor's payload; an acceptance repair round's
+break is excused (`excused_breaks`, kept) or stands (rolled back) by the
+audit's verdict; `_redrive_verdict(excused=)` counts no excused break or
+control break and keeps the raw progress; a re-drive group (the
+`tests/test_delivery_redrive.py` World) whose control break the audit
+excuses is kept with `excused_breaks`, its case recorded as a set objection
+and handed to `_redrive_rule_set_objections`, and rolled back as before when
+nothing is excused. `tests/conftest.py`'s autouse
+`_no_break_audit` keeps every other loop test's break standing.
+`tests/test_final_conformer_held_out_flip.py`'s b15-1009 replay now pins one
+conformer call after a standing break. Mutations: the audit excusing nothing
+fails 5; the held-out rollback continuing the pass fails 2 here and the replay;
+`_redrive_verdict` ignoring `excused` fails its test; auditing a settled bar
+fails its test; the re-drive's verdict not passing `excused` fails the
+excused re-drive case, and so does recording no set objection.
 
 ## A test-outcome part answers no checklist entry, in the asking as in the vote (#1046)
 

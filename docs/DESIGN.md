@@ -21451,7 +21451,10 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    restore (§8 *One restore*). Worse is counted in cases, the same unit as
    progress: any set case that passed before the group and fails after it
    — a newly failing case in a file that was already failing, or any case
-   of a set file that passed before — or a control newly failing, or a
+   of a set file that passed before — once audited on the group's commit
+   (§8 *A case a round's commit turns failing is audited before it rolls
+   the round back*: a case typed the set's own is no break), or a control
+   newly failing, or a
    test newly failing, each confirmed under B\*, or a case an existing test
    pins changing from its base form. **One kind of progress pays for those:
    a restored regression.** A group that makes cases pass again in their
@@ -28371,7 +28374,8 @@ round's own start (recorded before its worker runs), whatever the test
 axis says. So is a round that made any held-out case that passed before it
 fail — in a set that was already failing or in one that passed — by the
 same per-case count as the delivery re-drive's rule 4 (*Delivery
-re-drive*). Without it a round that fixed one case of a failing set and
+re-drive*), once audited (*A case a round's commit turns failing is audited
+before it rolls the round back*). Without it a round that fixed one case of a failing set and
 broke a passing set kept its commits: the held-out verdict got strictly
 worse and the round stood. A blind change that measurably fixes nothing is speculative by
 construction. In the replayed barnacle 7cc87f9a pass 1 both repair rounds
@@ -28413,18 +28417,24 @@ delivery re-drive's rounds (*Delivery re-drive*) are. When the run has held-out 
 round that committed, once its tree is clean and its protected-path and
 clobber checks pass, has the sets evaluated on its commit and compared with
 their verdict on its start. A case failing on the commit that passed on the
-start (`_acceptance_broken_cases`, the repair round's count) rolls the round
+start (`_acceptance_broken_cases`, the repair round's count), once audited
+(*A case a round's commit turns failing is audited before it rolls the round
+back*: a case the audit types the set's own is no break), rolls the round
 back to its start through the one restore, with the reason "broke
 previously passing held-out case(s)"; the round's post-measurement and
 merge checks are not run, since they would describe a tree that no longer
-exists. The next round starts from the restored tree with the inputs the
-rolled-back round had — its measurement of that tree included, the tree
-being the same — and nothing of the evaluation, which never reaches a fixer
-(I3). A failing case is already confirmed under B\* by the evaluation itself
-(every rerun failed); passing on the start is a pass. The start's verdict
-is measured once: the pass's start is evaluated when its first round
-commits, a kept round's commit verdict is the next round's start verdict,
-and a rolled-back round's start verdict is still the next round's.
+exists. A rollback that stands ends the pass, as every other rollback of the
+pass does. The next round would start from the restored tree with the
+inputs the rolled-back round had — the same tree, its same measurement, the
+same feedback, and nothing of the evaluation, which never reaches a fixer
+(I3) — so it would be the rolled-back round again: in the run above its
+three rounds' prompts were byte-identical and each made the same change.
+What the pass leaves open (its solution defects, unmet items) goes on to the
+gate and the delivery re-drive as at any other end of the pass. A failing
+case is already confirmed under B\* by the evaluation itself (every rerun
+failed); passing on the start is a pass. The start's verdict is measured
+once: the pass's start is evaluated when its first round commits, and a
+kept round's commit verdict is the next round's start verdict.
 
 It used to be decided after the pass, from the gate: the pass recorded each
 round's start, the gate walked the rounds for the first that broke a case,
@@ -28436,7 +28446,8 @@ with their fixes to the merge checks, unmet items and solution defects they
 were handed, which the delivery re-drive then had to start again. One
 held-out evaluation on round 0's commit, about 8 minutes, would have rolled
 round 0 back before round 1 started. Checked in the round, a break costs
-only the round that made it.
+only the round that made it, and the pass it ends (a round on the same
+inputs would make it again).
 
 What it costs: one evaluation per committing round, plus one on the pass's
 start; a pass whose rounds commit nothing pays nothing. The gate's first
@@ -29538,6 +29549,58 @@ before the repair it would add a full fix and, on most fairly-failing sets
 close — measured in a TypeScript repository's saved runs, 2 of 7 gates
 with a failing set had every failing set fixed by a kept repair round with
 no trigger at all.
+
+**A case a round's commit turns failing is audited before it rolls the
+round back.** *Designed 2026-12-21 (#1403).* **Invariant: no fixing round
+is rolled back, or counted worse, for a held-out case that passed on its
+start and fails on its commit until that case has had the audit a failing
+case gets; a case the audit types the set's own is no break of the round,
+and stays a failing case of its set.** Every loop that compares a round's
+held-out verdict with its start's, case by case — the final conformer's
+rounds, the acceptance repair rounds, the delivery re-drive's groups (its
+shown and its held-back sets) — used to take every case failing on the
+commit that passed on the start as the round's break. The audit above types
+only cases failing where it reads, at the gate's measurements, so a case a
+round's change made fail was never asked whether any correct fix could pass
+it. Measured (leerie 0.113.401, one repository): all five sets stubbed a
+dependency's connection and asserted that its generic send method received
+a target id as an extra argument, which the installed dependency drops — a
+call only the stub honours. The final conformer, handed the review finding
+that quoted the dependency, routed the call through the dependency's id
+method in each of its three rounds, and each round was rolled back for the
+same three such cases; the identical change shipped an hour and about a
+hundred calls later through the delivery re-drive, with a dead fallback
+kept so that the stubs still passed. The re-drive's claim audit (*A held-out
+case a fixer says is the set's own is audited again*) reaches only a case
+the group was handed and claims; a held-back case is never shown, and a
+passing case is never handed.
+
+So the cases a round's commit broke are audited on that commit before
+anything acts on the break, by the c+ audit itself — its samples, its
+verified quotes, its one verdict per assertion across sets — reading the
+sets' recorded measurement of that commit, restricted to those cases, and
+told that each listed case passed on the round's start. It is also shown
+what the round was handed (a review finding with its verified quote, an
+unmet item and its evidence, a solution defect), as a lead the way a
+fixer's claim is: never counted, only a sample's own checked quotes count.
+A case it types the set's own (a counted finding) is excused from the
+round's break count; every other break stands as before. Excused, the case
+is not dropped, waived or accepted: it fails on the round's commit, so it
+is a failing case of its set at the gate's next measurement, where the set
+audit and rewrite above decide it with samples of their own. No audit or
+rewrite follows the delivery re-drive, so there an excused case is ruled on
+as a fixer's claim is (*A held-out case a fixer says is the set's own is
+audited again*): the audit's finding is the claim, the group's ruling on the
+tree it leaves rewrites the set once or marks it broken, and until a ruling
+decides it the case is contested — never handed to a later group as work,
+which would ask a fixer to satisfy the stub. Not audited,
+as the gate does not audit them: a case of a settled bar (a bar case that
+fails again is a regression no worker types away), of a set already broken,
+or one the operator accepted. Each audit is recorded under the set's
+content and commit with the cases asked, so a resume, or a second loop
+reading the same commit, never pays for it twice. What it costs: the
+audit's samples for each set with a broken case, only on a round that broke
+one.
 
 **The writer gets one more try when nothing fails at the own start.**
 When no defect file fails on the own start — every one that ran passed,

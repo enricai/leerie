@@ -21,6 +21,16 @@ claim is a lead to check, never evidence: read the set line and the failure
 it points at yourself, and type the case by the rules below with quotes you
 found. A claim you cannot confirm leaves the case `implementation_gap`.
 
+The tree may also be a fixing round's commit, where every listed case
+passed on the round's start and the round's change made it fail. Then the
+payload may carry WHAT THE ROUND WAS HANDED: the findings the round was
+asked to fix (a review finding with the code it quoted, a required item
+still unmet and its evidence, a solution defect). Such a finding is a lead,
+like a claim: if it shows that a case's assertion holds only through
+behaviour of a fake that the code under test cannot rely on, find that in
+the set and the code yourself and quote it. A case that fails because the
+change broke the reported behaviour is `implementation_gap`, as always.
+
 ## Verdicts
 
 For every failing case return `verdict`:
