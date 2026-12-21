@@ -83,6 +83,14 @@ judged.
   when it does not reach that place — a line no user ever sees, a test
   fixture, a format string — with a cite of the line that shows why.
   A member where the requirement is not satisfied is `unmet`.
+- An entry that reads `found unmet on an earlier tree — does it still
+  hold here?` restates a part a read of an earlier tree found unmet, with
+  the lines it cited there. Answer that part as it was found: `unmet` if
+  what it names still holds where it was found — its lines may have moved
+  or changed — citing a line that shows it; `met` with a cite of the line
+  that shows it fixed (or an `ABSENT` cite for something removed). The
+  same kind of problem somewhere else is not this part: answer it under
+  the item's own entries.
 - A member whose entry reads `lines A–B this run added` is one hunk of
   this run's diff: the item constrains the code the run adds, so each
   addition is decided on its own. Read those lines, and enough around

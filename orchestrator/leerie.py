@@ -73975,12 +73975,22 @@ def _case_base_status_at(decl: dict[int, list[str]], at: int) -> str | None:
                 if v in got and v not in _CASE_EVIDENCE)
 
 
+def _delivery_entry_owed(e: object) -> bool:
+    """Whether a verdict on its item owes checklist entry `e` an answer:
+    every entry but a `handed` one — what a re-drive group was handed
+    measures the group (`handed_met`), asked once and never re-asked, and
+    left unanswered it is not shown fixed (DESIGN §8 *Delivery re-drive*
+    rule 4)."""
+    return not (isinstance(e, dict) and e.get("handed"))
+
+
 def _checklist_unanswered(v: dict, entries: int | list[dict]) -> list[int]:
     """The entries of a verdict's item checklist that no part of `v`
     answers by `checklist_index` (DESIGN §8 *An item is judged on its
     declared parts*). `entries` is the checklist (`_delivery_checklist`)
     or its length. An `unlisted` entry — a set whose search did not
-    finish — is never answered. Typed integers only."""
+    finish — is never answered. An entry no verdict owes an answer
+    (`_delivery_entry_owed`) is never listed. Typed integers only."""
     answered = {p.get("checklist_index") for p in v.get("parts") or []
                 if isinstance(p, dict)
                 and isinstance(p.get("checklist_index"), int)
@@ -73988,7 +73998,9 @@ def _checklist_unanswered(v: dict, entries: int | list[dict]) -> list[int]:
     if isinstance(entries, int):
         return [j for j in range(entries) if j not in answered]
     return [j for j, e in enumerate(entries)
-            if j not in answered or (isinstance(e, dict) and e.get("unlisted"))]
+            if _delivery_entry_owed(e)
+            and (j not in answered
+                 or (isinstance(e, dict) and e.get("unlisted")))]
 
 
 def _delivery_verdict_check(v: dict, tree: str | Path, record: str,
@@ -74326,7 +74338,8 @@ def _delivery_reask_entries(v: dict | None, entries: list[dict] | None
     """The checklist entries a follow-up asks of an uninspected item
     (DESIGN §8 *Every item is judged before its vote counts*): every
     listed entry no part of its screened verdict `v` answers `met` or
-    `unmet` — so an entry a part answered stays answered. None — ask the
+    `unmet` and the verdict owes (`_delivery_entry_owed`) — so an entry a
+    part answered stays answered. None — ask the
     whole item — when it has no checklist, no verdict, or no such
     entry."""
     if not entries or v is None:
@@ -74337,6 +74350,7 @@ def _delivery_reask_entries(v: dict | None, entries: list[dict] | None
             and not isinstance(p.get("checklist_index"), bool)}
     asked = [e["checklist_index"] for e in entries
              if isinstance(e, dict) and not e.get("unlisted")
+             and _delivery_entry_owed(e)
              and e.get("checklist_index") not in done]
     return asked or None
 
@@ -74426,13 +74440,16 @@ def _delivery_entry_chunks(entries: list[dict], pending: Iterable[int],
     """The judge calls one item's `pending` checklist entries are asked in
     (DESIGN §8 *Every hunk the run adds is answered*): its member entries in
     checklist order, at most `k` (`d1_pack_items`) to a call — the bound on
-    what one judge prompt answers — and its declared parts with the first
-    call. An `unlisted` entry is never asked."""
+    what one judge prompt answers, a `handed` entry counted as one — and
+    its declared parts with the first call. An `unlisted` entry is never
+    asked."""
     want = set(pending)
     asked = [e for e in entries if isinstance(e, dict)
              and e.get("checklist_index") in want and not e.get("unlisted")]
-    declared = [e["checklist_index"] for e in asked if "member_of" not in e]
-    members = [e["checklist_index"] for e in asked if "member_of" in e]
+    members = [e["checklist_index"] for e in asked
+               if "member_of" in e or e.get("handed")]
+    declared = [e["checklist_index"] for e in asked
+                if e["checklist_index"] not in members]
     k = max(1, int(k))
     out = [members[n:n + k] for n in range(0, len(members), k)] or [[]]
     out[0] = declared + out[0]
@@ -76036,8 +76053,8 @@ def _delivery_norm_item(item: object) -> dict:
     return {**item, "item": text}
 
 
-def _delivery_checklist(item: dict, members: list[dict] | None = None
-                        ) -> list[dict]:
+def _delivery_checklist(item: dict, members: list[dict] | None = None,
+                        handed: list[dict] | None = None) -> list[dict]:
     """The numbered entries a verdict on `item` must answer (DESIGN §8 *An
     item is judged on its declared parts, and a set it quantifies over is
     listed before it is judged*): the item's declared `parts` less its
@@ -76051,7 +76068,11 @@ def _delivery_checklist(item: dict, members: list[dict] | None = None
     decisions (`_delivery_enumeration`, `_delivery_decide_hunk`). A group
     of members (DESIGN §8 *An item's judgment is bounded and its unit
     stable*) is one entry with `group`, its members' places, and a part
-    naming its count and its first and last place, never every place."""
+    naming its count and its first and last place, never every place.
+    Last, one `handed: true` entry per part of `handed`, the unmet parts a
+    re-drive group was handed (`_redrive_read_parts`): the read after the
+    group answers each by its number (DESIGN §8 *Delivery re-drive* rule
+    4; #1382)."""
     declared = [p for p in item.get("parts") or []
                 if isinstance(p, str) and p.strip()]
     outcome = set(_test_outcome_parts(item))
@@ -76098,6 +76119,17 @@ def _delivery_checklist(item: dict, members: list[dict] | None = None
                         "line": m.get("line") or 0,
                         **({"end": m.get("end") or 0}
                            if m.get("addition") else {}), **flags})
+    for h in handed or []:
+        cites = "; ".join(
+            f"{c.get('path')}:{c.get('line_start')}-{c.get('line_end')}: "
+            + " ".join(str(c.get("quote") or "").split())
+            for c in h.get("cites") or [] if isinstance(c, dict))
+        out.append({"checklist_index": len(out),
+                    "part": ("found unmet on an earlier tree — does it "
+                             "still hold here? "
+                             + str(h.get("requirement") or "")
+                             + (f" (cited: {cites})" if cites else "")),
+                    "handed": True})
     return out
 
 
@@ -76764,6 +76796,7 @@ async def _delivery_judge_unmet(
         item_details: dict | None = None,
         only: Iterable[int] | None = None,
         full_vote: Iterable[int] | None = None,
+        handed: dict[int, list[dict]] | None = None,
         ) -> tuple[list[dict], int, dict | None]:
     """Run the delivery_judge over the staging tree; return
     (confirmed_unmet, samples_used, contract_result).
@@ -76781,6 +76814,12 @@ async def _delivery_judge_unmet(
     an unmet vote. `item_details`, when given, is filled per judged index
     with {item_index, samples, unmet_votes, rejected, unmet_parts[]} — the
     unmet parts (verified citations only) are the falsifier's probe targets.
+    `handed` (`{item_index: [part]}`) adds the parts a re-drive group was
+    handed to each item's checklist (`_delivery_checklist`); such an item's
+    details get `handed_met`, the handed entries a strict majority of its
+    samples answer met with a verified citation
+    (`_delivery_answered_entries`) (DESIGN §8 *Delivery re-drive* rule 4;
+    #1382).
 
     Grouped (DESIGN §8 *Grouped judging at coverage item counts*): an
     item typed `verifiability: external` is never judged; an item with
@@ -76969,8 +77008,10 @@ async def _delivery_judge_unmet(
     # declared parts*): its declared parts here, the members of the sets
     # its pack's `delivery_enumerator` lists added by `_enumerate`, which
     # runs for every pack before any judge (then `_delivery_repack`).
+    handed = handed or {}
     checklists: dict[int, list[dict]] = {
-        i: _delivery_checklist(normalized[i]) for i in judge_idx}
+        i: _delivery_checklist(normalized[i], handed=handed.get(i))
+        for i in judge_idx}
     # What the judges compare the run's change against (DESIGN §8 *A reader
     # of the run's change is told where the run started*): the base its
     # "lines this run added" members are computed from.
@@ -77144,8 +77185,11 @@ async def _delivery_judge_unmet(
         # derived item is not asked: its entries already are its instances.
         # An item whose sets an earlier read of this commit kept is listed
         # from them, with no call.
-        declared = {i: checklists[i] for i in pack
-                    if checklists.get(i) and not normalized[i].get("sweep_of")}
+        # A handed part is no entry of the item's own to list a set for.
+        declared = {i: own for i in pack
+                    if (own := [e for e in checklists.get(i) or ()
+                                if not e.get("handed")])
+                    and not normalized[i].get("sweep_of")}
         if not declared:
             return
         kept = (st.data.setdefault("delivery_enumerations", {})
@@ -77175,7 +77219,8 @@ async def _delivery_judge_unmet(
                              DEFAULT_CAPS["delivery_set_members"])),
             base=run_base)
         for i, ms in members.items():
-            checklists[i] = _delivery_checklist(normalized[i], ms)
+            checklists[i] = _delivery_checklist(normalized[i], ms,
+                                                handed.get(i))
         if members:
             log(f"  delivery_enumerator ({phase_label}): "
                 + "; ".join(f"item {i}: {len(ms)} member entr"
@@ -77224,8 +77269,9 @@ async def _delivery_judge_unmet(
 
     async def _judge_pack_samples(p: int, pack: list[int]) -> list[dict]:
         with_contract = contract_ctx is not None and p == 0
+        # A handed part is an entry to answer, as a member is.
         members = sum(1 for i in pack for e in checklists.get(i) or ()
-                      if "member_of" in e)
+                      if "member_of" in e or e.get("handed"))
         user_prompt = _pack_prompt(pack, with_contract)
         # The verifier's workload scales with the item count, so a fixed
         # cap converts a thorough judge into a crashed one: with
@@ -77368,7 +77414,8 @@ async def _delivery_judge_unmet(
                            + (f"-c{c}" if len(chunks) > 1 else ""))
                     turns = min(36 + sum(1 for e in entries
                                          if e["checklist_index"] in chunk
-                                         and "member_of" in e), 90)
+                                         and ("member_of" in e
+                                              or e.get("handed"))), 90)
                     try:
                         got = _delivery_last_verdict(await _ask(
                             _pack_prompt(pack, False, {i: chunk}), turns,
@@ -77403,7 +77450,9 @@ async def _delivery_judge_unmet(
                                                       entries)
                 answered = await _off_loop(_delivery_answered_entries,
                     verdict, staging, exec_digest, cite_cache, entries)
-                left = [j for j in pending if j not in answered]
+                # A follow-up asks only what the item's verdict owes.
+                left = [j for j in pending if j not in answered
+                        and _delivery_entry_owed(by_ci.get(j))]
                 r += 1
                 if len(left) == len(pending) and size == 1:
                     break
@@ -77447,7 +77496,7 @@ async def _delivery_judge_unmet(
                         min(30 + 6 * len(chunk) + sum(
                             1 for i in chunk
                             for e in checklists.get(i) or ()
-                            if "member_of" in e and (
+                            if ("member_of" in e or e.get("handed")) and (
                                 asked[i] is None
                                 or e["checklist_index"] in asked[i])), 90),
                         set(chunk), f"{sid_base}-s{k}-r{c}")
@@ -77699,6 +77748,32 @@ async def _delivery_judge_unmet(
                     d["uninspected"] = abstained[i]
                 if i in unread:
                     d["not_inspected"] = True
+                entries = checklists.get(i) or []
+                hs = {e["checklist_index"] for e in entries
+                      if e.get("handed")}
+                if hs:
+                    # A handed part is fixed only where a majority of this
+                    # read's samples show it met, with a citation that
+                    # verifies, as every met is (rule 4; #1382).
+                    shown: dict[int, int] = {}
+                    for smp in samples:
+                        v = next((x for x in reversed(smp.get("verdicts")
+                                                      or [])
+                                  if x.get("item_index") == i), None)
+                        if v is None:
+                            continue
+                        unmet_ci = {p.get("checklist_index")
+                                    for p in v.get("parts") or []
+                                    if isinstance(p, dict)
+                                    and p.get("status") == "unmet"}
+                        for e in (await _off_loop(
+                                _delivery_answered_entries, v, staging,
+                                exec_digest, cite_cache, entries)
+                                  & hs) - unmet_ci:
+                            shown[e] = shown.get(e, 0) + 1
+                    d["handed_met"] = sorted(
+                        e for e, n in shown.items()
+                        if n >= len(samples) // 2 + 1)
                 seen_parts: set[str] = set()
                 for smp in samples:
                     v = next((x for x in reversed(smp.get("verdicts") or [])
@@ -107862,41 +107937,20 @@ def _redrive_defects_refound(rec: dict, again: Iterable[str]) -> None:
             ge["defects_judged"] = True
 
 
-def _redrive_read_cites(row: object) -> list[list[str]]:
-    """The cited lines of the unmet parts of a `delivery_gate.items` row's
-    latest read — the re-check's when it has one, else detection's judge's —
-    as `[path, quote]`, the quote whitespace-collapsed, in order, deduped;
-    `[]` for a row that is not `unmet`. No line number: a commit moves lines
-    (DESIGN §8 *Delivery re-drive* rule 4)."""
+def _redrive_read_parts(row: object) -> list[dict]:
+    """The unmet parts of a `delivery_gate.items` row's latest read — the
+    re-check's when it has one, else detection's judge's — each
+    `{requirement, kind, cites}`; `[]` for a row that is not `unmet`. What
+    a group is handed of the item, which the read after it answers part by
+    part (DESIGN §8 *Delivery re-drive* rule 4; #1382)."""
     if not isinstance(row, dict) or row.get("verdict") != "unmet":
         return []
     rr = row.get("redrive_recheck")
     src = rr if isinstance(rr, dict) else row.get("judge")
-    out: list[list[str]] = []
-    for p in (src.get("unmet_parts") or []) if isinstance(src, dict) else []:
-        for c in (p.get("cites") or []) if isinstance(p, dict) else []:
-            if not isinstance(c, dict):
-                continue
-            cite = [str(c.get("path") or ""),
-                    " ".join(str(c.get("quote") or "").split())]
-            if cite[1] and cite not in out:
-                out.append(cite)
-    return out
-
-
-def _redrive_item_refound(handed: Iterable[list[str]] | None,
-                          row: object) -> bool:
-    """Whether the read in `row` found again every part of its item a group
-    was handed (DESIGN §8 *Delivery re-drive* rule 4; #1160): the row reads
-    `unmet` and each handed cited line (`_redrive_read_cites` of the read at
-    the group's start) is cited again — the same path, one quote containing
-    the other, as two reads quote one line to different lengths. A part that
-    cited no line is found again by any unmet read. Whatever else the read
-    finds unmet is no part the group was handed."""
-    now = _redrive_read_cites(row)
-    return (isinstance(row, dict) and row.get("verdict") == "unmet"
-            and all(any(p == hp and (q in hq or hq in q) for p, q in now)
-                    for hp, hq in handed or ()))
+    return [{k: p.get(k) for k in ("requirement", "kind", "cites")}
+            for p in ((src.get("unmet_parts") or [])
+                      if isinstance(src, dict) else [])
+            if isinstance(p, dict)]
 
 
 def _redrive_unfixed_groups(rec: dict) -> list[tuple[int, int, dict]]:
@@ -107905,8 +107959,9 @@ def _redrive_unfixed_groups(rec: dict) -> list[tuple[int, int, dict]]:
     were handed (`zero_progress_deferred`; #784), of the items they were
     handed on a reading (`zero_progress_deferred_items`; #1104), or both —
     once every such judgment found again every part they were handed
-    (`defects_refound` by key, `items_refound` by cited line,
-    `_redrive_item_refound`; #1160): such a group fixed no case, no defect
+    (`defects_refound` by key, `items_refound` by the read's answer to each
+    handed part's checklist entry; #1160, #1382): such a group fixed no
+    case, no defect
     and no part of an item, so it fixed nothing it could be measured on
     (DESIGN §8 *Delivery re-drive* rule 4). A group any of whose judgments
     has not been made is not one: no verdict decides nothing."""
@@ -110438,7 +110493,8 @@ def _falsifier_withdrawn(row: object) -> bool:
 
 async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                                  models: dict, efforts: dict,
-                                 staging: Path, indices: list[int]
+                                 staging: Path, indices: list[int],
+                                 handed: dict[int, list[dict]] | None = None
                                  ) -> dict[int, dict]:
     """item_index -> `{unmet, by[], evidence}` on staging's HEAD: judge-,
     untouched-paths- and passing-command-unmet items re-judged
@@ -110449,7 +110505,12 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
     the items it never answered are crashed (DESIGN §13). An item whose
     falsifier probe was withdrawn (`_falsifier_withdrawn`) is read without
     it: its other sources, or the judge when the probe was its only one
-    (DESIGN §8 *A probe the task does not ask for is withdrawn*)."""
+    (DESIGN §8 *A probe the task does not ask for is withdrawn*).
+    `handed` (`{item_index: [part]}`, the parts a re-drive group was
+    handed), when given, is asked of the judge as checklist entries, and
+    each judged item's result gets `handed_refound`: it reads unmet and no
+    handed entry is in its `handed_met` (DESIGN §8 *Delivery re-drive*
+    rule 4; #1382)."""
     items = st.data.get("required_items") or []
     gate = st.data.get("delivery_gate") or {}
     prior = {u.get("item_index"): u for u in (gate.get("unmet_final") or [])
@@ -110512,7 +110573,7 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                         exec_digest=record, typed_evidence=evidence,
                         only=judge_idx, routing=routing,
                         full_vote=_judge_majority_items(prior.values()),
-                        item_details=details)
+                        item_details=details, handed=handed)
                 except DeliveryJudgeBudgetExceeded as e:
                     if e.partial is None:
                         raise
@@ -110551,6 +110612,9 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                 if u is not None:
                     out[i]["evidence_by"] = {
                         out[i]["by"][0]: out[i]["evidence"][:1200]}
+                if handed is not None:
+                    out[i]["handed_refound"] = u is not None and not (
+                        (details.get(i) or {}).get("handed_met"))
                 if isinstance(details.get(i), dict):
                     out[i]["unmet_parts"] = list(
                         details[i].get("unmet_parts") or [])
@@ -115141,19 +115205,22 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     async def judge_items(ge_: dict) -> list[tuple[dict, dict]]:
         # The items a group was handed on a reading are read by the judge on
         # its own commit, right after it, before any group builds on it
-        # (DESIGN §8 *Delivery re-drive* rule 4; #1104). A read that crashed
-        # or reads `unknown` decides nothing. The read is the round's own
-        # (reused on this commit), so what it confirms is tried against the
-        # kept groups here as the round's re-read would (*An item already
-        # unmet is tried too*): the culprits are returned.
+        # (DESIGN §8 *Delivery re-drive* rule 4; #1104), handed the parts
+        # the group was handed to answer by number (#1382) — so drawn
+        # here, never a kept read of the commit, which never saw them. A
+        # read that crashed or reads `unknown` decides nothing. The read is
+        # the round's own, so what it confirms is tried against the kept
+        # groups here as the round's re-read would (*An item already unmet
+        # is tried too*): the culprits are returned.
         now_ep = await _whole_change_head(st, staging)
         idx = list(ge_.get("zero_progress_deferred_items") or [])
         if not now_ep or not idx:
             return []
         met_before = _redrive_met_items(st)
+        parts = ge_.get("handed_parts") or {}
         ver = await _redrive_recheck_items(
-            leerie_dir, st, caps, models, efforts, staging,
-            _reuse_item_reads(st, now_ep, idx))
+            leerie_dir, st, caps, models, efforts, staging, idx,
+            handed={i: parts[str(i)] for i in idx if parts.get(str(i))})
         await _off_loop(_redrive_apply_read, st, ver, now_ep,
                         await _shipped_trees_of(st, staging, now_ep))
         rows = {r.get("item_index"): r for r in (
@@ -115164,11 +115231,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         if all(got[i] in ("met", "unmet") and str(i) not in unv
                for i in idx):
             ge_["items_judged"] = True
-            # Measured against the parts it was handed, never the whole
-            # item: what else the read finds unmet was not handed (#1160).
-            handed = ge_.get("handed_cites") or {}
-            refound = [i for i in idx if _redrive_item_refound(
-                handed.get(str(i)), rows.get(i))]
+            # Measured against the parts it was handed, each by the read's
+            # answer to it, never the whole item: what else the read finds
+            # unmet was not handed (#1160), and what it no longer cites is
+            # not thereby fixed (#1382).
+            refound = [i for i in idx
+                       if (ver.get(i) or {}).get("handed_refound")]
             if refound:
                 ge_["items_refound"] = refound
         _save()
@@ -115443,18 +115511,18 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 handed_probes = _redrive_handed_probe_keys(live)
                 if handed_probes:
                     ge["handed_probes"] = handed_probes
-                # The cited lines of the item parts it is handed on a
-                # reading, read at its start: what the judge's read after it
-                # measures it against (DESIGN §8 rule 4; #1160).
+                # The item parts it is handed on a reading, read at its
+                # start: what the judge's read after it answers part by
+                # part (DESIGN §8 rule 4; #1160, #1382).
                 gate_rows = {r.get("item_index"): r for r in (
                     st.data.get("delivery_gate") or {}).get("items") or []
                     if isinstance(r, dict)}
-                handed_cites = {
-                    str(n["item_index"]): _redrive_read_cites(
+                handed_parts = {
+                    str(n["item_index"]): _redrive_read_parts(
                         gate_rows.get(n["item_index"]))
                     for n in live if _redrive_answer_keys(n)}
-                if handed_cites:
-                    ge["handed_cites"] = handed_cites
+                if handed_parts:
+                    ge["handed_parts"] = handed_parts
                 # Its defects' keep items likewise: a later flip of one of
                 # their probes by its commit is a defect-against-probe trade
                 # (DESIGN §8 rule 1; #1034).

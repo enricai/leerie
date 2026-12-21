@@ -21571,23 +21571,57 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    after it on its own commit (and tried against the groups before it as
    the round's own re-read is, *An item already unmet is tried too*).
    *What a group was handed is measured part by part, never as the whole
-   item or the whole judgment.* A group that fixed no case fixed nothing
-   only when the read after it finds again every part it was handed: a
-   solution defect when the judgment reports its key again, and an item's
-   unmet part when the re-read cites the line it cited again — the same
-   path, one quote containing the other, as two reads quote the same line
-   to different lengths and a commit moves line numbers. An item part that
-   cited no line is found again by any unmet read of the item: with
-   nothing located, the verdict is the only evidence. The parts are those
-   of the item's read at the group's start, recorded then. Any handed part
-   not found again is progress, and the group keeps its commit, whatever
-   else the read finds unmet: an item that names a class of work ("remove
-   every unused X") is nearly always unmet on some other instance on a
-   fresh read, and a group measured against the whole item fixed every
-   part it was handed and was rolled back anyway, round after round
-   (#1160: four consecutive groups of one run, the last of which removed
-   every cited line it was handed). A read that crashed or reads `unknown`
-   decides nothing, and such a group, or one whose read a resume skipped,
+   item or the whole judgment, and each part by the answer the check that
+   found it gives about that part.* A group that fixed no case fixed
+   nothing only when the read after it finds again every part it was
+   handed: a solution defect when the judgment reports its key again, and
+   an item's unmet part when the delivery judge's read on the group's
+   commit does not show it fixed. The parts are those of the item's read
+   at the group's start, recorded then, and the read after the group is
+   handed them as numbered entries of the item's checklist, beside its
+   declared ones, so it answers each by its number — as the judgment
+   answers a defect by its key. A handed part is fixed only when a strict
+   majority of the read's samples answer its entry met with a citation
+   that verifies, the bar every met meets (*An item is judged on its
+   declared parts*). A part the read leaves unanswered is not shown fixed:
+   on a long checklist a judge answers some entries and leaves others, and
+   a fix is progress only where a read shows it. Nor is a handed entry
+   one the item's verdict must answer: it measures the group, not the
+   item. It is asked once and never asked again; left unanswered, it
+   neither leaves the item uninspected (no re-ask, no follow-up round of
+   an item asked entry by entry, no `unknown`) nor turns away a met on
+   the item's own entries, so the item reads exactly as it would with
+   nothing handed; answered `unmet`, it is an unmet part of the item like
+   any other, which it is.
+   A handed entry that made the item uninspected turned a read that left
+   it alone into `unknown`, which decides nothing, so the group stayed
+   unjudged and the item was re-read and re-asked until it shipped
+   `unknown` (#1398's scenario `unlanded_rollback`: 20 judge calls where
+   9 decided it, the item `unknown` where it reads met). Such an entry is
+   never carried from an earlier read, and the read is drawn on the group's
+   commit, never reused from another. An item handed with no part recorded
+   is found again when the item reads `unmet`: the verdict is the only
+   answer there is. Any handed part not found again is progress, and the
+   group keeps its commit, whatever else the read finds unmet: an item
+   that names a class of work ("remove every unused X") is nearly always
+   unmet on some other instance on a fresh read, and a group measured
+   against the whole item fixed every part it was handed and was rolled
+   back anyway, round after round (#1160: four consecutive groups of one
+   run, the last of which removed every cited line it was handed).
+   Whether the fresh read happens to cite the handed lines again is no
+   measurement either: a read samples, and on such an item two reads of
+   one tree cite different instances. Measured (#1382, a paused run of one
+   repository): two consecutive groups were handed an item's 28 and 32
+   cited lines; neither commit touched a file those lines are in, every
+   handed line still read the same after it, and each fixer answered that
+   what it was handed was fixed before it started. The read after each
+   cited other lines, so each group was kept and charged as progress, and
+   its members' rounds ran out with the item unmet. Replayed on the second
+   group's commit, the read answered unmet every handed part it answered
+   and left the rest unanswered: not fixed. On the commit of the group
+   before them, which had changed some of the lines it was handed, every
+   sample showed one handed part met: fixed, and that group keeps its
+   commit. A read that crashed or reads `unknown` decides nothing, and such a group, or one whose read a resume skipped,
    is read again at the pass's end on the tree the pass leaves, as an
    unjudged defect group is judged there.
    Before #1104 a group handed only such items had nothing measured and
