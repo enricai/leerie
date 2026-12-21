@@ -9,10 +9,18 @@ built its rows only from the round's reported rows, its set-asides and the
 standing defects, so the finding left no row, the item shipped `met` with
 the bug in it, and nothing in the outcome depended on it. The rule: every
 finding the round is shown on a required item is answered by its id; one
-left unanswered is an unfixed solution defect of the tree that ships, built
-from the finding itself — unless the restatement judge finds it the same
-defect as another row, or its item is one the outcome already vetoes as
-still unmet on the tree that ships.
+left unanswered is decided by whether the code that ships still has it
+(#1381): `yes` is an unfixed solution defect of the tree that ships, built
+from the finding itself; `no` adds no row; a question the resolver leaves
+open is an unsettled row the operator answers — unless the restatement judge
+finds it the same defect as another row, or its item is one the outcome
+already vetoes as still unmet on the tree that ships.
+
+#1381: before that, silence was itself the verdict — every unanswered
+finding was a row with no question asked, so each kept re-drive round's
+re-decision refilled the open-defect queue (52% of arrivals across 67
+re-decisions; findings the resolver had decided `no` on other trees came
+back as open defects through silence alone).
 
 Real path: `_run_pr_review`, `_run_final_conformance`, `_run_delivery_redrive`,
 `_redecide_final_defects`, `_restatement_links`, `_adjudicate_set_asides` and
@@ -21,9 +29,14 @@ stubbed (tests/test_defect_standing_from_shipped_tree.py's harness).
 """
 from __future__ import annotations
 
+import asyncio
+
+import pytest
+
 from tests.test_defect_standing_from_shipped_tree import (
     CONTRACT_STILL, CONTRACT_UNMET, EMPTY, FIXED_BOTH, _reported, _run)
 from tests.test_run_final_conformance import _clean_result
+from tests.test_standing_defect_incorrect_adjudicated import _resolver_calls
 from tests.test_standing_defect_same_finding_settled import (
     ITEM, SHIPPED, _redecide)
 
@@ -71,6 +84,9 @@ def test_a_finding_fixed_only_in_its_checkout_ships_as_a_defect(
         leerie, tmp_path, monkeypatch):
     w, wk, m, e = _world(leerie, tmp_path, monkeypatch)
     wk.rejudge = _silent
+    # The code that ships still has it (the round fixed it only in its own
+    # checkout): the resolver, reading the tree that ships, says so.
+    wk.resolve = "yes"
     rec = _redecide(leerie, w, m, e)
     assert "error" not in rec, rec.get("error")
     [row] = rec["residual_defects"]
@@ -134,6 +150,7 @@ def test_the_judge_asked_finds_them_different_two_rows(
     w, wk, m, e = _world(leerie, tmp_path, monkeypatch)
     reported = dict(_reported(EMPTY), fixed=True)
     wk.rejudge = lambda cwd, prompt: _clean_result(solution_defects=[reported])
+    wk.resolve = "yes"
     rec = _redecide(leerie, w, m, e)
     assert [r["kind"] for r in rec["residual_defects"]] == ["bug", UNANSWERED]
     # The re-decision's call; a pass round asks under its own sid (#1007).
@@ -174,6 +191,7 @@ def test_an_unanswered_unmet_contract_is_a_defect_of_the_tree_that_ships(
         assert "(finding_id unmet-contract)" in prompt
         return _clean_result(summary=FIXED_IN_CHECKOUT)
     wk.rejudge = silent
+    wk.resolve = "yes"
     rec = _redecide(leerie, w, m, e)
     assert "error" not in rec, rec.get("error")
     [row] = rec["residual_defects"]
@@ -194,3 +212,104 @@ def test_an_unmet_contract_set_aside_by_its_id_is_the_adjudications(
     wk.resolve = "no"
     rec = _redecide(leerie, w, m, e)
     assert rec["residual_defects"] == []
+
+
+# ---- #1381: silence is decided, never itself the verdict ----------------
+
+
+def _silence_questions(leerie, w) -> list[tuple[str, dict]]:
+    return [(qid, q) for qid, q in w.st.data["intent_questions"].items()
+            if (q.get("context") or {}).get("unanswered")]
+
+
+def test_1381_an_unanswered_finding_is_asked_whether_the_code_has_it(
+        leerie, tmp_path, monkeypatch):
+    """The yes path's substance: the silence is one question about the code
+    that ships, asked at that commit, decided by a majority of draws, and
+    the row names that decision."""
+    w, wk, m, e = _world(leerie, tmp_path, monkeypatch)
+    wk.rejudge = _silent
+    wk.resolve = "yes"
+    rec = _redecide(leerie, w, m, e)
+    [(qid, q)] = _silence_questions(leerie, w)
+    ctx = q["context"]
+    assert (ctx["reason_kind"], ctx["at"], ctx["shipping_tree"]) == (
+        "incorrect", rec["sha"], True)
+    assert "neither reported it nor set it aside" in q["question"]
+    assert q["question"].endswith(
+        "Does the code there still have the defect this finding reports?")
+    assert len(_resolver_calls(wk)) == leerie.INTENT_CODE_CLAIM_SAMPLES
+    [row] = rec["residual_defects"]
+    assert row["kind"] == UNANSWERED
+    assert row["why_ships_a_defect"].startswith(
+        f"not answered, but the code it is about still has it ({qid}): ")
+
+
+def test_1381_an_unanswered_finding_the_code_does_not_have_adds_no_row(
+        leerie, tmp_path, monkeypatch):
+    """The drain: the resolver, reading the tree that ships, decides the
+    code there does not have what the finding reports — no row, and the run
+    is not held by it (on main the silence alone made a row)."""
+    w, wk, m, e = _world(leerie, tmp_path, monkeypatch)
+    wk.rejudge = _silent
+    wk.resolve = "no"
+    rec = _redecide(leerie, w, m, e)
+    assert "error" not in rec, rec.get("error")
+    assert rec["residual_defects"] == []
+    assert rec["open_set_asides"] == []
+    assert len(_silence_questions(leerie, w)) == 1
+    assert leerie._residual_defects_reason(w.st) is None
+
+
+@pytest.mark.parametrize("answer, kinds", [("yes", [UNANSWERED]), ("no", [])])
+def test_1381_an_open_question_is_the_operators_never_a_done(
+        leerie, tmp_path, monkeypatch, answer, kinds):
+    """The resolver leaves the silence's question open: an unsettled row
+    holds the outcome until the operator answers at the stop; `yes` is the
+    unanswered finding's row, `no` takes the row out."""
+    w, wk, m, e = _world(leerie, tmp_path, monkeypatch)
+    wk.rejudge = _silent
+    wk.resolve = None
+    rec = _redecide(leerie, w, m, e)
+    [row] = rec["residual_defects"]
+    assert row["kind"] == leerie.SET_ASIDE_UNSETTLED_KIND
+    assert row["why_ships_a_defect"].startswith("not answered on a required "
+                                                "item, and no settled verdict "
+                                                "says yet that the code it is "
+                                                "about does not have it")
+    [o] = rec["open_set_asides"]
+    assert o["unanswered"] is True
+    assert leerie._decide_outcome(w.st, any_commits=True) != "done"
+    w.st.data.setdefault("answers", {})[o["qid"]] = answer
+    leerie._apply_shipped_set_aside_answers(w.st)
+    rec = w.st.data["conformance"]["_shipped"]
+    assert [r["kind"] for r in rec["residual_defects"]] == kinds
+    assert rec["open_set_asides"] == []
+
+
+def test_1381_a_decision_step_recorded_by_an_earlier_leerie_is_decided_again(
+        leerie, tmp_path, monkeypatch):
+    """A re-decision stopped after its set-aside step under a leerie that
+    added the unanswered rows after that step (`set_asides@<sha>`) is
+    continued here: that step held no decision on the silence, so its
+    record is not this leerie's (`decisions@<sha>`) and the unanswered
+    finding is decided on the continuation, not dropped."""
+    w, wk, m, e = _world(leerie, tmp_path, monkeypatch)
+    wk.rejudge = _silent
+    wk.resolve = "yes"
+    real = leerie._adjudicate_set_asides
+
+    async def stopping(*a, **k):
+        raise leerie.RateLimitedExit(None, "rate limited")
+    monkeypatch.setattr(leerie, "_adjudicate_set_asides", stopping)
+    with pytest.raises(leerie.RateLimitedExit):
+        _redecide(leerie, w, m, e)
+    pending = w.st.data["conformance"]["_shipped_pending"]
+    sha, steps = pending["sha"], pending["steps"]
+    steps[f"set_asides@{sha}"] = {"res": steps[f"round@{sha}"]["res"],
+                                  "opened": []}
+    w.st.save()
+    monkeypatch.setattr(leerie, "_adjudicate_set_asides", real)
+    asyncio.run(leerie._redecide_final_defects(w.dir, w.st, w.caps, m, e))
+    rec = w.st.data["conformance"]["_shipped"]
+    assert [r["kind"] for r in rec["residual_defects"]] == [UNANSWERED]

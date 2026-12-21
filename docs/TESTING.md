@@ -17816,7 +17816,7 @@ commands are in its own round's ledger `end`.
 
 ## A decision on a finding binds every later round that reads the same code (#1164)
 
-`tests/test_settled_finding_binds_later_rounds.py` (6 tests) pins DESIGN §9
+`tests/test_settled_finding_binds_later_rounds.py` (7 tests) pins DESIGN §9
 *A decision on a finding binds every later round that reads the same code*.
 Four drive the real `_run_pr_review`, `_run_final_conformance`, delivery
 re-drive and two `_redecide_final_defects` on a real run repository
@@ -17826,7 +17826,9 @@ and settled `no` (`incorrect`, or `larger_change` for scope) is not in the
 next re-decision's prompt after a commit that leaves its code alone, nothing
 is asked again, and the residual defects are the standing ones; the controls
 — the finding's own line edited, or a settled `yes` — show it again and the
-round's silence is a `finding_unanswered` row. Two drive `_finding_decided`
+round's silence, decided `yes` on that code (#1381), is a
+`finding_unanswered` row; and a round's silence decided `no` binds the next
+silent round on the same code as any decision does (#1381, below). Two drive `_finding_decided`
 on state alone: the code the question was asked of, read through
 `content_of` (an edit elsewhere in the file still binds; one inside the
 cited line, a missing file, other content or a `yes` decide nothing), and at
@@ -17837,6 +17839,50 @@ drops the item verdicts so the first review's findings are not item-scoped,
 as in #1164's run. The silent-round, scope and two state-only tests fail
 on `origin/main`, and with `_finding_decided` returning nothing on a `no`
 (mutation); the two controls pass on both.
+
+## Silence on a shown finding is decided, never itself the verdict (#1381)
+
+`tests/test_unanswered_finding_is_a_defect.py` pins DESIGN §9 *What the
+re-decision judges, and how a defect leaves it* as #1381 changed it: a
+finding the shipping-tree re-decision's round leaves unanswered is asked of
+the resolver as a claim about the code that ships (`_adjudicate_set_asides`'
+`unanswered`), never made a row by the silence alone. Real paths
+(`_run_pr_review`, `_run_final_conformance`, `_redecide_final_defects`,
+`_restatement_links`, `_adjudicate_set_asides`, `_settle_intent_question`,
+`_apply_shipped_set_aside_answers`, `_decide_outcome`), only `claude_p`
+stubbed. The question's substance — `incorrect`, at the shipped commit,
+`INTENT_CODE_CLAIM_SAMPLES` draws, its words saying the round neither
+reported nor set the finding aside — and the row's kind and words naming
+the decision; a `no` adds no row and holds nothing; an open question is an
+unsettled row and an open set-aside flagged `unanswered`, the operator's
+`yes` the `finding_unanswered` row and `no` none; and a re-decision stopped
+after a `set_asides@<sha>` step an earlier leerie recorded is decided again
+under `decisions@<sha>`. The #968 tests that expected a row now set the
+resolver's `yes` (the code that ships still has it), as does the scripted
+`tests/scenarios/test_never_converging_review.py` for the finding on the
+lines its final conformance wrote; the two
+`tests/test_shipped_review_findings_are_never_scoped_out.py` rounds that
+report the finding in their own words have the restatement judge link it
+to that row.
+`tests/test_settled_finding_binds_later_rounds.py`'s
+`test_1381_a_silence_decided_no_binds_the_next_silent_round` pins that the
+silence's `no` binds the next silent round on the same code.
+On `origin/main` 7 fail (4 here, the binding test and the reopened
+control in `tests/test_settled_finding_binds_later_rounds.py`, and
+`tests/test_set_aside_code_claim_scope.py`'s one-key test, which builds the
+silence's row through `_refused_set_aside_defect`); the earlier-leerie step
+test passes there (that leerie's step key is its own) and is the
+step-rename mutant's. Each change undone fails at least one: the
+unanswered findings not passed to the adjudication (11), the silence made
+a row with no question as on `origin/main` (6), the step back under
+`set_asides@` (1), the question's unanswered wording (1), the refused row's
+`finding_unanswered` kind (9), the open set-aside's `unanswered` flag (2).
+
+Spot replay on seven saved run states (two repositories, 0.113.282): of
+the 81 `finding_unanswered` rows their re-decisions recorded, 2 (one
+finding, two re-decisions) are answered without a model call by a settled
+`no` on that very code, so neither is a row; every other is asked of the
+resolver; no row of any other kind goes through this step.
 
 ## A defect is attributed to the change that wrote it, at a line or not (#1176)
 

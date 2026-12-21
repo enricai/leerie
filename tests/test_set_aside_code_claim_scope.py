@@ -21,6 +21,8 @@ harness).
 """
 from __future__ import annotations
 
+import types
+
 import pytest
 
 from tests.conftest import HAS_TREESITTER
@@ -188,23 +190,30 @@ def test_a_scope_set_aside_is_still_asked_once(
 
 def test_one_finding_is_one_residual_key_whichever_path_carries_it(leerie):
     """The rows a shown finding is carried as — refused, unsettled,
-    unanswered — and whatever id a review gave it, are one re-drive key; a
-    different finding is another."""
+    unanswered (#1381: a refused row of its silence) — and whatever id a
+    review gave it, are one re-drive key; a different finding is
+    another."""
     base = {"kind": "bug", "item": 0, "where": "src/b.ts:2-2",
             "file": "src/b.ts", "line": 2, "line_end": 2,
             "quote": "export const e = 0;", "text": "an empty list crashes"}
     a = {**base, "finding_id": "pr-0"}
     b = {**base, "finding_id": "prs-3"}
     entry = {"reason_kind": "incorrect"}
-    unanswered = leerie._unanswered_finding_defect(b)
+    st = types.SimpleNamespace(data={
+        "intent_questions": {"q": {"context": {"reason_kind": "incorrect",
+                                               "finding": a}}},
+        "answers": {"q": "yes"}})
+    unanswered = leerie._refused_set_aside_defect(st, "q", b,
+                                                  unanswered=True)
+    assert unanswered["kind"] == leerie.FINDING_UNANSWERED_KIND
     unsettled = leerie._unsettled_set_aside_defect(a, entry)
     keys = {leerie._solution_defect_key(leerie._residual_defect_row(r))
             for r in (unanswered, unsettled)}
     assert len(keys) == 1
     assert leerie._residual_defect_row(unanswered)["finding_key"] == \
         leerie._finding_identity(a)["finding_key"]
-    other = leerie._unanswered_finding_defect(
-        {**b, "text": "a different defect"})
+    other = leerie._unsettled_set_aside_defect(
+        {**b, "text": "a different defect"}, entry)
     assert leerie._solution_defect_key(other) not in keys
 
 

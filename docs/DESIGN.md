@@ -33361,9 +33361,7 @@ Silence never decides a finding (#968). Every finding the round is shown on
 a required item — a review finding (`pr-<k>`, `prs-<k>`) or the unmet
 defect contract (`unmet-contract`); an unmet item is no finding here
 (*A finding is evidence about the tree it was measured on*) — is
-answered by its id, in `set_aside`; one the round leaves unanswered is an
-unfixed solution defect of the tree that ships, built from the finding
-itself, exactly as an unanswered standing defect stays. In the pass a
+answered by its id, in `set_aside`. In the pass a
 finding not set aside is the round's claim that it fixed it, and that fix
 ships; in the re-decision nothing the round commits ships, so a finding it
 "fixed" in its checkout is still on the tree that ships, and its silence is
@@ -33371,14 +33369,47 @@ no answer at all. In one run the review of the tree that ships made a
 verified, quote-checked finding on a required item; the re-decision's round
 fixed it in its checkout, said so in its summary, reported no row and set
 nothing aside, and the item shipped `met` with the bug in it. The check is
-mechanical — the ids shown against the ids answered. Two rules it builds on
-keep it one row per defect: an unanswered finding is a row the re-decision
-would add, so it is asked of the restatement judge first (*Every row a
-re-decision adds is asked first*, *Two new rows of one defect are one
-row*), and one the judge names a standing defect or a reported row for adds
-no row of its own; and one on an item still unmet on the tree that ships,
-which the outcome already vetoes, adds nothing, as an open set-aside there
-adds nothing. A finding on no required item stays the conformer's call. The
+mechanical — the ids shown against the ids answered.
+
+Silence is no answer either way, so an unanswered finding is decided by
+the question its silence leaves open (#1381): does the code that ships
+still have the defect this finding reports? That is the question a claim
+about the code is asked (*One claim, one decision*, below), asked of the
+resolver reading the tree that ships, decided by a strict majority of its
+draws, under the same identity — the finding's content and the code it is
+about — so one decision answers the round's silence, an `incorrect` set-aside
+of it and a re-drive fixer's claim about that code alike. `yes` is an
+unfixed solution defect of the tree that ships, built from the finding
+itself; `no` adds no row and, like every decision on a finding, binds every
+later round that reads the same code (*A decision on a finding binds every
+later round that reads the same code*, below); a question the resolver
+leaves open is an unsettled row, asked of the operator at the stop after the
+re-decision, never a `done`. Until this rule silence was itself the
+verdict: every unanswered finding was a row with no question asked, so the
+queue the re-drive drains was refilled each time a kept round moved the
+tree and the next re-decision's round, with one round of turns for every
+standing defect and finding, left some finding unanswered. Measured (#1381,
+two repositories, 0.113.200–0.113.396): 52% of the defects that arrived at
+a re-decision were findings left unanswered, the open-defect count stayed
+flat (80 left, 87 arrived) instead of falling, and in one run 41 of 53
+residual rows across twelve re-decisions were unanswered findings, two of
+them standing on every one of the twelve with no decision ever made; in
+another, six findings the resolver had decided `no` on other trees (the
+finding's premise false, the code it named already changed) came back as
+open defects through silence alone. A decided finding is not a new defect
+at each re-decision, and a stale one does not stay a re-drive target
+because one round had no turns for it. Mode 1 is untouched: every verified
+finding the round is shown on a required item is still decided, and it
+leaves only on a `no` reading the code that ships.
+
+Two rules this builds on keep it one row per defect: an unanswered finding
+is a row the re-decision may add, so it is asked of the restatement judge
+first (*Every row a re-decision adds is asked first*, *Two new rows of one
+defect are one row*), and one the judge names a standing defect or a
+reported row for is decided with that row, asked nothing of its own; and
+one on an item still unmet on the tree that ships, which the outcome
+already vetoes, is asked nothing and adds nothing, as an open set-aside
+there adds nothing. A finding on no required item stays the conformer's call. The
 pass keeps its convention: a first-review finding it claims fixed and did
 not is read again by the review of the tree that ships, whose findings are
 never scoped, and is answered here; the scope drops it only when that
@@ -33708,7 +33739,8 @@ re-decision would add is asked before it is added: each reported
 `solution_defects` row that is not a standing record (its key), each
 shown finding on a required item the round sets aside, which may become a
 refused or an unsettled row, and each one it leaves unanswered, which
-becomes an unanswered-finding row (*What the re-decision judges*, above).
+its decision may make an unanswered-finding or an unsettled row (*What the
+re-decision judges*, above).
 A judge (`restatement_judge`, of the payload alone) is shown the standing defects by id and these candidates. It answers
 each candidate with the id of the standing defect it is the same defect as,
 or with none. That is a question about meaning, so a worker answers it, in
