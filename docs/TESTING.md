@@ -2963,6 +2963,36 @@ by the later step in `tests/test_redecided_defects_are_redriven.py`,
 `tests/test_redecision_change_is_handed.py`,
 `tests/test_redecision_run_case_change_is_handed.py` and
 `tests/test_introduced_defect_carries_its_fix.py`.
+
+### A group's one row keeps every member's words (#1376)
+
+`tests/test_group_row_keeps_member_claims.py` (6 tests) pins DESIGN §9
+*Every row the pass adds is asked too* as #1376 extended it: a restatement
+group's one row carries the other members' words (`member_claims`), and a
+question asked of the row asks of all of them. Real paths, only `claude_p`
+stubbed: the pass (`_run_pr_review`, `_run_final_conformance`,
+`_pass_round_restatements`) groups a reported row with two review findings,
+and the row keeps both findings' words in member order; that row's
+`incorrect` question (`_standing_defect_finding`, `_set_aside_question`)
+names its case, then each finding's words as the same defect; its re-drive
+key and its question's id are the row's without the words; a row grouped
+with nothing keeps none and asks its own words (the control); and the
+delivery re-drive (`_run_final_conformance` then `_run_delivery_redrive`)
+hands a standing row's words on the fixer's entry, which `_redrive_note`
+renders only when there are some. On `origin/main` 5 fail and the control
+passes. Each change undone fails at least one: the group fill (3), the row
+shape keeping the words (3), the question (1), a member finding's
+words (3), the words left out of the key (1), the re-drive note's build (1)
+and its rendering (2). Five exact-equality assertions on grouped rows now
+expect `member_claims`: two in `tests/test_final_pass_rows_asked_first.py`,
+two in `tests/test_new_rows_of_one_defect_one_row.py`, one in
+`tests/test_unanswered_finding_is_a_defect.py`.
+
+Spot test on one run's saved state: rebuilding the re-decision's row from
+its recorded round result, `same_defects` and the review finding, then the
+`incorrect` question that settled it, gives on `origin/main` the recorded
+question byte for byte (without the finding's claim) and on the branch the
+same row key and question id with the claim in the question.
 `tests/test_standing_defect_same_finding_settled.py`'s
 `test_a_later_reread_of_the_decided_finding_reopens_nothing` replaces the
 test that relied on the re-read coming back as `prs-0` to link a decided
@@ -3417,7 +3447,7 @@ Paths covered:
   the judge (sid `restatement_judge-answers`) names one the recorded
   `defect-0` and the other that one: no row added, both `driven`; named only
   one another: one refused row (`pr-0`'s). The apply runs twice (idempotent);
-- `_fill_group_anchors` and `_group_member_locations` on values whose
+- `_fill_group_anchors` and `_group_members` on values whose
   members disagree: a row with no file takes the first member's file with
   that member's lines (its stale `line_end` dropped); item and contract come
   from the first member with each; an anchor the row has is never replaced;

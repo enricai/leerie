@@ -210,7 +210,7 @@ def test_answers_after_the_pass_of_one_defect_are_one_row(env, monkeypatch):  # 
 
 
 def test_group_anchors_on_values(env):  # noqa: F811
-    """`_fill_group_anchors` and `_group_member_locations` on values whose
+    """`_fill_group_anchors` and `_group_members` on values whose
     members disagree: a row with no file takes the first member's file with
     that member's lines (its own stale lines dropped); the item and the
     contract come from the first member that has each; an anchor the row has
@@ -228,7 +228,7 @@ def test_group_anchors_on_values(env):  # noqa: F811
     res = {"solution_defects": [
         {"kind": "bug", "where": "c.py:1", "file": "c.py", "line": 1,
          "concrete_case": "x", "why_ships_a_defect": "y", "item": 7}]}
-    locs = leerie._group_member_locations(
+    locs = leerie._group_members(
         ["unmet-contract", "pr-1", "nope", "reported-0", "reported-9",
          "pr-2"], res, findings)
     assert [loc.get("file") for loc in locs] == ["", "a.py", "c.py", "b.py"]
@@ -238,12 +238,13 @@ def test_group_anchors_on_values(env):  # noqa: F811
     assert leerie._fill_group_anchors(no_file, locs) == {
         "kind": "set_aside_refused", "where": "item 0",
         "concrete_case": "[unmet-0] z",
-        "file": "a.py", "line": 3, "item": 2, "contract": True}
+        "file": "a.py", "line": 3, "item": 2, "contract": True,
+        "member_claims": ["x (y)"]}
     # The input row is not changed in place.
     assert no_file["file"] == "" and no_file["line"] == 40
 
     anchored = {"kind": "bug", "where": "d.py:4", "file": "d.py", "line": 4,
                 "item": 1, "concrete_case": "w"}
     assert leerie._fill_group_anchors(anchored, locs) == dict(
-        anchored, contract=True)
+        anchored, contract=True, member_claims=["x (y)"])
     assert leerie._fill_group_anchors(anchored, []) == anchored

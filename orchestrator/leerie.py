@@ -92240,7 +92240,7 @@ async def _adjudicate_set_asides(st: "State", res: dict,
             continue
         # The group's one row keeps the anchors its members were found at
         # (#1007).
-        anchors = _group_member_locations(
+        anchors = _group_members(
             (same_defect or {}).get(fid, ())[1:], res, findings)
         if not shipping_tree and fid in (restated_findings or set()):
             # A pass round: the group's reported row is its one row whatever
@@ -92440,17 +92440,18 @@ def _finding_identity(finding: dict) -> dict:
         list(content), ensure_ascii=False).encode("utf-8")).hexdigest()[:16]}
 
 
-def _group_member_locations(members: Iterable[str], res: dict,
-                            findings: dict[str, dict]) -> list[dict]:
-    """The typed locations of a restatement group's members
-    (`_restatement_groups`), in order: a shown finding's
-    (`_finding_location`), a reported row's (`reported-<i>`, of
+def _group_members(members: Iterable[str], res: dict,
+                   findings: dict[str, dict]) -> list[dict]:
+    """A restatement group's members (`_restatement_groups`), in order, as
+    their typed locations and their words: a shown finding's
+    (`_finding_location`, its `text`), a reported row's (`reported-<i>`, of
     `res.solution_defects`) as its row keeps it (`_residual_defect_row`)."""
     reported = res.get("solution_defects") or []
     out: list[dict] = []
     for m in members:
         if m in findings:
-            out.append(_finding_location(findings[m]))
+            out.append({**_finding_location(findings[m]),
+                        "text": str(findings[m].get("text") or "")})
         elif m.startswith("reported-") and m[9:].isdigit():
             i = int(m[9:])
             if i < len(reported) and isinstance(reported[i], dict):
@@ -92458,14 +92459,30 @@ def _group_member_locations(members: Iterable[str], res: dict,
     return out
 
 
+def _defect_words(d: dict) -> str:
+    """What a defect row or a shown finding says: a row's `concrete_case`
+    with its `why_ships_a_defect` in brackets, else a finding's `text`."""
+    case = str(d.get("concrete_case") or d.get("text") or "").strip()
+    why = str(d.get("why_ships_a_defect") or "").strip()
+    return case + (f" ({why})" if why else "")
+
+
 def _fill_group_anchors(row: dict, locations: Iterable[dict]) -> dict:
     """A restatement group's one row (its first member's) with each typed
     anchor it lacks taken from the first of the other members that has it:
-    a `file` with its lines, a required `item`, the defect `contract`. The
-    row then leaves as any row with those anchors does (DESIGN §9 *Every row
-    the pass adds is asked too*, *A defect's location is typed*; #1007)."""
+    a `file` with its lines, a required `item`, the defect `contract` — and
+    with every other member's words (`_defect_words`, and those a member
+    row already carries) in `member_claims`, so a question later asked of
+    the row asks of everything the group reported (#1376). The row then
+    leaves as any row with those anchors does (DESIGN §9 *Every row the pass
+    adds is asked too*, *A defect's location is typed*; #1007)."""
     out = dict(row)
+    own = _defect_words(out)
+    claims = [c for c in out.get("member_claims") or [] if c]
     for loc in locations:
+        for c in [_defect_words(loc), *(loc.get("member_claims") or [])]:
+            if c and c != own and c not in claims:
+                claims.append(c)
         path = str(loc.get("file") or "").strip()
         if path and not str(out.get("file") or "").strip():
             out["file"] = path
@@ -92477,6 +92494,8 @@ def _fill_group_anchors(row: dict, locations: Iterable[dict]) -> dict:
             out["item"] = loc["item"]
         if out.get("contract") is not True and loc.get("contract") is True:
             out["contract"] = True
+    if claims:
+        out["member_claims"] = claims
     return out
 
 
@@ -109615,7 +109634,9 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                   "defect_kind": n.get("defect_kind"),
                   "where": n.get("where"), "file": n.get("file"),
                   "concrete_case": n.get("concrete_case"),
-                  "why_ships_a_defect": n.get("why")}
+                  "why_ships_a_defect": n.get("why"),
+                  **({"member_claims": n["member_claims"]}
+                     if n.get("member_claims") else {})}
             if n.get("previous_attempts"):
                 e_["previous_attempts"] = [
                     {"round": a["round"], "group": a["group"],
@@ -114545,6 +114566,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                  "why": d.get("why_ships_a_defect"),
                  **({"item": d["item"]} if type(d.get("item")) is int
                     else {}),
+                 # The same defect in the words of the findings grouped into
+                 # its row: a fixer shown the example alone fixes the
+                 # example (#1376).
+                 **({"member_claims": list(d["member_claims"])}
+                    if d.get("member_claims") else {}),
                  "exercised": [f] if f else []}
             # A side of a declared pair conflict is never driven again; any
             # other pair's defect carries its case and the judge's verdict
@@ -116851,7 +116877,8 @@ def _format_standing_defects_note(defects: list[dict]) -> str:
 
 def _residual_defect_row(d: dict) -> dict:
     """A solution defect as every record and note of them keeps it: its
-    words and its typed location (DESIGN §9 *A defect's location is
+    words (with `member_claims`, the words of the findings grouped into
+    it, #1376) and its typed location (DESIGN §9 *A defect's location is
     typed*), the lines, the required item and the contract anchor only
     when it has them, and its `cause_paths` read as `_defect_location`
     reads a path."""
@@ -116865,7 +116892,11 @@ def _residual_defect_row(d: dict) -> dict:
             **({"cause_paths": causes} if causes else {}),
             **({"finding_key": d["finding_key"]}
                if isinstance(d.get("finding_key"), str)
-               and d["finding_key"] else {})}
+               and d["finding_key"] else {}),
+            **({"member_claims": claims}
+               if (claims := [str(c).strip() for c in
+                              d.get("member_claims") or []
+                              if str(c).strip()]) else {})}
 
 
 def _defect_location(d: dict) -> tuple[str, int | None, int | None]:
@@ -117310,13 +117341,20 @@ def _standing_defect_qid(d: dict, about: str) -> str:
 
 def _standing_defect_finding(j: int, d: dict) -> dict:
     """Standing defect `j` (`d`) as the finding its set-aside question names
-    (`_set_aside_question`): its words, as its row keeps them, and its typed
+    (`_set_aside_question`): its words, as its row keeps them, with the words
+    of every finding grouped into it (`member_claims`), as that same defect
+    in other words — a decision on the row decides all of them (DESIGN §9
+    *Every row the pass adds is asked too*; #1376) — and its typed
     location."""
     row = _residual_defect_row(d)
-    why = row["why_ships_a_defect"]
+    others = row.get("member_claims") or []
     return {"finding_id": f"defect-{j}", "kind": row["kind"],
             "item": row.get("item"), "where": row["where"], "quote": "",
-            "text": row["concrete_case"] + (f" ({why})" if why else ""),
+            "text": _defect_words(row) + (
+                " Other checks reported this same defect in their own "
+                "words: " + " ".join(f"({k}) \"{c}\""
+                                     for k, c in enumerate(others, 1))
+                if others else ""),
             **_finding_location(row)}
 
 
@@ -117712,7 +117750,7 @@ async def _pass_round_restatements(st: "State", res: dict,
             log(f"  final conformer round {c_round}: reported-{i} is the "
                 f"same defect as {g[0]} — no row of its own")
             continue
-        rows.append(_fill_group_anchors(d, _group_member_locations(
+        rows.append(_fill_group_anchors(d, _group_members(
             g[1:], res, findings)) if g else d)
     res["solution_defects"] = rows
     restated = {c for c, g in groups.items()
@@ -118295,7 +118333,7 @@ async def _redecision_of(leerie_dir: Path, st: State, caps: dict,
         # its group's first member is that member's row (#886), which keeps
         # the group's other anchors (#1007).
         rows = [_residual_defect_row(_fill_group_anchors(
-                    d, _group_member_locations(
+                    d, _group_members(
                         groups.get(f"reported-{i}", ())[1:], res,
                         shown_findings)))
                 for i, d in enumerate(res.get("solution_defects") or [])

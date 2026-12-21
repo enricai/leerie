@@ -33673,7 +33673,25 @@ changes nothing. The group's row keeps the typed anchors its first member
 lacks, from the members after it (a file with its lines, a required item,
 the defect contract; the first of each kind), so the anchors a member was
 recorded with are not lost with its row; the row then leaves as any row
-with those anchors does (*A defect's location is typed*). Without a
+with those anchors does (*A defect's location is typed*). It keeps the
+members' words too (#1376): the group is one defect, and its row stands for
+what every member reported, not for the first member's words alone. A
+question later asked of the row — whether the code still has it, for a
+round's `incorrect` or a fixer's `fixed`, `already_fixed` or
+`not_reproduced` — shows the other members' words as that same defect in
+other words, and a fixer handed the row reads them. The words only travel
+with the row: its re-drive key and the question's id are of the row's own
+words, as before. In one run a review finding said one function passes a
+matcher wherever it is called, so two call sites disagree on every flow
+with no fold declared, and gave one flow as a reproduction. The round's
+reported row, grouped with it, kept that flow and nothing else. The fix
+then added a veto that covered that flow; the `incorrect` question, shown
+only the flow, was answered `no`, its own decision conceding that the
+matcher is still passed everywhere; and the next review's finding of the
+same lines, the same claim and another flow was dropped as judged before
+(*A review made again on a later tree judges only code that changed*),
+when no decision had been asked of the claim. In the corpus every one of
+twelve grouped rows had kept only its reporter's example. Without a
 complete answer the pass keeps every row: unlike the re-decision, it has
 no earlier verdict to fall back on, and a judge's failure never hides a
 defect.
@@ -34015,7 +34033,9 @@ finding and every decision made on it stand — the first review's finding
 is still shown, scoped as above, until a decision on it binds (*A decision
 on a finding binds every later round that reads the same code*), and an
 earlier tree's finding was judged
-by that tree's re-decision, a standing defect now or settled; if it did
+by that tree's re-decision, a standing defect now or settled — a decision
+asked of the finding's own words, since a row the finding was grouped into
+keeps them (*Every row the pass adds is asked too*; #1376); if it did
 not, its reading stands. Only code a commit changed, or code no earlier
 review saw, gets a fresh reading. Lines whose place cannot be followed or
 read are not shown unchanged, so they are read afresh. It is the review's
