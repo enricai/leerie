@@ -24582,14 +24582,26 @@ just measured, and again on each resume: four repeats of an 80-minute
 measurement, the last ending with no verdict on a commit that held one.
 "Recorded for that commit" is every measurement of a set there, not only
 the gate's verdict: a held-out set's result on a commit is a fact about
-that set (its index), its files and their bytes, its held cases, the
+what the set holds — its files and their bytes, its held cases, the
 channel it runs through (the repository's scoped test command or the run's
-browser suite) and that commit, so whoever measures it — a delivery re-drive round's shown or held
+browser suite) — and that commit, never about who asks for it, so whoever
+measures it — a delivery re-drive round's shown or held
 sets, a re-check, the gate itself, the final conformer's round check —
 records it under exactly those inputs (`heldout_results`), and a later
 measurement of the sets on that commit — the gate's first verdict, a
 re-measure of its final one — measures only the sets with no result
-recorded there, taking the rest from the record. A set whose files, bytes
+recorded there, taking the rest from the record. The set's index names the
+asker, not the measurement: two sets holding the same inputs are one
+measurement, run once — in one evaluation, and across evaluations through
+the record — and each takes its result under its own index, so a verdict
+built from it still holds every set. A saved probe re-run as a one-file
+set is the common case: several items whose samples saved the same probe
+bytes are each handed it, and it runs once on the commit for all of them,
+each item then reading its own verdict of that run with its own quoted
+assertion. Until #1377 the index was in the key, so a re-drive group handed
+5 probes over 2 distinct probe files ran 5 on one commit (one shared by 3
+items, one by 2), 62 s of repeats, and the re-check ran an item's probe
+again on a commit another item had just run it on. A set whose files, bytes
 or held cases change after (a rewrite, a scope judgment) is another key and
 is measured again; a set that gave no verdict, and an evaluation that does
 not confirm its failures under B\*, record nothing, nor does a set whose

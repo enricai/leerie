@@ -91,6 +91,12 @@ def _writer(leerie, monkeypatch, files_by_set: dict) -> list[int]:
 
 _SET = {DEFECT: ("defect", DEFECT_TEST, ["sums"]),
         CONTROL: ("control", CONTROL_TEST, ["zero"])}
+# Set 2 is its own set, as every set a writer writes is: its bytes are not
+# set 1's. A held-out result is a fact about what a set holds, not its index
+# (DESIGN §8 *A finished verdict is reused only on the commit it was measured
+# on*), so a byte-identical twin would take set 1's record and never run.
+_SET_2 = {rel: (kind, text + "\n# set 2\n", cases)
+          for rel, (kind, text, cases) in _SET.items()}
 
 
 def _verdict(leerie, monkeypatch) -> list[tuple[str, str, str]]:
@@ -182,7 +188,7 @@ def _finished_run(leerie, tmp_path, monkeypatch, *, set2=None):
     _git(repo, "checkout", "-q", "main")
     st = _st(leerie, tmp_path, repo, head, working_branch="main")
     relocate_into_run_repo(leerie, st)
-    _writer(leerie, monkeypatch, {1: _SET, 2: set2 or _SET})
+    _writer(leerie, monkeypatch, {1: _SET, 2: set2 or _SET_2})
     _verdict(leerie, monkeypatch)
     with monkeypatch.context() as m:
         _validity_tree_lost_for_the_second_set(leerie, m)
@@ -261,7 +267,7 @@ def test_a_finished_run_measures_its_unmeasured_set_and_ends_done(
     kept = copy.deepcopy(st.data["acceptance"]["sets"][0])
     kept_bytes = json.dumps(kept, sort_keys=True)
     kept_final = copy.deepcopy(st.data["acceptance"]["gate"]["final"][0])
-    called = _writer(leerie, monkeypatch, {1: _SET, 2: _SET})
+    called = _writer(leerie, monkeypatch, {1: _SET, 2: _SET_2})
     runs = _verdict(leerie, monkeypatch)
     validity = _validity_takes(leerie, monkeypatch)
 
@@ -358,7 +364,7 @@ def test_a_set_still_unbuildable_stays_unmeasured_with_its_new_error(
         leerie, tmp_path, monkeypatch):
     st, _repo_, _end = _finished_run(leerie, tmp_path, monkeypatch)
     kept = json.dumps(st.data["acceptance"]["sets"], sort_keys=True)
-    called = _writer(leerie, monkeypatch, {2: _SET})
+    called = _writer(leerie, monkeypatch, {2: _SET_2})
     _verdict(leerie, monkeypatch)
     _failing_add(leerie, monkeypatch, stderr="fatal: synthetic-second-event")
 
@@ -388,7 +394,7 @@ def test_a_resume_that_skips_the_check_keeps_the_record(
     resume, nothing is measured and the unmeasured set still vetoes."""
     st, _repo_, _end = _finished_run(leerie, tmp_path, monkeypatch)
     before = json.dumps(st.data["acceptance"], sort_keys=True)
-    called = _writer(leerie, monkeypatch, {2: _SET})
+    called = _writer(leerie, monkeypatch, {2: _SET_2})
 
     again = _resume(leerie, st, monkeypatch, **args)
 
@@ -401,7 +407,7 @@ def test_no_scoped_test_command_keeps_the_record(leerie, tmp_path,
                                                  monkeypatch):
     st, repo, _end = _finished_run(leerie, tmp_path, monkeypatch)
     before = json.dumps(st.data["acceptance"], sort_keys=True)
-    called = _writer(leerie, monkeypatch, {2: _SET})
+    called = _writer(leerie, monkeypatch, {2: _SET_2})
     monkeypatch.setattr(leerie, "resolve_test_files_scoped", lambda *a: "")
 
     again = _resume(leerie, st, monkeypatch)
@@ -434,7 +440,7 @@ def test_a_resume_past_planning_measures_it_and_the_gate_covers_it(
                  "provision": {"recipe": [], "gate": "skipped"},
                  "artifact_registry": [], "scope_reading": {}})
     (st.run_dir / "state.json").write_text(json.dumps(data))
-    called = _writer(leerie, monkeypatch, {2: _SET})
+    called = _writer(leerie, monkeypatch, {2: _SET_2})
     _verdict(leerie, monkeypatch)
 
     class _Stop(Exception):

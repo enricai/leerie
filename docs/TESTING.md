@@ -12643,7 +12643,7 @@ check dropped from `_round_checks_ahead` the two rejection cases fail; with
 fails; with the cost recorded whenever `files` is non-empty the no-cost case
 fails.
 
-`tests/test_heldout_discovery_after_checks.py` (10 tests; DESIGN §8 *A round's
+`tests/test_heldout_discovery_after_checks.py` (11 tests; DESIGN §8 *A round's
 held-out discovery runs only on a round its other checks kept*, issue #1045).
 The measurement cases reuse `test_acceptance_held_case_intermittent.py`'s
 seeded flaky held case over a real pytest and the real evaluation tree; each
@@ -12651,7 +12651,9 @@ evaluation's private temp directory starts empty, so a seeded sequence starts
 again in the deferred discovery's own evaluation. A deferred measurement runs
 the set once, reads it passing, owes `discovery_deferred` and records no
 verdict; `_acceptance_discover_deferred` then finds the held case on its second
-rerun and records the verdict; a set whose every run passes reads the same
+rerun and records the verdict; two sets holding the same inputs are one
+plain run and one owed discovery, each taking the verdict under its own
+index (#1377); a set whose every run passes reads the same
 measured either way; an unmeasured set (a control that fails once) is
 discovered at once; a tree that cannot be prepared leaves discovery
 `incomplete`. The acceptance cases drive the real gate (`test_delivery_ratchet`'s
@@ -12762,10 +12764,17 @@ and the residual included. Every set on record runs nothing (the
 evaluation tree is never prepared); a set whose file bytes changed after
 the round, and every set on another commit, are measured again; a result
 with no verdict and an unconfirmed (`confirm=False`) evaluation record
-nothing; a set with the same bytes as another but its own index takes
-only its own record. Falsified by making `_heldout_results_on` return
-nothing: four of the first five go red, the other-commit case (measured
-either way) is the control; on origin/main 38835ef9a the same four fail.
+nothing. Since #1377 a set with the same files, bytes and held cases as
+one on record takes that record under its own index and runs nothing (it
+replaced #872's own-index-only case), and a group's real
+`_redrive_probe_runs` over 5 items citing 2 probe files (one passing, one
+failing at its quoted assertion; per-item directories, same bytes) hands
+the runner the 2 files once, each item reading the verdict and messages
+its own run alone gives, and a later item's re-run on X reads the record;
+a set repeated in one call is measured once and returned twice. Falsified
+by making `_heldout_results_on` return nothing: four of the first five go
+red, the other-commit case (measured either way) is the control; on
+origin/main 38835ef9a the same four fail.
 Since #1089 the lookup is the evaluation's own. A kept re-drive round's real
 `_redrive_probe_runs` on X, then the real `_redrive_recheck_items` on X
 (only the AST facts reader, `_rerun_probe_verdict`, stubbed), runs the

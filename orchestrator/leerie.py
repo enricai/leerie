@@ -82749,8 +82749,9 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
     under its current inputs takes it and is not run, and only the rest are
     measured — no evaluation tree is prepared when none is left (DESIGN §8
     *A finished verdict is reused only on the commit it was measured on*:
-    the lookup is the evaluation's own). Results come back in `sets`'
-    order."""
+    the lookup is the evaluation's own); of those, sets holding the same
+    inputs (one `_heldout_result_key`) run once, each taking the result
+    under its own index. Results come back in `sets`' order."""
     log_path = _held_out_logs(st.run_dir) / f"acceptance-{label}.log"
     repo = _run_repo(st)
 
@@ -82771,10 +82772,30 @@ async def _evaluate_acceptance_sets_inner(st: "State", caps: dict, tree: str,
             f"{sha[:12]}; taking those results, measuring "
             f"{[s_.get('index') for s_ in todo]}")
 
+    # One run per distinct measurement: sets whose inputs are the same
+    # (`_heldout_result_key` names no asker) are one measurement, and every
+    # set asking for it takes its result under its own index.
+    first: dict[str, object] = {}
+    same: dict[object, object] = {}
+    run: list[dict] = []
+    for s_ in todo:
+        k = _heldout_result_key(st, s_, sha)
+        if k is not None and k in first:
+            if first[k] != s_.get("index"):
+                same[s_.get("index")] = first[k]
+            continue
+        if k is not None:
+            first[k] = s_.get("index")
+        run.append(s_)
+    todo = run
+    if same:
+        log(f"  acceptance: set(s) {sorted(same)} hold the same inputs as "
+            f"{sorted(set(same.values()))}; measured once on {sha[:12]}")
+
     def in_order(res: list[dict]) -> list[dict]:
-        if not kept:
-            return res
         got = {**{r.get("index"): r for r in res}, **kept}
+        got.update({i: {**json.loads(json.dumps(got[j])), "index": i}
+                    for i, j in same.items()})
         return [got[s_.get("index")] for s_ in sets]
     if not todo:
         return in_order([])
@@ -83270,11 +83291,17 @@ async def _acceptance_discover_deferred(st: "State", caps: dict,
             DEFAULT_CAPS["acceptance_intermittent_repeats"])),
             _ACCEPTANCE_INTERMITTENT_MAX))
         out: list[dict] = []
+        done: dict[str, dict] = {}
         for r in results:
             d = r.get("discovery_deferred")
             s_ = by_index.get(r.get("index"))
             if not d or s_ is None:
                 out.append(r)
+                continue
+            k = _heldout_result_key(st, s_, sha)
+            if k is not None and k in done:
+                out.append({**json.loads(json.dumps(done[k])),
+                            "index": s_.get("index")})
                 continue
             ob = json.loads(json.dumps(d["state"]))
             why = status if status != "ok" else ""
@@ -83298,6 +83325,8 @@ async def _acceptance_discover_deferred(st: "State", caps: dict,
                     "sha": r.get("sha")}
             _acceptance_set_logged(s_, res_, label)
             _heldout_result_put(st, s_, res_)
+            if k is not None:
+                done[k] = res_
             out.append(res_)
         return out
     finally:
@@ -83465,11 +83494,11 @@ def _keep_acceptance_discovery_run(st: "State", key: str) -> None:
 def _heldout_result_key(st: "State", s_: dict, sha: str) -> str | None:
     """The `heldout_results` key of one held-out set's result on commit
     `sha` (DESIGN §8 *A finished verdict is reused only on the commit it
-    was measured on*): the set's index, its file lists, the bytes of each
-    file it places, its held cases per defect file, the channel it runs
-    through and the commit. No budget: a verdict does not depend on the
-    time it was given. None when a file cannot be read: nothing is recorded
-    or reused."""
+    was measured on*): its file lists, the bytes of each file it places,
+    its held cases per defect file, the channel it runs through and the
+    commit — what is measured, never the set's index, which names who asks
+    (#1377). No budget: a verdict does not depend on the time it was given.
+    None when a file cannot be read: nothing is recorded or reused."""
     files = {k: [str(f) for f in s_.get(k) or []]
              for k in ("defect_files", "control_files", "support_files")}
     content: dict[str, str] = {}
@@ -83484,7 +83513,7 @@ def _heldout_result_key(st: "State", s_: dict, sha: str) -> str | None:
     channel = (resolve_test_files_scoped(st.repo_root) if suite is None
                else "" if suite is False else str(suite.get("template")))
     payload = json.dumps({
-        "sha": sha, "index": s_.get("index"), "files": files,
+        "sha": sha, "files": files,
         "content": content,
         "held": {rel: sorted(_acceptance_held_cases(s_, rel))
                  for rel in files["defect_files"]},
@@ -83516,14 +83545,16 @@ def _heldout_result_put(st: "State", s_: dict, result: dict) -> None:
 def _heldout_results_on(st: "State", sets: list[dict],
                         sha: str) -> dict[int, dict]:
     """`{set index: result}` for each of `sets` with a result recorded on
-    `sha` under its current inputs (`_heldout_result_key`)."""
+    `sha` under its current inputs (`_heldout_result_key`), as that set's:
+    under its own index, whichever set the record was measured for."""
     rec = st.data.get("heldout_results") or {}
     out: dict[int, dict] = {}
     for s_ in sets:
         key = _heldout_result_key(st, s_, sha)
         got = rec.get(key) if key else None
         if isinstance(got, dict) and isinstance(got.get("result"), dict):
-            out[s_.get("index")] = json.loads(json.dumps(got["result"]))
+            out[s_.get("index")] = {**json.loads(json.dumps(got["result"])),
+                                    "index": s_.get("index")}
     return out
 
 
@@ -98602,7 +98633,9 @@ async def _redrive_probe_runs(st: "State", caps: dict, staging: Path,
     handed (`_redrive_probe_sets`), re-run on `rev` as the re-check runs a
     saved probe (DESIGN §8 *Delivery re-drive* rule 4). `verdict` is `pass`
     | `fail` | `unmeasured` (`_saved_probe_rerun_verdict`: a run that gives
-    no verdict is `unmeasured`, no evidence either way); `messages` the
+    no verdict is `unmeasured`, no evidence either way; a probe file
+    several items cite runs once on `rev`, each item reading that run,
+    `_evaluate_acceptance_sets`); `messages` the
     run's failure messages of the probe's file, one `"<case> :: <message>"`
     per failing run (`failing_run_messages`), at most
     `_PROBE_OBJECTION_MESSAGES_MAX` characters in all, empty when it
