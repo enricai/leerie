@@ -285,19 +285,28 @@ def _part(path: str, quote: str) -> dict:
 
 
 def _cited_world(leerie, tmp_path, monkeypatch, *, handed: list[dict],
-                 after: list[dict], replies: list[dict]) -> World:
+                 after: list[dict], fixed: list[int],
+                 replies: list[dict]) -> World:
     """Item 0 read unmet with the cited parts `handed`; every re-read of it
-    reads it unmet again, with the cited parts `after`."""
+    reads it unmet again, citing the parts `after`, and shows met (by a
+    majority, cited) exactly the handed part entries it is asked
+    (`handed`, numbered after the item's one declared entry) at the handed
+    positions in `fixed`."""
     w = _world(leerie, tmp_path, monkeypatch, n_sets=0, replies=replies)
     w.st.data["delivery_gate"]["items"][0]["judge"] = {"unmet_parts": handed}
     w.st.save()
+    w.asked: list[dict] = []
 
     async def fake_judge(task, its, staging, st, caps, models, efforts,
                          phase_label, **kw):
         w.judged.append((Path(staging) / "src" / "a.ts").read_text())
+        w.asked.append(dict(kw.get("handed") or {}))
         if kw.get("item_details") is not None:
-            kw["item_details"][0] = {"unmet_parts": list(after),
-                                     "samples": 3}
+            hs = [1 + j for j in range(len((kw.get("handed") or {})
+                                           .get(0) or []))]
+            kw["item_details"][0] = {
+                "unmet_parts": list(after), "samples": 3,
+                **({"handed_met": [1 + j for j in fixed]} if hs else {})}
         return [{"item_index": 0, "item": ITEM["item"],
                  "evidence": "still unmet elsewhere"}], 1, None
     monkeypatch.setattr(leerie, "_delivery_judge_unmet", fake_judge)
@@ -307,23 +316,23 @@ def _cited_world(leerie, tmp_path, monkeypatch, *, handed: list[dict],
 def test_a_group_that_removed_every_handed_part_is_kept_though_the_item_stays_unmet(
         leerie, tmp_path, monkeypatch):
     """#1160's shape: an item naming a class of work ("remove every unused
-    X") is handed on the judge's reading of two cited lines. The group
-    removes both; the re-read on its commit finds the item unmet again, but
-    only on another line it was never handed. It made progress: kept, its
-    commit stays, and nothing is refound."""
+    X") is handed on the judge's reading of two parts. The group removes
+    both; the read on its commit, asked each handed part by number, shows
+    both met, and finds the item unmet only on a part it was never handed.
+    It made progress: kept, its commit stays, and nothing is refound."""
+    handed = [_part("src/a.ts", "OLD_ONE"),
+              _part("messages/en.json", '"oldKey": "Old"')]
     w = _cited_world(
-        leerie, tmp_path, monkeypatch,
-        handed=[_part("src/a.ts", "OLD_ONE"),
-                _part("messages/en.json", '"oldKey": "Old"')],
+        leerie, tmp_path, monkeypatch, handed=handed,
         after=[_part("src/b.ts", "export const unusedOther")],
+        fixed=[0, 1],
         replies=[{"text": "export const a = 1; // removed both\n",
                   "answers": [{"item_key": "0:judge", "answer": "fixed"}]}])
     start = _git(w.staging, "rev-parse", "HEAD")
     w.run()
     g = _groups(w)[0]
-    assert g["handed_cites"] == {"0": [["src/a.ts", "OLD_ONE"],
-                                       ["messages/en.json",
-                                        '"oldKey": "Old"']]}
+    assert g["handed_parts"] == {"0": handed}
+    assert {0: handed} in w.asked
     assert g["zero_progress_deferred_items"] == [0]
     assert g["items_judged"] is True and "items_refound" not in g
     assert not g.get("rolled_back") and g["zero_progress"] is False
@@ -331,23 +340,29 @@ def test_a_group_that_removed_every_handed_part_is_kept_though_the_item_stays_un
     assert w.a_text("HEAD") == "export const a = 1; // removed both"
 
 
-def test_a_group_whose_every_handed_part_is_cited_again_is_rolled_back(
+def test_a_group_whose_handed_parts_still_hold_is_rolled_back_though_the_read_cites_other_lines(
         leerie, tmp_path, monkeypatch):
-    """The converse: the re-read cites again every line the group was
-    handed — one quoted longer, one shorter, as two reads quote one line —
-    beside a new one. Every handed part is found again: it fixed nothing and
-    is rolled back."""
+    """#1382's shape: the read after the group cites none of the lines the
+    group was handed — a read samples, and on a broad item cites other
+    instances — and, asked each handed part by number, shows none met
+    (it answers some `unmet` and leaves the rest). The group fixed nothing
+    it was handed: rolled back, whatever lines the read happened to
+    cite."""
     w = _cited_world(
         leerie, tmp_path, monkeypatch,
         handed=[_part("src/a.ts", "OLD_ONE"),
-                _part("messages/en.json", '"oldKey":   "Old",')],
-        after=[_part("src/a.ts", "const x = OLD_ONE;"),
-               _part("messages/en.json", '"oldKey": "Old"'),
-               _part("src/b.ts", "export const unusedOther")],
+                _part("messages/en.json", '"oldKey": "Old"')],
+        after=[_part("src/b.ts", "export const unusedOther"),
+               _part("src/c.ts", "export const unusedThird")],
+        fixed=[],
         replies=[{"text": "export const a = 1; // hedge\n",
-                  "answers": [{"item_key": "0:judge", "answer": "fixed"}]},
+                  "answers": [{"item_key": "0:judge",
+                               "answer": "contested_reading",
+                               "reason": "already fixed"}]},
                  {"text": "export const a = 1; // hedge again\n",
-                  "answers": [{"item_key": "0:judge", "answer": "fixed"}]}])
+                  "answers": [{"item_key": "0:judge",
+                               "answer": "contested_reading",
+                               "reason": "already fixed"}]}])
     start = _git(w.staging, "rev-parse", "HEAD")
     w.run()
     g = _groups(w)[0]
@@ -356,27 +371,33 @@ def test_a_group_whose_every_handed_part_is_cited_again_is_rolled_back(
     assert _git(w.staging, "rev-parse", "HEAD") == start
 
 
-def test_refound_reads_handed_cites_part_by_part(leerie):
-    """`_redrive_item_refound` over inputs that disagree: one handed line
-    gone is progress, whatever else is unmet; a line cited at another length
-    is the same line; another path is not; a part that cited nothing is
-    found again by any unmet read; a met read finds nothing."""
-    def row(verdict, *parts, recheck=True):
-        src = {"unmet_parts": list(parts)}
-        return ({"verdict": verdict, "redrive_recheck": src} if recheck
-                else {"verdict": verdict, "judge": src})
-    a, b = ["src/a.ts", "OLD_ONE"], ["src/b.ts", "x = 1"]
-    assert leerie._redrive_read_cites(
-        row("unmet", _part("src/a.ts", "  OLD_ONE \n"), _part(*a),
-            recheck=False)) == [a]
-    assert leerie._redrive_read_cites(row("met", _part(*a))) == []
-    refound = leerie._redrive_item_refound
-    assert refound([a, b], row("unmet", _part(*a), _part(*b))) is True
-    assert refound([a, b], row("unmet", _part(*a),
-                               _part("src/c.ts", "x = 1"))) is False
-    assert refound([a], row("unmet", _part("src/a.ts", "y(OLD_ONE)"))) is True
-    assert refound([["src/a.ts", "y(OLD_ONE)"]],
-                   row("unmet", _part(*a))) is True
-    assert refound([], row("unmet", _part(*b))) is True
-    assert refound(None, row("unmet")) is True
-    assert refound([a], row("met", _part(*a))) is False
+def test_a_group_that_fixed_one_of_two_handed_parts_is_kept(
+        leerie, tmp_path, monkeypatch):
+    """The parts disagree: one handed part is shown met, the other not. A
+    part fixed is progress: kept."""
+    w = _cited_world(
+        leerie, tmp_path, monkeypatch,
+        handed=[_part("src/a.ts", "OLD_ONE"),
+                _part("messages/en.json", '"oldKey": "Old"')],
+        after=[_part("src/a.ts", "OLD_ONE")], fixed=[1],
+        replies=[{"text": "export const a = 1; // fixed one\n",
+                  "answers": [{"item_key": "0:judge", "answer": "fixed"}]}])
+    w.run()
+    g = _groups(w)[0]
+    assert g["items_judged"] is True and "items_refound" not in g
+    assert not g.get("rolled_back")
+
+
+def test_read_parts_are_the_latest_reads_unmet_parts(leerie):
+    """`_redrive_read_parts` over inputs that disagree: the re-check's parts
+    over detection's when it has one, detection's otherwise, none for a met
+    row."""
+    def part(q):
+        return {**_part("src/a.ts", q), "fails": ["x"]}
+    row = {"verdict": "unmet", "judge": {"unmet_parts": [part("OLD")]},
+           "redrive_recheck": {"unmet_parts": [part("NEW")]}}
+    assert leerie._redrive_read_parts(row) == [_part("src/a.ts", "NEW")]
+    assert leerie._redrive_read_parts(
+        {"verdict": "unmet", "judge": {"unmet_parts": [part("OLD")]}}) == [
+        _part("src/a.ts", "OLD")]
+    assert leerie._redrive_read_parts({**row, "verdict": "met"}) == []

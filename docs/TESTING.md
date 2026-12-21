@@ -17631,6 +17631,32 @@ finds nothing). With origin/main's `judge_items` the first group is rolled
 back (`items_refound == [0]`); mutation — `items_refound` back to the
 item's `unmet` verdict — fails it.
 
+#1382 replaces #1160's cited-line rule: the read after a group answers each
+handed part by its number (`handed_parts`, `_delivery_checklist(…,
+handed=)`), and a part is fixed only where a strict majority of the samples
+show it met with a verified citation (`handed_met`, `handed_refound`). In
+`tests/test_judge_backed_item_answered.py` (now 10) #1160's two group tests
+are rewritten to the typed answer (both handed parts shown met: kept; none
+shown met while the read cites only other lines: rolled back — #1382's
+shape, kept on origin/main), one is added (one of two handed parts shown
+met: kept), and the `_redrive_read_cites` / `_redrive_item_refound` unit
+test becomes `_redrive_read_parts`'s. New
+`tests/test_handed_parts_answered_by_number.py` (4, real
+`_delivery_judge_unmet`, only `claude_p` stubbed): handed parts are
+numbered entries after the item's own; the judge is shown them, the
+enumerator is not, and `handed_met` holds a part shown met on 2 of 3
+samples, not one shown met twice with one citation that does not verify,
+nor one answered `unmet` twice, and each handed entry buys the judge a
+turn as a set member does; a read with nothing handed records no handed
+answer; and an item asked entry by entry cuts its handed entries into
+calls of at most `k` with its members, never all into the first call. On origin/main (`b77e5d48d`) 3 of the 10 and 3 of the 4
+fail. Mutants, each killed: majority → any sample; refound = the item reads
+`unmet`; refound never; `handed` not passed to the judge; the enumerator
+shown handed entries; the checklist dropping handed parts;
+`handed_refound` ignoring `handed_met`; a met counted without a verified
+citation; an `unmet` answer counted as shown; handed entries buying no
+turn; handed entries riding the first chunk.
+
 Every re-drive harness's stub fixer answers each `item_keys` key it is shown
 `fixed` (`_attempted_items`, in `tests/stub_helpers.py`): directly in the
 `World` of `tests/test_delivery_redrive.py` and the replay of
