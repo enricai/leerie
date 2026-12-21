@@ -7846,7 +7846,7 @@ above.
 |-------|---------|-----------|
 | `_validate_result()` — `incomplete-handoff` with missing checkpoint file | session-limit no-op; `--max-turns` with no checkpoint written; **worker reaped mid-turn** (e.g. an OOM-killed backgrounded build before the checkpoint was written) | **Rescued when the worktree holds commits, else Retryable** (`failure_kind="empty_handoff"`). `_settle_subtask` calls `_branch_has_commits_ahead` (True only when the worktree exists, git succeeds, and there are commits ahead of the run branch — distinct from `check_branch_has_commits`'s indeterminate `None`); if there are commits ahead, the worker produced a real deliverable and is settled `complete` (advisory conformance records whatever step didn't finish) instead of discarded — `fail()` would `_reset_subtask_worktree` and destroy the committed diff. Only a genuine no-op (no commits) stays retryable; a gone worktree / git failure is never mistaken for a real deliverable. Confidence gate and dirty-worktree fail are skipped for a rescued result. See DESIGN §9. |
 | `_validate_result()` — other cross-field invariants | `handoff` with null `checkpoint_path`; `blocked` with no blocker; `failed` with no summary; `needs-clarification` with no `clarification_question` / invalid `checkpoint_path` | **Terminal** (`failure_kind="broken"`) |
-| `check_branch_has_commits()` | `complete` claim, nothing committed *and* no `artifacts` returned. A non-empty `artifacts` array (DESIGN §5 *Artifact passing*) is a substitute deliverable — research-style subtasks pass without commits. | **Settled by execution when verification-only, else re-driven (DESIGN §8 *Settled by execution*).** A no-commits `complete` on a subtask `_verification_only(subtask)` holds for is settled by `_settle_by_execution`: a `pass` settles it `complete` through `_settle_already_satisfied` (`dropped_subtasks` reason `"settled_by_execution"`, the `conformance[sid]` sentinel); an `environment_limit` settles it `unconverged` (`_settle_unconverged(..., kind="environment_limit")`). A claim that is not verification-only is settled by `_settle_nothing_to_change` (below): `complete` on its verify commands passing (or `unmeasured`: none failed, so it rests on the probe as a subtask with no verify argv does, DESIGN §8 *A verify command that hits its time budget is no verdict*) and the HEAD satisfied-probe shown the implementer's evidence (`dropped_subtasks` reason `"satisfied_by_sibling"` when a sibling's integration merge touched its `files_likely_touched`, else `"satisfied_on_base"`), `unconverged` as `undecidable_no_op` on a `cannot_verify` no passing command answers, or as `no_op_refuted` on a second refuting execution after a re-drive; a probe answering only `cannot_verify` does not block when every `verify` entry has an argv and each passed and every criterion it lists `unverifiable` it also lists `covered_by_execution` (`_execution_answers_cannot_verify`; `decided_by: "execution"`). The probe never settles a claim a verify command measured alone: it decides alone only where nothing was measured (no verify argv, or every run `unmeasured`). Any other outcome returns `status: "blocked"` with a typed blocker (`_execution_blocker`, or the unmet check), which the wave-end re-drive takes from the shared budget (§6 *Shared re-drive budget*). |
+| `check_branch_has_commits()` | `complete` claim, nothing committed *and* no `artifacts` returned. A non-empty `artifacts` array (DESIGN §5 *Artifact passing*) is a substitute deliverable — research-style subtasks pass without commits. | **Settled by execution when verification-only, else re-driven (DESIGN §8 *Settled by execution*).** A no-commits `complete` on a subtask `_verification_only(subtask)` holds for is settled by `_settle_by_execution`: a `pass` settles it `complete` through `_settle_already_satisfied` (`dropped_subtasks` reason `"settled_by_execution"`, the `conformance[sid]` sentinel); an `environment_limit` settles it `unconverged` (`_settle_unconverged(..., kind="environment_limit")`). A claim that is not verification-only is settled by `_settle_nothing_to_change` (below): `complete` on its verify commands passing (or `unmeasured`: none failed, so it rests on the probe as a subtask with no verify argv does, DESIGN §8 *A verify command that hits its time budget is no verdict*) and the HEAD satisfied-probe shown the implementer's evidence (`dropped_subtasks` reason `"satisfied_on_base"` only when no commit since the base changed a file the settle rests on — planned, claimed or probe-`checked` — else `"satisfied_by_sibling"`; DESIGN §8 *Whether the base had it is read from the base*), `unconverged` as `undecidable_no_op` on a `cannot_verify` no passing command answers, or as `no_op_refuted` on a second refuting execution after a re-drive; a probe answering only `cannot_verify` does not block when every `verify` entry has an argv and each passed and every criterion it lists `unverifiable` it also lists `covered_by_execution` (`_execution_answers_cannot_verify`; `decided_by: "execution"`). The probe never settles a claim a verify command measured alone: it decides alone only where nothing was measured (no verify argv, or every run `unmeasured`). Any other outcome returns `status: "blocked"` with a typed blocker (`_execution_blocker`, or the unmet check), which the wave-end re-drive takes from the shared budget (§6 *Shared re-drive budget*). |
 | dirty worktree check | uncommitted changes that vanish on integration | **Retryable** |
 | `check_diff_scope()` | `.leerie/` or `.git/` in the diff; any `.claude/` path except `.claude/agents/`, `.claude/commands/`, `.claude/skills/` (the documented user-deliverable subtrees — never `settings.json` or a top-level `.claude/` file), each compared folded (`_path_fold`; the diff read with `-z`). Also a touched path present at `HEAD` that folds to a different path or directory of `HEAD`'s tree (`git ls-tree -r -z --name-only`), less pairs whose two spellings both were in the run branch's tree (`_fold_collisions(added, tree, before=)`); skipped when the run branch's tree cannot be listed | **Terminal** (protected path, fold collision); scope-volume warning is non-fatal (touched > max(3× expected, 5), or > 15 regardless) |
 | `_validate_checkpoint()` — on `incomplete-handoff` | required section missing/empty/whitespace/placeholder-only (`none`/`n/a`/`na`/`tbd`/`nothing`/`unknown`/`todo`/`pending`/`—`/`--`/`-`/`?`, trailing punctuation ignored); a `## Files touched` path no longer exists and isn't flagged `[deleted]` | returns `blocked` |
@@ -13567,16 +13567,7 @@ not verification-only (both no-commit arms above). It returns `(result,
 re-drive blocker. The checks run in order, and each one stops the rest:
 
 1. `_branch_has_commits_ahead` → not this path.
-2. `async _sibling_deliveries(worktree, sid, planned) -> list[{sid,
-   commit, files}]`, newest first. It walks `git log --first-parent
-   --merges --format=%H%x09%P%x09%s HEAD` in the worktree, and for each
-   subject `leerie: integrate <other>` (`_INTEGRATE_SUBJECT_PREFIX`;
-   `<other>` ≠ `sid`) it takes `git diff --name-only <first parent>
-   <merge>`. It keeps the paths `_on_planned_surface(path, planned)`
-   matches: equal to a planned entry, or under a planned directory, with a
-   leading `./` ignored. `planned` is the subtask's `files_likely_touched`.
-   The result is provenance only: non-empty → reason
-   `satisfied_by_sibling` with `satisfied_by`; empty → `satisfied_on_base`.
+2. Provenance is decided after the probe, below; nothing here gates.
 3. With `_subtask_verify_argvs(subtask)` non-empty: `executed` or
    `_settle_by_execution`; a fresh record is marked `no_op: True` (in
    `settled_by_execution[sid]`). `environment_limit` returns
@@ -13627,6 +13618,22 @@ re-drive blocker. The checks run in order, and each one stops the rest:
    (`"undecidable_no_op"`), spending no re-drive round; any other verdict
    means not settled, with `_probe_gap_text(verdict)` (the typed reason,
    the evidence, and one line per `gaps` entry) in the blocker.
+
+The reason (DESIGN §8 *Whether the base had it is read from the base*):
+`async _sibling_deliveries(worktree, sid, paths, base) -> list[{sid,
+commit, files}] | None`, newest first. It runs one `git --literal-pathspecs log
+--first-parent --name-only --format=@%H%x09%s <base>..HEAD -- <path>...` in the
+worktree. `paths` is the subtask's `files_likely_touched`, the `path` of every
+location `_no_op_claim_evidence` kept, and every probe `checked` entry, each
+with a leading `./` removed; an absolute entry or one with a `..` part is
+dropped, and no path at all means the whole tree (no pathspec). `base` is
+`st.repo_get("base_sha", _subtask_repo(subtask))`. `None` when no commit since
+`base` changed any of them → reason `satisfied_on_base`; otherwise a list
+(empty when only commits that are not integrations changed them, or when git
+cannot answer: what is not read from the base is never stated about it)
+of the commits whose subject is `leerie: integrate <other>` (`<other>` ≠
+`sid`), each with the paths it changed → reason `satisfied_by_sibling` with
+`satisfied_by`. Only mechanical strings are read.
 
 A settle goes through `_settle_already_satisfied` with `dropped_subtasks
 [sid] = {reason: "satisfied_by_sibling" | "satisfied_on_base",

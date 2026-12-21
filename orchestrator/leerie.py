@@ -122781,48 +122781,42 @@ def _block_unbacked_claim(st: "State", sid: str, blocker: str) -> dict:
 _INTEGRATE_SUBJECT_PREFIX = "leerie: integrate "
 
 
-def _on_planned_surface(path: str, planned: list[str]) -> bool:
-    """Whether a changed repo path is one of `planned` (a subtask's
-    `files_likely_touched`), or lies under a planned directory."""
-    for p in planned:
-        p = p.strip().removeprefix("./") if isinstance(p, str) else ""
-        if p and (path == p or path.startswith(p.rstrip("/") + "/")):
-            return True
-    return False
-
-
-async def _sibling_deliveries(worktree: str, sid: str,
-                              planned: list[str]) -> list[dict]:
-    """`[{sid, commit, files}]`, newest first: each first-parent `leerie:
-    integrate <sid>` merge on `worktree`'s HEAD, for a sibling other than
-    `sid`, whose diff against its first parent changed a path on `planned`.
-    This is the run's own record of work that already landed on this
-    subtask's surface. Only mechanical strings are read: commit subjects
-    `integrate.sh` wrote and `git diff --name-only` output."""
-    if not planned or not Path(worktree).exists():
-        return []
-    log_p = await _run_proc(["git", *_tree_git_args(worktree), "log", "--first-parent", "--merges",
-                            "--format=%H%x09%P%x09%s", "HEAD"], cwd=worktree)
+async def _sibling_deliveries(worktree: str, sid: str, paths: list[str],
+                              base: str) -> list[dict] | None:
+    """Who put the files a no-op settle rests on where the probe read them
+    (DESIGN §8 *Whether the base had it is read from the base*). None when
+    no commit on `worktree`'s first-parent line since `base` changed any of
+    `paths` (none at all: the whole tree), so a read of them on HEAD is a
+    read of the base. Otherwise `[{sid, commit, files}]`, newest first: each
+    of those commits whose subject is `leerie: integrate <other>`, `other`
+    not `sid`, with the paths it changed; `[]` too when git cannot answer.
+    Only mechanical strings are read: paths, the subjects `integrate.sh`
+    writes, and git's own output."""
+    rel = [p.strip().removeprefix("./") for p in paths if isinstance(p, str)]
+    specs = sorted({p for p in rel if p and not p.startswith("/")
+                    and ".." not in Path(p).parts})
+    log_p = await _run_proc(["git", *_tree_git_args(worktree),
+                             "--literal-pathspecs", "log",
+                             "--first-parent", "--name-only",
+                             "--format=@%H%x09%s", f"{base}..HEAD",
+                             "--", *specs], cwd=worktree)
     if log_p.returncode != 0:
+        # What cannot be read from the base is never stated about it.
         return []
-    out: list[dict] = []
+    out: list[dict] | None = None
+    cur: dict | None = None
     for line in log_p.stdout.splitlines():
-        sha, _, rest = line.partition("\t")
-        parents, _, subject = rest.partition("\t")
-        if not subject.startswith(_INTEGRATE_SUBJECT_PREFIX):
-            continue
-        other = subject[len(_INTEGRATE_SUBJECT_PREFIX):].strip()
-        first_parent = parents.split()[0] if parents.split() else ""
-        if not other or other == sid or not first_parent:
-            continue
-        diff = await _run_proc(["git", *_tree_git_args(worktree), "diff", "--name-only", first_parent,
-                               sha], cwd=worktree)
-        if diff.returncode != 0:
-            continue
-        hit = [f for f in diff.stdout.splitlines()
-               if f and _on_planned_surface(f, planned)]
-        if hit:
-            out.append({"sid": other, "commit": sha, "files": hit})
+        if line.startswith("@"):
+            out = out or []
+            sha, _, subject = line[1:].partition("\t")
+            other = (subject.removeprefix(_INTEGRATE_SUBJECT_PREFIX).strip()
+                     if subject.startswith(_INTEGRATE_SUBJECT_PREFIX) else "")
+            cur = ({"sid": other, "commit": sha, "files": []}
+                   if other and other != sid else None)
+            if cur:
+                out.append(cur)
+        elif line and cur:
+            cur["files"].append(line)
     return out
 
 
@@ -122926,9 +122920,10 @@ async def _settle_nothing_to_change(
     (b) Nothing failed: the base-tree-only `satisfied_probe` judges its
     criteria on HEAD, shown the implementer's per-criterion evidence
     (`_no_op_claim_evidence`) as a claim to check. `satisfied` settles
-    `complete` — `satisfied_by_sibling` when a sibling integrated this run
-    changed its surface (`_sibling_deliveries`, provenance only),
-    `satisfied_on_base` otherwise. So does `cannot_verify` when leerie's
+    `complete` — `satisfied_on_base` only when no commit since the base
+    changed a file the settle rests on (planned, claimed or probe-`checked`;
+    `_sibling_deliveries`, provenance only), `satisfied_by_sibling`
+    otherwise. So does `cannot_verify` when leerie's
     own passing commands cover every criterion the probe could not check
     (`_execution_answers_cannot_verify`). Any other `cannot_verify` settles
     `unconverged` at once (`undecidable_no_op`): nothing a re-drive does
@@ -122937,9 +122932,6 @@ async def _settle_nothing_to_change(
     if await _branch_has_commits_ahead(worktree,
                                        _compute_run_branch(st.run_id)):
         return None, "the subtask branch carries commits"
-    planned = [f for f in (subtask.get("files_likely_touched") or [])
-               if isinstance(f, str)]
-    landed = await _sibling_deliveries(worktree, sid, planned)
     ex = None
     if _subtask_verify_argvs(subtask):
         prev = (st.data.get("settled_by_execution") or {}).get(sid)
@@ -122997,21 +122989,28 @@ async def _settle_nothing_to_change(
             return None, "not settled on evidence: " + _probe_gap_text(out)
         drop = {"evidence": out.get("evidence", ""),
                 "checked": list(out.get("checked") or [])}
-    by = ", ".join(f"{d['sid']} ({d['commit'][:12]})" for d in landed)
+    landed = await _sibling_deliveries(
+        worktree, sid,
+        [*(subtask.get("files_likely_touched") or []),
+         *(loc["path"] for c in claimed for loc in c["locations"]),
+         *drop["checked"]],
+        st.repo_get("base_sha", _subtask_repo(subtask)))
+    by = ", ".join(f"{d['sid']} ({d['commit'][:12]})" for d in landed or [])
     log(f"  {sid}: nothing to change"
-        + (f", and the run shows why — {by} changed its surface" if landed
-           else ", and the base already carries it")
+        + (", and the base already carries it" if landed is None else
+           ", and the run branch shows why — "
+           f"{by or 'commits since the base'} changed the files it rests on")
         + (", its verify commands pass," if passed else ",")
         + (" and they decide every criterion the satisfied-probe could not "
            "check (it found no gap)" if by_execution else
            " and the satisfied-probe finds its criteria met on HEAD")
         + "; settling complete")
-    record: dict = {"reason": ("satisfied_by_sibling" if landed
-                               else "satisfied_on_base"),
+    record: dict = {"reason": ("satisfied_on_base" if landed is None
+                               else "satisfied_by_sibling"),
                     "evidence": drop.get("evidence", ""),
                     "checked": list(drop.get("checked") or []),
                     "title": subtask.get("title", "")}
-    if landed:
+    if landed is not None:
         record["satisfied_by"] = landed
     if claimed:
         record["claimed_locations"] = sum(len(c["locations"])

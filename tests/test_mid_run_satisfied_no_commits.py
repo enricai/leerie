@@ -227,13 +227,13 @@ class TestSettleWiring:
             leerie._settle_subtask, "_block_unbacked_claim")} == {ast.Return}
 
     def test_the_evidence_settle_checks_in_order(self, leerie):
-        """Sibling precondition first (free, mechanical), execution next,
-        the probe last: the probe is never asked when either fails."""
+        """Execution first, the probe next (never asked when execution
+        fails), then provenance, which reads the files the probe says it
+        read (DESIGN §8 *Whether the base had it is read from the base*)."""
         src = inspect.getsource(leerie._settle_nothing_to_change)
         order = [call_at(src, name) for name in (
-            "_sibling_deliveries", "_settle_by_execution",
-            "_probe_criteria_satisfied_on_head",
-            "_settle_already_satisfied")]
+            "_settle_by_execution", "_probe_criteria_satisfied_on_head",
+            "_sibling_deliveries", "_settle_already_satisfied")]
         assert order == sorted(order)
 
     def test_no_commits_branch_executes_only_verification_only(self, leerie):

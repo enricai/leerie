@@ -85,6 +85,7 @@ def synth(leerie, tmp_path):
          f"leerie/subtasks/{RUN_ID}/{SID}", str(worktree), run_branch)
     st = leerie.State(leerie_root, RUN_ID)
     st.data = {"task": "x", "answers": {"source_of_truth": "codebase"}}
+    st.repo_set("base_sha", _git(repo, "rev-parse", "main"))
     st.save()
     caps = dict(leerie.DEFAULT_CAPS)
     caps["failed_retries"] = 0
@@ -141,7 +142,7 @@ def _execution(env, monkeypatch, verdict):
     return ran
 
 
-def _probe(env, monkeypatch, satisfied):
+def _probe(env, monkeypatch, satisfied, checked=(TEST_FILE,)):
     seen = []
 
     async def _cp(*, user_prompt, sid, cwd=None, **kw):
@@ -151,7 +152,7 @@ def _probe(env, monkeypatch, satisfied):
         return {"satisfied": satisfied,
                 "evidence": "tests/test_textutil.py has "
                             "test_slugify_collapses_and_strips_whitespace",
-                "checked": [TEST_FILE]}
+                "checked": list(checked)}
     monkeypatch.setattr(env["leerie"], "claude_p", _cp)
     return seen
 
@@ -239,6 +240,7 @@ def test_e33_shape_nothing_landed_is_decided_by_execution_and_the_probe(
          f"leerie/subtasks/{RUN_ID}/{SID}", str(wt), f"leerie/runs/{RUN_ID}")
     st = leerie.State(leerie_root, RUN_ID)
     st.data = {"task": "x"}
+    st.repo_set("base_sha", _git(repo, "rev-parse", "main"))
     st.save()
     env = {"leerie": leerie, "run_dir": run_dir, "st": st, "worktree": wt,
            "caps": {**leerie.DEFAULT_CAPS, "failed_retries": 0},
@@ -258,17 +260,75 @@ def test_e33_shape_nothing_landed_is_decided_by_execution_and_the_probe(
     assert SID not in (st.data.get("dropped_subtasks") or {})
 
 
-def test_a_sibling_on_another_surface_is_not_provenance(synth, monkeypatch):
-    env = synth
-    _spec(env, files_likely_touched=["docs/usage.md"])
+def _settled_reason(env, monkeypatch, *, checked=(TEST_FILE,), **spec):
+    _spec(env, **spec)
     _implementer(env, monkeypatch, NOTHING)
     _execution(env, monkeypatch, "pass")
-    _probe(env, monkeypatch, True)
+    _probe(env, monkeypatch, True, checked=checked)
+    assert _settle(env)["status"] == "complete"
+    return env["st"].data["dropped_subtasks"][SID]
 
-    res = _settle(env)
 
-    assert res["status"] == "complete"
+@pytest.mark.parametrize("planned", [["docs/usage.md"], []],
+                         ids=["off_the_planned_list", "nothing_planned"])
+def test_a_sibling_that_wrote_what_the_probe_read_is_the_provenance(
+        synth, monkeypatch, planned):
+    """enricai/leerie#1414: the sibling added the case in a file off the
+    no-op's planned list (or the subtask planned none), and the probe found
+    it there. The base never had it, so the record names the sibling and
+    `## Already on the base` does not list it (DESIGN §8 *Whether the base
+    had it is read from the base*)."""
+    env = synth
+    drop = _settled_reason(env, monkeypatch, files_likely_touched=planned)
+    assert drop["reason"] == "satisfied_by_sibling"
+    assert drop["satisfied_by"] == [{"sid": SIBLING, "commit": env["merge"],
+                                     "files": [TEST_FILE]}]
+    leerie = env["leerie"]
+    assert leerie._pr_already_on_base(env["st"].data) == []
+    assert not any(SID in line for line in
+                   leerie._pr_already_on_base_lines(env["st"].data))
+
+
+def test_the_implementers_cited_file_is_read_too(synth, monkeypatch):
+    """The probe names only a file no sibling touched, but the implementer's
+    claim cites the sibling's file: the settle rests on both."""
+    env = synth
+    claim = {**NOTHING, "criteria_results": [{
+        "criterion": "regression test", "met": True, "evidence": "there",
+        "locations": [{"path": TEST_FILE, "start_line": 4}]}]}
+    _spec(env, files_likely_touched=["docs/usage.md"])
+    _implementer(env, monkeypatch, claim)
+    _execution(env, monkeypatch, "pass")
+    _probe(env, monkeypatch, True, checked=["docs/usage.md"])
+    assert _settle(env)["status"] == "complete"
     drop = env["st"].data["dropped_subtasks"][SID]
+    assert drop["reason"] == "satisfied_by_sibling"
+    assert [d["sid"] for d in drop["satisfied_by"]] == [SIBLING]
+
+
+def test_files_no_commit_changed_since_the_base_are_the_base(
+        synth, monkeypatch):
+    """A sibling landed, but on nothing the settle read: the probe's read of
+    its files is a read of the base."""
+    env = synth
+    drop = _settled_reason(env, monkeypatch,
+                           files_likely_touched=["docs/usage.md"],
+                           checked=["docs/usage.md"])
+    assert drop["reason"] == "satisfied_on_base"
+    assert "satisfied_by" not in drop
+    assert [e["id"] for e in env["leerie"]._pr_already_on_base(
+        env["st"].data)] == [SID]
+
+
+def test_an_integration_merge_the_base_already_had_is_not_a_sibling(
+        synth, monkeypatch):
+    """A `leerie: integrate` merge reachable from the run's base is the
+    base's history, not this run's sibling: provenance is read since the
+    base only."""
+    env = synth
+    env["st"].repo_set("base_sha", env["merge"])
+    env["st"].save()
+    drop = _settled_reason(env, monkeypatch)
     assert drop["reason"] == "satisfied_on_base"
     assert "satisfied_by" not in drop
 
@@ -325,24 +385,62 @@ def test_sibling_deliveries_reads_only_integration_merges(synth):
     env = synth
     c = env["leerie"]
     wt = str(env["worktree"])
-    got = asyncio.run(c._sibling_deliveries(wt, SID, [TEST_FILE]))
-    assert got == [{"sid": SIBLING, "commit": env["merge"],
-                    "files": [TEST_FILE]}]
-    # Its own integration is never a sibling's delivery.
-    assert asyncio.run(c._sibling_deliveries(wt, SIBLING, [TEST_FILE])) == []
-    # A planned directory covers the files under it; `./` is a no-op.
-    dirs = asyncio.run(c._sibling_deliveries(wt, SID, ["./tests/"]))
-    assert [d["files"] for d in dirs] == [[TEST_FILE]]
-    assert asyncio.run(c._sibling_deliveries(wt, SID, [])) == []
+    base = env["st"].repo_get("base_sha")
+
+    def ask(paths, sid=SID, since=base):
+        return asyncio.run(c._sibling_deliveries(wt, sid, paths, since))
+    assert ask([TEST_FILE]) == [{"sid": SIBLING, "commit": env["merge"],
+                                 "files": [TEST_FILE]}]
+    # Its own integration is never a sibling's delivery; the merge still
+    # changed the file since the base, so the base is not what was read.
+    assert ask([TEST_FILE], sid=SIBLING) == []
+    # A directory covers the files under it; `./` is a no-op.
+    for d in ("tests", "tests/", "./tests/"):
+        assert [x["files"] for x in ask([d])] == [[TEST_FILE]], d
+    # Beside a file no commit changed, a prefix that is not a directory, a
+    # symbol, a `path:line`, an absolute path or a `..` path names no file
+    # the merge changed.
+    for p in ("tests_old", "test_slugify_basic", f"{TEST_FILE}:3",
+              f"/{TEST_FILE}", f"tests/../{TEST_FILE}"):
+        assert ask(["docs/usage.md", p]) is None, p
+    # No usable file named: the whole tree, which a sibling changed.
+    for none in ([], [f"/{TEST_FILE}"]):
+        assert [x["sid"] for x in ask(none)] == [SIBLING], none
+    # Nothing since the base changed anything.
+    assert ask([], since=env["merge"]) is None
 
 
-@pytest.mark.parametrize("path, planned, hit", [
-    ("tests/a.py", ["tests/a.py"], True),
-    ("tests/a.py", ["tests"], True),
-    ("tests/a.py", ["./tests/a.py"], True),
-    ("tests_old/a.py", ["tests"], False),
-    (".github/ci.yml", [".github/ci.yml"], True),
-    ("src/a.py", ["tests/a.py"], False),
-])
-def test_on_planned_surface(leerie, path, planned, hit):
-    assert leerie._on_planned_surface(path, planned) is hit
+def test_sibling_deliveries_reads_a_bracketed_path_literally(
+        leerie, tmp_path):
+    """Path characters git would read as a glob (`[`, `]`) are a file's own
+    name: a pathspec is read literally."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+    weird = "app/[locale]/page.test.ts"
+    (repo / "app" / "[locale]").mkdir(parents=True)
+    (repo / weird).write_text("a\n")
+    (repo / "app" / "l").mkdir()
+    (repo / "app" / "l" / "page.test.ts").write_text("a\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    _commit_on_branch(repo, "sib", "main", {"app/l/page.test.ts": "b\n"},
+                      "sib")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "--no-ff", "-q", "-m",
+         f"leerie: integrate {SIBLING}", "sib")
+    # As a glob `[locale]` matches `l`; read literally it is its own file.
+    assert asyncio.run(leerie._sibling_deliveries(
+        str(repo), SID, [weird], base)) is None
+    _commit_on_branch(repo, "sib2", "main", {weird: "b\n"}, "sib2")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "--no-ff", "-q", "-m", "leerie: integrate test-009",
+         "sib2")
+    got = asyncio.run(leerie._sibling_deliveries(str(repo), SID, [weird],
+                                                 base))
+    assert got == [{"sid": "test-009",
+                    "commit": _git(repo, "rev-parse", "HEAD"),
+                    "files": [weird]}]

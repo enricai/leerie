@@ -7414,6 +7414,25 @@ pins the same for a `satisfied_on_base` settle. With the section's append,
 both payload fields and both titles removed, 5 of the 7 fail (the
 no-section control and the heading strip pass) and the no-op test fails.
 
+**Whether the base had a no-op's work is read from the base** (DESIGN §8;
+enricai/leerie#1414: a testing subtask's no-op was recorded
+`satisfied_on_base`, and the PR's `## Already on the base` credited the base
+with a case a sibling had added in a file off its planned list), in
+`tests/test_nothing_to_change_settle.py`, on real git with the implementer,
+the verify execution and the probe stubbed. A sibling that changed a file the
+probe read, with the file off the planned list or nothing planned, makes the
+settle `satisfied_by_sibling` naming that merge, and the subtask is absent
+from `_pr_already_on_base`; so does a file only the implementer's claim
+cites. A sibling that changed nothing the settle read leaves it
+`satisfied_on_base`, listed; an integration merge the base already had is no
+sibling. `_sibling_deliveries` matches a directory with or without `/` or
+`./`, never a prefix, a symbol, a `path:line`, an absolute or a `..` path;
+reads the whole tree when no usable path is named; and reads `[locale]` as a
+name, not a glob. Against origin/main 6 fail. Reading the planned files only
+fails the three provenance tests; reading all history instead of since the
+base fails the base-merge test and both `_sibling_deliveries` tests; dropping
+`--literal-pathspecs` fails the bracket test.
+
 **The PR body always fits the forge, and nothing is lost to the fit** (DESIGN
 §6; enricai/leerie#796: a long unconverged run pushed its branch and ended
 with no PR, `Body is too long (maximum is 65536 characters)`, after four

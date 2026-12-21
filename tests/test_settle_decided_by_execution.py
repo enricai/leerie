@@ -74,6 +74,7 @@ def live(leerie, tmp_path):
     st = leerie.State(leerie_root, RUN_ID)
     st.data = {"task": "x", "answers": {"source_of_truth": "codebase"},
                "subtask_status": {PRED: "complete"}}
+    st.repo_set("base_sha", _git(repo, "rev-parse", "main"))
     st.save()
     caps = dict(leerie.DEFAULT_CAPS)
     caps["failed_retries"] = 0
@@ -372,6 +373,7 @@ def live12(leerie, tmp_path):
     st = leerie.State(leerie_root, RUN_ID)
     st.data = {"task": "x", "answers": {"source_of_truth": "codebase"},
                "subtask_status": {PRED: "complete"}}
+    st.repo_set("base_sha", _git(repo, "rev-parse", "main"))
     st.save()
     caps = dict(leerie.DEFAULT_CAPS)
     caps["failed_retries"] = 0
