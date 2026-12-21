@@ -17038,9 +17038,13 @@ whose staging HEAD moved past its `before_sha`, after `_clean_tree_gate`,
 the protected-path rollback and the clobber check, and before its `post`
 measurement and `_run_ci_parity_final`, evaluates the sets on its commit
 (`_acceptance_sets_on(st, caps, staging, sets, head, "conformer-r<round>")`)
-and compares them with the verdict on `before_sha`: the pass's start is
-evaluated lazily, at the first committing round (label `conformer-start`);
-afterwards the start verdict is the previous kept round's commit verdict.
+and compares them with the verdict on `before_sha`: the previous kept
+round's commit verdict when that is `before_sha`'s, else
+`_conformer_start_verdict(st, caps, staging, sets, after, before_sha)`,
+which evaluates on `before_sha` (label `conformer-start`), after the
+commit's evaluation, only the sets with a failing file in a measured result
+of the commit verdict `after`, and returns their results (`[]`, with no
+evaluation, when the commit fails no set).
 A non-empty `_acceptance_broken_cases(start verdict, commit verdict)` is
 audited first: `_audit_heldout_breaks(st, caps, models, efforts,
 _acceptance_failing_keys(commit verdict, <its indices>), broken, head,

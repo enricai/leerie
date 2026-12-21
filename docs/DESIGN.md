@@ -28715,9 +28715,18 @@ three rounds' prompts were byte-identical and each made the same change.
 What the pass leaves open (its solution defects, unmet items) goes on to the
 gate and the delivery re-drive as at any other end of the pass. A failing
 case is already confirmed under B\* by the evaluation itself (every rerun
-failed); passing on the start is a pass. The start's verdict is measured
-once: the pass's start is evaluated when its first round commits, and a
-kept round's commit verdict is the next round's start verdict.
+failed); passing on the start is a pass. The start is measured only where
+it can decide: the round's commit is evaluated first, and the start only
+for the sets in which the commit fails a case, since a case can be broken
+only where it fails — a set passing on the commit breaks nothing whatever
+its start held, so its start is never read. A kept round's commit verdict
+is the next round's start verdict, measured once.
+
+In one run on the target repository (leerie 0.113.401) the conformer's one
+round deleted six lines in 36 s; the start was then evaluated whole, all
+five sets with their discovery reruns (72 runs, 756 s, every case passing),
+before the commit's own evaluation (another 756 s, every case passing) — 13
+minutes under the exclusive execution lock that no decision read.
 
 It used to be decided after the pass, from the gate: the pass recorded each
 round's start, the gate walked the rounds for the first that broke a case,
@@ -28732,8 +28741,11 @@ round 0 back before round 1 started. Checked in the round, a break costs
 only the round that made it, and the pass it ends (a round on the same
 inputs would make it again).
 
-What it costs: one evaluation per committing round, plus one on the pass's
-start; a pass whose rounds commit nothing pays nothing. The gate's first
+What it costs: one evaluation per committing round, plus, on a start no
+kept round's commit verdict describes, only the sets the round's commit
+fails; a pass whose rounds
+commit nothing pays nothing, and one whose commits fail no case pays
+nothing on its start. The gate's first
 measurement of the pass's end is the last round's verdict, taken from the
 record (*A finished verdict is reused only on the commit it was measured
 on*), so the end is not measured twice.

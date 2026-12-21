@@ -87787,6 +87787,22 @@ def _acceptance_fixed_cases(before: list[dict], after: list[dict]
     return _redrive_fixed_cases(was, _acceptance_failing_keys(after, common))
 
 
+async def _conformer_start_verdict(st: "State", caps: dict, tree: str,
+                                   sets: list[dict], after: list[dict],
+                                   sha: str) -> list[dict]:
+    """The verdict on `sha`, a final-conformer round's start, that its
+    commit verdict `after` is compared with: only the sets `after` fails a
+    case of are measured there — `_acceptance_broken_cases` reads no other
+    set's start, so no other is measured (DESIGN §8 *A final-conformer round
+    that turns a passing held-out case failing is rolled back before the
+    next round builds on it*)."""
+    failing = {r.get("index") for r in _acceptance_measured(after)
+               if not r.get("passed") and r.get("failing_files")}
+    lack = [s_ for s_ in sets if s_["index"] in failing]
+    return (await _acceptance_sets_on(st, caps, tree, lack, sha,
+                                      "conformer-start") if lack else [])
+
+
 def _acceptance_broken_cases(before: list[dict], after: list[dict]
                              ) -> list[str]:
     """The held-out cases a repair round made fail that passed before it —
@@ -117816,21 +117832,21 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         # The held-out sets on the round's commit, against its start, before
         # its post-measurement and before the next round builds on it (DESIGN
         # §8 *A final-conformer round that turns a passing held-out case
-        # failing is rolled back before the next round builds on it*). A
-        # rollback ends this round alone; the next round starts from the
-        # restored tree, which `pre` measured, with nothing of the evaluation
-        # (I3).
+        # failing is rolled back before the next round builds on it*). The
+        # commit first: the start is measured only for the sets it fails, the
+        # one part of the start a break is read from.
         round_head = await _branch_head_sha(str(staging))
         if (heldout_sets and before_sha and round_head
                 and round_head != before_sha):
-            if heldout_start is None or heldout_start[0] != before_sha:
-                heldout_start = (before_sha, await _acceptance_sets_on(
-                    st, caps, str(staging), heldout_sets, before_sha,
-                    "conformer-start"))
             after = await _acceptance_sets_on(
                 st, caps, str(staging), heldout_sets, round_head,
                 f"conformer-r{c_round}")
-            broken = _acceptance_broken_cases(heldout_start[1], after)
+            begun = (heldout_start[1] if heldout_start
+                     and heldout_start[0] == before_sha
+                     else await _conformer_start_verdict(
+                         st, caps, str(staging), heldout_sets, after,
+                         before_sha))
+            broken = _acceptance_broken_cases(begun, after)
             if broken:
                 # Each is audited first: a case the audit types the set's
                 # own is no break (DESIGN §8 *A case a round's commit turns

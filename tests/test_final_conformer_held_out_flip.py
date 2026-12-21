@@ -108,15 +108,18 @@ def run(leerie, tmp_path, monkeypatch):
     # Every held-out evaluation actually run: (label, commit) — the sets
     # placed in the evaluation tree, not an evaluation the record served.
     evals: list[tuple[str, str]] = []
+    # And which sets each of them ran: (label, indices).
+    eval_sets: list[tuple[str, list[int]]] = []
     real_run = leerie._acceptance_run_placed
 
     async def spy(st_, caps, wt, sets, label, **kw):
         evals.append((label, _git(Path(wt), "rev-parse", "HEAD")))
+        eval_sets.append((label, sorted(s_["index"] for s_ in sets)))
         return await real_run(st_, caps, wt, sets, label, **kw)
     monkeypatch.setattr(leerie, "_acceptance_run_placed", spy)
     return {"leerie": leerie, "st": st, "staging": staging,
             "caps": _caps(leerie, 5), "monkeypatch": monkeypatch,
-            "axes": axes, "evals": evals}
+            "axes": axes, "evals": evals, "eval_sets": eval_sets}
 
 
 def _final_conformer(r, rounds: list) -> list[str]:
@@ -195,9 +198,10 @@ def test_replay_b15_1009_the_breaking_round_goes_before_the_next_builds(run):
         ("final conformer", "round 0",
          "broke previously passing held-out case(s)",
          ["broke_heldout_case"], start, heads[0])]
-    # The start once, the committing round's commit once.
-    assert run["evals"] == [("conformer-start", start),
-                            ("conformer-r0", heads[0])]
+    # The committing round's commit once, then the start once, for the
+    # sets that commit fails (#1390).
+    assert run["evals"] == [("conformer-r0", heads[0]),
+                            ("conformer-start", start)]
     # The broken round's post-measurement never ran.
     assert run["axes"] == ["final-pre"]
     warnings = run["st"].data["conformance"]["_final"]["warnings"]
@@ -224,8 +228,11 @@ def test_a_round_that_broke_nothing_is_kept(run):
     staging = run["staging"]
     start = _git(staging, "rev-parse", "HEAD")
     heads = _final_conformer(run, [_add_doc("NOTES.md")])
-    assert run["evals"] == [("conformer-start", start),
-                            ("conformer-r0", heads[0])]
+    # The start only for set 1, the one set its commit fails (#1390).
+    assert run["eval_sets"] == [("conformer-r0", [1, 2, 3, 4, 5]),
+                                ("conformer-start", [1])]
+    assert run["evals"] == [("conformer-r0", heads[0]),
+                            ("conformer-start", start)]
     assert "round_rollbacks" not in run["st"].data
     assert run["axes"] == ["final-pre", "final-post"]
     run["evals"].clear()
@@ -249,8 +256,8 @@ def test_only_the_round_that_broke_a_case_goes(run):
     rows = run["st"].data["round_rollbacks"]
     assert [(x["label"], x["pre_sha"], x["post_sha"]) for x in rows] == [
         ("round 1", heads[0], heads[1])]
-    assert run["evals"] == [("conformer-start", start),
-                            ("conformer-r0", heads[0]),
+    assert run["evals"] == [("conformer-r0", heads[0]),
+                            ("conformer-start", start),
                             ("conformer-r1", heads[1])]
 
 
@@ -269,3 +276,101 @@ def test_a_round_that_commits_nothing_pays_nothing(run):
     """No commit, no evaluation: not even the start is measured."""
     _final_conformer(run, [None])
     assert run["evals"] == []
+
+
+def _with_sub(run) -> str:
+    """The integrated tree with `sub` too: every set passes on it."""
+    staging = run["staging"]
+    (staging / "calc.py").write_text(WITH_SUB)
+    _git(staging, "commit", "-qam", "wave-2: integrate sub")
+    return _git(staging, "rev-parse", "HEAD")
+
+
+def _drop_sub(tree: Path) -> None:
+    (tree / "calc.py").write_text(FIXED)
+
+
+def test_a_commit_that_fails_no_case_measures_nothing_on_its_start(run):
+    """Every held case passes on the round's commit: no case can be broken,
+    whatever the start holds, so the start is not evaluated at all (#1390;
+    one run paid 72 runs, 756 s, on a start no decision read)."""
+    start = _with_sub(run)
+    heads = _final_conformer(run, [_add_doc("NOTES.md")])
+    assert run["eval_sets"] == [("conformer-r0", [1, 2, 3, 4, 5])]
+    assert run["evals"] == [("conformer-r0", heads[0])]
+    assert heads[0] != start
+    assert _git(run["staging"], "rev-parse", "HEAD") == heads[0]
+    assert "round_rollbacks" not in run["st"].data
+    assert run["axes"] == ["final-pre", "final-post"]
+
+
+def test_the_start_is_measured_only_for_the_sets_a_commit_fails(run):
+    """The round breaks set 1 alone: only set 1 is evaluated on the start,
+    after the commit, where it passed, so the round is rolled back and the
+    pass ends (#1390, #1403)."""
+    staging = run["staging"]
+    start = _with_sub(run)
+    heads = _final_conformer(run, [_drop_sub, _add_doc("NOTES.md")])
+    assert len(heads) == 1
+    assert run["eval_sets"] == [("conformer-r0", [1, 2, 3, 4, 5]),
+                                ("conformer-start", [1])]
+    assert run["evals"] == [("conformer-r0", heads[0]),
+                            ("conformer-start", start)]
+    rows = run["st"].data["round_rollbacks"]
+    assert [(x["label"], x["causes"], x["pre_sha"], x["post_sha"])
+            for x in rows] == [
+        ("round 0", ["broke_heldout_case"], start, heads[0])]
+    warnings = run["st"].data["conformance"]["_final"]["warnings"]
+    assert ("final conformer round 0: rolled back — broke 1 previously "
+            "passing held-out case(s)") in warnings
+    assert _git(staging, "rev-parse", "HEAD") == start
+    assert (staging / "calc.py").read_text() == WITH_SUB
+
+
+def _verdict(index: int, kind: str) -> dict:
+    f = f"acc/test_defect_{index}.py"
+    if kind == "pass":
+        return {"index": index, "passed": True, "failing_files": []}
+    if kind == "unmeasured":
+        return {"index": index, "passed": False, "unmeasured": True,
+                "failing_files": []}
+    if kind == "blind":
+        return {"index": index, "passed": False, "failing_files": [f]}
+    cases = {"a": ["a"], "ab": ["a", "b"], "b": ["b"]}[kind]
+    return {"index": index, "passed": False, "failing_files": [f],
+            "failing_cases": {f: cases}}
+
+
+def test_the_start_measured_for_failing_sets_alone_decides_as_the_whole(
+        leerie, monkeypatch):
+    """The in-round check decides exactly what it decided with the whole
+    start measured first (#1023, #1390): over every pair of per-set start and
+    commit verdicts — pass, unmeasured, failing with no case record, failing
+    cases {a}, {a, b}, {b} — the broken cases read against the start
+    `_conformer_start_verdict` returns equal those read against the whole
+    start, and only the sets the commit fails are measured there."""
+    import itertools
+    kinds = ["pass", "unmeasured", "blind", "a", "ab", "b"]
+    sets = [{"index": i} for i in (1, 2)]
+    asked: list[list[int]] = []
+    combos = 0
+    for s1, s2, a1, a2 in itertools.product(kinds, repeat=4):
+        whole = [_verdict(1, s1), _verdict(2, s2)]
+        after = [_verdict(1, a1), _verdict(2, a2)]
+
+        async def measured(st, caps, tree, sets_, sha, label, whole=whole):
+            assert (sha, label) == ("start-sha", "conformer-start")
+            asked.append([s_["index"] for s_ in sets_])
+            return [r for r in whole
+                    if r["index"] in {s_["index"] for s_ in sets_}]
+        monkeypatch.setattr(leerie, "_acceptance_sets_on", measured)
+        asked.clear()
+        start = asyncio.run(leerie._conformer_start_verdict(
+            None, {}, "tree", sets, after, "start-sha"))
+        assert (leerie._acceptance_broken_cases(start, after)
+                == leerie._acceptance_broken_cases(whole, after))
+        failing = {r["index"] for r in after
+                   if r.get("failing_files") and not r.get("unmeasured")}
+        assert asked == ([sorted(failing)] if failing else [])
+        combos += 1
+    assert combos == len(kinds) ** 4
