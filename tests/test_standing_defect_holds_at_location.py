@@ -49,6 +49,12 @@ def _empty_key(leerie, w) -> str:
     return leerie._solution_defect_key(d)
 
 
+def _carried(leerie, w, base, rev, path, lo, hi):
+    """`_lines_carried` in the run's own repository."""
+    return leerie._lines_carried(leerie._git_at(leerie._run_repo(w.st)), base,
+                                 rev, path, lo, hi)
+
+
 def test_a_holds_quoting_a_signature_elsewhere_is_no_answer(
         leerie, tmp_path, monkeypatch, capsys):
     """#1063's shape: the defect's line was fixed, and the round answers it
@@ -108,8 +114,7 @@ def test_the_defects_lines_are_carried_to_the_tree_that_ships(
     _restamp(w)
     commit = leerie._shipping_commit(w.st)
     assert commit == _git(w.staging, "rev-parse", "HEAD")
-    assert leerie._lines_carried(w.st, pass_tree, commit, "src/b.ts",
-                                 2, 2) == (4, 4)
+    assert _carried(leerie, w, pass_tree, commit, "src/b.ts", 2, 2) == (4, 4)
     wk.rejudge = _answers(("defect-1", leerie.STANDING_DEFECT_HOLDS,
                            REWRITTEN))
     out, _, _ = _finalize_tail(leerie, w, wk, m, e)
@@ -164,17 +169,17 @@ def test_lines_carried_through_changed_and_deleted_runs(
         [FIXED_BOTH[0], "const a = 1;", "const b = 2;", *HELPER[1:]]) + "\n",
         "later: rewrite")
     rev = _git(w.staging, "rev-parse", "HEAD")
-    assert leerie._lines_carried(w.st, base, rev, "src/b.ts", 1, 1) == (1, 1)
-    assert leerie._lines_carried(w.st, base, rev, "src/b.ts", 2, 2) == (2, 3)
-    assert leerie._lines_carried(w.st, base, rev, "src/b.ts", 4, 5) == (4, 5)
-    assert leerie._lines_carried(w.st, base, base, "src/b.ts", 7, 9) == (7, 9)
+    assert _carried(leerie, w, base, rev, "src/b.ts", 1, 1) == (1, 1)
+    assert _carried(leerie, w, base, rev, "src/b.ts", 2, 2) == (2, 3)
+    assert _carried(leerie, w, base, rev, "src/b.ts", 4, 5) == (4, 5)
+    assert _carried(leerie, w, base, base, "src/b.ts", 7, 9) == (7, 9)
     # Line 1 deleted: everything after it moves up one.
     _commit(w, "src/b.ts", "\n".join(
         ["const a = 1;", "const b = 2;", *HELPER[1:]]) + "\n",
         "later: delete the first line")
     rev2 = _git(w.staging, "rev-parse", "HEAD")
-    assert leerie._lines_carried(w.st, rev, rev2, "src/b.ts", 4, 5) == (3, 4)
-    assert leerie._lines_carried(w.st, rev, rev2, "src/b.ts", 1, 1) == (1, 1)
+    assert _carried(leerie, w, rev, rev2, "src/b.ts", 4, 5) == (3, 4)
+    assert _carried(leerie, w, rev, rev2, "src/b.ts", 1, 1) == (1, 1)
 
 
 def test_quote_at_lines_tries_every_occurrence(leerie):

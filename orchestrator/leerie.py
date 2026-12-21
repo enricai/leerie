@@ -76927,6 +76927,123 @@ async def _decide_split(st: "State", qid: str, caps: dict,
     return _intent_decision(st, qid)
 
 
+def _split_carried_lines(tree: str | Path, ctx: dict, sha: str,
+                         memo: dict) -> list[tuple[str, str, int, int]]:
+    """A ruling's lines (`ctx`, a `split` question's context) as they stand
+    at commit `sha` (DESIGN §8 rule 5; #1404), each `(path, text, first,
+    last)` with its 1-based lines at `sha`: a line still there as it is;
+    a gone one located as whole lines at the commit of the ruling's unmet
+    read and carried to `sha` through the diff (`_lines_carried`), its
+    text the lines now in its place. A line whose file, diff or base
+    location cannot be read is dropped."""
+    base = next((str(r.get("sha")) for r in ctx.get("reads") or []
+                 if isinstance(r, dict) and r.get("verdict") == "unmet"
+                 and r.get("sha")), "")
+
+    def at(commit: str, x: dict) -> tuple[int, int] | None:
+        if not _lines_present_at(tree, commit, [x], memo):
+            return None
+        text = memo[("SPLIT_AT", commit, x["path"])]
+        lo = text[:f"\n{text}\n".index(f"\n{x['text']}\n")].count("\n") + 1
+        return lo, lo + x["text"].count("\n")
+
+    out: list[tuple[str, str, int, int]] = []
+    for x in ctx.get("lines") or []:
+        span = at(sha, x)
+        if span is None and base and (old := at(base, x)) is not None:
+            span = _lines_carried(_tree_git_args(tree), base, sha, x["path"],
+                                  *old)
+        text = memo.get(("SPLIT_AT", sha, x["path"]))
+        if span is None or text is None:
+            continue
+        lo = max(1, span[0])
+        got = text.split("\n")[lo - 1:span[1]]
+        if "".join(got).strip():
+            row = (x["path"], "\n".join(got), lo, lo + len(got) - 1)
+            if row not in out:
+                out.append(row)
+    return out
+
+
+def _split_carry_qid(qid: str, lines: list[dict]) -> str:
+    """The question whether ruling `qid` still holds on the code `lines`
+    that replaced its own: one per ruling and replacement."""
+    key = json.dumps([qid, sorted(_read_lines_key(lines))])
+    return f"intent-carry-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+
+
+def _split_carry_question(i: int, item_text: str, ruling: dict,
+                          lines: list[dict], sha: str) -> str:
+    """The question a `yes` ruling's carried lines ask (DESIGN §8 rule 5),
+    from typed fields: the ruled lines, the ruling's question and decision,
+    and the lines now in their place at `sha`."""
+    ctx = ruling.get("context") or {}
+    base = next((str(r.get("sha"))[:12] for r in ctx.get("reads") or []
+                 if isinstance(r, dict) and r.get("verdict") == "unmet"
+                 and r.get("sha")), "")
+    v = ruling.get("verdict") if isinstance(ruling.get("verdict"), dict) \
+        else {}
+    out = [f"Required item {i} (\"{item_text}\") was settled by an earlier "
+           f"ruling. Asked of these lines at commit {base}:"]
+    out += [f"{x['path']}:\n{x['text']}" for x in ctx.get("lines") or []]
+    # The resolver's reasoning only when it is the answer that stands: a
+    # person may have answered a question the resolver decided otherwise.
+    out.append("Asked \"Does the task require the run not to do what these "
+               "lines do, so the code must change?\", it answered yes"
+               + (f": {v['decision']}" if v.get("answer") == "yes"
+                  and v.get("decision") else "."))
+    out.append(f"Those lines are no longer all in place at commit "
+               f"{sha[:12]}, your working directory. In their place it has:")
+    out += [f"{x['path']}:\n{x['text']}" for x in lines]
+    out.append("Does the code in your working directory still do what the "
+               "ruling forbade, so the code must still change?")
+    return "\n".join(out)
+
+
+async def _split_standing(st: "State", tree: str | Path, sha: str, qid: str,
+                          memo: dict, caps: dict, models: dict[str, str],
+                          efforts: dict[str, str | None],
+                          item_text: str) -> str | None:
+    """The `split` question that decides a read at commit `sha` for
+    question `qid` (DESIGN §8 rules 4-5; #1404): `qid` while its lines all
+    stand there. Else, for a ruling decided `yes` that no other ruling was
+    carried from, the question whether the code now in its lines' place
+    still does what it forbade — a claim about the code at `sha`, asked
+    once per ruling and replacement — when that is answered `yes`. Else
+    None: the read is judged on its own."""
+    q = (st.data.get("intent_questions") or {}).get(qid)
+    ctx = q.get("context") if isinstance(q, dict) else None
+    if not isinstance(ctx, dict) or not ctx.get("lines"):
+        return None
+    if await _off_loop(_lines_present_at, tree, sha, ctx["lines"], memo):
+        return qid
+    if ctx.get("carries") or _intent_decision(st, qid) != "yes":
+        return None
+    got = await _off_loop(_split_carried_lines, tree, ctx, sha, memo)
+    if not got:
+        return None
+    lines = [{"path": p, "text": t} for p, t, _a, _b in got]
+    cites = [{"path": p, "line_start": a, "line_end": b, "quote": t}
+             for p, t, a, b in got]
+    cid = _split_carry_qid(qid, lines)
+    if cid not in st.data["intent_questions"]:
+        i = ctx.get("item_index")
+        parts = [{**p, "cites": [c for c in cites if c["path"] in {
+                     x.get("path") for x in p.get("cites") or []
+                     if isinstance(x, dict)}] or cites}
+                 for p in ctx.get("unmet_parts") or [] if isinstance(p, dict)]
+        # The context holds copies of the immutable ids (`str`), never this
+        # call's own arguments, so storing it makes no caller's name state.
+        _register_intent_question(
+            st, cid, "split",
+            _split_carry_question(i, item_text, q, lines, sha),
+            {"item_index": i, "lines": lines, "unmet_parts": parts,
+             "reads": list(ctx.get("reads") or []), "carries": str(qid),
+             "at": str(sha)})
+    return (cid if await _decide_split(st, cid, caps, models, efforts)
+            == "yes" else None)
+
+
 async def _settle_reading_splits(
         st: "State", staging: Path, normalized: list[dict],
         item_votes: dict[int, list[dict]], confirmed: list[dict],
@@ -76935,9 +77052,12 @@ async def _settle_reading_splits(
         phase_label: str) -> list[dict]:
     """DESIGN §8 *Reads that split on unchanged lines are a reading of the
     task, asked once*, over the judge-voted items of one pass (`item_votes`:
-    each item's votes). A `split` question whose lines all stand on this
-    HEAD decides the read once answered: `yes` unmet, `no` met when the
-    read is met or its unmet lines are among the settled ones. Otherwise a
+    each item's votes). A `split` question that stands on this HEAD
+    (`_split_standing`: its lines all there, or a `yes` ruling carried to
+    the code that replaced them and answered `yes` there, rule 5) decides
+    the read once answered: `yes` unmet, `no` met when the read is met or
+    its unmet lines are among the settled ones — never a carried
+    question's `no`. Otherwise a
     read that splits with the item's last read of the other verdict on the
     same lines (`_reads_split`) registers the question and is decided by
     it (`_decide_split`). Each read is kept in `item_reads`; a decided
@@ -76964,17 +77084,23 @@ async def _settle_reading_splits(
         for q_id, q in sorted((st.data.get("intent_questions") or {}).items()):
             ctx = q.get("context") if isinstance(q, dict) else None
             if (not isinstance(ctx, dict) or q.get("source") != "split"
-                    or ctx.get("item_index") != i or not ctx.get("lines")
-                    or not await _off_loop(_lines_present_at,
-                                           staging, head, ctx["lines"],
-                                             memo)):
+                    or ctx.get("item_index") != i):
                 continue
-            d = await _decide_split(st, q_id, caps, models, efforts)
+            s_id = await _split_standing(
+                st, staging, head, q_id, memo, caps, models, efforts,
+                str(normalized[i].get("item") or ""))
+            if s_id is None:
+                continue
+            d = await _decide_split(st, s_id, caps, models, efforts)
+            ruled = st.data["intent_questions"][s_id]["context"]
             covered = drawn == "met" or (
                 cur["lines"] is not None and _read_lines_key(cur["lines"])
-                <= _read_lines_key(ctx["lines"]))
-            if d == "yes" or (d == "no" and covered):
-                decision, qid, pair = d, q_id, list(ctx.get("reads") or [])
+                <= _read_lines_key(ruled["lines"]))
+            # A carried question's `no` says only that the rewrite removed
+            # what its ruling forbade (DESIGN §8 rule 5).
+            if d == "yes" or (d == "no" and covered
+                              and not ruled.get("carries")):
+                decision, qid, pair = d, s_id, list(ruled.get("reads") or [])
                 break
         if decision is None and isinstance(other, dict):
             u, m = (cur, other) if drawn == "unmet" else (other, cur)
@@ -91481,7 +91607,8 @@ def _review_lines_unchanged(st: "State", f: dict, old: str,
                 None)
     if span is None:
         return False
-    at = _lines_carried(st, new, old, path, span[0] + 1, span[1])
+    at = _lines_carried(_git_at(_run_repo(st)), new, old, path, span[0] + 1,
+                        span[1])
     return (at is not None and
             before.split("\n")[at[0] - 1:at[1]] == lines[span[0]:span[1]])
 
@@ -92100,12 +92227,12 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
     at = str(ctx.get("at") or "") if "at" in ctx else None
     rec: dict = {"model": models.get("intent_resolver", MODEL_DEFAULT),
                  "effort": efforts.get("intent_resolver")}
-    # A claim about the code is decided by a strict majority of independent
-    # draws, never one: a draw that flips on unchanged code can neither drop
-    # a verified finding nor keep it alone (DESIGN §9; #1032).
-    samples = (INTENT_CODE_CLAIM_SAMPLES
-               if q.get("source") == "set_aside"
-               and _set_aside_claims_code(ctx) else 1)
+    # A claim about the code — a question read at the commit it is about —
+    # is decided by a strict majority of independent draws, never one: a
+    # draw that flips on unchanged code can neither drop a verified finding
+    # nor keep it alone (DESIGN §9; #1032), nor lapse or keep a ruling on
+    # code that replaced its lines (DESIGN §8 rule 5; #1404).
+    samples = INTENT_CODE_CLAIM_SAMPLES if at is not None else 1
     log(f"  intent: asking the resolver {qid}"
         + (f" ({samples} draws)" if samples > 1 else ""))
     listed = [str(x) for x in ctx.get("settled_readings") or []]
@@ -103312,9 +103439,10 @@ async def _ratchet_settle_splits(st: "State", caps: dict, models: dict,
     lines are a reading of the task, asked once*, #876). `no` drops a
     confirmed item and its `unmet` reading. `yes` on a met read drops its
     met evidence, and confirms it — the settled unmet parts its reading —
-    only when the round brought a settled line in: one that stood at
-    `pre_sha` too made the item unmet there already, which no rollback of
-    this round removes."""
+    only when the round brought the ruling in: one that stood at `pre_sha`
+    too (`_split_standing`, by its lines or carried to the code there, rule
+    5) made the item unmet there already, which no rollback of this round
+    removes."""
     votes = {i: [s_[i] for s_ in samples if i in s_]
              for i in sorted({i for s_ in samples for i in s_})}
     entries = [{"item_index": i, "item": normalized[i]["item"],
@@ -103339,8 +103467,10 @@ async def _ratchet_settle_splits(st: "State", caps: dict, models: dict,
         out["met_evidence"].pop(str(i), None)
         ctx = (st.data["intent_questions"][split["qid"]].get("context")
                or {})
-        if await _off_loop(_lines_present_at,
-                           cwd, pre_sha, ctx.get("lines") or [], memo):
+        if await _split_standing(st, cwd, pre_sha,
+                                 ctx.get("carries") or split["qid"], memo,
+                                 caps, models, efforts,
+                                 str(normalized[i].get("item") or "")):
             continue
         kept.append(i)
         out["unmet"][str(i)] = {
@@ -117895,16 +118025,17 @@ def _standing_defect_review_quotes(st: "State", d: dict) -> list[dict]:
                 or int(f.get("line_start") or 0) > (hi or lo)))]
 
 
-def _lines_carried(st: "State", base: str, rev: str, path: str, lo: int,
+def _lines_carried(git: list[str], base: str, rev: str, path: str, lo: int,
                    hi: int) -> tuple[int, int] | None:
-    """Lines `lo..hi` of `path` at `base`, carried to `rev` in the run's own
-    repository through the diff between them: a line before a changed run
-    keeps its number, one after it shifts by the run's net change, one
-    inside it becomes that run's new lines (DESIGN §9 *One claim, one
-    decision*; #1063). None when the diff cannot be read."""
+    """Lines `lo..hi` of `path` at `base`, carried to `rev` in the
+    repository `git` names (the arguments after `git`) through the diff
+    between them: a line before a changed run keeps its number, one after
+    it shifts by the run's net change, one inside it becomes that run's new
+    lines (DESIGN §9 *One claim, one decision*; #1063; DESIGN §8 rule 5,
+    #1404). None when the diff cannot be read."""
     if base == rev:
         return lo, hi
-    r = subprocess.run(["git", "--literal-pathspecs", *_git_at(_run_repo(st)),
+    r = subprocess.run(["git", "--literal-pathspecs", *git,
                         "diff", "-U0", "--no-renames", "--no-color",
                         "--no-ext-diff", base, rev, "--", path],
                        capture_output=True, text=True, errors="replace",
@@ -118000,7 +118131,8 @@ def _standing_defect_holds_verified(st: "State", d: dict, res: dict, j: int,
     if lo is None:
         return any(_ws_norm(q) in _ws_norm(shipped) for q in quotes)
     spans: list[tuple[int, int]] = []
-    carried = _lines_carried(st, of_tree, commit, path, lo, max(lo, hi or lo))
+    carried = _lines_carried(_git_at(_run_repo(st)), of_tree, commit, path,
+                             lo, max(lo, hi or lo))
     if carried is not None:
         spans.append(carried)
     lines = shipped.split("\n")
