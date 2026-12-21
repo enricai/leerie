@@ -2964,6 +2964,32 @@ by the later step in `tests/test_redecided_defects_are_redriven.py`,
 `tests/test_redecision_run_case_change_is_handed.py` and
 `tests/test_introduced_defect_carries_its_fix.py`.
 
+### A classifier item that contradicts itself is refused (#1393)
+
+`tests/test_required_item_contradictions.py` (13 tests) pins DESIGN §8 *An
+item whose own fields contradict each other is refused*. The rules
+(`_required_item_contradictions`): consistent `tree`, `external`, whole
+`execution` and mixed items pass; each contradiction is named by its item
+(`execution` without `check`, `check` on another type, `part_checks` on an
+`execution` item, a `part_checks` part or a sweep part that is none of the
+item's `parts`); the message names both repairs; a sweep may name the item
+text. The readers read the typing as written (`_test_id_diff_item` on
+`check`, `_test_outcome_parts` on every `part_checks` entry). Real path, only
+`claude_p` stubbed: the real `phase_classify` loop re-asks a contradicting
+draw with the mismatch named and persists only the repaired item, whose
+no-regression part is the diff's; a whole-item repair is a
+`_test_id_diff_item`; a contradiction left after the rounds stops the run
+before `required_items` is written. On `origin/main` 11 fail; the 2 reader
+tests pass there, the readers' results being unchanged on every consistent
+item. Each change undone fails at least one: the check returning nothing (9,
+and 1 in `tests/test_sweep_instances.py`), no stop on a residual (1), each of
+the five rules (5, 1, 1, 1, and 1 plus 1 in `tests/test_sweep_instances.py`),
+the check left out of `phase_classify`'s loop (2). The sweep-part case of
+`tests/test_sweep_instances.py` moved here from `_sweep_issues`, and
+`tests/test_test_outcome_settlement.py` and
+`tests/test_regression_item_falsified.py` (two parametrized cases) lost the
+`part_checks` entries naming no part, which no reader can now be handed.
+
 ### A group's one row keeps every member's words (#1376)
 
 `tests/test_group_row_keeps_member_claims.py` (6 tests) pins DESIGN §9
@@ -18476,7 +18502,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `cap:applicability_samples` | `tests/test_cap_behaviour_planning.py::test_not_applicable_needs_that_many_agreeing_samples`<br>`tests/test_cap_behaviour_planning.py::test_the_last_sample_inside_the_count_can_overrule`<br>`tests/test_caps_stop_at_their_limit.py::test_crashed_applicability_samples_are_redrawn_twice_at_most` |
 | `cap:forbidden_command_samples` | `tests/test_forbidden_commands.py::test_a_forbid_one_sample_types_is_kept_and_an_invented_one_dropped`<br>`tests/test_forbidden_commands.py::test_zero_samples_leaves_the_classifier_draw_alone` |
 | `cap:d1_pack_items` | `tests/test_cap_behaviour_delivery.py::test_no_judge_call_asks_more_items_than_the_pack_cap` |
-| `cap:sweep_max_instances` | `tests/test_sweep_instances.py::test_the_classifier_check_sends_back_empty_broad_and_unknown_sweeps` |
+| `cap:sweep_max_instances` | `tests/test_sweep_instances.py::test_the_classifier_check_sends_back_empty_and_broad_sweeps` |
 | `cap:sweep_max_files` | `tests/test_cap_behaviour_delivery.py::test_a_sweep_past_its_cap_is_sent_back_to_be_narrowed` |
 | `cap:delivery_set_members` | `tests/test_cap_behaviour_delivery.py::test_a_set_past_the_member_cap_is_judged_in_runs_within_it` |
 | `cap:falsifier_samples` | `tests/test_delivery_detection.py::TestRunDeliveryDetection::test_falsifier_confirms_and_unmet_final_is_written`<br>`tests/test_delivery_detection.py::TestRunDeliveryDetection::test_nothing_confirmed_means_met` |

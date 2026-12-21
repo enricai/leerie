@@ -17016,6 +17016,23 @@ itself:
   tests") is typed `execution` with `check: test_id_diff` — the whole
   item, or, inside a mixed item, the part (`part_checks`, each naming one
   of the item's `parts` verbatim).
+- **An item whose own fields contradict each other is refused, never
+  interpreted.** `check` is set exactly when an item is `execution`; an
+  `execution` item has no `part_checks`, being wholly a test outcome; every
+  `part_checks` part and every sweep part is one of the item's `parts` (a
+  sweep may also name the item text). A draw breaking any of these goes
+  back through the classifier's check rounds with the mismatch named
+  (`_required_item_contradictions`), and one still left after them stops
+  the run before any work, which `resume` re-asks. No reader of an item
+  repairs it: each reads the typing as written. Before this check an
+  `execution` item without `check` was read by every reader that needs the
+  check as an ordinary judged item, so a "no regressions" item was read
+  met on records of the run's own new test, before any regression run of
+  that commit; and a `part_checks` entry naming no part was dropped by its
+  reader, unseen. Making `check` a required field instead was measured and
+  rejected: forced to write it on every item, the classifier typed the
+  no-regression part of a mixed item plain `tree` in 6 of 8 draws, where
+  the optional field gave 8 of 8.
 - **The coverage gate is set arithmetic.** `_d1_coverage_holes` sends
   back, by ID, every span without a disposition, section without a
   role, `items` span or `requirement` section carried by no item (or by
@@ -17897,10 +17914,12 @@ So a sweep is typed and its instances are enumerated:
   instances, one item per instance would put every one before every planner
   and judge.
 - **The sweep is checked where it is written.** A sweep whose part is not
-  one of its item's, that matches nothing on the base tree, or that matches
+  one of its item's is an item contradicting itself (*An item whose own
+  fields contradict each other is refused*). A sweep that matches nothing
+  on the base tree, or that matches
   more than `sweep_max_instances` (500) instances or `sweep_max_files` (80)
   files goes back to the worker that wrote it, in its check loop
-  (SWEEP_PART_UNKNOWN, SWEEP_EMPTY, SWEEP_TOO_BROAD); so does a `pattern`
+  (SWEEP_EMPTY, SWEEP_TOO_BROAD); so does a `pattern`
   site without a sweep (SWEEP_MISSING) and a `fix` site whose `file` is a
   directory of the tree typed anything but `pattern` (SITE_IS_A_DIRECTORY —
   a path fact read from git, never from the site's prose). Requirement coverage is computed on the

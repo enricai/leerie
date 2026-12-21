@@ -908,12 +908,10 @@ def test_the_base_tree_falsifier_gets_no_note(leerie, tmp_path,
     assert NOTE_HEAD not in mixed
 
 
+# A `part_checks` entry naming no declared part never reaches a reader: the
+# classifier's check refuses it (`_required_item_contradictions`, #1393).
 @pytest.mark.parametrize("item,claim", [
-    (TID, True), (MIXED, True), (TREE, False),
-    # A `part_checks` entry naming no declared part types nothing.
-    ({**MIXED, "part_checks": [{"part": "Not a part",
-                                "verifiability": "execution",
-                                "check": "test_id_diff"}]}, False)])
+    (TID, True), (MIXED, True), (TREE, False)])
 def test_the_note_is_for_an_item_carrying_a_test_outcome_only(
         leerie, item, claim):
     assert leerie._test_outcome_claim(item) is claim
@@ -998,12 +996,7 @@ def test_a_mixed_items_unmeasured_base_check_is_listed_for_a_human(
     (MIXED, "introduce no regressions", False),
     (MIXED, "", False),
     (MIXED, None, False),
-    (TREE, "the module keeps its name", False),
-    # A `part_checks` entry naming no declared part types nothing.
-    ({**MIXED, "part_checks": [{"part": "Not a part",
-                                "verifiability": "execution",
-                                "check": "test_id_diff"}]},
-     "Not a part", False)])
+    (TREE, "the module keeps its name", False)])
 def test_a_regression_probe_is_the_whole_item_or_its_test_outcome_part(
         leerie, item, quote, want):
     assert leerie._regression_probe(item, quote) is want

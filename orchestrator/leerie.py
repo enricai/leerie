@@ -45340,6 +45340,50 @@ def _d1_coverage_holes(result: dict, units: dict,
             for label, ids in _d1_holes(result, units, ask_report).items()]
 
 
+_TEST_OUTCOME_REPAIR = (
+    "`execution` with `check: test_id_diff` says the item's WHOLE content "
+    "is that the repository's existing tests do not newly fail; if the item "
+    "asks for anything else as well, type it `tree`, list each thing it "
+    "asks for in `parts`, and put only the no-regression part in "
+    "`part_checks`.")
+
+
+def _required_item_contradictions(result: dict) -> list[str]:
+    """Every classifier `required_items` entry whose own fields contradict
+    each other, as `_run_checked_loop` issues (DESIGN §8 *An item whose own
+    fields contradict each other is refused*): `execution` without `check`
+    or `check` on another type, `part_checks` on an `execution` item, and a
+    `part_checks` or sweep `part` that is none of the item's `parts` (a
+    sweep may also name the item text). No reader repairs such an item."""
+    issues: list[str] = []
+    for n, it in enumerate(result.get("required_items") or []):
+        if not isinstance(it, dict):
+            continue
+        parts = it.get("parts") or []
+        execution = it.get("verifiability") == "execution"
+        why: list[str] = []
+        if execution and not it.get("check"):
+            why.append("it has `verifiability: execution` and no `check`. "
+                       + _TEST_OUTCOME_REPAIR)
+        if it.get("check") and not execution:
+            why.append(f"it has `check` with `verifiability: "
+                       f"{it.get('verifiability')}`. " + _TEST_OUTCOME_REPAIR)
+        if execution and it.get("part_checks"):
+            why.append("it is `execution` and has `part_checks`. "
+                       + _TEST_OUTCOME_REPAIR)
+        why += [f"`part_checks[{k}].part` is not one of its `parts`; copy "
+                "the part verbatim into both."
+                for k, c in enumerate(it.get("part_checks") or [])
+                if c.get("part") not in parts]
+        why += [f"`sweeps[{k}].part` is not one of its `parts` (or its "
+                "`item` text); copy it verbatim."
+                for k, sw in enumerate(_sweep_specs(it))
+                if sw.get("part") not in [it.get("item"), *parts]]
+        issues += [f"ITEM_CONTRADICTION: required_items[{n}] — {w}"
+                   for w in why]
+    return issues
+
+
 def _d1_closure(result: dict, units: dict) -> list[str]:
     """The covered IDs: `items` spans, `requirement` sections, restatement
     spans whose target resolves to one (directly, through a chain, or
@@ -45669,9 +45713,9 @@ def _sweep_specs(item: object) -> list[dict]:
 def _sweep_issues(result: dict, tree: str | Path, caps: dict,
                   cache: dict | None = None) -> list[str]:
     """The classifier-loop check on its sweeps (DESIGN §8 *A sweep's
-    instances are items*): a sweep must name one of its item's parts (or the
-    item text) verbatim, match something on the base tree, and stay within
-    `sweep_max_instances` / `sweep_max_files`."""
+    instances are items*): a sweep must match something on the base tree
+    and stay within `sweep_max_instances` / `sweep_max_files`. Its `part` is
+    `_required_item_contradictions`'."""
     issues: list[str] = []
     max_i = int(caps.get("sweep_max_instances",
                          DEFAULT_CAPS["sweep_max_instances"]))
@@ -45681,10 +45725,6 @@ def _sweep_issues(result: dict, tree: str | Path, caps: dict,
             continue
         for k, sw in enumerate(_sweep_specs(it)):
             where = f"required_items[{n}].sweeps[{k}]"
-            if sw.get("part") not in [it.get("item"), *(it.get("parts") or [])]:
-                issues.append(
-                    f"SWEEP_PART_UNKNOWN: {where} — `part` must copy one of "
-                    "the item's `parts` (or its `item` text) verbatim.")
             if sw.get("pattern") == "call" and not sw.get("names"):
                 issues.append(f"SWEEP_EMPTY: {where} — a `call` sweep needs "
                               "the callee `names`.")
@@ -45827,8 +45867,8 @@ def _site_sweep_issues(result: dict, tree: str | Path, caps: dict,
     sweep's instances are items*): a `fix` site typed `extent: pattern`
     needs a `sweep`; a `fix` site whose `file` is a directory of the tree is
     a pattern, never one place (a path fact, read from git); and every sweep
-    must pass what `_sweep_issues` asks of a classifier sweep, part aside,
-    named by `sites[<n>].sweep`."""
+    must pass what `_sweep_issues` asks of a classifier sweep, named by
+    `sites[<n>].sweep`."""
     issues: list[str] = []
     dirs_of: dict[str, set[str]] = {}
     for n, s in enumerate(result.get("sites") or []):
@@ -45851,8 +45891,7 @@ def _site_sweep_issues(result: dict, tree: str | Path, caps: dict,
                     "type `extent: pattern` with a `sweep`, or name the one "
                     "file it is.")
     shaped = {"required_items": [
-        {"item": "", "sweeps": [{**s["sweep"], "part": "",
-                                 **_subtask_repo_field(s)}]}
+        {"sweeps": [{**s["sweep"], **_subtask_repo_field(s)}]}
         if isinstance(s, dict) and isinstance(s.get("sweep"), dict)
         and s.get("disposition", "fix") == "fix" else {}
         for s in result.get("sites") or []]}
@@ -46235,6 +46274,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
             return off_repo
         return (check_classifier_output(r, repo_root,
                                         judge_confirmed=judge_confirmed)
+                + _required_item_contradictions(r)
                 + _d1_coverage_holes(r, units,
                                      ask_report=checks_run[0] == 1)
                 + _sweep_issues(r, sweep_tree, caps, sweep_cache))
@@ -46312,6 +46352,14 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     if result is None:
         die("classifier crashed and produced no result")
     _die_on_off_repo_result("classifier", result, st)
+    # A contradiction the rounds left is refused, never read one way or the
+    # other (DESIGN §8 *An item whose own fields contradict each other is
+    # refused*); a phase-1 death resumes here.
+    contradictions = _required_item_contradictions(result)
+    if contradictions:
+        die("classifier items still contradict themselves after the check "
+            "rounds: " + "; ".join(contradictions)
+            + " — re-run with resume to ask again")
     cats = [c for c in result.get("categories", []) if c in CATEGORIES]
     if not cats:
         die("classifier returned no recognized categories")
@@ -75457,8 +75505,7 @@ def _test_id_diff_item(it: object) -> bool:
     or handed to a fixer as prose; the item is still a falsifier item, a
     regression no existing test pins being one too (DESIGN §8 *A test
     outcome is the failing-test-ID diff's to settle*)."""
-    return (isinstance(it, dict) and it.get("verifiability") == "execution"
-            and it.get("check") == "test_id_diff")
+    return isinstance(it, dict) and it.get("check") == "test_id_diff"
 
 
 def _falsifier_item(it: object) -> bool:
@@ -75666,15 +75713,11 @@ def _passing_command_evidence(command: str, sha: str, v: dict) -> str:
 
 def _test_outcome_parts(it: object) -> list[str]:
     """The parts of a mixed item the classifier typed as decided by the
-    failing-test-ID diff: each `part_checks` entry whose `part` is one of the
-    item's `parts`, compared as strings."""
+    failing-test-ID diff: its `part_checks`, as written (each names one of
+    its `parts` — `_required_item_contradictions`)."""
     if not isinstance(it, dict):
         return []
-    parts = {p for p in it.get("parts") or [] if isinstance(p, str)}
-    return [c["part"] for c in it.get("part_checks") or []
-            if isinstance(c, dict) and c.get("check") == "test_id_diff"
-            and c.get("verifiability") == "execution"
-            and c.get("part") in parts]
+    return [c["part"] for c in it.get("part_checks") or []]
 
 
 def _test_outcome_only_item(it: object) -> bool:

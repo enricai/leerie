@@ -228,7 +228,7 @@ def test_each_file_with_instances_is_a_derived_item(leerie, tmp_path):
 
 @pytest.mark.covers("cap:sweep_max_instances")
 @needs_ts
-def test_the_classifier_check_sends_back_empty_broad_and_unknown_sweeps(
+def test_the_classifier_check_sends_back_empty_and_broad_sweeps(
         leerie, tmp_path):
     repo = _repo(tmp_path / "r")
 
@@ -243,9 +243,13 @@ def test_the_classifier_check_sends_back_empty_broad_and_unknown_sweeps(
     broad = leerie._sweep_issues(result(UI_SWEEP), repo,
                                  {"sweep_max_instances": 4})
     assert [i.split(":")[0] for i in broad] == ["SWEEP_TOO_BROAD"]
-    unknown = leerie._sweep_issues(result(UI_SWEEP, parts=["other"]), repo,
-                                   {})
-    assert [i.split(":")[0] for i in unknown] == ["SWEEP_PART_UNKNOWN"]
+    # A sweep naming none of its item's parts is the item contradicting
+    # itself, `_required_item_contradictions`' to send back.
+    unknown = result(UI_SWEEP, parts=["other"])
+    assert leerie._sweep_issues(unknown, repo, {}) == []
+    assert [i.split(" — ")[0] for i in
+            leerie._required_item_contradictions(unknown)] == [
+        "ITEM_CONTRADICTION: required_items[0]"]
 
 
 @needs_ts
