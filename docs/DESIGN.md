@@ -22434,10 +22434,45 @@ reached the other verdict, and keeps both:
    still present.* `yes`: the item is unmet, its target the settled unmet
    parts, whatever the draw. `no`: the item is met when the read is met or
    its unmet lines are among the settled ones. An unmet read that quotes a
-   line the ruling did not cover is new evidence and stands. A read on
-   which a settled line is gone is judged afresh. Code applies the answer
-   from typed fields only: the verdicts, the quoted lines and the decision.
-   It never reads the item's wording.
+   line the ruling did not cover is new evidence and stands. Code applies
+   the answer from typed fields only: the verdicts, the quoted lines and
+   the decision. It never reads the item's wording.
+5. *A `yes` follows its code* (#1404). A ruling that the code must change
+   is about what the lines do, not their bytes. When a settled line is
+   gone from a read's commit, code carries each of the ruling's lines from
+   the commit its unmet read was made on to the read's commit through the
+   diff between them (the carry a standing defect's lines take, §9 *One
+   claim, one decision*): a line still there stays, a changed one becomes
+   the lines that replaced it, and one whose file is gone or whose diff
+   cannot be read is dropped. If none is left, the ruling does not stand
+   there and the read is judged on its own. Otherwise the question is a
+   claim about the code at that commit — the ruling's lines, its decision,
+   the lines now in their place: does the code there still do what the
+   ruling forbade? — asked of the resolver reading that commit and decided
+   by a strict majority of its draws, as every claim about the code is
+   (§9). It is keyed on the ruling and the carried lines, so one rewrite
+   is asked once however often it is read. `yes`: the ruling stands — the
+   item is unmet, its target the carried lines — and the carried question
+   is itself a settled answer on those lines while they stand. `no`: the
+   read stands. A carried question decides only on `yes`: its `no` says
+   the rewrite removed what was forbidden, never that the task allows
+   those lines. A further rewrite is carried from the original ruling
+   again, never from a carried question, so the same replacement is never
+   two questions. A `no` ruling is not carried: lines it allowed that then
+   change are new code, which the read judges.
+
+   Measured on one target repository's run: a constraint item restating
+   "never fix with defensive coding" was read unmet 3 of 3 on a
+   `try { lookup } catch { result = undefined }`; a later draw split it
+   and the resolver settled `yes`. A repair round for an unrelated held-out
+   case then moved the same lookup into a helper whose catch logs a
+   warning and returns undefined. The ruling's bytes were gone, the next
+   read's break checks withdrew all five of its decisions because the catch
+   logs (30 of 30 when re-asked; 6 of 6 even when shown the ruling, so no
+   break-check change helps), and the item shipped met. Asked this
+   question about the rewrite, the resolver answered `yes` 5 of 5; about
+   the same tree with the catch removed, `no` 5 of 5; and about two other
+   recorded rewrites that did fix what their rulings asked, `no` 10 of 10.
 
 The item's detail on each read records the settlement, `reading_split`:
 the question, its decision, the two reads that disagreed (commit and
@@ -22461,10 +22496,11 @@ read, whichever reader came first. A settled answer applies to it by the
 same rule, with what a ratchet verdict means: `no` keeps the item met on
 that commit, so an unmet draw on the settled lines is no regression; `yes`
 makes it unmet, and it is the round's regression — rolled back, the settled
-unmet parts its target — only when the round brought a settled line in (a
-settled line absent from the round's start commit). When every settled
-line stood at the start too, the item was unmet there under the same
-ruling: rolling the round back removes nothing, and every later round would
+unmet parts its target — only when the round brought the ruling in: it does
+not stand at the round's start commit, by rule 4 or, for a `yes`, by its
+code (rule 5). When it stood at the start too, the item was unmet there
+under the same ruling: rolling the round back removes nothing, and every
+later round would
 be rolled back for it, so the round is kept, the item's met evidence is not
 carried forward, and the next delivery-judge read of the item applies the
 ruling.

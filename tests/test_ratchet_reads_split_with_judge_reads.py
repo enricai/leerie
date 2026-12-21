@@ -41,7 +41,8 @@ def _vote(met: bool, quote: str = DELIVERY_CITED_LINE, line: int = 1) -> dict:
 
 
 class World:
-    def __init__(self, leerie, tmp_path, monkeypatch, answer: str):
+    def __init__(self, leerie, tmp_path, monkeypatch, answer: str,
+                 carried: str | None = None):
         self.leerie = leerie
         self.st = leerie.State(tmp_path / "state", "r876")
         self.tree = _delivery_tree(leerie._staging_path(self.st.run_dir))
@@ -55,8 +56,13 @@ class World:
                 return {"sets": []}
             if kw["schema_key"] == "intent_resolver":
                 self.resolver.append(kw["user_prompt"])
-                return {"decision": f"{answer}: the report proposes it",
-                        "answer": answer, "task_asks": "all",
+                # A ruling carried to the code in its lines' place (#1404)
+                # is a question about that code, answered on its own.
+                said = (carried or answer
+                        if "still do what the ruling forbade"
+                        in kw["user_prompt"] else answer)
+                return {"decision": f"{said}: the report proposes it",
+                        "answer": said, "task_asks": "all",
                         "base_has_it": False, "status": "settled",
                         "evidence": [{"source": "task", "quote": "t",
                                       "locator": "task"}]}
@@ -148,8 +154,10 @@ def test_a_judge_unmet_then_a_ratchet_met_is_asked_at_the_ratchet(
 def test_yes_confirms_a_regression_when_the_round_brought_the_lines_in(
         leerie, tmp_path, monkeypatch):
     """A settled `yes` on lines the round added makes the round the culprit:
-    confirmed, its reading the settled unmet parts."""
-    w = World(leerie, tmp_path, monkeypatch, answer="yes")
+    confirmed, its reading the settled unmet parts. The round's start has
+    other code where the rule's line was read; asked of it, the carried
+    ruling does not hold there (#1404)."""
+    w = World(leerie, tmp_path, monkeypatch, answer="yes", carried="no")
     pre = _git(w.tree, "rev-parse", "HEAD")
     # Read unmet on the rule's line at a commit off the run's line: the
     # round below brings the same line in.

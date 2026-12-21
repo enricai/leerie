@@ -9901,7 +9901,33 @@ on a line the round brought in confirms the regression, the settled parts
 draw on lines an earlier read called met from being confirmed. Before the fix
 the first fails (`assert [0] == []`: unmet, nobody asked). With the
 `_ratchet_settle_splits` call removed all 4 fail; with its brought-in-lines
-check removed 1 fails (the `yes` on a line that stood at the start).
+check removed 1 fails (the `yes` on a line that stood at the start). Its
+brought-in case's stub resolver answers a carried ruling (#1404) `no`: the
+round's start has other code where the rule's line was read, and the
+carried question asks about that code.
+
+`tests/test_split_ruling_follows_its_code.py` (7 tests; DESIGN §8 *Reads
+that split on unchanged lines are a reading of the task, asked once*, rule
+5, #1404), through the real `_delivery_judge_unmet` and `_ratchet_judge`
+over a real run tree, only `claude_p` and the resolver's checkout
+(`_intent_reading`) stubbed: a `yes` ruling on a swallowing catch whose
+lines a later commit moved into a helper with a log line is carried to that
+code — one `intent-carry-…` question with `carries` and `at`, asked with
+`INTENT_CODE_CLAIM_SAMPLES` draws, showing the ruled and the replacing
+lines — and its `yes` keeps a met draw unmet, its parts cited on the
+replacement's lines at HEAD, with no second question on a later commit of
+the same code; its `no` (the swallow removed) leaves the met read standing
+and settles no later unmet draw on those lines; a second rewrite is carried
+from the ruling again, and a ruling on two places of which one survives is
+carried only from the ruling, never from a carried question; a ruling whose
+file is gone carries nothing; a `no` ruling is not carried; and a ratchet
+round that only rewrote the ruled code is not its regression. On
+origin/main 5 of 7 fail (the gone-file and `no`-ruling cases are unchanged
+behaviour). Mutants: the carry removed 4 fail; a carried `no`
+applied as a ruling 1; one draw instead of the majority 3; a carried
+question carried again 1; the ratchet's start check back to byte presence
+1; a `no` ruling carried 1; a ruling with nothing to carry held as
+standing 1.
 
 `tests/test_reading_split_same_tree.py` (4 tests; DESIGN §8 *Reads that
 split on unchanged lines are a reading of the task, asked once*, rules 1-2,
