@@ -9661,7 +9661,7 @@ shared by every checkout of the run. The falsifier once appended its leads and t
 never removed them, so the untracked report the task pointed at vanished
 from the user's own `git status`, and `git add` of it was refused as
 ignored. A file leerie places in a checkout and must keep out of commits
-(the falsifier's leads) is instead
+(a task-referenced file in a falsifier's checkout) is instead
 ignored by a self-ignoring `.gitignore` beside it — `/.gitignore` and the
 file's literal name, under a leerie tag — written only in a directory that
 has no `.gitignore` of its own and removed with the file. A directory that
@@ -17356,8 +17356,8 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   `part_checks` type a part `test_id_diff`, that part named. Existing
   tests' outcome on the tree is the failing-test-ID diff's (below), and
   the falsifier runs no existing test file or suite, only its one probe
-  (the held-out acceptance files in its leads are not the repository's
-  tests and stay leads it may run): what is left to it is behaviour no
+  (the held-out sets in its leads are not the repository's tests and
+  stay leads it may run, through its self-check): what is left to it is behaviour no
   existing test pins, and its shell enforces it (*A falsifier's
   shell runs its probe and reads*). The note is shown
   whether or not there are hunks or findings, never for an item without a
@@ -18448,9 +18448,12 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   repository, a fresh throwaway database — §8 *Prisma repositories get
   a real database*), and gets the item,
   the run's own diff (start commit and stat), the run's shown
-  held-out acceptance files, never a held-back one (§6 *A falsifier
-  reads only what a fixer may read*; read-only, git-ignored in that
-  checkout only, leads only), and
+  held-out acceptance sets, never a held-back one (§6 *A falsifier
+  reads only what a fixer may read*), through the self-check (*A held-out
+  file a worker may run is run where, and as, the evaluation runs it*):
+  each set's files readable in its read-only source copy, outside the
+  checkout, and run only by its command, which places each set at its
+  written paths in a copy of the checkout, leads only — and
   the judge's typed unmet parts for that item (hypotheses, never
   expected values). It writes ONE new probe test through a public entry
   point, asserting the item's own words, and runs it.
@@ -18481,10 +18484,11 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
     shell composes it*) — no `find`, `awk` or `sed`, each of which can
     run a program;
   - a **probe run**: the repository's own scoped test-file command
-    (`resolve_test_files_scoped`), or the run's browser suite's, over files
-    the sample may run — the test-shaped files it created in its checkout
-    (untracked and not ignored, the set its probe activity is read from)
-    and its held-out leads. Which words name such a file is the
+    (`resolve_test_files_scoped`), or the run's browser suite's, over the
+    test-shaped files the sample created in its checkout (untracked and
+    not ignored, the set its probe activity is read from); or its
+    self-check's command over its held-out leads' test files. Which words
+    name such a file is the
     repository's own rendering of that file (`_render_scoped`: a path, a
     Go package directory, a cargo `--test` target), so the rule is the
     same in every language. The command starts with the template's words;
@@ -18510,8 +18514,14 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   is the frozen F+ prompt and its leads addendum, concatenated
   verbatim, and its input is the frozen F+ user prompt. The only
   differences are the ones the code requires:
-  1. the leads directory `.q2ctx/` is `.leerie-falsifier/`
-     (`FALSIFIER_LEADS_DIR`), twice in the addendum;
+  1. the leads are not copied under `.q2ctx/` in the checkout: the
+     addendum's leads sentence says they are read-only copies at the
+     paths the input lists, run only with the self-check command the
+     sample's shell notice names, and that its probe is a new file in its
+     working directory (*A held-out file a worker may run is run where,
+     and as, the evaluation runs it*, #1384). Not benched: F+'s leads
+     under `.q2ctx/` were runnable only where the repository's runner
+     collected that directory;
   2. when the run's start commit cannot be read, the input says
      `START COMMIT of this run: unknown.` in place of the commit and its
      diff stat (the bench always had one);
@@ -18629,7 +18639,7 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   evaluation or test-only imports, "discarded automatically".
 - **Code decides whether a falsifier demonstrated anything.** A
   sample is confirmed only when all of these hold: the probe is one
-  new file, outside the leads and not an acceptance file, that the
+  new file, not a held-out acceptance file, that the
   repository's scoped test runner can run; the item quote it claims to
   test is verbatim in the item's sentence or one of its parts (after
   NFC/whitespace normalisation);
@@ -18879,7 +18889,7 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   resumed once in the same session and tree with a fixed note. Each
   half is read from what happened, never from which tool did it: the
   probe is a test-shaped file the sample's checkout holds untracked
-  outside the leads when the worker returns (leerie's own listing of
+  and not ignored when the worker returns (leerie's own listing of
   the checkout, before the next sample's restore), whatever wrote it —
   the falsifier writes with a shell heredoc as often as with an editor
   tool; it ran when one of the commands the sample executed (the Bash
@@ -24387,10 +24397,11 @@ orchestrator); one call:
    file or holds one, which the set's own placement needs as a directory
    of nothing but the copy's, so a set file is never written over a file
    of the worker's tree;
-3. places the shown sets (`_place_set`), refusing — exit 3, with the
-   paths — when the copy already has a file at a set's path, since a set is
-   never placed over the tree's own file;
-4. runs the repository's scoped runner over the sets' test files
+3. places the shown sets (`_place_set`) one at a time, each removed
+   before the next is placed, refusing — exit 3, with the paths — when the
+   copy already has a file at a set's path, since a set is never placed
+   over the tree's own file;
+4. runs the repository's scoped runner over each placed set's test files
    (`_acceptance_cmd`, the same command the evaluation runs, exact file
    selection included, resolved from the commands the run read and the
    repository its group is driven in, both handed to it by the
@@ -24408,9 +24419,33 @@ orchestrator); one call:
 5. prints the runner's output and a one-line verdict, and deletes the
    copy.
 
+**A held-out file a worker may run is run where, and as, the evaluation
+runs it.** Whether a runner collects a file is the repository's own
+configuration (an include pattern, a test root, a rule that skips
+dot-directories), and a test file imports its neighbours by relative path,
+so a copy of a set file anywhere but its written path is a different test,
+or none: a runner with a no-tests-is-success flag reports a copy it never
+collected as a clean exit. And two sets may name one path with different
+contents — the writer is sampled — so sets placed together would run the
+first one's file under both names. The evaluation places each set alone,
+at its written paths (`_acceptance_run_placed`); the self-check is the one
+way a worker runs a shown set, and it does the same: one set placed, run
+and removed at a time, never two together. Every worker shown sets runs them
+through it: the re-drive implementer and the falsifier (§8 *Delivery
+detection*), never a second copy in a checkout. Measured: the falsifier's
+leads were copied under `.leerie-falsifier/acceptance/set-<k>/`, which a
+repository whose runner collects only `src/**` never collected; a sample
+told it could run them ran three, got "no tests" and exit 0, and wrote no
+probe (#1384, a run of leerie 0.113.401). In the same run shown sets 2
+and 3 named the same two paths with different contents; the self-check,
+which placed every set into one copy, runs only the first of two such sets
+under both names (reproduced on its real command: the second set's
+failing case never ran, and the call passed).
+
 It also checks part of a set: naming one or more of its files (by path,
-file name or a unique path suffix) runs only those, every set file still
-placed, and `-t`/`--testNamePattern <pattern>` (or
+file name or a unique path suffix) runs only those, in every set that
+holds one, each such set still placed whole, and
+`-t`/`--testNamePattern <pattern>` (or
 `-k`) becomes the runner's own test-name filter. A signal to the
 command (a shell timeout, a cancelled call) unwinds through the same
 clean-up as any other exit, so the copy is deleted on every exit.
@@ -24616,7 +24651,7 @@ copy whose only shared lines are the values, which is the specification;
 and a report that names the test's cases or path, which carries no source
 line — the case names are given to the implementer in a held-back round
 anyway. The acceptance evaluation, the set audit, the surrogate witness
-and the falsifier (its `.leerie-falsifier/` leads and the confirm
+and the falsifier (its checkouts, which hold no set file, and the confirm
 checkout) all work in checkouts that are never committed from onto a
 branch — removed, or the falsifier's kept for the run and moved (*The
 falsifier's checkouts are kept too*): the surrogate's fix is committed by leerie

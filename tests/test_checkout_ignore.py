@@ -54,7 +54,7 @@ def _linked(repo: Path, name: str) -> Path:
     return wt
 
 
-def test_falsifier_leads_leave_the_users_checkout_alone(leerie, tmp_path):
+def test_falsifier_references_leave_the_users_checkout_alone(leerie, tmp_path):
     """The driver: the task names an untracked report; after the falsifier
     checkout is gone the user still sees it, and the shared exclude file
     is byte-for-byte what it was."""
@@ -66,18 +66,11 @@ def test_falsifier_leads_leave_the_users_checkout_alone(leerie, tmp_path):
     before_ex = _shared_exclude(repo)
     assert "docs/" in before_status
     wt = _linked(repo, "falsifier")
-    sdir = tmp_path / "set1"
-    (sdir / "src").mkdir(parents=True)
-    (sdir / "src" / "a.test.ts").write_text("t\n")
     st = types.SimpleNamespace(repo_root=repo)
-    ctx, refs = leerie._falsifier_place_leads(
-        st, wt, [{"valid": True, "dir": str(sdir), "index": 1,
-                  "defect_files": ["src/a.test.ts"]}],
-        "Fix the bug described in docs/bug-report.md")
+    refs = leerie._falsifier_place_references(
+        st, wt, "Fix the bug described in docs/bug-report.md")
     assert refs == ["docs/bug-report.md"]
-    assert ctx == [f"{leerie.FALSIFIER_LEADS_DIR}/acceptance/set-1/"
-                   "src/a.test.ts"]
-    # Inside the checkout both are ignored...
+    # Inside the checkout it is ignored...
     assert _git(wt, "status", "--porcelain", "--untracked-files=all") == ""
     # ...and survive the per-sample `clean -fd`.
     asyncio.run(leerie._restore_tree(
@@ -85,7 +78,7 @@ def test_falsifier_leads_leave_the_users_checkout_alone(leerie, tmp_path):
         branch=None))
     assert (wt / "docs" / "bug-report.md").is_file()
     # A second placement (the next sample) is idempotent.
-    leerie._falsifier_place_leads(st, wt, [], "see docs/bug-report.md")
+    leerie._falsifier_place_references(st, wt, "see docs/bug-report.md")
     assert (wt / "docs" / ".gitignore").read_text().count(
         "/bug-report.md") == 1
     _git(repo, "worktree", "remove", "--force", str(wt))

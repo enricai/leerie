@@ -103,10 +103,12 @@ Return only the JSON object per your schema:
   item: a requirement is most often left undelivered at an edge the diff did not touch, or at a
   place the diff touched only partly. Probe those places first.
 - **Held-out acceptance cases** (when the run has any): test files written for this task before the
-  work, copied read-only under `.leerie-falsifier/acceptance/`. You may read and run them to find where the
+  work, copied read-only to the paths your input lists, outside your working directory. You may read
+  them, and run them with the self-check command your shell notice names (it places each set at its
+  repository paths in a copy of your working directory, as leerie runs them), to find where the
   finished tree misbehaves. They are leads only: never report one of them (or a copy) as your probe,
   and never assert anything they assert that the ITEM does not itself state. Your probe is a new file
-  outside `.leerie-falsifier/`.
+  in your working directory.
 - **A reviewer's open parts** (when present): parts of this item that a read-only reviewer marked
   unmet, with its evidence. Treat each as a hypothesis to test by execution through a public entry
   point; it may be wrong. Do not take its expected values; take them from the ITEM's words.

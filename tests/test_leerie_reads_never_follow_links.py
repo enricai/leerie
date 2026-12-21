@@ -453,6 +453,9 @@ _LEERIE_OWN = {
     # Leerie's install: its prompts, version, hook and self-check config.
     "_load_prompt", "resolve_prompt", "_read_version",
     "_forbidden_command_hook_main", "selfcheck_main", "_selfcheck_calls",
+    # The self-check's config, which leerie wrote (`_selfcheck_prepare`):
+    # the falsifier's shell grants its run over the set files it names.
+    "_falsifier_shell_payload",
     # The run directory and the state root, which no grant names for
     # writing: state, records, plans, logs, transcripts, sidecars.
     "load", "main", "_write_run_json", "_read_run_json_sidecar",
@@ -505,7 +508,7 @@ _LEERIE_OWN = {
     # `_read_beneath`, so regular files only.
     "_set_production_imports", "_acceptance_mechanical_findings",
     "_acceptance_scope_judge_sets", "_audit_case_key", "_acceptance_audit_in",
-    "_redrive_exercised", "_heldout_fingerprints", "_falsifier_place_leads",
+    "_redrive_exercised", "_heldout_fingerprints",
     "_selfcheck_prepare",
     # A saved probe's copy its callers made in a private temp file of
     # leerie's own (`_saved_probe_rerun_verdict`, `_redrive_probe_flips`),

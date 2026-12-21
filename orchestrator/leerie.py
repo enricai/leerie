@@ -40990,13 +40990,17 @@ _PROBE_RUN_FORM_SHOWN = {
     "{test_targets}": "--test <your probe's file stem>", "{base}": "HEAD"}
 
 
-def _falsifier_shell_payload(repo_root: str | Path,
-                             state_data: Mapping) -> dict:
+def _falsifier_shell_payload(repo_root: str | Path, state_data: Mapping,
+                             selfcheck_dir: str | Path | None = None
+                             ) -> dict:
     """The falsifier's shell grant the hook decides by: `{allow: read
-    verbs, runs: [{template, env}], globs, leads}`. `runs` holds the
-    repository's scoped test-file command (`resolve_test_files_scoped`) and,
-    when the run's browser channel is viable, the suite's (with its
-    environment's names, the only assignments allowed before it)."""
+    verbs, runs: [{template, env, files?}], globs}`. `runs` holds the
+    repository's scoped test-file command (`resolve_test_files_scoped`),
+    when the run's browser channel is viable the suite's (with its
+    environment's names, the only assignments allowed before it), and with
+    `selfcheck_dir` (its held-out leads, `_selfcheck_prepare`) and that
+    test-file command, the self-check's command, over its set test files
+    only (`files`; the others run the sample's own tests)."""
     runs: list[dict] = []
     template = resolve_test_files_scoped(Path(repo_root))
     if template:
@@ -41005,9 +41009,16 @@ def _falsifier_shell_payload(repo_root: str | Path,
     if suite is not None and suite.get("template"):
         runs.append({"template": str(suite["template"]),
                      "env": sorted(_browser_suite_env(suite))})
+    # The self-check runs a set through that same command: with none, there
+    # is no run of a lead to grant.
+    if selfcheck_dir is not None and template:
+        sc = Path(selfcheck_dir)
+        runs.append({"template": shlex.quote(
+            str(sc / "bin" / "leerie-selfcheck")) + " {test_files}",
+            "env": [], "files": json.loads(
+                (sc / "config.json").read_text())["run_files"]})
     return {"allow": list(FALSIFIER_SHELL_READS), "runs": runs,
-            "globs": resolve_test_file_globs(Path(repo_root)),
-            "leads": FALSIFIER_LEADS_DIR}
+            "globs": resolve_test_file_globs(Path(repo_root))}
 
 
 def _probe_run_form(template: str) -> str:
@@ -41020,7 +41031,11 @@ def _probe_run_form(template: str) -> str:
 def _falsifier_shell_notice(shell: Mapping) -> str:
     """The notice paired with the falsifier's shell grant (deny alone ended
     2/2 workers `blocked`, #292), and the hook's deny reason."""
-    forms = [_probe_run_form(str(r.get("template") or ""))
+    # The self-check's run (its `files`, the leads) names a lead.
+    forms = [_probe_run_form(str(r.get("template") or "").replace(
+                 "{test_files}", "<held-out lead file>")
+                 if r.get("files") is not None
+                 else str(r.get("template") or ""))
              for r in shell.get("runs") or []]
     run = ("; ".join(f"`{f}`" for f in forms) if forms
            else "none: this repository has no scoped test command")
@@ -41029,25 +41044,11 @@ def _falsifier_shell_notice(shell: Mapping) -> str:
             "your probe itself. A Bash call is refused unless every command "
             "in it is a read (" + ", ".join(
                 f"`{r.removesuffix(' *')}`" for r in shell.get("allow") or [])
-            + ") or a run of the files you created in this tree, or of the "
-            f"held-out files under {shell.get('leads') or FALSIFIER_LEADS_DIR}"
-            "/, named literally (no variable, glob or substitution), in this "
-            f"form: {run} — options may follow. Read files with your Read, "
-            "Grep and Glob tools.")
-
-
-def _probe_run_permitted(lane: Path, shell: Mapping) -> list[str]:
-    """The files a falsifier sample may run, relative to its checkout
-    `lane`: the tests it created (`_falsifier_created_tests`) and its
-    held-out leads (regular files under the leads directory, reached
-    without a link: `_glob_beneath`, `_regular_file_beneath`)."""
-    globs = [g for g in shell.get("globs") or [] if isinstance(g, str)]
-    out = _falsifier_created_tests(lane, globs)
-    leads = str(shell.get("leads") or FALSIFIER_LEADS_DIR)
-    out += [str(p.relative_to(lane))
-            for p in _glob_beneath(lane, f"{leads}/**/*")
-            if _regular_file_beneath(lane, p)]
-    return out
+            + ") or a run of the files you created in this tree or, with the "
+            "self-check, of the held-out lead files by their repository "
+            "paths, named literally (no variable, glob or substitution), in "
+            f"this form: {run} — options may follow. Read files with your "
+            "Read, Grep and Glob tools.")
 
 
 def _names_tracked_test(lane: Path, rel: str, globs: list[str]) -> bool:
@@ -41071,8 +41072,9 @@ def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
     checkout `root`) is a probe run the falsifier's shell grants (DESIGN §8
     *A falsifier's shell runs its probe and reads*): one of `shell["runs"]`'
     templates, its words first (after only its environment's
-    assignments), naming at least one file the sample may run
-    (`_probe_run_permitted`) by that file's own rendering
+    assignments), naming at least one file that run may run — its `files`
+    (the self-check's set files), else the tests the sample created
+    (`_falsifier_created_tests`) — by that file's own rendering
     (`_render_scoped`), every other word one of those, one of the
     template's own, an option or an option's value; no word unread here;
     no word naming a tracked file or a directory holding a tracked test
@@ -41081,7 +41083,7 @@ def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
         return False
     lane = Path(os.path.realpath(root))
     globs = [g for g in shell.get("globs") or [] if isinstance(g, str)]
-    permitted: list[str] | None = None
+    created: list[str] | None = None
 
     def rel_in_lane(w: str) -> str | None:
         p = os.path.realpath(os.path.join(cwd, w))
@@ -41107,8 +41109,12 @@ def _probe_run_granted(words: list[str], shell: Mapping, *, root: str,
         body = words[i:]
         if not prefix or body[:len(prefix)] != prefix:
             continue
-        if permitted is None:
-            permitted = _probe_run_permitted(lane, shell)
+        if run.get("files") is not None:
+            permitted = [str(f) for f in run["files"]]
+        else:
+            if created is None:
+                created = _falsifier_created_tests(lane, globs)
+            permitted = created
         tokens: set[str] = set()
         for f in permitted:
             r = _render_scoped(template, [f], "HEAD", globs)
@@ -41847,7 +41853,8 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
                   state_data: dict, *, worker: str | None = None,
                   read_revisions: list[str] | None = None,
                   test_run_roots: Mapping[str, str | Path] | None = None,
-                  measured: bool = False) -> dict:
+                  measured: bool = False,
+                  selfcheck_dir: str | Path | None = None) -> dict:
     """The per-worker guard layers for a worker with `allowed_tools` on
     `repo_root`: `{deny, notices, settings, env}` (IMPLEMENTATION, its row).
     One owner for `claude_p` and the Fly remote integrator
@@ -41861,7 +41868,9 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     `repo_root`'s. `measured`: the call is handed the orchestrator's
     measurement of the tree it writes, so it gets the whole-axis bound
     whatever its `worker` (DESIGN §9 *A conformer cannot re-run a whole
-    axis, and code enforces it*)."""
+    axis, and code enforces it*). `selfcheck_dir`: the call's self-check
+    (`_selfcheck_prepare`), which a falsifier's shell may run over its set
+    files (`_falsifier_shell_payload`)."""
     prescribed = state_data.get("prescribed_procedure")
     # The whole-suite deny and its notice (DESIGN §9 *The whole suite is
     # orchestrator-owned*); the notice only for a worker whose tools reach
@@ -41904,7 +41913,8 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     # A falsifier's shell runs its probe and reads (DESIGN §8 *A
     # falsifier's shell runs its probe and reads*): the hook denies the
     # rest, so its notice goes with it from here, never apart (#292).
-    probe_shell = (_falsifier_shell_payload(repo_root, state_data)
+    probe_shell = (_falsifier_shell_payload(repo_root, state_data,
+                                            selfcheck_dir)
                    if worker == "falsifier" else None)
     # A judgment worker granted the test runner runs only the test files it
     # names (DESIGN §9 *An advisory whole-PR review feeds the final
@@ -41958,13 +41968,14 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
 def _workspace_guard(allowed_tools: str, st: "State", *,
                      worker: str | None = None,
                      read_revisions: list[str] | None = None,
-                     measured: bool = False) -> dict:
+                     measured: bool = False,
+                     selfcheck_dir: str | Path | None = None) -> dict:
     """`_worker_guard` of a worker that reads every repository of the run:
     the union of each repository's deny rules and notices, each read under
     that repository's binding. The hook and env come from the run's state,
     the same for each, but for its test-run grant: every repository's, each
     for its own child of the checkout (`_test_runs_payload`);
-    `read_revisions` and `measured` are `_worker_guard`'s."""
+    `read_revisions`, `measured` and `selfcheck_dir` are `_worker_guard`'s."""
     roots = _workspace_roots(st.config_root)
     guards = []
     for alias, root in roots.items():
@@ -41973,7 +41984,8 @@ def _workspace_guard(allowed_tools: str, st: "State", *,
                                         worker=worker,
                                         read_revisions=read_revisions,
                                         test_run_roots=roots,
-                                        measured=measured))
+                                        measured=measured,
+                                        selfcheck_dir=selfcheck_dir))
     return {**guards[0],
             "deny": ",".join(dict.fromkeys(
                 g["deny"] for g in guards if g["deny"])),
@@ -42279,12 +42291,14 @@ async def claude_p(user_prompt: str, system_prompt: str, *, schema_key: str,
     guard = (await _off_loop(_workspace_guard,
                              allowed_tools, st, worker=schema_key,
                               read_revisions=read_revisions,
-                              measured=measured) if repoless
+                              measured=measured,
+                              selfcheck_dir=selfcheck_dir) if repoless
              else await _off_loop(_worker_guard, allowed_tools,
                                   getattr(st, "repo_root", os.getcwd()),
                                   st.data, worker=schema_key,
                                   read_revisions=read_revisions,
-                                  measured=measured))
+                                  measured=measured,
+                                  selfcheck_dir=selfcheck_dir))
     hook_settings = guard["settings"]
     if guard["env"]:
         env_extra = {**guard["env"], **(env_extra or {})}
@@ -92882,9 +92896,6 @@ def _delivery_judged_record(sha: str, unmet: list[dict],
 # --- F+: execution-backed delivery detection (DESIGN §8 *Delivery
 # detection*). Bench Q2 F+ (frozen 2026-10-26) on the N2e falsifier.
 #
-# The leads directory inside each falsifier checkout: the run's valid
-# held-out acceptance files, read-only and git-excluded. Never a probe.
-FALSIFIER_LEADS_DIR = ".leerie-falsifier"
 # The falsifier's turn cap, as benched.
 FALSIFIER_MAX_TURNS = 80
 # The one re-ask (bench Q2 F+R / Q8), sent into the same session.
@@ -94065,16 +94076,15 @@ def _falsifier_runs_probe(cmd: str, rel: str, lane: str | Path,
 
 def _falsifier_created_tests(lane: Path, globs: list[str]) -> list[str]:
     """The test-shaped files a falsifier sample created in its checkout
-    `lane`, sorted, relative to it: untracked and not ignored, outside the
-    leads, regular files (leerie's addressed listing, never a link
-    followed) — whatever tool wrote them. Its probe activity is read from
+    `lane`, sorted, relative to it: untracked and not ignored, regular
+    files (leerie's addressed listing, never a link followed) — whatever
+    tool wrote them. Its probe activity is read from
     them (`_falsifier_probe_activity`), and its shell may run them
     (`_probe_run_granted`, DESIGN §8 *A falsifier's shell runs its probe
     and reads*)."""
     return sorted(
         rel for rel in (_untracked_listing(lane) or [])
-        if not rel.startswith(FALSIFIER_LEADS_DIR + "/")
-        and _is_test_file(rel, globs)
+        if _is_test_file(rel, globs)
         and _regular_file_beneath(lane, lane / rel))
 
 
@@ -94083,8 +94093,8 @@ def _falsifier_probe_activity(log_path: Path, tree: str | Path,
     """Did the sample leave a probe in its lane, and run it? `{created,
     ran, files}` (DESIGN §8 *Delivery detection*, *One re-ask*). Read
     after its worker returns and before the lane's next restore. `files`:
-    the lane's untracked, not-ignored test-shaped paths outside the leads
-    that are regular files (leerie's addressed listing, never a link
+    the lane's untracked, not-ignored test-shaped paths that are regular
+    files (leerie's addressed listing, never a link
     followed) — whatever tool wrote them, a shell heredoc included (review
     round 24 M1). `ran`: a Bash command of its registered transcript runs
     one of them (`_falsifier_runs_probe`)."""
@@ -94305,36 +94315,15 @@ def _falsifier_lead_sets(sets: list[dict]) -> list[dict]:
             and not _acceptance_set_broken(s_)]
 
 
-def _falsifier_place_leads(st: "State", wt: Path, sets: list[dict],
-                           task: str) -> tuple[list[str], list[str]]:
-    """Put the leads into a falsifier checkout: the files of each set
-    `_falsifier_lead_sets(sets)` keeps — shown sets only, never a held-back
-    one — read-only under `FALSIFIER_LEADS_DIR/acceptance/set-<k>/`, and
-    every file the task references that the checkout lacks (a report filed
-    for the task). Both git-ignored in this checkout only
-    (`_checkout_ignore`). Returns (lead files, referenced files present)."""
-    # The checkout holds committed code, links included: the leads are
-    # removed without following one, and written beneath it (DESIGN §6
-    # *Leerie never writes through a path confined code shaped*).
-    leads = wt / FALSIFIER_LEADS_DIR
-    _remove_beneath(wt, leads)
-    excludes = [FALSIFIER_LEADS_DIR + "/"]
-    ctx: list[str] = []
-    for s_ in _falsifier_lead_sets(sets):
-        if not s_.get("dir"):
-            continue
-        for rel in ((s_.get("defect_files") or [])
-                    + (s_.get("control_files") or [])
-                    + (s_.get("support_files") or [])):
-            src = Path(s_["dir"]) / rel
-            if not src.is_file():
-                continue
-            dst = leads / "acceptance" / f"set-{s_.get('index')}" / rel
-            try:
-                _write_beneath(wt, dst, src.read_bytes(), mode=0o444)
-            except OSError:
-                continue
-            ctx.append(str(dst.relative_to(wt)))
+def _falsifier_place_references(st: "State", wt: Path,
+                                task: str) -> list[str]:
+    """Put every file the task references that the falsifier checkout `wt`
+    lacks (a report filed for the task) into it, git-ignored there only
+    (`_checkout_ignore`); returns the referenced files present. Its
+    held-out leads are never placed here: they are its self-check's
+    (DESIGN §8 *A held-out file a worker may run is run where, and as, the
+    evaluation runs it*)."""
+    excludes: list[str] = []
     refs: list[str] = []
     try:
         referenced = _glob_task_references(task, st.repo_root)
@@ -94343,6 +94332,9 @@ def _falsifier_place_leads(st: "State", wt: Path, sets: list[dict],
     for f in referenced:
         rel = _repo_rel(f, st.repo_root)
         dst = wt / rel
+        # The checkout holds committed code, links included: written
+        # beneath it, never through a link (DESIGN §6 *Leerie never writes
+        # through a path confined code shaped*).
         if not _lexists_beneath(wt, dst) and _regular_file_beneath(
                 st.repo_root, Path(f)):
             with contextlib.suppress(OSError):
@@ -94353,7 +94345,7 @@ def _falsifier_place_leads(st: "State", wt: Path, sets: list[dict],
     # A referenced file whose directory has its own `.gitignore` stays
     # visible: the checkout is disposable and nothing commits from it.
     _checkout_ignore(wt, excludes)
-    return ctx, refs
+    return refs
 
 
 def _falsifier_item_parts(item: dict) -> list[str]:
@@ -94640,8 +94632,8 @@ def _test_outcome_note(item: dict) -> str:
             "tree and compares the failing test IDs. Their outcome is not "
             "your evidence: do not run the repository's existing test files "
             "or suites. Run only your one probe (the held-out acceptance "
-            f"files under {FALSIFIER_LEADS_DIR}/ are not among those tests: "
-            "you may still run them as leads). What is left to you is "
+            "files in your leads are not among those tests: you may still "
+            "run them with the self-check). What is left to you is "
             "behaviour no existing test pins."
             + ("" if not parts else
                " If your probe asserts one of those parts — behaviour the "
@@ -94747,9 +94739,7 @@ async def _falsifier_gates(st: "State", caps: dict, *, res: dict,
             subprocess.run, ["git", *_tree_git_args(lane), "cat-file", "-e",
                              f"{sha}:{rel}"],
             capture_output=True, check=False)).returncode != 0)
-    g["not_a_lead"] = bool(
-        safe and not rel.startswith(FALSIFIER_LEADS_DIR + "/")
-        and rel not in acc_paths)
+    g["not_a_lead"] = bool(safe and rel not in acc_paths)
     cmd = ((_browser_suite_cmd(suite, [rel]) if suite is not None
             else await _off_loop(_acceptance_cmd, st, [rel], str(lane)))
            if g["new_file"] else None)
@@ -96146,12 +96136,28 @@ async def _falsify_items_holding(
         # sample's rows never reach the next.
         await _restore_tree(lane, sha, where="falsifier checkout reset",
                             branch=None)
-        return await _sample_in(i, n, lane, item)
+        # Its held-out leads are its self-check's: read in its source copy,
+        # run only by its command, each set where the evaluation places it
+        # (DESIGN §8 *A held-out file a worker may run is run where, and
+        # as, the evaluation runs it*).
+        lead_sets = [s_ for s_ in _falsifier_lead_sets(sets)
+                     if s_.get("dir")]
+        sc = (await _off_loop(_selfcheck_prepare, st, caps, lane, lead_sets,
+                              f"falsifier-{_name(i)}-s{n}")
+              if lead_sets else None)
+        try:
+            return await _sample_in(i, n, lane, item, sc)
+        finally:
+            await _off_loop(_selfcheck_cleanup, sc)
 
-    async def _sample_in(i: int, n: int, lane: Path,
-                         item: dict) -> dict:
-        ctx, refs = await _off_loop(_falsifier_place_leads,
-                                    st, lane, sets, task)
+    async def _sample_in(i: int, n: int, lane: Path, item: dict,
+                         sc: dict | None) -> dict:
+        refs = await _off_loop(_falsifier_place_references, st, lane, task)
+        ctx = [str(Path(sc["src"]) / f"set-{s_.get('index')}" / rel)
+               for s_ in _falsifier_lead_sets(sets) if s_.get("dir")
+               for rel in ((s_.get("defect_files") or [])
+                           + (s_.get("control_files") or [])
+                           + (s_.get("support_files") or []))] if sc else []
         # The leads go out before the sample answers, so they stay the
         # whole item's; the base check is decided by its answer below.
         leads_for = not base_claim and _test_id_diff_item(item)
@@ -96172,7 +96178,11 @@ async def _falsify_items_holding(
                       max_turns=FALSIFIER_MAX_TURNS, autonomous=True,
                       caps=caps, st=st,
                       model=models.get("falsifier", MODEL_DEFAULT),
-                      effort=efforts.get("falsifier"), db=True)
+                      effort=efforts.get("falsifier"), db=True,
+                      # Every call of the sample, its re-asks too, has the
+                      # one database its self-check is promised.
+                      db_key=sid,
+                      selfcheck_dir=sc["dir"] if sc else None)
         st.bump_workers(caps)
         # Its checkout is the bound repository's: a result naming another
         # is re-asked (`_falsifier_reask_reasons`).
@@ -101505,8 +101515,11 @@ _SELFCHECK_CALLS_MAX = 50
 def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
                        shown: list[dict], label: str,
                        probes: Iterable[dict] = ()) -> dict:
-    """The delivery re-drive's out-of-tree self-check for one group (DESIGN
-    §8 *A held-out set never enters a tree a worker commits from*):
+    """The out-of-tree self-check of a worker shown held-out sets — a
+    delivery re-drive group's implementer, or a falsifier sample (`label`
+    `falsifier-<name>-s<n>`, `staging` its checkout) — (DESIGN §8 *A
+    held-out set never enters a tree a worker commits from*, *A held-out
+    file a worker may run is run where, and as, the evaluation runs it*):
     `<run>/selfcheck/<label>/` holding a read-only copy of the shown sets
     (`sets/set-<index>/<rel>`, the source the note points at, outside the
     read-denied `acceptance/`) and of each shown falsifier probe the
@@ -101882,8 +101895,6 @@ def selfcheck_main(argv: list[str]) -> int:
                   + "\n".join("  " + f for f in collide))
             rc = 3
             return rc
-        for s_ in sets:
-            _place_set(s_, snap, mode=0o444)
         run = subset or run_files
         # Each file runs through the channel that confirmed it: a probe
         # confirmed through the browser suite through the suite's own
@@ -101891,48 +101902,54 @@ def selfcheck_main(argv: list[str]) -> int:
         # probe is re-run through the channel that confirmed it*).
         sc = cfg.get("suite") or None
         on_suite = set((sc or {}).get("files") or [])
-        groups = [g for g in ([f for f in run if f not in on_suite],
-                              [f for f in run if f in on_suite]) if g]
-        runs: list[tuple[str, dict[str, str], list[str]]] = []
-        for files in groups:
-            genv: dict[str, str] = {}
-            if files[0] in on_suite:
-                cmd = _browser_suite_cmd(sc, files)
-                genv.update(sc.get("env") or {})
-            else:
-                with _bound_repo(cfg["repo"]):
-                    cmd = _acceptance_cmd(types.SimpleNamespace(
-                        repo_root=Path(cfg["repo_root"])), files, str(snap))
-            if not cmd:
-                _selfcheck_say("SELF-CHECK ERROR: no test command here can "
-                               "run these files")
-                rc = 2
-                return rc
-            runner = _reached_runner(cmd, str(snap), _RUNNER_REPORTS, files)
-            extra: list[str] = []
-            if name is not None:
-                flag = _SELFCHECK_NAME_FLAGS.get(runner or "")
-                if flag is None:
-                    _selfcheck_say("SELF-CHECK ERROR: this repository's test "
-                                   "runner takes no test-name filter here; "
-                                   "name set files instead")
-                    rc = 2
-                    return rc
-                extra += [flag, name]
-            extra += rest
-            if extra:
-                placed = (_append_runner_flags(
-                    cmd, runner, files,
-                    " ".join(shlex.quote(x) for x in extra), tree=str(snap))
-                    if runner else None)
-                if placed is None:
-                    _selfcheck_say("SELF-CHECK ERROR: those arguments cannot "
-                                   "be passed to this repository's test "
-                                   "runner")
-                    rc = 2
-                    return rc
-                cmd = placed
-            runs.append((cmd, genv, files))
+
+        def _runs_of(sel: list[str]
+                     ) -> list[tuple[str, dict[str, str], list[str]]] | None:
+            """The runs over one placed set's selected files, by channel;
+            None (said) when no command here can run them as asked."""
+            out: list[tuple[str, dict[str, str], list[str]]] = []
+            for files in [g for g in ([f for f in sel if f not in on_suite],
+                                      [f for f in sel if f in on_suite])
+                          if g]:
+                genv: dict[str, str] = {}
+                if files[0] in on_suite:
+                    cmd = _browser_suite_cmd(sc, files)
+                    genv.update(sc.get("env") or {})
+                else:
+                    with _bound_repo(cfg["repo"]):
+                        cmd = _acceptance_cmd(types.SimpleNamespace(
+                            repo_root=Path(cfg["repo_root"])), files,
+                            str(snap))
+                if not cmd:
+                    _selfcheck_say("SELF-CHECK ERROR: no test command here "
+                                   "can run these files")
+                    return None
+                runner = _reached_runner(cmd, str(snap), _RUNNER_REPORTS,
+                                         files)
+                extra: list[str] = []
+                if name is not None:
+                    flag = _SELFCHECK_NAME_FLAGS.get(runner or "")
+                    if flag is None:
+                        _selfcheck_say("SELF-CHECK ERROR: this repository's "
+                                       "test runner takes no test-name "
+                                       "filter here; name set files instead")
+                        return None
+                    extra += [flag, name]
+                extra += rest
+                if extra:
+                    placed = (_append_runner_flags(
+                        cmd, runner, files,
+                        " ".join(shlex.quote(x) for x in extra),
+                        tree=str(snap)) if runner else None)
+                    if placed is None:
+                        _selfcheck_say("SELF-CHECK ERROR: those arguments "
+                                       "cannot be passed to this "
+                                       "repository's test runner")
+                        return None
+                    cmd = placed
+                out.append((cmd, genv, files))
+            return out
+
         # One budget for the whole call, whichever channels it runs.
         end = time.monotonic() + float(cfg.get("timeout") or 1800)
         t1 = time.monotonic()
@@ -101947,60 +101964,88 @@ def selfcheck_main(argv: list[str]) -> int:
         has_db = bool(db_url) and (os.environ.get("DATABASE_URL")
                                    == db_url
                                    == os.environ.get("DIRECT_URL"))
-        for cmd, genv, files in runs:
-            # The one gate every launch of a repository command passes
-            # (DESIGN §9 *A command the task forbids*), the suite's own
-            # command as much as the test command: a channel whose command
-            # the task forbids is never launched, and its files have no
-            # verdict — never a pass.
-            try:
-                run_argv = _blt_shell_argv(cmd, cfg.get("forbidden") or [])
-            except ForbiddenByTask as e:
-                unrun = True
-                rec["forbidden"] = str(e)
-                rec.setdefault("unmeasured", {}).update(
-                    {f: "forbidden_by_task" for f in files})
-                _selfcheck_say(f"SELF-CHECK UNMEASURED: {', '.join(files)} "
-                               f"not run — {e}")
+        # One set placed, run and removed at a time, as the evaluation runs
+        # each set alone: two sets may name one path, and placed together
+        # the first one's file would run under both (DESIGN §8 *A held-out
+        # file a worker may run is run where, and as, the evaluation runs
+        # it*, #1384).
+        timed_out = False
+        for s_ in sets:
+            own = set(s_.get("defect_files") or []) | set(
+                s_.get("control_files") or [])
+            sel = [f for f in run if f in own]
+            if not sel:
                 continue
-            # Run without the database it is evaluated with, a file fails
-            # for the missing database, not the defect: no verdict, never a
-            # failed run.
-            if (db_url and not has_db
-                    and (files[0] not in on_suite or sc.get("database"))):
-                unrun = True
-                rec.setdefault("unmeasured", {}).update(
-                    {f: "no_database" for f in files})
-                _selfcheck_say(
-                    f"SELF-CHECK UNMEASURED: {', '.join(files)} not run — no "
-                    "database: the evaluation runs these files against a "
-                    "throwaway database, and this session's DATABASE_URL "
-                    "and DIRECT_URL are not the one leerie prepared for it. "
-                    "This call measured nothing; it is not a failure.")
-                continue
-            env = {**_repo_command_env(), **(cfg.get("env") or {}), **genv,
-                   "GIT_CEILING_DIRECTORIES": str(root)}
-            _selfcheck_say(f"SELF-CHECK: {cmd}")
-            # Its own process group, killed whole on every way out: a
-            # runner's children (a worker pool, a wrapper's server) would
-            # otherwise outlive the copy they run in.
-            proc = subprocess.Popen(run_argv, cwd=snap, env=env,
-                                    start_new_session=True)
+            copied, _complete = _place_set(s_, snap, mode=0o444)
             try:
-                one = proc.wait(timeout=max(1.0, end - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                _selfcheck_say("SELF-CHECK: the runner timed out")
-                one = 124
+                runs = _runs_of(sel)
+                if runs is None:
+                    rc = 2
+                    return rc
+                for cmd, genv, files in runs:
+                    # The one gate every launch of a repository command
+                    # passes (DESIGN §9 *A command the task forbids*), the
+                    # suite's own command as much as the test command: a
+                    # channel whose command the task forbids is never
+                    # launched, and its files have no verdict — never a
+                    # pass.
+                    try:
+                        run_argv = _blt_shell_argv(
+                            cmd, cfg.get("forbidden") or [])
+                    except ForbiddenByTask as e:
+                        unrun = True
+                        rec["forbidden"] = str(e)
+                        rec.setdefault("unmeasured", {}).update(
+                            {f: "forbidden_by_task" for f in files})
+                        _selfcheck_say(f"SELF-CHECK UNMEASURED: "
+                                       f"{', '.join(files)} not run — {e}")
+                        continue
+                    # Run without the database it is evaluated with, a file
+                    # fails for the missing database, not the defect: no
+                    # verdict, never a failed run.
+                    if (db_url and not has_db
+                            and (files[0] not in on_suite
+                                 or sc.get("database"))):
+                        unrun = True
+                        rec.setdefault("unmeasured", {}).update(
+                            {f: "no_database" for f in files})
+                        _selfcheck_say(
+                            f"SELF-CHECK UNMEASURED: {', '.join(files)} not "
+                            "run — no database: the evaluation runs these "
+                            "files against a throwaway database, and this "
+                            "session's DATABASE_URL and DIRECT_URL are not "
+                            "the one leerie prepared for it. This call "
+                            "measured nothing; it is not a failure.")
+                        continue
+                    env = {**_repo_command_env(), **(cfg.get("env") or {}),
+                           **genv, "GIT_CEILING_DIRECTORIES": str(root)}
+                    _selfcheck_say(f"SELF-CHECK: {cmd}")
+                    # Its own process group, killed whole on every way out:
+                    # a runner's children (a worker pool, a wrapper's
+                    # server) would otherwise outlive the copy they run in.
+                    proc = subprocess.Popen(run_argv, cwd=snap, env=env,
+                                            start_new_session=True)
+                    try:
+                        one = proc.wait(
+                            timeout=max(1.0, end - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        _selfcheck_say("SELF-CHECK: the runner timed out")
+                        one = 124
+                    finally:
+                        with contextlib.suppress(OSError):
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        with contextlib.suppress(Exception):
+                            proc.wait(timeout=10)
+                    # The call fails when any run failed: its first failing
+                    # exit is the call's.
+                    if got == 0:
+                        got = one
+                    if one == 124:
+                        timed_out = True
+                        break
             finally:
-                with contextlib.suppress(OSError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                with contextlib.suppress(Exception):
-                    proc.wait(timeout=10)
-            # The call fails when any channel's run failed: its first
-            # failing exit is the call's.
-            if got == 0:
-                got = one
-            if one == 124:
+                _unplace(copied, snap)
+            if timed_out:
                 break
         # A channel not launched leaves the call without a verdict for its
         # files: never read as passed (exit 2, which reports neither).

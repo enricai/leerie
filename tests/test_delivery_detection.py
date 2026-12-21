@@ -697,19 +697,21 @@ class TestReask:
             {"verdict": "unmet_demonstrated"},
             {"created": False, "ran": False}) is False
 
-    def test_leads_tracked_files_and_links_are_not_probes(self, leerie,
-                                                          tmp_path):
+    def test_placed_tracked_files_and_links_are_not_probes(self, leerie,
+                                                           tmp_path):
         repo, lane = self._lane(tmp_path)
-        leads = lane / leerie.FALSIFIER_LEADS_DIR
-        leads.mkdir()
-        (leads / "test_x.py").write_text("def test_x():\n    pass\n")
+        # A file leerie placed, git-ignored in this checkout only.
+        placed = lane / "placed"
+        placed.mkdir()
+        (placed / "test_x.py").write_text("def test_x():\n    pass\n")
+        assert leerie._checkout_ignore(lane, ["placed/test_x.py"]) == []
         # An edit to a tracked file is not a new probe.
         (lane / "conftest.py").write_text("# edited\n")
         outside = tmp_path / "test_outside.py"
         outside.write_text("def test_o():\n    pass\n")
         (lane / "test_link.py").symlink_to(outside)
         a = self._act(leerie, tmp_path, repo, lane, [
-            _tool("Bash", {"command": "pytest .leerie-falsifier/test_x.py "
+            _tool("Bash", {"command": "pytest placed/test_x.py "
                                       "test_link.py conftest.py"})])
         assert a == {"created": False, "ran": False, "files": []}
         assert leerie._falsifier_needs_reask(self.CND, a) is True
@@ -1796,15 +1798,16 @@ class TestFalsifierGates:
             confirm_tree=gate_env.confirm, sha=gate_env.head,
             item_text=ITEM, acc_paths=set(), label="t"))
         assert out["gates"]["new_file"] is False and not out["confirmed"]
-        lead = ".leerie-falsifier/acceptance/set-1/acc/test_d.py"
+        # A held-out set's own path, written into the checkout: a lead.
+        lead = "acc/test_d.py"
         p = gate_env.lane / lead
-        p.parent.mkdir(parents=True)
+        p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(PROBE_SRC)
         out = asyncio.run(leerie._falsifier_gates(
             gate_env.st, dict(leerie.DEFAULT_CAPS),
             res=_claim(probe_path=lead), lane=gate_env.lane,
             confirm_tree=gate_env.confirm, sha=gate_env.head,
-            item_text=ITEM, acc_paths=set(), label="t"))
+            item_text=ITEM, acc_paths={lead}, label="t"))
         assert out["gates"]["not_a_lead"] is False and not out["confirmed"]
 
     def test_a_facts_script_failure_is_its_own_gate_not_a_rejection(
@@ -2257,10 +2260,12 @@ class TestRunDeliveryDetection:
 
         def behave(kw, n):
             cwd = Path(kw["cwd"])
-            lead = cwd / ".leerie-falsifier/acceptance/set-1/acc/test_d.py"
+            lead = Path(kw["selfcheck_dir"]) / "sets/set-1/acc/test_d.py"
             seen.append({
                 "lead": lead.is_file(), "lead_writable": os.access(lead,
                                                                    os.W_OK),
+                "lead_listed": f"- {lead}" in kw["user_prompt"],
+                "in_checkout": (cwd / "acc/test_d.py").exists(),
                 "status": _git(cwd, "status", "--porcelain"),
                 "head": _git(cwd, "rev-parse", "HEAD")})
             if "add(2, 3)" in _falsifier_checked_item(kw["user_prompt"]):
@@ -2300,9 +2305,10 @@ class TestRunDeliveryDetection:
                                   or []))
         assert gate["falsifier"]["enabled"] is True
         assert "final_progress" not in gate and gate["final_sha"] == head
-        # Leads: present, read-only, git-excluded; the tree is the final
-        # commit.
-        assert all(s["lead"] and not s["lead_writable"] for s in seen)
+        # Leads: the self-check's read-only copies, listed in the payload,
+        # never in the checkout; the tree is the final commit.
+        assert all(s["lead"] and not s["lead_writable"] and s["lead_listed"]
+                   and not s["in_checkout"] for s in seen)
         assert all(s["status"] == "" and s["head"] == head for s in seen)
         # The payload carries the judge's open part, and — the benched F+
         # payload, DESIGN §8 *What ships is what was measured* — not the
