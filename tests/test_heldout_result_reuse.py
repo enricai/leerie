@@ -164,22 +164,25 @@ def test_no_verdict_and_unconfirmed_evaluations_record_nothing(
     assert (got[1]["passed"], got[1]["sha"]) == (True, x)
 
 
-def test_an_identical_set_of_another_index_is_measured_for_itself(
-        leerie, tmp_path):
-    """Two sets with the same files, bytes and held cases are still two
-    sets: each keeps its own result under its own index, so a verdict that
-    takes set 1's record never stands it in for set 2 (which would leave
-    set 2 out of the final verdict)."""
+def test_an_identical_set_of_another_index_takes_the_record_as_itself(
+        leerie, tmp_path, monkeypatch):
+    """#1377: a result is a fact about what a set holds, not who asks.
+    A set with the same files, bytes and held cases as one measured on the
+    commit takes that record and is not run — under its own index, so a
+    verdict built from it still holds set 4 (#872's loss of set 2)."""
     st, staging, head, x, sets = _fixture(leerie, tmp_path)
-    twin = {**sets[0], "index": 4}
+    twin = {**sets[1], "index": 4}
     asyncio.run(leerie._evaluate_acceptance_sets(
-        st, _caps(leerie, 3), str(staging), sets[:1], "round", rev=x))
-    assert list(leerie._heldout_results_on(st, [sets[0], twin], x)) == [1]
-    asyncio.run(leerie._evaluate_acceptance_sets(
+        st, _caps(leerie, 3), str(staging), sets[1:2], "round", rev=x))
+    runs = _spy(leerie, monkeypatch)
+    got = asyncio.run(leerie._evaluate_acceptance_sets(
         st, _caps(leerie, 3), str(staging), [twin], "round", rev=x))
-    got = leerie._heldout_results_on(st, [sets[0], twin], x)
-    assert sorted(got) == [1, 4]
-    assert [got[i]["index"] for i in (1, 4)] == [1, 4]
+    assert runs == []
+    assert [(r["index"], r["passed"], r["failing_files"]) for r in got] == [
+        (4, False, ["acc/test_control_2.py"])]
+    on = leerie._heldout_results_on(st, [sets[1], twin], x)
+    assert [(i, on[i]["index"], on[i]["passed"]) for i in sorted(on)] == [
+        (2, 2, False), (4, 4, False)]
 
 
 # --- the lookup is the evaluation's own (#1089) -----------------------------
@@ -245,6 +248,76 @@ def test_a_kept_rounds_recheck_reads_the_probes_the_round_measured(
     assert ver == {0: {"unmet": True, "by": ["falsifier"],
                        "evidence": "add(2, 3) is -1",
                        "evidence_by": {"falsifier": "add(2, 3) is -1"}}}
+
+
+PROBE_PASSES = ("from calc import add\n\n"
+                "def test_zero():\n    assert add(0, 0) == 0\n")
+
+
+def test_a_probe_several_items_share_runs_once_and_each_reads_its_verdict(
+        leerie, tmp_path, monkeypatch):
+    """#1377: a group handed 5 probes over 2 probe files — items 1 and 6
+    saved one (passing on the commit), items 2, 4 and 9 another (failing at
+    its quoted assertion), each in its own directory, the same bytes — runs
+    each probe file once, not once per item, and every item reads the
+    verdict and messages that one run gives."""
+    cited = [(1, PROBE_PASSES), (2, PROBE), (4, PROBE), (6, PROBE_PASSES),
+             (9, PROBE)]
+
+    def world(base):
+        base.mkdir()
+        st, staging, x, _probe = _kept_round_with_a_handed_probe(
+            leerie, base, monkeypatch)
+        probes = []
+        for i, body in cited:
+            d = (st.run_dir / "acceptance" / "probes"
+                 / f"i{i}-0123456789abcdef")
+            (d / "acc").mkdir(parents=True)
+            (d / "acc" / "test_probe.py").write_text(body)
+            probes.append({"item_index": i, "dir": str(d),
+                           "defect_files": ["acc/test_probe.py"],
+                           "assertion_quote": body.splitlines()[-1].strip()})
+        return st, staging, x, probes
+
+    # Each item's probe run alone, in a run of its own: the verdict and
+    # messages one run per item gave before #1377.
+    alone = {}
+    for n, (i, _body) in enumerate(cited):
+        st_i, staging_i, x_i, probes_i = world(tmp_path / f"alone-{i}")
+        alone.update(asyncio.run(leerie._redrive_probe_runs(
+            st_i, _caps(leerie, 3), staging_i, probes_i[n:n + 1],
+            "redrive-r1g0-probes", rev=x_i)))
+    st, staging, x, probes = world(tmp_path / "group")
+    runs = _spy(leerie, monkeypatch)
+    got = asyncio.run(leerie._redrive_probe_runs(
+        st, _caps(leerie, 3), staging, probes, "redrive-r1g0-probes", rev=x))
+    assert runs == [[1_000_001, 1_000_002]]
+    assert {i: r["verdict"] for i, r in got.items()} == {
+        1: "pass", 2: "fail", 4: "fail", 6: "pass", 9: "fail"}
+    assert got[1]["messages"] == got[6]["messages"] == []
+    assert got[2]["messages"] == got[4]["messages"] == got[9]["messages"]
+    assert "assert -1 == 5" in "\n".join(got[2]["messages"])
+    assert got == alone
+    # The record serves a later item's re-run of the same bytes on X.
+    again = asyncio.run(leerie._redrive_probe_runs(
+        st, _caps(leerie, 3), staging, probes[3:4], "recheck", rev=x))
+    assert runs == [[1_000_001, 1_000_002]]
+    assert again == {6: got[6]}
+
+
+def test_a_set_repeated_in_one_evaluation_runs_once_and_answers_twice(
+        leerie, tmp_path, monkeypatch):
+    """The same set asked for twice in one evaluation is one measurement,
+    never a set marked a twin of itself and left unmeasured."""
+    st, staging, head, x, sets = _fixture(leerie, tmp_path)
+    runs = _spy(leerie, monkeypatch)
+    got = asyncio.run(leerie._evaluate_acceptance_sets(
+        st, _caps(leerie, 3), str(staging), [sets[1], sets[1]], "round",
+        rev=x))
+    assert runs == [[2]]
+    assert [(r["index"], r["passed"], r.get("unmeasured", False),
+             r["failing_files"]) for r in got] == [
+        (2, False, False, ["acc/test_control_2.py"])] * 2
 
 
 def test_a_commit_on_record_prepares_nothing_and_keeps_the_order(

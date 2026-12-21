@@ -112,6 +112,38 @@ def test_a_deferred_measurement_runs_no_discovery_and_owes_it(
     assert leerie._heldout_results_on(st, [s_], res["sha"]) == {1: done}
 
 
+def test_two_sets_holding_the_same_inputs_are_measured_and_discovered_once(
+        leerie, tmp_path, monkeypatch):
+    """#1377: a set's result is a fact about what it holds, not its index.
+    Two sets with the same files, bytes and held cases are one plain run
+    and one owed discovery, and each takes that verdict as its own."""
+    repo, own = _irepo(tmp_path)
+    st = _ist(leerie, tmp_path, repo, own)
+    marker = _Counter(st.run_dir, "runs")
+    s_, cid = _set(leerie, st, repo, marker, _base_for("PF"))
+    twin = {**s_, "index": 2}
+    caps = _icaps(leerie)
+    res = _measure(leerie, st, repo, [s_, twin], caps, "gate-r1",
+                   deferred=True)
+    assert marker.read_text() == "1"            # one plain run, not two
+    assert [r["index"] for r in res] == [1, 2]
+    assert res[1] == {**res[0], "index": 2}
+    discovered: list[int] = []
+    real = leerie._acceptance_set_discover
+
+    async def spy(st_, caps_, wt, set_, *a, **kw):
+        discovered.append(set_["index"])
+        return await real(st_, caps_, wt, set_, *a, **kw)
+    monkeypatch.setattr(leerie, "_acceptance_set_discover", spy)
+    done = asyncio.run(leerie._acceptance_discover_deferred(
+        st, caps, [s_, twin], json.loads(json.dumps(res)), "gate-r1"))
+    assert discovered == [1]
+    assert [(d["index"], d["passed"], d["failing_files"]) for d in done] == [
+        (1, False, [REL]), (2, False, [REL])]
+    assert done[1] == {**done[0], "index": 2}
+    assert done[0]["failing_cases"] == {REL: [cid]}
+
+
 def test_deferred_then_discovered_is_the_verdict_measured_whole(
         leerie, tmp_path):
     """A set whose plain run and every rerun pass, measured both ways, gives

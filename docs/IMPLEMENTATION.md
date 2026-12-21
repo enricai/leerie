@@ -19979,7 +19979,13 @@ it*; *A validity tree that could not be built is a measurement failure*.
   (preparing no evaluation tree when none is left), returning one result
   per set in `sets`' order as if all had been measured (DESIGN §8 *A
   finished verdict is reused only on the commit it was measured on*: the
-  lookup is the evaluation's own, #1089). `reuse=False` is passed by one
+  lookup is the evaluation's own, #1089). Of the rest, sets with the same
+  `_heldout_result_key` are one measurement: only the first is run, and
+  each other takes its result under its own `index` (#1377: a probe
+  several items share runs once); a set with no key (a file it cannot
+  read) is run for itself. `_acceptance_discover_deferred` likewise runs a
+  key's owed discovery once, every other set of that key taking its
+  result under its own index. `reuse=False` is passed by one
   caller only, the acceptance gate's pre-repair control (label
   `gate-before`), whose question is whether anything can be measured now.
   `_evaluate_acceptance_sets_inner` is called only by
@@ -19987,12 +19993,15 @@ it*; *A validity tree that could not be built is a measurement failure*.
   by the set audit's surrogate witness (a fix's commit outside the run's
   history); `tests/test_heldout_result_reuse.py` pins both caller sets.
   `_heldout_result_key(st, s_, sha) -> str | None`: SHA-256
-  over `sha`, the set's `index`, its `defect_files` / `control_files` /
+  over `sha`, its `defect_files` / `control_files` /
   `support_files`, `{file: content SHA-256}` over each (read beneath
   `s_["dir"]`), its held cases per defect file (`_acceptance_held_cases`) and the channel — the
   browser suite's `template` for a `via_browser_suite` set, else
   `resolve_test_files_scoped(st.repo_root)`; None (nothing recorded or
-  reused) when a file cannot be read. `_heldout_result_put(st, s_,
+  reused) when a file cannot be read. No `index`: it names who asks, not
+  what is measured (#1377). `_heldout_results_on(st, sets, sha)` returns
+  each set's record with `index` set to that set's own.
+  `_heldout_result_put(st, s_,
   result)` records a result that is not `unmeasured`, and whose
   `discovery` did not stop short (`_acceptance_discovery_stopped_short`),
   under it, keyed by the result's own `sha`;
