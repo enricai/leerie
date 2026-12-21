@@ -12885,7 +12885,13 @@ with no round or no branch):
   `_coverage_note` names ("count for nothing here … write a test that fails
   without your change"); a file whose run on the tree was a load error
   (`head_load_error`) is listed there as `["not_run"]`. An unmeasured base
-  status, or a file it has no case status for, runs whole as before.
+  status, or a file it has no case status for, runs whole as before. That
+  per-file decision is `_uncounted_test_file(bs, file, tokens) -> list[str]
+  | None` (pure): `None` when the file counts — the base unmeasured, no
+  verdict for the file (not run-written, or unmeasured), or a case whose
+  `_case_evidence_view` token is in `tokens` — else its cases' sorted
+  distinct tokens (`["not_run"]` for `head_load_error`). The line count
+  passes `_CASE_EVIDENCE`; the typed-gap settle (below) passes the gap's.
   `_vitest_cover` counts coverage only from test files that pass: a
   failing file is re-run once
   without coverage, and a file failing twice is dropped and the coverage
@@ -13066,15 +13072,27 @@ with no round or no branch):
   `_run_delivery_recheck` and `_run_delivery_detection` call it before
   `_delivery_record`, which hands its `files` (when `measured`) to the
   citation check as `_ExecutedRecord.base_status`.
-- `_settle_typed_gaps(sid, tree, st, caps, *, redrive_changed,
+- `_settle_typed_gaps(sid, tree, st, caps, *, base_ref, redrive_changed,
   measured=None) -> list[dict]`: the subtask's unaddressed `test_missing`
   / `test_weak` register entries with a verified `where_paths`, each
   `{detail, gap,
-  where_paths, settle_by, settled, checkable, how}`. `settle_by` `test`
+  where_paths, settle_by, settled, checkable, how, uncounted}`. `settle_by` `test`
   (the default): `test_missing` settles when a test file among or importing
   its paths passes under `_vitest_pass_status` (an earlier measurement of
   the evaluation answers a file it ran); `test_weak` only when such a test
-  is one a coverage re-drive of this subtask changed. `typecheck` / `build`:
+  is one a coverage re-drive of this subtask changed. Either way a
+  candidate is first dropped, for both settle paths, when
+  `_uncounted_test_file(bs, file, tokens)` says it is not evidence (DESIGN
+  §8 *A run-written case counts as evidence only if it fails on the
+  base*), `bs` being `_run_written_case_base_status(st, caps,
+  <measured tree>, base_ref, label="coverage-<sid>")` read once per call,
+  only when the tree has its vitest coverage binary (with none the gap is
+  `no_runner` whatever its tests), memoised per file, so the line count's
+  read is reused: `tokens` is
+  `_CASE_EVIDENCE` for `test_missing` and `_CASE_RUN_EVIDENCE` (`fails`,
+  `new_on_head`: not `unchanged`) for `test_weak`. Each dropped file is
+  in the row's `uncounted{file: [status]}`, which `_coverage_note` names
+  beside the open gap. `typecheck` / `build`:
   `_tsc_lists_paths` — `node_modules/.bin/tsc --noEmit --listFiles -p
   tsconfig.json` exits 0 and its listed files hold every path. `install`:
   `_install_settles` — every `install` entry of the provision recipe exits

@@ -1059,6 +1059,80 @@ def test_an_own_test_that_loads_nowhere_covers_nothing(leerie, cov):
     assert rec["uncovered"] == {"src/a.ts": [5, 6, 8]}
 
 
+# --- a typed test gap settles only on evidence (#1396) -------------------------
+#
+# DESIGN §8 *A run-written case counts as evidence only if it fails on the
+# base*, §9 `test_missing` / `test_weak`: a coverage re-drive added three cases
+# that all passed on the base, and its `test_weak` gap settled on them.
+
+def _typed_gap(gap: str) -> dict:
+    return {"kind": "untested_change", "detail": f"{gap} on a", "gap": gap,
+            "source": "implementer", "where_paths": ["src/a.ts"],
+            "settle_by": "test", "addressed": False}
+
+
+def _settle(leerie, cov, *gaps: str) -> list[dict]:
+    """The evaluation's own order: the line count, then the settle, sharing
+    one record of what was measured."""
+    cov["st"].data["risk_register"] = {"feat-001": [_typed_gap(g)
+                                                    for g in gaps]}
+    measured: dict = {}
+    asyncio.run(leerie._measure_subtask_coverage(
+        "feat-001", cov["tree"], cov["base"], cov["st"], cov["caps"],
+        measured=measured))
+    return asyncio.run(leerie._settle_typed_gaps(
+        "feat-001", cov["tree"], cov["st"], cov["caps"], base_ref=cov["base"],
+        redrive_changed={"src/a.test.ts"}, measured=measured))
+
+
+def test_a_gap_stays_open_on_a_test_that_passes_on_the_base(leerie, cov):
+    _cov_commit(cov["tree"], {
+        "src/a.ts": A_NEW,
+        "src/a.test.ts": ('import { g } from "./a";\n'
+                          "// case keeps_f needs function_f covers "
+                          "src/a.ts:5\n")})
+    weak, missing = _settle(leerie, cov, "test_weak", "test_missing")
+    for row in (weak, missing):
+        assert (row["settled"], row["how"]) == (False, "")
+        assert row["uncounted"] == {"src/a.test.ts": ["passes"]}
+    note = leerie._coverage_note({"gaps": [weak]}, 2, 2, None)
+    assert ("src/a.test.ts does not count: no case you wrote in it fails "
+            "on the code before your change (passes)") in note
+
+
+def test_a_base_failing_case_settles_the_gap(leerie, cov):
+    _cov_commit(cov["tree"], {
+        "src/a.ts": A_NEW,
+        "src/a.test.ts": ('import { g } from "./a";\n'
+                          "// case new_g needs function_g covers "
+                          "src/a.ts:5\n"
+                          "// case keeps_f needs function_f covers "
+                          "src/a.ts:6\n")})
+    weak, missing = _settle(leerie, cov, "test_weak", "test_missing")
+    for row in (weak, missing):
+        assert (row["settled"], row["how"], row["uncounted"]) == (
+            True, "src/a.test.ts imports it and passes", {})
+
+
+def test_a_weak_gap_is_not_settled_by_the_cases_left_as_they_were(
+        leerie, tmp_path, monkeypatch):
+    """The issue's shape: an existing test file, cases the run left as they
+    were, and new cases that pass on the base. The kept cases count as an
+    existing test does — enough for `test_missing` — but `test_weak` says
+    that existing test does not assert the change."""
+    old = ('import { f } from "./a";\n'
+           "// case old_f needs function_f covers src/a.ts:1\n")
+    cov = _cov_world(leerie, tmp_path, monkeypatch, {"src/a.test.ts": old})
+    _cov_commit(cov["tree"], {
+        "src/a.ts": A_NEW,
+        "src/a.test.ts": old + ("// case keeps_f needs function_f covers "
+                                "src/a.ts:5\n")})
+    weak, missing = _settle(leerie, cov, "test_weak", "test_missing")
+    assert (weak["settled"], weak["uncounted"]) == (
+        False, {"src/a.test.ts": ["passes", "unchanged"]})
+    assert (missing["settled"], missing["uncounted"]) == (True, {})
+
+
 # --- which case a cited line is in --------------------------------------------
 
 VITEST_FILE = '''import { describe, it, expect } from "vitest";

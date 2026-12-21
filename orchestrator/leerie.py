@@ -119706,6 +119706,10 @@ def _cases_base_lock() -> asyncio.Lock:
 # left as it was (*A case the run left as it was counts as an existing
 # test does*).
 _CASE_EVIDENCE = frozenset({"fails", "new_on_head", "unchanged"})
+# Of those, the ones a case the run wrote earns: what a `test_weak` gap — "a
+# test exists but does not assert the change" — settles on, since the case
+# left as it was is the very test it names.
+_CASE_RUN_EVIDENCE = _CASE_EVIDENCE - {"unchanged"}
 # The rule a memoised measurement was made under: one an earlier build
 # memoised has no `unchanged` (1), had every status voided by one base
 # rerun with no report (2, #610), was memoised per file set rather than
@@ -119739,6 +119743,26 @@ def _case_evidence_view(entry: dict) -> dict[str, str]:
             for c, v in list(cases.items())}
     view.update((c, "unchanged") for c in entry.get("unchanged") or ())
     return view
+
+
+def _uncounted_test_file(bs: dict, rel: str,
+                         tokens: frozenset[str]) -> list[str] | None:
+    """Whether test file `rel` is evidence of the change for a consumer of
+    its pass (DESIGN §8 *A run-written case counts as evidence only if it
+    fails on the base*): `None` when it counts — the base status `bs`
+    (`_run_written_case_base_status`) unmeasured, no verdict for the file
+    (one the run did not write, or left unmeasured), or a case whose
+    `_case_evidence_view` token is in `tokens` — else its cases' tokens,
+    `["not_run"]` for a file that does not load on the tree. Pure."""
+    entry = (bs.get("files") or {}).get(rel) if bs.get("measured") else None
+    if not entry:
+        return None
+    if entry.get("head_load_error"):
+        return ["not_run"]
+    view = _case_evidence_view(entry)
+    if not view or any(v in tokens for v in view.values()):
+        return None
+    return sorted(set(view.values()))
 
 
 def _object_lines(repo: Path, obj: str) -> list[str] | None:
@@ -120582,22 +120606,17 @@ async def _measure_subtask_lines(sid: str, tree: Path, base_ref: str,
     whole: list[str] = []
     by_name: dict[str, str] = {}
     for t in own:
-        entry = (bs.get("files") or {}).get(t) or {}
-        if bs.get("measured") and entry.get("head_load_error"):
-            # It does not load on the tree: no case of it ran.
-            rec["own_uncounted"][t] = ["not_run"]
+        why = _uncounted_test_file(bs, t, _CASE_EVIDENCE)
+        if why is not None:
+            rec["own_uncounted"][t] = why
             continue
-        view = _case_evidence_view(entry)
-        if not bs.get("measured") or not view:
-            whole.append(t)
-            continue
+        view = (_case_evidence_view((bs.get("files") or {}).get(t) or {})
+                if bs.get("measured") else {})
         counted = [c for c, v in view.items() if v in _CASE_EVIDENCE]
         if len(counted) == len(view):
             whole.append(t)
-        elif counted:
-            by_name[t] = _vitest_case_pattern(counted)
         else:
-            rec["own_uncounted"][t] = sorted(set(view.values()))
+            by_name[t] = _vitest_case_pattern(counted)
     h1, _passed, ft1 = await _vitest_cover(exe, tree, whole, prods, st=st,
                                            caps=caps, sid=sid, tag="own",
                                            measured=measured)
@@ -120698,15 +120717,19 @@ async def _install_settles(tree: Path, *, st: "State", caps: dict,
 
 @_view_leases()
 async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
-                             *, redrive_changed: set[str],
+                             *, base_ref: str, redrive_changed: set[str],
                              measured: dict | None = None) -> list[dict]:
     """The subtask's unaddressed `test_missing` / `test_weak` risks with at
     least one verified `where_paths`, each with `settled` and `how` (DESIGN
     §9). A gap naming no verified file triggers nothing: no note can aim at
     it. `redrive_changed` is what this subtask's coverage re-drives changed
     so far — a `test_weak` gap settles only on a test one of them touched.
-    `measured` is the evaluation's record of what it measured: a test file
-    it already ran on this tree is answered from it (`_vitest_pass_status`)."""
+    A candidate test is one only when it is evidence of the change against
+    `base_ref` (`_uncounted_test_file`; DESIGN §8 *A run-written case counts
+    as evidence only if it fails on the base*); the rest are the row's
+    `uncounted`. `measured` is the evaluation's record of what it measured:
+    a test file it already ran on this tree is answered from it
+    (`_vitest_pass_status`)."""
     entries = (st.data.get("risk_register") or {}).get(sid)
     gaps = [e for e in (entries if isinstance(entries, list) else [])
             if isinstance(e, dict) and e.get("addressed") is not True
@@ -120725,6 +120748,7 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
     graph = (await _off_loop(_js_source_graph, str(tree), head)
              if head else {"importers": {}, "src": {}, "files": set(),
                            "aliases": {}})
+    bs: dict | None = None
     out: list[dict] = []
     for i, e in enumerate(gaps):
         paths = list(e["where_paths"])
@@ -120732,7 +120756,7 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
         row = {"detail": e.get("detail") or "", "gap": e["gap"],
                "where_paths": paths, "settle_by": settle_by,
                "settled": False, "checkable": True, "skip_kind": "",
-               "how": ""}
+               "how": "", "uncounted": {}}
 
         def unmeasured(kind: str, why: str) -> None:
             row.update(checkable=False, skip_kind=kind, how=f"not run: {why}")
@@ -120775,7 +120799,21 @@ async def _settle_typed_gaps(sid: str, tree: Path, st: "State", caps: dict,
                               for t in _js_test_importers(graph, p, globs)})
             if e["gap"] == "test_weak":
                 cands = [t for t in cands if t in redrive_changed]
-            cands = cands[:_COV_SETTLE_TESTS_PER_FILE]
+            if cands and exe is not None:
+                # With no runner the gap is unmeasured whatever its tests.
+                if bs is None:
+                    bs = await _run_written_case_base_status(
+                        st, caps, str(tree), base_ref,
+                        label=f"coverage-{sid}",
+                        log_path=_coverage_install_log(st, sid))
+                tokens = (_CASE_RUN_EVIDENCE if e["gap"] == "test_weak"
+                          else _CASE_EVIDENCE)
+                for t in cands:
+                    why = _uncounted_test_file(bs, t, tokens)
+                    if why is not None:
+                        row["uncounted"][t] = why
+            cands = [t for t in cands
+                     if t not in row["uncounted"]][:_COV_SETTLE_TESTS_PER_FILE]
             refused = None
             if exe is not None:
                 # The settle's own first run, over the files it would name —
@@ -120899,6 +120937,12 @@ def _coverage_note(rec: dict, round_no: int, cap: int,
                      "through their real call path, run it, and commit it:\n"
                      + "\n".join(f"- [{g['gap']}] {g['detail']} (where: "
                                  f"{', '.join(g['where_paths'])})"
+                                 + "".join(
+                                     f"; {f} does not count: no case you "
+                                     f"wrote in it fails on the code before "
+                                     f"your change ({', '.join(v)})"
+                                     for f, v in sorted(
+                                         (g.get("uncounted") or {}).items()))
                                  for g in open_gaps))
     if previous is not None:
         why: list[str] = []
@@ -120974,11 +121018,11 @@ async def _evaluate_subtask_coverage(sid: str, st: "State", caps: dict,
             # by the step that asks (DESIGN §9 *Changed lines no test
             # executes are re-driven*).
             measured: dict = {}
-            rec = await _measure_subtask_coverage(
-                sid, tree, _compute_run_branch(st.run_id), st, caps,
-                measured=measured)
+            base = _compute_run_branch(st.run_id)
+            rec = await _measure_subtask_coverage(sid, tree, base, st, caps,
+                                                  measured=measured)
             rec["gaps"] = await _settle_typed_gaps(
-                sid, tree, st, caps,
+                sid, tree, st, caps, base_ref=base,
                 redrive_changed=await _coverage_redrive_changed(st, sid),
                 measured=measured)
             return rec

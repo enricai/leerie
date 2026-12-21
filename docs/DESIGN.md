@@ -30746,11 +30746,16 @@ Two further disciplines sit at the §12 axis:
   **A run-written case counts as evidence only if it fails on the base.**
   What the refused gate got right is the question, not the gate: a test the
   run wrote that passes on the base code too shows nothing about the change
-  (#488), and leerie counted such tests as evidence twice — as covering the
-  changed lines and as a delivery judge's verified test citation. So a
+  (#488), and leerie counted such tests as evidence — as covering the
+  changed lines, as a delivery judge's verified test citation, and as
+  settling a reported test gap (#1396: a coverage re-drive added three
+  cases, all passing on the base, and its `test_weak` gap settled on
+  them). So a
   test case the run added or changed is evidence of the change only when,
   on the base the change is measured against, it loaded, ran and failed;
   a case the run left as it was counts as an existing test does (below).
+  The line count, a citation and a gap's settle each read a run-written
+  test's pass through this one rule, never the pass alone.
   Measured, never read from the test, and per case, never per file:
 
   - **The run's own test against the base's code.** Leerie makes a commit
@@ -31203,16 +31208,26 @@ Two further disciplines sit at the §12 axis:
   or when one of its risks typed `test_missing` / `test_weak` is not
   settled:
 
-  - `test_missing` settles without a re-drive when an existing test file
-    that imports one of its `where_paths` passes (under B*: a failure is
-    re-run before it counts).
+  - `test_missing` settles without a re-drive when a test file in or
+    importing one of its `where_paths` passes (under B*: a failure is
+    re-run before it counts) and is evidence (§8 *A run-written case
+    counts as evidence only if it fails on the base*): an existing test, or
+    one the run wrote holding a case that fails on the base, passes on the
+    head while its file cannot load on the base, or the run left as it was.
   - `settle_by: typecheck` / `build` settles only when the type-checker
     passes and lists every `where_paths` file among the files it checked
     (`tsc --listFiles`): an axis passing says nothing about a file outside
     its own file list.
   - `test_weak` has no mechanical settle before a re-drive; after one, it
     settles when a test file the re-drive changed, in or importing its
-    `where_paths`, passes.
+    `where_paths`, passes and holds a case the run wrote that is evidence —
+    one that fails on the base, or passes on the head while its file cannot
+    load there. A case the run left as it was does not settle it: the gap
+    says the existing test does not assert the change.
+
+  A candidate that is not evidence is no candidate for either settle path
+  below, and the next round's note names it with its cases' base
+  statuses, as it names an own test file that counts for nothing.
 
   **A measurement leerie will not run is unmeasured, never open or
   failed.** Every coverage run and every settle passes the one gate (§9
