@@ -21657,15 +21657,18 @@ def check_prescribed_command_coverage(
     return issues
 
 
-def _executed_bash_commands(log_path: Path) -> list[str]:
-    """Every Bash command a worker actually invoked, in order, from its
-    per-worker JSONL log (via `_iter_log_tool_use` — structured `tool_use`
-    JSON, never prose). Empty when the log is missing or holds no Bash
-    invocations."""
+def _executed_bash_commands(*log_paths: Path) -> list[str]:
+    """Every Bash command a worker actually invoked, in order, from the
+    per-worker JSONL logs of every session of it — its first and each
+    re-ask, in the order they ran (DESIGN §8 *A resumed worker is one
+    worker*), via `_iter_log_tool_use` — structured `tool_use` JSON, never
+    prose. Empty when no log exists or none holds a Bash invocation."""
     return [
         (inp.get("command") or "")
-        for kind, inp, _result in _iter_log_tool_use(log_path)
-        if kind == "Bash" and (inp.get("command") or "").strip()
+        for log_path in log_paths
+        for _kind, inp, _result in _iter_log_tool_use(log_path,
+                                                      kinds=("Bash",))
+        if (inp.get("command") or "").strip()
     ]
 
 
@@ -94593,21 +94596,21 @@ def _falsifier_created_tests(lane: Path, globs: list[str]) -> list[str]:
         and _regular_file_beneath(lane, lane / rel))
 
 
-def _falsifier_probe_activity(log_path: Path, tree: str | Path,
+def _falsifier_probe_activity(cmds: list[str], tree: str | Path,
                               repo_root: Path) -> dict:
     """Did the sample leave a probe in its lane, and run it? `{created,
     ran, files}` (DESIGN §8 *Delivery detection*, *One re-ask*). Read
-    after its worker returns and before the lane's next restore. `files`:
+    after each of its workers returns and before the lane's next restore;
+    `cmds` are the Bash commands of every session of the sample so far
+    (`_executed_bash_commands`, *A resumed worker is one worker*). `files`:
     the lane's untracked, not-ignored test-shaped paths that are regular
     files (leerie's addressed listing, never a link
     followed) — whatever tool wrote them, a shell heredoc included (review
-    round 24 M1). `ran`: a Bash command of its registered transcript runs
+    round 24 M1). `ran`: one of `cmds` runs
     one of them (`_falsifier_runs_probe`)."""
     lane = Path(tree)
     files = _falsifier_created_tests(lane, resolve_test_file_globs(repo_root))
     verbs = frozenset(_blt_verbs(repo_root))
-    cmds = [str(inp.get("command") or "") for _k, inp, _r
-            in _iter_log_tool_use(log_path, kinds=("Bash",))]
     ran = any(_falsifier_runs_probe(c, f, lane, verbs)
               for c in cmds for f in files)
     return {"created": bool(files), "ran": ran, "files": files[:5]}
@@ -96702,20 +96705,27 @@ async def _falsify_items_holding(
                      "lead_sets": sorted(
                          s_["index"] for s_ in
                          _falsifier_lead_sets(sets))}
-        activity = await _off_loop(_falsifier_probe_activity,
-            _worker_log_path(st.run_dir, sid, "falsifier"), lane,
-            st.repo_root)
-        rec["probe_activity"] = activity
         # Each reason re-asks the sample at most once (DESIGN §8 *One
         # re-ask*), so a sample re-asked for its missing probe whose next
-        # answer concedes is asked once more.
+        # answer concedes is asked once more. What it ran and left is read
+        # again after each answer, over every session of it (*A resumed
+        # worker is one worker*): the next decision and the record are of
+        # the answer kept.
         sids = [sid]
         # A span in a part no probe is held to is no concession (DESIGN §8
         # *A falsifier is asked only what a probe can observe*).
         settled = _probe_settled_parts(item, reading.get(str(i)) or [])
-        while reasons := _falsifier_reask_reasons(
-                res, activity, [r for rs in rec["reask_reasons"] for r in rs],
-                held := _falsifier_held_scope(res, item, settled)):
+        while True:
+            cmds = await _off_loop(_executed_bash_commands, *(
+                _worker_log_path(st.run_dir, s_, "falsifier") for s_ in sids))
+            rec["probe_activity"] = await _off_loop(
+                _falsifier_probe_activity, cmds, lane, st.repo_root)
+            held = _falsifier_held_scope(res, item, settled)
+            reasons = _falsifier_reask_reasons(
+                res, rec["probe_activity"],
+                [r for rs in rec["reask_reasons"] for r in rs], held)
+            if not reasons:
+                break
             session = _log_session_id(
                 _worker_log_path(st.run_dir, sids[-1], "falsifier"))
             if not session:
@@ -96743,10 +96753,6 @@ async def _falsify_items_holding(
         # confirmed through it; any other through the test command.
         via = None
         if suite is not None and res.get("probe_path"):
-            cmds = [str(inp.get("command") or "") for sid_ in sids
-                    for _k, inp, _r in _iter_log_tool_use(
-                        _worker_log_path(st.run_dir, sid_, "falsifier"),
-                        kinds=("Bash",))]
             if _browser_suite_ran_probe(
                     cmds, _delivery_cite_rel(str(res["probe_path"]),
                                              lane), lane, suite):
@@ -123484,11 +123490,15 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
 
     fork_base = ""
 
-    async def _implementer_gate(previous_status: str) -> dict | None:
+    async def _implementer_gate(previous_status: str,
+                                sids: list[str] | None = None
+                                ) -> dict | None:
         """I1 for this subtask's implementer (DESIGN §8 *A worker leaves its
         tree clean*): the same worker re-asked; still dirty, the subtask
         settles `unconverged` and is not integrated — leerie never commits
-        for it. None when the tree is clean."""
+        for it. None when the tree is clean. `sids`, when given, is the
+        attempt's sessions — `[sid]` — and gains each re-ask's sid (*A
+        resumed worker is one worker*)."""
         left = await _clean_tree_gate(
             worktree, caps=caps, label=sid,
             reask=_clean_tree_reasker(
@@ -123497,7 +123507,7 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 system_prompt=_load_prompt("implementer"),
                 model=models.get("implementer", MODEL_DEFAULT),
                 effort=efforts.get("implementer"), max_turns=120,
-                session_kw=WorkerSession(notes_id=sid)),
+                session_kw=WorkerSession(notes_id=sid), sids=sids),
             branch=_compute_subtask_branch(st.run_id, sid),
             base=fork_base or None)
         if not left:
@@ -123699,6 +123709,10 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 continue
 
         status = res.get("status")
+        # This attempt's sessions: its sid and each re-ask's (*A resumed
+        # worker is one worker*), made afresh so an earlier attempt's
+        # re-ask log never counts.
+        sessions = [sid]
 
         # I1 (DESIGN §8 *A worker leaves its tree clean*): every attempt
         # that ends on a status leerie acts on — `complete`, `blocked`,
@@ -123717,7 +123731,7 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                     worktree, await _ref_sha(_run_repo(st), sub),
                     where=f"{sid} reaped implementer's debris", branch=sub)
         elif status in ("complete", "blocked", "failed"):
-            unclean = await _implementer_gate(str(status))
+            unclean = await _implementer_gate(str(status), sessions)
             if unclean is not None:
                 return unclean
 
@@ -123751,8 +123765,9 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 or not _denied_by_full_suite_rules(c, _suite_pats)]}
             declared_unrun = check_declared_commands_executed(
                 _declared,
-                _executed_bash_commands(
-                    _worker_log_path(leerie_dir, sid, "implementer")))
+                _executed_bash_commands(*(
+                    _worker_log_path(leerie_dir, s_, "implementer")
+                    for s_ in sessions)))
             if not declared_unrun:
                 # A clean later attempt clears a stale warning from an
                 # earlier rescued attempt of the same sid — same

@@ -460,3 +460,63 @@ def test_undeclared_subtask_is_untouched(env, monkeypatch):  # noqa: F811
 
     assert res["status"] == "complete"
     assert len(calls) == 1
+
+
+def test_a_declared_command_run_in_the_clean_tree_reask_counts(
+        env, monkeypatch):  # noqa: F811
+    """A resumed worker is one worker (DESIGN §8, #1392): the clean-tree
+    gate resumes the implementer under `<sid>-clean1`, and a declared
+    command that resumed session ran is executed, so the claim settles
+    `complete` with no re-drive. Read from the first session alone, the
+    command reads unrun and the subtask is re-driven, then blocked."""
+    leerie_mod = env["leerie"]
+    _declare(env, ["pnpm build"])
+    first = leerie_mod._worker_log_path(env["run_dir"], env["sid"],
+                                        "implementer")
+    calls: list = []
+
+    async def _stub_impl(sid_, leerie_dir, caps, st, models, efforts,
+                         continuation=False, note=""):
+        calls.append(note)
+        # The first session: it ran nothing it declared.
+        _write_worker_log(first, ["git status"])
+        with first.open("a") as fh:
+            fh.write(json.dumps({"type": "system",
+                                 "session_id": "sess-1"}) + "\n")
+        return {"subtask_id": sid_, "status": "complete",
+                **_COMPLETE_RES_EXTRA}
+    monkeypatch.setattr(leerie_mod, "_run_implementer", _stub_impl)
+
+    resumed: list = []
+
+    async def _claude_p(**kw):
+        resumed.append((kw["sid"], kw["resume_session"]))
+        # The resumed session cleans its tree and runs the build.
+        _write_worker_log(leerie_mod._worker_log_path(
+            env["run_dir"], kw["sid"], kw["schema_key"]),
+            ["rm -f scratch.txt", "pnpm build"])
+        return {}
+    monkeypatch.setattr(leerie_mod, "claude_p", _claude_p)
+
+    async def _gate(tree, *, caps, label, reask, branch, base):
+        await reask("delete each")
+        return []
+    monkeypatch.setattr(leerie_mod, "_clean_tree_gate", _gate)
+    _verification_only_harness(env, monkeypatch)
+
+    res = _settle(leerie_mod, env, implementer_confidence_retries=1,
+                  failed_retries=0)
+
+    assert resumed == [(f"{env['sid']}-clean1", "sess-1")]
+    assert res["status"] == "complete"
+    assert len(calls) == 1
+    assert env["sid"] not in env["st"].data.get(
+        "declared_unrun_warnings", {})
+
+
+def test_commands_of_every_session_in_the_order_they_ran(leerie, tmp_path):
+    a, b = tmp_path / "s.log", tmp_path / "s-reask.log"
+    _write_worker_log(a, ["ls", "cat x"])
+    _write_worker_log(b, ["pnpm build"])
+    assert leerie._executed_bash_commands(
+        a, tmp_path / "absent.log", b) == ["ls", "cat x", "pnpm build"]

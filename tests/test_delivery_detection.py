@@ -636,7 +636,8 @@ class TestReask:
     def _act(leerie, tmp_path, repo, lane, events, name="f.log"):
         log = tmp_path / "logs" / name
         _write_log(log, events)
-        return leerie._falsifier_probe_activity(log, lane, repo)
+        return leerie._falsifier_probe_activity(
+            leerie._executed_bash_commands(log), lane, repo)
 
     def test_a_heredoc_probe_that_ran_is_not_reasked(self, leerie, tmp_path):
         repo, lane = self._lane(tmp_path)
@@ -2506,6 +2507,80 @@ class TestRunDeliveryDetection:
         assert s1["probe_activity"] == {"created": False, "ran": False,
                                         "files": []}
         assert s1["reasked"] is True
+
+    def test_a_reask_that_writes_and_runs_its_probe_is_recorded_probing(
+            self, leerie, tmp_path, monkeypatch):
+        # A resumed sample is one sample (DESIGN §8 *A resumed worker is one
+        # worker*, #1392): its first answer made no probe, its re-ask wrote
+        # and ran one, so the stored activity is the re-ask's, read over
+        # the lane and both sessions.
+        repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch,
+                                              k=1)
+        st.data["required_items"] = [ITEMS[0]]
+        st.save()
+
+        def behave(kw, n):
+            log = leerie._worker_log_path(st.run_dir, kw["sid"], "falsifier")
+            if not kw.get("resume_session"):
+                _write_log(log, [_tool("Bash", {"command": "ls"},
+                                       session="sess-9")])
+                return _claim(verdict="could_not_demonstrate",
+                              probe_path="")
+            lane = Path(kw["cwd"])
+            (lane / "probe_x").mkdir(exist_ok=True)
+            (lane / R24_PY_PROBE).write_text(PASSING_PROBE_SRC)
+            _write_log(log, [_tool("Bash", {"command": R24_PY_HEREDOC},
+                                   session="sess-9")])
+            return _claim(verdict="could_not_demonstrate",
+                          probe_path=R24_PY_PROBE)
+        calls = _falsifier_stub(leerie, monkeypatch, st, behave)
+        asyncio.run(leerie._run_delivery_detection(
+            st.run_dir, st, caps, MODELS, EFFORTS))
+        assert [c["sid"] for c in calls
+                if c["schema_key"] == "falsifier"] == [
+            "falsifier-i0-s0", "falsifier-i0-s0-reask"]
+        smp = st.data["delivery_gate"]["items"][0]["falsifier"]["samples"][0]
+        assert smp["reask_reasons"] == [["no_probe"]]
+        assert smp["probe_activity"] == {"created": True, "ran": True,
+                                         "files": [R24_PY_PROBE]}
+        assert smp["probe_path"] == R24_PY_PROBE
+
+    def test_a_probe_the_first_session_ran_stays_run_after_a_reask(
+            self, leerie, tmp_path, monkeypatch):
+        # The first session wrote and ran its probe but conceded; the re-ask
+        # runs nothing. Read over every session, the probe stays run, so
+        # `no_probe` is never asked; read from the re-ask's session alone,
+        # it would read unrun and re-ask a sample that did probe.
+        repo, head, st, caps = _detection_env(leerie, tmp_path, monkeypatch,
+                                              k=1)
+        st.data["required_items"] = [ITEMS[0]]
+        st.save()
+
+        def behave(kw, n):
+            log = leerie._worker_log_path(st.run_dir, kw["sid"], "falsifier")
+            if not kw.get("resume_session"):
+                lane = Path(kw["cwd"])
+                (lane / "probe_x").mkdir(exist_ok=True)
+                (lane / R24_PY_PROBE).write_text(PASSING_PROBE_SRC)
+                _write_log(log, [_tool("Bash", {"command": R24_PY_HEREDOC},
+                                       session="sess-8")])
+                return _claim(verdict="could_not_demonstrate",
+                              probe_path=R24_PY_PROBE,
+                              observed_deviation="half the item fails")
+            _write_log(log, [_tool("Bash", {"command": "ls"},
+                                   session="sess-8")])
+            return _claim(verdict="could_not_demonstrate",
+                          probe_path=R24_PY_PROBE)
+        calls = _falsifier_stub(leerie, monkeypatch, st, behave)
+        asyncio.run(leerie._run_delivery_detection(
+            st.run_dir, st, caps, MODELS, EFFORTS))
+        assert [c["sid"] for c in calls
+                if c["schema_key"] == "falsifier"] == [
+            "falsifier-i0-s0", "falsifier-i0-s0-reask"]
+        smp = st.data["delivery_gate"]["items"][0]["falsifier"]["samples"][0]
+        assert smp["reask_reasons"] == [["conceded"]]
+        assert smp["probe_activity"] == {"created": True, "ran": True,
+                                         "files": [R24_PY_PROBE]}
 
     def test_resume_skips_a_finished_detection(self, leerie, tmp_path,
                                                monkeypatch):
