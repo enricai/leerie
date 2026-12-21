@@ -9132,15 +9132,27 @@ name and a `-t` filter run, a set path the tree already has is refused
 (exit 3), and no set file or byte is left in the worker's tree. A whole
 `_run_delivery_redrive`, its implementer stubbed to put a copy of the shown
 set in its tree and run the command, leaves no byte of a shown or held-back
-set in `git cat-file --batch-all-objects`. Thirteen tests in all: the
+set in `git cat-file --batch-all-objects`. Fifteen tests in all: the
 real-command test, nine argument cases (path, file name, unique path
 suffix, an ambiguous name, pass-through), a SIGTERM mid-run that still
-deletes the copy, the object-store test, and a dash-led file name the
-copy's `tar` reads as a file, never an option. Live-falsified six ways, each
+deletes the copy, the object-store test, a dash-led file name the
+copy's `tar` reads as a file, never an option, and a discovered test
+command (#1375, below). Live-falsified six ways, each
 failing a test: sharing a set file's ignored parent, dropping
 `GIT_CEILING_DIRECTORIES`, snapshotting through a temporary index (`add
 -A`), removing the signal handlers, selecting by file name only (no
 suffix), and killing only the runner instead of its process group.
+`test_a_discovered_test_command_reaches_the_self_check` (#1375; DESIGN
+§6½ *Every process that acts for the run holds the commands the run
+read*), at one repository and at two (the other's command `false`, the
+parent bound to the first): a `.leerie/config.toml` declaring no test, the
+command only in the orchestrator's `_DISCOVERED_BLTS`, and the real
+command fails then passes on the worker's edit, printing the command the
+orchestrator rendered. Mutants, each alone: `selfcheck_main` not holding
+the config's `discovered_blts` (both cases red), not binding its `repo`
+(two repositories red), `_selfcheck_prepare` handing `{}` (both red),
+origin/main's code (both red: exit 2, "no test command here can run these
+files", and `RepoUnbound`).
 
 `tests/test_redrive_db_session_installed.py` (#686; DESIGN §6 *No
 database server leerie starts is ever unconfined*, §8 step 4 of *A
@@ -9380,7 +9392,7 @@ is short and private too*).
 
 ## The CLI's own git, transcripts apart, and a run that died (review round 22)
 
-`tests/test_clis_own_git_is_leeries.py` (10 tests, DESIGN §6 *The CLI's own
+`tests/test_clis_own_git_is_leeries.py` (11 tests, DESIGN §6 *The CLI's own
 git runs on leerie's terms*; review round 22 isolation H1). A stand-in CLI
 runs `git` by name from its `PATH` at session start, as the real one does;
 the shim, grants, `worker-shell.py`, `scripts/cli-git.py`, `_invoke`, the
@@ -9397,6 +9409,12 @@ uncomposed: an operator's or a repository's settings `env.PATH`, prefix or
 `LEERIE_*` variable still goes through `scripts/cli-bin`), and `_invoke`'s
 pin lays leerie's values over the settings env
 (`test_the_pin_lays_leeries_values_over_the_settings_env`).
+`test_the_fly_integrators_guard_holds_the_commands_the_run_read` (#1375):
+the real `worker-guard.py` over a `state.json` whose `provision.blt` names
+a test command no `.leerie/config.toml` declares prints, in
+`guard_disallowed`, the whole-suite deny the orchestrator builds for it;
+red with the script's `_adopt_discovered_blts` call removed and on
+origin/main.
 
 `tests/test_transcripts_apart_from_command_logs.py` (5 tests, DESIGN §8
 *What a worker ran is read from its own transcript*; review round 22 H4).

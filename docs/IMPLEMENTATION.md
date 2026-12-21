@@ -1696,7 +1696,7 @@ leerie/
 │   ├── dockerfile-frontend.sh     LEERIE_DOCKERFILE_FRONTEND (the one Dockerfile frontend every build is given, pinned by digest), ensure_frontend_in_worker_ns, LEERIE_IMAGE_NS and the BuildKit worker-namespace checks; sourced by the launcher and remote/build-push.sh
 │   ├── leerie-source.sh          LEERIE_SOURCE_PATHS (what leerie's image is built from), _snapshot_leerie_code, and the digests leerie's own images are named by (leerie_files_digest, leerie_source_key, leerie_image_label); sourced by the launcher, remote/build-push.sh and remote/ec2-ami.sh
 │   ├── forbidden-script-shell.sh  npm/pnpm `script-shell` for a worker whose task forbids a package script: refuses that script at run time (exit 97), runs every other one with the repository's own configured shell (same §9 section)
-│   ├── worker-guard.py            prints `_worker_guard`'s deny rules, notices, hook settings and env as shell assignments for the Fly remote integrator's bash-built argv (`scripts/remote/collect-subtrees.sh`); non-zero exit → that script's embedded base deny list
+│   ├── worker-guard.py            holds the run's recorded commands (`_adopt_discovered_blts(_recorded_blts(<state.json>))`), then prints `_worker_guard`'s deny rules, notices, hook settings and env as shell assignments for the Fly remote integrator's bash-built argv (`scripts/remote/collect-subtrees.sh`); non-zero exit → that script's embedded base deny list
 │   ├── verify-strict-schemas.py   maintainer tool: sends every hardened SCHEMAS entry to the real API and reports which compile under strict mode (live creds; outside pytest's testpaths)
 │   ├── measure/
 │   │   └── worker_durations.py  maintainer tool: derives the per-worker-type duration distribution from a state root's calls.ndjson, feeding TIMEOUT_DEFAULT_PER_WORKER (writes tests/fixtures/worker_duration/summary.json; outside pytest's testpaths)
@@ -6690,8 +6690,21 @@ commands run, which the start-of-run resolution could not see. The heap
 is repository content, not a run-level knob: the start-of-run and
 `resume` calls pass every repository's root (`_workspace_roots`), and the
 largest declared heap counts.
-`_resume_provision_env` sets `_DISCOVERED_BLTS` from `provision.blt` on
-`resume`. Pinned by `tests/test_blt_discovery.py`.
+`_adopt_discovered_blts(blts: Mapping[str, Mapping]) -> None` is the one
+setter of `_DISCOVERED_BLTS` from a run's commands (`{alias: {build, lint,
+test}}`, each value a string); `_recorded_blts(state_data) -> dict[str,
+dict]` reads them from the run's record (`provision.blt`, at several
+repositories `repos.<alias>.provision.blt`, walked by `_repo_holders`) for
+each repository that has them. Every process acting for the run holds them
+through it (DESIGN §6½ *Every process that acts for the run holds the
+commands the run read*): `_resume_provision_env` on `resume` (`_recorded_blts(st.data)`),
+`scripts/worker-guard.py` before `_worker_guard` (`_recorded_blts` of the
+`state.json` it loads), and `selfcheck_main` from its config's
+`discovered_blts`. Pinned by `tests/test_blt_discovery.py`,
+`tests/test_redrive_selfcheck_out_of_tree.py`
+(`test_a_discovered_test_command_reaches_the_self_check`) and
+`tests/test_clis_own_git_is_leeries.py`
+(`test_the_fly_integrators_guard_holds_the_commands_the_run_read`).
 
 **Declared BLT commands (`.leerie/config.toml`).** A repo may commit
 `.leerie/config.toml` with explicit `build`, `lint`, and/or `test` keys
@@ -18244,10 +18257,12 @@ and saved as it finishes:
   the probe has it); the self-check is prepared (and the implementer
   given a database) when the group has shown sets or such probes —,
   `config.json` (`{tree,
-  repo_root, sets[{index, dir, defect_files, control_files,
+  repo_root, repo, discovered_blts, sets[{index, dir, defect_files, control_files,
   support_files}] with `dir` the copy, snap_root
   (`_selfcheck_copies(st.run_dir, label)`), env (empty), database_url,
-  suite, forbidden, timeout, log}`; `database_url` is the URL of
+  suite, forbidden, timeout, log}`; `repo` is `_repo_alias()` and
+  `discovered_blts` a copy of `_DISCOVERED_BLTS`, what the command was
+  resolved with (#1375); `database_url` is the URL of
   `_test_db_target(st, staging, label)` — the database the implementer's
   session is given — or None outside a Prisma/PostgreSQL repo; `suite` is
   None, or, when a probe has `via_browser_suite`, `{template, files, env,
@@ -18276,7 +18291,7 @@ and saved as it finishes:
   for the fixer's self-check and is no measurement: every verdict on the
   group's probes is measured in a view.
   `scripts/selfcheck.py` imports the orchestrator and calls
-  `selfcheck_main(argv) -> int` (public: its caller is `scripts/selfcheck.py`, a separate process, like `run_rebaser`'s `host-finalize.sh`): `_selfcheck_args(args, run_files)`
+  `selfcheck_main(argv) -> int` (public: its caller is `scripts/selfcheck.py`, a separate process, like `run_rebaser`'s `host-finalize.sh`) holds the config's `discovered_blts` (`_adopt_discovered_blts`) and renders each test-command run's `_acceptance_cmd` bound to its `repo` (`_bound_repo`), so it resolves the command the orchestrator resolved (DESIGN §6½ *Every process that acts for the run holds the commands the run read*); `_selfcheck_args(args, run_files)`
   splits the arguments into a subset (each argument naming exactly one
   set test file: its path, its file name or a unique path suffix; one
   naming several is a usage error, exit 2), a name filter

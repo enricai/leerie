@@ -203,6 +203,45 @@ def test_a_signal_still_deletes_the_copy(leerie, tmp_path):
     assert [c["rc"] for c in leerie._selfcheck_calls(sc)] == [99]
 
 
+
+_PYTEST = "python3 -m pytest -q -p no:cacheprovider"
+
+
+@pytest.mark.parametrize("several", [False, True])
+def test_a_discovered_test_command_reaches_the_self_check(
+        leerie, tmp_path, monkeypatch, several):
+    """#1375: the self-check runs in a fresh interpreter. A repository whose
+    `.leerie/config.toml` declares no test command has the one phase 1½
+    read only in the orchestrator's process (`_DISCOVERED_BLTS`); the call
+    is handed it, and the repository its group is driven in, so it renders
+    the command the orchestrator rendered (DESIGN §6½ *Every process that
+    acts for the run holds the commands the run read*). At several
+    repositories the other one's command is a different one, so a call
+    resolving under the wrong repository, or none, cannot pass."""
+    repo, st, sets = _fixture(tmp_path)
+    (repo / ".leerie" / "config.toml").write_text('build = ""\n')
+    alias = os.environ["LEERIE_REPO_ALIAS"]
+    blts = {alias: {"build": "", "lint": "", "test": _PYTEST}}
+    if several:
+        monkeypatch.setenv("LEERIE_REPO_ALIASES", f"other,{alias}")
+        blts["other"] = {"build": "", "lint": "", "test": "false"}
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", blts)
+    with leerie._bound_repo(alias):
+        sc = leerie._selfcheck_prepare(st, dict(leerie.DEFAULT_CAPS), repo,
+                                       sets, "g")
+    assert sc["command"] and sc["name_flag"] == "-k"
+    r = _run(sc["command"], "test_add.py", cwd=repo)
+    assert r.returncode == 1 and "1 failed, 1 passed" in r.stdout, (
+        r.stdout + r.stderr)
+    (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    r = _run(sc["command"], "test_add.py", cwd=repo)
+    assert r.returncode == 0 and "2 passed" in r.stdout, r.stdout + r.stderr
+    assert f"SELF-CHECK: {_PYTEST} tests/test_add.py" in r.stdout, r.stdout
+    assert [c["rc"] for c in leerie._selfcheck_calls(sc)] == [1, 0]
+    with leerie._bound_repo(alias):     # as the re-drive cleans up, bound
+        leerie._selfcheck_cleanup(sc)
+
+
 def _all_objects(repo: Path) -> bytes:
     """Every object in the repository's store, reachable or not."""
     ids = subprocess.run(
