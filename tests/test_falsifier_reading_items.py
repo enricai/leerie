@@ -100,7 +100,7 @@ def test_an_item_every_sample_typed_reading_draws_no_falsifier_call(
     assert TEXT not in asked
     assert asked.count(BEHAVIOUR) == 3
     gate = st.data["delivery_gate"]
-    assert gate["observability"]["reading_only"] == [TEXT]
+    assert gate["observability"]["reading_parts"] == {str(TEXT): [0]}
     # The cited judge's verdict stands, and the row says why no probe ran.
     assert rows[TEXT]["verdict"] == "met"
     assert rows[TEXT]["falsifier_not_asked"] == "reading"
@@ -122,7 +122,7 @@ def test_a_split_vote_keeps_the_item_asked(leerie, tmp_path, monkeypatch):
                           _typed(TEXT, kind)]}
     st, rows, calls = _detect(leerie, tmp_path, monkeypatch, obs)
     assert _falsifier_items(calls).count(TEXT) == 3
-    assert st.data["delivery_gate"]["observability"]["reading_only"] == []
+    assert st.data["delivery_gate"]["observability"]["reading_parts"] == {}
     assert "falsifier_not_asked" not in rows[TEXT]
 
 
@@ -133,7 +133,7 @@ def test_a_failed_sample_keeps_the_item_asked(leerie, tmp_path, monkeypatch):
         return _all_reading(n)
     st, rows, calls = _detect(leerie, tmp_path, monkeypatch, obs)
     assert _falsifier_items(calls).count(TEXT) == 3
-    assert st.data["delivery_gate"]["observability"]["reading_only"] == []
+    assert st.data["delivery_gate"]["observability"]["reading_parts"] == {}
 
 
 # --- the decision rule -------------------------------------------------------
@@ -146,26 +146,25 @@ def _payload(leerie):
     return leerie._observability_payload(items, [0, 1, 2])
 
 
-def test_reading_only_is_unanimous_over_every_part_and_sample(leerie):
+def test_reading_is_unanimous_over_every_part_and_sample(leerie):
     p = _payload(leerie)
+    f = leerie._observability_reading_parts
     every = {"items": [_typed(0, "reading", "test_command"),
                        _typed(1, "reading"), _typed(2, "reading", "reading")]}
-    assert leerie._observability_reading_only([every] * 3, p) == [1, 2]
+    assert f([every] * 3, p) == {0: [0], 1: [0], 2: [0, 1]}
     # A sample that leaves a part out has not typed it `reading`.
     short = {"items": [_typed(0, "reading", "test_command"),
                        _typed(1, "reading"), _typed(2, "reading")]}
-    assert leerie._observability_reading_only([every, every, short],
-                                              p) == [1]
+    assert f([every, every, short], p) == {0: [0], 1: [0], 2: [0]}
     # Fewer answering samples than OBSERVABILITY_SAMPLES is no unanimity.
-    assert leerie._observability_reading_only([every, every, None], p) == []
-    assert leerie._observability_reading_only([every] * 2, p) == []
+    assert f([every, every, None], p) == {}
+    assert f([every] * 2, p) == {}
     neither = {"items": [_typed(1, "neither"),
                          _typed(2, "reading", "reading")]}
-    assert leerie._observability_reading_only([every, every, neither],
-                                              p) == [2]
+    assert f([every, every, neither], p) == {2: [0, 1]}
     # A sample that leaves an item out has not typed it at all.
-    assert leerie._observability_reading_only(
-        [every, every, {"items": [_typed(1, "reading")]}], p) == [1]
+    assert f([every, every, {"items": [_typed(1, "reading")]}], p) == {
+        1: [0]}
 
 
 def test_an_item_carrying_a_test_outcome_is_asked_whatever_its_typing(
@@ -184,8 +183,13 @@ def test_an_item_carrying_a_test_outcome_is_asked_whatever_its_typing(
          "check": "test_id_diff"}]
     st.data["delivery_gate"] = {"observability": {
         "sha": "0" * 40, "samples": 3, "unobservable": {},
-        "reading_only": [0, 1, 2]}}
+        "reading_parts": {"0": [0], "1": [0, 1], "2": [0]}}}
     assert leerie._falsifier_reading_only(st, normalized) == {0}
+    # An item only some of whose parts are `reading` is asked.
+    st.data["delivery_gate"]["observability"]["reading_parts"] = {
+        "0": [0], "1": [0]}
+    normalized[0] = {"item": "x", "parts": ["names nothing", "rejects ''"]}
+    assert leerie._falsifier_reading_only(st, normalized) == set()
     # An older record, written before the key existed, leaves every item
     # asked.
     st.data["delivery_gate"] = {"observability": {
@@ -201,7 +205,7 @@ def test_the_recheck_falsifies_no_item_the_typing_found_text_only(
                                            judged=False)
     st.data["delivery_gate"] = {"observability": {
         "sha": "0" * 40, "samples": 3, "unobservable": {},
-        "reading_only": [TEXT]}}
+        "reading_parts": {str(TEXT): [0]}}}
     st.save()
     seen: list[list[int]] = []
 

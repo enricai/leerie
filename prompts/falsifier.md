@@ -79,9 +79,10 @@ Return only the JSON object per your schema:
 - `entry_point`: the public entry point the probe drives
 - `observed_deviation`: what the finished tree does that differs from the
   item's own words, as you observed it ("" if you observed none)
-- `untested_scope`: each span of the item text, copied verbatim, that a
-  probe through a public entry point could assert and yours did not ([] if
-  none)
+- `untested_scope`: each span of the item text that a probe through a
+  public entry point could assert and yours did not, as `span_quote`, the
+  span copied verbatim, and `part`, the item's part it lies in, copied
+  exactly from its `parts` ("" when the item lists none) ([] if none)
 - `stated_by`: each OTHER REQUIRED ITEM whose words state the behaviour
   your probe asserts, as `item_index` and `item_quote`, the span of that
   item copied verbatim ([] if none)

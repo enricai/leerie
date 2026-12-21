@@ -111,7 +111,7 @@ def _replay(leerie, tmp_path, monkeypatch, edits, *, ratchet_met=True):
                   for it in r.st.data["required_items"]]
     asyncio.run(leerie._falsify_items(
         r.st, r.caps, MODELS, EFFORTS, sha=r.head, normalized=normalized,
-        indices=[1], parts_by_idx={}, progress=progress,
+        indices=[1], parts_by_idx={}, reading={}, progress=progress,
         persist=lambda st, p: None))
     fi = progress["items"]["1"]
     assert fi["confirmed"] is True

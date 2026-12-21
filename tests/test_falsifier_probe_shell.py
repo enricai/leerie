@@ -101,7 +101,7 @@ def _run_sample(leerie, monkeypatch, tmp_path, commands: dict[str, str]):
     asyncio.run(leerie._falsify_items(
         st, caps, MODELS, EFFORTS, sha=sha,
         normalized=[leerie._delivery_norm_item(TID)], indices=[0],
-        parts_by_idx={}, progress={}, persist=None))
+        parts_by_idx={}, reading={}, progress={}, persist=None))
     return seen
 
 

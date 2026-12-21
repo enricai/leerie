@@ -102,7 +102,7 @@ def _drive(leerie, st, caps, items: int) -> tuple[dict, dict]:
     async def go():
         return await asyncio.wait_for(leerie._falsify_items(
             st, caps, {}, {}, sha="0" * 40, normalized=normalized,
-            indices=list(range(items)), parts_by_idx={},
+            indices=list(range(items)), parts_by_idx={}, reading={},
             progress=progress), timeout=HANG_SEC)
     meta = asyncio.run(go())
     # The confirm's pool clone is given back, kept, on every exit.

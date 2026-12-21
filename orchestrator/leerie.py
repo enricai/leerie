@@ -5979,10 +5979,21 @@ SCHEMAS: dict[str, dict] = {
             # #660): what the finished tree does that differs from the
             # item's own words ("" if none), and the item's spans a probe
             # through a public entry point could assert and its probe did
-            # not. A could_not_demonstrate reporting either is re-asked
+            # not, each with the part it lies in, copied from the item's
+            # `parts` (#1385). A could_not_demonstrate reporting either, a
+            # span only in a part a probe is held to, is re-asked
             # (`_falsifier_conceded`).
             "observed_deviation": {"type": "string"},
-            "untested_scope": {"type": "array", "items": {"type": "string"}},
+            "untested_scope": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["part", "span_quote"],
+                    "properties": {"part": {"type": "string"},
+                                   "span_quote": {"type": "string"}},
+                },
+            },
             # The sample's reading, as data (DESIGN §8 *A confirmed probe's
             # reading is the task's to settle*, #699, #760): each other
             # required item whose words state the behaviour the probe
@@ -24908,7 +24919,7 @@ async def _falsify_satisfied_drops(
     try:
         meta = await _falsify_items(
             st, caps, models, efforts, sha=base_sha, normalized=normalized,
-            indices=list(range(len(todo))), parts_by_idx={},
+            indices=list(range(len(todo))), parts_by_idx={}, reading={},
             progress=progress, base_claim=True,
             names={i: f"base-{sid}" for i, sid in enumerate(todo)},
             probes_root=st.run_dir / "satisfied-probe" / "probes",
@@ -88879,8 +88890,9 @@ async def _falsify_no_work(st: "State", caps: dict, models: dict,
     progress: dict = {"items": {}}
     meta = await _falsify_items(
         st, caps, models, efforts, sha=sha, normalized=normalized,
-        indices=todo, parts_by_idx={}, progress=progress, base_claim=True,
-        names={i: f"no-work-i{i}" for i in todo},
+        indices=todo, parts_by_idx={},
+        reading=obs.get("reading_parts") or {}, progress=progress,
+        base_claim=True, names={i: f"no-work-i{i}" for i in todo},
         probes_root=st.run_dir / "no-work" / "probes", persist=None)
     shown: list[dict] = []
     for i in todo:
@@ -94051,48 +94063,75 @@ def _falsifier_needs_reask(result: dict | None, activity: dict) -> bool:
             and not (activity.get("created") and activity.get("ran")))
 
 
-def _falsifier_conceded(result: dict | None) -> bool:
+def _falsifier_held_scope(result: dict | None, item: dict,
+                          settled: set[int]) -> list[dict]:
+    """The `untested_scope` entries of `result` a probe is held to: a
+    non-blank `span_quote` whose `part` is not in `settled`
+    (`_probe_settled_parts`). The part is the one the entry names, copied
+    from the item's `parts` leerie showed the sample, compared as
+    `_scope_norm`ed strings with them; an item with no parts is part 0, and
+    a name matching no part is held to (DESIGN §8 *A falsifier is asked
+    only what a probe can observe*, #1385). Never the span's own words: a
+    span quotes the item's sentence, a part is the classifier's wording."""
+    if not isinstance(result, dict):
+        return []
+    parts = [_scope_norm(p) for p in _falsifier_item_parts(item)]
+    held = []
+    for e in result.get("untested_scope") or []:
+        if not (isinstance(e, dict) and isinstance(e.get("span_quote"), str)
+                and e["span_quote"].strip()):
+            continue
+        name = _scope_norm(e.get("part") if isinstance(e.get("part"), str)
+                           else "")
+        if (0 if not parts else
+                parts.index(name) if name in parts else None) not in settled:
+            held.append(e)
+    return held
+
+
+def _falsifier_conceded(result: dict | None, held: list[dict]) -> bool:
     """A `could_not_demonstrate` whose own output concedes the item: a
-    non-blank `observed_deviation`, or a non-blank `untested_scope` span
-    (DESIGN §8 *One re-ask*, #660). Its verdict contradicts what the sample
-    observed, so it is no answer."""
+    non-blank `observed_deviation`, or an untested span a probe is held to
+    (`held`, `_falsifier_held_scope`; DESIGN §8 *One re-ask*, #660). Its
+    verdict contradicts what the sample observed, so it is no answer."""
     if not (isinstance(result, dict)
             and result.get("verdict") == "could_not_demonstrate"):
         return False
     dev = result.get("observed_deviation")
-    spans = result.get("untested_scope")
-    return ((isinstance(dev, str) and bool(dev.strip()))
-            or (isinstance(spans, list)
-                and any(isinstance(x, str) and x.strip() for x in spans)))
+    return (isinstance(dev, str) and bool(dev.strip())) or bool(held)
 
 
 def _falsifier_reask_reasons(result: dict | None, activity: dict,
-                             asked: Iterable[str]) -> list[str]:
+                             asked: Iterable[str],
+                             held: list[dict]) -> list[str]:
     """Why `result` is re-asked, each reason at most once per sample
     (`asked`: the reasons already re-asked): `no_probe`
-    (`_falsifier_needs_reask`), `conceded` (`_falsifier_conceded`) and
-    `repo` (a run of several repositories: the result names another
-    repository than the one its checkout is of, `RESULT_REPO_MISMATCH`)."""
+    (`_falsifier_needs_reask`), `conceded` (`_falsifier_conceded` over
+    `held`) and `repo` (a run of several repositories: the result names
+    another repository than the one its checkout is of,
+    `RESULT_REPO_MISMATCH`)."""
     done = set(asked)
     return [r for r, hit in (("no_probe",
                               _falsifier_needs_reask(result, activity)),
-                             ("conceded", _falsifier_conceded(result)),
+                             ("conceded", _falsifier_conceded(result, held)),
                              ("repo", bool((result or {}).get(
                                  "repo_mismatches"))))
             if hit and r not in done]
 
 
-def _falsifier_reask_note(reasons: list[str], result: dict) -> str:
+def _falsifier_reask_note(reasons: list[str], result: dict,
+                          held: list[dict]) -> str:
     """The re-ask's note: `FALSIFIER_REASK_NOTE` for `no_probe`, then
     `FALSIFIER_CONCESSION_NOTE` and the answer's own concession for
-    `conceded`, then each `RESULT_REPO_MISMATCH` line for `repo`."""
+    `conceded` — its deviation and only the untested spans a probe is held
+    to (`held`) — then each `RESULT_REPO_MISMATCH` line for `repo`."""
     notes = []
     if "no_probe" in reasons:
         notes.append(FALSIFIER_REASK_NOTE)
     if "conceded" in reasons:
         notes.append(FALSIFIER_CONCESSION_NOTE + "\n" + json.dumps(
             {"observed_deviation": result.get("observed_deviation", ""),
-             "untested_scope": result.get("untested_scope") or []},
+             "untested_scope": held},
             indent=1, ensure_ascii=False))
     if "repo" in reasons:
         notes.extend(result.get("repo_mismatches") or [])
@@ -95035,6 +95074,7 @@ async def _falsify_workspace(st: "State", caps: dict, models: dict,
                              efforts: dict, *, epoch, normalized: list[dict],
                              indices: list[int],
                              parts_by_idx: dict[int, list],
+                             reading: Mapping[str, list],
                              progress: dict) -> dict:
     """Detection's falsifier over the whole change: `_falsify_items` on the
     one commit at one repository. At several it runs per repository, bound,
@@ -95047,7 +95087,8 @@ async def _falsify_workspace(st: "State", caps: dict, models: dict,
     if not _multi_repo():
         return await _falsify_items(
             st, caps, models, efforts, sha=epoch, normalized=normalized,
-            indices=indices, parts_by_idx=parts_by_idx, progress=progress)
+            indices=indices, parts_by_idx=parts_by_idx, reading=reading,
+            progress=progress)
     ep = _epoch_load(epoch)
     per = progress.setdefault("repos", {})
 
@@ -95061,7 +95102,8 @@ async def _falsify_workspace(st: "State", caps: dict, models: dict,
             metas[alias] = await _falsify_items(
                 st, caps, models, efforts, sha=ep[alias],
                 normalized=normalized, indices=indices,
-                parts_by_idx=parts_by_idx, progress=sub, persist=_persist)
+                parts_by_idx=parts_by_idx, reading=reading, progress=sub,
+                persist=_persist)
     _persist(st, progress)
     out: dict = {"enabled": any(m.get("enabled") for m in metas.values()),
                  "repos": metas}
@@ -95893,6 +95935,7 @@ def _falsifier_apply_tradeoffs(st: "State", done: dict) -> None:
 async def _falsify_items(st: "State", caps: dict, models: dict,
                          efforts: dict, *, sha: str, normalized: list[dict],
                          indices: list[int], parts_by_idx: dict[int, list],
+                         reading: Mapping[str, list],
                          progress: dict, base_claim: bool = False,
                          names: dict[int, str] | None = None,
                          probes_root: Path | None = None,
@@ -95906,7 +95949,7 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
         return await _falsify_items_holding(
             st, caps, models, efforts, held=held, sha=sha,
             normalized=normalized, indices=indices,
-            parts_by_idx=parts_by_idx, progress=progress,
+            parts_by_idx=parts_by_idx, reading=reading, progress=progress,
             base_claim=base_claim, names=names, probes_root=probes_root,
             persist=persist)
     finally:
@@ -95917,7 +95960,8 @@ async def _falsify_items(st: "State", caps: dict, models: dict,
 async def _falsify_items_holding(
         st: "State", caps: dict, models: dict, efforts: dict, *,
         held: list[dict], sha: str, normalized: list[dict],
-        indices: list[int], parts_by_idx: dict[int, list], progress: dict,
+        indices: list[int], parts_by_idx: dict[int, list],
+        reading: Mapping[str, list], progress: dict,
         base_claim: bool = False, names: dict[int, str] | None = None,
         probes_root: Path | None = None,
         persist: Callable[["State", dict], None] | None
@@ -95930,7 +95974,10 @@ async def _falsify_items_holding(
     resume skips them). `names` names an item's samples and prefixes its
     saved probes' content-named stores (`i<k>` by default), under
     `probes_root`. Returns the falsifier meta
-    `{enabled, skipped?, lanes?}`.
+    `{enabled, skipped?, lanes?}`. `reading` is the observability typing's
+    `reading_parts` for `normalized` (`{}` for items it never typed): with
+    the test-outcome parts, the parts no sample's untested span concedes
+    (`_probe_settled_parts`).
 
     A "no regressions" item (`_test_id_diff_item`, not `base_claim`) gets
     the regression leads in its payload, and a regression probe's sample
@@ -96105,8 +96152,12 @@ async def _falsify_items_holding(
         # re-ask*), so a sample re-asked for its missing probe whose next
         # answer concedes is asked once more.
         sids = [sid]
+        # A span in a part no probe is held to is no concession (DESIGN §8
+        # *A falsifier is asked only what a probe can observe*).
+        settled = _probe_settled_parts(item, reading.get(str(i)) or [])
         while reasons := _falsifier_reask_reasons(
-                res, activity, [r for rs in rec["reask_reasons"] for r in rs]):
+                res, activity, [r for rs in rec["reask_reasons"] for r in rs],
+                held := _falsifier_held_scope(res, item, settled)):
             session = _log_session_id(
                 _worker_log_path(st.run_dir, sids[-1], "falsifier"))
             if not session:
@@ -96115,7 +96166,7 @@ async def _falsify_items_holding(
             sids.append(f"{sid}-reask" + (f"{len(sids)}" if len(sids) > 1
                                           else ""))
             res = _ingest_subtask_result("falsifier", await claude_p(
-                user_prompt=_falsifier_reask_note(reasons, res),
+                user_prompt=_falsifier_reask_note(reasons, res, held),
                 sid=sids[-1], resume_session=session, **common),
                 _repo_alias())
             rec["reasked"] = True
@@ -96607,51 +96658,54 @@ def _observability_reading_parts(samples: list[dict | None],
     return out
 
 
-def _observability_reading_only(samples: list[dict | None],
-                                payload: list[dict]) -> list[int]:
-    """The items of `payload` every part of which is in
-    `_observability_reading_parts`: only the files' own text, so the
-    falsifier is not asked about them (DESIGN §8 *A falsifier is asked only
-    what a probe can observe*)."""
-    parts = _observability_reading_parts(samples, payload)
-    return sorted(e["item_index"] for e in payload
-                  if e["parts"] and set(parts.get(e["item_index"]) or [])
-                  == {p["part_index"] for p in e["parts"]})
+def _probe_settled_parts(it: dict, reading: Iterable[int]) -> set[int]:
+    """The indices of `_observability_parts(it)` no falsifier probe is held
+    to: those the observability typing found `reading` by every sample
+    (`reading`, the item's `reading_parts`) — only the files' own text — and
+    every test-outcome part, which leerie settles itself by the
+    failing-test-ID diff (every part of a `_test_id_diff_item`, else each
+    whose text `_test_outcome_parts` names). One set at every falsifier
+    entry: an item all of whose parts are in it at the run's start draws no
+    sample (`_no_work_unprobeable`), and a sample's untested span in one is
+    no concession (`_falsifier_held_scope`) (DESIGN §8 *A falsifier is asked
+    only what a probe can observe*)."""
+    parts = _observability_parts(it)
+    if _test_id_diff_item(it):
+        return set(range(len(parts)))
+    outcome = set(_test_outcome_parts(it))
+    return set(reading) | {j for j, p in enumerate(parts) if p in outcome}
+
+
+def _reading_parts(st: "State") -> dict:
+    """The run's observability typing's `reading_parts` (`{}` when none):
+    a `reading` part is a fact about the files whatever the commit, so the
+    record is read on any commit."""
+    return ((st.data.get("delivery_gate") or {}).get("observability")
+            or {}).get("reading_parts") or {}
 
 
 def _no_work_unprobeable(normalized: list[dict], rec: dict) -> set[int]:
     """The items the no-work falsifier at the run's start is not asked
-    about: each of whose `_observability_parts` the typing `rec` found
-    `reading` (`reading_parts`) or the classifier typed a test outcome
-    (every part of a `_test_id_diff_item`, else `_test_outcome_parts`). No
-    change exists at the start, so a test outcome has nothing to regress
-    (DESIGN §8 *A falsifier is asked only what a probe can observe*)."""
+    about: every one of whose `_observability_parts` is in
+    `_probe_settled_parts` under the typing `rec`. No change exists at the
+    start, so a test outcome has nothing to regress (DESIGN §8 *A falsifier
+    is asked only what a probe can observe*)."""
     reading = rec.get("reading_parts") or {}
-    out: set[int] = set()
-    for i, it in enumerate(normalized):
-        parts = _observability_parts(it)
-        if _test_id_diff_item(it):
-            out.add(i)
-            continue
-        outcome = set(_test_outcome_parts(it))
-        settled = set(reading.get(str(i)) or []) | {
-            j for j, p in enumerate(parts) if p in outcome}
-        if settled >= set(range(len(parts))):
-            out.add(i)
-    return out
+    return {i for i, it in enumerate(normalized)
+            if _probe_settled_parts(it, reading.get(str(i)) or [])
+            >= set(range(len(_observability_parts(it))))}
 
 
 def _falsifier_reading_only(st: "State", normalized: list[dict]) -> set[int]:
     """The items the falsifier is not asked about because the run's
     observability typing found every part of them `reading`
-    (`delivery_gate.observability.reading_only`) — less any item carrying a
-    test outcome, whose regression probe exercises the start's behaviour
-    (DESIGN §8 *A falsifier is asked only what a probe can observe*). A
-    `reading` part is a fact about the files whatever the commit, so the
-    record is read on any commit; one without the key leaves every item
+    (`_reading_parts`): the `_no_work_unprobeable` items less any carrying
+    a test outcome, whose regression probe exercises the start's behaviour
+    once a change exists (DESIGN §8 *A falsifier is asked only what a probe
+    can observe*). A record without `reading_parts` leaves every item
     asked."""
-    rec = (st.data.get("delivery_gate") or {}).get("observability") or {}
-    return {i for i in rec.get("reading_only") or []
+    return {i for i in _no_work_unprobeable(normalized, {
+        "reading_parts": _reading_parts(st)})
             if not _test_outcome_claim(normalized[i])}
 
 
@@ -96659,9 +96713,8 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
                                   efforts: dict, *, staging: Path, sha: str,
                                   task: str, normalized: list[dict],
                                   indices: list[int]) -> dict:
-    """`{sha, unobservable: {item_index: [part, ...]}, reading_only:
-    [item_index, ...], reading_parts: {item_index: [part_index, ...]},
-    samples}` for the commit `sha`, cached in
+    """`{sha, unobservable: {item_index: [part, ...]}, reading_parts:
+    {item_index: [part_index, ...]}, samples}` for the commit `sha`, cached in
     `delivery_gate.observability` and reused only on that commit. Advisory:
     a judge that fails leaves every part observable and every item asked of
     the falsifier, so the verdicts stand as the detectors left them."""
@@ -96670,8 +96723,8 @@ async def _observability_verdicts(st: "State", caps: dict, models: dict,
     if isinstance(rec, dict) and rec.get("sha") == sha:
         return rec
     if not indices:
-        return {"sha": sha, "unobservable": {}, "reading_only": [],
-                "reading_parts": {}, "samples": 0}
+        return {"sha": sha, "unobservable": {}, "reading_parts": {},
+                "samples": 0}
     payload = _observability_payload(normalized, indices)
     if _multi_repo():
         # Each repository's own test command and browser suite.
@@ -96732,8 +96785,6 @@ async def _observability_record(st: "State", caps: dict, models: dict,
                             list(samples), payload, tree)
     rec = {"sha": sha, "samples": sum(1 for s in samples if s is not None),
            "unobservable": {str(i): v for i, v in found.items()},
-           "reading_only": _observability_reading_only(list(samples),
-                                                       payload),
            "reading_parts": {
                str(i): v for i, v in _observability_reading_parts(
                    list(samples), payload).items()}}
@@ -96987,7 +97038,7 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
             indices=asked,
             parts_by_idx={i: (details_by_idx.get(i) or {}).get(
                 "unmet_parts") or [] for i in asked},
-            progress=progress)
+            reading=_reading_parts(st), progress=progress)
     except Exception as e:
         # Advisory: a broken falsifier setup leaves the judge's verdict.
         log(f"  delivery detection: falsifier raised {type(e).__name__}: "
@@ -110506,7 +110557,9 @@ async def _redrive_falsify_met(st: "State", caps: dict, models: dict,
     try:
         meta = await _falsify_items(st, caps, models, efforts, sha=sha,
                                     normalized=normalized, indices=todo,
-                                    parts_by_idx={}, progress=progress)
+                                    parts_by_idx={},
+                                    reading=_reading_parts(st),
+                                    progress=progress)
     except Exception as e:
         log(f"  delivery re-drive: falsifier raised {type(e).__name__}: "
             f"{e} — the re-check's verdict stands")

@@ -197,7 +197,7 @@ def _falsify(leerie, monkeypatch, st, caps, sha, items, prompts) -> dict:
     asyncio.run(leerie._falsify_items(
         st, caps, MODELS, EFFORTS, sha=sha,
         normalized=[leerie._delivery_norm_item(it) for it in items],
-        indices=list(range(len(items))), parts_by_idx={},
+        indices=list(range(len(items))), parts_by_idx={}, reading={},
         progress=progress, persist=None))
     return progress["items"]
 
@@ -830,7 +830,7 @@ def _falsify_keyed(leerie, monkeypatch, st, caps, sha, items, prompts, *,
     asyncio.run(leerie._falsify_items(
         st, caps, MODELS, EFFORTS, sha=sha,
         normalized=[leerie._delivery_norm_item(it) for it in items],
-        indices=list(range(len(items))), parts_by_idx={},
+        indices=list(range(len(items))), parts_by_idx={}, reading={},
         progress=progress, persist=None, base_claim=base_claim))
     return progress["items"]
 

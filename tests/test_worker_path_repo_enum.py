@@ -284,7 +284,7 @@ def test_bound_worker_result_naming_another_repo_is_resent(leerie,
         leerie._ingest_subtask_result(
             "falsifier", {"repo": "svc-b", "verdict": "could_not_demonstrate",
                           "probe_path": "", "untested_scope": []}, "svc-a"),
-        {}, [])
+        {}, [], [])
     assert "repo" in reasons
 
 

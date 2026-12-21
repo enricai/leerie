@@ -18571,9 +18571,10 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   8. its output carries what it conceded as data — `observed_deviation`,
      what the finished tree does that differs from the item's own words,
      and `untested_scope`, the spans of the item a probe through a public
-     entry point could assert and its probe did not — and the prompt's
-     Output section names both (*One re-ask* below says what code does
-     with them). Not benched; the Q2 numbers do not describe it.
+     entry point could assert and its probe did not, each with the part of
+     the item it lies in, copied from the item's `parts` (#1385) — and the
+     prompt's Output section names both (*One re-ask* below says what code
+     does with them). Not benched; the Q2 numbers do not describe it.
   9. its input lists the task's other required items, each with its
      parts, after THE ITEM TO CHECK (absent when there is none), and its
      output carries `stated_by`, each other required item whose words
@@ -18871,7 +18872,8 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   real first samples, each of which had written and run a probe in one
   heredoc command, as having done neither, and re-asked every one.)
   A `could_not_demonstrate` that reports a concession — a non-blank
-  `observed_deviation`, or any non-blank `untested_scope` span — is no
+  `observed_deviation`, or a non-blank `untested_scope` span in a part a
+  probe is held to — is no
   answer either, whatever probe the sample ran: the verdict contradicts
   the sample's own observations, and the item's words are the
   requirement (a deviation from them is the demonstration; a part left
@@ -18882,8 +18884,10 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   for its missing probe whose next answer concedes is asked once more;
   whatever it answers after that is its answer, recorded with what it
   conceded. An item the falsifier is not asked about draws no sample,
-  so neither re-ask can fire for it (*A falsifier is asked only what a
-  probe can observe*). Measured (#660, leerie 0.113.43, one run): at the first
+  so neither re-ask can fire for it, and a span in a part no probe is held
+  to is no concession: the re-ask's note quotes back only the spans of the
+  other parts (*A falsifier is asked only what a probe can observe*).
+  Measured (#660, leerie 0.113.43, one run): at the first
   detection, every sample of four tree-verifiable items answered
   `could_not_demonstrate`, each `reason` recording the gap — a quoted
   literal the tree splits, media the item names left untested, a case
@@ -19053,11 +19057,33 @@ failed sample or any part typed otherwise keeps the item asked, as before.
 An item carrying a test outcome (`_test_outcome_claim`) is asked whatever
 its typing, since its regression probe exercises the start's behaviour (*A
 test outcome is the failing-test-ID diff's to settle*). The decision is the
-typed votes, aligned by item and part index, never the item's prose. It
-stops at the item: a mixed item whose other parts a probe can observe is
-asked whole, because the falsifier's `untested_scope` spans and the judge's
-unmet parts are free text with no part index, and matching them to typed
-parts would be reading prose (§12). A `reading` part is a fact about the
+typed votes, aligned by item and part index, never the item's prose.
+
+The same rule holds part by part inside a mixed item, whose other parts a
+probe can observe, so it is asked. The parts no probe is held to are the
+ones every sample typed `reading` and every test-outcome part
+(`_test_outcome_parts`, or the whole of a `_test_id_diff_item`): leerie
+settles a test outcome itself by the failing-test-ID diff, and tells the
+sample so (*A test outcome is the failing-test-ID diff's to settle*); a
+regression probe of one is a lead the sample may write, never a debt. A
+sample that leaves such a part untested has conceded nothing, so its
+`untested_scope` span there fires no re-ask (*One re-ask*). Which part a
+span lies in is data, not a reading: each `untested_scope` entry names its
+part, copied from the item's `parts` leerie showed the sample, and code
+compares that string with the parts it sent. A span's own words are never
+matched to a part's: an item's span quotes the item's sentence and a part
+is the classifier's wording of it, so the two rarely share a substring, and
+matching them would be reading prose (§12). A part name that matches none
+is held to, so a sample that names its part wrongly is re-asked as before.
+Measured (#1385, leerie 0.113.401, outcome `done`): an item "fix the root
+cause …; no regressions (existing tests do not newly fail)", its parts
+typed `reading` and a test outcome, drew 3 samples; each listed the
+regression part untested, as the test-outcome note had told it to leave it,
+and each was re-asked as conceded, 3 of the item's 6 falsifier calls; two
+re-asked answers listed the same part again, quoting the note. Their spans
+("existing tests do not newly fail") are not substrings of the part ("No
+regressions in existing tests"). The judge's part `kind` is not used here
+either, for the reason below. A `reading` part is a fact about the
 files whatever the commit, so the re-drive's re-check, which re-judges such
 an item on the moved head, does not falsify it either (*Every item the tree
 that ships reports met passed detection's bar on it*). Measured (#947, run
@@ -19086,7 +19112,9 @@ gives the no-work falsifier nothing to show there. So an item draws no
 no-work sample when each of its parts is either typed `reading` by every
 sample or a test outcome; the unanimity bar is the same, and a typing that
 fails withdraws only the test-outcome parts. An item with any other part
-is asked whole, for the reason above. The decision is again the typed
+is asked, and a span in a `reading` or test-outcome part is no concession
+there either, as above: the parts a probe is held to are one set at every
+entry point. The decision is again the typed
 votes and the classifier's `part_checks`, aligned by part index, never the
 item's prose. Measured (#1056, leerie 0.113.252, outcome `no_work`,
 correct): of the no-work falsifier's 23 calls on all five items, 12 went to

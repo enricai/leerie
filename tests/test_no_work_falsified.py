@@ -265,7 +265,6 @@ def test_items_no_probe_at_the_start_can_show_unmet_draw_no_sample(
     assert payloads == [[0, 1, 2, 3, 4]]
     obs = st.data["delivery_gate"]["observability"]
     assert obs["sha"] == HEAD
-    assert obs["reading_only"] == [READING]
     assert obs["reading_parts"] == {str(READING): [0],
                                     str(ROOT_AND_NO_REGRESSION): [0]}
     # Only items with a part a probe can show unmet at the start are
@@ -331,4 +330,5 @@ def test_detection_on_the_same_commit_reuses_the_start_typing(
         st, dict(leerie.DEFAULT_CAPS), {}, {}, staging=tmp_path, sha=HEAD,
         task="t", normalized=normalized, indices=[0, 1, 2, 3, 4]))
     assert len(typed) == 3              # no new sample: the record is reused
-    assert rec["reading_only"] == [READING]
+    assert rec["reading_parts"] == {str(READING): [0],
+                                    str(ROOT_AND_NO_REGRESSION): [0]}

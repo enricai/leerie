@@ -22,7 +22,9 @@ from tests.test_delivery_detection import (EFFORTS, ITEMS, MODELS,
 
 DEVIATION = ("the captures are recorded as skippedReason \"<reason> "
              "(retry-after N s)\", not the item's contiguous string")
-UNTESTED = ["image and other asset responses"]
+# The item lists no parts, so every span lies in part 0 ("").
+UNTESTED = [{"part": "", "span_quote": "image and other asset responses"}]
+BLANK = {"part": "", "span_quote": ""}
 
 
 def _one_item_env(leerie, tmp_path, monkeypatch):
@@ -94,14 +96,16 @@ class TestAConcedingSampleIsReasked:
         def behave(kw, n):
             if not kw.get("resume_session"):
                 _ran_a_passing_probe(leerie, st, kw)
-                return _cnd(untested_scope=["", *UNTESTED])
+                return _cnd(untested_scope=[BLANK, *UNTESTED])
             return _demonstrate(kw, n)
         fc, gate, smp = _detect(leerie, st, caps, monkeypatch, behave)
         assert [c["sid"] for c in fc] == ["falsifier-i0-s0",
                                           "falsifier-i0-s0-reask"]
+        # Only the spans a probe is held to are quoted back: a blank one is
+        # no span.
         assert json.loads(fc[1]["user_prompt"][
-            len(leerie.FALSIFIER_CONCESSION_NOTE):])["untested_scope"] == [
-            "", *UNTESTED]
+            len(leerie.FALSIFIER_CONCESSION_NOTE):])["untested_scope"] == (
+            UNTESTED)
         assert smp["reask_reasons"] == [["conceded"]]
         assert [u["item_index"] for u in gate["unmet_final"]] == [0]
 
@@ -111,7 +115,8 @@ class TestAConcedingSampleIsReasked:
 
         def behave(kw, n):
             _ran_a_passing_probe(leerie, st, kw)
-            return _cnd(observed_deviation="  ", untested_scope=[" "])
+            return _cnd(observed_deviation="  ", untested_scope=[
+                {"part": "", "span_quote": " "}])
         fc, gate, smp = _detect(leerie, st, caps, monkeypatch, behave)
         assert [c["sid"] for c in fc] == ["falsifier-i0-s0"]
         assert (smp["reasked"], smp["reask_reasons"]) == (False, [])
@@ -167,11 +172,17 @@ class TestAConcedingSampleIsReasked:
 
 
 def test_conceded_reads_the_fields_not_the_reason(leerie):
-    f = leerie._falsifier_conceded
+    item = {"item": "the handler retries"}
+
+    def f(res):
+        return leerie._falsifier_conceded(
+            res, leerie._falsifier_held_scope(res, item, set()))
     cnd = {"verdict": "could_not_demonstrate"}
+    span = {"part": "", "span_quote": "y"}
     assert f({**cnd, "observed_deviation": "x", "untested_scope": []}) is True
-    assert f({**cnd, "observed_deviation": "", "untested_scope": ["y"]}) is True
-    assert f({**cnd, "observed_deviation": " ", "untested_scope": [" ", ""],
+    assert f({**cnd, "observed_deviation": "", "untested_scope": [span]})
+    assert f({**cnd, "observed_deviation": " ", "untested_scope": [
+        {"part": "", "span_quote": " "}, {"part": "", "span_quote": ""}],
               "reason": "the tree differs from the item"}) is False
     assert f({**cnd}) is False
     assert f({"verdict": "unmet_demonstrated",

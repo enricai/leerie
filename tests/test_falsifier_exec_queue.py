@@ -135,7 +135,7 @@ def _drive(leerie, st, caps, model_time, items: int) -> float:
     t0 = model_time.now
     asyncio.run(leerie._falsify_items(
         st, caps, {}, {}, sha="0" * 40, normalized=normalized,
-        indices=list(range(items)), parts_by_idx={}, progress={}))
+        indices=list(range(items)), parts_by_idx={}, reading={}, progress={}))
     took = model_time.now - t0
     _assert_pool_given_back(leerie, st)
     return took
