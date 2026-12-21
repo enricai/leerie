@@ -73,7 +73,7 @@ class TestDemotedSelfScoresDoNotGate:
         """The overlap judge is itself an adversarial check on the plan; a
         second self-score gate on ITS OWN judgment would be self-scoring one
         level removed. Its deterministic validators (PHANTOM_ARTIFACT,
-        NO_FILE_OVERLAP, DROP_BREAKS_GRAPH, DUPLICATE_PAIR) remain the
+        UNGROUNDED_COLLISION, DROP_BREAKS_GRAPH, DUPLICATE_PAIR) remain the
         sole gate."""
         output = {"collisions": [],
                   "confidence": {"judgment": 1.0, "basis": "",
@@ -88,7 +88,7 @@ class TestDemotedSelfScoresDoNotGate:
             self, leerie, tmp_path):
         """Even with a demoted self-score, a genuine deterministic violation
         (here: a collision naming two subtasks with no shared
-        files_likely_touched) still gates."""
+        files_likely_touched and no `same_work` quotes) still gates."""
         output = {"collisions": [{
             "a_sid": "feat-001", "b_sid": "feat-002",
             "artifact": "some thing", "resolution": "merge",
@@ -102,7 +102,7 @@ class TestDemotedSelfScoresDoNotGate:
             {"id": "feat-002", "files_likely_touched": ["src/b.ts"]},
         ]}]
         issues = leerie.check_overlap_judge_output(output, plans, tmp_path)
-        assert any("NO_FILE_OVERLAP" in i for i in issues)
+        assert any("UNGROUNDED_COLLISION" in i for i in issues)
 
     def test_planner_low_self_score_does_not_gate(self, leerie, tmp_path):
         """The planner's `task_understanding` self-score is NO LONGER a

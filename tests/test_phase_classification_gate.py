@@ -532,7 +532,7 @@ def test_gate_survives_partial_progress_across_rounds(leerie, tmp_path, monkeypa
 
 def test_judge_confirmed_prevents_same_work_risk_from_stripping_within_classify(
         leerie, tmp_path, monkeypatch):
-    """Fix 2: check_classifier_output's SAME_WORK_RISK/TEST_OWNERSHIP_RISK
+    """Fix 2: check_classifier_output's SAME_WORK_RISK
     advisories must yield when both categories in a flagged pair are
     judge-confirmed — otherwise phase_classify's own inner retry loop
     keeps re-flagging a pair the independent classification_judge already

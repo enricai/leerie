@@ -1898,8 +1898,9 @@ def test_phantom_artifact_blank_path_entry_rejected_by_schema(leerie):
         jsonschema.validate("", path_schema)
 
 
-def test_no_file_overlap_normalizes_paths(leerie, tmp_path):
-    """Same normalization on the NO_FILE_OVERLAP intersection."""
+def test_shared_file_grounding_normalizes_paths(leerie, tmp_path):
+    """Same normalization on the shared-file grounding of
+    UNGROUNDED_COLLISION."""
     plans = [{"domain": "test", "subtasks": [
         {"id": "test-001", "repo": "app",
          "files_likely_touched": ["./src/a.ts"],
@@ -1909,7 +1910,7 @@ def test_no_file_overlap_normalizes_paths(leerie, tmp_path):
     ]}]
     issues = leerie.check_overlap_judge_output(
         _phantom_output("src/a.ts"), plans, tmp_path)
-    assert not [i for i in issues if i.startswith("NO_FILE_OVERLAP")]
+    assert not [i for i in issues if i.startswith("UNGROUNDED_COLLISION")]
 
 
 def test_normalize_artifact_path_does_not_case_fold(leerie):
@@ -3038,32 +3039,6 @@ def test_duplicate_provider_floor_logs_and_merges(leerie, monkeypatch,
     assert len(all_ids) == 1
 
 
-def test_test_ownership_overlap_advisory_logged(leerie, monkeypatch,
-                                                 capsys):
-    """`check_test_ownership_overlap` is the sibling deterministic floor
-    for a testing-domain subtask and a code-domain subtask both touching
-    the same file — covers its advisory log line (24931)."""
-    plans = [
-        {"domain": "testing", "status": "ready", "subtasks": [
-            {"id": "test-001", "title": "t", "intent": "t",
-             "success_criteria_seed": "t",
-             "repo": "app", "files_likely_touched": ["shared.ts"],
-             "provides": ["cov"], "requires": [], "depends_on": [],
-             "size": "medium"},
-        ]},
-        {"domain": "bug-fixing", "status": "ready", "subtasks": [
-            {"id": "bugfix-002", "title": "b", "intent": "b",
-             "success_criteria_seed": "b",
-             "repo": "app", "files_likely_touched": ["shared.ts"],
-             "provides": ["fix"], "requires": [], "depends_on": [],
-             "size": "medium"},
-        ]},
-    ]
-    _run_phase_overlap_judge(leerie, monkeypatch, plans, [])
-    out_captured = capsys.readouterr().out
-    assert "TEST_OWNERSHIP_OVERLAP" in out_captured
-
-
 def test_skip_overlap_judge_flag_short_circuits(leerie, capsys):
     """`st.data["skip_overlap_judge"]` short-circuits before the judge is
     ever invoked and before either cheap-skip count below it — covers
@@ -3170,7 +3145,7 @@ def test_invoke_oj_and_feedback_loop_and_warnings(leerie, monkeypatch,
                  "artifact": "x", "artifact_paths": ["nonexistent-xyz.ts"],
                  "resolution": "unresolvable"}]}
         if calls["n"] == 2:
-            # A DIFFERENT issue (NO_FILE_OVERLAP) so `_run_checked_loop`'s
+            # A DIFFERENT issue (UNGROUNDED_COLLISION) so `_run_checked_loop`'s
             # repeat-issue convergence check does not abort early on an
             # identical issue set. Together the two failing rounds
             # exercise both branches of `_on_oj_fb`: round 1 appends

@@ -157,25 +157,49 @@ class TestDropBreaksGraphSurvivorSubtraction:
         assert [i for i in issues if i.startswith("DROP_BREAKS_GRAPH")]
 
 
-class TestNoFileOverlapExemptsSharedTags:
+class TestSameWorkGroundsAPairSharingNoFile:
+    """Run 3e65e793: the judge saw three subtasks declare one tag under three
+    invented filenames and recorded that it was 'withdrawing these per the
+    NO_FILE_OVERLAP signal'. Such a pair is grounded by both subtasks' own
+    words naming the work (`same_work`), not by the tag: the same work often
+    carries different tags or none (DESIGN §5 *Cross-domain surface
+    overlap*)."""
 
-    def test_shared_provides_tag_is_its_own_grounding(self, leerie, tmp_path):
-        """Run 3e65e793: the judge saw three subtasks declare one tag under
-        three invented filenames and recorded that it was 'withdrawing these
-        per the NO_FILE_OVERLAP signal'."""
-        plans = _plan([
-            _s("feat-007", provides=["primitive-tested"], files=["x.test.ts"]),
-            _s("bugfix-006", provides=["primitive-tested"], files=["y.test.ts"]),
-        ])
-        out = {"collisions": [{
-            "a_sid": "feat-007", "b_sid": "bugfix-006",
-            "resolution": "merge", "artifact": "primitive test",
-            "artifact_paths": [], "merge_feasibility": "both author it",
-            "reason": "dup"}]}
-        issues = leerie.check_overlap_judge_output(out, plans, tmp_path)
-        assert not [i for i in issues if i.startswith("NO_FILE_OVERLAP")]
+    def _plans(self):
+        a = _s("feat-007", provides=["primitive-tested"], files=["x.test.ts"])
+        a["intent"] = "Add a unit test that the submit primitive injects once."
+        b = _s("bugfix-006", provides=["primitive-tested"],
+               files=["y.test.ts"])
+        b["intent"] = "Test: the submit primitive injects once per page."
+        return _plan([a, b])
 
-    def test_unrelated_pair_with_no_shared_tag_still_flags(
+    def _out(self, same_work=None):
+        c = {"a_sid": "feat-007", "b_sid": "bugfix-006",
+             "resolution": "merge", "artifact": "primitive test",
+             "artifact_paths": [], "merge_feasibility": "both author it",
+             "reason": "dup"}
+        if same_work is not None:
+            c["same_work"] = same_work
+        return {"collisions": [c]}
+
+    def test_quoted_pair_is_grounded(self, leerie, tmp_path):
+        issues = leerie.check_overlap_judge_output(
+            self._out({"a_quote": "the submit primitive injects once",
+                       "b_quote": "the submit primitive injects once per"}),
+            self._plans(), tmp_path)
+        assert not [i for i in issues if i.startswith("UNGROUNDED_COLLISION")]
+
+    def test_a_shared_tag_alone_no_longer_grounds(self, leerie, tmp_path):
+        issues = leerie.check_overlap_judge_output(
+            self._out(), self._plans(), tmp_path)
+        assert [i for i in issues if i.startswith("UNGROUNDED_COLLISION")] \
+            == ["UNGROUNDED_COLLISION: collision feat-007 <-> bugfix-006 — "
+                "the two subtasks name no common file, and `same_work` does "
+                "not quote, word for word, each subtask's own title, intent "
+                "or scope_note naming the work they share. Quote both, or "
+                "retract the collision"]
+
+    def test_unrelated_pair_with_no_quotes_still_flags(
             self, leerie, tmp_path):
         plans = _plan([
             _s("feat-001", provides=["alpha"], files=["x.ts"]),
@@ -186,7 +210,7 @@ class TestNoFileOverlapExemptsSharedTags:
             "resolution": "merge", "artifact": "something",
             "artifact_paths": [], "merge_feasibility": "", "reason": "?"}]}
         issues = leerie.check_overlap_judge_output(out, plans, tmp_path)
-        assert [i for i in issues if i.startswith("NO_FILE_OVERLAP")]
+        assert [i for i in issues if i.startswith("UNGROUNDED_COLLISION")]
 
 
 # --------------------------------------------------------------------- #

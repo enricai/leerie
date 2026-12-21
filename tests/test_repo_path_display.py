@@ -76,14 +76,11 @@ def _plans(repo_b):
 
 def test_overlap_warnings_are_labelled(leerie, two_repos):
     plans = _plans("web")
-    [own] = leerie.check_test_ownership_overlap(plans)
-    assert "web:src/a.test.ts" in own
     [dup] = leerie.check_duplicate_providers(plans)
     assert "web:src/a.test.ts" in dup
 
 
 def test_one_path_in_two_repositories_is_two_files(leerie, two_repos):
     plans = _plans("api")
-    assert leerie.check_test_ownership_overlap(plans) == []
     [dup] = leerie.check_duplicate_providers(plans)
     assert dup.startswith("DUPLICATE_PROVIDER_NO_OVERLAP:")

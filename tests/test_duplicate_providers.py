@@ -321,7 +321,7 @@ class TestInputHandling:
         """Regression pin for the normalizer swap. `os.path.normpath` KEEPS a
         leading `/`, so this pair read as disjoint and the duplicate was
         missed. `_normalize_artifact_path` — the helper the sibling
-        `NO_FILE_OVERLAP` check already uses — strips it."""
+        `UNGROUNDED_COLLISION` check already uses — strips it."""
         plans = _plans(("feature-implementation", [
             _sub("feat-001", provides=["hook"], files=["/src/x.ts"]),
             _sub("feat-002", provides=["hook"], files=["src/x.ts"]),

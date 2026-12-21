@@ -1,6 +1,6 @@
 """`_filter_provably_false_wiring_defects` — drop findings the plan contradicts.
 
-The overlap judge has `NO_FILE_OVERLAP` / `PHANTOM_ARTIFACT` / `DROP_BREAKS_GRAPH`
+The overlap judge has `UNGROUNDED_COLLISION` / `PHANTOM_ARTIFACT` / `DROP_BREAKS_GRAPH`
 catching it assert something provably false. The wiring judge had no equivalent,
 so an unsubstantiable finding still killed the run.
 

@@ -1087,7 +1087,8 @@ STATE_FIELDS = (
     # artifact/resolution/reason/merge_feasibility) for audit / replay
     # debugging. plan_overlap_applied stores the post-apply mutation summary
     # (each entry: {action: merge|drop_a|drop_b, surviving_sid, dropped_sid,
-    # artifact}). Both empty/absent when the phase short-circuits
+    # artifact}, or {action: refused_uncovers_item, dropped_sid, items}).
+    # Both empty/absent when the phase short-circuits
     # (single-planner runs, < 2 subtasks, --skip-overlap-judge) or when the
     # judge returned `{collisions: []}`.
     "plan_overlap_judge",
@@ -5278,10 +5279,12 @@ SCHEMAS: dict[str, dict] = {
         # *Cross-domain surface overlap*). Spawned by `phase_overlap_judge`
         # after `phase_reconcile` when 2+ planners contributed subtasks.
         # The worker reads the full reconciled subtask list (title,
-        # intent, files_likely_touched, provides, requires, depends_on)
-        # and emits zero or more `collisions` — pairs of subtasks that
-        # would produce the same exported artifact with incompatible
-        # designs.
+        # intent, files_likely_touched, provides, requires, depends_on,
+        # item_claims) and emits zero or more `collisions` — pairs of
+        # subtasks that deliver the same work: the same exported artifact,
+        # the same behaviour asserted, or the same commands run, in
+        # whatever files. Compatibility decides the resolution, not
+        # whether the pair collides.
         #
         # Each collision carries one of four `resolution` values:
         #   - merge: a single implementation can satisfy both subtasks'
@@ -5349,6 +5352,24 @@ SCHEMAS: dict[str, dict] = {
                                      "unresolvable"],
                         },
                         "reason": {"type": "string"},
+                        # The grounding of a pair that names no common
+                        # file (DESIGN §5 *A collision is grounded in a
+                        # file both subtasks name, or in their own
+                        # words*): words copied from each subtask's
+                        # title / intent / scope_note naming the shared
+                        # work. `check_overlap_judge_output` checks each
+                        # is verbatim there (`_audit_quote_in`) and reads
+                        # nothing else of it. Optional: a pair sharing a
+                        # file is grounded by the file.
+                        "same_work": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["a_quote", "b_quote"],
+                            "properties": {
+                                "a_quote": {"type": "string"},
+                                "b_quote": {"type": "string"},
+                            },
+                        },
                         # Required-when-merge is enforced in code (see
                         # _validate_overlap_judge_output) rather than via
                         # JSON Schema conditionals — keeps the schema
@@ -20018,15 +20039,15 @@ def check_classifier_output(
     has already vetted as required for this task, across every round of
     the current gate call (see `phase_classification_gate`'s
     accumulation), minus any the judge has since retracted with an
-    evidenced `spurious_category`. Three advisories yield to it, under two
+    evidenced `spurious_category`. Two advisories yield to it, under two
     different rules, because the independent judge is the authoritative
     signal (DESIGN §8) and re-flagging what it has vetted undoes its
     finding on the very next re-classify round — the tug-of-war that let a
     3-category task (bug-fixing + feature-implementation + testing)
     oscillate indefinitely without ever holding all three at once:
 
-    - `SAME_WORK_RISK` / `TEST_OWNERSHIP_RISK` flag a PAIR, so they yield
-      only when BOTH categories are judge-confirmed.
+    - `SAME_WORK_RISK` flags a PAIR, so it yields only when BOTH
+      categories are judge-confirmed.
     - `CATEGORY_NO_DIR` flags ONE category, so it yields on that category
       alone."""
     issues: list[str] = []
@@ -20035,8 +20056,8 @@ def check_classifier_output(
              else [repo_root])
 
     for cat in CATEGORY_EVIDENCE:
-        # Yields to the independent judge for the same reason the two RISK
-        # advisories below do: `phase_classification_gate` re-invokes this
+        # Yields to the independent judge for the same reason the RISK
+        # advisory below does: `phase_classification_gate` re-invokes this
         # whole function on every re-classify round, so an unconditional
         # advisory strips a category the judge just confirmed and the two
         # pull against each other until the budget runs out (DESIGN §8).
@@ -20089,31 +20110,6 @@ def check_classifier_output(
                 "best-fitting category. If they produce genuinely "
                 "different deliverables, keep both."
             )
-    # A distinct risk from the same-intent overlaps above: a code category
-    # (bug-fixing / feature-implementation / refactoring) selected alongside
-    # `testing` does NOT describe one intent under two labels — the
-    # deliverables genuinely differ (a fix vs. its test). The collision is on
-    # *test-file ownership*: the code planner and the testing planner, running
-    # blind to each other, can both author or rewrite the SAME test file with
-    # contradictory contracts, which the plan-overlap judge then correctly
-    # refuses as unresolvable (the barnacle fake-timer incident). Advisory:
-    # nudge the classifier to keep the source fix and the test assertions in
-    # separate, non-overlapping file surfaces.
-    _TEST_OWNERSHIP_RISK_CODE_CATS = (
-        "bug-fixing", "feature-implementation", "refactoring")
-    if "testing" in cats_set:
-        for code_cat in _TEST_OWNERSHIP_RISK_CODE_CATS:
-            if code_cat in cats_set and not (
-                    code_cat in judge_confirmed and "testing" in judge_confirmed):
-                issues.append(
-                    f"TEST_OWNERSHIP_RISK: {code_cat!r} and 'testing' both "
-                    "selected — the two planners run blind to each other and "
-                    "can both author/rewrite the SAME test file with "
-                    "incompatible contracts, which the plan-overlap judge "
-                    "refuses as unresolvable (a real prior incident). Ensure "
-                    "the code planner owns the source change and the testing "
-                    "planner owns the assertions, on non-overlapping files."
-                )
     # The classifier's `classification` self-score is NO LONGER a gating axis
     # (DESIGN §8 *Independent adversarial verification*): a worker grading its
     # own output cannot find its own blind spot, so the authoritative gate is
@@ -22400,34 +22396,42 @@ def check_overlap_judge_output(
     for c in collisions:
         a = by_id.get(c.get("a_sid", ""), {})
         b = by_id.get(c.get("b_sid", ""), {})
-        # Normalized: both sides are planner-authored strings, so
-        # `./src/x.ts` and `src/x.ts` must not read as disjoint.
-        a_files = _subtask_path_keys(a)
-        b_files = _subtask_path_keys(b)
-        # A SHARED `provides` TAG IS ITS OWN GROUNDING, so this check must not
-        # reject a collision that has one. Two subtasks declaring the same tag
-        # are a defect whether or not their paths intersect (see
-        # `check_duplicate_providers`'s no-overlap tier) — and for a file
-        # neither subtask has created yet, each planner invents the path, so
-        # they essentially never intersect. Requiring intersection here
-        # actively suppressed correct findings: run `3e65e793`'s judge saw
-        # feat-007/bugfix-006/test-003 all declare
-        # `captcha-inject-submit-primitive-tested` and recorded that it was
-        # "withdrawing these per the NO_FILE_OVERLAP signal". Three workers
-        # then wrote three tests for one primitive, and the next run deleted
-        # one as vacuous and folded another.
-        shared_tags = ({t for t in (a.get("provides") or []) if t}
-                       & {t for t in (b.get("provides") or []) if t})
-        # Path comparison is component-wise so a repo-root prefix on one side
-        # does not read as disjoint (`_paths_designate_same_file`).
+        # A collision is two subtasks delivering the same work, in whatever
+        # files (DESIGN §5 *Cross-domain surface overlap*), so it is grounded
+        # by a file both name or by both subtasks' own words naming the
+        # work. A shared file, a shared `provides` tag and "names files at
+        # all" were each tried as the whole grounding and each rejected or
+        # waved through the wrong pairs: planners invent paths for files not
+        # yet created, give the same work different tags or none, and a
+        # validation subtask names no file. Path comparison is component-wise
+        # on normalized keys (`_paths_designate_same_file`).
         files_intersect = any(
             ra == rb and _paths_designate_same_file(fa, fb)
-            for ra, fa in a_files for rb, fb in b_files)
-        if a_files and b_files and not files_intersect and not shared_tags:
+            for ra, fa in _subtask_path_keys(a)
+            for rb, fb in _subtask_path_keys(b))
+        sw = c.get("same_work") if isinstance(c.get("same_work"), dict) \
+            else {}
+        quoted = all(
+            _audit_quote_in(" ".join(str(s.get(k) or "") for k in
+                                     ("title", "intent", "scope_note")),
+                            sw.get(q))
+            for s, q in ((a, "a_quote"), (b, "b_quote")))
+        if not files_intersect and not quoted:
             issues.append(
-                f"NO_FILE_OVERLAP: collision "
-                f"{c.get('a_sid', '?')} <-> {c.get('b_sid', '?')} "
-                "but they share no files_likely_touched")
+                f"UNGROUNDED_COLLISION: collision "
+                f"{c.get('a_sid', '?')} <-> {c.get('b_sid', '?')} — the two "
+                "subtasks name no common file, and `same_work` does not "
+                "quote, word for word, each subtask's own title, intent or "
+                "scope_note naming the work they share. Quote both, or "
+                "retract the collision")
+
+    for sid, items in sorted(_drops_uncovering_items(plans,
+                                                     collisions).items()):
+        issues.append(
+            f"DROP_UNCOVERS_ITEM: dropping {sid} — no subtask left would "
+            f"claim required item(s) {items}. A drop moves a `process` "
+            "claim to the kept subtask but never a `deliverable` one; keep "
+            "the side that claims these items, or `merge`")
 
     for c in collisions:
         a = by_id.get(c.get("a_sid", ""))
@@ -22518,7 +22522,8 @@ def check_overlap_judge_output(
     # adversarial judge grading its own judgment, the purest self-scoring
     # case, and a self-score cannot substitute for an independent check. The
     # authoritative gate is the deterministic PHANTOM_ARTIFACT /
-    # NO_FILE_OVERLAP / DROP_BREAKS_GRAPH / DUPLICATE_PAIR checks above
+    # UNGROUNDED_COLLISION / DROP_BREAKS_GRAPH / DROP_UNCOVERS_ITEM /
+    # DUPLICATE_PAIR checks above
     # plus `_validate_overlap_judge_output`'s merge-feasibility backstop
     # and keep-and-delete gate. The
     # `confidence` object stays emitted and schema-required, just not gated
@@ -24638,79 +24643,6 @@ def _duplicate_provider_merge_collisions(plans: list[dict]) -> list[dict]:
             "reason": "DUPLICATE_PROVIDER",
         })
     return collisions
-
-
-# Domains whose subtasks WRITE the code a test subtask would assert against.
-# Compared against each subtask's own plan domain, never against its id: ids are
-# re-homed when a duplicate-provider/overlap merge folds one subtask into
-# another, and `_repair_prescribed_commands` synthesises ids from a *host*
-# subtask's domain — so an id prefix is not evidence of what the work is
-# (tests/test_no_id_prefix_dispatch.py).
-_TEST_OWNERSHIP_CODE_DOMAINS = frozenset(
-    {"bug-fixing", "feature-implementation", "refactoring"})
-
-
-def check_test_ownership_overlap(plans: list[dict]) -> list[str]:
-    """Deterministic floor beneath `TEST_OWNERSHIP_RISK`
-    (`check_classifier_output`, leerie.py:5798) and `phase_overlap_judge`
-    (DESIGN §5 *Cross-domain surface overlap*). Returns a list of
-    `TEST_OWNERSHIP_OVERLAP` messages ([] when clean). Pure function, no
-    state, no LLM — mirrors `check_duplicate_providers` above.
-
-    `TEST_OWNERSHIP_RISK` correctly identifies that a code category
-    (bug-fixing / feature-implementation / refactoring) and `testing`
-    running blind to each other can both author the same test file — but
-    that check only nudges the classifier at classify time; nothing
-    mechanically catches the case where the classifier proceeds anyway (or
-    a re-plan reintroduces the overlap downstream, the same "bypassed a
-    passed gate" shape `check_duplicate_providers`'s own docstring
-    documents). This is that mechanical catch, applied to
-    `files_likely_touched` instead of `provides` tags, since the collision
-    here is on file OWNERSHIP, not on a declared capability: a testing-
-    domain subtask and a code-domain subtask both listing the same file is
-    exactly the shape that made the plan-overlap judge refuse as
-    unresolvable in the barnacle fake-timer incident this check exists for.
-
-    Domain is read off the `CATEGORY_ABBREV` id prefix (`test-` for
-    `testing`; `bugfix-`/`feat-`/`refactor-` for the three
-    `_TEST_OWNERSHIP_RISK_CODE_CATS` categories), the same convention
-    `_warn_test_subtask_missing_producer_edge` already relies on for the
-    testing side. Paths are compared as `_subtask_path_keys`, matching the
-    sibling `check_duplicate_providers`/`NO_FILE_OVERLAP` checks.
-
-    Advisory as shipped — logged, never gating, matching this repo's
-    disposition for `check_duplicate_providers` (DESIGN §5)."""
-    subtasks = _flatten_plans_to_subtasks(plans)
-
-    # Domain, not id prefix — see `_sid_domain_map`.
-    domains = _sid_domain_map(plans)
-    test_sids = sorted(sid for sid in subtasks
-                       if domains.get(sid) == "testing")
-    code_sids = sorted(
-        sid for sid in subtasks
-        if domains.get(sid) in _TEST_OWNERSHIP_CODE_DOMAINS)
-
-    issues: list[str] = []
-    for test_sid in test_sids:
-        test_files = _subtask_path_keys(subtasks[test_sid])
-        if not test_files:
-            continue
-        for code_sid in code_sids:
-            shared = test_files & _subtask_path_keys(subtasks[code_sid])
-            if not shared:
-                continue
-            issues.append(
-                f"TEST_OWNERSHIP_OVERLAP: {test_sid} (testing) and "
-                f"{code_sid} (code) both touch "
-                f"{', '.join(sorted(_repo_path_label(*k) for k in shared))}"
-                " — running blind to each "
-                "other, both can author or rewrite the same test file with "
-                "incompatible contracts (DESIGN §5 *Cross-domain surface "
-                f"overlap*). {code_sid} should own the file unless the "
-                f"plan gives {test_sid} an explicit depends_on/requires "
-                "edge on it."
-            )
-    return issues
 
 
 # "credential" was removed 2026-08-14. This heuristic is about env-FILE
@@ -46900,7 +46832,7 @@ async def phase_classification_gate(task: str, st: State, caps: dict,
     # Accumulated across every round of this gate call: every category the
     # independent judge has vetted as belonging in the set, so a re-classify
     # round's own inner self-check (check_classifier_output's
-    # SAME_WORK_RISK/TEST_OWNERSHIP_RISK) never undoes what this gate's
+    # SAME_WORK_RISK) never undoes what this gate's
     # authoritative judge already confirmed. Two sources, unioned:
     #   - categories_reviewed minus any category the judge flagged
     #     spurious_category (implicit confirmation via review-without-
@@ -52175,6 +52107,92 @@ def _rewrite_depends_on_refs(plans: list[dict], dropped_sid: str,
                 s["depends_on"] = new_deps
 
 
+def _fold_dropped_into(dropped: dict, target: dict) -> None:
+    """What a dropped subtask leaves its survivor `target`, in place: its
+    `provides` tags, so a downstream `requires` still resolves; its
+    `process` item claims, constraints on the work `target` now does
+    (DESIGN §5 *A drop never leaves a required item unclaimed*) — never a
+    `deliverable` claim, which `target` does not deliver by inheriting it;
+    and the removal of `target`'s `extent: in_plan` requires the union made
+    self-loops. External requires stay (out-of-graph, not graph edges)."""
+    provides = target.setdefault("provides", [])
+    for tag in (dropped.get("provides") or []):
+        if tag not in provides:
+            provides.append(tag)
+    target["requires"] = [
+        entry for entry in (target.get("requires") or [])
+        if not (isinstance(entry, dict)
+                and entry.get("extent") == "in_plan"
+                and entry.get("tag") in provides)
+    ]
+    carried = [c for c in ((dropped.get("claims") or {}).get("items") or []
+                           if isinstance(dropped.get("claims"), dict) else [])
+               if isinstance(c, dict) and c.get("kind") == "process"]
+    if carried:
+        claims = target.get("claims")
+        claims = dict(claims) if isinstance(claims, dict) else {"sites": []}
+        items = list(claims.get("items") or [])
+        items += [copy.deepcopy(c) for c in carried if c not in items]
+        claims["items"] = items
+        target["claims"] = claims
+
+
+def _item_cover(subtasks: Iterable[dict]) -> tuple[set[int], set[int]]:
+    """`(claimed, delivered)`: the required items `subtasks` claim, counted
+    as `_item_accounting_rows` counts them (a `process` claim from any
+    subtask, a `deliverable` claim only from one that is not
+    `verification_only`, DESIGN §5 *A subtask that writes nothing delivers
+    nothing*), and of those the ones some subtask claims as `deliverable`
+    — the claim the delivery re-drive routes an unmet item by (`_item_claims`).
+    """
+    claimed: set[int] = set()
+    delivered: set[int] = set()
+    for s in subtasks:
+        cl = s.get("claims") if isinstance(s, dict) else None
+        for c in (cl.get("items") or []) if isinstance(cl, dict) else []:
+            i = c.get("item_index") if isinstance(c, dict) else None
+            if not isinstance(i, int) or isinstance(i, bool):
+                continue
+            if c.get("kind") == "process":
+                claimed.add(i)
+            elif s.get("verification_only") is not True:
+                claimed.add(i)
+                delivered.add(i)
+    return claimed, delivered
+
+
+def _drops_uncovering_items(plans: list[dict],
+                            collisions: list[dict]) -> dict[str, list[int]]:
+    """Each subtask the collisions drop whose drop leaves a required item
+    the plan claims claimed by no subtask, or an item it delivers delivered
+    by none, mapped to those items (DESIGN §5 *A drop never leaves a required
+    item unclaimed*). Every drop is taken at once, the dropped subtasks'
+    `process` claims kept (every apply path gives them to a survivor,
+    `_fold_dropped_into`), so the answer does not depend on which survivor
+    a multi-drop tier settles on. A merge keeps both subtasks' claims and
+    can lose none."""
+    subtasks = [s for p in plans for s in p.get("subtasks", []) or []
+                if isinstance(s, dict)]
+    dropped = {d for c in collisions
+               if (d := _collision_dropped_sid(c))}
+    kept = [s for s in subtasks if s.get("id") not in dropped]
+    kept += [{"claims": {"items": [
+        c for c in ((s.get("claims") or {}).get("items") or [])
+        if isinstance(c, dict) and c.get("kind") == "process"]}}
+        for s in subtasks if s.get("id") in dropped
+        and isinstance(s.get("claims"), dict)]
+    (claimed, delivered), (still_claimed, still_delivered) = (
+        _item_cover(subtasks), _item_cover(kept))
+    lost = (claimed - still_claimed) | (delivered - still_delivered)
+    out: dict[str, list[int]] = {}
+    for s in subtasks:
+        if s.get("id") in dropped:
+            own = sorted(_item_cover([s])[0] & lost)
+            if own:
+                out[s["id"]] = own
+    return out
+
+
 def _apply_overlap_drop(plans: list[dict], dropped_sid: str,
                         surviving_sid: str) -> None:
     """Remove `dropped_sid` from its plan, union its `provides` tags
@@ -52204,7 +52222,8 @@ def _apply_overlap_drop(plans: list[dict], dropped_sid: str,
     `_apply_overlap_merge`. The dropped subtask's title / intent /
     success_criteria_seed are NOT carried over: the judge said one
     intent supersedes the other, and the survivor's intent is the
-    intent that wins. Only the capability-graph wiring is unioned."""
+    intent that wins. Only the capability-graph wiring and the `process`
+    item claims are carried (`_fold_dropped_into`)."""
     # Self-loop guard: if the caller asked to drop `X` in favor of `X`
     # (e.g. an apply-loop rewrite collapsed both endpoints onto the
     # same survivor), there is nothing to do. Continuing past this
@@ -52236,25 +52255,7 @@ def _apply_overlap_drop(plans: list[dict], dropped_sid: str,
             ]
         return
     _refuse_cross_repo_fold(dropped, surviving)
-
-    # Union dropped.provides into surviving.provides (dedup, order-
-    # preserving). This is the load-bearing fix: downstream `requires`
-    # entries that matched the dropped subtask's tags now resolve
-    # against the survivor.
-    surv_provides = surviving.setdefault("provides", [])
-    for tag in (dropped.get("provides") or []):
-        if tag not in surv_provides:
-            surv_provides.append(tag)
-
-    # Drop survivor's in_plan requires that are now self-loops (tag
-    # produced by the survivor's own provides post-union). External
-    # entries stay regardless (out-of-graph, not graph edges).
-    surviving["requires"] = [
-        entry for entry in (surviving.get("requires") or [])
-        if not (isinstance(entry, dict)
-                and entry.get("extent") == "in_plan"
-                and entry.get("tag") in surv_provides)
-    ]
+    _fold_dropped_into(dropped, surviving)
 
     # Remove the dropped subtask from its plan.
     for plan in plans:
@@ -52316,17 +52317,7 @@ def _apply_multidrop(plans: list[dict], dropped_sid: str,
         _refuse_cross_repo_fold(dropped, by_id[sid])
 
     for sid in survivors:
-        target = by_id[sid]
-        provides = target.setdefault("provides", [])
-        for tag in (dropped.get("provides") or []):
-            if tag not in provides:
-                provides.append(tag)
-        target["requires"] = [
-            entry for entry in (target.get("requires") or [])
-            if not (isinstance(entry, dict)
-                    and entry.get("extent") == "in_plan"
-                    and entry.get("tag") in provides)
-        ]
+        _fold_dropped_into(dropped, by_id[sid])
 
     for plan in plans:
         plan["subtasks"] = [
@@ -52683,7 +52674,7 @@ def _filter_provably_false_wiring_defects(
 
     Returns ``(surviving_defects, notes)``.
 
-    The overlap judge already has this discipline — `NO_FILE_OVERLAP`,
+    The overlap judge already has this discipline — `UNGROUNDED_COLLISION`,
     `PHANTOM_ARTIFACT` and `DROP_BREAKS_GRAPH` catch it asserting something
     provably false, and the checked loop re-prompts. The wiring judge had no
     equivalent, so a finding it could not have substantiated still killed the
@@ -54051,7 +54042,7 @@ async def phase_wiring_gate(plans: list[dict], task: str, st: State,
     # downstream reflects the repaired graph.
     _live = _live_wiring_defects(judge_result)
     # Drop findings the plan itself contradicts before repairing or dying —
-    # the discipline NO_FILE_OVERLAP/PHANTOM_ARTIFACT already give the overlap
+    # the discipline UNGROUNDED_COLLISION/PHANTOM_ARTIFACT already give the overlap
     # judge, which the wiring judge lacked.
     # Expand multi-value findings FIRST: a true two-tag finding would
     # otherwise be discarded by the unsubstantiable predicate, which cannot
@@ -54154,7 +54145,10 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
     merge-feasibility discipline), then applies each collision
     mechanically: `merge` collapses two subtasks into one via
     `_apply_overlap_merge`; `drop_a` / `drop_b` removes the dropped
-    subtask via `_apply_overlap_drop`; `unresolvable` `die()`s at plan
+    subtask via `_apply_overlap_drop`, unless the drop would leave a
+    required item unclaimed or undelivered (`_drops_uncovering_items`):
+    such a drop is refused before the apply step and recorded as
+    `refused_uncovers_item`; `unresolvable` `die()`s at plan
     time with both sids + artifact + reason. Persists the full judge
     output to `st.data["plan_overlap_judge"]` and the mutation summary
     to `st.data["plan_overlap_applied"]` for audit.
@@ -54188,8 +54182,6 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
             f"collision(s)" +
             (f", {n_other} skipped (redundant or would cycle)"
              if n_other else "") + " (M11 DECISION)")
-    for issue in check_test_ownership_overlap(plans):
-        log(f"⚠  {issue}")
 
     # Cheap-skip conditions, in order of cost.
     if st.data.get("skip_overlap_judge"):
@@ -54225,7 +54217,7 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
 
     # Build the judge's input. The worker sees every subtask's
     # id/title/intent/scope_note/files_likely_touched/provides/requires/
-    # depends_on/_cofile_cluster. `requires` is left as the planner-emitted
+    # depends_on/_cofile_cluster/item_claims. `requires` is left as the planner-emitted
     # object form since the judge may want to read `reason` text in
     # addition to tag/extent. `_cofile_cluster` is the same structural
     # marker `check_planner_output` uses to suppress its INTRA_DOMAIN_OVERLAP
@@ -54247,14 +54239,19 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
                 "requires": list(s.get("requires", []) or []),
                 "depends_on": list(s.get("depends_on", []) or []),
                 "_cofile_cluster": s.get("_cofile_cluster"),
+                # So the judge can keep the side of a duplicate that keeps
+                # every item claimed (`_drops_uncovering_items`).
+                "item_claims": list(
+                    (s.get("claims") or {}).get("items") or []
+                    if isinstance(s.get("claims"), dict) else []),
             })
     payload = {"task": task, "subtasks": subtask_views}
 
     sys_prompt = _load_prompt("plan_overlap_judge")
     user_prompt = (
         "JUDGE INPUT:\n" + json.dumps(payload, indent=2) +
-        "\n\nReturn only the JSON object per your schema. If no surface "
-        "collisions exist, return {\"collisions\": []}."
+        "\n\nReturn only the JSON object per your schema. If no two "
+        "subtasks deliver the same work, return {\"collisions\": []}."
     )
 
     check_base = _plan_check_base(st)
@@ -54418,9 +54415,23 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         return await phase_overlap_judge(plans, task, st, caps, models,
                                          efforts)
 
+    # A drop that would leave a required item unclaimed is refused here,
+    # not only fed back in the loop above: an exhausted loop returns its
+    # last output, and applying it would waive the item (DESIGN §5 *A drop
+    # never leaves a required item unclaimed*). Both subtasks stay.
+    uncovering = _drops_uncovering_items(plans, collisions)
+    refused = [{"action": "refused_uncovers_item", "dropped_sid": sid,
+                "items": items} for sid, items in sorted(uncovering.items())]
+    for r in refused:
+        log(f"phase 2¾: kept {r['dropped_sid']} — dropping it would leave "
+            f"required item(s) {r['items']} claimed by no subtask "
+            "(refused_uncovers_item)")
+    collisions = [c for c in collisions
+                  if _collision_dropped_sid(c) not in uncovering]
+
     entry_cycle_edges = _cyclic_edges(_flatten_plans_to_subtasks(plans))[0]
     # Apply merges and drops in input order via the pure helper.
-    applied = _apply_overlap_collisions(plans, collisions)
+    applied = refused + _apply_overlap_collisions(plans, collisions)
 
     # Post-merge acyclicity backstop. `_apply_overlap_collisions` already
     # skips (skipped_would_cycle) any resolution whose dependency-union
@@ -54496,6 +54507,8 @@ async def phase_overlap_judge(plans: list[dict], task: str, st: State,
         parts.append(f"{n_skip} skipped_redundant")
     if n_cycle_skip:
         parts.append(f"{n_cycle_skip} skipped_would_cycle")
+    if refused:
+        parts.append(f"{len(refused)} refused_uncovers_item")
     log(f"phase 2¾: applied {len(applied)} resolution(s) "
         f"({', '.join(parts)})")
     return plans
@@ -59093,11 +59106,10 @@ _ADVISORY_ISSUE_LABELS = frozenset({
     # "typical tasks span 1–3" — a heuristic about category count, not a
     # correctness property.
     "MANY_CATEGORIES",
-    # Both end by telling the classifier to apply a judgement test and keep
+    # Ends by telling the classifier to apply a judgement test and keep
     # both categories if they produce genuinely different deliverables. A
     # finding whose own remedy may be "change nothing" cannot gate.
     "SAME_WORK_RISK",
-    "TEST_OWNERSHIP_RISK",
 })
 
 
@@ -59130,7 +59142,7 @@ def _issue_signature(issue: str) -> str:
     Every issue string in this codebase follows `LABEL: subject — detail`
     or `LABEL (subtype): subject — detail` (e.g. `MISCATEGORIZATION
     (missing_category): testing — <LLM-written evidence prose>`,
-    `TEST_OWNERSHIP_RISK: 'bug-fixing' and 'testing' both selected — ...`).
+    `SAME_WORK_RISK: 'bug-fixing' and 'refactoring' both selected — ...`).
     The `LABEL`/`subject` prefix is the mechanically-meaningful part (what
     the check flagged); the text after the em dash is free-form,
     LLM-regenerated justification prose that differs between rounds even
