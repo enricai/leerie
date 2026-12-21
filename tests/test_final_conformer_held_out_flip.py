@@ -176,17 +176,18 @@ def _passing(results: list[dict]) -> list[int]:
 
 
 def test_replay_b15_1009_the_breaking_round_goes_before_the_next_builds(run):
-    """Round 0 breaks sets 2-5; round 1 commits a harmless note. Round 0 is
-    rolled back on its own commit, before its post-measurement, so round 1
-    starts from the pass's start and its work survives into the gate."""
+    """Round 0 breaks sets 2-5 (the break audit excuses nothing: conftest's
+    `_no_break_audit`). Round 0 is rolled back on its own commit, before its
+    post-measurement, and the pass ends there: round 1 would start from the
+    restored tree with round 0's inputs, byte for byte, and make round 0
+    again (#1403). The gate then starts from the restored start."""
     staging = run["staging"]
     start = _git(staging, "rev-parse", "HEAD")
     heads = _final_conformer(run, [_break_add, _add_doc("NOTES.md")])
-    assert len(heads) == 2
-    # Round 1 built on the restored start, not on round 0's commit.
-    assert _git(staging, "rev-parse", "HEAD") == heads[1]
-    assert _git(staging, "rev-parse", f"{heads[1]}^") == start
-    assert (staging / "NOTES.md").exists()
+    # One conformer call: no round on the rolled-back round's inputs.
+    assert len(heads) == 1
+    assert _git(staging, "rev-parse", "HEAD") == start
+    assert not (staging / "NOTES.md").exists()
     assert (staging / "calc.py").read_text() == FIXED
     rows = run["st"].data["round_rollbacks"]
     assert [(x["worker"], x["label"], x["reason"], x["causes"],
@@ -194,13 +195,11 @@ def test_replay_b15_1009_the_breaking_round_goes_before_the_next_builds(run):
         ("final conformer", "round 0",
          "broke previously passing held-out case(s)",
          ["broke_heldout_case"], start, heads[0])]
-    # The start once, each committing round's commit once.
+    # The start once, the committing round's commit once.
     assert run["evals"] == [("conformer-start", start),
-                            ("conformer-r0", heads[0]),
-                            ("conformer-r1", heads[1])]
-    # The broken round's post-measurement never ran, and round 1 took the
-    # restored tree's measurement as its own start's.
-    assert run["axes"] == ["final-pre", "final-post"]
+                            ("conformer-r0", heads[0])]
+    # The broken round's post-measurement never ran.
+    assert run["axes"] == ["final-pre"]
     warnings = run["st"].data["conformance"]["_final"]["warnings"]
     assert ("final conformer round 0: rolled back — broke 4 previously "
             "passing held-out case(s)") in warnings
@@ -209,16 +208,14 @@ def test_replay_b15_1009_the_breaking_round_goes_before_the_next_builds(run):
     calls = _gate(run, repair=_add_sub)
     gate = run["st"].data["acceptance"]["gate"]
     assert "conformer_flip" not in gate
-    # The gate's first verdict is round 1's, from the record: the pass's end
-    # is not measured twice.
-    assert gate["initial_sha"] == heads[1]
+    # The gate's first verdict is the restored start's, from the record.
+    assert gate["initial_sha"] == start
     assert _passing(gate["initial"]) == [2, 3, 4, 5]
     assert "gate-initial" not in [label for label, _ in run["evals"]]
-    # The repair then fixed set 1 alone, on top of round 1's work.
+    # The repair then fixed set 1 alone.
     assert len(calls) == 1
     assert _passing(gate["final"]) == [1, 2, 3, 4, 5]
     assert (staging / "calc.py").read_text() == WITH_SUB
-    assert (staging / "NOTES.md").exists()
 
 
 def test_a_round_that_broke_nothing_is_kept(run):

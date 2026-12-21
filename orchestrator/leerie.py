@@ -84749,7 +84749,9 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
                                measured: dict, source: dict,
                                label: str, harness_rev: str,
                                tree_note: str,
-                               claims: list[dict] | None = None) -> dict:
+                               claims: list[dict] | None = None,
+                               cases: set[tuple[str, str]] | None = None,
+                               handed: list[dict] | None = None) -> dict:
     """The c+ set audit of one set in a prepared tree `wt` (DESIGN §8):
     its failing cases and their runner messages from `measured`, the set's
     result on the audited commit (`_acceptance_measured_failures`; `source`,
@@ -84766,8 +84768,13 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
     re-drive fixer's claims that cases are the set's own (DESIGN §8 *A
     held-out case a fixer says is the set's own is audited again*; #1096):
     shown to every sample as a claim to check, recorded as `claims`, and
-    never counted — only a sample's own quotes, checked, count. Budget
-    exhaustion propagates; a sample that fails otherwise is no finding."""
+    never counted — only a sample's own quotes, checked, count. `cases`,
+    `(file, case)` pairs, restricts the audit to those failing cases, and
+    `handed` is what the round that made them fail was handed
+    (`_break_audit_leads`), shown as leads and never counted (DESIGN §8 *A
+    case a round's commit turns failing is audited before it rolls the
+    round back*; #1403). Budget exhaustion propagates; a sample that fails
+    otherwise is no finding."""
     out: dict = {"failing_cases": [], "findings": [], "kinds": [],
                  "sample_kinds": [], "samples": 0}
     if claims:
@@ -84777,7 +84784,8 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
         return out
     # Staged on disk only for the auditor, which reads it — a held-out-side
     # worker in a tree no worker commits from.
-    failing = _acceptance_measured_failures(set_, measured)
+    failing = [c for c in _acceptance_measured_failures(set_, measured)
+               if cases is None or (c["file"], c["case"]) in cases]
     out["failing_source"] = source
     out["failing_cases"] = [{k: c[k] for k in ("case", "file", "kind")}
                             for c in failing]
@@ -84808,11 +84816,19 @@ async def _acceptance_audit_in(st: "State", caps: dict, models: dict,
             "existing behaviour the set expects to keep):\n"
             + json.dumps(failing, indent=1),
             *([("FIXER CLAIMS: a fixer handed these cases, which may not "
-                "edit the set, claims each fails from the set's own defect, "
+                "edit the set, or an earlier audit of a round's break, "
+                "claims each fails from the set's own defect, "
                 "not the change's. A claim is not evidence: check it against "
                 "the set, the code and the failure message, and type each "
                 "case by your rules, quoting what you found yourself:\n"
                 + json.dumps(claims, indent=1))] if claims else []),
+            *([("WHAT THE ROUND WAS HANDED: every failing case above passed "
+                "on the start of the fixing round whose commit this tree is; "
+                "that round was asked to fix these findings. A finding is a "
+                "lead, not evidence: check what it says against the set, the "
+                "code and the failure message, and type each case by your "
+                "rules, quoting what you found yourself:\n"
+                + json.dumps(handed, indent=1))] if handed else []),
             "Classify every failing case per your rules and return the JSON "
             "object per your schema."])
         set_texts = {}
@@ -85086,7 +85102,9 @@ async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
                                    tree_of: Callable[[str], Awaitable[Path]],
                                    rev: str, set_: dict, label: str, *,
                                    tree_note: str,
-                                   claims: list[dict] | None = None) -> dict:
+                                   claims: list[dict] | None = None,
+                                   cases: set[tuple[str, str]] | None = None,
+                                   handed: list[dict] | None = None) -> dict:
     """`_acceptance_audit_in` on commit `rev` (the integrated tree), staged
     in `tree_of(rev)`: none of the set lands in staging. `tree_note` tells
     the auditor whether the repair rounds have run on it yet. Its measurement is
@@ -85111,7 +85129,7 @@ async def _acceptance_audit_on_rev(st: "State", caps: dict, models: dict,
     return await _acceptance_audit_in(
         st, caps, models, efforts, wt, set_, measured=measured,
         source=source, label=label, harness_rev=rev, tree_note=tree_note,
-        claims=claims)
+        claims=claims, cases=cases, handed=handed)
 
 
 async def _acceptance_surrogate(st: "State", caps: dict, models: dict,
@@ -85247,6 +85265,9 @@ ACCEPTANCE_AUDIT_TREE_BEFORE_REPAIR = (
     "after the run's implementation, before any repair round")
 ACCEPTANCE_AUDIT_TREE_AFTER_REPAIR = (
     "after the run's implementation and repair rounds")
+ACCEPTANCE_AUDIT_TREE_ROUND = (
+    "a fixing round's commit; every case listed passed on that round's "
+    "start, so the round's change made it fail")
 
 _AUDIT_RECORD_KEYS = ("findings", "kinds", "sample_kinds", "samples",
                       "skipped", "verdicts", "case_keys", "reconciled",
@@ -86854,10 +86875,25 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             pre = entry.get("pre_sha") or ""
             moved = bool(entry.get("results")) and entry.get("sha") != pre
 
-            def judge_sets() -> None:
+            async def judge_sets() -> None:
                 fixed = _acceptance_fixed_cases(prev, entry["results"])
                 entry["fixed_cases"] = fixed
                 broken = _acceptance_broken_cases(prev, entry["results"])
+                if broken:
+                    # Audited first (DESIGN §8 *A case a round's commit
+                    # turns failing is audited before it rolls the round
+                    # back*): a case typed the set's own is no break.
+                    excused = await _audit_heldout_breaks(
+                        st, caps, models, efforts,
+                        _acceptance_failing_keys(
+                            entry["results"],
+                            {r.get("index") for r in entry["results"]}),
+                        broken, entry["sha"],
+                        label=f"acceptance-r{entry['round']}")
+                    gone = sorted(e["break"] for e in excused)
+                    if gone:
+                        entry["excused_breaks"] = gone
+                    broken = [b for b in broken if b not in gone]
                 entry["broken_cases"] = broken
                 if fixed == []:
                     entry["rollback_reason"] = "fixed no failing case"
@@ -86869,7 +86905,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                         "broke previously passing held-out case(s)")
                     entry["rollback_causes"] = ["broke_heldout_case"]
             if moved and pre:
-                judge_sets()
+                await judge_sets()
             rat: dict | None = None
             if (moved and pre and entry.get("sha")
                     and not entry.get("rollback_reason")):
@@ -86905,7 +86941,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                         f"gate-r{entry['round']}")
                     final = entry["results"]
                     if moved and pre:
-                        judge_sets()
+                        await judge_sets()
             if rat is not None and not entry.get("rollback_reason"):
                 if not rat.get("error"):
                     _ratchet_kept(st, rat)
@@ -87371,6 +87407,138 @@ def _acceptance_broken_cases(before: list[dict], after: list[dict]
               & {r["index"] for r in _acceptance_measured(after or [])})
     return _redrive_broken_cases(_acceptance_failing_keys(before, common),
                                  _acceptance_failing_keys(after, common))
+
+
+def _less_excused(after: dict, excused: Iterable[str]) -> dict:
+    """`after` (`"<index>:<file>"` -> `{failing_cases, ...}`) without the
+    failures the break audit typed the set's own (`_audit_heldout_breaks`):
+    what a round's break count reads, never its progress count. A file left
+    with no failing case is gone, and so is a file excused whole."""
+    gone = set(excused)
+    out: dict = {}
+    for k, v in after.items():
+        if k in gone:
+            continue
+        cases = list(v.get("failing_cases") or [])
+        left = [c for c in cases if f"{k}::{c}" not in gone]
+        if cases and not left:
+            continue
+        out[k] = {**v, "failing_cases": left}
+    return out
+
+
+def _break_audit_leads(handed: Iterable[dict]) -> list[dict]:
+    """What a round was handed, as the break audit's leads (DESIGN §8 *A
+    case a round's commit turns failing is audited before it rolls the round
+    back*): each finding's kind and its own words — a shown finding's text,
+    an unmet item and its evidence, a solution defect's place and case."""
+    out: list[dict] = []
+    for h in handed:
+        if not isinstance(h, dict):
+            continue
+        words = " — ".join(str(h[k]).strip() for k in (
+            "item", "text", "evidence", "where", "concrete_case")
+            if isinstance(h.get(k), str) and h[k].strip())
+        if words:
+            out.append({"kind": str(h.get("kind") or ""),
+                        "finding": words[:_AUDIT_FAILURE_MSG_MAX]})
+    return out
+
+
+async def _audit_heldout_breaks(st: "State", caps: dict, models: dict,
+                                efforts: dict, after: dict,
+                                broken: Iterable[str], rev: str, *,
+                                label: str,
+                                handed: list[dict] | None = None
+                                ) -> list[dict]:
+    """The cases of `broken` (as `_redrive_broken_cases` names them, over
+    `after`'s keys) the set audit types the set's own on the round's commit
+    `rev`, one `{break, key, set_index, file, case, defect_kind, test_quote,
+    failure_quote, reason}` each, sorted by `break` — excused from the
+    round's break count (DESIGN §8 *A case a
+    round's commit turns failing is audited before it rolls the round back*;
+    #1403). Each set with a broken case is audited there by
+    `_acceptance_audit_on_rev`, restricted to those cases, reading the
+    sets' recorded measurement of `rev`, shown `handed`; the sets' audits
+    are reconciled as the gate's are (one verdict per assertion). Not
+    audited, as the gate audits none of them: a case of a settled bar, of a
+    broken set, or one the operator accepted. Each audit is recorded under
+    `acceptance.break_audits[<_heldout_result_key>]` with the cases asked
+    and read, never taken again, for the same cases."""
+    acc = _repo_record(st.data).get("acceptance") or {}
+    by_index = {s_.get("index"): s_ for s_ in acc.get("sets") or []
+                if isinstance(s_, dict)}
+    asked: dict[int, dict[str, tuple[str, str]]] = {}
+    key_of: dict[str, str] = {}
+    for b in broken:
+        k = next((k for k in after if b == k or b.startswith(f"{k}::")),
+                 None)
+        if k is None:
+            continue
+        idx_s, rel = k.split(":", 1)
+        s_ = by_index.get(int(idx_s)) if idx_s.isdigit() else None
+        if (s_ is None or _acceptance_set_broken(s_)
+                or s_.get("settled_bar")):
+            continue
+        case = b[len(k) + 2:] if b != k else _audit_file_case_id(rel)
+        whole, ids = _acceptance_excused(s_)
+        if whole or case in ids.get(rel, set()):
+            continue
+        asked.setdefault(int(idx_s), {})[b] = (rel, case)
+        key_of[b] = k
+    if not asked:
+        return []
+    store = acc.setdefault("break_audits", {})
+    audits: dict[int, dict] = {}
+    fresh: list[int] = []
+    async with _acceptance_reader_trees(st, caps) as tree_of:
+        for idx, named in sorted(asked.items()):
+            key = _heldout_result_key(st, by_index[idx], rev)
+            if key is None:
+                continue
+            want = sorted([f, c] for f, c in named.values())
+            prior = store.get(key) or {}
+            if prior.get("cases") == want and isinstance(
+                    prior.get("audit"), dict):
+                audits[idx] = copy.deepcopy(prior["audit"])
+                continue
+            audits[idx] = await _acceptance_audit_on_rev(
+                st, caps, models, efforts, tree_of, rev, by_index[idx],
+                f"{label}-break-{idx}", tree_note=ACCEPTANCE_AUDIT_TREE_ROUND,
+                cases=set(named.values()), handed=handed)
+            fresh.append(idx)
+    if fresh:
+        _reconcile_audit_verdicts(audits)
+        for idx in fresh:
+            store[_heldout_result_key(st, by_index[idx], rev)] = {
+                "cases": sorted([f, c] for f, c in asked[idx].values()),
+                "audit": {k: audits[idx].get(k) for k in _AUDIT_RECORD_KEYS
+                          if audits[idx].get(k) is not None}}
+        _repo_record(st.data)["acceptance"] = acc
+        st.save()
+    excused: list[dict] = []
+    for idx, named in asked.items():
+        found = {f.get("case"): f for f in (audits.get(idx) or {}).get(
+            "findings") or [] if isinstance(f, dict)}
+        for b, (rel, c) in named.items():
+            if c not in found:
+                continue
+            f = found[c]
+            excused.append({
+                "break": b, "key": key_of[b], "set_index": idx, "file": rel,
+                "case": c, "defect_kind": str(f.get("defect_kind") or ""),
+                "test_quote": str((f.get("test_quote") or {}).get("quote")
+                                  or "")[:1200]
+                if isinstance(f.get("test_quote"), dict)
+                else str(f.get("test_quote") or "")[:1200],
+                "failure_quote": str(f.get("failure_quote") or "")[:1200],
+                "reason": str(f.get("reason") or "")[:1200]})
+    excused.sort(key=lambda e: e["break"])
+    if excused:
+        log(f"  {label}: {len(excused)} held-out case(s) its commit turned "
+            "failing typed the set's own by the audit — no break: "
+            + ", ".join(e["break"] for e in excused[:5]))
+    return excused
 
 
 async def _acceptance_confirm_red_axis(st: "State", caps: dict,
@@ -101590,7 +101758,8 @@ def _redrive_verdict(F: dict, F1: dict, new_ids: list[str], *,
                      held_after: dict | None = None,
                      restored: Iterable[str] = (),
                      base_form_broke: Iterable[str] = (),
-                     load_errors: Iterable[str] = ()) -> dict:
+                     load_errors: Iterable[str] = (),
+                     excused: Iterable[str] = ()) -> dict:
     """Rules 4-6 (bench P8d/Q3, pure): fixed / broken set files, the set
     cases fixed (`fixed_cases`, `held_fixed_cases` —
     `_redrive_fixed_cases`) and newly failing (`broke_cases`,
@@ -101612,10 +101781,20 @@ def _redrive_verdict(F: dict, F1: dict, new_ids: list[str], *,
     key in `broken` as itself (failing with no per-case record). A fixed set
     case, held-back case or
     passing probe pays for nothing, so without a restored regression any
-    break is worse, as it always was."""
+    break is worse, as it always was.
+
+    `excused`: failures the break audit typed the set's own on the group's
+    commit (`_audit_heldout_breaks`; DESIGN §8 *A case a round's commit
+    turns failing is audited before it rolls the round back*), absent from
+    every break this counts (`_less_excused`), never from its progress."""
     fixed = sorted(set(F) - set(F1))
-    broke = sorted(set(F1) - set(F))
     fixed_cases = _redrive_fixed_cases(F, F1)
+    excused = list(excused)
+    F1 = _less_excused(F1, excused)
+    held_raw = held_after
+    if held_after is not None:
+        held_after = _less_excused(held_after, excused)
+    broke = sorted(set(F1) - set(F))
     # Worse is counted in cases, like progress: in files, a group that
     # fixed one case and broke three in the same file, or fixed one file by
     # breaking another, was not worse (review round 1 M4).
@@ -101626,10 +101805,10 @@ def _redrive_verdict(F: dict, F1: dict, new_ids: list[str], *,
     hbroke: list[str] = []
     hfixed_cases: list[str] = []
     hbroke_cases: list[str] = []
-    if held is not None and held_after is not None:
-        hfixed = sorted(set(held) - set(held_after))
+    if held is not None and held_raw is not None:
+        hfixed = sorted(set(held) - set(held_raw))
         hbroke = sorted(set(held_after) - set(held))
-        hfixed_cases = _redrive_fixed_cases(held, held_after)
+        hfixed_cases = _redrive_fixed_cases(held, held_raw)
         hbroke_cases = _redrive_broken_cases(held, held_after)
         worse = (worse or bool(hbroke_cases)
                  or any(held_after[k]["kind"] == "control" for k in hbroke)
@@ -113097,7 +113276,44 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                                  if c not in paid],
                 load_errors=[*(newv.get("load_error") or ()),
                              *((newv.get("base_form") or {})
-                               .get("load_error") or ())])
+                               .get("load_error") or ())],
+                excused=ge.get("excused_breaks") or ())
+
+        async def audited(v: dict, step: str) -> dict:
+            """`v` once the set cases the group's commit broke are audited
+            there (DESIGN §8 *A case a round's commit turns failing is
+            audited before it rolls the round back*; #1403): a case the
+            audit types the set's own is excused and the verdict taken
+            again, the audit a step on record."""
+            broke = [*v["broke_cases"], *v["held_broke_cases"]]
+            if not broke:
+                return v
+            got = await _redrive_step(st, rec, vrec, step, sets_sha,
+                lambda: _audit_heldout_breaks(
+                    st, caps, models, efforts, {**F1, **(H1 or {})}, broke,
+                    sets_sha, label=f"redrive-r{rnd}g{gi}",
+                    handed=_break_audit_leads(live)))
+            if not got:
+                return v
+            ge["excused_breaks"] = sorted({*(ge.get("excused_breaks")
+                                             or ()), *(e["break"]
+                                                       for e in got)})
+            # No audit or rewrite follows the re-drive, so each excused case
+            # is ruled on as a fixer's claim is: audited on the tree the
+            # group leaves, its set rewritten once or broken, and contested
+            # until then — never handed as work (DESIGN §8 *A held-out case
+            # a fixer says is the set's own is audited again*; #1096).
+            have = {(o.get("key"), o.get("case"))
+                    for o in ge.get("set_objections") or []}
+            objs = [{k_: e[k_] for k_ in (
+                        "key", "set_index", "file", "case", "defect_kind",
+                        "test_quote", "failure_quote", "reason")}
+                    for e in got if (e["key"], e["case"]) not in have]
+            if objs:
+                ge.setdefault("set_objections", []).extend(objs)
+                rec.setdefault("set_objections", []).extend(
+                    {**o, "round": rnd, "group": gi} for o in objs)
+            return sets_verdict()
 
         def sets_verdict() -> dict:
             """The group's verdict on its sets and probes, as measured
@@ -113169,7 +113385,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
             ge["zero_progress"] = (no_case_fixed and not handed_defects
                                    and not judge_items)
             return v
-        v = sets_verdict()
+        v = await audited(sets_verdict(), "break_audit")
         void = False
         if committed:
             void = True   # a set's source must never reach history
@@ -113298,7 +113514,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
                 [f"set {i}" for i in unm]
                 + list(newv.get("no_verdict") or [])
                 + (["test ids"] if newv["unmeasured"] else []))
-            v = sets_verdict()
+            v = await audited(sets_verdict(), "break_audit_discovered")
             void = void or ge["zero_progress"]
         back: dict | None = None
         if v["worse"] and not void and not pinned:
@@ -116510,10 +116726,6 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                     if isinstance(s_, dict)]
     heldout_start: tuple[str, list[dict]] | None = (
         tuple(cv["heldout_start"]) if cv.get("heldout_start") else None)
-    # The measurement of the tree a held-out rollback restored: the round
-    # that rolled back measured it as its `pre`, and the next round starts
-    # from it.
-    restored_pre: dict[str, dict] | None = cv.get("restored_pre")
     skipped_round = bool(cv.get("skipped_round"))
     # The last round's result that reached the end of its round: valid, its
     # set-asides adjudicated. A later round that breaks first (malformed, or
@@ -116562,7 +116774,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             "handed_defects": handed_defects, "pre": pre,
             "post_taken": post_taken, "pre_tree": pre_tree,
             "post_stamp": post_stamp, "near_rejected": near_rejected,
-            "restored_pre": restored_pre, "heldout_start": heldout_start,
+            "heldout_start": heldout_start,
             "clobbered_files": clobbered_files,
             "skipped_round": skipped_round,
             "clean_red": clean_baseline is not baseline,
@@ -116592,7 +116804,6 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             if beside is not None:
                 await beside.read.wait()
             got = (near_rejected if near_rejected is not None
-                   else restored_pre if restored_pre is not None
                    else await _measure_final(c_round, "pre"))
             if beside is not None:
                 await beside.done.wait()
@@ -116632,7 +116843,6 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
         ci_unmet, base_form = got["ci_unmet"], got["base_form"]
         post_taken = False
         near_rejected = None
-        restored_pre = None
         # The round-start check, the prompt's BASELINE and the clean check
         # read the same baseline, keeping the previous round's tests-red
         # refinement.
@@ -116722,14 +116932,14 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             return {"sha": await _branch_head_sha(str(staging)), "res": res,
                     "error": crashed, "unclean": unclean or []}
         def rollback_rec(rev: str, reason: str, cause: str, where: str,
-                         said: list[str], *, stop: bool = True) -> dict:
+                         said: list[str]) -> dict:
             # The decision is on disk before the reset: a resume takes the
             # same reset again and ends the round the same way, never judging
             # the restored tree as the round's (`_round_record`). `said`: the
             # round's warnings, its own included.
             rb = flight["rollback"] = json.loads(json.dumps({
                 "rev": rev, "reason": reason, "causes": [cause],
-                "where": where, "warnings": said, "stop": stop,
+                "where": where, "warnings": said,
                 "last_res": last_res, "clobbered": clobbered_files}))
             return rb
 
@@ -116762,10 +116972,9 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 where=rb["where"], branch=_compute_run_branch(st.run_id))
 
         async def roll_back(rev: str, reason: str, cause: str, where: str,
-                            warning: str, *, stop: bool = True) -> None:
+                            warning: str) -> None:
             warnings.append(f"final conformer round {c_round}: {warning}")
-            rb = rollback_rec(rev, reason, cause, where, warnings[n0:],
-                              stop=stop)
+            rb = rollback_rec(rev, reason, cause, where, warnings[n0:])
             st.save()
             await _rollback(rb)
 
@@ -116774,12 +116983,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             await _rollback(rb)
             warnings[n0:] = rb["warnings"]
             last_res, clobbered_files = rb["last_res"], rb["clobbered"]
-            if not rb["stop"]:
-                restored_pre = pre
-            await _end_round(c_round, rb["stop"])
-            if rb["stop"]:
-                break
-            continue
+            await _end_round(c_round, True)
+            break
         if crashed is not None:
             warnings.append(f"final conformer round {c_round}: {crashed}")
             await _end_round(c_round, True)
@@ -116882,14 +117087,34 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                 f"conformer-r{c_round}")
             broken = _acceptance_broken_cases(heldout_start[1], after)
             if broken:
+                # Each is audited first: a case the audit types the set's
+                # own is no break (DESIGN §8 *A case a round's commit turns
+                # failing is audited before it rolls the round back*).
+                excused = await _audit_heldout_breaks(
+                    st, caps, models, efforts,
+                    _acceptance_failing_keys(
+                        after, {r.get("index") for r in after}),
+                    broken, round_head, label=f"conformer-r{c_round}",
+                    handed=_break_audit_leads(
+                        [*shown_findings.values(), *handed_defects]))
+                if excused:
+                    warnings.append(
+                        f"final conformer round {c_round}: {len(excused)} "
+                        "held-out case(s) its commit turned failing are the "
+                        "set's own (set audit) — not a break")
+                gone = {e["break"] for e in excused}
+                broken = [b for b in broken if b not in gone]
+            if broken:
+                # A rollback that stands ends the pass: the next round
+                # would have the rolled-back round's inputs, byte for byte
+                # (DESIGN §8; #1403).
                 await roll_back(
                     before_sha, "broke previously passing held-out case(s)",
                     "broke_heldout_case", "final conformer held-out rollback",
                     f"rolled back — broke {len(broken)} previously passing "
-                    "held-out case(s)", stop=False)
-                restored_pre = pre
-                await _end_round(c_round, False)
-                continue
+                    "held-out case(s)")
+                await _end_round(c_round, True)
+                break
             heldout_start = (round_head, after)
 
         unprefixed = await _unprefixed_conformer_commits(
