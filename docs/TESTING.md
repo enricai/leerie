@@ -7333,6 +7333,31 @@ section's append removed 3 fail; with the quote check removed, the number
 matched as a substring, the repository not tied to the reference, or the
 repository matched as a substring, 1 fails each.
 
+**Work the task names but makes optional is typed, asked once and disclosed,
+never dropped silently** (DESIGN §8 *Requirement coverage*, §6 *A PR that does
+part of what its task names does not close the issue*, §11 source (g);
+enricai/leerie#1405: a `done` run did half of what its pasted report named,
+typed the "recommendation" half `background`, and its PR still said
+`Fixes <repo>#<n>`), in `tests/test_optional_task_work.py`: the real
+`phase_classify` (only `claude_p` and the resolver's checkout stubbed) types a
+span `optional`; a resolver `no` takes its item out of `required_items`,
+records the unit verbatim with its quote, item and question in
+`optional_work`, lists it under `## Named in the task, not done`, and renders
+the closing section as `_PR_PARTIAL_FIX_LINE` and `Part of …` with no `Fixes`
+(also `pr_closing`); a `yes` keeps the item and `Fixes`; a quote the task does
+not hold goes back as `D1_BAD_OPTIONAL_QUOTE`; an optional unit is an anchor
+(`D1_UNCOVERED` without its item); an optional report section settles as a
+span does; a re-classify asks once; an open question exits
+`EXIT_NEEDS_ANSWERS` and the answer applies on the next classification; and
+the closing is keyed on `optional_work` alone (an unconverged run with none
+still closes, #759); and a question of an earlier draw that the next draw no
+longer types optional is dropped, so no later stop asks it. 9 of 11 fail on
+the parent commit (the two that pass pin the unchanged `Fixes` form). Mutations, each run on the file: the closing
+condition removed, the quote check removed, the item removal skipped, the
+resolver's decision ignored, optional units not anchors: 2 fail each; the PR
+section not rendered, the open-question stop removed, the stale-question
+prune skipped: 1 fails each.
+
 **What the base already had is stated from the run's records** (DESIGN §6;
 enricai/leerie#1084: a `done` run whose feature subtask was dropped as
 already met on the base, every item read `met` on the tree that ships,

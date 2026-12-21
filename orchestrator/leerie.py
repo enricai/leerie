@@ -779,6 +779,11 @@ STATE_FIELDS = (
     # (`_fixes_issues`), for the PR's closing lines (DESIGN §6 *The PR
     # closes the issues its task says it fixes*).
     "fixes_issues",
+    # optional_work: the task's `optional` units not made items, for the
+    # PR's "Named in the task, not done" list and its partial closing
+    # (DESIGN §6 *A PR that does part of what its task names does not close
+    # the issue*).
+    "optional_work",
     # item_coverage: the merged plan's required-item accounting, written by
     # the coverage gate before execution (DESIGN §5 *Required items are
     # claimed too, and the plan accounts for every one*), for the log and
@@ -3564,9 +3569,13 @@ def _risk_item_schema() -> dict:
 
 
 # Requirement coverage vocabularies (DESIGN §8 *Requirement coverage*): the
-# typed meaning the classifier gives a task span or a report section.
+# typed meaning the classifier gives a task span or a report section. An
+# `optional` span or section is work the task names but its own words make
+# optional: asked once whether the task requires it, else listed in the PR.
+D1_SPAN_DISPOSITIONS = ("items", "optional", "no_requirement")
 D1_SPAN_KINDS = ("heading", "background", "restatement", "process_note")
-D1_SECTION_ROLES = ("requirement", "evidence", "suggestion", "context")
+D1_SECTION_ROLES = ("requirement", "optional", "evidence", "suggestion",
+                    "context")
 
 # Typed implementer blocker kinds (DESIGN §13 *A blocked implementer says
 # why, as a type*). Only `external_precondition` may be accepted; every other
@@ -3651,7 +3660,7 @@ INTENT_ANSWERS = ("yes", "no")
 # typed facts struck it in 0 of 18).
 INTENT_TASK_ASKS = ("all", "part", "none")
 INTENT_SOURCES = ("plan", "set_aside", "contradiction", "base_form",
-                  "reading", "split")
+                  "reading", "split", "optional")
 INTENT_EVIDENCE_SOURCES = ("code", "history", "task", "report", "web")
 # The evidence sources code checks verbatim; `web` is not checked.
 INTENT_CHECKED_SOURCES = ("code", "history", "task", "report")
@@ -3985,12 +3994,15 @@ SCHEMAS: dict[str, dict] = {
                     "properties": {
                         "span": {"type": "string"},
                         "disposition": {"type": "string",
-                                        "enum": ["items", "no_requirement"]},
+                                        "enum": list(D1_SPAN_DISPOSITIONS)},
                         # Empty for an `items` span.
                         "kind": {"type": "string",
                                  "enum": [*D1_SPAN_KINDS, ""]},
                         # The S/R id a `restatement` repeats.
                         "restates": {"type": "string"},
+                        # An `optional` span's words that make it
+                        # optional, verbatim (quote-checked).
+                        "optional_quote": {"type": "string"},
                         "reason": {"type": "string"},
                     },
                 },
@@ -4006,6 +4018,8 @@ SCHEMAS: dict[str, dict] = {
                         # The `requirement` section a non-requirement
                         # section belongs to.
                         "supports": {"type": "string"},
+                        # As a span's, for an `optional` section.
+                        "optional_quote": {"type": "string"},
                         "reason": {"type": "string"},
                     },
                 },
@@ -9870,12 +9884,20 @@ _PR_BASE_HAD_IT_REASONS: dict[str, str] = {
     "equivalent_coverage": "covered on the base under another name",
     "satisfied_on_base": "nothing to change: the base carries it",
 }
+# Work the task names that the run did not make an item (DESIGN §6 *A PR
+# that does part of what its task names does not close the issue*).
+_PR_NOT_DONE_HEADING = "## Named in the task, not done"
+_PR_PARTIAL_FIX_LINE = (
+    "In part only: the task names work this PR does not do (listed under "
+    "*Named in the task, not done*), so merging leaves each issue below open "
+    "for a reviewer to close.")
 _PR_END_STATE_HEADINGS: tuple[str, ...] = (
     _RISK_SECTION_HEADING,
     "## Unconverged",
     _UNMET_HEADING,
     _OPERATOR_ACCEPTED_HEADING,
     _HELDOUT_TASK_REQUIRED_HEADING,
+    _PR_NOT_DONE_HEADING,
     "## Scope reading",
     _PR_ALREADY_ON_BASE_HEADING,
     _PROBE_TRADEOFF_HEADING,
@@ -10827,22 +10849,53 @@ def _pr_unmet_evidence_lines(state: dict) -> list[str]:
     return out
 
 
-def _pr_fixes_issue_lines(state: dict) -> list[str]:
-    """One GitHub closing line per issue the task says this run fixes
-    (`state["fixes_issues"]`, kept by `_fixes_issues`): `Fixes
-    <owner/name>#<n>`, or `Fixes #<n>` when the task named no repository.
-    [] when there is none (DESIGN §6 *The PR closes the issues its task says
-    it fixes*)."""
+def _pr_issue_refs(state: dict) -> list[str]:
+    """`<owner/name>#<n>` (`#<n>` when the task named no repository) per
+    issue the task says this run fixes (`state["fixes_issues"]`, kept by
+    `_fixes_issues`)."""
     recs = state.get("fixes_issues") if isinstance(state, dict) else None
-    lines: list[str] = []
+    refs: list[str] = []
     for r in recs if isinstance(recs, list) else []:
         if not isinstance(r, dict):
             continue
         n, repo = r.get("number"), r.get("repository")
         if not isinstance(n, int) or isinstance(n, bool) or n < 1:
             continue
-        lines.append(f"Fixes {repo if isinstance(repo, str) else ''}#{n}")
-    return lines
+        refs.append(f"{repo if isinstance(repo, str) else ''}#{n}")
+    return refs
+
+
+def _pr_fixes_issue_lines(state: dict) -> list[str]:
+    """The closing lines (DESIGN §6 *The PR closes the issues its task says
+    it fixes*): `Fixes <ref>` per `_pr_issue_refs` entry; while the task
+    names work the run did not do (`optional_work`), `_PR_PARTIAL_FIX_LINE`
+    and `Part of <ref>` instead, which closes nothing. [] when there is no
+    issue."""
+    refs = _pr_issue_refs(state)
+    if refs and state.get("optional_work"):
+        return [_PR_PARTIAL_FIX_LINE, "", *(f"Part of {r}" for r in refs)]
+    return [f"Fixes {r}" for r in refs]
+
+
+def _pr_optional_work_lines(state: dict) -> list[str]:
+    """The PR's `## Named in the task, not done` lines, from
+    `optional_work`: each unit verbatim, the task's words that made it
+    optional and its question. [] when none."""
+    recs = state.get("optional_work") if isinstance(state, dict) else None
+    entries = [r for r in recs if isinstance(r, dict)] \
+        if isinstance(recs, list) else []
+    if not entries:
+        return []
+    lines = ["Work the task names, in words that make it optional, that this "
+             "run did not do: the intent resolver was asked whether the task "
+             "requires it (its answer is under *Intent decisions*). Each is "
+             "quoted as the task has it.", ""]
+    for r in entries:
+        lines += [*(f"> {ln}" for ln in str(r.get("text") or "").split("\n")),
+                  "", f"- The task's words: \"{_pr_entry(r.get('quote'))}\" "
+                  f"({_pr_code(r.get('unit'))}, asked as "
+                  f"{_pr_code(r.get('qid'))})", ""]
+    return lines[:-1]
 
 
 def _pr_section_text(heading: str, lines: list[str]) -> str:
@@ -10996,13 +11049,14 @@ def _pr_probe_tradeoff_lines(state: dict) -> list[str]:
 def _format_pr_end_state_section(state: dict) -> str:
     """The PR body's end-state section, rendered from typed run state, or ""
     when there is nothing to say (DESIGN §6 *The PR's end-state section is
-    rendered by code, from typed state*). Up to sixteen headed lists, each
+    rendered by code, from typed state*). Up to seventeen headed lists, each
     only when non-empty, in this order: `## Unconverged` (why the PR is a
     draft, and every unconverged subtask whatever the outcome), `## Still
     failing when the run ended` (what is unmet, as the tests that show it:
     `_pr_unmet_evidence_lines`), `## Held-out cases
     accepted by the operator` (`_pr_operator_accepted_lines`), `## Held-out
     controls the task changes` (`_pr_heldout_task_required_lines`),
+    `## Named in the task, not done` (`_pr_optional_work_lines`),
     `## Scope reading`
     (the run took the broad reading of a task that reads two ways:
     `_pr_scope_reading_lines`), `## Already on the base` (planned work a
@@ -11082,6 +11136,9 @@ def _format_pr_end_state_section(state: dict) -> str:
     if lines:
         sections.append((_HELDOUT_TASK_REQUIRED_HEADING, lines))
 
+    lines = _pr_optional_work_lines(state)
+    if lines:
+        sections.append((_PR_NOT_DONE_HEADING, lines))
     lines = _pr_scope_reading_lines(state)
     if lines:
         sections.append(("## Scope reading", lines))
@@ -45301,6 +45358,20 @@ def _d1_ws(text: object) -> str:
     return " ".join(str(text or "").split())
 
 
+def _d1_optional_units(result: dict, units: dict) -> dict[str, dict]:
+    """The classifier's `optional` units in cut order, `id -> {unit, text,
+    quote}`: spans with `disposition: optional` and sections with `role:
+    optional` whose id the cut assigned (DESIGN §8 *Requirement
+    coverage*)."""
+    typed = {d.get("span"): d for d in result.get("span_dispositions") or []
+             if isinstance(d, dict) and d.get("disposition") == "optional"}
+    typed |= {d.get("section"): d for d in result.get("section_roles") or []
+              if isinstance(d, dict) and d.get("role") == "optional"}
+    return {u["id"]: {"unit": u["id"], "text": u["text"],
+                      "quote": str(typed[u["id"]].get("optional_quote") or "")}
+            for u in [*units["spans"], *units["sections"]] if u["id"] in typed}
+
+
 def _d1_holes(result: dict, units: dict,
               ask_report: bool = True) -> dict[str, list[str]]:
     """The requirement-coverage gate (DESIGN §8): set arithmetic over the
@@ -45321,7 +45392,8 @@ def _d1_holes(result: dict, units: dict,
                    if (disp.get(k) or {}).get("disposition") == "items"}
     req_secs = {k for k in rids
                 if (role.get(k) or {}).get("role") == "requirement"}
-    anchors = items_spans | req_secs
+    optional = _d1_optional_units(result, units)
+    anchors = items_spans | req_secs | set(optional)
     items = [it for it in result.get("required_items") or []
              if isinstance(it, dict)]
     # Row items on one span count once: a table may carry one item per row.
@@ -45369,6 +45441,10 @@ def _d1_holes(result: dict, units: dict,
                                  and disp[k].get("restates") in ancestors(k)],
     }
     text = {s_["id"]: _d1_ws(s_["text"]) for s_ in [*spans, *secs]}
+    holes["D1_BAD_OPTIONAL_QUOTE"] = [
+        k for k, o in optional.items()
+        if not _d1_ws(o["quote"])
+        or not any(_d1_ws(o["quote"]) in t for t in text.values())]
     bad_rows: list[str] = []
     rows_by_span: dict[str, list[str]] = {}
     for it in items:
@@ -45412,6 +45488,12 @@ _D1_HOLE_TEXT = {
                             "item they sit inside (give each its own "
                             "disposition; `items` if it asks for "
                             "something)",
+    "D1_BAD_OPTIONAL_QUOTE": "`optional` spans/sections whose "
+                             "`optional_quote` is empty or is not copied "
+                             "verbatim from the task or a report section "
+                             "(quote the words that make the change "
+                             "optional; a change the task does not call "
+                             "optional is `items`/`requirement`)",
     "D1_BAD_TABLE_ROW": "table-row items whose `table_row` is not "
                         "copied verbatim from their anchor span, is "
                         "repeated, or shares its span with a "
@@ -46316,6 +46398,52 @@ def _fixes_issues(result: dict, sources: list[str]) -> list[dict]:
     return kept
 
 
+async def _settle_optional_work(st: State, result: dict, units: dict,
+                                items: list[dict], caps: dict,
+                                models: dict[str, str],
+                                efforts: dict[str, str | None]
+                                ) -> list[dict]:
+    """Work the task names but makes optional (DESIGN §8 *Requirement
+    coverage*, §11 source (g)): each `optional` unit is one intent question,
+    keyed on its text so a redraw asks it once; an open one is asked now.
+    Returns `items` without those anchored on a unit not decided `yes`, and
+    records each such unit in `optional_work` for the PR."""
+    optional = _d1_optional_units(result, units)
+    if optional:
+        _stage_task_files(st, st.run_dir, st.data.get("task", ""))
+    qids: dict[str, str] = {}
+    for uid, o in optional.items():
+        qids[uid] = qid = "intent-optional-" + hashlib.sha256(
+            _d1_ws(o["text"]).encode()).hexdigest()[:16]
+        _register_intent_question(
+            st, qid, "optional",
+            f"The task names this work ({uid}): \"{o['text']}\" Its own "
+            f"words make it optional: \"{o['quote']}\" Does the task require "
+            "the run to do this work, so it must be one of the run's "
+            "required items?", dict(o))
+        await _settle_intent_question(st, qid, caps, models, efforts)
+    # A question of an earlier draw this classification no longer types
+    # optional is about no unit of the run: dropped, so no later stop asks
+    # it and the PR does not list it. Its recorded answer stays.
+    qs = st.data.get("intent_questions") or {}
+    for qid in [q for q, v in list(qs.items()) if isinstance(v, dict)
+                and v.get("source") == "optional"
+                and q not in qids.values()]:
+        del qs[qid]
+    if optional:
+        _stop_for_intent_questions(st)
+    out = [o for uid, o in optional.items()
+           if _intent_decision(st, qids[uid]) != "yes"]
+    left = {o["unit"] for o in out}
+    item_of = {it.get("span"): str(it.get("item") or "") for it in items}
+    st.data["optional_work"] = [{**o, "item": item_of.get(o["unit"], ""),
+                                 "qid": qids[o["unit"]]} for o in out]
+    for o in out:
+        log(f"  optional work {o['unit']} is not an item (asked as "
+            f"{qids[o['unit']]}); the PR lists it as named, not done")
+    return [it for it in items if it.get("span") not in left]
+
+
 async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
                          models: dict[str, str],
                          efforts: dict[str, str | None],
@@ -46461,8 +46589,7 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
     st.data["prescribed_procedure"] = result.get("prescribed_procedure") or {}
     st.data["fixes_issues"] = _fixes_issues(result, quote_sources)
     if st.data["fixes_issues"]:
-        log("  task fixes: " + ", ".join(
-            _pr_fixes_issue_lines(st.data)))
+        log("  task fixes: " + ", ".join(_pr_issue_refs(st.data)))
     # Union of the classifier's draw and the extractor samples; the quote
     # check alone decides what is kept (DESIGN §9 *A command the task
     # forbids*, "Several draws, unioned").
@@ -46479,8 +46606,10 @@ async def phase_classify(task: str, st: State, caps: dict, clarify: bool,
                if e.get("derived_from")]
     if derived:
         log("  and what those package scripts run: " + ", ".join(derived))
-    items = [it for it in result.get("required_items") or []
-             if isinstance(it, dict)]
+    items = await _settle_optional_work(
+        st, result, units, [it for it in result.get("required_items") or []
+                            if isinstance(it, dict)],
+        caps, models, efforts)
     # Each file a sweep's enumeration hits becomes a derived item, appended
     # after the classifier's own (DESIGN §8 *A sweep's instances are
     # items*).

@@ -170,7 +170,17 @@ per S id, in order): `"items"` when the span states something the
 delivered work must do, fix, produce, contain, preserve, or never
 contain; `"no_requirement"` when it asks for nothing. The task text is
 the user's own instruction: a task span is never discounted as a
-"suggestion". Each entry has `reason` (one short sentence).
+"suggestion". The one exception is `"optional"`: the span states a
+change to make and the task's own words make that change optional (it
+calls it a recommendation, says "consider", "optionally", "nice to
+have"). Each entry has `reason` (one short sentence).
+
+- An `optional` span carries `optional_quote`: the words that make it
+  optional, copied verbatim from the task text or a report section (code
+  checks the quote), and leaves `kind` empty. It is still carried by
+  exactly one `required_items` entry, the item it would be: the run asks
+  once whether the task requires it, and if not, the PR lists it as named
+  but not done. A span that states no change to make is never `optional`.
 
 - A `no_requirement` span carries `kind`: `"heading"` (a bare heading or
   label), `"background"` (context that asks for nothing),
@@ -212,6 +222,9 @@ id, in order), with `reason` (one short sentence):
   `reason` quotes those words.
 - `"context"`: a title-only heading with nothing below, background, or a
   restatement.
+- `"optional"`: the section states a change to make, and the task's or
+  report's own words make it optional. As for an `optional` span, it
+  carries `optional_quote` and exactly one `required_items` entry.
 
 An `evidence`, `suggestion` or `context` section carries `supports`: the
 R id of the `requirement` section of the same report it belongs to
@@ -219,8 +232,8 @@ R id of the `requirement` section of the same report it belongs to
 report's defect on the section that states it and link the symptom,
 diagnosis, fix and test sections to it with `supports`.
 
-**Exactly one `required_items` entry per `items` span and per
-`requirement` section** (except table rows, below), in order:
+**Exactly one `required_items` entry per `items` span, per `optional`
+span, per `requirement` section and per `optional` section** (except table rows, below), in order:
 
 - `span` (string): the S or R id it is anchored on.
 - `item` (string): the requirement as an observable outcome, concise and
