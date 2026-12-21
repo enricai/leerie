@@ -193,9 +193,6 @@ class TestGate:
                   "parts": ["keeps every row", NO_REGRESSIONS],
                   "part_checks": [{"part": NO_REGRESSIONS,
                                    "verifiability": "execution",
-                                   "check": "test_id_diff"},
-                                  {"part": "not one of the parts",
-                                   "verifiability": "execution",
                                    "check": "test_id_diff"}]},
                  {"item": NO_REGRESSIONS, "span": "S2",
                   "verifiability": "execution", "check": "test_id_diff"}]
