@@ -16,11 +16,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 from stub_helpers import (DELIVERY_CITED_FILE, DELIVERY_CITED_LINE,  # noqa: E402
                           _delivery_tree)
+from tests.conftest import per_repo  # noqa: E402
+from tests.test_unshown_cite_no_verdict import CODE, _record, _tree  # noqa: E402
 
 MODELS = {"delivery_judge": "sonnet", "delivery_enumerator": "sonnet"}
 EFFORTS = {"delivery_judge": "medium", "delivery_enumerator": "medium"}
@@ -150,3 +153,125 @@ def test_handed_entries_are_chunked_like_members(leerie):
         [0, 1, 2], [3, 4]]
     assert leerie._delivery_entry_chunks(entries, [0, 3, 4], 1) == [
         [0, 3], [4]]
+
+
+def _judged_met_on_its_own_entry(leerie, tmp_path, monkeypatch,
+                                 handed_answer: list[dict]):
+    """Real `_delivery_judge_unmet` handed `HANDED`, each sample it draws
+    claiming the item met on its own entry with a citation that verifies, plus
+    `handed_answer` for the handed entries. Returns (worker calls, unmet,
+    details)."""
+    staging = _delivery_tree(tmp_path / "t")
+    st = leerie.State(tmp_path / ".leerie", "hpm")
+    st.data = {"task": "t", "worker_count": 0, "required_items": [ITEM]}
+    st.save()
+    seen: list[dict] = []
+
+    async def fake(**kw):
+        seen.append(kw)
+        if kw["schema_key"] == "delivery_enumerator":
+            return {"sets": []}
+        met = not any(p["status"] == "unmet" for p in handed_answer)
+        return {"verdicts": [{"item_index": 0, "met": met, "evidence": "e",
+                              "parts": [_p(0, "met"), *handed_answer]}]}
+    monkeypatch.setattr(leerie, "claude_p", fake)
+    details: dict = {}
+    unmet, _, _ = asyncio.run(leerie._delivery_judge_unmet(
+        "t", [ITEM], staging, st, dict(leerie.DEFAULT_CAPS), MODELS,
+        EFFORTS, "redrive", item_details=details, handed={0: HANDED}))
+    return seen, unmet, details
+
+
+def test_a_handed_entry_left_unanswered_leaves_the_item_as_it_reads(
+        leerie, tmp_path, monkeypatch):
+    """A handed entry measures the group, not the item (DESIGN §8 *Delivery
+    re-drive* rule 4): a read that answers the item's own entry met, with a
+    citation that verifies, and leaves both handed entries unanswered reads
+    the item met — never uninspected, never re-asked, no verifiability
+    classifier, never `unknown` — and shows no handed part fixed. Before,
+    the unanswered handed entries made every sample uninspected: each was
+    re-asked, and the met was turned away as `checklist_unanswered`
+    (#1398's scenario `unlanded_rollback`: 20 judge calls where 9 decided
+    it, the item `unknown`)."""
+    seen, unmet, details = _judged_met_on_its_own_entry(
+        leerie, tmp_path, monkeypatch, [])
+    keys = [k["schema_key"] for k in seen]
+    # One sample: its met verifies, so no second sample and no re-ask.
+    assert keys.count("delivery_judge") == 1, keys
+    assert set(keys) <= {"delivery_judge", "delivery_enumerator"}, keys
+    assert unmet == []
+    assert "uninspected" not in details[0]
+    assert "not_inspected" not in details[0]
+    assert details[0]["handed_met"] == []
+    assert details[0]["unmet_votes"] == 0
+
+
+def test_a_handed_entry_answered_unmet_is_an_unmet_part_of_the_item(
+        leerie, tmp_path, monkeypatch):
+    """A handed part is a part of the item: answered `unmet` it is an
+    unmet part like any other, so the item reads unmet however its own
+    entry reads — what the handed entries add is never a looser met."""
+    seen, unmet, details = _judged_met_on_its_own_entry(
+        leerie, tmp_path, monkeypatch, [_p(1, "unmet"), _p(2, "met")])
+    assert [k["schema_key"] for k in seen].count("delivery_judge") == 3
+    assert [u["item_index"] for u in unmet] == [0]
+    assert details[0]["handed_met"] == [2]
+
+
+def test_an_item_asked_entry_by_entry_never_re_asks_a_handed_entry(
+        leerie, tmp_path, monkeypatch):
+    """An item over the code the run added is asked entry by entry
+    (`_sample_entries`), and a later round asks again what is still
+    unanswered. A handed entry is asked once, in the first round, and never
+    again (`_delivery_entry_owed`): a read that answers every hunk and the
+    item's own entry met and leaves the handed entries unanswered is done
+    in one call, reads the item met, and shows no handed part fixed.
+    Before, every later round asked the handed entries again, in chunks
+    half the size, until a round of one answered none."""
+    tree, base = _tree(tmp_path)
+    rec = _record(leerie, tree)
+    st = leerie.State(tmp_path / ".leerie", "hpe")
+    st.data = {"task": "t", "worker_count": 0, "required_items": [ITEM],
+               **per_repo(base_sha=base)}
+    st.save()
+    asked_by_call: list[list[int]] = []
+
+    async def fake(**kw):
+        if kw["schema_key"] == "delivery_enumerator":
+            return {"sets": [{"item_index": 0, "checklist_index": 0,
+                              "over": "run_additions",
+                              "set": "the code this run added",
+                              "members": [], "searches": []}]}
+        asked = sorted({int(x) for x in re.findall(
+            r'"checklist_index": (\d+)', kw["user_prompt"])})
+        asked_by_call.append(asked)
+        handed = set(sorted(asked_by_call[0])[-len(HANDED):])
+        return {"verdicts": [{"item_index": 0, "met": True, "evidence": "e",
+                              "parts": [_p(j, "met", CODE) for j in asked
+                                        if j not in handed]}]}
+    monkeypatch.setattr(leerie, "claude_p", fake)
+    details: dict = {}
+    unmet, _, _ = asyncio.run(leerie._delivery_judge_unmet(
+        "t", [ITEM], tree, st, dict(leerie.DEFAULT_CAPS), MODELS, EFFORTS,
+        "redrive", exec_digest=rec, item_details=details,
+        handed={0: HANDED}))
+    # One declared entry, the run's two hunks, two handed entries: all
+    # asked in the one call, and nothing asked after it.
+    assert asked_by_call == [[0, 1, 2, 3, 4]]
+    assert unmet == []
+    assert "uninspected" not in details[0]
+    assert details[0]["handed_met"] == []
+
+
+def test_a_re_ask_asks_only_what_the_verdict_owes(leerie):
+    """An item re-asked for an entry of its own its verdict left
+    unanswered is asked that entry, never its handed ones
+    (`_delivery_reask_entries`, `_delivery_entry_owed`)."""
+    item = {"item": "two parts", "parts": ["part one", "part two"]}
+    entries = leerie._delivery_checklist(item, None, HANDED)
+    assert [bool(e.get("handed")) for e in entries] == [
+        False, False, True, True]
+    v = {"item_index": 0, "met": True, "evidence": "e",
+         "parts": [_p(0, "met")]}
+    assert leerie._delivery_reask_entries(v, entries) == [1]
+    assert leerie._checklist_unanswered(v, entries) == [1]

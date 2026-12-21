@@ -21528,8 +21528,20 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    that verifies, the bar every met meets (*An item is judged on its
    declared parts*). A part the read leaves unanswered is not shown fixed:
    on a long checklist a judge answers some entries and leaves others, and
-   a fix is progress only where a read shows it. Such an entry is never
-   carried from an earlier read, and the read is drawn on the group's
+   a fix is progress only where a read shows it. Nor is a handed entry
+   one the item's verdict must answer: it measures the group, not the
+   item. It is asked once and never asked again; left unanswered, it
+   neither leaves the item uninspected (no re-ask, no follow-up round of
+   an item asked entry by entry, no `unknown`) nor turns away a met on
+   the item's own entries, so the item reads exactly as it would with
+   nothing handed; answered `unmet`, it is an unmet part of the item like
+   any other, which it is.
+   A handed entry that made the item uninspected turned a read that left
+   it alone into `unknown`, which decides nothing, so the group stayed
+   unjudged and the item was re-read and re-asked until it shipped
+   `unknown` (#1398's scenario `unlanded_rollback`: 20 judge calls where
+   9 decided it, the item `unknown` where it reads met). Such an entry is
+   never carried from an earlier read, and the read is drawn on the group's
    commit, never reused from another. An item handed with no part recorded
    is found again when the item reads `unmet`: the verdict is the only
    answer there is. Any handed part not found again is progress, and the

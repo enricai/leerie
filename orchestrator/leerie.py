@@ -73902,12 +73902,22 @@ def _case_base_status_at(decl: dict[int, list[str]], at: int) -> str | None:
                 if v in got and v not in _CASE_EVIDENCE)
 
 
+def _delivery_entry_owed(e: object) -> bool:
+    """Whether a verdict on its item owes checklist entry `e` an answer:
+    every entry but a `handed` one — what a re-drive group was handed
+    measures the group (`handed_met`), asked once and never re-asked, and
+    left unanswered it is not shown fixed (DESIGN §8 *Delivery re-drive*
+    rule 4)."""
+    return not (isinstance(e, dict) and e.get("handed"))
+
+
 def _checklist_unanswered(v: dict, entries: int | list[dict]) -> list[int]:
     """The entries of a verdict's item checklist that no part of `v`
     answers by `checklist_index` (DESIGN §8 *An item is judged on its
     declared parts*). `entries` is the checklist (`_delivery_checklist`)
     or its length. An `unlisted` entry — a set whose search did not
-    finish — is never answered. Typed integers only."""
+    finish — is never answered. An entry no verdict owes an answer
+    (`_delivery_entry_owed`) is never listed. Typed integers only."""
     answered = {p.get("checklist_index") for p in v.get("parts") or []
                 if isinstance(p, dict)
                 and isinstance(p.get("checklist_index"), int)
@@ -73915,7 +73925,9 @@ def _checklist_unanswered(v: dict, entries: int | list[dict]) -> list[int]:
     if isinstance(entries, int):
         return [j for j in range(entries) if j not in answered]
     return [j for j, e in enumerate(entries)
-            if j not in answered or (isinstance(e, dict) and e.get("unlisted"))]
+            if _delivery_entry_owed(e)
+            and (j not in answered
+                 or (isinstance(e, dict) and e.get("unlisted")))]
 
 
 def _delivery_verdict_check(v: dict, tree: str | Path, record: str,
@@ -74253,7 +74265,8 @@ def _delivery_reask_entries(v: dict | None, entries: list[dict] | None
     """The checklist entries a follow-up asks of an uninspected item
     (DESIGN §8 *Every item is judged before its vote counts*): every
     listed entry no part of its screened verdict `v` answers `met` or
-    `unmet` — so an entry a part answered stays answered. None — ask the
+    `unmet` and the verdict owes (`_delivery_entry_owed`) — so an entry a
+    part answered stays answered. None — ask the
     whole item — when it has no checklist, no verdict, or no such
     entry."""
     if not entries or v is None:
@@ -74264,6 +74277,7 @@ def _delivery_reask_entries(v: dict | None, entries: list[dict] | None
             and not isinstance(p.get("checklist_index"), bool)}
     asked = [e["checklist_index"] for e in entries
              if isinstance(e, dict) and not e.get("unlisted")
+             and _delivery_entry_owed(e)
              and e.get("checklist_index") not in done]
     return asked or None
 
@@ -77368,7 +77382,9 @@ async def _delivery_judge_unmet(
                                                       entries)
                 answered = await _off_loop(_delivery_answered_entries,
                     verdict, staging, exec_digest, cite_cache, entries)
-                left = [j for j in pending if j not in answered]
+                # A follow-up asks only what the item's verdict owes.
+                left = [j for j in pending if j not in answered
+                        and _delivery_entry_owed(by_ci.get(j))]
                 r += 1
                 if len(left) == len(pending) and size == 1:
                     break

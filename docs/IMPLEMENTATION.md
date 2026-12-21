@@ -14222,8 +14222,9 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   (`_delivery_merge_reask(sample, reask, indices, asked)`). For an item
   with a checklist the follow-up asks only the entries
   `_delivery_reask_entries(v, entries) -> list[int] | None` names (every
-  listed entry no part of its screened verdict answers `met` or `unmet`;
-  None asks the whole item), and the merge keeps the sample's own parts
+  listed entry the verdict owes, `_delivery_entry_owed`, that no part of
+  its screened verdict answers `met` or `unmet`; None asks the whole
+  item), and the merge keeps the sample's own parts
   for the entries not asked again and its own `unmet` parts, drops a part
   of its own answering no entry, and takes the follow-up's parts for the
   asked entries; with none of its own parts kept, the follow-up's verdict
@@ -14335,7 +14336,11 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   or its length), after dropping every part whose `checklist_index` is an
   `unlisted` entry, which rejects a met with an entry no part answers
   (`_checklist_unanswered(v, entries) -> list[int]`; an `unlisted` entry
-  is never answered) as `checklist_unanswered`, before the
+  is never answered, and an entry no verdict owes an answer — a `handed`
+  one, `_delivery_entry_owed`: the parts a re-drive group was handed,
+  which only `handed_met` reads, DESIGN §8 *Delivery re-drive* rule 4 —
+  is never listed) as
+  `checklist_unanswered`, before the
   `part_not_met` / `part_uncited` checks; `_delivery_uninspected(sample,
   indices, checklists=None)` lists an item whose last verdict has no part
   typed `unmet` and either a part typed `not_inspected` or an unanswered
@@ -14366,7 +14371,9 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `unlisted` entry never
   asked) with `k = d1_pack_items`, side by side under the judges'
   `max_parallel` semaphore, each prompt listing only its chunk; each later
-  round asks the still-unanswered entries with `k` halved, rounded up, to
+  round asks the still-unanswered entries the verdict owes
+  (`_delivery_entry_owed(e) -> bool`: every entry but a `handed` one, so a
+  handed entry is asked in round 0 only) with `k` halved, rounded up, to
   a floor of 1; it stops when none is left, when a round at `k = 1`
   answers none, or after `d1_pack_items` rounds. A call that fails after
   round 0 leaves its entries unanswered; a refused one ends its pack (the
