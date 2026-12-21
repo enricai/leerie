@@ -482,6 +482,7 @@ def test_test_missing_settles_on_a_passing_importing_test(leerie, env):
         _gap("test_missing", [])]}   # no verified path: triggers nothing
     gaps = _run(leerie._settle_typed_gaps(
         "feat-001", env["tree"], env["st"], env["caps"],
+        base_ref=leerie._compute_run_branch(env["st"].run_id),
         redrive_changed=set()))
     assert [(g["gap"], g["settled"]) for g in gaps] == [
         ("test_missing", True), ("test_weak", False)]
@@ -660,6 +661,7 @@ def _shell_runs(env, monkeypatch) -> list[str]:
 def _settle_gaps(env) -> list[dict]:
     return _run(env["leerie"]._settle_typed_gaps(
         "feat-001", env["tree"], env["st"], env["caps"],
+        base_ref=env["leerie"]._compute_run_branch(env["st"].run_id),
         redrive_changed=set()))
 
 
@@ -728,6 +730,32 @@ def test_a_forbidden_settle_uses_the_scoped_runner(leerie, env, tmp_path,
     assert len(cmds) == 1 and cmds[0].endswith(
         "src/a.test.ts src/old.test.ts")
     assert env["runs"] == []
+
+
+def test_the_scoped_settle_runs_no_test_that_is_not_evidence(
+        leerie, env, tmp_path, monkeypatch):
+    """#1396 on the scoped runner's path: the run's own src/a.test.ts has no
+    case that fails on the base, so the settle runs only the existing
+    src/old.test.ts, and names the other in the row."""
+    _commit(env["tree"], _OWN_TEST)
+    _scoped_runner(env, tmp_path)
+    _forbid_vitest(env, tmp_path)
+    env["st"].data["risk_register"] = {"feat-001": [
+        _gap("test_missing", ["src/a.ts"])]}
+    asked: list[str] = []
+
+    async def base_status(st, caps, tree, base_ref, **kw):
+        asked.append(base_ref)
+        return {"measured": True, "files": {"src/a.test.ts": {
+            "cases": {"src/a.test.ts :: k": "passes"}, "unchanged": []}}}
+    monkeypatch.setattr(leerie, "_run_written_case_base_status", base_status)
+    cmds = _shell_runs(env, monkeypatch)
+    [row] = _settle_gaps(env)
+    assert (row["settled"], row["how"], row["uncounted"]) == (
+        True, "its scoped runner passed over src/old.test.ts",
+        {"src/a.test.ts": ["passes"]})
+    assert len(cmds) == 1 and "src/a.test.ts" not in cmds[0]
+    assert asked == [leerie._compute_run_branch(env["st"].run_id)]
 
 
 def test_the_scoped_settle_runs_only_touched_tests_under_the_limit(
