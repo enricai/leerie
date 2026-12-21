@@ -55346,6 +55346,22 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                         f"item {i} was driven on earlier evidence; its "
                         "latest confirmed evidence reached no re-drive "
                         f"worker ({u.get('reason')})")
+            # An item the re-drive settled, typed (DESIGN §8 *A red check
+            # no kept change can close is handed once, then settled*,
+            # #1409): it stays unmet.
+            for rd_ in rd_all:
+                for i_, got in sorted((rd_.get("item_unclosable")
+                                       or {}).items()):
+                    if (isinstance(got, dict)
+                            and str(i_).isdigit() and int(i_) in open_idx):
+                        reasons.append(
+                            f"item {i_} is unmet only at lines of test "
+                            "file(s) this run added "
+                            f"({', '.join(got.get('files') or [])}), the "
+                            "same lines a re-drive round already attempted "
+                            "under the licence to change them, so no change "
+                            "a later round may keep can close it: settled "
+                            f"({got.get('reason')})")
             # A probe a measured conflict contested, for a person to decide
             # (rule 4): the item stays unmet, and the tests it conflicts
             # with are named. A fixer's objection is named as its words.
@@ -98499,37 +98515,120 @@ def _redrive_checks_cleared(st: "State", caps: dict, notes: list[dict],
 CI_UNCLOSABLE_REASON = "diagnostics_only_in_run_added_tests"
 
 
-def _redrive_ci_unclosable(repo: str | Path, base: str, head: str,
-                           note: dict, reading: dict | None,
-                           handed: Iterable[str],
-                           globs: list[str] | None = None) -> list[str]:
-    """The run-added test files a red merge check's `ci_check` note is
-    settled on at a group's start `head`, sorted; [] when it is not (DESIGN
-    §8 *A red check no kept change can close is handed once, then
-    settled*, #958). Settled when `reading` (`_redrive_checks_read` of
-    `head`) is red and names at least one diagnostic, every one of them in
-    `handed` (the keys `ci_check` notes carried to groups whose worker ran,
-    `_redrive_ci_record_handed`), and every one's file — under the note's
-    `cwd` — a test file the run added: test-shaped (`_is_test_file`),
-    absent at the run's `base`, present at `head`. A coverage ratchet
-    locates nothing, so it is never settled. Paths and the check's own
-    keys only, every language."""
-    if (note.get("kind") != "ci_check"
-            or note.get("why") not in ("red", "new_diagnostics")
-            or not isinstance(reading, dict) or reading.get("green")):
+def _redrive_unclosable_files(repo: str | Path, base: str, head: str,
+                              located: dict[str, str],
+                              handed: Iterable[str],
+                              globs: list[str] | None = None) -> list[str]:
+    """The run-added test files a note is settled on at a group's start
+    `head`, sorted; [] when it is not (DESIGN §8 *A red check no kept change
+    can close is handed once, then settled*; #958, #1409): `located` maps
+    every unit the note locates now (a check's diagnostic, a located item's
+    cited lines) to its file, and the note is settled when there is at least
+    one, every one is in `handed`, and every file is a test file the run
+    added — test-shaped (`_is_test_file`), absent at the run's `base`,
+    present at `head`. Then the only changes a group may keep for it are the
+    licences a group was already handed. Paths and keys only."""
+    if not located or not set(located) <= set(handed):
         return []
-    diags = list(reading.get("diagnostics") or [])
-    if not diags or not set(diags) <= set(handed):
-        return []
-    cwd = str(note.get("cwd") or ".").strip().rstrip("/")
-    pre = "" if cwd in ("", ".") else cwd.removeprefix("./") + "/"
-    files = sorted({os.path.normpath(pre + k.split("\t", 1)[0])
-                    for k in diags})
+    files = sorted(set(located.values()))
     if all(_is_test_file(f, globs)
            and not _redrive_exists_at(repo, base, f)
            and _redrive_exists_at(repo, head, f) for f in files):
         return files
     return []
+
+
+def _redrive_ci_unclosable(repo: str | Path, base: str, head: str,
+                           note: dict, reading: dict | None,
+                           handed: Iterable[str],
+                           globs: list[str] | None = None) -> list[str]:
+    """`_redrive_unclosable_files` of a red merge check's `ci_check` note at
+    a group's start `head` (#958): its units are every diagnostic of
+    `reading` (`_redrive_checks_read` of `head`), each in its file under the
+    note's `cwd`; `handed` the keys `ci_check` notes carried to groups whose
+    worker ran (`_redrive_ci_record_handed`). A green or absent reading, or
+    a coverage ratchet, which locates nothing, is never settled."""
+    if (note.get("kind") != "ci_check"
+            or note.get("why") not in ("red", "new_diagnostics")
+            or not isinstance(reading, dict) or reading.get("green")):
+        return []
+    cwd = str(note.get("cwd") or ".").strip().rstrip("/")
+    pre = "" if cwd in ("", ".") else cwd.removeprefix("./") + "/"
+    return _redrive_unclosable_files(
+        repo, base, head,
+        {k: os.path.normpath(pre + k.split("\t", 1)[0])
+         for k in reading.get("diagnostics") or []}, handed, globs)
+
+
+# Why a process item's located note is settled and handed to no later
+# re-drive group (DESIGN §8 *A red check no kept change can close is handed
+# once, then settled*, #1409).
+ITEM_UNCLOSABLE_REASON = "locations_only_in_run_added_tests"
+
+
+def _redrive_located_units(repo: str | Path, at: str,
+                           note: dict) -> dict[str, str]:
+    """The units a process item's located note cites at commit `at`, each to
+    its path: `"<path>:<s>-<e>:<sha256 of lines s..e of the blob at at>"`,
+    so the same lines unchanged are the same unit and a change to them is a
+    new one (#1409). {} when the note is not one, carries a shown probe (a
+    change to the code that makes it pass may close the item), or any
+    location has no line numbers or names lines its blob at `at` does not
+    have — such a note is never settled. Paths and blobs only."""
+    if (not (note.get("kind") == "unmet_item" and note.get("process"))
+            or note.get("probe")):
+        return {}
+    out: dict[str, str] = {}
+    for x in note.get("locations") or []:
+        s_ = x.get("start_line") if isinstance(x, dict) else None
+        if not isinstance(s_, int) or isinstance(s_, bool) or s_ < 1:
+            return {}
+        e_ = x.get("end_line")
+        if not isinstance(e_, int) or isinstance(e_, bool) or e_ < s_:
+            e_ = s_
+        path = os.path.normpath(str(x.get("path") or ""))
+        blob = _git_blob_bytes(repo, at, path)
+        lines = blob.splitlines(keepends=True) if blob is not None else []
+        if e_ > len(lines):
+            return {}
+        digest = hashlib.sha256(b"".join(lines[s_ - 1:e_])).hexdigest()
+        out[f"{path}:{s_}-{e_}:{digest[:16]}"] = path
+    return out
+
+
+def _redrive_located_attempts(ge: dict, live: Iterable[dict]
+                              ) -> list[dict]:
+    """The process items' located notes of `live` a group's worker attempted
+    under the located licence (DESIGN §8 *A red check no kept change can
+    close is handed once, then settled*, #1409): its worker tried at least
+    one of the note's answer keys (none is in `untried.items`), and the
+    group was kept, or rolled back for changing a test the run added past
+    the licence (`added_test_breach`). A group rolled back for anything
+    else attempted nothing under it."""
+    if ge.get("rolled_back") and not ge.get("added_test_breach"):
+        return []
+    untried = set((ge.get("untried") or {}).get("items") or ())
+    return [n for n in live
+            if n.get("kind") == "unmet_item" and n.get("process")
+            and n.get("locations")
+            and set(_redrive_answer_keys(n)) - untried]
+
+
+async def _redrive_record_located_handed(st: "State", rec: dict, ge: dict,
+                                         live: list[dict],
+                                         pre_sha: str) -> None:
+    """Add the units (`_redrive_located_units` at the group's start
+    `pre_sha`) of every note `_redrive_located_attempts` gives to
+    `rec["located_handed"]`, sorted: what `_redrive_unclosable_files` reads
+    as already handed for a located item."""
+    notes = _redrive_located_attempts(ge, live)
+    units: set[str] = set()
+    for n in notes:
+        units |= set(await _off_loop(_redrive_located_units, _run_repo(st),
+                                     pre_sha, n))
+    if units:
+        rec["located_handed"] = sorted(
+            set(rec.get("located_handed") or []) | units)
 
 
 def _redrive_ci_diag_files(notes: list[dict], run_dir: Path,
@@ -105784,16 +105883,9 @@ _LAYOUT_SEPARATOR_BYTES = frozenset(b",;'\"`")
 _LAYOUT_QUOTE_BYTES = frozenset(b"'\"`")
 
 
-def _layout_form(path: str, source: bytes) -> tuple | None:
-    """One blob's parse tree with its layout set aside: each node
-    `("node", type, children)` with its children sorted, so their order is
-    not compared; each leaf `("tok", type, bytes)`, comments included, but
-    an anonymous leaf made only of `_LAYOUT_SEPARATOR_BYTES`, or a leaf made
-    only of `_LAYOUT_QUOTE_BYTES` that is the first or last of two or more
-    children (a string's delimiters), which is dropped.
-    Whitespace is no token. None when no grammar knows the path or the blob
-    does not parse cleanly. Built without recursion: a test file's tree can
-    nest deeper than Python's stack."""
+def _layout_root(path: str, source: bytes) -> object | None:
+    """`source`'s parse tree root by the grammar `path` names; None when no
+    grammar knows the path or the blob does not parse cleanly."""
     try:
         import tree_sitter_language_pack as tslp  # noqa: PLC0415
         from tree_sitter import Parser  # noqa: PLC0415
@@ -105803,7 +105895,59 @@ def _layout_form(path: str, source: bytes) -> tuple | None:
         root = Parser(tslp.get_language(lang)).parse(source).root_node
     except Exception:
         return None
-    if root.has_error:
+    return None if root.has_error else root
+
+
+def _layout_leaf(n: object, text: bytes, edge: bool) -> bool:
+    """Whether leaf `n`, of bytes `text`, is layout: anonymous and made only
+    of `_LAYOUT_SEPARATOR_BYTES`, or made only of `_LAYOUT_QUOTE_BYTES` and
+    the first or last of two or more children (`edge`: a string's
+    delimiters)."""
+    return ((not n.is_named and all(b in _LAYOUT_SEPARATOR_BYTES
+                                    for b in text))
+            or (edge and bool(text)
+                and all(b in _LAYOUT_QUOTE_BYTES for b in text)))
+
+
+def _layout_leaves(path: str, source: bytes
+                   ) -> list[tuple[str, bytes, int, int]] | None:
+    """One blob's tokens in source order with its layout set aside, as
+    `_layout_form` reads them: each leaf that is not `_layout_leaf` as
+    `(type, bytes, start_line, end_line)`, lines 1-based. None when the
+    blob does not parse (`_layout_root`). Walked without recursion."""
+    root = _layout_root(path, source)
+    if root is None:
+        return None
+    out: list[tuple[str, bytes, int, int]] = []
+    stack: list[tuple[object, bool]] = [(root, False)]
+    while stack:
+        n, edge = stack.pop()
+        if n.child_count == 0:
+            text = source[n.start_byte:n.end_byte]
+            if not _layout_leaf(n, text, edge):
+                out.append((n.type, text, n.start_point[0] + 1,
+                            n.end_point[0] + 1))
+            continue
+        kids = n.children
+        last = len(kids) - 1
+        stack.extend((c, last > 0 and i in (0, last))
+                     for i, c in reversed(list(enumerate(kids))))
+    return out
+
+
+def _layout_form(path: str, source: bytes) -> tuple | None:
+    """One blob's parse tree with its layout set aside: each node
+    `("node", type, children)` with its children sorted, so their order is
+    not compared; each leaf `("tok", type, bytes)`, comments included, but
+    a `_layout_leaf` (an anonymous leaf made only of
+    `_LAYOUT_SEPARATOR_BYTES`, or a leaf made only of `_LAYOUT_QUOTE_BYTES`
+    that is the first or last of two or more children, a string's
+    delimiters), which is dropped.
+    Whitespace is no token. None when no grammar knows the path or the blob
+    does not parse cleanly (`_layout_root`). Built without recursion: a test
+    file's tree can nest deeper than Python's stack."""
+    root = _layout_root(path, source)
+    if root is None:
         return None
     done: dict[int, list[tuple]] = {}
     stack: list[tuple[object, int, int | None, bool]] = [
@@ -105817,12 +105961,8 @@ def _layout_form(path: str, source: bytes) -> tuple | None:
                                   tuple(sorted(done.pop(-me))))
         elif n.child_count == 0:
             text = source[n.start_byte:n.end_byte]
-            layout = (
-                (not n.is_named
-                 and all(b in _LAYOUT_SEPARATOR_BYTES for b in text))
-                or (edge and bool(text)
-                    and all(b in _LAYOUT_QUOTE_BYTES for b in text)))
-            form = None if layout else ("tok", n.type, text)
+            form = (None if _layout_leaf(n, text, edge)
+                    else ("tok", n.type, text))
         else:
             nid += 1
             done[nid] = []
@@ -106431,29 +106571,22 @@ def _redrive_licensed_test_files(repo: str | Path, pre_sha: str,
                   and _redrive_exists_at(repo, post_sha, f))
 
 
-def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
-                                  post_sha: str, notes: Iterable[dict]
-                                  ) -> list[str]:
-    """The files a group may change because a process item's located note,
-    or a solution defect whose run-test lines the intent resolver decided
-    must change (`run_test`, `change_to_agree`; #1108), it was handed cites
-    lines in them, sorted — read only by the run-added test rule, so only a
-    test file's entry matters (DESIGN §8 *No re-drive round changes a test
-    the run added*, *Delivery re-drive* rule 2, *A defect located in a test
-    the run wrote is a question about that test*): a judgment named those
-    lines as the code at fault. A cited path counts
-    when it is still present at `post_sha` and every hunk of
-    `pre_sha`..`post_sha` in it (`git diff -U0`, old-side line numbers, read
-    at `pre_sha`) lies inside one cited range — a changed line within it, an
-    insertion next to or within it. The licence is the cited lines only, so
-    the round can rewrite nothing the verdict did not name. Paths and line
-    numbers only, every language."""
+def _redrive_located_ranges(notes: Iterable[dict]
+                            ) -> dict[str, list[tuple[int, int]]]:
+    """The cited line ranges, by `os.path.normpath` path, of every process
+    item's located note in `notes` (its every `locations` entry: the
+    group's own share, uncapped) and every solution defect whose run-test
+    lines the intent resolver decided must change (`run_test`,
+    `change_to_agree`; #1108) — what the located licence covers (DESIGN §8
+    *No re-drive round changes a test the run added*). An entry needs an
+    int `start_line` >= 1; an `end_line` below it, or absent, reads as
+    `start_line`."""
     ranges: dict[str, list[tuple[int, int]]] = {}
     for n in notes:
         if not isinstance(n, dict):
             continue
         if n.get("kind") == "unmet_item" and n.get("process"):
-            cited = (n.get("locations") or [])[:_REDRIVE_LOCATIONS_MAX]
+            cited = n.get("locations") or []
         elif (n.get("kind") == "solution_defect"
               and isinstance(n.get("run_test"), dict)
               and n["run_test"].get("decision") == "change_to_agree"):
@@ -106473,8 +106606,88 @@ def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
                 e_ = s_
             ranges.setdefault(os.path.normpath(str(x["path"])),
                               []).append((s_, e_))
-    out: list[str] = []
-    for path, rs in sorted(ranges.items()):
+    return ranges
+
+
+def _located_outside(path: str, before: bytes, after: bytes,
+                     hunks: list[tuple[int, int]],
+                     rs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The spans of `before`'s lines (1-based, inclusive) where the change
+    to `after` lies outside every cited range of `rs`, in order, overlapping
+    and adjacent spans merged. Read on
+    the tokens (`_layout_leaves`) when both blobs parse: a deleted or
+    replaced run of tokens lies inside a range holding its first token's
+    first line and its last token's last line; an inserted run, inside one
+    holding the token before it or the token after it. Layout is no token,
+    so a re-wrap moves nothing. When either blob does not parse, read on
+    `hunks` (`(a, k)`: `git diff -U0`'s old start and length): a changed
+    line run inside one range, an insertion after old line `a` with
+    `s - 1 <= a <= e`. The token reading never licenses less than the line
+    reading: a token run is also inside when at least one hunk meets its
+    lines and every hunk that does is inside (a token spanning several
+    lines, changed only on its cited one)."""
+    def inside(lo: int, hi: int) -> bool:
+        return any(s <= lo and hi <= e for s, e in rs)
+
+    def hunk_inside(a: int, k: int) -> bool:
+        return (inside(a, a + k - 1) if k
+                else any(s - 1 <= a <= e for s, e in rs))
+
+    def hunks_inside(lo: int, hi: int) -> bool:
+        meet = [(a, k) for a, k in hunks
+                if (a <= hi and a + k - 1 >= lo if k else lo - 1 <= a <= hi)]
+        return bool(meet) and all(hunk_inside(a, k) for a, k in meet)
+
+    def merged(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        out_: list[tuple[int, int]] = []
+        for lo, hi in sorted(spans):
+            if out_ and lo <= out_[-1][1] + 1:
+                out_[-1] = (out_[-1][0], max(hi, out_[-1][1]))
+            else:
+                out_.append((lo, hi))
+        return out_
+
+    a_ = _layout_leaves(path, before)
+    b_ = _layout_leaves(path, after) if a_ is not None else None
+    out: list[tuple[int, int]] = []
+    if a_ is None or b_ is None:
+        for a, k in hunks:
+            if not hunk_inside(a, k):
+                out.append((a, a + k - 1) if k else (max(a, 1), max(a, 1)))
+        return merged(out)
+    ops = difflib.SequenceMatcher(
+        None, [x[:2] for x in a_], [x[:2] for x in b_],
+        autojunk=False).get_opcodes()
+    for op, i1, i2, _j1, _j2 in ops:
+        if op == "equal":
+            continue
+        if i2 > i1:
+            lo, hi = a_[i1][2], a_[i2 - 1][3]
+            if not inside(lo, hi) and not hunks_inside(lo, hi):
+                out.append((lo, hi))
+            continue
+        near = [a_[i][2 if i == i1 else 3] for i in (i1 - 1, i1)
+                if 0 <= i < len(a_)]
+        if not any(inside(x, x) for x in near) and not (
+                near and hunks_inside(min(near), max(near))):
+            at = near[0] if near else 1
+            out.append((at, at))
+    return merged(out)
+
+
+def _redrive_located_test_spans(repo: str | Path, pre_sha: str,
+                                post_sha: str, notes: Iterable[dict]
+                                ) -> dict[str, list[tuple[int, int]]]:
+    """Per file a handed note cites lines in (`_redrive_located_ranges`)
+    that `pre_sha`..`post_sha` changed and left in place, the spans of
+    `pre_sha`'s lines where the change lies outside every cited range
+    (`_located_outside`); `[]` when it lies wholly inside (DESIGN §8 *No
+    re-drive round changes a test the run added*, *A breach the group's own
+    commit made is decided, and given back, at once*; #685, #1409). A file
+    deleted at `post_sha`, or unchanged, is absent. Paths, blobs and line
+    numbers only, every language."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    for path, rs in sorted(_redrive_located_ranges(notes).items()):
         if not _redrive_exists_at(repo, post_sha, path):
             continue
         hunks = [(int(m.group(1)), 1 if m.group(2) is None
@@ -106483,12 +106696,32 @@ def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
                      repo, "--literal-pathspecs", "diff", "-U0",
                      "--no-renames", "--no-ext-diff", "--no-color", pre_sha,
                      post_sha, "--", path))]
-        if hunks and all(
-                any((s <= a and a + k - 1 <= e) if k
-                    else s - 1 <= a <= e for s, e in rs)
-                for a, k in hunks):
-            out.append(path)
+        if not hunks:
+            continue
+        out[path] = _located_outside(
+            path, _git_blob_bytes(repo, pre_sha, path) or b"",
+            _git_blob_bytes(repo, post_sha, path) or b"", hunks, rs)
     return out
+
+
+def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
+                                  post_sha: str, notes: Iterable[dict]
+                                  ) -> list[str]:
+    """The files a group may change because a process item's located note,
+    or a solution defect whose run-test lines the intent resolver decided
+    must change (`run_test`, `change_to_agree`; #1108), it was handed cites
+    lines in them, sorted — read only by the run-added test rule, so only a
+    test file's entry matters (DESIGN §8 *No re-drive round changes a test
+    the run added*, *Delivery re-drive* rule 2, *A defect located in a test
+    the run wrote is a question about that test*): a judgment named those
+    lines as the code at fault. A cited path counts when the change left it
+    in place and lies wholly inside its cited lines
+    (`_redrive_located_test_spans` gives it no span): every token changed on
+    a cited line, layout anywhere. The licence is the cited lines only, so
+    the round can rewrite nothing the verdict did not name. Paths, blobs and
+    line numbers only, every language."""
+    return sorted(p for p, out in _redrive_located_test_spans(
+        repo, pre_sha, post_sha, notes).items() if not out)
 
 
 def _redrive_ci_test_licence(repo: str | Path, pre_sha: str, post_sha: str,
@@ -106690,7 +106923,21 @@ def _redrive_commit_breaches_at(repo: str | Path, base: str, staging: Path,
         "committed_staged": _redrive_committed_staged(
             staging, pre_sha, post_sha, staged, prints),
     }
-    return {k: found[k] for k in COMMIT_DECIDED_FIELDS if found[k]}
+    out = {k: found[k] for k in COMMIT_DECIDED_FIELDS if found[k]}
+    breached = {str(e).removesuffix(_ADDED_TEST_WORDS)
+                for e in out.get("added_test_breach") or []}
+    if breached:
+        # A breached file a handed note cites lines in: the re-ask names
+        # what lies outside them and keeps the rest (#1409).
+        ranges = _redrive_located_ranges(notes)
+        spans = {p: {"cited": [list(r) for r in sorted(ranges[p])],
+                     "outside": [list(r) for r in o]}
+                 for p, o in _redrive_located_test_spans(
+                     repo, pre_sha, post_sha, notes).items()
+                 if o and p in breached}
+        if spans:
+            out["located_spans"] = spans
+    return out
 
 
 # DESIGN §8 *A breach the group's own commit made is decided, and given back,
@@ -106709,6 +106956,14 @@ TEST_FILE_BREACH_PART = (
     "Put each file back exactly as it was at the commit this round started "
     "from ({base}), for example with `git checkout {base} -- <file>`, and "
     "put any new test case in a new test file.\n")
+LOCATED_TEST_BREACH_PART = (
+    "In test file(s) this run added, it changed lines outside those your "
+    "note's `locations` cite, which no re-drive round may change:\n"
+    "{files}\n"
+    "Keep your change to the cited lines. Put back exactly as they were at "
+    "the commit this round started from ({base}) only the lines named "
+    "outside them (line numbers as at {base}; read them with `git show "
+    "{base}:<file>`); a re-wrap a formatter makes is layout and may stay.\n")
 EVIDENCE_LEAK_PART = (
     "Its commits hold the source or path of a held-out test or falsifier "
     "probe you were shown, which never enters the repository's history:\n"
@@ -106746,17 +107001,31 @@ def _escalation_gate_rows(gate: dict) -> list[str]:
 
 def _commit_breach_parts(breaches: dict, pre_sha: str) -> str:
     """The parts of `COMMIT_BREACH_REASK_NOTE` for what `breaches`
-    (`_commit_breaches_of_head`) holds: the test files (a run-added one by
-    its path, a closure entry not already named in its words), then the
+    (`_commit_breaches_of_head`) holds: a run-added test file a handed note
+    cites lines in (`located_spans`) with the lines outside them to put back
+    and the cited ones to keep (#1409), then the other test files (a
+    run-added one by its path, a closure entry not already named in its
+    words), then the
     shown source in history, then the escalation gate's findings
     (`_escalation_gate_rows`). Empty when nothing there is the worker's to
     undo."""
     base = str(pre_sha)[:12]
+    located = breaches.get("located_spans") or {}
+
+    def lines(rs: list) -> str:
+        return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in rs)
+
     added = [str(e) for e in breaches.get("added_test_breach") or []]
-    rows = [f"  - `{e.removesuffix(_ADDED_TEST_WORDS)}`" for e in added]
+    rows = [f"  - `{e.removesuffix(_ADDED_TEST_WORDS)}`" for e in added
+            if e.removesuffix(_ADDED_TEST_WORDS) not in located]
     rows += [f"  - {e}" for e in breaches.get("test_closure_breach") or []
              if str(e) not in added]
     parts = ""
+    if located:
+        parts += LOCATED_TEST_BREACH_PART.format(base=base, files="\n".join(
+            f"  - `{p}`: put back line(s) {lines(v['outside'])}; keep the "
+            f"cited line(s) {lines(v['cited'])}"
+            for p, v in sorted(located.items())))
     if rows:
         parts += TEST_FILE_BREACH_PART.format(base=base,
                                               files="\n".join(rows))
@@ -107178,8 +107447,9 @@ async def _commit_breach_gate(st: "State", tree: Path, pre_sha: str,
         if not breaches or not _commit_breach_parts(breaches, pre_sha):
             break
         asked.append({"post_sha": head, "breaches": breaches})
+        kinds = ", ".join(k for k in breaches if k != "located_spans")
         log(f"  {label}: its commit holds a breach no later stage can "
-            f"license ({', '.join(breaches)}) — re-asking its worker to undo "
+            f"license ({kinds}) — re-asking its worker to undo "
             f"it ({len(asked)}/{cap})")
         try:
             await reask(_commit_breach_reask_note(breaches, pre_sha),
@@ -110561,7 +110831,8 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                    for x in (n.get("locations") or [])
                    if isinstance(x, dict) and x.get("path")]
             if ls_:
-                e_["locations"] = ls_[:_REDRIVE_LOCATIONS_MAX]
+                # Every one: the located licence covers exactly these.
+                e_["locations"] = ls_
             pf = n.get("previous_fix")
             if isinstance(pf, dict):
                 # The round's whole change: the change that made the probe
@@ -111070,7 +111341,10 @@ def _redrive_note(notes: list[dict], *, rnd: int,
         "test file this run added: a round that does is rolled back"
         + ("; but where a kind=unmet_item entry's `locations` cite lines of "
            "such a file, those lines are the code at fault: change them, "
-           "and nothing else in that file"
+           "and nothing else in that file. Its `locations` are your share "
+           "of the item: lines its `evidence` describes that they do not "
+           "cite, in that file or another, are another worker's, and a "
+           "round that changes them is rolled back"
            if any(n["kind"] == "unmet_item" and n.get("process")
                   and n.get("locations") for n in notes) else "")
         + ("; but where a kind=solution_defect entry's `run_test` is "
@@ -114400,6 +114674,7 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
               if ge.get("no_change") else None)
     if not failed:
         _redrive_record_turn(ge, live)
+        await _redrive_record_located_handed(st, rec, ge, live, pre_sha)
     _charge_redrive_time(st, _worker_seconds() - w0)
     await _settle_redrive_group(
         st, rec, staging, rnd, gi, _redrive_group_items(
@@ -114754,8 +115029,9 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
     elif breaches:
         ge.update(breaches)
         early = (_redrive_rollback_reason(ge), _redrive_rollback_causes(ge))
+        kinds = ", ".join(k for k in breaches if k != "located_spans")
         log(f"  delivery re-drive r{rnd} g{gi}: its commit still holds a "
-            f"decided breach ({', '.join(breaches)}) — rolled back before "
+            f"decided breach ({kinds}) — rolled back before "
             "any measurement")
     if early:
         ge["rollback_reason"] = early[0]
@@ -114772,6 +115048,9 @@ async def _redrive_after_drive(leerie_dir: Path, st: "State", caps: dict,
             causes=tuple(early[1]), where="re-drive rollback",
             branch=_compute_run_branch(st.run_id))
         ge["rolled_back"] = True
+        # A change past the located licence after its re-ask is an attempt
+        # under it (#1409).
+        await _redrive_record_located_handed(st, rec, ge, live, pre_sha)
         _redrive_base_form_settled(rec, drive["bf_live"], ge)
         _redrive_keep_both_settled(rec, drive["kb_live"], ge)
         # Rolled back before any measurement, it still leaves a tree: a
@@ -115385,6 +115664,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("set_objections", [])
     rec.setdefault("ci_handed", {})
     rec.setdefault("ci_unclosable", {})
+    rec.setdefault("located_handed", [])
+    rec.setdefault("item_unclosable", {})
     # A contest an earlier pass or session recorded is decided again over
     # what the run has settled since (DESIGN §8 *A case the task requires
     # to change conflicts with no item*).
@@ -116250,6 +116531,43 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     log(f"  delivery re-drive r{rnd} g{gi}: "
                         f"{', '.join(closed)} closed by an earlier group's "
                         "turn, or no longer read open — not handed on")
+                # An item located only in tests the run added, the same
+                # unchanged lines already attempted under the licence: no
+                # change a group may keep can do more, so it is recorded once
+                # and handed to no one (DESIGN §8 *A red check no kept change
+                # can close is handed once, then settled*, #1409).
+                items_settled: list[int] = []
+                for n in [n for n in live if n["kind"] == "unmet_item"
+                          and n.get("process") and n.get("locations")]:
+                    units = await _off_loop(_redrive_located_units,
+                                            staging, at, n)
+                    files = await _off_loop(
+                        _redrive_unclosable_files, staging,
+                        str(_diff_base(st)), at, units,
+                        rec["located_handed"],
+                        resolve_test_file_globs(st.repo_root))
+                    if not files:
+                        continue
+                    i_ = n["item_index"]
+                    items_settled.append(i_)
+                    if (rec["item_unclosable"].get(str(i_)) or {}).get(
+                            "locations") == list(n["locations"]):
+                        continue
+                    rec["item_unclosable"][str(i_)] = {
+                        "reason": ITEM_UNCLOSABLE_REASON,
+                        "locations": list(n["locations"]), "files": files,
+                        "round": rnd, "group": gi, "sha": at}
+                    log(f"  delivery re-drive r{rnd} g{gi}: item {i_} is "
+                        "unmet only at lines of test file(s) this run added "
+                        f"({', '.join(files)}) a round already attempted "
+                        "under the located licence, unchanged — no change a "
+                        "round may keep can do more: settled, handed to no "
+                        f"later group ({ITEM_UNCLOSABLE_REASON})")
+                if items_settled:
+                    ge["items_settled"] = sorted(items_settled)
+                    live = [n for n in live if not (
+                        n["kind"] == "unmet_item"
+                        and n["item_index"] in items_settled)]
                 for n in live:
                     if n["kind"] == "keep_both_case" and (
                             it := current.get(f"item-{n['item_index']}")):
