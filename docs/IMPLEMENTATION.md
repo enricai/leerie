@@ -8801,9 +8801,13 @@ been executed").** The floor above proves declaration only. At settle time,
 on every `complete` result whose subtask populates `runs_commands` — on a
 copy of the subtask without the entries the whole-suite deny refuses (the
 settle-time exemption, §9 table below): `executed` is the list of Bash
-commands the worker actually invoked, extracted from its per-worker JSONL
-log by `_executed_bash_commands(log_path)` (over `_iter_log_tool_use` —
-structured `tool_use` JSON, no prose). Matching is per shell segment
+commands the worker actually invoked, extracted from the per-worker JSONL
+logs of every session of that attempt — its sid and each clean-tree re-ask
+sid `_implementer_gate(status, sids)` appended through
+`_clean_tree_reasker(sids=)`, a list made afresh per attempt so an earlier
+attempt's re-ask log never counts — by `_executed_bash_commands(*log_paths)`
+(over `_iter_log_tool_use` — structured `tool_use` JSON, no prose; DESIGN
+§8 *A resumed worker is one worker*). Matching is per shell segment
 (`_BLT_SEG_RE` split + `_BLT_SEG_LEAD_RE` prefix strip — **no**
 cross-segment union, which would credit tokens scattered across unrelated
 commands), accepted in either direction: declared token set ⊆ segment's
@@ -14852,16 +14856,20 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   the item whole*) and the two Output lines naming `observed_deviation` and
   `untested_scope` (DESIGN §8 *What ships is what was measured*, item 8;
   `tests/test_falsifier_benched_prompt.py` pins all three, each exactly
-  once). `_falsifier_probe_activity(log_path, lane, repo_root)`
+  once). `_falsifier_probe_activity(cmds, lane, repo_root)`
   (its `files` are `_falsifier_created_tests(lane, globs)`, the set the
-  falsifier's shell may run, `_probe_run_granted`) runs after the sample's worker returns and before the next sample's
-  `_restore_tree` of that lane. `files` are the lane's own probes: its
+  falsifier's shell may run, `_probe_run_granted`) runs after each of the
+  sample's workers returns — its first and each re-ask — and before the next
+  sample's `_restore_tree` of that lane; `cmds` is
+  `_executed_bash_commands(*<the logs of the sample's sid and every re-ask
+  sid so far>)` (DESIGN §8 *A resumed worker is one worker*), and the
+  activity it returns is what the next `_falsifier_reask_reasons` call sees
+  and what `probe_activity` stores. `files` are the lane's own probes: its
   untracked, not-ignored paths (`_untracked_listing(lane)`, git addressed
   by `_tree_git_args`) that are test-shaped (`_is_test_file`) and a
   regular file reached without following a
   link (`_regular_file_beneath`); `created` is `bool(files)`, whatever tool
-  wrote them. `ran` reads the Bash commands of the sample's registered
-  transcript (`_iter_log_tool_use(kinds=("Bash",))`) through
+  wrote them. `ran` reads those commands through
   `_falsifier_runs_probe(cmd, rel, lane)`: a shell segment
   (`_BLT_SEG_RE`, lead stripped by `_BLT_SEG_LEAD_RE`) whose runner is a
   BLT verb or one of `_FALSIFIER_RUNNER_VERBS` (derived: `frozenset(_RUNNER_REPORTS) | _RUNNER_LAUNCHERS`, the launchers `npx`, `npm`, `pnpm`, `yarn`, `bun`, `bunx`, `bundle` — never a copied runner name) — as its first token, or
@@ -14889,8 +14897,7 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   `resume_session` adds `--resume <id>`). The sample record keeps
   `reasked` (any re-ask), `reask_reasons` (one list of reasons per
   re-ask, in order) and the last answer's `observed_deviation` and
-  `untested_scope`; the browser-suite command scan reads the logs of the
-  sample's sid and every re-ask sid.
+  `untested_scope`; the browser-suite command scan reads the same `cmds`.
 - **Reading** (DESIGN §8 *A confirmed probe's reading is the task's to
   settle*, #699): `_falsifier_user_prompt(..., others=)` lists, after THE
   ITEM TO CHECK, every other item of `normalized` as `{item_index, item,
@@ -15849,9 +15856,9 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   probed with a file for the suite, run on its own with the command above;
   the held-out files and a reviewer's parts say where to look, not how to
   observe — after the reviewer's parts (no suite: unchanged); a sample whose
-  logged Bash commands (its session and its re-ask) ran its `probe_path`
-  through the suite's runner (`_browser_suite_ran_probe(cmds, rel, tree,
-  suite)`: a segment, package-script calls resolved, holding the runner
+  logged Bash commands (every session of it, the `cmds` its probe activity
+  reads) ran its `probe_path` through the suite's runner
+  (`_browser_suite_ran_probe(cmds, rel, tree, suite)`: a segment, package-script calls resolved, holding the runner
   prefix and naming the probe, its basename or a directory above it) is
   recorded `via_browser_suite: true` and gated with
   `_falsifier_gates(…, suite=suite)`, which renders

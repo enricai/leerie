@@ -18351,6 +18351,26 @@ is never resumed by this leerie (§6 *A run directory is continued only by
 a leerie of its layout*), so a missing registry line always means "not a
 transcript", never "written before records existed".
 
+**A resumed worker is one worker: what it ran is every session of it.**
+A re-ask resumes the same worker's CLI session under a sid of its own
+(`<sid>-reask`, `<sid>-clean1`, …), so its tool calls land in a
+transcript of their own. Any fact leerie records about what that worker
+did — the commands it ran, a probe it left and ran — is read over the
+transcripts of every session of it, its first and each re-ask, and over
+its tree as its latest answer left it, and is read again after each
+answer; a decision taken after a re-ask (whether to ask again, whether a
+declared command ran) and the record it stores describe the answer kept,
+never the first. Measured (#1392): a falsifier sample's probe activity
+was read once, from its first transcript, before its re-asks; in 12 of
+77 re-asked samples across nine recorded runs, the re-ask ran the probe
+its answer names, and each was stored as having run none. The
+settle-time declared-command check (*A declared command must also have
+been executed*) read the implementer's first transcript only, after the
+clean-tree gate may have resumed it under a re-ask sid, so a declared
+command that resumed session ran would have read as unrun. The browser
+suite's scan of a sample's commands already read every session, by a loop
+of its own; one reader of a worker's sessions now serves all three.
+
 That rule leaves an item whose only evidence is a command the
 orchestrator never runs itself — the audit's repro, `npm run e2e`,
 `make docs` — with no measurement of the committed tree: the judge cites
@@ -18990,8 +19010,12 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   and not ignored when the worker returns (leerie's own listing of
   the checkout, before the next sample's restore), whatever wrote it; it
   ran when one of the commands the sample executed (the Bash
-  calls of its registered transcript) invokes a test runner on that
-  file or on a directory holding it. A runner invoked on neither — the
+  calls of its registered transcripts) invokes a test runner on that
+  file or on a directory holding it. Both halves are read again after
+  each of the sample's answers, over the checkout as it then stands and
+  the commands of every session of the sample (*A resumed worker is one
+  worker*), so whether to ask again and the activity stored are of the
+  answer kept, never the first. A runner invoked on neither — the
   whole suite, another path — does not count: a missed re-ask could
   lose a demonstration, an extra one costs one worker. (Review round 24
   M1: reading `created` from `Write`/`Edit` calls classed all 15 of 15

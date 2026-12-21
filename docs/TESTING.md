@@ -2436,7 +2436,18 @@ completes with exactly one implementer spawn; undeclared → untouched
 test_phase_finalize_surfaces_declared_unrun_warnings`). The N21 guard
 itself (`tests/test_settle_subtask_completeness_gate.py`) asserts the
 remedy shape at EVERY `[sid] = "blocked"` occurrence, not just the
-first.
+first. A resumed worker is one worker (DESIGN §8, #1392):
+`test_commands_of_every_session_in_the_order_they_ran` pins
+`_executed_bash_commands` over several logs (a missing one skipped), and
+`test_a_declared_command_run_in_the_clean_tree_reask_counts` drives the
+real `_clean_tree_reasker` from `_settle_subtask` (`_run_implementer`,
+`claude_p` and `_clean_tree_gate` stubbed — the gate re-asks once through
+the real reasker — plus `_verification_only_harness`'s settle stubs): the
+build declared and run only in the
+`<sid>-clean1` session settles `complete` with one implementer spawn.
+Both fail on `origin/main` (a re-drive; the one-log signature); the
+settle check reading only the first session fails the second, and the
+reader limited to its first log fails both.
 
 `tests/test_probe_typed_reason.py` covers the typed not-satisfied probe
 verdict (DESIGN §8 *A "not satisfied" verdict carries a typed reason* —
@@ -9678,7 +9689,16 @@ pytest and vitest commands and edge shapes; the session id read from the
 log, and `claude_p` adding the resume flag. Through the real
 `_run_delivery_detection` (`TestRunDeliveryDetection`),
 `test_a_previous_samples_probe_is_not_the_next_samples` shows a previous
-sample's probe never counts for the next.
+sample's probe never counts for the next. A sample's activity is read
+again after each answer, over every session of it (DESIGN §8 *A resumed
+worker is one worker*, #1392):
+`test_a_reask_that_writes_and_runs_its_probe_is_recorded_probing` (first
+answer no probe, re-ask writes and runs one → stored `{created: true,
+ran: true, files: [probe]}`; red on `origin/main` and with the activity
+read once before the loop) and
+`test_a_probe_the_first_session_ran_stays_run_after_a_reask` (a conceded
+re-ask that runs nothing keeps `ran: true` and is never asked `no_probe`;
+red when only the latest session's commands are read).
 
 `tests/test_falsifier_concession_reask.py` (6 tests; DESIGN §8 *One
 re-ask*, #660), through the real `_run_delivery_detection`: a sample that
