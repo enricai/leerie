@@ -2695,14 +2695,13 @@ structural check. Prompt prose itself is unasserted — only a live LLM run
 can verify the probe follows the amended instruction (prompts are
 advisory, code enforces).
 
-### Wiring-gate severity and test-ownership advisories
+### Wiring-gate severity advisories
 
 enforcer; the warn only reduces how often a plan reaches it broken. A
-companion `TEST_OWNERSHIP_RISK` advisory in `check_classifier_output`
-flags when `testing` is selected alongside `bug-fixing`/
-`feature-implementation`/`refactoring` in the same category set — a real
-prior incident where one category set produced both the code change and
-its own test assertions with no ownership split.
+code category selected alongside `testing` is no classifier finding: where
+the two planners plan the same work, the overlap judge folds it
+(`tests/test_overlap_same_work.py`, DESIGN §5 *Cross-domain surface
+overlap*).
 `tests/test_phase_wiring_gate.py::test_die_message_does_not_recommend_skip_overlap_judge`
 pins the corrected `phase_wiring_gate` die() message: it no longer
 recommends `--skip-overlap-judge` (that flag skips the earlier, distinct
@@ -5329,7 +5328,7 @@ collision's artifact against the plan's `files_likely_touched` as well as
 the working tree — two planners that both *create* the same file is the
 judge's canonical collision, so a tree-only existence test rejects the
 primary case — via a shared `_normalize_artifact_path` that
-`NO_FILE_OVERLAP` also uses (both sides are planner-authored strings, so
+`UNGROUNDED_COLLISION` also uses (both sides are planner-authored strings, so
 `./x` and `x` must not read as disjoint; no case folding, since container
 checkouts are case-sensitive).
 

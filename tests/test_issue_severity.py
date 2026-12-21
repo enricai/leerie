@@ -40,7 +40,7 @@ def _run(coro):
 
 @pytest.mark.parametrize("label", sorted([
     "INTRA_DOMAIN_OVERLAP", "PHANTOM_PATH", "OVERSIZED",
-    "MANY_CATEGORIES", "SAME_WORK_RISK", "TEST_OWNERSHIP_RISK",
+    "MANY_CATEGORIES", "SAME_WORK_RISK",
 ]))
 def test_advisory_labels_are_advisory(leerie, label):
     assert leerie._issue_is_advisory(f"{label}: something — detail") is True

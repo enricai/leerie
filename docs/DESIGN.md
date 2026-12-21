@@ -946,13 +946,44 @@ that closed it named.
 ### Cross-domain surface overlap
 
 The reconciler bridges *vocabulary* drift. A second class it does not
-address: two planners independently proposing subtasks that produce **the
-same exported artifact** with **incompatible APIs**. Because each planner
-can legitimately declare its own `provides` tag for the artifact
+address: two planners, each blind to the other, planning **the same work**.
+The same work is any of three things:
+
+- **The same exported artifact.** Both subtasks create or rewrite it, with
+  compatible or incompatible APIs.
+- **The same behaviour asserted.** Both test the same behaviour of the same
+  code. A code planner plans its fix's tests, and the testing planner plans
+  tests of that behaviour, often in a new file of its own.
+- **The same commands run.** Both run the same validation pass.
+
+Each planner can declare its own `provides` tag for the work
 (`widget-frame-component` and `widget-frame-adopted` for the same
-`WidgetFrame` extraction), this class slips past every check between
-planning and integration, surfacing as an integrator merge-conflict
-mid-run with worker budget already spent.
+`WidgetFrame` extraction), and when the file does not exist yet, it invents
+its own path. So this class slips past every check that keys on a surface:
+a shared path, a shared tag, a shared name. An incompatible pair surfaces
+as an integrator merge conflict mid-run, after the worker budget is spent.
+A compatible pair is paid for twice and ships twice. One run (0.113.401)
+shipped two new test files that repeated cases its code planner had added
+to the existing files. The PR review called one "extra, not needed for the
+task", and a style item read unmet only on lines of those duplicates left
+the run unconverged. The recorded judge verdict was `collisions: []`, on
+the grounds that the pairs "target different test file paths and export no
+artifacts, so there is no incompatible exported API".
+
+**Whether two subtasks collide is whether they deliver the same work, in
+whatever files.** Compatibility decides only the *resolution*. Compatible
+same work is a `drop_*` when one subtask already covers the other, or a
+`merge` when each adds something. Incompatible designs of one artifact are
+`unresolvable`. Re-running the judge on that run's saved plan with this
+charter folded all four pairs (three test pairs and the validation pair)
+in 5 of 5 samples. One sample each on 12 other local multi-planner plans
+found same-work pairs that the recorded verdict had left alone in 11 of
+them. These were the same assertions, the same documentation row, or the
+same decision site, most of them in one file. Wherever a code subtask
+was kept over a testing subtask, the kept subtask's own intent planned
+the same tests. Of the 10 local plans pairing a code category with
+`testing`, 9 held a code/testing same-work pair, and in 4 the pair was in
+different files.
 
 **A re-plan invalidates every phase that already ran.** The planning
 pipeline is `reconcile → overlap-judge → adherence-gate → coverage-gate`;
@@ -1018,6 +1049,49 @@ rejection of an otherwise-sound analysis. Absence was already the
 designed-for case, so requiring the field only turned a graceful skip
 into a discarded plan.
 
+**A collision is grounded in a file both subtasks name, or in their own
+words.** A pair that names one common file is grounded by it. Any other
+pair carries `same_work`: a quote from each subtask's own title, intent or
+scope note that names the shared work. Code checks each quote is verbatim
+(whitespace aside, at least `_AUDIT_QUOTE_MIN` characters) in that
+subtask's text, by containment, and reads nothing else of it
+(*Language-to-JSON*). A collision with neither is `UNGROUNDED_COLLISION`,
+fed back to the judge.
+
+This one rule replaces three surface proxies of the same grounding:
+
+- the old `NO_FILE_OVERLAP`, which rejected any pair sharing no file and
+  so pushed the judge to withdraw exactly the duplicates above;
+- its later exemption for a shared `provides` tag (run `3e65e793`, below);
+- its silent exemption for a subtask naming no files at all, the shape of
+  every validation subtask.
+
+Replayed over the 47 collisions recorded across 5 of the 15 local
+multi-planner plans, all are still grounded (each shares a file), so no
+recorded verdict changes. On the probes above, every quote was verbatim.
+
+**A drop never leaves a required item unclaimed** (§5 *Required items are
+claimed too*). A merge keeps both subtasks' item claims. A drop moves the
+dropped subtask's `process` claims (constraints on the work, which the kept
+subtask now does) to its survivors, but never a `deliverable` claim: the
+kept subtask does not deliver an item just because it inherits a claim.
+
+A drop is refused (`_drops_uncovering_items`) when, after it, an item the
+plan claimed is claimed by no subtask, or an item some subtask delivered is
+delivered by none. An item left with only `process` claims is still counted
+as claimed, but the delivery re-drive no longer routes it to anyone, so that
+counts as lost too. The judge sees the refusal as
+`DROP_UNCOVERS_ITEM` and may pick the other side or `merge`. Every
+collision dropping that subtask is also removed before the apply step
+(`refused_uncovers_item` in `plan_overlap_applied`), so an exhausted retry
+loop cannot apply it. Both subtasks stay. The work is done twice, but no
+item is waived. The judge sees each subtask's `item_claims` so it can keep
+the side that claims them.
+
+Before this rule, a drop discarded every item claim of the subtask it
+dropped. In the recorded plans one drop lost a process claim that way; no
+recorded drop, and no probed one, uncovered an item.
+
 The judge is biased toward escalation: before emitting `merge` it must
 verify the two intents are compositionally consistent and write a
 concrete `merge_feasibility` statement the orchestrator carries forward
@@ -1057,9 +1131,9 @@ residue is test- and changelog-shaped. In the 0.28.0 corpus, run
 test filenames; the overlap judge saw the shared tag, and its own recorded
 reasoning says it was *"withdrawing these per the NO_FILE_OVERLAP
 signal."* All three were implemented, and the next run deleted one as
-vacuous and folded another. So `NO_FILE_OVERLAP` (the judge-side check)
-now **exempts pairs that share a `provides` tag**: the tag is its own
-grounding.
+vacuous and folded another. `NO_FILE_OVERLAP` then exempted a pair sharing
+a `provides` tag. That exemption is gone: the same-work grounding above
+(`same_work` quotes) covers this shape and the tagless one alike.
 
 Path comparison is component-wise (`_paths_designate_same_file`), not
 literal string equality, so a repo-root prefix on one side does not read
@@ -24973,16 +25047,17 @@ cycle while letting a proper subset keep retrying, bounded as always by
 `max_rounds`.
 
 The same incident surfaced a compounding defect: `check_classifier_output`'s
-`SAME_WORK_RISK`/`TEST_OWNERSHIP_RISK` advisories fire unconditionally inside
+`SAME_WORK_RISK` advisory (then with a test-ownership sibling, since deleted)
+fired unconditionally inside
 `phase_classify`'s own inner retry loop and could strip a category the
 independent `classification_judge` had just confirmed required, since
 `phase_classification_gate`'s re-classify re-invokes `phase_classify` from
 scratch with no memory of what the judge already vetted.
 `check_classifier_output` now accepts an accumulated `judge_confirmed` set
 (categories reviewed without a *concrete, evidenced* objection, or
-explicitly requested, across the gate call) and three of its advisories
-yield to it, under two rules: the same-work and test-ownership advisories
-flag a *pair*, so they suppress only when both categories are
+explicitly requested, across the gate call) and two of its advisories
+yield to it, under two rules: the same-work advisory
+flags a *pair*, so it suppresses only when both categories are
 judge-confirmed; the directory-signal advisory flags a *single* category, so
 it suppresses on that category alone. In each case the classifier's
 self-check yields to the independent judge instead of re-litigating every
@@ -25976,8 +26051,8 @@ mis-wirings:
   independent verifier.** This worker is already the independent adversarial
   check for cross-planner surface collisions — layering a second judge on top
   of a judge would be self-scoring one level removed. Its existing
-  deterministic validators — `PHANTOM_ARTIFACT`, `NO_FILE_OVERLAP`,
-  `DROP_BREAKS_GRAPH`, `DUPLICATE_PAIR` (`check_overlap_judge_output`, §5
+  deterministic validators — `PHANTOM_ARTIFACT`, `UNGROUNDED_COLLISION`,
+  `DROP_BREAKS_GRAPH`, `DROP_UNCOVERS_ITEM`, `DUPLICATE_PAIR` (`check_overlap_judge_output`, §5
   *Cross-domain surface overlap*), and `_validate_overlap_judge_output`'s
   `merge_feasibility`-presence backstop — already catch the concrete,
   checkable failure modes. What remains ungated by dropping the self-score is

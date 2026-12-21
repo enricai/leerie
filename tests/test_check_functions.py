@@ -296,49 +296,22 @@ class TestCheckClassifierOutput:
         issues = leerie.check_classifier_output(result, tmp_path)
         assert not any("SAME_WORK_RISK" in i for i in issues)
 
-    # TEST_OWNERSHIP_RISK: a code category + testing can collide on test-file
-    # ownership (the barnacle fake-timer incident). Distinct label from
-    # SAME_WORK_RISK (those are same-intent overlaps); bug+testing correctly
-    # produces NO SAME_WORK_RISK (test above) but DOES produce this advisory.
-    def test_test_ownership_risk_bug_and_testing(self, leerie, tmp_path):
-        result = {"categories": ["bug-fixing", "testing"], "questions": []}
-        issues = leerie.check_classifier_output(result, tmp_path)
-        assert any("TEST_OWNERSHIP_RISK" in i for i in issues)
-        # And it is NOT mislabeled as a same-intent overlap.
-        assert not any("SAME_WORK_RISK" in i for i in issues)
-
-    def test_test_ownership_risk_feature_and_testing(self, leerie, tmp_path):
-        result = {"categories": ["feature-implementation", "testing"],
-                  "questions": []}
-        issues = leerie.check_classifier_output(result, tmp_path)
-        assert any("TEST_OWNERSHIP_RISK" in i for i in issues)
-
-    def test_test_ownership_risk_refactoring_and_testing(self, leerie, tmp_path):
-        result = {"categories": ["refactoring", "testing"], "questions": []}
-        issues = leerie.check_classifier_output(result, tmp_path)
-        assert any("TEST_OWNERSHIP_RISK" in i for i in issues)
-
-    def test_no_test_ownership_risk_without_testing(self, leerie, tmp_path):
-        result = {"categories": ["bug-fixing", "feature-implementation"],
-                  "questions": []}
-        issues = leerie.check_classifier_output(result, tmp_path)
-        assert not any("TEST_OWNERSHIP_RISK" in i for i in issues)
-
-    def test_no_test_ownership_risk_testing_alone(self, leerie, tmp_path):
-        result = {"categories": ["testing"], "questions": []}
-        issues = leerie.check_classifier_output(result, tmp_path)
-        assert not any("TEST_OWNERSHIP_RISK" in i for i in issues)
-
-    def test_no_test_ownership_risk_testing_and_docs(self, leerie, tmp_path):
-        # documentation is not a code category — no test-file ownership clash.
-        result = {"categories": ["documentation", "testing"], "questions": []}
-        issues = leerie.check_classifier_output(result, tmp_path)
-        assert not any("TEST_OWNERSHIP_RISK" in i for i in issues)
+    # A code category + testing is no classifier finding: the two planners
+    # deliver different work, and where they plan the same work the overlap
+    # judge folds it (DESIGN §5 *Cross-domain surface overlap*). The
+    # test-ownership advisory that nudged the classifier here is deleted.
+    @pytest.mark.parametrize("code_cat", ["bug-fixing",
+                                          "feature-implementation",
+                                          "refactoring"])
+    def test_code_category_and_testing_is_no_finding(self, leerie, tmp_path,
+                                                     code_cat):
+        result = {"categories": [code_cat, "testing"], "questions": []}
+        assert leerie.check_classifier_output(result, tmp_path) == []
 
     # --- judge_confirmed suppression (regression: barnacle classification-
     # gate exhaustion, 2026-07-31 — the independent classification_judge
-    # would confirm a category the classifier's own SAME_WORK_RISK/
-    # TEST_OWNERSHIP_RISK self-check kept stripping on the next re-classify
+    # would confirm a category the classifier's own SAME_WORK_RISK
+    # self-check kept stripping on the next re-classify
     # round, oscillating forever) ---------------------------------------- #
 
     def test_judge_confirmed_suppresses_same_work_risk(self, leerie, tmp_path):
@@ -348,13 +321,6 @@ class TestCheckClassifierOutput:
             result, tmp_path,
             judge_confirmed=frozenset({"bug-fixing", "feature-implementation"}))
         assert not any("SAME_WORK_RISK" in i for i in issues)
-
-    def test_judge_confirmed_suppresses_test_ownership_risk(self, leerie, tmp_path):
-        result = {"categories": ["bug-fixing", "testing"], "questions": []}
-        issues = leerie.check_classifier_output(
-            result, tmp_path,
-            judge_confirmed=frozenset({"bug-fixing", "testing"}))
-        assert not any("TEST_OWNERSHIP_RISK" in i for i in issues)
 
     def test_judge_confirmed_partial_pair_does_not_suppress(self, leerie, tmp_path):
         # Only ONE member of the pair is judge-confirmed — the advisory
@@ -771,14 +737,14 @@ class TestCheckOverlapJudgeOutput:
         assert leerie.check_overlap_judge_output(
             output, self._plans(), tmp_path) == []
 
-    def test_no_file_overlap(self, leerie, tmp_path):
+    def test_ungrounded_collision(self, leerie, tmp_path):
         output = {"collisions": [{
             "a_sid": "feat-001", "b_sid": "refactor-001",
             "artifact": "some thing", "resolution": "merge",
             "reason": "overlap"}]}
         issues = leerie.check_overlap_judge_output(
             output, self._plans(), tmp_path)
-        assert any("NO_FILE_OVERLAP" in i for i in issues)
+        assert any("UNGROUNDED_COLLISION" in i for i in issues)
 
     def test_drop_breaks_graph(self, leerie, tmp_path):
         plans = [{"subtasks": [
@@ -1020,7 +986,7 @@ class TestLowConfidenceGating:
         """DESIGN §8: the overlap judge's `judgment` self-score is NO LONGER
         a gating axis — this worker is already the independent adversarial
         check, so its own deterministic validators (PHANTOM_ARTIFACT,
-        NO_FILE_OVERLAP, DROP_BREAKS_GRAPH, DUPLICATE_PAIR) are
+        UNGROUNDED_COLLISION, DROP_BREAKS_GRAPH, DUPLICATE_PAIR) are
         authoritative. A low self-score with otherwise-clean output must
         NOT produce LOW_CONFIDENCE."""
         output = {"collisions": [],
