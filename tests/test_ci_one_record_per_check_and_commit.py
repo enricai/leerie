@@ -24,7 +24,8 @@ IDS = ("lint", "typecheck", "build")
 
 def _quoting(command: str) -> dict:
     """A required item whose whole content quotes `command` succeeding."""
-    return {"item": f"`{command}` succeeds", "passing_command": command}
+    return {"item": f"`{command}` succeeds",
+            "passing_command": [{"command": command}]}
 
 def _world(leerie, tmp_path, monkeypatch, *, red=(), checks=None):
     repo, head = _repo(tmp_path)
@@ -111,7 +112,7 @@ def test_an_items_run_of_a_checks_argv_is_that_checks_record(
         leerie, tmp_path, monkeypatch):
     w = _world(leerie, tmp_path, monkeypatch)
     v = _item(leerie, w, "ci build")
-    assert v["met"] is True and v["source"] == "run"
+    assert v["met"] is True and v["runs"][0]["source"] == "run"
     assert w["runs"] == [["ci", "build"]] and w["trees"] == ["item-commands"]
     got = w["st"].data["ci_parity"]["measured"][w["tree"]]["results"]
     assert set(got) == {"build"}
@@ -214,13 +215,13 @@ def test_an_item_naming_either_form_of_a_check_settles_on_that_form(
     plain, strict = "ci lint", "ci lint --strict"
     for met, command in ((True, plain), (False, strict)):
         v = _item(leerie, w, command)
-        assert (v["met"], v["source"]) == (met, "run")
+        assert (v["met"], v["runs"][0]["source"]) == (met, "run")
     assert w["runs"] == [["ci", "lint"], ["ci", "lint", "--strict"]]
     w["runs"].clear()
     w["st"].data.pop("passing_command_runs")
     for met, command in ((False, strict), (True, plain)):
         v = _item(leerie, w, command)
-        assert (v["met"], v["source"]) == (met, "ci_parity")
+        assert (v["met"], v["runs"][0]["source"]) == (met, "ci_parity")
     assert w["runs"] == []
 
 

@@ -194,12 +194,12 @@ def test_an_item_command_the_shell_reads_otherwise_is_not_a_checks_result(
             "literal": {"rc": 1, "passed": False, "timed_out": False}}}}}
     st.save()
     item = {"item": "`test -e src.p?` passes", "span": "S1",
-            "verifiability": "tree", "passing_command": "test -e src.p?"}
+            "verifiability": "tree",
+            "passing_command": [{"command": "test -e src.p?"}]}
     unmet, routing = _judge(leerie, st, repo, _items(item))
     assert 0 not in unmet, unmet
-    assert routing["commands"] == [{"item_index": 0,
-                                    "command": "test -e src.p?",
-                                    "met": True, "rc": 0, "source": "run"}]
+    assert routing["commands"] == [{"item_index": 0, "met": True, "runs": [
+        {"command": "test -e src.p?", "rc": 0, "source": "run"}]}]
     assert runs == [["bash", "-c", "test -e src.p?"]]
     assert [e["held"] for e in _LEASES] == [False] * len(_LEASES)
 

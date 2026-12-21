@@ -31,7 +31,7 @@ def _check_run(repo: SyntheticRepo, delivers: bool) -> dict:
     classified = script["classifier"][0]
     classified["required_items"] = [{
         "item": _CHECK_TASK, "span": "S1", "verifiability": "tree",
-        "passing_command": _CHECK_COMMAND}]
+        "passing_command": [{"command": _CHECK_COMMAND}]}]
     # The judge claims `met` whatever the implementer did, quoting the line
     # as it then stands, so nothing but the command contradicts it.
     judged = harness.judged(repo, True)

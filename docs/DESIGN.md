@@ -17007,10 +17007,10 @@ itself:
   task asks to address yields one item per row, typed by `table_row`
   (the row's first cell, copied). Each item is typed
   `verifiability: tree | external | execution` and, when its whole
-  content is that some paths must not change, `untouched_paths`; when
-  its whole content is that a command it names succeeds ("`<lint>`
-  passes", "the build succeeds with `<build>`"), `passing_command`, that
-  command copied from the item. An item
+  content is that some paths must not change, `untouched_paths` (the
+  commands an item whose whole content is their success needs are typed
+  later, on the tree a delivery read judges — §8 *The command an item
+  needs is the repository's, however the item names it*). An item
   or part decided by whether the repository's existing tests newly fail
   ("no regressions", "existing tests still pass", "don't break the X
   tests") is typed `execution` with `check: test_id_diff` — the whole
@@ -17253,12 +17253,32 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   tree (`_d1_untouched_verdict`): empty output is met, a listed file is
   unmet with that file as evidence; an unsafe path, an unknown own
   start or a git error sends the item to the judge. An item whose whole
-  content is that one of the repository's commands succeeds on the tree
-  (`passing_command`) is settled by that command's exit code on the
-  commit judged (`_passing_command_verdict`), never by the judge reading
-  a record of it: whether a command exits 0 is a mechanical fact, and a
-  read-only judge handed a record that does not happen to hold that
-  command calls the item unmet for want of a record. Measured (0.113.76):
+  content is that each of one or more of the repository's commands
+  succeeds on the tree (`passing_command`, a list) is settled by those
+  commands' exit codes on the commit judged (`_passing_command_verdict`),
+  never by the judge reading a record of them: whether a command exits 0
+  is a mechanical fact, and a read-only judge handed a record that does
+  not happen to hold that command calls the item unmet for want of a
+  record. One command is the list's shortest case, never a form of its
+  own: "typecheck, lint and build are clean" is as mechanical as "the
+  build succeeds". The item is met only when every command exits 0; the
+  first that exits non-zero makes it unmet, that command, its exit code
+  and its output's tail the evidence, and the rest are not run (the
+  verdict is decided); a command that gives no exit code, with none
+  failing, gives the item no verdict, and it is judged. Measured
+  (0.113.401): with room for one command only, the classifier gave
+  "typecheck, lint and build are clean" none, 2 of 2 samples ("no single
+  command decides it"), and the first delivery read, whose record cannot
+  yet hold the final pass, judged it unmet 3 of 3 samples on "the record
+  has no orchestrator entries and no … run", while a subtask's post
+  measurement had run the typecheck and lint commands green on that
+  commit and the final pass ran the build green there twelve seconds
+  later; with a
+  list, the classifier types the repository's three commands, 3 of 3
+  samples, each a merge check leerie's record of that commit holds green,
+  and gives every single-command, mixed and process item the answer it
+  gave before (15 of 15).
+  Measured (0.113.76):
   three items "`<lint-fix>` passes", "`<typecheck>` passes", "`<build>`
   passes" were unmet 3 of 3 samples on "the record has no … run" while
   every falsifier sample ran the command, got exit 0 and conceded, and CI
@@ -17268,14 +17288,16 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   item names it.** One worker types it, the verifiability classifier,
   reading the tree the delivery read judges (its working directory is
   that tree, and it types again when the commit read changes): on an item
-  it types `execution` whose whole content one command's success decides
-  there — a check passes, or a measurement meets the level the item
-  requires where the repository's own configuration, as it stands on
-  that tree, checks that level — the command, copied character for
-  character from the item's own words or from a file of the repository
-  that runs or documents it (a CI step, a README, a task-runner target as
-  the repository invokes it), and the directory it runs from. Code takes
-  it only when that whitespace-normalised string occurs in the item's
+  it types `execution` whose every part is one command's success there
+  — a check passes, or a measurement meets the level the item requires
+  where the repository's own configuration, as it stands on that tree,
+  checks that level — each command, copied character for character from
+  the item's own words or from a file of the repository that runs or
+  documents it (a CI step, a README, a task-runner target as the
+  repository invokes it), and the directory it runs from; an item that
+  also asks for anything else ("no regressions" among them, which no exit
+  code decides) gets none. Code takes each
+  only when that whitespace-normalised string occurs in the item's
   words or in a file of the commit it runs on (`_quote_in_tree`) — a
   check on a mechanical string, never on meaning; otherwise the run gives
   no verdict, recorded so that commit never checks it again, and the item
@@ -17324,7 +17346,7 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   recorded where the verdict is.** Whichever way code settles an item —
   a command's exit code, a path-unchanged diff — the settlement writes
   what settled it (its kind, met or not, the commit it was read on, and
-  its evidence: the command, its exit code and where that came from, or
+  its evidence: each command, its exit code and where that came from, or
   the paths, the base they were compared from and the files that
   changed) onto the record of the pass that read it, the item's row and
   a re-drive's re-read of it, exactly as a judge's samples or a
@@ -29212,8 +29234,8 @@ words and the environment
 it ran in. Both parts are part of the result's identity, so a run with
 another environment is another record. A shell string is its words only when
 it is exactly the shell-quoted join of those words (`_shell_words`), for an
-axis as for an item; an item's `passing_command` must also set no variable
-itself (`_shell_free_words`), since its record is keyed by its words alone,
+axis as for an item; each command of an item's `passing_command` must also set
+no variable itself (`_shell_free_words`), since its record is keyed by its words alone,
 while an axis's assignments are read against the check's environment above.
 Otherwise the shell gives it a meaning its words alone do not have, and it
 keeps its own memo. The same holds from the check's side: a check whose
@@ -35501,7 +35523,7 @@ use. Measured across the replayed-run corpus (`logs/ci-parity.log`, 21 runs on
 in a run, about 35, were reinstalls of the one path. So these four join the
 kept-tree mechanism as consumers, unchanged — the same
 `_reuse_or_rebuild_kept_tree` move. So does `item-commands`, where a required
-item's `passing_command` runs on the commit judged (*Code settles what code
+item's `passing_command` commands run on the commit judged (*Code settles what code
 can*): each pass that reads the item reads that commit, and a repair round's
 commit whose lockfiles are unchanged keeps its install. `ci-round`,
 `ci-round-pre` and `ci-final` sit at a commit that moves (each round's, each

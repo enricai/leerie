@@ -43,9 +43,9 @@ def _detect(leerie, tmp_path, monkeypatch, *, crash: bool):
     base = list(st.data["required_items"])
     st.data["required_items"] = base + [
         {"item": f"`{OK_CMD}` passes", "span": "S5",
-         "verifiability": "tree", "passing_command": OK_CMD},
+         "verifiability": "tree", "passing_command": [{"command": OK_CMD}]},
         {"item": f"`{BAD_CMD}` passes", "span": "S5",
-         "verifiability": "tree", "passing_command": BAD_CMD}]
+         "verifiability": "tree", "passing_command": [{"command": BAD_CMD}]}]
     st.save()
 
     async def fake_claude_p(**kw):
@@ -109,11 +109,11 @@ def test_a_code_settled_item_names_its_check_in_the_ledger_and_report(
     assert rows[i_ok]["verdict"] == "met"
     assert rows[i_ok]["code_settlement"] == {
         "settled_by": "passing_command", "met": True, "commit": head,
-        "command": OK_CMD, "rc": 0, "source": "run",
-        "label": _label(head, OK_CMD)}
+        "commands": [{"command": OK_CMD, "rc": 0, "source": "run",
+                      "label": _label(head, OK_CMD)}]}
     assert rows[i_bad]["verdict"] == "unmet"
     assert rows[i_bad]["by"] == ["passing_command"]
-    assert rows[i_bad]["code_settlement"]["rc"] == 1
+    assert rows[i_bad]["code_settlement"]["commands"][-1]["rc"] == 1
     assert rows[2]["verdict"] == "met"
     assert rows[2]["code_settlement"] == {
         "settled_by": "untouched_paths", "met": True, "commit": head,
@@ -126,12 +126,12 @@ def test_a_code_settled_item_names_its_check_in_the_ledger_and_report(
                           fold["item:2"])
     assert (ok["verdict"], ok["checks"], ok["commit"], ok["tree"]) == (
         "met", ["passing_command"], head, tree)
-    assert ok["evidence"]["code_settlement"] == {
-        "command": OK_CMD, "rc": 0, "source": "run",
-        "label": _label(head, OK_CMD)}
+    assert ok["evidence"]["code_settlement"] == {"commands": [
+        {"command": OK_CMD, "rc": 0, "source": "run",
+         "label": _label(head, OK_CMD)}]}
     assert (bad["verdict"], bad["by"], bad["checks"]) == (
         "unmet", ["passing_command"], ["passing_command"])
-    assert bad["evidence"]["code_settlement"]["rc"] == 1
+    assert bad["evidence"]["code_settlement"]["commands"][-1]["rc"] == 1
     assert (untouched["verdict"], untouched["checks"], untouched["commit"],
             untouched["tree"]) == ("met", ["untouched_paths"], head, tree)
     assert untouched["evidence"]["code_settlement"] == {
@@ -168,9 +168,9 @@ def test_a_pass_record_keeps_and_projects_its_code_settlements(
     ok, bad = ev[f"item:{i_ok}:before"], ev[f"item:{i_bad}:before"]
     assert (ok["verdict"], ok["by"], ok["checks"], ok["commit"],
             ok["tree"]) == ("met", [], ["passing_command"], head, "t" * 40)
-    assert ok["evidence"] == {"code_settlement": {
-        "command": OK_CMD, "rc": 0, "source": "run",
-        "label": _label(head, OK_CMD)}}
+    assert ok["evidence"] == {"code_settlement": {"commands": [
+        {"command": OK_CMD, "rc": 0, "source": "run",
+         "label": _label(head, OK_CMD)}]}}
     assert (bad["verdict"], bad["by"], bad["checks"]) == (
         "unmet", ["passing_command"], ["passing_command"])
     assert ev["item:2:before"]["checks"] == ["untouched_paths"]
@@ -186,16 +186,17 @@ def test_a_redrive_reread_settled_in_code_keeps_what_settled_it(
         st.run_dir, st, dict(leerie.DEFAULT_CAPS), MODELS, EFFORTS,
         leerie._staging_path(st.run_dir).resolve(), [i_bad]))
     assert out[i_bad]["unmet"] is True
-    assert out[i_bad]["code_settlement"]["command"] == BAD_CMD
+    assert [c["command"] for c in out[i_bad]["code_settlement"][
+        "commands"]] == [BAD_CMD]
     leerie._redrive_apply_item_verdicts(st, out, head, "r" * 40)
     row = {r["item_index"]: r
            for r in st.data["delivery_gate"]["items"]}[i_bad]
     assert row["redrive_recheck"]["code_settlement"] == {
         "settled_by": "passing_command", "met": False, "commit": head,
-        "command": BAD_CMD, "rc": 1, "source": "run",
-        "label": _label(head, BAD_CMD)}
+        "commands": [{"command": BAD_CMD, "rc": 1, "source": "run",
+                      "label": _label(head, BAD_CMD)}]}
     ev = leerie._fold_verdict_ledger(st.run_dir)[f"item:{i_bad}"]
     assert ev["checks"] == ["redrive_recheck", "passing_command"]
-    assert ev["evidence"]["code_settlement"]["rc"] == 1
+    assert ev["evidence"]["code_settlement"]["commands"][-1]["rc"] == 1
     assert (ev["commit"], ev["tree"]) == (
         head, st.data["delivery_gate"]["final_tree"])

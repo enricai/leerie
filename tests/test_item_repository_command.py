@@ -13,7 +13,7 @@ thresholds, the judges answered "unverified", and the run asked the operator
 whether the code still had the defect.
 
 The real path is driven: `_delivery_judge_unmet` → `_ratchet_verifiability`
-→ `_item_passing_command` → `_passing_command_verdict` → `_ci_run`, over a
+→ `_item_passing_commands` → `_passing_command_verdict` → `_ci_run`, over a
 real git repository. Only the workers (`claude_p`), the measurement-pool
 tree (`_ci_worktree` → the repository at HEAD; `_ci_prepare` → nothing to
 install) and, where a test says so, the CI environment lookup and the test
@@ -153,7 +153,8 @@ def _asked(prompts: list[str]) -> set[int]:
     return {i for p in prompts for i in _prompt_checklists(p)}
 
 
-TYPED = {0: {"verifiability": "execution", "command": COV_CMD},
+TYPED = {0: {"verifiability": "execution",
+             "commands": [{"command": COV_CMD}]},
          1: {"verifiability": "execution"},
          2: {"verifiability": "in_tree"}}
 
@@ -167,10 +168,11 @@ def test_a_command_a_file_of_the_commit_holds_settles_the_item(
     st, repo, head, calls = _setup(leerie, tmp_path, monkeypatch,
                                    kinds=TYPED, rc=rc)
     unmet, routing, details = _read(leerie, st, repo)
-    assert st.data["required_items"][0]["passing_command"] == COV_CMD
-    assert routing["commands"] == [{"item_index": 0, "command": COV_CMD,
-                                    "met": rc == 0, "rc": rc,
-                                    "source": "run"}]
+    assert st.data["required_items"][0]["passing_command"] == [
+        {"command": COV_CMD, "dir": ""}]
+    assert routing["commands"] == [{"item_index": 0, "met": rc == 0,
+                                    "runs": [{"command": COV_CMD, "rc": rc,
+                                              "source": "run"}]}]
     assert 0 not in _asked(calls["judge"]) and 0 not in details
     # Run once, in the classifier's tree, in its CI environment and with
     # the run's test database.
@@ -197,7 +199,7 @@ def test_a_command_a_file_of_the_commit_holds_settles_the_item(
 def test_a_command_neither_the_item_nor_the_commit_holds_is_no_verdict(
         leerie, tmp_path, monkeypatch):
     kinds = {**TYPED, 0: {"verifiability": "execution",
-                          "command": "sh scripts/made-up.sh"}}
+                          "commands": [{"command": "sh scripts/made-up.sh"}]}}
     st, repo, head, calls = _setup(leerie, tmp_path, monkeypatch,
                                    kinds=kinds)
     _unmet, routing, _d = _read(leerie, st, repo)
@@ -224,18 +226,18 @@ def test_a_merge_check_item_is_that_checks_measurement_in_its_directory(
                 "lint-root": {"rc": 0, "passed": True, "timed_out": False},
                 "lint-worker": {"rc": 2, "passed": False,
                                 "timed_out": False}}}}}}
-    kinds = {**TYPED, 0: {"verifiability": "execution",
-                          "command": "make lint", "command_dir": "worker"}}
+    kinds = {**TYPED, 0: {"verifiability": "execution", "commands": [
+        {"command": "make lint", "command_dir": "worker"}]}}
     st, repo, head, calls = _setup(leerie, tmp_path, monkeypatch,
                                    kinds=kinds)
     st.data.update(data(repo, head))
     unmet, routing, _d = _read(leerie, st, repo)
-    assert routing["commands"] == [{"item_index": 0, "command": "make lint",
-                                    "met": False, "rc": 2,
-                                    "source": "ci_parity"}]
+    assert routing["commands"] == [{"item_index": 0, "met": False, "runs": [
+        {"command": "make lint", "rc": 2, "source": "ci_parity"}]}]
     assert calls["runs"] == []
     assert unmet[0]["evidence"] == f"`make lint` exits 2 on {head[:12]}"
-    assert st.data["required_items"][0]["passing_command_dir"] == "worker"
+    assert st.data["required_items"][0]["passing_command"] == [
+        {"command": "make lint", "dir": "worker"}]
     assert list(st.data["passing_command_runs"][head]) == [
         "make lint @ worker"]
 

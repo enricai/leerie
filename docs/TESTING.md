@@ -18905,3 +18905,34 @@ the real `npm` (and `pnpm` where installed): a wrapper starting `npm run test`
 with a `pretest` hook gives its verdict and failing IDs in one run, the hook
 run by the manager, and a clean run fills the ledger; a stand-in vitest gets
 the request through each manager's real call.
+
+## An item of several commands is settled by their exit codes (#1388)
+
+`tests/test_several_commands_item.py` pins DESIGN §8 *Code settles what code
+can* for an item whose every part is one of the repository's commands
+succeeding, over the real `_delivery_judge_unmet` → `_passing_command_verdict`
+→ `_ci_run` path of `tests/test_passing_command_item.py`: two commands leerie
+measured green on the judged commit (`ci_parity.measured`) settle the first
+(`pre`) read met with nothing run and no judge shown the item; the first
+command exiting non-zero makes it unmet with that command's exit code and
+output as the evidence, and the command after it never runs; every command
+green by a run is met; a command with no exit code and none failing leaves
+the item judged; a failing command decides after one with no exit code; and
+`_ratchet_verifiability` writes every typed command onto the item in order
+with its directory, none when an entry has no command and none on an
+`in_tree` item. A run resumed on this release keeps records its earlier
+release wrote with one command: the verdict ledger reads such an item row's
+settlement as that one command, and a ratchet row with only its exit code
+still hands that code to the next round. On origin/main 7 of 8 fail (the
+eighth is the no-regression guard the judged path already met). Mutants,
+each red here:
+
+| mutant | red test |
+|---|---|
+| settle on the first command only | 5 of 8 |
+| a command with no verdict counts as met | `test_a_command_with_no_verdict_and_none_failing_leaves_it_judged` |
+| no stop at the first failure | `test_the_first_failing_command_makes_it_unmet_with_its_tail` |
+| the classifier's list kept with an empty entry | `test_the_classifier_types_every_command_of_the_item` |
+| evidence names the first command, not the failing one | `test_the_first_failing_command_makes_it_unmet_with_its_tail` |
+| a settlement recorded before the list read without its fields | `test_a_settlement_recorded_before_the_list_reads_as_its_one_command` |
+| a ratchet row recorded before the list gives no line | `test_a_ratchet_row_recorded_before_the_list_still_hands_on_its_code` |
