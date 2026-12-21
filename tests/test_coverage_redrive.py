@@ -818,3 +818,121 @@ def test_a_forbidden_install_settle_is_unmeasured(leerie, env, monkeypatch):
     assert (row["skip_kind"], row["how"]) == (
         "forbidden_by_task", "not run: the task forbids `pnpm install`")
     assert not [a for a in argvs if a[:2] == ["pnpm", "install"]]
+
+
+# ---- a re-drive's settle keeps the risks earlier passes disclosed (#1395) ----
+#
+# DESIGN §9 *A subtask's risks outlive the pass that disclosed them*. Every
+# pass runs through the REAL `_settle_subtask` (its implementer and
+# conformance phase stubbed), so the register the evaluation reads is the
+# one the producer wrote — the tests above set it by hand and cannot see it.
+
+_CONTRACT_WEAK = {"kind": "external_contract_assumption",
+                  "detail": "relies on a fixed list of filler words",
+                  "gap": "test_weak", "where_paths": ["src/a.ts"],
+                  "where": "src/a.ts"}
+
+
+def _real_settle(env, monkeypatch, passes: list[dict]):
+    """`settle(sid, note)` running the real `_settle_subtask`, each call
+    taking the next `passes` entry: `commit` (files the implementer
+    commits), `risks` (its `self_reported_risks`), `dispositions` and
+    `conf_evidence` (the conformer's `production_evidence`)."""
+    lr = env["leerie"]
+    seen: list[dict] = []
+
+    async def _impl(sid, leerie_dir, caps, st, models, efforts,
+                    continuation=False, note=""):
+        p = passes[len(seen)]
+        seen.append(p)
+        _commit(env["tree"], p["commit"])
+        return {"subtask_id": sid, "status": "complete", "summary": "did it",
+                "confidence": {"root_cause": 9.5, "solution": 9.5,
+                               "basis": "ran it", "falsifiers_tested": ["x"],
+                               "contradictions_reconciled": []},
+                "production_evidence": {"exercised": True, "how": "ran it",
+                                        "observed": "ok"},
+                "self_reported_risks": p.get("risks", [])}
+
+    async def _conf(sid, leerie_dir, worktree, subtask, caps, st, models,
+                    efforts, impl_res=None):
+        p = seen[-1]
+        # What the real conformance phase hands its conformer.
+        p["challenge"] = lr._format_self_reported_risks(lr._open_risks(
+            (st.data.get("risk_register") or {}).get(sid), impl_res))
+        out = {"subtask_id": sid, "solution_defects": [], "file_updates": [],
+               "risk_dispositions": p.get("dispositions", [])}
+        if p.get("conf_evidence"):
+            out["production_evidence"] = p["conf_evidence"]
+        return out, [], None
+    monkeypatch.setattr(lr, "_run_implementer", _impl)
+    monkeypatch.setattr(lr, "_run_conformance_phase", _conf)
+    models = {w: "sonnet" for w in lr.WORKER_TYPES}
+
+    async def settle(sid, note):
+        with lr._bound_subtask(env["run_dir"], sid):
+            return await lr._settle_subtask(sid, env["run_dir"], env["caps"],
+                                            env["st"], models, {},
+                                            redrive_note=note)
+    return settle, seen
+
+
+def test_a_redrive_settle_keeps_the_risk_the_first_pass_disclosed(
+        leerie, env, monkeypatch):
+    """The first pass discloses a `test_weak` contract risk its conformer
+    accepts; the coverage re-drive's pass strengthens the test and
+    discloses nothing. The entry survives the re-drive's settle, is put to
+    its conformer again, settles by its own rule (a test the re-drive
+    changed, importing the file, passes) and still reaches the contract
+    check. On main the re-drive's settle rewrote the register from its own
+    pass: `last.gaps` was [] and `_contract_risks` returned nothing."""
+    covering = ('import { g } from "./a";\n// covers src/a.ts:5\n'
+                "// covers src/a.ts:6\n// covers src/a.ts:8\n")
+    settle, seen = _real_settle(env, monkeypatch, [
+        {"commit": {"src/a.ts": A_NEW, "src/a.test.ts": covering},
+         "risks": [_CONTRACT_WEAK], "dispositions": ["accepted"]},
+        {"commit": {"src/a.test.ts": covering + "// asserts the readout\n"},
+         "conf_evidence": {"exercised": False,
+                           "unexercisable_reason": "no real browser"}}])
+    first = _run(settle("feat-001", None))
+    assert first["status"] == "complete", first
+    reg = env["st"].data["risk_register"]["feat-001"]
+    assert [(e["kind"], e["disposition"]) for e in reg] == [
+        ("external_contract_assumption", "accepted")]
+
+    results, rec = _redrive(env, settle)
+    assert results["feat-001"]["status"] == "complete", results
+    assert len(seen) == 2
+    # Put to the re-drive's conformer, though its implementer said nothing.
+    assert "relies on a fixed list of filler words" in seen[1]["challenge"]
+    reg = env["st"].data["risk_register"]["feat-001"]
+    assert [(e["kind"], e["source"], e["gap"]) for e in reg] == [
+        ("external_contract_assumption", "implementer", "test_weak"),
+        ("unexercised_behavior", "conformer", "test_missing")]
+    assert reg[0]["where_paths"] == ["src/a.ts"]
+    assert reg[0]["addressed"] is False
+    # Its gap settled by its own rule, not by vanishing.
+    assert [(g["gap"], g["settled"], g["how"]) for g in rec["last"]["gaps"]] \
+        == [("test_weak", True, "src/a.test.ts imports it and passes")]
+    assert rec["final"] == "covered"
+    assert [(k, sid, i) for k, sid, i, _r in leerie._contract_risks(
+        env["st"])] == [("feat-001#0", "feat-001", 0)]
+
+
+def test_a_rolled_back_coverage_round_takes_its_risks_back(leerie, env):
+    """A re-drive round that does not end `complete` is rolled back, and the
+    risks its pass disclosed about the commits rolled back go with them: the
+    register is the one the round started from."""
+    _commit(env["tree"], {"src/a.ts": A_NEW})
+    before = [dict(_gap("test_weak", ["src/a.ts"]), disposition="accepted")]
+    env["st"].data["risk_register"] = {"feat-001": [dict(before[0])]}
+
+    async def settle(sid, note):
+        _commit(env["tree"], {"src/b.ts": "export const b = 1; // STMT\n"})
+        env["st"].data["risk_register"][sid].append(
+            _gap("test_missing", ["src/b.ts"]))
+        return {"subtask_id": sid, "status": "blocked", "blocker": "stuck"}
+
+    _results, rec = _redrive(env, settle)
+    assert rec["final"] == "rolled_back"
+    assert env["st"].data["risk_register"]["feat-001"] == before

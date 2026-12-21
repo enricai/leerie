@@ -22867,6 +22867,9 @@ def _typed_risks(result: dict | None, source: str) -> list[dict]:
             "source": source,
             "gap": "unverified_external" if resource else "test_missing",
             "where_paths": [],
+            # The source's report on this pass's exercise, which its next
+            # `production_evidence` report replaces (`_collect_subtask_risks`).
+            "evidence": True,
         }
         if resource:
             entry["resource"] = resource
@@ -22928,18 +22931,56 @@ def _verify_risk_paths(entries: list[dict], worktree: str | Path
         if "where_paths" in e:
             e["where_paths"] = kept
         if dropped:
-            e["where_paths_unverified"] = dropped
+            # An earlier pass's entry, checked again, keeps what it dropped.
+            e["where_paths_unverified"] = (
+                list(e.get("where_paths_unverified") or []) + dropped)
     return entries
 
 
-def _collect_subtask_risks(impl_res: dict | None,
-                           conf_res: dict | None) -> list[dict]:
-    """DESIGN §9 *Self-reported risk is routed, not read*: the pure routing
-    helper that turns worker-disclosed risk into `risk_register` entries.
+def _kept_prior_risks(prior: list | None, impl_res: dict | None,
+                      conf_res: dict | None) -> list[dict]:
+    """The subtask's earlier entries this pass keeps, in order: all but an
+    `evidence` entry whose source reported `production_evidence` again in
+    this pass — that newer report answers it (DESIGN §9 *A subtask's risks
+    outlive the pass that disclosed them*)."""
+    reported = {src for src, r in (("implementer", impl_res),
+                                   ("conformer", conf_res))
+                if isinstance(r, dict)
+                and isinstance(r.get("production_evidence"), dict)}
+    return [dict(e) for e in prior or ()
+            if not (e.get("evidence") is True
+                    and e.get("source") in reported)]
 
-    The conformer's positional `risk_dispositions` answers the
-    implementer-side entries in order (entry i answers risk i — the same
-    order `_format_self_reported_risks` presented them in). The ONE
+
+def _reasked(entry: dict) -> bool:
+    """Whether an earlier entry is put to this pass's conformer: open, and
+    not an `evidence` entry, which its own source's next report answers."""
+    return (entry.get("addressed") is not True
+            and entry.get("evidence") is not True)
+
+
+def _open_risks(prior: list | None, impl_res: dict | None) -> list[dict]:
+    """The challenge list a pass's conformer answers, in order: every
+    earlier entry `_reasked`, then the implementer's own entries. Known
+    before the conformer runs: nothing in it depends on the conformer's
+    result."""
+    return ([e for e in prior or () if _reasked(e)]
+            + _typed_risks(impl_res, "implementer"))
+
+
+def _collect_subtask_risks(impl_res: dict | None,
+                           conf_res: dict | None,
+                           prior: list | None = None) -> list[dict]:
+    """DESIGN §9 *Self-reported risk is routed, not read*: the pure routing
+    helper that turns worker-disclosed risk into `risk_register` entries,
+    merged by pass into `prior`, the subtask's register before this pass
+    (*A subtask's risks outlive the pass that disclosed them*): earlier
+    entries keep their place, and one leaves only by an act on it.
+
+    The conformer's positional `risk_dispositions` answers `_open_risks`
+    in order (entry i answers risk i — the same order
+    `_format_self_reported_risks` presented them in); an earlier entry
+    re-asked takes this pass's answer. The ONE
     disposition that can mark an entry `addressed` is "mitigated", and
     only with the repair recorded in a structured field: a `fixed: true`
     `solution_defects` entry or a `kind: "tests"` `file_updates` entry
@@ -22972,7 +23013,6 @@ def _collect_subtask_risks(impl_res: dict | None,
     robustness kinds live on `solution_defects` and ride the existing
     completeness channel.
     """
-    impl_risks = _typed_risks(impl_res, "implementer")
     dispositions = (conf_res or {}).get("risk_dispositions") \
         if isinstance(conf_res, dict) else None
     if not isinstance(dispositions, list):
@@ -22993,9 +23033,14 @@ def _collect_subtask_risks(impl_res: dict | None,
         any(isinstance(d, dict) and d.get("fixed") is True for d in defects)
         or any(isinstance(u, dict) and u.get("kind") == "tests"
                for u in file_updates))
-    out: list[dict] = []
-    for i, risk in enumerate(impl_risks):
-        entry = dict(risk)
+    # Earlier entries stay where they are (`contract_literal_checks` keys
+    # an entry by its index); an open one is answered in place.
+    out = _kept_prior_risks(prior, impl_res, conf_res)
+    own = _typed_risks(impl_res, "implementer")
+    challenged = [e for e in out if _reasked(e)] + own
+    out += own
+    for i, entry in enumerate(challenged):
+        entry.pop("disposition", None)
         disp = dispositions[i] if i < len(dispositions) else None
         # isinstance guard is load-bearing, not defensive decoration: a
         # dict/list item would raise TypeError on the frozenset membership
@@ -23006,7 +23051,6 @@ def _collect_subtask_risks(impl_res: dict | None,
             entry["disposition"] = disp
         entry["addressed"] = bool(
             entry.get("disposition") == "mitigated" and has_mitigation_act)
-        out.append(entry)
     # The conformer's own schema carries no self_reported_risks (grammar
     # budget — see SCHEMAS["conformer"]), so normally only its
     # production_evidence tier lands here; if a worker emits the field
@@ -23019,17 +23063,18 @@ def _collect_subtask_risks(impl_res: dict | None,
     return out
 
 
-def _format_self_reported_risks(impl_res: dict | None) -> str | None:
-    """The conformer-facing challenge block for an implementer's disclosed
-    risks, in the exact order `_collect_subtask_risks` will read the
-    positional `risk_dispositions` back. None when there is nothing to
-    challenge (the common case — no block beats an empty block)."""
-    risks = _typed_risks(impl_res, "implementer")
+def _format_self_reported_risks(risks: list[dict]) -> str | None:
+    """The conformer-facing challenge block for a pass's `_open_risks`, in
+    the exact order `_collect_subtask_risks` will read the positional
+    `risk_dispositions` back. None when there is nothing to challenge (the
+    common case — no block beats an empty block)."""
     if not risks:
         return None
     lines = [
-        "SELF_REPORTED_RISKS — the implementer disclosed these risks about "
-        "its own diff. Answer EACH, in order, via `risk_dispositions` "
+        "SELF_REPORTED_RISKS — the subtask's open risks about its diff: "
+        "those an earlier pass disclosed that no recorded repair has "
+        "addressed, then those this pass's implementer disclosed. Answer "
+        "EACH, in order, via `risk_dispositions` "
         "(entry i answers risk i): \"confirmed_defect\" (the risk is a real "
         "outstanding defect — also file it as an actionable "
         "`solution_defects` entry so it gates; the register entry stays "
@@ -59970,10 +60015,12 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     loop, `blocked_reason` is a non-None summary string; the caller
     uses it to block the subtask instead of completing with advisory
     warnings. `impl_res` is the implementer's structured result; its
-    disclosed risks become the conformer's SELF_REPORTED_RISKS challenge
+    disclosed risks, after the subtask's earlier open ones
+    (`_open_risks`), become the conformer's SELF_REPORTED_RISKS challenge
     block (DESIGN §9 *Self-reported risk is routed, not read*)."""
     warnings: list[str] = []
-    risk_challenge = _format_self_reported_risks(impl_res)
+    risk_challenge = _format_self_reported_risks(_open_risks(
+        (st.data.get("risk_register") or {}).get(sid), impl_res))
     repo_root = st.repo_root
     rules_files = _discover_rules_files(repo_root)
     # The run branch as the run repository's commit, the base every diff of
@@ -119193,11 +119240,29 @@ def _mark_redrive_in_flight(st: "State", sid: str, kind: str, pre_sha: str,
     draw = _round_draw_id(path or ["redrive_rounds", sid], rnd)
     st.data.setdefault("redrive_in_flight", {})[sid] = {
         "kind": kind, "pre_sha": pre_sha or "", "round": rnd,
-        "status": status, "charges": [draw]}
+        "status": status, "charges": [draw],
+        "risks": copy.deepcopy(
+            (st.data.get("risk_register") or {}).get(sid) or [])}
     return _open_round(
         st, f"{kind} re-drive", f"{sid} round {rnd}", start_sha=pre_sha or "",
         items={f"subtask:{sid}": str(status)}, group=sid, charges=[draw],
         scope=scope)
+
+
+def _restore_round_risks(st: "State", sid: str) -> None:
+    """Put back `sid`'s risk register as its open re-drive round started:
+    the round's commits are being taken back, and the risks its passes
+    disclosed go with them (DESIGN §9 *A subtask's risks outlive the pass
+    that disclosed them*). A marker an older leerie wrote, with no
+    snapshot, leaves it as it is."""
+    m = (st.data.get("redrive_in_flight") or {}).get(sid) or {}
+    if "risks" not in m:
+        return
+    if m["risks"]:
+        st.data.setdefault("risk_register", {})[sid] = copy.deepcopy(
+            m["risks"])
+    else:
+        st.data.get("risk_register", {}).pop(sid, None)
 
 
 def _subtask_branch_sha(st: "State", sid: str) -> str:
@@ -119337,6 +119402,7 @@ async def _undo_interrupted_redrives(st: "State", leerie_dir: Path,
             heads = st.data.setdefault("settled_heads", {})
             if ok:
                 heads[sid] = pre
+                _restore_round_risks(st, sid)
             else:
                 heads.pop(sid, None)
             if m.get("kind") == "coverage":
@@ -120933,8 +120999,9 @@ async def _redrive_uncovered_subtasks(
     `redrive_rounds`, DESIGN §13), before integration. Fires when the
     unexecuted share is at least `coverage_uncovered_share` or a typed gap
     is open. A re-drive
-    that does not end `complete` is rolled back to the pre-re-drive commit
-    and its earlier result restored; one a crash interrupts is rolled back
+    that does not end `complete` is rolled back to the pre-re-drive commit,
+    its earlier result restored and its risk register put back as the round
+    started (`_restore_round_risks`); one a crash interrupts is rolled back
     on resume (`_mark_redrive_in_flight`), each subtask's marker clearing
     as its own round is decided. Persists `coverage_redrive[sid]`
     `{rounds[], drawn, final, unmeasured_gaps}`; `final` is `covered`
@@ -121057,6 +121124,7 @@ async def _redrive_uncovered_subtasks(
                         causes=("unfinished",),
                         where=f"{s} coverage re-drive rollback",
                         branch=_compute_subtask_branch(st.run_id, s))
+            _restore_round_risks(st, s)
             st.data.setdefault("subtask_status", {})[s] = "complete"
             (st.data.get("unconverged_subtasks") or {}).pop(s, None)
             reg = st.data.get("blocked")
@@ -122990,6 +123058,11 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 f"{retries}/{caps['failed_retries']}: {reason}")
         else:
             await _reset_subtask_worktree(sid, leerie_dir, st.run_id)
+            # The branch is gone, and with it every pass that disclosed a
+            # risk (DESIGN §9 *A subtask's risks outlive the pass that
+            # disclosed them*).
+            st.data.get("risk_register", {}).pop(sid, None)
+            st.save()
             continuation = False
             note = f"Previous attempt failed: {reason}"
         return None
@@ -123577,9 +123650,8 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 unreviewed.remove(sid)
             # DESIGN §9 *Self-reported risk is routed, not read*: fold both
             # workers' typed risk into the register, net of the conformer's
-            # verifiable-act dispositions. Set / pop-on-clean mirrors
-            # `symptom_findings` above — a later clean attempt for the same
-            # sid must not keep reporting risks a re-drive resolved.
+            # verifiable-act dispositions, merged by pass (*A subtask's
+            # risks outlive the pass that disclosed them*).
             # Advisory (§12: the prompt rule gets a code check): a
             # "confirmed_defect" answer whose result filed NO actionable
             # defect confirmed a risk into a gating channel it never
@@ -123590,13 +123662,14 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
             # as _collect_subtask_risks' guard three lines down: a
             # non-list value raises (int) or substring-matches (str) on
             # `in`, and this sits on the settle success path outside the
-            # advisory try/except. The _typed_risks term keeps the
-            # warning from firing when no risk was ever disclosed (a
+            # advisory try/except. The _open_risks term keeps the
+            # warning from firing when no risk was put to the conformer (a
             # schema-valid but pointless disposition answers nothing).
             _disps = conf_res.get("risk_dispositions") \
                 if isinstance(conf_res, dict) else None
+            _prior = (st.data.get("risk_register") or {}).get(sid)
             if isinstance(_disps, list) and "confirmed_defect" in _disps \
-                    and _typed_risks(res, "implementer") \
+                    and _open_risks(_prior, res) \
                     and not _actionable_solution_defects(conf_res):
                 _cd_msg = ("conformer answered confirmed_defect but filed "
                            "no actionable solution_defects entry — the "
@@ -123604,8 +123677,8 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                            "gate; the risk stays on the register")
                 log(f"  {sid}: conformance: {_cd_msg}")
                 res.setdefault("conformance_warnings", []).append(_cd_msg)
-            _risks = _verify_risk_paths(
-                _collect_subtask_risks(res, conf_res), worktree)
+            _risks = _verify_risk_paths(_collect_subtask_risks(
+                res, conf_res, prior=_prior), worktree)
             if _risks:
                 st.data.setdefault("risk_register", {})[sid] = _risks
             else:

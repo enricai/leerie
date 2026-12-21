@@ -163,7 +163,7 @@ def test_positional_mapping_matches_challenge_block_order(leerie):
     challenge block — inputs disagree (different kinds, different
     dispositions) so a swapped mapping cannot pass."""
     res = _impl(risks=[_CONTRACT_RISK])  # risk 0 = unexercised, 1 = contract
-    block = leerie._format_self_reported_risks(res)
+    block = leerie._format_self_reported_risks(leerie._open_risks(None, res))
     assert block.index("unexercised_behavior") < \
         block.index("external_contract_assumption")
     conf = {"solution_defects": [], "file_updates": [
@@ -190,7 +190,7 @@ def test_conformer_own_unexercised_evidence_joins_unchallenged(leerie):
                     "detail": "needs live API", "source": "conformer",
                     "gap": "unverified_external", "where_paths": [],
                     "resource": "the provider's live API",
-                    "addressed": False}]
+                    "evidence": True, "addressed": False}]
 
 
 @pytest.mark.covers(
@@ -200,7 +200,7 @@ def test_no_risks_means_empty_register_entry(leerie):
            "production_evidence": {"exercised": True, "how": "ran it",
                                    "observed": "worked"}}
     assert leerie._collect_subtask_risks(res, None) == []
-    assert leerie._format_self_reported_risks(res) is None
+    assert leerie._format_self_reported_risks(leerie._open_risks(None, res)) is None
 
 
 # --- the challenge block ---------------------------------------------------
@@ -208,7 +208,7 @@ def test_no_risks_means_empty_register_entry(leerie):
 def test_challenge_block_carries_each_detail_verbatim(leerie):
     res = _impl(reason="requires a live provider API",
                 risks=[_CONTRACT_RISK])
-    block = leerie._format_self_reported_risks(res)
+    block = leerie._format_self_reported_risks(leerie._open_risks(None, res))
     assert "requires a live provider API" in block
     assert "matches the provider's error-message wording" in block
     assert "risk_dispositions" in block  # names the answer channel
@@ -354,7 +354,7 @@ def test_process_note_never_enters_the_register(leerie):
     assert out[0]["settle_by"] == "typecheck"
     assert out[0]["simulated_interleaving"] is True
     assert "resource" not in out[0]
-    block = leerie._format_self_reported_risks(res)
+    block = leerie._format_self_reported_risks(leerie._open_risks(None, res))
     assert "typecheck was not run" not in block
     assert "  0. [untested_change]" in block
 
@@ -471,7 +471,7 @@ def _complete_impl_result(sid, risks=True):
 
 @pytest.mark.covers(
     "check:the-orchestrator-does-not-trust-a-prose-caveat-to-reach")
-def test_settle_success_path_populates_and_pops_the_register(
+def test_settle_success_path_populates_and_keeps_the_register(
         settle_env, monkeypatch):
     c = settle_env["leerie"]
     sid = settle_env["sid"]
@@ -509,14 +509,114 @@ def test_settle_success_path_populates_and_pops_the_register(
     assert reg[0]["disposition"] == "accepted"
     assert all(e["addressed"] is False for e in reg)
 
-    # Re-settle with a clean result: the stale entry must POP (mirrors
-    # symptom_findings — a later clean attempt must not keep reporting).
+    # A later pass that discloses nothing and answers nothing retires
+    # nothing (DESIGN §9 *A subtask's risks outlive the pass that disclosed
+    # them*): the implementer's disclosure stays, open, and is answered again (the stub
+    # accepts it); its
+    # `exercised: false` entry is replaced by that implementer's newer
+    # `production_evidence` report (exercised: true).
     _impl_stub.risky = False
     res2 = asyncio.run(c._settle_subtask(
         sid, settle_env["run_dir"], settle_env["caps"], settle_env["st"],
-        settle_env["models"], settle_env["efforts"]))
+        settle_env["models"], settle_env["efforts"],
+        redrive_note="RE-DRIVE 1: finish it"))
     assert res2["status"] == "complete", res2
-    assert sid not in settle_env["st"].data.get("risk_register", {})
+    reg2 = settle_env["st"].data["risk_register"][sid]
+    assert [(e["kind"], e["detail"], e.get("disposition"), e["addressed"])
+            for e in reg2] == [
+        ("untested_change", "no test exercises the new branch",
+         "accepted", False)]
+
+
+def test_a_later_conformer_mitigates_an_earlier_risk(settle_env,
+                                                     monkeypatch):
+    """An earlier open entry is put to the next pass's conformer, ahead of
+    that pass's own disclosures, and a `mitigated` answer with a recorded
+    repair addresses it — the act, not the silence, retires it."""
+    c = settle_env["leerie"]
+    sid = settle_env["sid"]
+    passes = [
+        {"risks": [{"kind": "untested_change", "detail": "first pass risk",
+                    "gap": "none", "where_paths": []}],
+         "disps": ["accepted"], "tests": False},
+        {"risks": [{"kind": "external_contract_assumption",
+                    "detail": "second pass risk", "gap": "none",
+                    "where_paths": []}],
+         "disps": ["mitigated", "accepted"], "tests": True},
+    ]
+    blocks = []
+
+    async def _impl(sid_, leerie_dir, caps, st, models, efforts,
+                    continuation=False, note=""):
+        res = _complete_impl_result(sid_, risks=False)
+        res["self_reported_risks"] = passes[len(blocks)]["risks"]
+        return res
+    monkeypatch.setattr(c, "_run_implementer", _impl)
+
+    async def _conf(sid_, leerie_dir, worktree, subtask, caps, st, models,
+                    efforts, impl_res=None):
+        blocks.append(c._format_self_reported_risks(c._open_risks(
+            (st.data.get("risk_register") or {}).get(sid_), impl_res)))
+        p = passes[len(blocks) - 1]
+        return ({"subtask_id": sid_, "solution_defects": [],
+                 "file_updates": ([{"kind": "tests", "path": "src.py",
+                                    "reason": "r"}] if p["tests"] else []),
+                 "risk_dispositions": p["disps"]}, [], None)
+    monkeypatch.setattr(c, "_run_conformance_phase", _conf)
+
+    for note in (None, "RE-DRIVE 1: go on"):
+        r = asyncio.run(c._settle_subtask(
+            sid, settle_env["run_dir"], settle_env["caps"],
+            settle_env["st"], settle_env["models"], settle_env["efforts"],
+            redrive_note=note))
+        assert r["status"] == "complete", r
+    assert blocks[1].index("first pass risk") < \
+        blocks[1].index("second pass risk")
+    reg = settle_env["st"].data["risk_register"][sid]
+    assert [(e["detail"], e["disposition"], e["addressed"]) for e in reg] \
+        == [("first pass risk", "mitigated", True),
+            ("second pass risk", "accepted", False)]
+
+
+def test_an_addressed_entry_is_kept_and_not_asked_again(leerie):
+    prior = [{"kind": "untested_change", "detail": "done", "source":
+              "implementer", "gap": "none", "where_paths": [],
+              "disposition": "mitigated", "addressed": True},
+             {"kind": "untested_change", "detail": "open", "source":
+              "implementer", "gap": "none", "where_paths": [],
+              "disposition": "accepted", "addressed": False}]
+    assert [e["detail"] for e in leerie._open_risks(prior, None)] == ["open"]
+    out = leerie._collect_subtask_risks(
+        None, {"risk_dispositions": ["confirmed_defect"]}, prior=prior)
+    assert [(e["detail"], e["disposition"], e["addressed"]) for e in out] \
+        == [("done", "mitigated", True), ("open", "confirmed_defect", False)]
+
+
+def test_an_evidence_entry_is_replaced_only_by_its_sources_next_report(
+        leerie):
+    """An earlier `exercised: false` entry is answered by the same worker's
+    next `production_evidence` report — never by the conformer's positional
+    answers (it is not in the challenge) and never by a result that carries
+    no report."""
+    first = leerie._collect_subtask_risks(
+        {"production_evidence": {"exercised": False,
+                                 "unexercisable_reason": "impl: no run"}},
+        {"production_evidence": {"exercised": False,
+                                 "unexercisable_reason": "conf: no run"},
+         "risk_dispositions": ["accepted"]})
+    assert [(e["source"], e["evidence"]) for e in first] == [
+        ("implementer", True), ("conformer", True)]
+    # Neither worker reports again: both stay, and neither is re-asked.
+    assert leerie._open_risks(first, {"summary": "x"}) == []
+    kept = leerie._collect_subtask_risks({"summary": "x"}, {}, prior=first)
+    assert [e["detail"] for e in kept] == ["impl: no run", "conf: no run"]
+    assert kept[0]["disposition"] == "accepted"
+    # Only the conformer reports again (exercised): only its entry goes.
+    out = leerie._collect_subtask_risks(
+        {"summary": "x"},
+        {"production_evidence": {"exercised": True, "how": "ran",
+                                 "observed": "ok"}}, prior=first)
+    assert [e["detail"] for e in out] == ["impl: no run"]
 
 
 # --- pre-merge adversarial-review pins (fix-round regressions) -------------
@@ -578,7 +678,7 @@ def test_nine_item_challenge_is_fully_answerable(leerie):
     risks = [{"kind": "untested_change", "detail": f"risk {i}"}
              for i in range(8)]
     res = _impl(risks=risks)
-    block = leerie._format_self_reported_risks(res)
+    block = leerie._format_self_reported_risks(leerie._open_risks(None, res))
     assert "  8. " in block  # 9 items, 0-indexed
     payload = {
         "subtask_id": "s", "rules_files_read": [], "rule_violations": [],
@@ -812,3 +912,40 @@ def test_an_entry_an_older_leerie_stored_without_a_resource_never_renders(
         _ext("Needs a live origin", resource="a live HTTP origin")]}})
     assert "Only ran the changed tests" not in sec
     assert "**a live HTTP origin**\n- [ ] **s**: Needs a live origin" in sec
+
+
+def test_a_fresh_subtask_reset_empties_the_register(settle_env, monkeypatch):
+    """A corrective retry that deletes the subtask's branch to start fresh
+    takes every pass's risks with it: none of the work they describe is
+    left (DESIGN §9 *A subtask's risks outlive the pass that disclosed
+    them*). Driven through the real `fail()`: the implementer hands off to
+    a checkpoint that does not exist, with nothing committed
+    (`empty_handoff`)."""
+    c = settle_env["leerie"]
+    sid = settle_env["sid"]
+    wt = c._subtask_worktree_path(settle_env["run_dir"], sid)
+    run_git_cwd_kw("reset", "-q", "--hard", "HEAD~1", cwd=wt)
+    settle_env["st"].data["risk_register"] = {sid: [
+        {"kind": "untested_change", "detail": "about deleted work",
+         "source": "implementer", "gap": "none", "where_paths": [],
+         "disposition": "accepted", "addressed": False}]}
+    resets = []
+
+    async def _reset(sid_, leerie_dir, run_id):
+        # The branch deletion itself is `_reset_subtask_worktree`'s, pinned
+        # elsewhere; what is asserted here is the register going with it.
+        resets.append(sid_)
+    monkeypatch.setattr(c, "_reset_subtask_worktree", _reset)
+
+    async def _impl(sid_, leerie_dir, caps, st, models, efforts,
+                    continuation=False, note=""):
+        return {"subtask_id": sid_, "status": "incomplete-handoff",
+                "summary": "ran out", "checkpoint_path": "no/such/file.md"}
+    monkeypatch.setattr(c, "_run_implementer", _impl)
+    caps = dict(settle_env["caps"], failed_retries=1)
+    r = asyncio.run(c._settle_subtask(
+        sid, settle_env["run_dir"], caps, settle_env["st"],
+        settle_env["models"], settle_env["efforts"]))
+    assert r["status"] == "failed", r
+    assert resets == [sid]
+    assert sid not in settle_env["st"].data.get("risk_register", {})

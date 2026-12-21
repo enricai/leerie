@@ -39,7 +39,7 @@ def _commit(repo: Path, sid: str, name: str, text: str) -> None:
 
 
 def _patch(leerie, monkeypatch, repo: Path, run_dir: Path, *,
-           crash_in_session: dict | None = None):
+           crash_in_session: dict | None = None, risks: bool = False):
     monkeypatch.setattr(leerie, "_warn_scoped_degraded_once",
                         lambda *a, **k: None)
     monkeypatch.setattr(leerie, "_disk_free_ratio", lambda *a: 1.0)
@@ -54,6 +54,9 @@ def _patch(leerie, monkeypatch, repo: Path, run_dir: Path, *,
         # attempt ends, not when a re-drive starts.
         if redrive_note is None:
             _commit(repo, sid, f"{sid}.txt", f"{sid} work\n")
+            if risks:
+                st.data.setdefault("risk_register", {})[sid] = [
+                    {"kind": "untested_change", "detail": f"{sid} first risk"}]
             status = "blocked" if sid == "b" else "complete"
             st.data["subtask_status"][sid] = status
             st.save()
@@ -65,6 +68,11 @@ def _patch(leerie, monkeypatch, repo: Path, run_dir: Path, *,
         # save, then the work finished.
         name = f"{sid}-redrive.txt"
         _commit(repo, sid, name, HALF)
+        if risks:
+            # The session's own pass disclosed a risk about its commit.
+            st.data.setdefault("risk_register", {}).setdefault(
+                sid, []).append({"kind": "untested_change",
+                                 "detail": f"{sid} re-drive risk"})
         st.save()
         if crash_in_session and crash_in_session.get(sid):
             crash_in_session[sid] = False
@@ -192,6 +200,29 @@ def test_a_crash_in_a_blocked_session_is_rolled_back_and_retried(
     _run(leerie, st2, None, [])
     _assert_nothing_half_done_shipped(leerie, repo, st2)
     assert st2.data["subtask_status"]["b"] == "complete"
+
+
+def test_an_undone_round_takes_its_risks_back(leerie, tmp_path,
+                                               monkeypatch):
+    """The resume's undo of a round a crash cut off restores the risk
+    register the round started from: the risk its pass disclosed was about
+    the commit the undo removes (DESIGN §9 *A subtask's risks outlive the
+    pass that disclosed them*)."""
+    repo, root, st = _setup(leerie, tmp_path, monkeypatch)
+    _patch(leerie, monkeypatch, repo, st.run_dir,
+           crash_in_session={"b": True}, risks=True)
+    with pytest.raises(_Crash):
+        _run(leerie, st, None, [])
+    st.release_lock()
+    st2 = _resume(leerie, root, repo)
+    assert [e["detail"] for e in st2.data["risk_register"]["b"]] == [
+        "b first risk", "b re-drive risk"]
+    asyncio.run(leerie._undo_interrupted_redrives(st2, st2.run_dir,
+                                                  ["a", "b"]))
+    assert [e["detail"] for e in st2.data["risk_register"]["b"]] == [
+        "b first risk"]
+    assert [e["detail"] for e in st2.data["risk_register"]["a"]] == [
+        "a first risk"]
 
 
 def test_the_unintegrated_path_refuses_a_marked_sid(leerie, tmp_path,
