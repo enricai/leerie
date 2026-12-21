@@ -17216,8 +17216,9 @@ sets 2-5 is rolled back on its own commit (`round_rollbacks` row with reason,
 `broke_heldout_case`, `pre_sha` the start, `post_sha` round 0's commit), its
 post-measurement never runs (axis labels `["final-pre", "final-post"]` for the
 whole pass), round 1's commit has the pass's start as its parent and its file
-reaches the gate; evaluations are exactly `conformer-start`, `conformer-r0`,
-`conformer-r1`, and the gate's `initial` is round 1's verdict taken from the
+reaches the gate; evaluations are exactly `conformer-r0`, then
+`conformer-start` (the start after the commit, for the sets it fails, #1390),
+and the gate's `initial` is round 1's verdict taken from the
 record (no `gate-initial` evaluation) — since #1403 a standing break ends the
 pass, so the replay pins one conformer call and the gate starting from the
 restored start. A harmless round is kept; only a
@@ -17259,6 +17260,25 @@ fails 5; the held-out rollback continuing the pass fails 2 here and the replay;
 `_redrive_verdict` ignoring `excused` fails its test; auditing a settled bar
 fails its test; the re-drive's verdict not passing `excused` fails the
 excused re-drive case, and so does recording no set objection.
+
+## A final-conformer round's start is measured only for the sets its commit fails (#1390)
+
+A committing round's held-out start was evaluated whole, discovery reruns and
+all, before its commit — in one run 72 runs (756 s) that no decision read,
+since every case passed on the commit.
+`tests/test_final_conformer_held_out_flip.py` pins, on the real
+`_run_final_conformance` with real git and real pytest sets
+(spy records each evaluation's label, commit and set indices): a commit
+failing no case evaluates only `conformer-r0`, nothing on its start; a round
+breaking set 1 alone evaluates `conformer-start` with `[1]` and is rolled back
+(1 broken case).
+`test_the_start_measured_for_failing_sets_alone_decides_as_the_whole`
+enumerates 6⁴ = 1296 per-set start × commit verdict pairs over two sets —
+pass, unmeasured, failing with no case record, failing cases {a}, {a, b},
+{b} — and asserts `_conformer_start_verdict`'s start yields the same
+`_acceptance_broken_cases` as the whole start and asks only for the sets the
+commit fails. Mutants (measure every set, select passing sets) each fail
+tests; see the commit message.
 
 ## A test-outcome part answers no checklist entry, in the asking as in the vote (#1046)
 
