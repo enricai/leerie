@@ -41003,20 +41003,28 @@ _PROBE_RUN_FORM_SHOWN = {
     "{files}": "<your probe file>", "{test_files}": "<your probe file>",
     "{test_packages}": "./<your probe's directory>",
     "{test_targets}": "--test <your probe's file stem>", "{base}": "HEAD"}
+# The file tools the notice names, by act, as the grant holds them: the
+# shell writes no file, so a sample asked to write a probe is told which of
+# its own tools does (#1389).
+FALSIFIER_FILE_TOOLS = {"read": ("Read", "Grep", "Glob"),
+                        "write": ("Write", "Edit")}
 
 
 def _falsifier_shell_payload(repo_root: str | Path, state_data: Mapping,
+                             allowed_tools: str,
                              selfcheck_dir: str | Path | None = None
                              ) -> dict:
     """The falsifier's shell grant the hook decides by: `{allow: read
-    verbs, runs: [{template, env, files?}], globs}`. `runs` holds the
+    verbs, runs: [{template, env, files?}], globs, files}`. `runs` holds the
     repository's scoped test-file command (`resolve_test_files_scoped`),
     when the run's browser channel is viable the suite's (with its
     environment's names, the only assignments allowed before it), and with
     `selfcheck_dir` (its held-out leads, `_selfcheck_prepare`) and that
     test-file command, the self-check's command, over its set test files
-    only (`files`; the others run the sample's own tests)."""
+    only (`files`; the others run the sample's own tests). The payload's
+    `files`: the tools of `allowed_tools` that read and that write files."""
     runs: list[dict] = []
+    granted = {t.strip() for t in allowed_tools.split(",")}
     template = resolve_test_files_scoped(Path(repo_root))
     if template:
         runs.append({"template": template, "env": []})
@@ -41033,7 +41041,9 @@ def _falsifier_shell_payload(repo_root: str | Path, state_data: Mapping,
             "env": [], "files": json.loads(
                 (sc / "config.json").read_text())["run_files"]})
     return {"allow": list(FALSIFIER_SHELL_READS), "runs": runs,
-            "globs": resolve_test_file_globs(Path(repo_root))}
+            "globs": resolve_test_file_globs(Path(repo_root)),
+            "files": {act: [t for t in tools if t in granted]
+                      for act, tools in FALSIFIER_FILE_TOOLS.items()}}
 
 
 def _probe_run_form(template: str) -> str:
@@ -41054,6 +41064,14 @@ def _falsifier_shell_notice(shell: Mapping) -> str:
              for r in shell.get("runs") or []]
     run = ("; ".join(f"`{f}`" for f in forms) if forms
            else "none: this repository has no scoped test command")
+    files = shell.get("files") or {}
+    tools = "".join(
+        f" {verb} with your {', '.join(names)} tool"
+        f"{'s' if len(names) > 1 else ''}."
+        for verb, names in (("Read files", files.get("read") or []),
+                            ("Create and edit files (your probe too)",
+                             files.get("write") or []))
+        if names)
     return ("YOUR SHELL RUNS YOUR PROBE AND READS, nothing else: leerie "
             "measures the repository's existing tests itself, and re-runs "
             "your probe itself. A Bash call is refused unless every command "
@@ -41062,8 +41080,7 @@ def _falsifier_shell_notice(shell: Mapping) -> str:
             + ") or a run of the files you created in this tree or, with the "
             "self-check, of the held-out lead files by their repository "
             "paths, named literally (no variable, glob or substitution), in "
-            f"this form: {run} — options may follow. Read files with your "
-            "Read, Grep and Glob tools.")
+            f"this form: {run} — options may follow." + tools)
 
 
 def _names_tracked_test(lane: Path, rel: str, globs: list[str]) -> bool:
@@ -41929,7 +41946,7 @@ def _worker_guard(allowed_tools: str, repo_root: str | Path,
     # falsifier's shell runs its probe and reads*): the hook denies the
     # rest, so its notice goes with it from here, never apart (#292).
     probe_shell = (_falsifier_shell_payload(repo_root, state_data,
-                                            selfcheck_dir)
+                                            allowed_tools, selfcheck_dir)
                    if worker == "falsifier" else None)
     # A judgment worker granted the test runner runs only the test files it
     # names (DESIGN §9 *An advisory whole-PR review feeds the final

@@ -18529,7 +18529,14 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   multi-file list through). The probe is re-run by code wherever it
   counts; whatever the sample's own runs printed is its own working, and
   its other uses of a shell (an ad-hoc script, a one-line interpreter
-  call) are what it gives up. A deny the hook cannot decide (a malformed
+  call) are what it gives up. Its shell writes no file either, so the
+  notice that goes with the grant (and is every deny's reason) names, from
+  the sample's own tool grant, the tools that read files and the tools
+  that create and edit them: a sample is asked to write a probe, and a
+  notice naming only what the shell refuses sent nearly every first probe
+  write to a refused shell heredoc (11 calls across 3 runs, #1389). A
+  worker's input names how it does each act it is asked to do. A deny the
+  hook cannot decide (a malformed
   event) fails open, as every decision of the hook does: the deny rules
   still stand. *Not benched* (*What ships is what was measured*, item 7).
 - **What ships is what was measured.** The falsifier's system prompt
@@ -18912,9 +18919,8 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
   half is read from what happened, never from which tool did it: the
   probe is a test-shaped file the sample's checkout holds untracked
   and not ignored when the worker returns (leerie's own listing of
-  the checkout, before the next sample's restore), whatever wrote it —
-  the falsifier writes with a shell heredoc as often as with an editor
-  tool; it ran when one of the commands the sample executed (the Bash
+  the checkout, before the next sample's restore), whatever wrote it; it
+  ran when one of the commands the sample executed (the Bash
   calls of its registered transcript) invokes a test runner on that
   file or on a directory holding it. A runner invoked on neither — the
   whole suite, another path — does not count: a missed re-ask could
