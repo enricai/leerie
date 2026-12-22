@@ -92,7 +92,7 @@ def test_a_rolled_back_round_takes_its_risks_with_its_commit(
     assert groups and all(g["rolled_back"] for g in groups)
     # Recorded on the group, read by nothing while the group is gone.
     assert all(g["risks"][0]["resource"] == RESOURCE for g in groups)
-    assert leerie._kept_group_risks(w.st.data) == []
+    assert leerie._kept_round_risks(w.st.data) == []
     assert RESOURCE not in _pr(leerie, w.st)
 
 
@@ -174,7 +174,7 @@ def test_a_kept_rounds_test_gap_is_listed_as_unmeasured(
     gaps = body.split("Reported test gaps the run could not measure", 1)[1]
     assert ("- [ ] **s1 (delivery re-drive r1g0)**: [test_missing] the "
             "fallback branch runs in no test (`src/a.ts`) — disclosed by a "
-            "delivery re-drive round, which no coverage measurement follows"
+            "round on staging, which no coverage measurement follows"
             in gaps)
     assert "## Needs human verification" not in body
 
