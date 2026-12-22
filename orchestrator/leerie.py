@@ -71675,7 +71675,9 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                         r["ratchet"] = "diagnostic"
                         keys = _ci_diagnostic_keys(_ci_log_text(srun), wt,
                                                    r.get("cwd") or ".")
-                        base["diagnostics"] = keys
+                        base.update({"diagnostics": keys,
+                                     "strict_log": srun.get("log"),
+                                     "where": str(wt)})
                 if not r.get("gate") and run["passed"]:
                     r["gate"] = "plain"
                 if not r.get("gate") and not r.get("ratchet"):
@@ -71813,6 +71815,8 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
                 res["strict_unmeasured"] = unmeasured
             else:
                 text = _ci_log_text(srun)
+                # The whole reading a red gate's hand-off compares.
+                res.update({"strict_log": srun.get("log"), "where": str(wt)})
                 res["diagnostics"] = _ci_diagnostic_keys(
                     text, wt, r.get("cwd") or ".")
                 # Not every diagnostic it found: proves presence, never
@@ -72130,18 +72134,23 @@ async def _run_ci_parity_final(leerie_dir: Path, st: State,
                 final["budget_sec"] = float(caps.get(
                     "confirm_budget_sec", DEFAULT_CAPS["confirm_budget_sec"]))
             by_id = {x["id"]: x for x in recs}
+            base_logs = verdict.get("base_logs") or {}
             for cid in verdict.get("new") or []:
                 rr = by_id[cid]
-                # Where the check's own run says the fault is (DESIGN §9 *The
-                # repository's own merge checks run too*, step 5): the note
-                # routes by it and the run-added test rule reads it (#700).
+                since = _ci_red_since(prior, cid, base_sha)
+                # What it printed here and the base did not (DESIGN §9 *The
+                # repository's own merge checks run too*, step 5).
                 final["unmet"].append({
                     "id": cid, "kind": rr.get("kind"), "why": "red",
                     "argv": _ci_gate_argv(rr), "cwd": rr.get("cwd"),
                     "rc": final["results"][cid].get("rc"),
-                    "diagnostics": sorted(
-                        ((raw or {}).get(cid) or {}).get("gate_diagnostics")
-                        or {})})
+                    **_ci_red_handoff(
+                        rr, raw[cid], rr.get("base"), tree=wt,
+                        ref_log=base_logs.get(cid),
+                        ref_tree=verdict.get("base_tree") or ""),
+                    "since": since,
+                    "changed": (await _ci_touched(staging, since, sha)
+                                )[:WHOLE_AXIS_SELECTION_MAX]})
     finally:
         if lease is not None:
             _release_measurement_tree(lease)
@@ -72347,10 +72356,18 @@ def _ci_log_lines(text: str, tree: Path | None) -> list[str]:
     return out
 
 
+# A run of one repeated symbol: a rule a tool draws to a width, which
+# follows the length of the path printed beside it (a tree's absolute path).
+_CI_RULE_RUN_RE = re.compile(r"([^\w\s])\1{2,}")
+
+
 def _ci_line_key(line: str) -> str:
-    """What two runs' lines are compared by: whitespace flattened and every
-    digit run masked — the positions, counts and timings an edit moves."""
-    return _CI_DIGITS_RE.sub("#", _ci_flat(line))
+    """What two runs' lines are compared by: whitespace flattened, every
+    digit run masked — the positions, counts and timings an edit moves — and
+    every run of one repeated symbol cut to three, its width being the
+    printed path's, not the diagnostic's."""
+    return _CI_RULE_RUN_RE.sub(r"\1\1\1",
+                               _CI_DIGITS_RE.sub("#", _ci_flat(line)))
 
 
 def _ci_line_locates(line: str, tree: Path, cwd: str,
@@ -72413,6 +72430,84 @@ def _ci_new_lines(text: str, base_text: str, *, tree: Path,
             bool(located))
 
 
+def _ci_keys_above(keys: dict[str, int], ref: dict[str, int]) -> list[str]:
+    """The diagnostic keys `keys` counts more often than `ref`, sorted: what
+    one reading locates that its reference's does not."""
+    return sorted(k for k, n in keys.items() if n > ref.get(k, 0))
+
+
+def _ci_red_handoff(r: dict, got: dict, ref: dict | None, *, tree: Path,
+                    ref_log: str | None, ref_tree: str) -> dict:
+    """What a gate confirmed red on `tree` hands its fixer, from its whole
+    reading against its reference's (DESIGN §8 *The lines a check's fixer is
+    handed are the commit's own*): the strict form's logs when both `got`
+    and `ref` (the start's or the baseline's raw result) kept one, since a
+    capped plain form prints another subset on another tree; else the
+    gate's log against B*'s passing rerun (`ref_log` in `ref_tree`), handed
+    no line when it says it left some out."""
+    cwd = r.get("cwd") or "."
+    ref = ref or {}
+    if (r.get("ratchet") == "diagnostic"
+            and got.get("strict_log") and ref.get("strict_log")
+            and not got.get("partial") and not ref.get("partial")
+            and isinstance(ref.get("diagnostics"), dict)):
+        text = _ci_log_text({"log": got["strict_log"]})
+        base_text = _ci_log_text({"log": ref["strict_log"]})
+        base_tree, reading = str(ref.get("where") or ""), "strict"
+        keys, base_keys = got.get("diagnostics") or {}, ref["diagnostics"]
+    else:
+        text = _ci_log_text(got)
+        base_text = _ci_log_text({"log": ref_log})
+        base_tree, reading = ref_tree, "gate"
+        keys = got.get("gate_diagnostics") or {}
+        base_keys = (_ci_diagnostic_keys(base_text, Path(ref_tree), cwd)
+                     if ref_tree else {})
+        if _ci_omitted_line(text, r.get("omitted") or ""):
+            # A capped reading proves no line new (DESIGN §9 *A check's
+            # diagnostics are compared only from a whole reading*).
+            return {"read_by": reading, "lines": [], "located": False,
+                    "diagnostics": [], "base_diagnostics": base_keys}
+    lines, located = _ci_new_lines(
+        text, base_text, tree=tree,
+        base_tree=Path(base_tree) if base_tree else None, cwd=cwd)
+    return {"read_by": reading, "lines": lines, "located": located,
+            "diagnostics": _ci_keys_above(keys, base_keys),
+            "base_diagnostics": base_keys}
+
+
+def _ci_red_since(prior: dict | None, cid: str, base_sha: str) -> str:
+    """The commit a check confirmed red on the final pass's tree last
+    passed at, as far as leerie measured it: the previous final pass's
+    `since` for it when it was red there, that pass's commit when it passed
+    there, else the run's base."""
+    if isinstance(prior, dict) and prior.get("sha"):
+        for u in prior.get("unmet") or []:
+            if isinstance(u, dict) and u.get("id") == cid and u.get("since"):
+                return str(u["since"])
+        if ((prior.get("results") or {}).get(cid) or {}).get("rc") == 0:
+            return str(prior["sha"])
+    return base_sha
+
+
+def _ci_red_rows(b: dict) -> list[str]:
+    """A red gate's hand-off as rows, for every note: its new lines, and
+    when none names a file, where it last passed and the files changed since
+    — never a whole run, which leerie makes itself."""
+    rows = [str(x) for x in b.get("lines") or []]
+    if b.get("located") is False:
+        since = str(b.get("since") or "")[:12]
+        changed = [str(f) for f in b.get("changed") or []]
+        rows.append(
+            "(It passed" + (f" at {since}" if since else "") + " and fails "
+            "here, and what it prints here names no file its run there did "
+            "not; a tool may cap what it prints."
+            + (" The files changed since: " + ", ".join(changed) + "."
+               if changed else "")
+            + " Run the check on those files, named as operands, to see "
+            "what it reports.)")
+    return rows
+
+
 async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                 pre_sha: str, post_sha: str, *,
                                 label: str) -> dict:
@@ -72431,10 +72526,9 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
     did not on the start (`_ci_coverage_fired`, against the base, as at the
     final pass). The start's ratchet values come from its kept measurement
     (`_ci_remembered`), else are measured. `broke[]` holds `{id, kind, why,
-    argv, cwd, rc?, located?, diagnostics?, thresholds?, lines[]}` —
-    `lines` for a red gate what its run on the commit printed and its
-    passing run on the start did not, and `located` whether any of them
-    names a file of the tree (`_ci_new_lines`). What ran on the commit is
+    argv, cwd, rc?, located?, diagnostics?, thresholds?, lines[]}` — a
+    red gate's hand-off (`_ci_red_handoff` against the start, with `since`
+    the start and `changed` the files the round changed). What ran on the commit is
     kept for the next round and the final pass; `read` names each check
     read and its writer. `{}` when no check gates or the round moved
     nothing."""
@@ -72469,6 +72563,24 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                          for r in run_recs},
                          f"repair {label}", prep)
             raw.update(ran)
+        # The start's ratchet values, and its whole reading of every check
+        # with a strict form, which a red gate's hand-off compares too.
+        ratchets = [r for r in recs if r.get("ratchet")]
+        ref = None
+        if ratchets:
+            ref = _ci_remembered(st, await _ci_tree(st, pre_sha), ratchets)
+            if ref is None:
+                pre = await _ci_worktree(st, "ci-round-pre", pre_sha)
+                if pre is not None:
+                    pwt = pre["path"]
+                    try:
+                        await _ci_prepare(pwt, ratchets, st, caps,
+                                          f"{label}-pre")
+                        ref = await _ci_measure(st, caps, pwt, ratchets,
+                                                label=f"{label}-pre")
+                    finally:
+                        _release_measurement_tree(pre)
+        round_touched = await _ci_touched(staging, pre_sha, post_sha)
         # Every red gate ran (`_ci_kept_split`), so `wt` holds it.
         red = [r["id"] for r in recs
                if r.get("gate") and not raw[r["id"]].get("passed")]
@@ -72487,34 +72599,19 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
             base_tree = verdict.get("base_tree") or ""
             for cid in verdict.get("new") or []:
                 r = by_id[cid]
-                lines, located = _ci_new_lines(
-                    _ci_log_text(raw[cid]),
-                    _ci_log_text({"log": base_logs.get(cid)}),
-                    tree=wt, base_tree=Path(base_tree) if base_tree else None,
-                    cwd=r.get("cwd") or ".")
                 out["broke"].append({
                     "id": cid, "kind": r.get("kind"), "why": "red",
                     "argv": _ci_gate_argv(r), "cwd": r.get("cwd"),
-                    "rc": raw[cid].get("rc"), "lines": lines,
-                    "located": located})
-        ratchets = [r for r in recs if r.get("ratchet")]
+                    "rc": raw[cid].get("rc"),
+                    **_ci_red_handoff(r, raw[cid], (ref or {}).get(cid),
+                                      tree=wt, ref_log=base_logs.get(cid),
+                                      ref_tree=base_tree),
+                    "since": pre_sha,
+                    "changed": round_touched[:WHOLE_AXIS_SELECTION_MAX]})
         if ratchets:
-            ref = _ci_remembered(st, await _ci_tree(st, pre_sha), ratchets)
-            if ref is None:
-                pre = await _ci_worktree(st, "ci-round-pre", pre_sha)
-                if pre is not None:
-                    pwt = pre["path"]
-                    try:
-                        await _ci_prepare(pwt, ratchets, st, caps,
-                                          f"{label}-pre")
-                        ref = await _ci_measure(st, caps, pwt, ratchets,
-                                                label=f"{label}-pre")
-                    finally:
-                        _release_measurement_tree(pre)
             if ref is None:
                 out["ratchets_unmeasured"] = [r["id"] for r in ratchets]
             else:
-                round_touched = await _ci_touched(staging, pre_sha, post_sha)
                 base_sha = ci.get("base_sha") or ""
                 eps = float(caps.get("ci_coverage_epsilon_pct",
                                      DEFAULT_CAPS["ci_coverage_epsilon_pct"]))
@@ -72609,24 +72706,17 @@ MERGE_CHECK_REASK_NOTE = (
     "commit leaves any of them red.\n{checks}\n"
     "Fix what each reports, inside your change, and commit. Never make a "
     "check pass by disabling, skipping or weakening it, its rules or its "
-    "configuration, and keep the rest of your change. Run each command "
-    "above in its directory, confirm it passes, then return the JSON object "
-    "per your schema.")
-
-# A red check whose output on the commit names no file its start's run did
-# not: said plainly, never filled with the start's own text.
-MERGE_CHECK_UNLOCATED = (
-    "(It exits non-zero only on that commit, and what it printed there "
-    "names no file its run on the commit before it did not; a tool may cap "
-    "what it prints. Run the command and find what fails.)")
+    "configuration, and keep the rest of your change. Leerie runs each whole "
+    "check itself: run it on the files it names or your change touched, "
+    "named as operands, to confirm, then return the JSON object per your "
+    "schema.")
 
 
 def _merge_check_reask_note(mc: dict) -> str:
     """`MERGE_CHECK_REASK_NOTE` for `_ci_round_regressions`' result `mc`:
     one row per check it `broke` — id, why, command (`shlex.join` of its
-    argv) and directory — then the lines it printed on the commit and not
-    on the start, each indented, and `MERGE_CHECK_UNLOCATED` when none of
-    them names a file (`located` False)."""
+    argv) and directory — then its hand-off (`_ci_red_rows`), each row
+    indented."""
     rows: list[str] = []
     for b in mc.get("broke") or []:
         argv = b.get("argv")
@@ -72635,9 +72725,7 @@ def _merge_check_reask_note(mc: dict) -> str:
         rows.append(f"  - `{b.get('id')}` ({b.get('why')})"
                     + (f": run `{cmd}` in `{b.get('cwd') or '.'}`"
                        if cmd else ""))
-        rows += [f"      {ln}" for ln in b.get("lines") or []]
-        if b.get("located") is False:
-            rows.append(f"      {MERGE_CHECK_UNLOCATED}")
+        rows += [f"      {ln}" for ln in _ci_red_rows(b)]
     return MERGE_CHECK_REASK_NOTE.format(
         base=str(mc.get("pre_sha") or "")[:12], checks="\n".join(rows))
 
@@ -73531,6 +73619,13 @@ def _prior_delivery_residual(st: "State") -> dict | None:
                  "cwd": str(u.get("cwd") or ".")[:120],
                  "diagnostics": [str(d)[:200] for d in
                                  (u.get("diagnostics") or [])][:5],
+                 # A red gate's hand-off: what it printed and the base did
+                 # not (DESIGN §8 *The lines a check's fixer is handed are
+                 # the commit's own*).
+                 **({"lines": [str(x)[:200] for x in
+                               (u.get("lines") or [])][:5],
+                     "located": u.get("located")}
+                    if u.get("why") == "red" else {}),
                  "thresholds": list(u.get("thresholds") or [])[:5]}
                 for u in ci_unmet[:5]]
         # The recheck's verdict outranks the pre-pass one wherever it
@@ -98667,10 +98762,12 @@ def _redrive_checks_read(st: "State", caps: dict, notes: list[dict],
     diagnostics}` — green a gate that passed, a
     diagnostic ratchet with no key new since the base in `touched`, a
     coverage ratchet with no threshold firing; `diagnostics` every located
-    key (`"file\\ttext"`, under the check's cwd) of a red gate
-    (`gate_diagnostics`) or every new key of a diagnostic ratchet, sorted,
-    else [] — [] and not green too for a reading that is not whole
-    (`gate_partial`, `partial`). A note with no kept measurement of `head_tree` is absent:
+    key (`"file\\ttext"`, under the check's cwd) of a red gate that its
+    note's reading (`read_by`: the strict form's `diagnostics`, else
+    `gate_diagnostics`) counts more often than the base's
+    (`base_diagnostics`, `_ci_keys_above`), or every new key of a
+    diagnostic ratchet, sorted, else [] — [] and not green too for a
+    reading that is not whole (`gate_partial`, `partial`). A note with no kept measurement of `head_tree` is absent:
     nothing is run here. `touched` is the paths base..the start changed."""
     recs = {r["id"]: r for r in _ci_gating_recs(st)}
     eps = float(caps.get("ci_coverage_epsilon_pct",
@@ -98686,8 +98783,12 @@ def _redrive_checks_read(st: "State", caps: dict, notes: list[dict],
         diags: list[str] = []
         if why == "red":
             green = got.get("passed") is True
-            if not green and not got.get("gate_partial"):
-                diags = sorted(got.get("gate_diagnostics") or {})
+            strict = n.get("read_by") == "strict"
+            if not green and not got.get("partial" if strict
+                                         else "gate_partial"):
+                diags = _ci_keys_above(
+                    got.get("diagnostics" if strict else "gate_diagnostics")
+                    or {}, n.get("base_diagnostics") or {})
         elif why == "new_diagnostics":
             if got.get("partial"):
                 # Not every diagnostic: read as no measurement, so never
@@ -111200,6 +111301,10 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             e_ = {"kind": k, "check": n.get("id"), "why": n.get("why"),
                   "command": n.get("command"),
                   "diagnostics": diags[:_CI_DIAG_LIMIT]}
+            if n.get("why") == "red":
+                # What it printed here and not at the base (DESIGN §8 *The
+                # lines a check's fixer is handed are the commit's own*).
+                e_["reports_here_not_at_base"] = _ci_red_rows(n)
             if len(diags) > _CI_DIAG_LIMIT and n.get("diagnostics_file"):
                 # Every one is handed: the rest are in its file (DESIGN §9
                 # *A check's diagnostics are compared only from a whole
@@ -113473,14 +113578,11 @@ def _redrive_merge_check_note(b: dict) -> dict:
     red leaves every later group (DESIGN §8 *A kept repair keeps the
     repository's merge checks green*): a `control_regression` — behaviour
     an earlier attempt broke and was reverted — naming the check, its
-    command and what it printed on that commit and not on the tree before
-    it (`MERGE_CHECK_UNLOCATED` when none of that names a file)."""
+    command and its hand-off (`_ci_red_rows`)."""
     argv = b.get("argv")
     cmd = (shlex.join(str(a) for a in argv) if isinstance(argv, list)
            else "")
-    lines = [str(x) for x in b.get("lines") or []]
-    if b.get("located") is False:
-        lines.append(MERGE_CHECK_UNLOCATED)
+    lines = _ci_red_rows(b)
     return {"kind": "control_regression", "key": f"ci-{b.get('id')}",
             "test": f"merge check `{b.get('id')}`"
                     + (f" ({cmd})" if cmd else ""),
@@ -116207,6 +116309,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         "command": (shlex.join(str(a) for a in argv)
                                     if isinstance(argv, list) else None),
                         "diagnostics": list(u.get("diagnostics") or []),
+                        **({k: u.get(k) for k in (
+                            "read_by", "lines", "located", "since",
+                            "changed", "base_diagnostics")}
+                           if u.get("why") == "red" else {}),
                         "exercised": _redrive_ci_files(u, allf)})
         return out
 
@@ -117525,28 +117631,36 @@ def _final_conformer_prompt(st: State, leerie_dir: Path, working_branch: str,
 def _format_ci_unmet_feedback(unmet: list[dict]) -> str:
     """The merge checks red on the tree a final-conformer round starts
     from (`ci_parity.final.unmet`), with each check's command and what it
-    found there (DESIGN §9 *A merge check's verdict reaches the final
-    conformer*)."""
+    found there and not at the base: a red gate's hand-off (`_ci_red_rows`),
+    a ratchet's new diagnostics, a coverage threshold (DESIGN §9 *A merge
+    check's verdict reaches the final conformer*)."""
     lines = ["MERGE CHECKS RED ON THIS TREE: the repository's own merge "
              "checks (what its CI runs before a merge), measured on the "
              "tree this round starts from and compared with the base. Each "
-             "is red because of this run's changes; fix what it names and "
-             "commit. Run the command to see its full output."]
+             "is red because of this run's changes; below each is what it "
+             "reports here and not at the base. Fix it and commit. Leerie "
+             "runs each whole check itself: run it on the files named, as "
+             "operands."]
     for u in unmet:
         argv = u.get("argv")
         cmd = (shlex.join(str(a) for a in argv)
                if isinstance(argv, list) and argv else "(unknown)")
         lines.append(f"- {u.get('id')} ({u.get('why')}): `{cmd}` "
                      f"in {u.get('cwd') or '.'}")
+        if u.get("why") == "red":
+            lines += ["    " + ln for ln in _ci_red_rows(u)]
+            continue
         diags = list(u.get("diagnostics") or [])
         for d in diags[:_CI_DIAG_LIMIT]:
             lines.append("    " + str(d).replace("\t", ": ", 1))
         if len(diags) > _CI_DIAG_LIMIT:
-            # The record keeps every one; the prompt shows the first (DESIGN
-            # §9 *A check's diagnostics are compared only from a whole
-            # reading*).
-            lines.append(f"    ... and {len(diags) - _CI_DIAG_LIMIT} more: "
-                         "run the command to see every one")
+            # The record keeps every one; the prompt shows the first and
+            # names the rest's files (DESIGN §9 *A check's diagnostics are
+            # compared only from a whole reading*).
+            rest = _ci_file_counts({k: 1 for k in diags[_CI_DIAG_LIMIT:]})
+            lines.append(f"    ... and {len(diags) - _CI_DIAG_LIMIT} more, "
+                         "in: " + ", ".join(f"{f} ({n})"
+                                            for f, n in sorted(rest.items())))
         for t in u.get("thresholds") or []:
             if isinstance(t, dict):
                 lines.append(

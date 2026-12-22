@@ -384,8 +384,11 @@ def test_the_final_conformer_is_shown_the_first_diagnostics(leerie):
     shown = [ln.strip() for ln in text.splitlines()
              if ln.startswith("    src/")]
     assert shown == [d.replace("\t", ": ") for d in diags[:limit]]
+    # The rest by file, never "run the command": the conformer is denied a
+    # whole run of the check.
     assert text.splitlines()[-1] == (
-        "    ... and 3 more: run the command to see every one")
+        f"    ... and 3 more, in: src/f{limit:03}.txt (1), "
+        f"src/f{limit + 1:03}.txt (1), src/f{limit + 2:03}.txt (1)")
 
 
 @pytest.mark.parametrize(("new", "kept"), [

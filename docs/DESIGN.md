@@ -29517,13 +29517,52 @@ and, when it commits, the measurement of its repair. A round the hand-back
 repairs pays no further round.
 
 **The lines a check's fixer is handed are the commit's own.** *Issue
-#911.* **Invariant:** the output a round's worker (and a rollback reason,
-and a later group's `control_regression` note) is shown for a gate its
-commit turned red is output the commit's run of that check printed and
-the start's passing run of the same check did not. Lines that name a file
-in the commit's tree come first. When none does, the note says plainly
-that the check fails only on the commit and that its output does not show
-where. Base-shared text is never presented as new.
+#911; every hand-off since #1439.* **Invariant:** whatever is handed for a
+gate confirmed red on a tree is what that tree's run of the check printed
+and its reference's passing run of the same check did not, read from the
+check's whole reading on both sides. The reference is the round's start for
+a round, the run's base for the final pass. The rule covers a round's
+re-ask, a rollback reason, a later group's `control_regression` note, the
+final conformer's note, the delivery re-drive's `ci_check` note, and the
+diagnostics the re-drive routes by and its run-added test rules read. Lines
+that name a file in the tree come first. When none does, the note says so
+plainly. It names the commit where leerie last measured the check passing
+and the files changed since, and tells the worker to run the check on those
+files. Base-shared text is never presented as new, and no note tells a
+worker to run a whole check: leerie runs it, and the conformer and every
+re-drive session are denied it (§9 *A conformer cannot re-run a whole
+axis*).
+
+*The final pass, #1439.* The final pass recorded a confirmed red gate with
+every diagnostic key its run located, read against nothing, and every
+later reader took that list as the fault: "each is red because of this
+run's changes; fix what it names". On one run a linter printed only its
+first 20 diagnostics. The base's passing run printed the same 20 warnings,
+in files the run never touched. The run's one-line formatting error was
+among those not shown. Two final-conformer rounds and three re-drive groups
+were handed those 8 base keys, each concluded the failure came "from the
+environment" or that there was nothing to change, and the run ended
+unconverged. The same run's subtask conformer had fixed three errors from
+the same tool in about 20 s when it was not misdirected.
+
+*A capped reading proves no line new.* Re-running that linter on the run's
+base and final trees showed that even the line comparison below hands base
+text when one side is capped. A capped printer prints a different subset on
+another tree, so a base warning the cap hid at the base shows up as a "new"
+line. So the comparison reads the check's whole form when it has one: a
+check whose strict form leerie reads as a ratchet keeps that run's log and
+the tree it ran in, on both sides, and a red gate is compared by those
+logs. Its strict run printed the formatter error, which came first and
+located. A check read only through its plain form is compared by its own
+run and B\*'s passing base rerun. When its output carries the tool's own
+line saying it left diagnostics out (§9 *A check's diagnostics are compared
+only from a whole reading*), no line is handed as new and the plain
+statement stands.
+
+*The diagnostics are the new ones too.* The located keys handed, routed by
+and settled on are those the tree's whole reading counts more often than
+its reference's. The reference's keys are kept with the record, so a later
+reading of the check on a re-drive group's start subtracts the same base.
 
 *Root cause.* The lines were the first five of the commit's log that
 contained the word "error", read from the commit's log alone. B\* had
@@ -29546,7 +29585,10 @@ blank lines or leerie's own header, with its own tree's absolute path
 made relative, and compared with whitespace flattened and every digit run
 masked. The digits are positions, counts and timings an edit moves: a
 warning the edit only shifted is still the start's, and a repeated line's
-extra copies stay. A commit line is dropped while the start still has an
+extra copies stay. A run of one repeated symbol is cut to three: a tool
+draws a rule after a diagnostic to a fixed width, so its length follows the
+printed path's, and two trees at different absolute paths print it at two
+lengths. A commit line is dropped while the start still has an
 unmatched line like it. Of what remains, lines naming a regular file in
 the commit's tree beneath the check's directory come first (reached
 without following a link). Then come lines naming an error, then the
@@ -36648,11 +36690,12 @@ on the final tree:
    (`resource_affected`, `pre_existing`, `no_verdict`, or
    `budget_short_unsettled` when the budget left it unsettled, which is
    listed under "Needs human verification"), reported, never red. A
-   confirmed red gate carries the diagnostics its own run printed, read
-   from its output as the ratchet reads them (a file that exists, plus
-   message): where the check says the fault is, which the re-drive routes
-   by and the run-added test rule reads (§8 *No re-drive round changes a
-   test the run added*). Every check run is spawn-held in a capped broker
+   confirmed red gate carries what its run printed and the base's passing
+   run did not, read whole (§8 *The lines a check's fixer is handed are the
+   commit's own*): the new lines, and the located diagnostics counted more
+   often than at the base. Every note handing it, the re-drive's routing
+   and the run-added test rule (§8 *No re-drive round changes a test the
+   run added*) read that, never base-shared text. Every check run is spawn-held in a capped broker
    cgroup at the worker caps and holds a host build slot (§6 *Enrollment
    holds the spawn*, *A host-wide build semaphore*). The reruns are bounded
    like every other B\* rerun (§9 *Which failures are new*, steps 2 and 4):

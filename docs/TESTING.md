@@ -16761,8 +16761,9 @@ the file the commit broke, the error count and the formatter's line, in that
 order, and nothing the start printed, and `_ci_broke_text` names that line
 (`test_the_worker_is_handed_the_commits_diagnostic_not_the_bases_prose`); a
 tool that capped its own output below the diagnostic is handed only what the
-commit printed and the start did not, with `MERGE_CHECK_UNLOCATED` after it in
-the re-ask and in the re-drive's `control_regression` note
+commit printed and the start did not, with `_ci_red_rows`'s plain statement
+(the start it passed at, the files the round changed) after it in the re-ask
+and in the re-drive's `control_regression` note
 (`test_a_tool_that_hid_its_diagnostic_is_said_plainly`); plus `_ci_new_lines`
 over a tree's absolute paths and moved positions, a repeated line's extra
 copy, a link, a directory and paths outside the tree, the check's own
@@ -16771,6 +16772,31 @@ directory, and a log identical to the start's. On origin/main all seven fail
 start's lines not subtracted, five fail.
 `tests/test_kept_rounds_keep_merge_checks_green.py`'s pure test of the
 selection moved to `_ci_new_lines`.
+
+**Every hand-off, the final pass's too (#1439).** The final pass recorded a
+red gate with every diagnostic its capped run printed, the base's own
+warnings, and every later note handed them as the fault.
+`tests/test_ci_final_handoff_is_base_compared.py` drives the real
+`_run_ci_parity_final` over a real git repo with a check script whose plain
+form caps its output below a position-less formatting error and whose strict
+form prints everything, and real B\* reruns. Pinned: the red gate is handed
+its strict reading's new lines, the error first, no base warning, and no
+diagnostic key the base locates too
+(`test_the_final_pass_hands_the_error_its_whole_reading_printed_not_the_bases_warnings`);
+with only the capped form, nothing is handed as new, and the note names the
+commit where the previous final pass saw it pass and the file changed since
+(`test_a_capped_reading_names_nothing_as_new_and_says_where_it_last_passed`);
+the re-drive's reading of the red gate subtracts the base it was handed
+(`test_the_redrive_reads_a_red_gate_against_the_base_it_was_handed`); a rule
+drawn to the path's width compares equal
+(`test_a_rule_drawn_to_the_paths_width_is_the_same_line`); no note tells
+its worker to run the whole check
+(`test_no_hand_off_tells_its_worker_to_run_the_whole_check`); and the real
+`_run_final_conformance`, over the real CI-parity baseline of a capped linter
+and a tree adding one formatting error, converges in one round with a
+conformer that fixes what it is shown
+(`test_a_capped_linters_one_new_error_is_fixed_in_one_round`). On origin/main
+all six fail; the last takes three rounds and ends red.
 
 ## The base's merge checks run beside the waves (#830)
 
