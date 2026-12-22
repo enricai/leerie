@@ -87355,9 +87355,11 @@ async def _acceptance_final_cover(st: "State", caps: dict, tree: str,
         await _acceptance_remeasure_final(st, caps, tree, sets, sha, label,
                                           only=missing)
         return True
-    log("phase 5: acceptance gate — the recorded verdict is of "
-        f"{str(gate.get('final_sha') or '(none)')[:12]}, not {sha[:12]}; "
-        "measuring the sets there")
+    was = str(gate.get("final_sha") or "")[:12]
+    log(_judged_again_line("acceptance gate measured again", sha[:12],
+                           was or "(none)",
+                           "the recorded verdict is of another commit" if was
+                           else "no verdict is recorded"))
     await _acceptance_remeasure_final(st, caps, tree, sets, sha, label)
     return True
 
@@ -89456,6 +89458,15 @@ def _epoch_text(value) -> str:
         return str(value or "")[:12]
     return ", ".join(f"{a}@{sha[:12]}" for a, sha in
                      _epoch_load(value).items())
+
+
+def _judged_again_line(what: str, now: str, replaced: str, why: str) -> str:
+    """The line announcing `what`, a judgment made again (DESIGN §9 *A line
+    that announces a judgment made again names what it judges now, then the
+    judgment it replaces*; #1447): the tree or commit judged now, `now`,
+    first; then the one judgment it replaces, `replaced`; then `why`."""
+    return (f"phase 5: {what} on {now} — replacing the one of {replaced}: "
+            f"{why} (DESIGN §9)")
 
 
 def _epoch_trees(st: "State", epoch) -> dict[str, str]:
@@ -91651,10 +91662,10 @@ async def _run_shipping_pr_review(leerie_dir: Path, st: "State", caps: dict,
             "reused — the run branch returned to a tree already reviewed "
             "(DESIGN §9)")
         return kept
-    log(f"phase 5: whole-PR review again — the run branch moved from "
-        f"{_epoch_text(first['head'])} to {_epoch_text(commit)} since the "
-        "review (DESIGN §9, for the PR and the final conformance's "
-        "re-decision)")
+    replaced = prev if isinstance(prev, dict) and prev.get("head") else first
+    log(_judged_again_line("whole-PR review made again",
+                           _epoch_text(commit), _epoch_text(replaced["head"]),
+                           "the run branch moved since that review"))
     st.data["current_phase"] = "phase 5: pr review of the shipping tree"
     st.save()
     record = await _pr_review_record(st, caps, models, efforts,
@@ -98291,10 +98302,11 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
         # A verdict of another tree (a re-drive group kept before a crash
         # moved HEAD): dropped before anything else, so a detection that
         # fails below leaves no verdict rather than a stale one.
-        log("phase 5: delivery detection — the recorded verdict is of "
-            f"{_epoch_text(gate.get('final_sha')) or '(unknown)'}, not "
-            f"staging's HEAD {_epoch_text(cur_epoch)}; dropped, "
-            "detection runs again")
+        log(_judged_again_line(
+            "delivery detection run again", f"staging's HEAD "
+            f"{_epoch_text(cur_epoch)}",
+            _epoch_text(gate.get("final_sha")) or "(unknown)",
+            "the recorded verdict is of another commit and is dropped"))
         for k_ in _FINAL_VERDICT_KEYS:
             gate.pop(k_, None)
         st.data["delivery_gate"] = gate
@@ -120118,12 +120130,12 @@ async def _redecision_of(leerie_dir: Path, st: State, caps: dict,
         return None
     if not working_branch or not staging.is_dir():
         return None
-    why_now = ("the run branch ships " + tree[:12] if moved else
-               "the re-drive was handed its defects" if standing and handed
-               else "the review of that tree has new findings")
-    log(f"phase 5: final conformance decided again on the tree that ships — "
-        f"its verdict is of tree {str(latest_tree)[:12]}, {why_now} "
-        "(DESIGN §9)")
+    log(_judged_again_line(
+        "final conformance of the tree that ships decided again", tree[:12],
+        str(latest_tree)[:12],
+        "the run branch moved" if moved else
+        "the re-drive was handed its defects" if standing and handed
+        else "the review of that tree has new findings"))
     st.data["current_phase"] = "phase 5: final conformance on the shipping tree"
     st.save()
     # What this re-decision judged, so a residual defect's cause is

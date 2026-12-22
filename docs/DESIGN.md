@@ -34143,6 +34143,20 @@ the run ended `done` on the tree that still had the defect.* A re-decision that
 crashes leaves the outcome on the latest finished judgment, the pass's own
 record only when there is no other.
 
+*A line that announces a judgment made again names what it judges now,
+then the judgment it replaces* (#1447). The re-decision, the review of the
+tree that ships, the delivery detection and the held-out gate are each made
+again as the run branch moves, so a run logs a sequence of them. Each line
+names first the tree or commit judged at that step, and as context the one
+judgment it replaces — the latest, never the first of the sequence — so the
+log reads as the bounded sequence it is: each step's subject differs from the
+last. One helper words every such line (`_judged_again_line`), so no line can
+put the stale subject first. *Measured on one run: the re-decision's line led
+with the stale verdict's tree and named the tree it decided only in its
+reason, and the review's "moved from" always named the first review's head;
+a healthy sequence of re-decisions read as one chase of a single tree, and a
+live audit was spent ruling it out.*
+
 Each re-decision that runs records what it judged, so the cause of a
 residual defect is measurable per run (#882): the tree of the judgment it
 started from, why it ran (the branch moved, a handed defect, new review

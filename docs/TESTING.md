@@ -19489,3 +19489,24 @@ each red here:
 | evidence names the first command, not the failing one | `test_the_first_failing_command_makes_it_unmet_with_its_tail` |
 | a settlement recorded before the list read without its fields | `test_a_settlement_recorded_before_the_list_reads_as_its_one_command` |
 | a ratchet row recorded before the list gives no line | `test_a_ratchet_row_recorded_before_the_list_still_hands_on_its_code` |
+
+## A line announcing a judgment made again names what it judges now (#1447)
+
+`tests/test_judged_again_line_names_the_judgment_now.py` pins DESIGN §9 *A
+line that announces a judgment made again names what it judges now, then the
+judgment it replaces* over the real paths of the four callers of
+`_judged_again_line`: two consecutive re-decisions on real git (the
+`_a_then_b_crashed` replay of `tests/test_judgment_kept_per_tree.py`, only
+`claude_p` stubbed), whose review lines must name the commit reviewed now and
+the review they replace (the first review's head for A, A's for B) and whose
+re-decision lines must name the tree decided now and the replaced verdict's
+tree, word for word; three consecutive held-out re-measures
+(`_acceptance_final_cover`, the measurement stubbed), the first with no
+verdict recorded; and the delivery detection on a moved HEAD, stopped right
+after its line. On origin/main all 3 fail. Mutants, each red here:
+
+| mutant | red test |
+|---|---|
+| the review names the first review's head again | `test_each_redecision_names_its_tree_first_and_the_one_it_replaces` |
+| the detection line's two commits swapped | `test_detection_on_a_moved_head_names_the_head_first` |
+| no verdict recorded worded as "of another commit" | `test_each_heldout_remeasure_names_its_commit_first` |
