@@ -114,7 +114,11 @@ def test_the_final_pass_hands_the_error_its_whole_reading_printed_not_the_bases_
         leerie, tmp_path, monkeypatch):
     w = _world(leerie, tmp_path, monkeypatch, strict=True)
     w.write("export const a = 1; // BAD_FORMAT\n", "the run's change")
-    (u,) = asyncio.run(leerie._run_ci_parity_final(w.dir, w.st, w.caps))
+    new, u = asyncio.run(leerie._run_ci_parity_final(w.dir, w.st, w.caps))
+    # The strict reading locates the position-less error as its file's
+    # diagnostic, new against the base (#1440).
+    assert (new["id"], new["why"], new["diagnostics"]) == (
+        "lint", "new_diagnostics", ["src/a.ts\tformat"])
     assert (u["id"], u["why"], u["rc"]) == ("lint", "red", 1)
     # Its capped plain run printed only the base's warnings; its strict run,
     # read against the base's strict run, names the error, first.
@@ -125,8 +129,8 @@ def test_the_final_pass_hands_the_error_its_whole_reading_printed_not_the_bases_
         "  × Formatter would have printed the following content:"]
     assert u["located"] is True
     assert not any(_base_keys_named(ln) for ln in u["lines"])
-    # No key the base locates too: nothing to route by but what is new.
-    assert u["diagnostics"] == []
+    # No key the base locates too: only the error to route by.
+    assert u["diagnostics"] == ["src/a.ts\tformat"]
     assert u["since"] == w.base
     note = leerie._format_ci_unmet_feedback([u])
     assert "    src/a.ts format ━━━━━━━━━━━━━━━━━━━━━━━━" in note
@@ -158,7 +162,7 @@ def test_the_redrive_reads_a_red_gate_against_the_base_it_was_handed(
         leerie, tmp_path, monkeypatch):
     w = _world(leerie, tmp_path, monkeypatch, strict=True)
     w.write("export const a = 1; // BAD_FORMAT\n", "the run's change")
-    (u,) = asyncio.run(leerie._run_ci_parity_final(w.dir, w.st, w.caps))
+    _, u = asyncio.run(leerie._run_ci_parity_final(w.dir, w.st, w.caps))
     head = _git(w.staging, "rev-parse", "HEAD")
     tree = asyncio.run(leerie._ci_tree(w.st, head, w.staging))
     # The final pass kept its measurement of that tree: what a group starting
@@ -166,9 +170,10 @@ def test_the_redrive_reads_a_red_gate_against_the_base_it_was_handed(
     assert tree in w.st.data["ci_parity"]["measured"]
     note = {**u, "kind": "ci_check", "key": "ci-lint"}
     got = leerie._redrive_checks_read(w.st, w.caps, [note], tree, [])
-    # Red, and every key it locates the base located too: no file to settle
-    # or route by.
-    assert got == {"ci-lint": {"green": False, "diagnostics": []}}
+    # Red, and the one key it locates that the base did not is the error:
+    # never a base warning to settle or route by.
+    assert got == {"ci-lint": {"green": False,
+                               "diagnostics": ["src/a.ts\tformat"]}}
 
 
 def test_a_rule_drawn_to_the_paths_width_is_the_same_line(leerie):
@@ -252,6 +257,14 @@ def test_a_capped_linters_one_new_error_is_fixed_in_one_round(
     prompts: list[str] = []
 
     async def conformer(**kw):
+        if kw.get("schema_key") == "ci_reading":
+            # The red gate's first measured run, read for the tool's own
+            # "not shown" line (#1440): it quotes it word for word.
+            out = kw["user_prompt"].split("printed:\n", 1)[1]
+            return {"omitted_line": next(
+                ln for ln in out.splitlines()
+                if ln.startswith("Diagnostics not shown")),
+                "strict_argv": []}
         # A fixer fixes what it is shown: the error, when it is named.
         prompts.append(kw["user_prompt"])
         if "src/a.txt format" in kw["user_prompt"]:
@@ -263,6 +276,9 @@ def test_a_capped_linters_one_new_error_is_fixed_in_one_round(
         {w: "sonnet" for w in leerie.WORKER_TYPES},
         {w: None for w in leerie.WORKER_TYPES}))
     assert len(prompts) == 1
+    # The quote checked out: the check reads its capped runs by it now.
+    assert env["st"].data["ci_parity"]["checks"][0]["omitted"] == (
+        r"^Diagnostics\ not\ shown:\ \d+\.$")
     assert "    src/a.txt format ━━━━━━━━" in prompts[0]
     # The base's warning, all the capped run printed, is not handed.
     assert "old.txt" not in prompts[0]

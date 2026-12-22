@@ -91,6 +91,14 @@ def _quiet_ci(leerie, monkeypatch, caps: dict) -> None:
         return {"waited_sec": 0.0, "timed_out": False, "psi": 1.0,
                 "readable": True}
     monkeypatch.setattr(leerie, "_confirm_gate", _gate)
+
+    async def _no_omission_line(*_a, **_k):
+        # A red gate's first run is read for the tool's "left some out"
+        # line (DESIGN §9 *A check's diagnostics are compared only from a
+        # whole reading*); these checks print none, and the scripted
+        # workers are the round's own.
+        return {}
+    monkeypatch.setattr(leerie, "_ci_read", _no_omission_line)
     caps.update({"confirm_pairs": 2, "confirm_pairs_escalated": 2,
                  "confirm_budget_sec": 120, "worker_timeout_sec": 60})
 

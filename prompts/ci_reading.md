@@ -1,7 +1,7 @@
 # ci_reading — does one run's output hold every diagnostic it found?
 
 You are shown one merge check's command and the end of what one run of it
-printed on the repository's base tree. The output is a tool's own fixed
+printed on one tree of the repository. The output is a tool's own fixed
 output; you run nothing and read no file.
 
 Some tools print only part of the diagnostics they found: they stop after a
