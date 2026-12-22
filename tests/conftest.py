@@ -10,7 +10,9 @@ import argparse
 import ast
 import asyncio
 import atexit
+import collections
 import contextlib
+import copy
 import ctypes
 import importlib.util
 import json
@@ -24,6 +26,7 @@ import sys
 import tempfile
 import time
 import uuid
+import weakref
 import zlib
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
@@ -212,6 +215,208 @@ def _session_places_are_the_sessions() -> None:
             continue
         assert not _is_users_place(value), var
         assert value != os.environ.get(f"PYTEST_LEERIE_REAL_{var}"), var
+
+
+# Every test starts from the process state a run starts from (#1361, #1450).
+# The `leerie` module is session-scoped (and a file may hold its own copy, or
+# a fixture a copy for a whole module), and leerie keeps what a run fills as
+# it goes at module level -- memos, registries, allowlists, latches -- and in
+# `os.environ` (`main()` adds its git and corepack settings there). A test
+# that leaves any of it behind is the next test's world, and which test that
+# is depends on how xdist deals the tests out. So the start state is read off
+# the module, never listed: a list of names, a table of them, and a reset
+# fixture per file each left the next name out (#1450: a stub one file put on
+# `_measure_axes` outlived it, because that file's tests used a stub helper
+# without its file's restore fixture, and a later test measured nothing).
+_CONTAINERS = (dict, list, set, collections.deque, weakref.WeakKeyDictionary,
+               weakref.WeakValueDictionary, weakref.WeakSet)
+_WEAK = (weakref.WeakKeyDictionary, weakref.WeakValueDictionary,
+         weakref.WeakSet)
+# Per module that outlives a test -- the repository's own, imported by name,
+# and each a test loaded itself from a path that something longer-lived than
+# a test holds: (the module, every name import bound and its value, a deep
+# copy of the contents of each container and own-class instance).
+_MODULE_STARTS: dict[int, tuple[types.ModuleType, dict[str, object],
+                                dict[str, object]]] = {}
+# The environment the first test started with, but the variable pytest
+# itself sets for each phase of each test.
+_RUNNER_OWN_ENV = ("PYTEST_CURRENT_TEST",)
+_SESSION_ENV: dict[str, str] | None = None
+
+
+def _the_repositorys_code(value: object) -> bool:
+    """Whether `value` is a module of this repository's own code, outside
+    `tests/` (`import leerie` off `orchestrator/` on `sys.path`, `chain`):
+    imported by name, it is one module for the whole process."""
+    f = getattr(value, "__file__", None) if isinstance(
+        value, types.ModuleType) else None
+    if not f:
+        return False
+    p = Path(os.path.realpath(f))
+    return p.is_relative_to(REPO_ROOT) and not p.is_relative_to(
+        REPO_ROOT / "tests")
+
+
+def _loaded_by_a_test(value: object) -> bool:
+    """Whether `value` is a module a test loaded itself (`exec_module` from
+    a path: one no import by name reaches, held as long as what holds it)
+    or one of this repository's own (`_the_repositorys_code`)."""
+    return (isinstance(value, types.ModuleType)
+            and sys.modules.get(value.__name__) is not value
+            ) or _the_repositorys_code(value)
+
+
+def _module_start(mod: types.ModuleType) -> tuple:
+    """`mod`'s import state, read once, before any test has run in it: as
+    collection ends, for every one imported or held by a test file by then,
+    and as a fixture that loads one later hands it over
+    (`_ModuleStartReader`)."""
+    got = _MODULE_STARTS.get(id(mod))
+    if got is None or got[0] is not mod:
+        names = {k: v for k, v in vars(mod).items()
+                 if not k.startswith("__")}
+        held: dict[str, object] = {}
+        for k, v in names.items():
+            if isinstance(v, _WEAK):
+                held[k] = None             # keys and values die with a run
+            elif isinstance(v, _CONTAINERS):
+                held[k] = copy.deepcopy(v)
+            elif (type(v).__module__ == mod.__name__
+                  and not isinstance(v, type) and not callable(v)
+                  and hasattr(v, "__dict__")):
+                held[k] = copy.deepcopy(vars(v))
+        got = _MODULE_STARTS[id(mod)] = (mod, names, held)
+    return got
+
+
+def fresh_module_state(mod: types.ModuleType) -> None:
+    """Put `mod` back as import left it: a name added since is gone, every
+    name is bound to the value import bound it to, a container or an
+    instance of the module's own classes whose contents differ gets import's
+    contents back in place (whatever else holds it -- a default, a closure,
+    another table -- sees them too), and every functools cache is empty.
+    Assigned, not monkeypatched: a test's own monkeypatch then undoes to
+    this."""
+    _m, names, held = _module_start(mod)
+    d = vars(mod)
+    for k in [k for k in d if not k.startswith("__") and k not in names]:
+        del d[k]
+    for k, v in names.items():
+        d[k] = v
+        if k in held:
+            start = held[k]
+            if isinstance(v, _WEAK):
+                v.clear()
+            elif isinstance(v, (dict, set)):
+                if v != start:
+                    v.clear()
+                    v.update(copy.deepcopy(start))
+            elif isinstance(v, list):
+                if v != start:
+                    v[:] = copy.deepcopy(start)
+            elif isinstance(v, collections.deque):
+                if v != start:
+                    v.clear()
+                    v.extend(copy.deepcopy(start))
+            elif vars(v) != start:
+                vars(v).clear()
+                vars(v).update(copy.deepcopy(start))
+        if hasattr(v, "cache_clear") and hasattr(v, "cache_info"):
+            v.cache_clear()
+
+
+def fresh_environ() -> None:
+    """Put `os.environ` back to what the first test started with (pytest's
+    own per-phase variable aside)."""
+    global _SESSION_ENV
+    now = {k: v for k, v in os.environ.items() if k not in _RUNNER_OWN_ENV}
+    if _SESSION_ENV is None:
+        _SESSION_ENV = now
+        return
+    if now == _SESSION_ENV:
+        return
+    for k in now.keys() - _SESSION_ENV.keys():
+        del os.environ[k]
+    os.environ.update(_SESSION_ENV)
+
+
+class _ModuleStartReader:
+    """Reads the import state of every module that outlives a test before
+    any test has run in it: as collection ends, the repository's own in
+    `sys.modules` and each a test file holds; later, one a fixture loads
+    for longer than a test (`leerie`, or a file's own copy for its module)
+    as the fixture hands it over, forgotten with the fixture. A plugin, not
+    a conftest hook: a conftest's hooks see only the nodes beneath it, and a
+    session-scoped fixture's node is the session."""
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        for mod in list(sys.modules.values()):
+            if _the_repositorys_code(mod):
+                _module_start(mod)
+        for held in {id(m): m for m in (getattr(i, "module", None)
+                                        for i in session.items)
+                     if m is not None}.values():
+            for value in list(vars(held).values()):
+                if _loaded_by_a_test(value):
+                    _module_start(value)
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_fixture_setup(self, fixturedef, request):
+        outcome = yield
+        if fixturedef.scope == "function" or outcome.excinfo is not None:
+            return                          # a test's own copy dies with it
+        mod = outcome.get_result()
+        if _loaded_by_a_test(mod):
+            _module_start(mod)
+            fixturedef.addfinalizer(
+                lambda: _MODULE_STARTS.pop(id(mod), None))
+
+
+# What a module a test loaded registered to do at its process's exit
+# (`atexit.register`), keyed so a duty registered again is held once.
+_EXIT_DUTIES: dict[tuple, tuple] = {}
+
+
+def _recording_exit_duties(register: Callable) -> Callable:
+    """`atexit.register`, which also holds every duty a module a test
+    loaded registers, for the end of the test that made it."""
+    def record(fn: Callable, *args: object, **kwargs: object) -> Callable:
+        g = getattr(fn, "__globals__", None)
+        if any(g is vars(m) for m, _n, _h in _MODULE_STARTS.values()):
+            _EXIT_DUTIES[(fn, args, tuple(sorted(kwargs.items())))] = (
+                fn, args, kwargs)
+        return register(fn, *args, **kwargs)
+    return record
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.pluginmanager.register(_ModuleStartReader(), "leerie-module-start")
+    atexit.register = _recording_exit_duties(atexit.register)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """A test ends as the process it stands for does: after every fixture
+    is torn down, what a module a test loaded registered to do at exit
+    runs -- the private temp directories its tree made go, the run
+    directories it owned are released -- before the next test's start
+    empties the registries those duties read (`pytest_runtest_setup`)."""
+    yield
+    duties = list(_EXIT_DUTIES.values())
+    _EXIT_DUTIES.clear()
+    for fn, args, kwargs in duties:
+        fn(*args, **kwargs)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Before every test, ahead of every fixture, so none has patched
+    anything yet: each module a test loaded and the environment as a run
+    starts with them (`fresh_module_state`, `fresh_environ`). A hook, not
+    an autouse fixture: it is the runner's, part of no test's reading."""
+    fresh_environ()
+    for mod, _names, _held in list(_MODULE_STARTS.values()):
+        fresh_module_state(mod)
 
 
 @pytest.fixture(autouse=True)
@@ -1479,14 +1684,11 @@ def fake_state_root() -> Path:
 def _own_temp_dir_restored():
     """Put the process's temp directory back after a test that ran
     `_run_phases`, which makes the run directory's `tmp/` leerie's own
-    (`_use_run_tmp`: `tempfile.tempdir` and `TMPDIR`)."""
-    saved, env = tempfile.tempdir, os.environ.get("TMPDIR")
+    (`_use_run_tmp`: `tempfile.tempdir`; its `TMPDIR` goes with the rest of
+    the environment, `pytest_runtest_setup`)."""
+    saved = tempfile.tempdir
     yield
     tempfile.tempdir = saved
-    if env is None:
-        os.environ.pop("TMPDIR", None)
-    else:
-        os.environ["TMPDIR"] = env
 
 
 @pytest.fixture(autouse=True)
@@ -1511,65 +1713,6 @@ def _no_operator_claude_config(tmp_path_factory, monkeypatch):
     under /tmp. A test of that snapshot sets its own."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR",
                        str(tmp_path_factory.mktemp("operator-claude")))
-
-
-# Process-lifetime state of `orchestrator/leerie.py` -- memos, registries and
-# allowlists a run fills as it goes -- and the value each starts at. The
-# `leerie` module is session-scoped, so without a fresh value per test one
-# test's leftovers are the next test's world: a cached measurement answers a
-# later test's (run dir, sha) key, a memoized probe answers every later probe,
-# and pids an earlier test's `_DescendantTracker` published sit on the zombie
-# reaper's allowlist in front of the one a test is about (#1361). One table,
-# so state a test leaks is a row here, never a per-test or per-file reset.
-PER_TEST_MODULE_STATE: dict[str, Callable[[], object]] = {
-    "_HEAD_ACCEPTANCE_RESULTS": dict,
-    # The run-written cases' synthetic commit is fixed by its content, so a
-    # file one test left unmeasured would be skipped by a later test laying
-    # the same files over the same base.
-    "_BASE_FILE_MISSES": dict,
-    # The base-health baseline's peak measurement probes (DESIGN §6 *The
-    # repo's own build peak*): on a host with no broker one test's `False`
-    # would answer every later test's probe.
-    "_CGROUP_PROBE_RESULT": lambda: None,
-    "_CGROUP_HIERARCHY": lambda: None,
-    "_APPEND_SYSTEM_PROMPT_FILE_SUPPORTED": lambda: None,
-    "_REAPABLE_PIDS": set,
-    "_REAPABLE_PID_FIRST_ECHILD": dict,
-    "_ASYNCIO_MANAGED_PIDS": set,
-    # What a CI step handed the later steps of its job, and a shell's own
-    # variables (DESIGN §9 *A CI runner's places are the tree's own*).
-    "_CI_HANDOFF": dict,
-    "_CI_HANDOFF_BY_KEY": dict,
-    "_SHELL_OWN_VARS": dict,
-}
-
-
-def fresh_module_state(mod: types.ModuleType,
-                       monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give `mod` a fresh value for every `PER_TEST_MODULE_STATE` name,
-    through `monkeypatch`, whose undo puts the previous values back. The
-    test's own monkeypatch, not a nested one, so a test patching one of these
-    names too is undone in order. The mechanism behind the autouse fixture
-    below, a plain function so a test can drive it."""
-    for name, fresh in PER_TEST_MODULE_STATE.items():
-        monkeypatch.setattr(mod, name, fresh())
-
-
-@pytest.fixture(autouse=True)
-def _module_state_per_test(leerie, monkeypatch):
-    fresh_module_state(leerie, monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _cpu_ledger_per_test(request, monkeypatch):
-    """A test that drives the real `main()` names its run's CPU ledger
-    (`_configure_cpu_ledger`, DESIGN §6 *CPU is one host-wide budget*) and
-    registers its run there (`_cpu_register_run`) in the session's one
-    leerie module: without this, every later test's commands would claim
-    from that test's directory, as that run, with its live workers."""
-    leerie = request.getfixturevalue("leerie")
-    for name in ("_CPU_LEDGER_DIR", "_CPU_RUN_RECORD", "_CPU_LIVE_WORKERS"):
-        monkeypatch.setattr(leerie, name, getattr(leerie, name))
 
 
 @pytest.fixture(autouse=True)
@@ -1781,8 +1924,9 @@ def _no_real_heldout_sandbox(request, monkeypatch):
     on that host before reaching its subject. A test whose subject is the
     gate opts out with `@pytest.mark.real_heldout_sandbox` (and skips where
     `isolation_error()` reports the host cannot build one)."""
-    # The real gate sets the variable in `os.environ` itself, which
-    # monkeypatch would not undo: cleared before and after every test.
+    # A pytest started inside a leerie sandbox inherits the variable the real
+    # gate sets; no test starts isolated. (What a test's own gate sets, there
+    # and in the module, `pytest_runtest_setup` puts back.)
     os.environ.pop("LEERIE_ISOLATED", None)
     # Every loaded copy of the orchestrator: the session fixture's, and one a
     # test imports itself (`import leerie` off sys.path, or its own spec), so
@@ -1791,17 +1935,6 @@ def _no_real_heldout_sandbox(request, monkeypatch):
         m for m in list(sys.modules.values())
         if getattr(m, "__file__", None)
         and os.path.realpath(m.__file__) == os.path.realpath(LEERIE_PY)]
-    for mod in {id(m): m for m in mods}.values():
-        # The real gate also names the run whose grants records it writes
-        # (`_GRANTS_RECORD_RUN`, a module global set with `global`): put back
-        # after every test, as the variable is, so one test's run is never
-        # where a later test's spawn publishes.
-        if hasattr(mod, "_GRANTS_RECORD_RUN"):
-            monkeypatch.setattr(mod, "_GRANTS_RECORD_RUN", None)
-        # Likewise the run whose commands it records (`_COMMANDS_RECORD_RUN`,
-        # set by `_require_confinement`).
-        if hasattr(mod, "_COMMANDS_RECORD_RUN"):
-            monkeypatch.setattr(mod, "_COMMANDS_RECORD_RUN", None)
     if not request.node.get_closest_marker("real_heldout_sandbox"):
         for mod in {id(m): m for m in mods}.values():
             if hasattr(mod, "_require_heldout_sandbox"):
@@ -1810,8 +1943,6 @@ def _no_real_heldout_sandbox(request, monkeypatch):
         prior = os.environ.get("PYTHONPATH")
         monkeypatch.setenv("PYTHONPATH", os.pathsep.join(
             [str(NO_REAL_HELDOUT_SANDBOX_SITE)] + ([prior] if prior else [])))
-    yield
-    os.environ.pop("LEERIE_ISOLATED", None)
 
 
 _WORKER_EXIT_MODULE = None
@@ -1951,25 +2082,6 @@ def _no_run_repo_without_a_git_repo(request, monkeypatch):
         return ""
     monkeypatch.setattr(leerie, "_ensure_run_repo_or_die", ensure)
     monkeypatch.setattr(leerie, "_refresh_run_repo_base_or_die", refresh)
-
-
-@pytest.fixture(autouse=True)
-def _restore_git_hooks_env():
-    """Put the git config environment back after every test.
-
-    `main()` turns leerie's hooks off by appending `core.hooksPath` to
-    `os.environ`'s `GIT_CONFIG_*` entries (`_own_git_settings`, DESIGN §6½
-    *Hooks off*). A test that drives the real `main()` would leave that on
-    the pytest process, and every later test's git would then run no hook
-    — silently, depending on collection order (the same shape as the
-    subreaper flag below)."""
-    keys = lambda: {k for k in os.environ  # noqa: E731
-                    if k.startswith(("GIT_CONFIG_", "LEERIE_GIT_HOOKS"))}
-    before = {k: os.environ[k] for k in keys()}
-    yield
-    for k in keys() - set(before):
-        os.environ.pop(k, None)
-    os.environ.update(before)
 
 
 @pytest.fixture(autouse=True)

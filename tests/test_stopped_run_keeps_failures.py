@@ -91,8 +91,6 @@ def _bare_runner(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_confined_argv", lambda g, cmd, **k: list(cmd))
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda path=None: 0.0)
     monkeypatch.setattr(leerie, "_write_run_json", lambda *a, **k: None)
-    monkeypatch.setattr(leerie, "_DEPS_INSTALLED", set())
-    monkeypatch.setattr(leerie, "_CASE_RECORD", {})
 
     async def no_claude(*a, **k):
         raise AssertionError("claude_p must not be reached")

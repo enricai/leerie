@@ -40,12 +40,7 @@ def _ans(build="", lint="", test=""):
             for ax, c in (("build", build), ("lint", lint), ("test", test))}
 
 
-@pytest.fixture()
-def blt_reset(leerie, monkeypatch):
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
-
-
-def test_there_is_no_table_of_files_to_commands(leerie, tmp_path, blt_reset):
+def test_there_is_no_table_of_files_to_commands(leerie, tmp_path):
     """Marker files alone name no command: before the worker has read the
     repository every undeclared axis is empty."""
     (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
@@ -55,7 +50,7 @@ def test_there_is_no_table_of_files_to_commands(leerie, tmp_path, blt_reset):
 
 
 def test_resolve_blt_reads_the_discovered_commands_under_declared_ones(
-        leerie, tmp_path, monkeypatch, blt_reset):
+        leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "_DISCOVERED_BLTS",
                         {leerie._repo_alias(): {"build": "", "lint": "ruff check .",
                          "test": "uv run pytest"}})
@@ -96,7 +91,7 @@ def test_a_command_the_run_can_run_raises_nothing(leerie, tmp_path,
 
 
 def test_discovery_asks_again_then_drops_an_axis_it_cannot_run(
-        leerie, tmp_path, monkeypatch, blt_reset):
+        leerie, tmp_path, monkeypatch):
     """Driven through `_discover_blt`: a test command whose program the run
     lacks is re-asked; one still unrunnable after the rounds leaves its
     axis empty, and the rest is recorded and used."""
@@ -131,8 +126,7 @@ def test_discovery_asks_again_then_drops_an_axis_it_cannot_run(
         "build": "zig build", "lint": "", "test": ""}
 
 
-def test_a_failed_worker_records_no_command(leerie, tmp_path, monkeypatch,
-                                            blt_reset):
+def test_a_failed_worker_records_no_command(leerie, tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     st = _state(leerie, tmp_path, repo)
@@ -147,7 +141,7 @@ def test_a_failed_worker_records_no_command(leerie, tmp_path, monkeypatch,
                                            "test": ""}
 
 
-def test_resume_uses_the_recorded_commands(leerie, tmp_path, blt_reset):
+def test_resume_uses_the_recorded_commands(leerie, tmp_path):
     st = _state(leerie, tmp_path, tmp_path)
     st.data["provision"] = {"blt": {"build": "", "lint": "",
                                     "test": "mix test"}}
@@ -166,8 +160,7 @@ def test_the_worker_is_told_the_install_steps(leerie):
 
 
 def test_the_memory_ceiling_follows_the_commands_read(leerie, tmp_path,
-                                                      monkeypatch,
-                                                      blt_reset):
+                                                      monkeypatch):
     """The Node heap a repository declares lives in the scripts its commands
     run (N14-16). With no table, a run knows those commands only after
     phase 1½ reads them, so the ceiling resolved at start is resolved again
@@ -362,7 +355,7 @@ def test_an_install_step_the_file_does_not_run_is_named(leerie, tmp_path):
 
 
 def test_discovery_keeps_cis_options_and_installs_what_they_need(
-        leerie, tmp_path, monkeypatch, blt_reset):
+        leerie, tmp_path, monkeypatch):
     """Real path through discovery and the scoped command every test
     measurement is rendered from: the worker's first answer drops CI's
     `-n 4 --timeout=600` (as observed); it is asked again, and the run's
@@ -403,7 +396,7 @@ def test_discovery_keeps_cis_options_and_installs_what_they_need(
 
 
 def test_a_command_still_dropping_options_is_kept_not_emptied(
-        leerie, tmp_path, monkeypatch, blt_reset, capsys):
+        leerie, tmp_path, monkeypatch, capsys):
     """After the re-asks a runnable command missing an option still
     measures, so it is kept and the gap is logged; an empty test axis would
     measure nothing."""

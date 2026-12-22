@@ -49,15 +49,6 @@ from tests.test_worker_confinement import _St, run  # noqa: F401  (fixture)
 SRC = Path(__file__).resolve().parents[1] / "orchestrator" / "leerie.py"
 
 
-@pytest.fixture(autouse=True)
-def _clear_deps_memo(leerie):
-    leerie._DEPS_INSTALLED.clear()
-    leerie._DEPS_FAILED.clear()
-    yield
-    leerie._DEPS_INSTALLED.clear()
-    leerie._DEPS_FAILED.clear()
-
-
 def _view(run) -> Path:
     return run["wts"][f"{run['run_dir'].name}-view-staging"]
 

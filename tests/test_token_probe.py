@@ -191,7 +191,6 @@ class TestProbeAToBFallback:
 class TestCache:
     def test_second_call_within_window_makes_no_http_call(
             self, leerie, monkeypatch):
-        leerie._TOKEN_PROBE_CACHE.clear()
         calls = []
 
         def fake_urlopen(req, timeout=None):
@@ -204,7 +203,6 @@ class TestCache:
         assert len(calls) == 1
 
     def test_cache_expires_after_window(self, leerie, monkeypatch):
-        leerie._TOKEN_PROBE_CACHE.clear()
         calls = []
         fake_time = [1000.0]
 
@@ -227,7 +225,6 @@ class TestCache:
         persistently-403-then-500 token would be re-probed every call,
         defeating the cache's purpose of respecting the aggressive
         per-token rate limit."""
-        leerie._TOKEN_PROBE_CACHE.clear()
         calls = []
 
         def fake_urlopen(req, timeout=None):
@@ -245,7 +242,6 @@ class TestCache:
 
 class TestRankTokens:
     def test_picks_lowest_utilization_token(self, leerie, monkeypatch):
-        leerie._TOKEN_PROBE_CACHE.clear()
 
         def fake_urlopen(req, timeout=None):
             token = req.headers["Authorization"].split(" ")[1]
@@ -258,7 +254,6 @@ class TestRankTokens:
         assert ranked[0] == "low-usage"
 
     def test_furthest_reset_tiebreak(self, leerie, monkeypatch):
-        leerie._TOKEN_PROBE_CACHE.clear()
 
         def fake_urlopen(req, timeout=None):
             token = req.headers["Authorization"].split(" ")[1]
@@ -276,7 +271,6 @@ class TestRankTokens:
     def test_opus_sublimit_affects_ranking(self, leerie, monkeypatch):
         """A token near its Opus weekly cap has less usable runway than
         its aggregate utilization alone suggests."""
-        leerie._TOKEN_PROBE_CACHE.clear()
 
         def fake_urlopen(req, timeout=None):
             token = req.headers["Authorization"].split(" ")[1]
@@ -294,7 +288,6 @@ class TestRankTokens:
 
     def test_all_probes_fail_first_token_chosen_no_exception(
             self, leerie, monkeypatch):
-        leerie._TOKEN_PROBE_CACHE.clear()
 
         def fake_urlopen(req, timeout=None):
             raise urllib.error.HTTPError(

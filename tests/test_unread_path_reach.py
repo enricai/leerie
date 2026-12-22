@@ -175,7 +175,6 @@ def test_raw_diff_paths_keeps_only_content_edits(leerie, tmp_path):
 
 def test_change_reach_takes_an_unread_path_out_of_unknown(leerie, run):
     head = _git(run.staging, "rev-parse", "HEAD")
-    leerie._SOURCE_GRAPHS.clear()
     assert leerie._change_reach(run.staging, head, ["docs/guide.md"]) == (
         set(), ["docs/guide.md"])
     assert leerie._change_reach(run.staging, head, ["docs/guide.md"],
@@ -197,7 +196,6 @@ def test_change_reach_keeps_a_runner_configuration_unknown_when_unread(
     _git(root, "add", "-A")
     _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "a")
     head = _git(root, "rev-parse", "HEAD")
-    leerie._SOURCE_GRAPHS.clear()
     _r, unknown = leerie._change_reach(root, head, ["vitest.config.ts"],
                                        unread={"vitest.config.ts"})
     assert unknown == ["vitest.config.ts"]
@@ -207,7 +205,6 @@ def test_an_unreadable_graph_makes_nothing_unread(leerie, run, monkeypatch):
     """The stored reads leave the graphs' files out: with a graph missing,
     an edited source of it would look unread and carry its tests."""
     head = _git(run.staging, "rev-parse", "HEAD")
-    leerie._SOURCE_GRAPHS.clear()
 
     def unreadable(repo, rev):
         raise OSError("git cat-file failed")

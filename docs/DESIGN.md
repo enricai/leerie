@@ -13225,8 +13225,10 @@ timeout (#506). So:
    other three runs' claims waited more than 20 minutes with 26 of 32 CPUs
    free. The kernel drops a dead holder's lock, so its record is
    reaped: a dead claim's CPUs free, a dead run no longer divides the
-   budget. The ledger lock is opened read-only, as a build slot is. On
-   every runtime the ledger is in `_host_shared_dir` (the launcher's host
+   budget. The run's record descriptor, kept for the process's life, is
+   owned (*A descriptor the process keeps is owned by what records it*).
+   The ledger lock is opened read-only, as a build slot is. On every
+   runtime the ledger is in `_host_shared_dir` (the launcher's host
    mount locally, the state root's `.host` on Fly and EC2, where one run
    owns the machine), never `/tmp`; a ledger that cannot be used is logged
    and its waiters run unbudgeted rather than never, and a process with no
@@ -13458,6 +13460,19 @@ is the host build slot the rules above speak of.
   costs a process 64 descriptors for each directory it holds a claim in,
   plus the one it claimed in last (64 for a run, which has one), and can
   go once no older run can be live.
+
+  **A descriptor the process keeps is owned by what records it.** A
+  descriptor kept for the process's life in leerie's own state (the slot
+  files above, a run's CPU-ledger record) is held by an object that closes
+  it once, when it is closed or when nothing holds it any more, never as a
+  bare number whose only record is a table. A bare number outlives its
+  record: whatever forgets the entry (a table emptied, an entry replaced)
+  leaves the descriptor open with nothing left that can close it, and
+  bounds such as #568's, which walk the table, never see it again.
+  Measured (#1450): a per-test reset that put leerie's tables back to their
+  import state forgot the slot files' 64 numbers per test directory, and
+  one pytest worker ran out of descriptors (`EMFILE`) after about 15 tests.
+  Owned, forgetting a descriptor ends it, as the process's exit would.
 
 The claim files live in a host
 directory the launcher creates and mounts into every run's container

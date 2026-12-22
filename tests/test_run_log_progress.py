@@ -133,14 +133,6 @@ def _warm(leerie: types.ModuleType, tree: Path) -> None:
     _run(_quiet(leerie, tree, ["warm-up"])())
 
 
-@pytest.fixture(autouse=True)
-def _no_commands_yet(leerie, monkeypatch):
-    """The module's count of commands since the log's last line is the
-    module's, shared by every test: each starts with none."""
-    monkeypatch.setattr(leerie, "_LOG_QUIET_COMMANDS", 0)
-    monkeypatch.setattr(leerie, "_LOG_LATEST_COMMAND", None)
-
-
 def _working(out: str) -> list[str]:
     return [ln for ln in out.splitlines() if "]   working: " in ln]
 

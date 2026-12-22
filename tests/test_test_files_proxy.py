@@ -258,13 +258,6 @@ def test_the_three_new_test_files_have_a_table_row(leerie):
 # unknown placeholder: fail safe rather than shipping a literal brace
 # --------------------------------------------------------------------------
 
-@pytest.fixture(autouse=True)
-def _reset_placeholder_latch(leerie):
-    leerie._unknown_placeholder_warned = False
-    yield
-    leerie._unknown_placeholder_warned = False
-
-
 def test_unknown_placeholder_returns_None(leerie):
     """THE LOAD-BEARING CASE. Version skew is the realistic cause:
     `.leerie/config.toml` is committed to the repo while the orchestrator runs

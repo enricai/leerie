@@ -57,13 +57,6 @@ def st(tmp_path):
         state_root=measure_state_root(tmp_path))
 
 
-@pytest.fixture(autouse=True)
-def _clear_deps(leerie):
-    leerie._DEPS_INSTALLED.clear()
-    yield
-    leerie._DEPS_INSTALLED.clear()
-
-
 def _measure(leerie, repo, st, caps, axes=None):
     return asyncio.run(leerie._measure_axes(
         str(repo), axes or {"tests": CMD}, st, caps, log_path=None,

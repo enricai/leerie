@@ -34,9 +34,7 @@ from tests.test_met_items_refalsified_after_kept_rounds import (
 @pytest.fixture(autouse=True)
 def _quiet_host(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
-    leerie._DEPS_INSTALLED.clear()
     yield
-    leerie._DEPS_INSTALLED.clear()
 
 
 def _row(gate: dict, i: int) -> dict:
