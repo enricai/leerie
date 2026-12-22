@@ -31,6 +31,8 @@ from pathlib import Path
 import pytest
 
 from tests.model_time import ModelTime
+from tests.process_marker import (TEST_PROCESS_ENV, kill_marked,
+                                  processes_marked)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -222,7 +224,8 @@ def _home_is_never_the_users():
     _session_places_are_the_sessions()
 
 
-# What the teardown scans call, bound when this module is imported. A scan
+# What the ssh-agent scan calls, bound when this module is imported (the
+# marker scans bind their own the same way, in tests/process_marker.py). A scan
 # runs at an autouse fixture's teardown, and that is before the test's
 # monkeypatches are undone: `monkeypatch` is one instance per test, set up by
 # the first autouse fixture that requests it, so it is torn down after every
@@ -231,12 +234,11 @@ def _home_is_never_the_users():
 # `test_fingerprint_never_reads_contents`, whose `no_open` raises
 # AssertionError -- which `ssh_agents_under`'s `except OSError` does not
 # catch, so it errored that test's teardown on every 3.10 run), and any test
-# patching `os.listdir`, `os.stat` or `os.kill` would have blinded or broken
-# a scan the same way.
+# patching `os.listdir` or `os.kill` would have blinded or broken a scan
+# the same way.
 _open = open
-_os_getpid, _os_getuid = os.getpid, os.getuid
-_os_isdir, _os_listdir, _os_stat = os.path.isdir, os.listdir, os.stat
-_os_kill, _os_waitpid = os.kill, os.waitpid
+_os_isdir, _os_listdir = os.path.isdir, os.listdir
+_os_kill = os.kill
 
 
 def leerie_agent_dir() -> Path:
@@ -1996,61 +1998,49 @@ def _restore_child_subreaper():
         yield
 
 
-# Every process a test starts carries this variable (its value is the test's
-# own), so it can be found after the test however it was started: in its own
-# process group or session, or reparented to init once its parent died.
-TEST_PROCESS_ENV = "PYTEST_LEERIE_TEST_ID"
+# Every process a test starts carries `TEST_PROCESS_ENV` (its value is the
+# test's own marker), so it can be found after the test however it was
+# started: in its own process group or session, or reparented to init once
+# its parent died. A marker is `<session>.<test>`; `tests/process_marker.py`
+# finds everything beneath a prefix, and is the session's watchdog.
+
+# This session's marker. A pytest run started by a test inherits that test's
+# marker, so its session lies beneath it and the outer test's teardown ends
+# it too.
+SESSION_MARKER = ".".join(
+    filter(None, [os.environ.get(TEST_PROCESS_ENV), uuid.uuid4().hex]))
 
 
-# (The real bindings live above `ssh_agents_under`, which needs them too.)
+@pytest.fixture(scope="session", autouse=True)
+def _no_process_outlives_its_session():
+    """Start the session's watchdog (`tests/process_marker.py`): once this
+    pytest process is gone, however it went, it kills every process carrying
+    the session's marker.
+
+    The per-test teardown below cannot cover an end that skips it, and the
+    ends that do are the ones a hung test meets: pytest-timeout's `thread`
+    method `os._exit`s, an xdist worker is killed, `timeout` signals the
+    process group of a run past its budget. A launch world's processes are
+    in a session of their own (`launcher_stub_run.launch`), so that signal
+    never reaches them: #1451's stub `nerdctl`, `tail -f` of the run log and
+    lock holder lived 3.5 days after a guard pass's `timeout 1800` ended
+    its workers. Each process that runs tests (every xdist worker) has a
+    watchdog of its own, so a worker killed alone is swept at once."""
+    if _os_isdir("/proc"):
+        subprocess.Popen(
+            [sys.executable, "-I", str(Path(__file__).with_name(
+                "process_marker.py")), str(os.getpid()), SESSION_MARKER],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+    yield
 
 
-def processes_marked(marker: str) -> list[int]:
-    """The PIDs, other than this process, whose environment carries
-    `TEST_PROCESS_ENV=<marker>`. /proc is a fixed kernel format; a process
-    that is gone or not ours is skipped.
-
-    Empty where there is no /proc. The guarantee this backs is CI's (Linux),
-    and a bare os.listdir("/proc") here raised FileNotFoundError in the
-    autouse teardown that calls it, erroring the teardown of every test on
-    macOS -- a dev host reads as "nothing left behind", the same answer it
-    gave before this scan existed."""
-    if not _os_isdir("/proc"):
-        return []
-    needle = f"{TEST_PROCESS_ENV}={marker}".encode()
-    me, uid, out = _os_getpid(), _os_getuid(), []
-    for name in _os_listdir("/proc"):
-        if not name.isdigit() or int(name) == me:
-            continue
-        try:
-            if _os_stat(f"/proc/{name}").st_uid != uid:
-                continue
-            with _open(f"/proc/{name}/environ", "rb") as f:
-                env = f.read()
-        except OSError:
-            continue
-        if needle + b"\0" in env or env.endswith(needle):
-            out.append(int(name))
-    return out
-
-
-def kill_marked(marker: str, rounds: int = 5) -> list[int]:
-    """SIGKILL every process carrying `marker`, again while new ones appear
-    (a fork between a scan and its kill), and reap the ones that are this
-    process's own children. Returns what it killed."""
-    killed: list[int] = []
-    for _ in range(rounds):
-        pids = processes_marked(marker)
-        if not pids:
-            break
-        for pid in pids:
-            with contextlib.suppress(OSError):
-                _os_kill(pid, signal.SIGKILL)
-                killed.append(pid)
-        for pid in pids:
-            with contextlib.suppress(ChildProcessError, OSError):
-                _os_waitpid(pid, os.WNOHANG)
-    return killed
+def child_marker() -> str:
+    """A marker beneath the running test's own, for a part of the test one
+    of its assertions names (a launch world's processes): what carries it is
+    found by `processes_marked(<it>)` alone, and still ended with the test
+    and with the session."""
+    return f"{os.environ[TEST_PROCESS_ENV]}.{uuid.uuid4().hex}"
 
 
 @pytest.fixture(autouse=True)
@@ -2078,8 +2068,12 @@ def _no_process_outlives_its_test(monkeypatch):
     makes with an explicit `env` gets the marker added to a copy of it
     (`with_marker`) -- `subprocess.run`, `check_output` and asyncio's
     subprocesses all start through `Popen.__init__`.
+
+    This teardown runs only when the pytest process lives to run it; an end
+    that skips it is the session watchdog's (`_no_process_outlives_its_session`),
+    which is why the marker lies beneath the session's.
     """
-    marker = uuid.uuid4().hex
+    marker = f"{SESSION_MARKER}.{uuid.uuid4().hex}"
     monkeypatch.setenv(TEST_PROCESS_ENV, marker)
     monkeypatch.setattr(subprocess.Popen, "__init__",
                         _popen_init_marking(marker))

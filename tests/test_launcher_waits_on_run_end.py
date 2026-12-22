@@ -28,9 +28,10 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import HAS_JQ
-from tests.launcher_stub_run import launch, make_world, marked_pids, reap
+from tests.launcher_stub_run import launch, make_world
 from tests.handshake import published
 from tests.model_time import HANG_SEC
+from tests.process_marker import kill_marked, processes_marked
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -105,30 +106,27 @@ def test_an_ended_run_is_finished_though_the_runtime_never_answers(
     `_remove_launch_container`'s bound dropped (the EXIT trap waits on the
     hung `rm -f`)."""
     w, run_dir = _world(tmp_path)
+    p, log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS="1",
+                            STUB_END_CODE="0", STUB_SHIM_HANG="1",
+                            STUB_SHIM_REAP=reap_init, STUB_RM_HANG="1"))
     try:
-        p, log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS="1",
-                                STUB_END_CODE="0", STUB_SHIM_HANG="1",
-                                STUB_SHIM_REAP=reap_init, STUB_RM_HANG="1"))
-        try:
-            rc = p.wait(timeout=60)
-        except subprocess.TimeoutExpired:
-            raise AssertionError("the launcher is still waiting on the "
-                                 "runtime:\n" + log.read_text())
-        out = log.read_text(errors="replace")
-        assert rc == 0, out
-        assert "no process of its container" in out, out
-        assert "finishing from the run directory" in out, out
-        # The finalize ran, for this run, with the run's code: a skip would
-        # say "finalize: skipped".
-        assert f"finalize: run {RID} is already pushed" in out, out
-        assert "finalize: skipped" not in out, out
-        assert ("could not remove container" in out
-                and f"nerdctl --namespace leerie rm -f {w['cid']}" in out), out
-        calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
-        # Its processes are gone: no kill waits on the runtime.
-        assert not any(c.startswith("--namespace leerie kill") for c in calls), calls
-    finally:
-        reap(w["mark"])
+        rc = p.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        raise AssertionError("the launcher is still waiting on the "
+                             "runtime:\n" + log.read_text())
+    out = log.read_text(errors="replace")
+    assert rc == 0, out
+    assert "no process of its container" in out, out
+    assert "finishing from the run directory" in out, out
+    # The finalize ran, for this run, with the run's code: a skip would
+    # say "finalize: skipped".
+    assert f"finalize: run {RID} is already pushed" in out, out
+    assert "finalize: skipped" not in out, out
+    assert ("could not remove container" in out
+            and f"nerdctl --namespace leerie rm -f {w['cid']}" in out), out
+    calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
+    # Its processes are gone: no kill waits on the runtime.
+    assert not any(c.startswith("--namespace leerie kill") for c in calls), calls
 
 
 @pytest.mark.parametrize("run_seconds", ["300", "1"])
@@ -142,18 +140,15 @@ def test_a_run_that_has_not_ended_is_waited_on(tmp_path: Path,
     starting the grace without the run's end record (the `1` case
     finishes)."""
     w, run_dir = _world(tmp_path)
-    try:
-        p, log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS=run_seconds,
-                                STUB_SHIM_HANG="1"))
-        init = _init_pid(w)
-        time.sleep(int(GRACE) + 6)
-        assert p.poll() is None, log.read_text()
-        assert _alive(init) == (run_seconds == "300")
-        assert "finishing from the run directory" not in log.read_text()
-        p.send_signal(signal.SIGTERM)
-        assert p.wait(timeout=HANG_SEC) == 143, log.read_text()
-    finally:
-        reap(w["mark"])
+    p, log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS=run_seconds,
+                            STUB_SHIM_HANG="1"))
+    init = _init_pid(w)
+    time.sleep(int(GRACE) + 6)
+    assert p.poll() is None, log.read_text()
+    assert _alive(init) == (run_seconds == "300")
+    assert "finishing from the run directory" not in log.read_text()
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=HANG_SEC) == 143, log.read_text()
 
 
 @pytest.mark.parametrize("hang", ["0", "1"])
@@ -169,26 +164,23 @@ def test_an_ended_run_whose_container_still_runs_is_stopped(
     returns); `_launch_container_is_empty` returning
     success without reading the shim's children (no kill is sent)."""
     w, run_dir = _world(tmp_path)
+    p, log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS="1",
+                            STUB_END_CODE="0", STUB_LINGER="600",
+                            STUB_SHIM_HANG=hang, STUB_RM_HANG=hang,
+                            STUB_KILL_HANG=hang))
+    init = _init_pid(w)
     try:
-        p, log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS="1",
-                                STUB_END_CODE="0", STUB_LINGER="600",
-                                STUB_SHIM_HANG=hang, STUB_RM_HANG=hang,
-                                STUB_KILL_HANG=hang))
-        init = _init_pid(w)
-        try:
-            rc = p.wait(timeout=120)
-        except subprocess.TimeoutExpired:
-            raise AssertionError("the launcher is still waiting on an ended "
-                                 "run's container:\n" + log.read_text())
-        assert not _alive(init)
-        out = log.read_text(errors="replace")
-        assert rc == 0, out
-        assert "cannot show that none of the container's processes" in out, out
-        calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
-        assert f"--namespace leerie kill {w['cid']}" in calls, calls
-        assert f"finalize: run {RID} is already pushed" in out, out
-    finally:
-        reap(w["mark"])
+        rc = p.wait(timeout=120)
+    except subprocess.TimeoutExpired:
+        raise AssertionError("the launcher is still waiting on an ended "
+                             "run's container:\n" + log.read_text())
+    assert not _alive(init)
+    out = log.read_text(errors="replace")
+    assert rc == 0, out
+    assert "cannot show that none of the container's processes" in out, out
+    calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
+    assert f"--namespace leerie kill {w['cid']}" in calls, calls
+    assert f"finalize: run {RID} is already pushed" in out, out
 
 
 @pytest.mark.parametrize("end_code,client_rc,rc,line", [
@@ -203,22 +195,19 @@ def test_the_run_finishes_with_its_own_code(tmp_path: Path, end_code,
     record (a crash), the runtime's code stands. Falsified: the override
     after the three run forms dropped (the `0` case is skipped)."""
     w, run_dir = _world(tmp_path)
-    try:
-        env = _shim_env(run_dir, STUB_RUN_SECONDS="1", STUB_RUN_RC=client_rc)
-        if end_code:
-            env["STUB_END_CODE"] = end_code
-        p, log = _start(w, env)
-        got = p.wait(timeout=60)
-        out = log.read_text(errors="replace")
-        assert got == rc, out
-        assert line in out, out
-    finally:
-        reap(w["mark"])
+    env = _shim_env(run_dir, STUB_RUN_SECONDS="1", STUB_RUN_RC=client_rc)
+    if end_code:
+        env["STUB_END_CODE"] = end_code
+    p, log = _start(w, env)
+    got = p.wait(timeout=60)
+    out = log.read_text(errors="replace")
+    assert got == rc, out
+    assert line in out, out
 
 
 def _shim_pid(mark: str) -> int:
     """The stub shim among the processes carrying `mark`."""
-    for pid in marked_pids(mark):
+    for pid in processes_marked(mark):
         try:
             comm = Path(f"/proc/{pid}/comm").read_text().strip()
         except OSError:
@@ -267,7 +256,8 @@ def test_another_worlds_shim_never_answers_for_this_one(tmp_path: Path):
         calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
         assert f"--namespace leerie kill {w['cid']}" in calls, calls
     finally:
-        reap(w["mark"])
-        reap(other["mark"])
+        # The decoy launcher waits on its hung shim for good: end it here,
+        # where its exit is collected.
+        kill_marked(other["mark"])
         if op is not None:
             op.wait(timeout=HANG_SEC)

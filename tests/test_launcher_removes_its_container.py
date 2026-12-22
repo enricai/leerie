@@ -25,9 +25,10 @@ from pathlib import Path
 import pytest
 
 from tests.launcher_stub_run import (LAUNCHER, containers, images, launch,
-                                     make_world, marked_pids, reap, run_argv,
-                                     run_to_end, seed_container)
+                                     make_world, run_argv, run_to_end,
+                                     seed_container)
 from tests.model_time import HANG_SEC
+from tests.process_marker import processes_marked
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
@@ -51,10 +52,10 @@ def _left_after(w: dict) -> dict[int, str]:
     """The marked processes still alive `HANG_SEC` on, by command line
     (a process on its way out is not one left behind)."""
     deadline = time.monotonic() + HANG_SEC
-    while marked_pids(w["mark"]) and time.monotonic() < deadline:
+    while processes_marked(w["mark"]) and time.monotonic() < deadline:
         time.sleep(0.1)
     out = {}
-    for pid in marked_pids(w["mark"]):
+    for pid in processes_marked(w["mark"]):
         try:
             out[pid] = Path(f"/proc/{pid}/cmdline").read_bytes().replace(
                 b"\0", b" ").decode(errors="replace")
@@ -76,30 +77,27 @@ def test_a_signalled_launch_leaves_no_container(tmp_path: Path, sig, rc):
     removes the container, but nothing stops the client, which is left
     running)."""
     w = make_world(tmp_path)
-    try:
-        proc = launch(w, ["--no-push", "a task"],
-                      env_extra={"STUB_RUN_SECONDS": "300",
-                                 "STUB_RM_LAG": "300"},
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                      stdin=subprocess.DEVNULL)
-        pidfile = w["world"] / "container.pid"
-        deadline = time.monotonic() + 60
-        while not pidfile.exists() and time.monotonic() < deadline:
-            assert proc.poll() is None, "launcher exited before the run"
-            time.sleep(0.05)
-        assert pidfile.exists(), "the run never started"
-        name = _own_name(w)
-        assert containers(w) == {name: "running"}
-        time.sleep(0.3)
-        proc.send_signal(sig)
-        assert proc.wait(timeout=HANG_SEC) == rc
-        assert containers(w) == {}, containers(w)
-        calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
-        assert f"--namespace leerie rm -f {w['cid']}" in calls, calls
-        left = _left_after(w)
-        assert left == {}, left
-    finally:
-        reap(w["mark"])
+    proc = launch(w, ["--no-push", "a task"],
+                  env_extra={"STUB_RUN_SECONDS": "300",
+                             "STUB_RM_LAG": "300"},
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                  stdin=subprocess.DEVNULL)
+    pidfile = w["world"] / "container.pid"
+    deadline = time.monotonic() + 60
+    while not pidfile.exists() and time.monotonic() < deadline:
+        assert proc.poll() is None, "launcher exited before the run"
+        time.sleep(0.05)
+    assert pidfile.exists(), "the run never started"
+    name = _own_name(w)
+    assert containers(w) == {name: "running"}
+    time.sleep(0.3)
+    proc.send_signal(sig)
+    assert proc.wait(timeout=HANG_SEC) == rc
+    assert containers(w) == {}, containers(w)
+    calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
+    assert f"--namespace leerie rm -f {w['cid']}" in calls, calls
+    left = _left_after(w)
+    assert left == {}, left
 
 
 @pytest.mark.parametrize("client_rm", ["1", "0"])

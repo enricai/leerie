@@ -17,16 +17,16 @@ import re
 import subprocess
 import sys
 import time
-import uuid
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import SOURCE_SH_SOURCE
+from tests.conftest import SOURCE_SH_SOURCE, child_marker
 from tests.launcher_argv_extract import (LAUNCHER, launch_helpers_span,
                                          launch_stage_span)
-from tests.launcher_stub_run import launch, make_world, marked_pids, reap
+from tests.launcher_stub_run import launch, make_world
 from tests.model_time import HANG_SEC
+from tests.process_marker import TEST_PROCESS_ENV, processes_marked
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
@@ -85,7 +85,7 @@ def _stages(home: Path) -> list[str]:
 def _settled(marks: Path, mark: str) -> None:
     """Until the held `touch` finished, or nothing of the launch is left."""
     deadline = time.monotonic() + HANG_SEC
-    while (not (marks / "touched").exists() and marked_pids(mark)
+    while (not (marks / "touched").exists() and processes_marked(mark)
            and time.monotonic() < deadline):
         time.sleep(0.05)
 
@@ -97,7 +97,7 @@ def _launch(tmp_path: Path, runtime: str, body: str,
     (home / ".cache/leerie").mkdir(parents=True)
     marks.mkdir()
     (tmp_path / "bin").mkdir(exist_ok=True)
-    mark = uuid.uuid4().hex
+    mark = child_marker()
     script = ("set -euo pipefail\n"
               "remote_log() { echo \"$*\" >&2; }\n"
               "_repo_build_done() { :; }\nleerie_unlock() { :; }\n"
@@ -109,7 +109,7 @@ def _launch(tmp_path: Path, runtime: str, body: str,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin",
                             "HOME": str(home), "MARKS": str(marks),
-                            "LEERIE_TEST_MARK": mark, **env})
+                            TEST_PROCESS_ENV: mark, **env})
     return r, home, mark
 
 
@@ -118,18 +118,15 @@ def test_a_touch_in_flight_does_not_make_the_stage_again(tmp_path, runtime):
     """Each runtime's exit, with the keepalive inside its `touch`."""
     _stand_in(tmp_path / "bin", "touch", _HELD_TOUCH)
     mark = ""
-    try:
-        r, home, mark = _launch(
-            tmp_path, runtime,
-            'while [ ! -e "$MARKS/touching" ]; do /usr/bin/sleep 0.01; done\n'
-            '[ -d "$STAGE" ] && echo STAGED\n')
-        assert (r.returncode, r.stdout) == (0, "STAGED\n"), r.stderr
-        assert _stages(home) == []
-        _settled(tmp_path / "marks", mark)
-        assert _stages(home) == []
-        assert marked_pids(mark) == []
-    finally:
-        reap(mark)
+    r, home, mark = _launch(
+        tmp_path, runtime,
+        'while [ ! -e "$MARKS/touching" ]; do /usr/bin/sleep 0.01; done\n'
+        '[ -d "$STAGE" ] && echo STAGED\n')
+    assert (r.returncode, r.stdout) == (0, "STAGED\n"), r.stderr
+    assert _stages(home) == []
+    _settled(tmp_path / "marks", mark)
+    assert _stages(home) == []
+    assert processes_marked(mark) == []
 
 
 def test_the_real_launcher_leaves_no_stage_with_a_touch_in_flight(tmp_path):
@@ -138,18 +135,15 @@ def test_the_real_launcher_leaves_no_stage_with_a_touch_in_flight(tmp_path):
     marks = tmp_path / "marks"
     marks.mkdir()
     _stand_in(w["bin"], "touch", _HELD_TOUCH)
-    try:
-        p = launch(w, ["--no-push", "a task"], stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env_extra={"MARKS": str(marks)})
-        assert p.wait(timeout=120) == 0
-        assert (w["world"] / "run.argv").exists()
-        assert (marks / "touching").exists()
-        _settled(marks, w["mark"])
-        assert _stages(w["home"]) == []
-        assert marked_pids(w["mark"]) == []
-    finally:
-        reap(w["mark"])
+    p = launch(w, ["--no-push", "a task"], stdin=subprocess.DEVNULL,
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+               env_extra={"MARKS": str(marks)})
+    assert p.wait(timeout=120) == 0
+    assert (w["world"] / "run.argv").exists()
+    assert (marks / "touching").exists()
+    _settled(marks, w["mark"])
+    assert _stages(w["home"]) == []
+    assert processes_marked(w["mark"]) == []
 
 
 def test_a_login_staged_during_the_removal_does_not_survive_it(tmp_path):
@@ -183,24 +177,21 @@ fi
 exec {RM} "$@"
 """)
     mark = ""
-    try:
-        r, home, mark = _launch(
-            tmp_path, "local",
-            _fn("_claude_creds_for_container") + _fn("_login_relay")
-            + "_login_relay_sec() { echo 0.01; }\n"
-            '_extract_claude_credentials_json() { printf %s \'{"a":"new"}\'; }\n'
-            'STAGE_CLI="$STAGE/cli"; /usr/bin/mkdir -p "$STAGE_CLI/.claude"\n'
-            'printf old > "$STAGE_CLI/.claude/.credentials.json"\n'
-            '_launch_helper _login_relay "$$"\n'
-            'while [ ! -e "$MARKS/renaming" ]; do /usr/bin/sleep 0.01; done\n')
-        assert r.returncode == 0, r.stderr
-        left = {str(p.relative_to(home)): p.read_text()
-                for p in (home / ".cache/leerie").rglob("*") if p.is_file()}
-        assert left == {}
-        assert _stages(home) == []
-        assert marked_pids(mark) == []
-    finally:
-        reap(mark)
+    r, home, mark = _launch(
+        tmp_path, "local",
+        _fn("_claude_creds_for_container") + _fn("_login_relay")
+        + "_login_relay_sec() { echo 0.01; }\n"
+        '_extract_claude_credentials_json() { printf %s \'{"a":"new"}\'; }\n'
+        'STAGE_CLI="$STAGE/cli"; /usr/bin/mkdir -p "$STAGE_CLI/.claude"\n'
+        'printf old > "$STAGE_CLI/.claude/.credentials.json"\n'
+        '_launch_helper _login_relay "$$"\n'
+        'while [ ! -e "$MARKS/renaming" ]; do /usr/bin/sleep 0.01; done\n')
+    assert r.returncode == 0, r.stderr
+    left = {str(p.relative_to(home)): p.read_text()
+            for p in (home / ".cache/leerie").rglob("*") if p.is_file()}
+    assert left == {}
+    assert _stages(home) == []
+    assert processes_marked(mark) == []
 
 
 def test_the_relay_writes_nothing_outside_the_stage(tmp_path):
@@ -211,28 +202,25 @@ def test_the_relay_writes_nothing_outside_the_stage(tmp_path):
     login = tmp_path / "home/.claude/.credentials.json"
     login.write_text('{"claudeAiOauth":{"accessToken":"host-new"}}')
     mark = ""
-    try:
-        r, _home, mark = _launch(
-            tmp_path, "local",
-            _fn("_claude_creds_has_oauth_token")
-            + _fn("_extract_claude_credentials_json")
-            + _fn("_claude_creds_for_container") + _fn("_login_relay")
-            + "_login_relay_sec() { echo 0.01; }\nuname() { echo Linux; }\n"
-            'STAGE_CLI="$STAGE/cli"; mkdir -p "$STAGE_CLI/.claude"\n'
-            '_launch_helper _login_relay "$$"\n'
-            'f="$STAGE_CLI/.claude/.credentials.json"\n'
-            'while [ ! -e "$f" ]; do sleep 0.01; done; cat "$f"; echo\n'
-            # A login the resolver refuses, so it has a reason to record.
-            'printf \'{"mcpOAuth":{}}\' > "$HOME/.claude/.credentials.json"\n'
-            'sleep 0.5; cat "$f"\n',
-            _CLAUDE_CREDS_REJECT_REASON_FILE=str(reason))
-        assert r.returncode == 0, r.stderr
-        want = '{"claudeAiOauth":{"accessToken":"host-new"}}'
-        # It staged the host's login, and kept it when the next did not resolve.
-        assert r.stdout == f"{want}\n{want}"
-        assert not reason.exists()
-    finally:
-        reap(mark)
+    r, _home, mark = _launch(
+        tmp_path, "local",
+        _fn("_claude_creds_has_oauth_token")
+        + _fn("_extract_claude_credentials_json")
+        + _fn("_claude_creds_for_container") + _fn("_login_relay")
+        + "_login_relay_sec() { echo 0.01; }\nuname() { echo Linux; }\n"
+        'STAGE_CLI="$STAGE/cli"; mkdir -p "$STAGE_CLI/.claude"\n'
+        '_launch_helper _login_relay "$$"\n'
+        'f="$STAGE_CLI/.claude/.credentials.json"\n'
+        'while [ ! -e "$f" ]; do sleep 0.01; done; cat "$f"; echo\n'
+        # A login the resolver refuses, so it has a reason to record.
+        'printf \'{"mcpOAuth":{}}\' > "$HOME/.claude/.credentials.json"\n'
+        'sleep 0.5; cat "$f"\n',
+        _CLAUDE_CREDS_REJECT_REASON_FILE=str(reason))
+    assert r.returncode == 0, r.stderr
+    want = '{"claudeAiOauth":{"accessToken":"host-new"}}'
+    # It staged the host's login, and kept it when the next did not resolve.
+    assert r.stdout == f"{want}\n{want}"
+    assert not reason.exists()
 
 
 # `kill`, `wait`, `rm` and `sleep` report, and run. `ps` says what a loaded
@@ -267,15 +255,12 @@ def test_nothing_is_removed_while_a_process_of_a_helper_is_left(tmp_path):
         '_launch_helper quiet; _launch_helper quiet\n'
         'echo "HELPERS$_LAUNCH_HELPERS"; echo "STAGE $STAGE"\n'
         'LAST="${_LAUNCH_HELPERS##* }"\n' + _REPORTING)
-    try:
-        assert r.returncode == 0, r.stderr
-        lines = r.stdout.splitlines()
-        pids = lines[0].split()[1:]
-        assert len(pids) == 4, lines  # the sweep, the keepalive and the two
-        assert lines[2:] == [*_ended(*pids), f"rm {lines[1].split()[1]}"]
-        assert _stages(home) == [] and marked_pids(mark) == []
-    finally:
-        reap(mark)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    pids = lines[0].split()[1:]
+    assert len(pids) == 4, lines  # the sweep, the keepalive and the two
+    assert lines[2:] == [*_ended(*pids), f"rm {lines[1].split()[1]}"]
+    assert _stages(home) == [] and processes_marked(mark) == []
 
 
 def test_a_build_job_is_ended_the_same_way(tmp_path):
@@ -286,13 +271,10 @@ def test_a_build_job_is_ended_the_same_way(tmp_path):
         "build </dev/null >/dev/null 2>&1 &\n_BUILD_JOB_PID=$!\nset +m\n"
         'echo "$_BUILD_JOB_PID"; LAST="$_BUILD_JOB_PID"\n' + _REPORTING
         + '_build_job_end; echo "ended [$_BUILD_JOB_PID]"\nexec >/dev/null\n')
-    try:
-        assert r.returncode == 0, r.stderr
-        pid, *lines = r.stdout.splitlines()
-        assert lines == [*_ended(pid), "ended []"]
-        assert marked_pids(mark) == []
-    finally:
-        reap(mark)
+    assert r.returncode == 0, r.stderr
+    pid, *lines = r.stdout.splitlines()
+    assert lines == [*_ended(pid), "ended []"]
+    assert processes_marked(mark) == []
 
 
 def test_an_inherited_stage_is_never_removed(tmp_path):
@@ -306,11 +288,8 @@ def test_an_inherited_stage_is_never_removed(tmp_path):
               'l="${2##*/cfg-}"; kill -TERM "${l%%-*}"; exec /usr/bin/sleep 1\n')
     r, home, mark = _launch(tmp_path, "local", "echo NOT-REACHED\n",
                             STAGE=str(theirs))
-    try:
-        assert (r.returncode, r.stdout) == (-15, ""), r.stderr
-        assert (theirs / "keep").read_text() == "x"
-    finally:
-        reap(mark)
+    assert (r.returncode, r.stdout) == (-15, ""), r.stderr
+    assert (theirs / "keep").read_text() == "x"
 
 
 def test_a_helper_is_started_one_way():

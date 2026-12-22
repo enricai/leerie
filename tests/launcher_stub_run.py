@@ -47,10 +47,12 @@ kernel lists `apparmor`. The paths are read from runtime-install.sh, and
 `tests/test_launcher_stub_run_apparmor.py` proves each state reaches the
 launcher.
 
-Every process a launch starts carries `LEERIE_TEST_MARK=<unique>` in its
-environment; `reap(mark)` kills every process that still carries it, so a
-test that goes red (an orphaned `sleep`, a launcher still waiting) leaves
-nothing behind.
+Every process a launch starts carries the world's own test marker,
+`w["mark"]` (`conftest.child_marker`: beneath the running test's), so
+`processes_marked(w["mark"])` is what of this launch is still alive, and the
+test's teardown and the session's watchdog end whatever a red test (an
+orphaned `sleep`, a launcher still waiting) leaves behind, however the test
+ends (#1451).
 """
 from __future__ import annotations
 
@@ -58,14 +60,15 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import uuid
 from collections.abc import Iterable
 from pathlib import Path
 
-from tests.conftest import BUILDCTL_STUB
+from tests.conftest import BUILDCTL_STUB, child_marker
+from tests.process_marker import (TEST_PROCESS_ENV, kill_marked,
+                                  processes_marked)
 from tests.repo_image_block_extract import base_image_key
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -484,7 +487,7 @@ def make_world(tmp_path: Path, *, apparmor: str = "current",
     _kernel(world, bindir, apparmor)
     _shim(world)
     return {"world": world, "repo": repo, "home": home, "bin": bindir,
-            "state": world / "state", "mark": uuid.uuid4().hex, "cid": cid}
+            "state": world / "state", "mark": child_marker(), "cid": cid}
 
 
 def launch_env(w: dict, **extra: str) -> dict:
@@ -497,7 +500,7 @@ def launch_env(w: dict, **extra: str) -> dict:
         "PATH": f"{w['bin']}{os.pathsep}{env['PATH']}",
         "HOME": str(w["home"]),
         "LEERIE_STATE_DIR": str(w["state"]),
-        "LEERIE_TEST_MARK": w["mark"],
+        TEST_PROCESS_ENV: w["mark"],
     })
     env.update(extra)
     return env
@@ -515,17 +518,16 @@ def launch(w: dict, args: list[str], *, cwd: Path | None = None,
 def run_to_end(w: dict, args: list[str], *, cwd: Path | None = None,
                env_extra: dict | None = None) -> tuple[int, str]:
     """Run the launcher to its exit, its output to a file (not a pipe, so a
-    process that outlives it cannot hold the caller), and reap whatever it
-    left. Returns (exit code, output)."""
+    process that outlives it cannot hold the caller), and end whatever it
+    left, so the world's next launch starts alone. Returns (exit code,
+    output)."""
     log = w["world"] / f"launch-{uuid.uuid4().hex}.log"
-    try:
-        with open(log, "wb") as f:
-            p = launch(w, args, cwd=cwd, env_extra=env_extra or {},
-                       stdout=f, stderr=subprocess.STDOUT,
-                       stdin=subprocess.DEVNULL)
-            rc = p.wait(timeout=120)
-    finally:
-        reap(w["mark"])
+    with open(log, "wb") as f:
+        p = launch(w, args, cwd=cwd, env_extra=env_extra or {},
+                   stdout=f, stderr=subprocess.STDOUT,
+                   stdin=subprocess.DEVNULL)
+        rc = p.wait(timeout=120)
+    kill_marked(w["mark"])
     return rc, log.read_text(errors="replace")
 
 
@@ -554,29 +556,13 @@ def seed_container(w: dict, name: str, status: str, launcher_pid: str = "",
                 f"{image}\n")
 
 
-def marked_pids(mark: str) -> list[int]:
-    """Every live process carrying `LEERIE_TEST_MARK=<mark>`."""
-    needle = f"LEERIE_TEST_MARK={mark}".encode()
-    out = []
-    for d in Path("/proc").iterdir():
-        if not d.name.isdigit() or int(d.name) == os.getpid():
-            continue
-        try:
-            env = (d / "environ").read_bytes()
-        except OSError:
-            continue
-        if needle in env.split(b"\0"):
-            out.append(int(d.name))
-    return out
-
-
 def describe_marked(mark: str) -> str:
     """Every live process carrying the mark, one line each: PID, parent,
     state, kernel wait channel and argv. For a test's failure message: which
     process a launcher still running is waiting on (its `sleep 2` poll, its
     `_stop_run` loop's `sleep 0.1`, the client) says where it is."""
     lines = []
-    for pid in sorted(marked_pids(mark)):
+    for pid in sorted(processes_marked(mark)):
         d = Path("/proc") / str(pid)
         try:
             stat = (d / "stat").read_text()
@@ -589,14 +575,6 @@ def describe_marked(mark: str) -> str:
         lines.append(f"pid={pid} ppid={fields[1]} state={fields[0]} "
                      f"wchan={wchan} {cmd[:200]}")
     return "\n".join(lines) or "(no marked process left)"
-
-
-def reap(mark: str) -> None:
-    for pid in marked_pids(mark):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
-            pass
 
 
 def images(w: dict, ns: str = "leerie") -> list[str]:

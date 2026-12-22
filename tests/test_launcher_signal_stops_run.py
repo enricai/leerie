@@ -26,10 +26,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.launcher_stub_run import (describe_marked, launch, make_world,
-                                    marked_pids, reap)
+from tests.launcher_stub_run import describe_marked, launch, make_world
 from tests.handshake import published
 from tests.model_time import HANG_SEC
+from tests.process_marker import processes_marked
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
                                 reason="reads /proc")
@@ -52,65 +52,59 @@ def _where_it_waits(w: dict) -> str:
                                     (signal.SIGINT, 130)])
 def test_a_signal_stops_the_run_promptly(tmp_path: Path, sig, rc):
     w = make_world(tmp_path)
+    proc = launch(w, ["--no-push", "a task"],
+                  env_extra={"STUB_RUN_SECONDS": CONTAINER_SECONDS},
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                  stdin=subprocess.DEVNULL)
+    pidfile = w["world"] / "container.pid"
+    deadline = time.monotonic() + 60
+    while not pidfile.exists() and time.monotonic() < deadline:
+        assert proc.poll() is None, "launcher exited before the run"
+        time.sleep(0.05)
+    assert pidfile.exists(), "the run never started"
+    container = int(published(pidfile))
+    time.sleep(0.3)
+    proc.send_signal(sig)
     try:
-        proc = launch(w, ["--no-push", "a task"],
-                      env_extra={"STUB_RUN_SECONDS": CONTAINER_SECONDS},
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                      stdin=subprocess.DEVNULL)
-        pidfile = w["world"] / "container.pid"
-        deadline = time.monotonic() + 60
-        while not pidfile.exists() and time.monotonic() < deadline:
-            assert proc.poll() is None, "launcher exited before the run"
-            time.sleep(0.05)
-        assert pidfile.exists(), "the run never started"
-        container = int(published(pidfile))
-        time.sleep(0.3)
-        proc.send_signal(sig)
-        try:
-            got = proc.wait(timeout=HANG_SEC)
-        except subprocess.TimeoutExpired:
-            pytest.fail(f"the launcher was still running {HANG_SEC}s after "
-                        f"{sig.name}: its trap waits for the run to finish"
-                        + _where_it_waits(w))
-        assert got == rc, got
-        calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
-        assert f"--namespace leerie kill {w['cid']}" in calls, calls
-        # The container and its client are gone, not left behind.
-        assert container not in marked_pids(w["mark"])
-        assert marked_pids(w["mark"]) == []
-        # The EXIT trap ran after the signal trap: the cidfile is removed.
-        assert not list(w["state"].glob(".cidfile-*"))
-    finally:
-        reap(w["mark"])
+        got = proc.wait(timeout=HANG_SEC)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"the launcher was still running {HANG_SEC}s after "
+                    f"{sig.name}: its trap waits for the run to finish"
+                    + _where_it_waits(w))
+    assert got == rc, got
+    calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
+    assert f"--namespace leerie kill {w['cid']}" in calls, calls
+    # The container and its client are gone, not left behind.
+    assert container not in processes_marked(w["mark"])
+    assert processes_marked(w["mark"]) == []
+    # The EXIT trap ran after the signal trap: the cidfile is removed.
+    assert not list(w["state"].glob(".cidfile-*"))
 
 
 def test_a_signal_in_the_created_window_stops_the_run_promptly(
         tmp_path: Path):
     w = make_world(tmp_path)
     state = w["world"] / "container.state"
+    proc = launch(w, ["--no-push", "a task"],
+                  env_extra={"STUB_RUN_SECONDS": CONTAINER_SECONDS,
+                             "STUB_CREATED_SECONDS": CONTAINER_SECONDS},
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                  stdin=subprocess.DEVNULL)
+    deadline = time.monotonic() + 60
+    while not state.exists() and time.monotonic() < deadline:
+        assert proc.poll() is None, "launcher exited before the run"
+        time.sleep(0.05)
+    assert published(state).strip() == "created"
+    assert "nerdctl" in describe_marked(w["mark"])
+    proc.send_signal(signal.SIGTERM)
     try:
-        proc = launch(w, ["--no-push", "a task"],
-                      env_extra={"STUB_RUN_SECONDS": CONTAINER_SECONDS,
-                                 "STUB_CREATED_SECONDS": CONTAINER_SECONDS},
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                      stdin=subprocess.DEVNULL)
-        deadline = time.monotonic() + 60
-        while not state.exists() and time.monotonic() < deadline:
-            assert proc.poll() is None, "launcher exited before the run"
-            time.sleep(0.05)
-        assert published(state).strip() == "created"
-        assert "nerdctl" in describe_marked(w["mark"])
-        proc.send_signal(signal.SIGTERM)
-        try:
-            got = proc.wait(timeout=HANG_SEC)
-        except subprocess.TimeoutExpired:
-            pytest.fail("the launcher waited for the run after a TERM in "
-                        "the created window" + _where_it_waits(w))
-        assert got == 143, got
-        # The client was stopped before it started the container: none is
-        # left that would start it when its window ends.
-        assert "nerdctl" not in describe_marked(w["mark"])
-        assert published(state).strip() == "created"
-        assert not (w["world"] / "container.pid").exists()
-    finally:
-        reap(w["mark"])
+        got = proc.wait(timeout=HANG_SEC)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the launcher waited for the run after a TERM in "
+                    "the created window" + _where_it_waits(w))
+    assert got == 143, got
+    # The client was stopped before it started the container: none is
+    # left that would start it when its window ends.
+    assert "nerdctl" not in describe_marked(w["mark"])
+    assert published(state).strip() == "created"
+    assert not (w["world"] / "container.pid").exists()
