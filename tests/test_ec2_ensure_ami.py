@@ -4,6 +4,7 @@ import signal
 import subprocess
 from pathlib import Path
 
+from tests.handshake import published
 from tests.model_time import HANG_SEC, until
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "remote" / "ec2-ami.sh"
@@ -28,7 +29,8 @@ case "$1 $2" in
     # The instance exists (tagged) before the call returns its id; an
     # interrupt can land in that window. `exec`: a SIGINT that lands while
     # this shell starts a child can be lost, and the stub then hangs on.
-    echo "$*" | sed -n 's/.*leerie:bake,Value=\([0-9a-f]*\).*/\1/p' > "$T/inflight"
+    echo "$*" | sed -n 's/.*leerie:bake,Value=\([0-9a-f]*\).*/\1/p' > "$T/inflight.tmp"
+    mv -f "$T/inflight.tmp" "$T/inflight"
     [ -n "$RUN_HANG" ] && exec sleep 600
     echo '{"Instances":[{"InstanceId":"i-bake"}]}' ;;
   "ec2 describe-instances")
@@ -178,12 +180,10 @@ def test_sigint_while_run_instances_in_flight_terminates_by_nonce(tmp_path):
     p = subprocess.Popen(["bash", "-c", f"source {SCRIPT}; ensure_ami"],
                          env=_ensure_ami_env(tmp_path, RUN_HANG="1"), stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, start_new_session=True)
-    inflight = tmp_path / "inflight"
-    until(lambda: inflight.exists() and inflight.read_text().strip())
+    nonce = published(tmp_path / "inflight").strip()
     os.killpg(p.pid, signal.SIGINT)
     p.wait(timeout=HANG_SEC)
     calls = (tmp_path / "calls").read_text().splitlines()
-    nonce = (tmp_path / "inflight").read_text().strip()
     lookup = [l for l in calls if l.startswith("ec2 describe-instances") and "tag:leerie:bake" in l]
     assert lookup and f"Values={nonce}" in lookup[0]
     term = [l for l in calls if l.startswith("ec2 terminate-instances")]

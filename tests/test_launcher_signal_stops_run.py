@@ -28,6 +28,7 @@ import pytest
 
 from tests.launcher_stub_run import (describe_marked, launch, make_world,
                                     marked_pids, reap)
+from tests.handshake import published
 from tests.model_time import HANG_SEC
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -61,7 +62,7 @@ def test_a_signal_stops_the_run_promptly(tmp_path: Path, sig, rc):
             assert proc.poll() is None, "launcher exited before the run"
             time.sleep(0.05)
         assert pidfile.exists(), "the run never started"
-        container = int(pidfile.read_text())
+        container = int(published(pidfile))
         time.sleep(0.3)
         proc.send_signal(sig)
         try:
@@ -96,7 +97,7 @@ def test_a_signal_in_the_created_window_stops_the_run_promptly(
         while not state.exists() and time.monotonic() < deadline:
             assert proc.poll() is None, "launcher exited before the run"
             time.sleep(0.05)
-        assert state.read_text().strip() == "created"
+        assert published(state).strip() == "created"
         assert "nerdctl" in describe_marked(w["mark"])
         proc.send_signal(signal.SIGTERM)
         try:
@@ -108,7 +109,7 @@ def test_a_signal_in_the_created_window_stops_the_run_promptly(
         # The client was stopped before it started the container: none is
         # left that would start it when its window ends.
         assert "nerdctl" not in describe_marked(w["mark"])
-        assert state.read_text().strip() == "created"
+        assert published(state).strip() == "created"
         assert not (w["world"] / "container.pid").exists()
     finally:
         reap(w["mark"])

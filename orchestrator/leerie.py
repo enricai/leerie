@@ -11597,9 +11597,13 @@ def _record_run_end(run_dir: Path, code: int) -> None:
     """Record that the run has ended, with `code`: the last write of the
     invocation, made when nothing of the run is left to do (DESIGN §6 *A
     launch's host-side work starts when its run has ended*). Best-effort,
-    like every exit-arm write: without it the runtime's code stands."""
+    like every exit-arm write: without it the runtime's code stands. The
+    launcher polls for it, so it is renamed into place whole."""
+    record = run_dir / "orchestrator.exit_code"
     try:
-        (run_dir / "orchestrator.exit_code").write_text(f"{code}\n")
+        with _scratch_beside(record) as tmp:
+            tmp.write_text(f"{code}\n")
+            os.replace(tmp, record)
     except OSError as e:
         log(f"warning: could not record the run's end: {e}")
 

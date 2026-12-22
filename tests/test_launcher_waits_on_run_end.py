@@ -29,6 +29,7 @@ import pytest
 
 from tests.conftest import HAS_JQ
 from tests.launcher_stub_run import launch, make_world, reap
+from tests.handshake import published
 from tests.model_time import HANG_SEC
 
 pytestmark = [
@@ -77,14 +78,8 @@ def _start(w: dict, env: dict) -> tuple[subprocess.Popen, Path]:
     return p, log
 
 
-def _init_pid(w: dict, timeout: float = HANG_SEC) -> int:
-    f = w["world"] / "container.pid"
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if f.exists() and f.read_text().strip():
-            return int(f.read_text())
-        time.sleep(0.05)
-    raise AssertionError("the container never started")
+def _init_pid(w: dict) -> int:
+    return int(published(w["world"] / "container.pid"))
 
 
 def _alive(pid: int) -> bool:
@@ -179,7 +174,7 @@ def test_an_ended_run_whose_container_still_runs_is_stopped(
                                 STUB_END_CODE="0", STUB_LINGER="600",
                                 STUB_SHIM_HANG=hang, STUB_RM_HANG=hang,
                                 STUB_KILL_HANG=hang))
-        init = _init_pid(w, 120)
+        init = _init_pid(w)
         try:
             rc = p.wait(timeout=120)
         except subprocess.TimeoutExpired:

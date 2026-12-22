@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import _run
+from tests.handshake import published
 from tests.model_time import HANG_SEC, until
 from tests.source_calls import call_at
 
@@ -200,6 +201,8 @@ _CHILD = textwrap.dedent("""
         L._configure_cpu_ledger(Path(sys.argv[2]))
         L._CPU_QUOTA = (time.monotonic() + 3600, None)
     mode, out = sys.argv[3], sys.argv[4]
+    sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
+    from tests.handshake import publish
     """)
 
 
@@ -246,7 +249,7 @@ async def one(i):
     return rc, seen
 async def main():
     res = await asyncio.gather(*(one(i) for i in range(int(mode))))
-    Path(out).write_text(json.dumps(res))
+    publish(out, json.dumps(res))
 asyncio.run(main())
 while not (Path(out).parent / "over").exists():
     time.sleep(0.01)
@@ -309,7 +312,7 @@ def test_concurrent_runs_never_hold_more_than_the_budget(leerie, tmp_path):
     for p in procs:
         assert p.wait() == 0, p.stderr.read()[-3000:]
     seen = [s for k in range(4)
-            for s in json.loads((tmp_path / f"out{k}").read_text())]
+            for s in json.loads(published(tmp_path / f"out{k}"))]
     assert len(seen) == 12 and all(rc == 0 for rc, _ in seen)
     assert samples > 20 and len(first) == 12
     assert over == [] and twice == [] and unfair == [] and moved == []
@@ -382,7 +385,7 @@ p = subprocess.Popen([sys.executable, "-c",
                       "subprocess.Popen([sys.executable, '-c', "
                       "'import time; time.sleep(120)']); time.sleep(120)"],
                      preexec_fn=lambda: os.sched_setaffinity(0, c.cpus))
-Path(out).write_text(json.dumps({"pid": p.pid, "cpus": c.cpus}))
+publish(out, json.dumps({"pid": p.pid, "cpus": c.cpus}))
 while not Path(out + ".release").exists():
     time.sleep(0.02)
 L._cpu_release(c)
@@ -425,7 +428,7 @@ def test_a_held_claim_never_changes_and_a_run_arriving_gets_its_whole_share(
     holder = _child(_HOLD, str(ledger), "holder", str(out))
     tree: list[int] = []
     try:
-        info = until(lambda: out.exists() and json.loads(out.read_text()))
+        info = json.loads(published(out))
         assert len(info["cpus"]) == 3
         tree = until(lambda: len(_tree(info["pid"])) >= 2
                          and _tree(info["pid"]))
@@ -460,7 +463,7 @@ c = L._cpu_claim(mode, None)
 q = L._cpu_claim_start(mode + "-next", None)
 while q.record is None:
     time.sleep(0.01)
-Path(out).write_text(json.dumps({"cpus": c.cpus, "next": q.record}))
+publish(out, json.dumps({"cpus": c.cpus, "next": q.record}))
 time.sleep(120)
 """
 
@@ -481,7 +484,7 @@ def test_a_run_arriving_while_another_holds_the_whole_budget_starts_at_once(
     out = tmp_path / "holder.json"
     holder = _child(_HOLD_ALL_AND_QUEUE, str(ledger), "holder", str(out))
     try:
-        info = until(lambda: out.exists() and json.loads(out.read_text()))
+        info = json.loads(published(out))
         assert len(info["cpus"]) == 4
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 2
@@ -510,7 +513,7 @@ while not Path(out + ".go").exists():
     time.sleep(0.01)
 c = L._cpu_claim("final pass: runner " + " ".join(
     f"tests/case_{i:05d}.test" for i in range(6000)), None)
-Path(out).write_text(json.dumps({"cpus": c.cpus, "record": c.record}))
+publish(out, json.dumps({"cpus": c.cpus, "record": c.record}))
 time.sleep(120)
 """
 
@@ -533,7 +536,7 @@ def test_a_held_claim_whose_record_is_long_holds_back_no_one(
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 2
         Path(str(out) + ".go").write_text("1")
-        info = until(lambda: out.exists() and json.loads(out.read_text()))
+        info = json.loads(published(out))
         assert len(info["cpus"]) == 2
         assert os.path.getsize(ledger / info["record"]) > 1 << 16
         m = leerie._cpu_claim_start("measurement", None)
@@ -560,7 +563,7 @@ if mode == "corrupt":
     os.ftruncate(fd, 0)
     os.pwrite(fd, b'{"want": null, "run": ', 0)
 os.close(lk)
-Path(out).write_text(name)
+publish(out, name)
 time.sleep(120)
 """
 
@@ -577,7 +580,7 @@ def test_a_record_that_does_not_parse_makes_the_ledger_unusable(
     out = tmp_path / "corrupt"
     kid = _child(_LINK_A_RECORD, str(ledger), "corrupt", str(out), "{}")
     try:
-        assert until(lambda: out.exists() and out.read_text())
+        assert published(out)
         c = leerie._cpu_claim_start("measurement", None)
         assert c.granted.wait(HANG_SEC)
         assert c.cpus == [] and c.record is None
@@ -607,7 +610,7 @@ def test_a_waiter_its_owner_never_admits_holds_back_no_one(
                  json.dumps({"name": "measurement", "want": None,
                              "worker": False, "cpus": []}))
     try:
-        assert until(lambda: out.exists() and out.read_text())
+        stalled = published(out)
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 2
         m = leerie._cpu_claim_start("measurement", None)
@@ -616,7 +619,7 @@ def test_a_waiter_its_owner_never_admits_holds_back_no_one(
         nxt = leerie._cpu_claim_start("next", None)
         assert not nxt.granted.wait(1.5)
         recs = {r[1]: r[2] for r in _records(ledger)}
-        assert recs[out.read_text()]["cpus"] == []
+        assert recs[stalled]["cpus"] == []
         assert recs[nxt.record]["cpus"] == []
         leerie._cpu_release(nxt)
         leerie._cpu_release(m)
@@ -635,7 +638,7 @@ name, fd = L._cpu_link_record(d, "c", L._cpu_next_seq(claims, runs),
                               {"name": mode, "want": None, "worker": False,
                                "run": None, "cpus": []})
 os.close(lk)
-Path(out).write_text(name)
+publish(out, name)
 time.sleep(120)
 """
 
@@ -655,14 +658,14 @@ def test_a_waiter_with_no_run_record_its_owner_never_admits_keeps_its_room(
     kid = _child(_LINK_A_WAITER_WITH_NO_RUN, str(ledger), "measurement",
                  str(out))
     try:
-        assert until(lambda: out.exists() and out.read_text())
+        waiter = published(out)
         leerie._cpu_register_run()
         assert len(_runs(ledger)) == 1
         c = leerie._cpu_claim_start("capped", 2)
         assert c.granted.wait(HANG_SEC)
         assert sorted(c.cpus) == CPUS[2:4]
         recs = {r[1]: r[2] for r in _records(ledger)}
-        assert recs[out.read_text()]["cpus"] == []
+        assert recs[waiter]["cpus"] == []
         leerie._cpu_release(c)
     finally:
         kid.kill()
@@ -768,7 +771,7 @@ def test_a_claim_is_sized_from_what_its_run_has_live_not_max_parallel(
 
 _HOLD_STILL = """
 c = L._cpu_claim(mode, None)
-Path(out).write_text(json.dumps(c.cpus))
+publish(out, json.dumps(c.cpus))
 time.sleep(120)
 """
 
@@ -782,8 +785,7 @@ def test_a_dead_holders_cpus_free_and_its_waiter_is_admitted(leerie, ledger,
     out = tmp_path / "held.json"
     holder = _child(_HOLD_STILL, str(ledger), "doomed", str(out))
     try:
-        assert len(until(lambda: out.exists()
-                             and json.loads(out.read_text()))) == 2
+        assert len(json.loads(published(out))) == 2
         c = leerie._cpu_claim_start("waiter", 2)
         # A whole-budget holder is never shrunk: the waiter waits.
         assert not c.granted.wait(1.0)

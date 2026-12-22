@@ -11809,7 +11809,8 @@ else
   # the one the run-id file names, and the record its
   # `orchestrator.exit_code`, which the orchestrator clears when it takes
   # the run, before it names it there: a record found is this launch's.
-  # Only a whole line (the newline ends the write) of digits counts.
+  # The orchestrator renames the record into place, so one found is whole:
+  # one newline-terminated line, which must be digits.
   # Builtins only: it runs every poll.
   _read_run_end_code() {
     local _id="" _code=""

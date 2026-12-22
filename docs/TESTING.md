@@ -107,6 +107,24 @@ leerie's; it builds what it asserts about instead:
   reads like the right sleep before a negative assertion, a short budget
   handed to leerie's own code over real work, and a duration judged outside
   an `assert` comparison.
+- *A file waited for is published whole* (#1432). A file written in place is
+  created empty and then filled, so a process polling for it can read it
+  between the two: #1432's child wrote its handshake with `write_text` and
+  the test's `json.loads` got `''` (3 of 150 runs of that test under load;
+  42 of 2,400 bare handshakes). Earlier the shape was fixed one writer at a
+  time (#454's container pid file, a registry's port file), while readers
+  elsewhere learned to re-poll on an empty file, which still breaks on a
+  write torn further in. So the writer renames the file into place
+  (`tests/handshake.py`'s `publish`, or `> f.tmp` and `mv -f f.tmp f` in a
+  shell stub), and the reader waits for it to exist and reads it once,
+  through `published`; a file whose existence is the whole message (a
+  marker) is waited for and never read. Leerie's own files another process
+  waits for are written the same way (`orchestrator.exit_code`, the run-id
+  file, a stand-in's port file). `tests/test_handshakes_are_published.py`, a
+  repo-wide guard, refuses a read of a path its function waits to appear,
+  and shows a published file is never read torn. What it does not see: a
+  shell stub's own `while [ ! -e ]` and a reader in a helper of another
+  function than the wait.
 - *A clock is stepped:* a thread that samples on a timer is given a stop
   object whose `wait` is the test's (`test_run_log_progress.py::_Steps`), so
   each reading is taken where the test asks for it. Sleeping for what the

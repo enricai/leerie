@@ -258,11 +258,13 @@ case "$1" in
       # created container cannot be killed.
       [ -z "$cid" ] || printf 'stubcid\n' > "$cid"
       c_put "$name" stubcid created "$label" "$image"
-      printf 'created\n' > "$w/container.state"
+      printf 'created\n' > "$w/container.state.tmp"
+      "__MV__" -f "$w/container.state.tmp" "$w/container.state"
       "__SLEEP__" "$STUB_CREATED_SECONDS"
     fi
     c_put "$name" stubcid running "$label" "$image"
-    printf 'running\n' > "$w/container.state"
+    printf 'running\n' > "$w/container.state.tmp"
+    "__MV__" -f "$w/container.state.tmp" "$w/container.state"
     # The run the orchestrator names in its run-id file (STUB_RUN_ID), at
     # the host path the state root's bind mount gives it.
     if [ -n "${STUB_RUN_ID:-}" ]; then
@@ -273,7 +275,9 @@ case "$1" in
           LEERIE_RUN_ID_FILE=/leerie-state/*) ridf=${a#LEERIE_RUN_ID_FILE=/leerie-state/} ;;
         esac
       done
-      printf '%s\n' "$STUB_RUN_ID" > "$sroot/$ridf"
+      # Renamed in, as the orchestrator's own (`_record_run_id_for_launcher`).
+      printf '%s\n' "$STUB_RUN_ID" > "$sroot/$ridf.tmp"
+      "__MV__" -f "$sroot/$ridf.tmp" "$sroot/$ridf"
     fi
     # What the container prints, for a test of the launcher's relay.
     [ -z "${STUB_RUN_PRINT:-}" ] || printf '%s\n' "$STUB_RUN_PRINT"

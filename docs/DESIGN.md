@@ -12615,6 +12615,11 @@ says why. So the runtime's report is not what the host side waits for.
   removing trees and package stores, for many minutes on a virtiofs mount,
   then read as ended while its container was up and its lock held, and the
   next `resume` was refused with `EXIT_LOCKED` (#1252).
+  The launcher polls for the record, so it is written beside its name and
+  renamed into place: a record found is whole. A file one process waits for
+  is never created empty and then filled, where a poll between the two reads
+  nothing; a reader that waits out an empty or partial file instead still
+  breaks on a write torn further in (#1432).
   `main()` removes the file when it takes the run, before it names the run in
   the run-id file (*Which run the container ran*). So a record the launcher
   finds for the run the file names is this launch's, never one a resumed
