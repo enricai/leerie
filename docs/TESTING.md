@@ -19510,3 +19510,27 @@ after its line. On origin/main all 3 fail. Mutants, each red here:
 | the review names the first review's head again | `test_each_redecision_names_its_tree_first_and_the_one_it_replaces` |
 | the detection line's two commits swapped | `test_detection_on_a_moved_head_names_the_head_first` |
 | no verdict recorded worded as "of another commit" | `test_each_heldout_remeasure_names_its_commit_first` |
+
+## A control regression is owned by the commit that made it (#1431)
+
+`tests/test_redrive_control_culprit.py` (7 tests) pins DESIGN §8 *Delivery
+re-drive* rule 2, *A control regression is owned by the commit that made
+it*. It drives the real `_redrive_first_failing` (the bisection: the commit
+that turned it at every position, the first commit after the run's start,
+and a step with no verdict ending the search with no owner), the real
+`_redrive_control_culprit` and `_redrive_commit_files` over a real git
+history (only that control file measured, on the one commit between), and
+the real `_run_delivery_redrive` over the `World` of
+`tests/test_delivery_redrive.py`, with only the held-out evaluation and the
+workers stubbed: a held-back control that reaches the code through a child
+process, broken by the second subtask's merge, goes to that subtask alone
+(before, the first subtask in plan order took it and its no-change turn
+closed it for the culprit); a shown control whose import graph names the
+other subtask goes to the one whose merge broke it; a control with no
+measured culprit goes to every subtask. Mutant: the import graph back as a
+control's owner turns the two routing tests red (`[['s1'], ['s2']]`). On
+the saved run behind #1431, the real culprit search, each step running the
+real held-back control at that commit, named the culprit subtask's
+integrate merge in 4 measurements over 11 first-parent commits, and the
+real `_redrive_route` then handed the note to that one group (it had gone
+to 8).

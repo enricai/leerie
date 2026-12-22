@@ -20503,10 +20503,46 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    goes to the subtasks whose production diff — the files their
    `leerie: integrate <sid>` merge changed — touches a file that test file
    imports (the import graph, mechanical); with none, to the audited fix
-   sites' claimers; with none, to every integrated subtask. A failing
-   control file goes the same way, to the subtasks whose diff touches what
-   it exercises; a red merge check is routed like a failing control (its
-   diagnostics' files, a coverage glob's files).
+   sites' claimers; with none, to every integrated subtask. A red merge
+   check goes to the subtasks whose diff touches its diagnostics' files or
+   a coverage glob's files, with the same fallbacks.
+
+   *A control regression is owned by the commit that made it.* A failing
+   control file, shown or held back, passed on the run's own start, the
+   set's validity base: every control case of a valid set passes there
+   (*Held-out acceptance tests*, *The validity tree is the run's own
+   start*).
+   So the change that broke it is one of the run's own commits, and leerie
+   finds it by measurement, not by guessing from what the test imports. It
+   measures that control file alone on the run's first-parent commits
+   between that start and the commit it was found failing on, by bisection,
+   and the note goes to the subtasks whose diff touches the files the first
+   failing commit changed: for a `leerie: integrate <sid>` merge, that
+   subtask; for a kept re-drive group's commit, its members; for any other
+   commit of the run (a conformer's, a repair round's), the subtasks whose
+   files it changed. Bisection always ends on a commit that measured failing
+   right after one that measured passing, so the owner is a commit that
+   really turned it. A measurement is kept per commit and per what it runs, so
+   a later round or a resume measures no commit twice. A bisection step
+   with no verdict is no evidence of an owner: the note then goes, as every
+   unowned note does, to the defect claimers, else to every subtask.
+   The import graph never routes a control. It reads one language and sees
+   only a module the test imports; a test that drives the code through a
+   child process, a fixture, a browser or a file on disk names none of it.
+   Before this, such a control fell to every subtask in plan order, and
+   the first group's turn closed it for all the rest (rule 3 *A turn is
+   taken once*), so the subtask whose change broke it was never handed it.
+   In one repository (leerie 0.113.410) a held-back control started three
+   command-line scripts by path and pinned their one-line usage message;
+   one subtask, planned to change exactly those scripts, replaced it with a
+   multi-line block. The held-back round built 9 groups: two changed
+   unrelated code and were rolled back, the third committed nothing, and
+   that turn closed the note for the other six — the culprit's among them.
+   The run ended unconverged on a three-literal fix. Measured on that run's
+   history: the control passed on the run's start and failed on the head; 4
+   one-file measurements of about 35 s each, over its 11 first-parent
+   commits, named that subtask's integrate merge, and routing by it hands
+   the note to that one group (#1431).
 3. *Groups, in sequence.* Subtasks that share a production file re-drive
    as one implementer session (their scopes merged), and groups run one
    after another on the same tree. Before each group the open work is

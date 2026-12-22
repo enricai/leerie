@@ -18568,14 +18568,31 @@ and saved as it finishes:
   `_redrive_subtask_files`: the changed files (not `_is_test_file`, not
   `_acceptance_is_cache_path`; no extension allow-list) its `leerie: integrate <sid>` merge changed
   (`_integration_commit`, `git diff --name-only <merge>^1 <merge>`), else
-  its `files_likely_touched`. A set file's exercised files are
+  its `files_likely_touched`. A defect set file's exercised files are
   `_redrive_exercised(graph, set, file)`: the in-repo production modules
   its import / `require` / `vi.mock` / `jest.mock` specifiers resolve to
   (`_js_source_graph` of the staging HEAD, `_js_resolve`; JS/TS only). All
   defect notes go to the union of subtasks whose files meet any defect
   file's exercised files, else `fallback` (the audited fix sites'
   claimers; in a held-back round the subtasks earlier groups drove), else
-  every subtask (`defects`). A `touching` note (a failing set control, a held-back
+  every subtask (`defects`). A control set file's (`control_regression`,
+  `held_control`) exercised files are its culprit's
+  (DESIGN §8 *A control regression is owned by the commit that made it*):
+  `_redrive_set_note(basis, k, v, kind, culprit_files=...)`, filled at a
+  round's start in `_run_delivery_redrive` from
+  `_redrive_control_culprit(st, caps, staging, set, file, head) -> str |
+  None` — the first-parent commits `acceptance.validity_base..head`
+  (the run's own start, where every control case passed) oldest first,
+  bisected by `_redrive_first_failing(commits, measure) -> str | None`
+  (`head` taken as failing, the base as passing; a step measuring None
+  ends it with None), each step `_evaluate_acceptance_sets` of
+  `{**set, "defect_files": [], "control_files": [file]}` at `rev=<commit>`
+  (failing when `file` is in its `failing_files`, None when unmeasured;
+  reused per commit by `_heldout_results_on`) — and
+  `_redrive_commit_files(staging, commit)`, the culprit's
+  `_redrive_routable` files against its first parent; [] with no culprit. A
+  control's exercised files never come from the import graph. A `touching`
+  note (a failing set control, a held-back
   control, a red check via `_redrive_ci_files`: its diagnostics' files
   under its cwd, a coverage glob matched with `_ci_glob_match`; a
   `solution_defect` by its `where` file) goes to the

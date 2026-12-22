@@ -798,14 +798,15 @@ class World:
     until it says GENERAL."""
 
     def __init__(self, leerie, tmp_path, *, n_sets=1, items=None,
-                 claims=None, unmet=None):
+                 claims=None, unmet=None, work=None):
         self.L = leerie
         self.runner_names = False
         repo, base = _repo(tmp_path)
         self.repo, self.base = repo, base
         for sid, rel in (("s1", "src/a.ts"), ("s2", "src/b.ts")):
             _git(repo, "checkout", "-q", "-b", f"sub-{sid}", base)
-            (repo / rel).write_text((repo / rel).read_text() + "// work\n")
+            (repo / rel).write_text((repo / rel).read_text()
+                                    + (work or {}).get(sid, "// work\n"))
             _git(repo, "commit", "-qam", f"{sid} work")
             _git(repo, "checkout", "-q", "main")
             _git(repo, "merge", "-q", "--no-ff", "-m",
@@ -886,12 +887,12 @@ class World:
             out = []
             for s_ in sets:
                 failing = []
-                rel = s_["defect_files"][0]
-                if rel == HELD and "GENERAL" not in text:
-                    failing.append(rel)
-                if rel == DEFECT and "FIXED" not in text:
-                    failing.append(rel)
-                if "BROKE" in text:
+                for rel in s_["defect_files"]:
+                    if rel == HELD and "GENERAL" not in text:
+                        failing.append(rel)
+                    if rel == DEFECT and "FIXED" not in text:
+                        failing.append(rel)
+                if "BROKE" in text and CONTROL in s_["control_files"]:
                     failing.append(CONTROL)
                 out.append({"index": s_["index"], "passed": not failing,
                             "unmeasured": False, "failing_files": failing,
