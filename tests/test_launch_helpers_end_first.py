@@ -221,7 +221,7 @@ def test_the_relay_writes_nothing_outside_the_stage(tmp_path):
             'STAGE_CLI="$STAGE/cli"; mkdir -p "$STAGE_CLI/.claude"\n'
             '_launch_helper _login_relay "$$"\n'
             'f="$STAGE_CLI/.claude/.credentials.json"\n'
-            'while [ ! -s "$f" ]; do sleep 0.01; done; cat "$f"; echo\n'
+            'while [ ! -e "$f" ]; do sleep 0.01; done; cat "$f"; echo\n'
             # A login the resolver refuses, so it has a reason to record.
             'printf \'{"mcpOAuth":{}}\' > "$HOME/.claude/.credentials.json"\n'
             'sleep 0.5; cat "$f"\n',

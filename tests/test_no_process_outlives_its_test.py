@@ -25,6 +25,7 @@ import pytest
 
 from tests.conftest import (_POPEN_ENV_POS, TEST_PROCESS_ENV, _popen_init,
                             kill_marked, processes_marked)
+from tests.handshake import published
 from tests.model_time import HANG_SEC
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -40,8 +41,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 # Absolute paths only: nothing here resolves a program on PATH.
-SPAWN = ("/usr/bin/sleep 300 & echo $! >> {pids}; "
-         "/usr/bin/setsid /usr/bin/sleep 300 & echo $! >> {pids}; wait")
+# Each spawned process's pid is published whole to a file of its own,
+# `<pids>.0` and `<pids>.1` (`tests/handshake.py`): the tests wait for them.
+SPAWN = ("/usr/bin/sleep 300 & echo $! > {pids}.0.tmp; "
+         "/usr/bin/mv -f {pids}.0.tmp {pids}.0; "
+         "/usr/bin/setsid /usr/bin/sleep 300 & echo $! > {pids}.1.tmp; "
+         "/usr/bin/mv -f {pids}.1.tmp {pids}.1; wait")
 
 
 def _alive(pid: int) -> bool:
@@ -64,12 +69,7 @@ def _gone(pids: list[int], within: float = HANG_SEC) -> bool:
 
 
 def _pids(path: Path) -> list[int]:
-    end = time.monotonic() + HANG_SEC
-    while time.monotonic() < end:
-        if path.exists() and len(path.read_text().split()) == 2:
-            return [int(x) for x in path.read_text().split()]
-        time.sleep(0.05)
-    raise AssertionError(f"the spawned processes never wrote {path}")
+    return [int(published(Path(f"{path}.{i}"))) for i in range(2)]
 
 
 def _marked(pids: list[int], marker: str, within: float = HANG_SEC) -> list[int]:
@@ -217,9 +217,11 @@ def test_env_is_where_the_wrapper_reads_it():
 # line), not `$!` at fork: killed between the fork and `setsid()`, it would
 # still be in the test's group, die with it, and pass both tests below for
 # the wrong reason (CI, py3.10: the anti-vacuity test found it dead).
-FIFO_SPAWN = ("/usr/bin/sleep 300 & echo $! >> {pids}; "
+FIFO_SPAWN = ("/usr/bin/sleep 300 & echo $! > {pids}.0.tmp; "
+              "/usr/bin/mv -f {pids}.0.tmp {pids}.0; "
               "/usr/bin/setsid /bin/bash -c "
-              "'echo $$ >> \"$0\"; read -r _ < \"$FIFO\"' {pids} & wait")
+              "'echo $$ > \"$0.1.tmp\"; /usr/bin/mv -f \"$0.1.tmp\" \"$0.1\"; "
+              "read -r _ < \"$FIFO\"' {pids} & wait")
 
 INNER_FAILING_TEST = """\
 import os
@@ -235,9 +237,8 @@ def test_fails_mid_build(tmp_path):
                          env={{"PATH": "/usr/bin:/bin", "FIFO": str(fifo)}})
     try:
         end = time.monotonic() + 10
-        while time.monotonic() < end and not (
-                os.path.exists({pids!r})
-                and len(open({pids!r}).read().split()) == 2):
+        while time.monotonic() < end and not all(
+                os.path.exists({pids!r} + f".{{i}}") for i in range(2)):
             time.sleep(0.05)
         assert False, "a failing assertion mid-build"
     finally:

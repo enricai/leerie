@@ -69,6 +69,7 @@ import pytest
 
 from tests.conftest import (BUILDCTL_STUB, FRONTEND_SH_SOURCE, LOG_SH_SOURCE,
                             run_git_out)
+from tests.handshake import published
 from tests.launcher_argv_extract import launch_helpers_span, launch_stage_span
 from tests.model_time import HANG_SEC, until
 from tests.repo_image_block_extract import (BASE_IMAGE_GIVEN,
@@ -850,7 +851,8 @@ _RELEASED_NERDCTL = r"""
 nerdctl() {
   [ "${1:-}" = "--namespace" ] && shift 2
   case "${1:-}" in
-    build) printf '%s\n' "$BASHPID" > "$BUILDING"; read -r _ < "$FIFO"
+    build) printf '%s\n' "$BASHPID" > "$BUILDING.tmp"
+           /usr/bin/mv -f "$BUILDING.tmp" "$BUILDING"; read -r _ < "$FIFO"
            shift; _stub_build_done "$@" ;;
   esac
   return 0
@@ -888,12 +890,11 @@ def test_a_build_does_not_outlive_its_launch(tmp_path):
     build_pid = 0
     try:
         deadline = time.monotonic() + HANG_SEC
-        while not (building.exists() and building.read_text().strip()) \
-                and time.monotonic() < deadline:
+        while not building.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         assert building.exists(), p.stderr.read() if p.poll() is not None \
             else "the build never started"
-        build_pid = int(building.read_text())
+        build_pid = int(published(building))
         os.kill(p.pid, signal.SIGTERM)
         assert p.wait(timeout=HANG_SEC) == -signal.SIGTERM
         assert not list((state / ".image-build").glob("b.*"))
@@ -938,7 +939,7 @@ _SHELLS = [
 _JOB_LAUNCHER = r"""
 fake_build() {
   echo "STEP one"
-  /usr/bin/bash -c 'echo $$ > "$1"; read -r _ < "$2"; /usr/bin/mkdir -p "$3/worker"; echo "STEP done"; exit 3' _ "$BUILDING" "$FIFO" "$_REPO_BUILD_DIR"
+  /usr/bin/bash -c 'echo $$ > "$1.tmp"; /usr/bin/mv -f "$1.tmp" "$1"; read -r _ < "$2"; /usr/bin/mkdir -p "$3/worker"; echo "STEP done"; exit 3' _ "$BUILDING" "$FIFO" "$_REPO_BUILD_DIR"
 }
 _repo_build_dir
 _build_job fake_build || echo "rc=$?" >&2
@@ -1058,10 +1059,9 @@ def test_a_build_job_on_a_terminal(tmp_path, sh, case):
         assert pump(b"STEP one"), \
             f"the build's first line never reached the terminal: {out!r}"
         deadline = time.monotonic() + HANG_SEC
-        while not (building.exists() and building.read_text().strip()) \
-                and time.monotonic() < deadline:
+        while not building.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        build_pid = int(building.read_text())
+        build_pid = int(published(building))
         if case == "tostop":
             _release(fifo)
             assert pump(b"AFTER"), out
@@ -1127,8 +1127,7 @@ def _start_job(tmp_path: Path, sh: str) -> tuple[subprocess.Popen, int,
                             stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
     deadline = time.monotonic() + HANG_SEC
-    while not (building.exists() and building.read_text().strip()) \
-            and time.monotonic() < deadline:
+    while not building.exists() and time.monotonic() < deadline:
         select.select([fd], [], [], 0.05)
         try:
             os.read(fd, 4096) if select.select([fd], [], [], 0)[0] else None
@@ -1167,7 +1166,7 @@ def test_two_signals_a_millisecond_apart_still_clean_up(tmp_path, sh, sig):
         proc, fd, state, fifo, building, _ = _start_job(tmp_path, sh)
         build_pid = 0
         try:
-            build_pid = int(building.read_text())
+            build_pid = int(published(building))
             _twice(proc.pid, sig)
             code = proc.wait(timeout=HANG_SEC)
             assert code == -sig, (attempt, code)
@@ -1210,8 +1209,8 @@ def test_ctrl_z_stops_the_build_with_the_launcher(tmp_path, sh):
     os.mkfifo(fifo)
     script = tmp_path / "launcher.sh"
     script.write_text(_job_script().replace(
-        "/usr/bin/bash -c 'echo $$ > \"$1\"; read -r _ < \"$2\";",
-        "/usr/bin/bash -c 'echo $$ > \"$1\"; while [ ! -e \"$2.go\" ]; "
+        "read -r _ < \"$2\";",
+        "while [ ! -e \"$2.go\" ]; "
         "do echo tick; /usr/bin/sleep 0.2; done;"))
     env = {"PATH": "/usr/bin:/bin", "LEERIE_STATE_HOST_DIR": str(state),
            "FIFO": str(fifo), "BUILDING": str(building),
@@ -1244,7 +1243,7 @@ def test_ctrl_z_stops_the_build_with_the_launcher(tmp_path, sh):
         assert pump(b"OPSHELL$ "), out
         os.write(fd, f"{sh} {script}\n".encode())
         assert pump(b"tick"), out
-        build_pid = int(building.read_text())
+        build_pid = int(published(building))
         os.write(fd, b"\x1a")
         assert pump(b"OPSHELL$ "), out
         assert b"Stopped" in out, out
@@ -2552,7 +2551,7 @@ def test_a_repositorys_build_pulls_with_no_operator_credential(
             time.sleep(0.1)
         assert portfile.exists(), srv.stderr.read() if srv.poll() is not None \
             else "the registry did not start"
-        reg = f"127.0.0.1:{portfile.read_text()}"
+        reg = f"127.0.0.1:{published(portfile)}"
         op = tmp_path / "operator-docker"
         op.mkdir()
         (op / "config.json").write_text(json.dumps({"auths": {reg: {
@@ -2628,7 +2627,7 @@ def test_a_repositorys_build_asks_no_credential_helper_and_reads_no_env(
             time.sleep(0.1)
         assert portfile.exists(), srv.stderr.read() if srv.poll() is not None \
             else "the registry did not start"
-        reg = f"127.0.0.1:{portfile.read_text()}"
+        reg = f"127.0.0.1:{published(portfile)}"
         hdir = tmp_path / "helper-bin"
         hdir.mkdir()
         log = tmp_path / "helper.log"

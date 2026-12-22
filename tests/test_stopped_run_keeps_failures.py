@@ -43,9 +43,10 @@ BUDGET = 4321          # a length only the measurements these tests stop have
 RUN_ID = "fix-001-abcdef"
 
 # Collected in this order, serially: two files finish (one failure each,
-# one pass), then the slow file says in the flag `SLOW_FLAG` names that it
-# runs, and the budget runs out (`_slow`): the base-health run sees the
-# flag, and nothing after it does.
+# one pass), then the slow file says that it runs by making
+# `<SLOW_FLAG>.running` (its existence is the whole message), and the
+# budget runs out (`_slow`): the base-health run sees the flag, and nothing
+# after it does.
 BASE_FILES = {
     "tests/test_a.py": "def test_a_fails():\n    assert 0\n\n"
                        "def test_a_passes():\n    assert 1\n",
@@ -56,7 +57,7 @@ BASE_FILES = {
                             "def test_slow():\n"
                             "    flag = os.environ.get('SLOW_FLAG', '')\n"
                             "    if os.path.exists(flag):\n"
-                            "        open(flag, 'w').write('running')\n"
+                            "        open(flag + '.running', 'w').close()\n"
                             "        time.sleep(600)\n",
     "data.txt": "ok",
     # Its own rootdir, wherever the test's temp directory lies.
@@ -96,6 +97,7 @@ def _bare_runner(leerie, monkeypatch):
 def _slow(tmp_path, monkeypatch):
     flag = tmp_path / "slow.flag"
     flag.write_text("")
+    running = tmp_path / "slow.flag.running"
     monkeypatch.setenv("SLOW_FLAG", str(flag))
     real = asyncio.wait_for
 
@@ -105,7 +107,7 @@ def _slow(tmp_path, monkeypatch):
         if timeout != BUDGET:
             return await real(aw, timeout)
         work = asyncio.ensure_future(aw)
-        while not work.done() and not (flag.exists() and flag.read_text()):
+        while not work.done() and not running.exists():
             await asyncio.sleep(0.05)
         return await real(work, 0)
     monkeypatch.setattr(asyncio, "wait_for", wait_for)
@@ -255,7 +257,7 @@ process.on('SIGINT', () => {
   process.exit(130);
 });
 console.log('running tests/c.test.js');
-fs.writeFileSync(process.env.SLOW_FLAG, 'running');
+fs.closeSync(fs.openSync(process.env.SLOW_FLAG + '.running', 'w'));
 setInterval(() => {}, 1000);
 """
 JS_FILES = {"tests/a.test.js": "", "tests/b.test.js": "",

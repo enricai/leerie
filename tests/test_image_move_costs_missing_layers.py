@@ -30,6 +30,7 @@ import urllib.request
 from pathlib import Path
 
 from tests.conftest import FRONTEND_SH_SOURCE, LOG_SH_SOURCE
+from tests.handshake import published
 from tests.model_time import HANG_SEC
 from tests.repo_image_block_extract import NERDCTL_IMAGE_INSPECT_STUB
 
@@ -234,11 +235,7 @@ def test_the_stand_in_answers_only_the_manifests_head(tmp_path):
              f'python3 -I -c "$_LEERIE_MOVE_STANDIN" "{port_file}" "{DIGEST}" '
              f'"{MEDIA}" 777 &\n/usr/bin/sleep 600\n', wait=False)
     try:
-        deadline = time.monotonic() + HANG_SEC
-        while not (port_file.exists() and port_file.read_text()):
-            assert time.monotonic() < deadline, p.stderr
-            time.sleep(0.1)
-        base = f"http://127.0.0.1:{port_file.read_text()}"
+        base = f"http://127.0.0.1:{published(port_file)}"
         status, headers = _head(f"{base}/v2/leerie-move/manifests/{DIGEST}")
         assert status == 200
         assert headers["Docker-Content-Digest"] == DIGEST
