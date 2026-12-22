@@ -98985,18 +98985,18 @@ def _redrive_exercised(g: dict, set_: dict, rel: str) -> list[str]:
     return sorted(out)
 
 
-def _redrive_probe_owners(exercised: Iterable[str],
+def _redrive_probe_owners(culprit: Iterable[str],
                           subfiles: dict[str, list[str]],
                           touched: dict[str, set[str]]) -> list[str]:
     """The owners of a process item's shown probe (DESIGN §8 *Delivery
     re-drive* rule 2), in `subfiles` order: the subtasks whose diff (their
-    `subfiles` and the kept groups' `touched` files) meets what the probe
-    exercises, else every subtask whose diff is non-empty. The import graph
-    behind `exercised` only narrows: a browser-suite probe imports no
-    application source and the graph reads one language, so an empty
-    narrowing says nothing about whether the run's change is involved —
-    and the run's change is what a process item constrains (#795)."""
-    ex = set(exercised)
+    `subfiles` and the kept groups' `touched` files) meets `culprit`, the
+    files of the commit that turned the probe failing (*A regression is
+    owned by the commit that made it*), else every subtask whose diff is
+    non-empty — a probe no commit of the run turned is owned the way the
+    whole change is, since the run's change is what a process item
+    constrains (#795)."""
+    ex = set(culprit)
     diff = {sid: set(subfiles[sid]) | touched.get(sid, set())
             for sid in subfiles}
     return ([sid for sid in subfiles if ex & diff[sid]]
@@ -99936,10 +99936,10 @@ def _redrive_item_notes(unmet_final: list, claims: dict[int, dict],
 
     An item every claimer types `process` (a constraint over the whole
     change, never one subtask's deliverable) is driven only on a shown
-    probe, to the subtasks whose diff touches the code it exercises, else
-    every subtask with a change (`probe_owners(probe)`,
+    probe, to the subtasks whose diff touches the commit that turned it
+    failing, else every subtask with a change (`probe_owners(probe)`,
     `_redrive_probe_owners`): a confirmed probe fails on the tree the run's
-    change made, and the diff names who changed it. A process item whose judge named
+    change made, and the commit that turned it names who changed it. A process item whose judge named
     offending code carries typed `locations` ({path, start_line, end_line});
     `location_owners(locations)` maps them, language-agnostically, to the
     subtasks that own the cited lines (blame of each range, mapped to the
@@ -106141,8 +106141,7 @@ def _redrive_base_form_note(file: str, rows: list[dict], base: str) -> dict:
             "cases": [str(r.get("id")) for r in rows],
             "messages": [_BASE_FORM_ANSI_RE.sub("", str(r.get("message")
                                                         or ""))
-                         [:_REDRIVE_BASE_FORM_MESSAGE] for r in rows],
-            "exercised": [file]}
+                         [:_REDRIVE_BASE_FORM_MESSAGE] for r in rows]}
 
 
 async def _redrive_base_form_measure(st: "State", caps: dict, staging: Path,
@@ -114082,7 +114081,7 @@ def _redrive_set_note(basis: dict, k: str, v: dict, kind: str, *,
     cases the note names (DESIGN §8 *A hand-off names what failed on the
     commit it describes*). What it exercises, which routes it: a defect
     file's import graph; a control's `culprit_files`, the files of the
-    commit that broke it (`_redrive_control_culprit`; DESIGN §8 *A control
+    commit that broke it (`_redrive_culprit_files`; DESIGN §8 *A
     regression is owned by the commit that made it*)."""
     s_ = basis["by_index"][v["set_index"]]
     return {"kind": kind, "key": k, "set_index": v["set_index"],
@@ -114128,29 +114127,41 @@ def _redrive_commit_files(staging: Path, commit: str) -> list[str]:
     return sorted({f for f in r.stdout.splitlines() if _redrive_routable(f)})
 
 
-async def _redrive_control_culprit(st: "State", caps: dict, staging: Path,
-                                   set_: dict, rel: str,
-                                   head: str) -> str | None:
-    """The run's commit that turned control file `rel` of `set_` from
-    passing to failing (DESIGN §8 *A control regression is owned by the
-    commit that made it*): of the first-parent commits from the set's
-    validity base (the run's own start, where every control case passed) to
-    `head`, the commit it was measured failing on, the first on which that
-    file alone fails
-    (`_redrive_first_failing`), each step measured by
-    `_evaluate_acceptance_sets` at that commit — reused when that commit
-    was measured already. None when a step gives no verdict."""
-    base = (_repo_record(st.data).get("acceptance") or {}).get(
-        "validity_base")
+async def _redrive_culprit_files(
+        staging: Path, base: str, head: str,
+        fails: Callable[[str], Awaitable[bool | None]], *, what: str,
+        start_passes: bool = True) -> list[str]:
+    """The files (`_redrive_commit_files`) of the run's commit that turned a
+    regression from passing to failing (DESIGN §8 *A regression is owned by
+    the commit that made it*): of the first-parent commits from `base`, the
+    run's own start, to `head`, where it was measured failing, the first on
+    which `fails` — that one finding alone, measured at a commit — is True
+    (`_redrive_first_failing`). A start not known to pass
+    (`start_passes` False) is measured first, and one that does not pass
+    there names no commit. [] when no commit is named: a step with no
+    verdict, a start that fails, or no commit between."""
     if not base or not head:
-        return None
+        return []
     r = await _off_loop(subprocess.run, [
         "git", *_tree_git_args(staging), "rev-list", "--first-parent",
         "--reverse", f"{base}..{head}"],
         capture_output=True, text=True, check=False)
     commits = r.stdout.split() if r.returncode == 0 else []
-    if not commits:
-        return None
+    got = (await _redrive_first_failing(commits, fails)
+           if commits and (start_passes or await fails(base) is False)
+           else None)
+    log(f"  delivery re-drive: {what} "
+        + (f"turned failing on {got[:12]}" if got else
+           "— no commit of the run measured as turning it"))
+    return await _off_loop(_redrive_commit_files, staging, got) if got else []
+
+
+def _redrive_control_fails(st: "State", caps: dict, staging: Path,
+                           set_: dict, rel: str
+                           ) -> Callable[[str], Awaitable[bool | None]]:
+    """Whether control file `rel` of `set_` alone fails at a commit, as its
+    set runs it (`_evaluate_acceptance_sets` at `rev`, reused when that
+    commit was measured already); None when unmeasured."""
     one = {**set_, "defect_files": [], "control_files": [rel]}
 
     async def fails(commit: str) -> bool | None:
@@ -114161,12 +114172,61 @@ async def _redrive_control_culprit(st: "State", caps: dict, staging: Path,
         if res.get("unmeasured"):
             return None
         return rel in (res.get("failing_files") or [])
+    return fails
 
-    got = await _redrive_first_failing(commits, fails)
-    log(f"  delivery re-drive: control {set_.get('index')}:{rel} "
-        + (f"turned failing on {got[:12]}" if got else
-           "— no commit of the run measured as turning it"))
-    return got
+
+def _redrive_base_form_fails(st: "State", caps: dict, staging: Path,
+                             file: str, cases: list[str]
+                             ) -> Callable[[str], Awaitable[bool | None]]:
+    """Whether test file `file`, in its base form, fails any of `cases` at a
+    commit, as B* runs a base-form check's base side
+    (`_confirm_against_base` with the commit as its base: a case it calls
+    `pre_existing` fails there, `new` passes there; settled verdicts and
+    reruns are kept per commit); None when a case gets no verdict."""
+    async def fails(commit: str) -> bool | None:
+        head = await _branch_head_sha(str(staging)) or ""
+        cmd = (resolve_blt(st.repo_root).get(_AXIS_CMD_KEY["tests"])
+               or "").strip()
+        if not head or not cmd or not cases:
+            return None
+        pairs, taken, removed = await _off_loop(
+            _base_form_place, st, _run_repo(st), _diff_base(st) or "",
+            [file], [commit, head])
+        if taken:
+            return None
+        label = f"redrive-culprit-base-form-{commit[:12]}"
+        v = await _confirm_against_base(
+            st, caps, base_sha=commit, final_tree=str(staging), cmd=cmd,
+            candidates=list(cases), id_files={c: file for c in cases},
+            label=label, log_path=_logs_dir(st.run_dir) / f"{label}.log",
+            deps_label=label, deps_log="base form", run_prefix=label,
+            confirm_label=f"{label} base form", files_default=[file],
+            replace=tuple(pairs), remove_base=removed[commit],
+            remove_final=removed[head])
+        if set(cases) & set(v.get("pre_existing") or ()):
+            return True
+        return False if set(cases) <= set(v.get("new") or ()) else None
+    return fails
+
+
+def _redrive_probe_fails(st: "State", caps: dict, staging: Path,
+                         item_index: int, probe: dict
+                         ) -> Callable[[str], Awaitable[bool | None]]:
+    """Whether a process item's shown `probe` fails at a commit, as the
+    re-check runs a saved probe (`_redrive_probe_verdicts` at `rev`);
+    None when unmeasured."""
+    one = {"item_index": item_index, "dir": probe["dir"],
+           "defect_files": [probe["file"]],
+           "assertion_quote": probe.get("assertion_quote") or "",
+           "via_browser_suite": bool(probe.get("via_browser_suite"))}
+
+    async def fails(commit: str) -> bool | None:
+        v = (await _redrive_probe_verdicts(
+            st, caps, staging, [one],
+            f"redrive-culprit-item{item_index}-{commit[:12]}",
+            rev=commit)).get(item_index)
+        return True if v == "fail" else False if v == "pass" else None
+    return fails
 
 
 def _redrive_held_names(notes: list[dict]) -> list[dict]:
@@ -116561,22 +116621,21 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                           if isinstance(spec.get("claims"), dict) else None)]
     normalized = basis["normalized"]
 
+    # The files of the commit that broke each regression, measured at each
+    # round's start (`find_culprits`; DESIGN §8 *A regression is owned by
+    # the commit that made it*): a failing control's and a base-form note's
+    # by note key, a process item's shown probe's by (dir, file).
+    culprit_files: dict[str, list[str]] = {}
+    probe_culprit_files: dict[tuple[str, str], list[str]] = {}
+
     def probe_owners(p_: dict) -> list[str]:
         # A process item's probe fails on the tree the run's change made:
-        # its owners are the subtasks whose diff touches what it exercises,
-        # else every subtask with a change (DESIGN §8 *Delivery re-drive*
-        # rule 2, `_redrive_probe_owners`).
-        r = subprocess.run(["git", *_tree_git_args(staging), "rev-parse",
-                            "HEAD"], capture_output=True, text=True,
-                           check=False)
-        sha = r.stdout.strip() if r.returncode == 0 else ""
-        if not sha:
-            return []
-        ex = _redrive_exercised(
-            _js_source_graph(_run_repo(st), sha),
-            {"dir": p_["dir"], "defect_files": [p_["file"]]}, p_["file"])
+        # its owners are the subtasks whose diff touches the commit that
+        # turned it, else every subtask with a change (DESIGN §8 *Delivery
+        # re-drive* rule 2, `_redrive_probe_owners`).
         return _redrive_probe_owners(
-            ex, subfiles, _redrive_kept_files(staging, rec, list(subfiles)))
+            probe_culprit_files.get((p_["dir"], p_["file"])) or [], subfiles,
+            _redrive_kept_files(staging, rec, list(subfiles)))
 
     def location_owners(locs: list) -> list[str]:
         # `base_sha` is recorded when the run branch is cut (phase_execute),
@@ -116584,24 +116643,50 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         return _redrive_location_owners(staging, rec, subfiles, locs,
                                         str(_diff_base(st)))
 
+    def unmet_items() -> list:
+        unmet = (st.data.get("delivery_gate") or {}).get("unmet_final") or []
+        if _multi_repo():
+            unmet = _unmet_items_of_specs(
+                plan_specs, [u for u in unmet if isinstance(u, dict)],
+                _repo_alias())
+        return unmet
+
     def item_split() -> tuple[list[dict], list[dict]]:
         dg = st.data.get("delivery_gate") or {}
         # A probe is shown only when its sample read the sets every group's
         # self-check holds (rule 4); one a measured conflict with an
         # existing test contested is never handed on again.
-        unmet = dg.get("unmet_final") or []
-        if _multi_repo():
-            unmet = _unmet_items_of_specs(
-                plan_specs, [u for u in unmet if isinstance(u, dict)],
-                _repo_alias())
         return _redrive_item_notes(
-            unmet, claims, len(normalized),
+            unmet_items(), claims, len(normalized),
             dg.get("items") or [],
             shown_idx={s_.get("index") for s_ in shown},
             contested=set(_redrive_contests_by_item(
                 rec["contested_probes"])),
             suite=_browser_suite(st), probe_owners=probe_owners,
             location_owners=location_owners)
+
+    def process_probes() -> dict[int, dict]:
+        # item_index -> the shown, uncontested probe of each unmet process
+        # item: the probes `_redrive_item_notes` asks `probe_owners` about.
+        rows_ = {r.get("item_index"): r for r in (
+            st.data.get("delivery_gate") or {}).get("items") or []
+            if isinstance(r, dict)}
+        contested = set(_redrive_contests_by_item(rec["contested_probes"]))
+        shown_ = {s_.get("index") for s_ in shown}
+        out: dict[int, dict] = {}
+        for u in unmet_items():
+            i = u.get("item_index") if isinstance(u, dict) else None
+            if (not isinstance(i, int) or i in contested
+                    or (claims.get(i) or {}).get("kind") != "process"
+                    or "falsifier" not in (
+                        [str(b) for b in u["by"]]
+                        if isinstance(u.get("by"), list) else ["judge"])):
+                continue
+            p_ = _falsifier_shown_probe(rows_.get(i), shown_,
+                                        _browser_suite(st))
+            if p_ is not None:
+                out[i] = p_
+        return out
 
     def open_items() -> list[dict]:
         # Only an item its fixer can reproduce or read is a note (rule 4).
@@ -116815,7 +116900,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
 
     def open_base_forms() -> list[dict]:
         return [{**n, "reading": _redrive_digest(n["cases"],
-                                                 n.get("escalation"))}
+                                                 n.get("escalation")),
+                 "exercised": culprit_files.get(n["key"], [])}
                 for n in _redrive_base_form_open(rec)]
 
     def open_keep_both() -> list[dict]:
@@ -116935,27 +117021,40 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     # only on a tree that changed*; barnacle 48c48629's no-change group).
     rechecked_sha = rec.get("items_rechecked_sha") or det_epoch or None
 
-    # The files of the commit that broke each failing control, by key, read
-    # at each round's start (DESIGN §8 *A control regression is owned by the
-    # commit that made it*): what routes its note, never the import graph.
-    control_owner_files: dict[str, list[str]] = {}
-
+    # Who broke each regression, measured at each round's start (DESIGN §8
+    # *A regression is owned by the commit that made it*): what routes its
+    # note, never the import graph or the test file's own path.
     async def find_culprits(failing: dict[str, dict]) -> None:
-        control_owner_files.clear()
+        culprit_files.clear()
+        probe_culprit_files.clear()
         at = await _branch_head_sha(str(staging)) or ""
+        start = str(_diff_base(st) or "")
         for k, v in failing.items():
-            if v["kind"] != "control":
-                continue
-            c = await _redrive_control_culprit(
-                st, caps, staging, basis["by_index"][v["set_index"]],
-                v["file"], at)
-            control_owner_files[k] = (
-                await _off_loop(_redrive_commit_files, staging, c)
-                if c else [])
+            if v["kind"] == "control":
+                culprit_files[k] = await _redrive_culprit_files(
+                    staging, str((_repo_record(st.data).get("acceptance")
+                                  or {}).get("validity_base") or ""), at,
+                    _redrive_control_fails(
+                        st, caps, staging, basis["by_index"][v["set_index"]],
+                        v["file"]),
+                    what=f"control {v['set_index']}:{v['file']}")
+        for n in _redrive_base_form_open(rec):
+            culprit_files[n["key"]] = await _redrive_culprit_files(
+                staging, start, at, _redrive_base_form_fails(
+                    st, caps, staging, n["file"], list(n["cases"])),
+                what=f"base form of {n['file']}")
+        for i, p_ in (await _off_loop(process_probes)).items():
+            # Measured on the start first: a process item's probe may
+            # assert what the start never had.
+            probe_culprit_files[(p_["dir"], p_["file"])] = (
+                await _redrive_culprit_files(
+                    staging, start, at,
+                    _redrive_probe_fails(st, caps, staging, i, p_),
+                    what=f"item {i}'s probe", start_passes=False))
 
     def set_note(k: str, v: dict, kind: str) -> dict:
         return _redrive_set_note(basis, k, v, kind,
-                                 culprit_files=control_owner_files.get(k, ()))
+                                 culprit_files=culprit_files.get(k, ()))
 
     # The round's ordinal, its labels' `r<rnd>`: its position in `rounds`.
     # The ceiling counts only the rounds whose members' draws stand
@@ -117298,6 +117397,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if any(k not in conflicted for k in H):
                     held_mode = True
                     rec["held_round_done"] = True
+            # Who broke each regression, before any note is built from it.
+            await find_culprits(
+                {k: v for k, v in H.items() if k not in conflicted}
+                if held_mode else F_open)
             items_open = await _off_loop(open_items)
             seen_keys.update(f"{n['item_index']}:{k}" for n in items_open
                              for k in n.get("evidence_keys") or ())
@@ -117315,13 +117418,10 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 rnd -= 1
                 break
             if held_mode:
-                await find_culprits({k: v for k, v in H.items()
-                                     if k not in conflicted})
                 notes = [set_note(k, v, "held_" + v["kind"])
                          for k, v in H.items() if k not in conflicted]
                 fallback = prior_members or site_claimers
             else:
-                await find_culprits(F_open)
                 notes = [set_note(k, v, "defect" if v["kind"] == "defect"
                                   else "control_regression")
                          for k, v in F_open.items()]

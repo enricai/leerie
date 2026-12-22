@@ -28,6 +28,7 @@ the confirmed probe the run recorded. Synthetic text.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,27 @@ def _verdict(fi: dict | None) -> dict:
             "evidence": "a falsifier probe fails under B*",
             "evidence_by": {"falsifier": "a falsifier probe fails under B*"},
             "falsifier": fi}
+
+
+def _probe_breaks_with(leerie, monkeypatch, w: World, rel: str | None,
+                       seen: list | None = None) -> None:
+    """Item 0's probe, measured at a commit (DESIGN §8 *A regression is
+    owned by the commit that made it*), fails once `rel` differs from the
+    run's start there — the change that broke it — and on every commit,
+    the start included, when `rel` is None (it asserts what the start never
+    had)."""
+    def show(rev: str) -> str | None:
+        r = subprocess.run(["git", "-C", str(w.staging), "show",
+                            f"{rev}:{rel}"], capture_output=True, text=True)
+        return r.stdout if r.returncode == 0 else None
+
+    def factory(st, caps, staging, item_index, probe):
+        async def fails(commit: str) -> bool:
+            if seen is not None:
+                seen.append(commit)
+            return rel is None or show(commit) != show(w.base)
+        return fails
+    monkeypatch.setattr(leerie, "_redrive_probe_fails", factory)
 
 
 def _process_world(leerie, tmp_path, monkeypatch, *, unmet, rows,
@@ -145,12 +167,13 @@ def test_a_process_items_probe_goes_to_the_subtask_whose_diff_it_exercises(
         {"item_index": 0, "verdict": "unmet", "by": ["falsifier"],
          "falsifier": _falsifier(d, rel, "a")}]
     w.st.save()
+    _probe_breaks_with(leerie, monkeypatch, w, "src/a.ts")
     _recheck(monkeypatch, leerie, [{0: _verdict(None)}])
     w.edits = [lambda w: w.write("export const a = 1; // FIXED\n")]
     w.run()
     rec = w.st.data["delivery_redrive"]
-    # s1's integrated merge changed src/a.ts, which the probe imports; s2
-    # claimed the constraint too, but its diff is src/b.ts.
+    # s1's integrated merge changed src/a.ts and turned the probe failing;
+    # s2 claimed the constraint too, but its diff is src/b.ts.
     assert [c["sid"] for c in w.calls] == ["delivery-redrive-r1-g0"]
     assert w.calls[0]["prompt"].startswith("Execute subtask `s1`.")
     work, _files = _note_work_and_selfcheck(w.calls[0]["prompt"])
@@ -173,6 +196,7 @@ def test_a_process_items_probe_follows_a_kept_rounds_diff(
         rows=[{"item_index": 0, "verdict": "met", "by": []},
               {"item_index": 1, "verdict": "unmet", "by": ["judge"]}])
     d = _probe(w.st.run_dir, rel, "../c", "c")
+    _probe_breaks_with(leerie, monkeypatch, w, "src/c.ts")
     # Round 1 (s2, for item 1) adds src/c.ts; its re-check finds item 1 met
     # and item 0 unmet on a probe importing it.
     asked = _recheck(monkeypatch, leerie, [
@@ -217,6 +241,7 @@ def test_a_process_item_confirmed_after_the_last_round_gets_a_swing(
         rows=[{"item_index": 0, "verdict": "met", "by": []},
               {"item_index": 1, "verdict": "unmet", "by": ["judge"]}])
     d = _probe(w.st.run_dir, rel, "../c", "c")
+    _probe_breaks_with(leerie, monkeypatch, w, "src/c.ts")
     _recheck(monkeypatch, leerie, [
         {1: _verdict(None)}, {0: _verdict(_falsifier(d, rel, "c"))}])
     w.edits = [lambda w: _commit(w, {
@@ -278,14 +303,15 @@ def _browser_probe(run_dir: Path, rel: str) -> Path:
 
 
 @pytest.mark.parametrize("shape", ["imports_nothing", "imports_unowned"])
-def test_a_process_items_probe_no_diff_imports_goes_to_every_changed_subtask(
+def test_a_process_items_probe_no_subtask_turned_goes_to_every_changed_subtask(
         leerie, tmp_path, monkeypatch, shape):
-    """#795: a confirmed, shown probe whose import graph reaches no
-    subtask's diff — a browser-suite probe importing no application source,
-    or one importing only a module the run wrote outside every subtask's
-    diff — was recorded `no_code_target` and reached no worker. The run's
-    change is what the process item constrains, so the probe goes to every
-    subtask with a change (DESIGN §8 *Delivery re-drive* rule 2)."""
+    """#795: a confirmed, shown probe no subtask's diff owns — a
+    browser-suite probe that fails on the run's start too, so no commit of
+    the run turned it, or one a commit the run made outside every subtask's
+    diff turned — was recorded `no_code_target` and reached no worker. The
+    run's change is what the process item constrains, so the probe goes to
+    every subtask with a change (DESIGN §8 *Delivery re-drive* rule 2, *A
+    regression is owned by the commit that made it*)."""
     w = _process_world(leerie, tmp_path, monkeypatch, unmet=[_unmet0()],
                        rows=[], item1_claim=False)
     if shape == "imports_nothing":
@@ -298,6 +324,8 @@ def test_a_process_items_probe_no_diff_imports_goes_to_every_changed_subtask(
             final_sha=_git(w.staging, "rev-parse", "HEAD"),
             final_tree=_git(w.staging, "rev-parse", "HEAD^{tree}"))
         d = _probe(w.st.run_dir, rel, "../z", "z")
+    _probe_breaks_with(leerie, monkeypatch, w,
+                       None if shape == "imports_nothing" else "src/z.ts")
     w.st.data["delivery_gate"]["items"] = [
         {"item_index": 0, "verdict": "unmet", "by": ["falsifier"],
          "falsifier": _falsifier(d, rel, "z")}]
@@ -325,13 +353,14 @@ def test_a_process_items_probe_no_diff_imports_goes_to_every_changed_subtask(
 
 def test_probe_owners_narrow_then_fall_back_to_every_changed_subtask(leerie):
     subfiles = {"s1": ["src/a.ts"], "s2": ["src/b.ts"], "s3": []}
-    # Narrowed: the import graph reaches s2's diff.
+    # Narrowed: the commit that turned the probe changed s2's file.
     assert leerie._redrive_probe_owners(["src/b.ts"], subfiles, {}) == ["s2"]
     # A kept group's files are its members' diff too.
     assert leerie._redrive_probe_owners(
         ["src/c.ts"], subfiles, {"s3": {"src/c.ts"}}) == ["s3"]
-    # Nothing to narrow by: every subtask with a change, s3 (none) left out.
+    # No commit turned it: every subtask with a change, s3 (none) left out.
     assert leerie._redrive_probe_owners([], subfiles, {}) == ["s1", "s2"]
+    # A commit outside every subtask's diff turned it: the same.
     assert leerie._redrive_probe_owners(
         ["src/z.ts"], subfiles, {}) == ["s1", "s2"]
     # No subtask changed anything: no owner, so `no_code_target`.

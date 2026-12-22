@@ -1,6 +1,6 @@
 """A held-out control regression is owned by the commit that made it (DESIGN
-§8 *Delivery re-drive* rule 2, *A control regression is owned by the commit
-that made it*; #1431).
+§8 *Delivery re-drive* rule 2, *A regression is owned by the commit that
+made it*; #1431).
 
 The audit behind #1431 (one repository, leerie 0.113.410): a held-back
 control started three command-line scripts by path, so the import graph saw
@@ -111,12 +111,15 @@ def test_the_culprit_is_the_merge_that_broke_the_control(
     m = _merges(w)
     assert _git(w.staging, "log", "-1", "--format=%s", m["s2"]) == \
         "leerie: integrate s2"
-    got = asyncio.run(leerie._redrive_control_culprit(
-        w.st, w.caps, w.staging, w.sets[0], CONTROL, m["s2"]))
-    assert got == m["s2"]
+    base = w.st.data["acceptance"]["validity_base"]
+    got = asyncio.run(leerie._redrive_culprit_files(
+        w.staging, base, m["s2"], leerie._redrive_control_fails(
+            w.st, w.caps, w.staging, w.sets[0], CONTROL), what="control"))
+    # s2's merge, and the files it changed.
+    assert got == ["src/b.ts"]
     # Only that control file was measured, on the one commit between.
     assert seen == [(1, [], [CONTROL], m["s1"])]
-    assert leerie._redrive_commit_files(w.staging, got) == ["src/b.ts"]
+    assert leerie._redrive_commit_files(w.staging, m["s2"]) == ["src/b.ts"]
     assert leerie._redrive_commit_files(w.staging, m["s1"]) == ["src/a.ts"]
 
 

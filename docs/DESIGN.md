@@ -20409,16 +20409,13 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    line is routed by who wrote it, consulting only the vendored /
    provisioned-path rule `_acceptance_is_cache_path`, never a list of
    languages, source extensions or file kinds), to the subtasks whose
-   diff touches a production module the probe imports (the import graph, as for a defect file) or whose own
-   commits wrote the cited lines: ownership of a located path is
-   line-level. The import graph only narrows a probe's owners; it never
-   proves the run's change is not involved. A probe whose imports reach no
-   subtask's diff — one that reaches the code through the running
-   application (the repository's browser suite navigates to a page and
-   imports nothing), one in a language the graph does not read, or one
-   whose direct imports miss the changed module it reaches through
-   another — is owned the way the whole change is: by every subtask the
-   re-drive may drive whose diff is non-empty. The process item
+   diff touches the files of the commit that turned the probe from passing
+   to failing (*A regression is owned by the commit that made it*, below)
+   or whose own commits wrote the cited lines: ownership of a located path
+   is line-level. A probe with no such commit — one that fails on the
+   run's start too, so it asserts what the start never had, or one whose
+   search got no verdict — is owned the way the whole change is: by every
+   subtask the re-drive may drive whose diff is non-empty. The process item
    constrains the run's change, and the confirmed probe fails on the tree
    that change made; only when no such subtask changed anything is its
    probe evidence that names no code this run wrote. Before this, an
@@ -20507,31 +20504,45 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    check goes to the subtasks whose diff touches its diagnostics' files or
    a coverage glob's files, with the same fallbacks.
 
-   *A control regression is owned by the commit that made it.* A failing
-   control file, shown or held back, passed on the run's own start, the
-   set's validity base: every control case of a valid set passes there
-   (*Held-out acceptance tests*, *The validity tree is the run's own
-   start*).
-   So the change that broke it is one of the run's own commits, and leerie
-   finds it by measurement, not by guessing from what the test imports. It
-   measures that control file alone on the run's first-parent commits
-   between that start and the commit it was found failing on, by bisection,
-   and the note goes to the subtasks whose diff touches the files the first
-   failing commit changed: for a `leerie: integrate <sid>` merge, that
-   subtask; for a kept re-drive group's commit, its members; for any other
-   commit of the run (a conformer's, a repair round's), the subtasks whose
-   files it changed. Bisection always ends on a commit that measured failing
-   right after one that measured passing, so the owner is a commit that
-   really turned it. A measurement is kept per commit and per what it runs, so
-   a later round or a resume measures no commit twice. A bisection step
-   with no verdict is no evidence of an owner: the note then goes, as every
-   unowned note does, to the defect claimers, else to every subtask.
-   The import graph never routes a control. It reads one language and sees
-   only a module the test imports; a test that drives the code through a
-   child process, a fixture, a browser or a file on disk names none of it.
-   Before this, such a control fell to every subtask in plan order, and
-   the first group's turn closed it for all the rest (rule 3 *A turn is
-   taken once*), so the subtask whose change broke it was never handed it.
+   *A regression is owned by the commit that made it.* Three findings are
+   regressions, each failing on the tree after passing on the run's own
+   start: a failing control file, shown or held back (every control case
+   of a valid set passes on its validity base, the run's start: *Held-out
+   acceptance tests*, *The validity tree is the run's own start*); an
+   existing test's case that fails in its base form (`changed` only when
+   B* measured it passing on the run's base: *A fix that keeps both, on
+   opus when sonnet could not*); and a process item's confirmed probe. So
+   the change that broke it is one of the run's own commits, and leerie
+   finds it by measurement, never by guessing from what the test imports
+   or from the test file's own path. It measures that one finding alone —
+   the control file as its set runs it, the test file in its base form as
+   B* runs its base side, the probe as the re-check runs a saved probe —
+   on the run's first-parent commits between that start and the commit it
+   was found failing on, by bisection, and the note goes to the subtasks
+   whose diff touches the files the first failing commit changed: for a
+   `leerie: integrate <sid>` merge, that subtask; for a kept re-drive
+   group's commit, its members; for any other commit of the run (a
+   conformer's, a repair round's), the subtasks whose files it changed.
+   Bisection always ends on a commit that measured failing right after one
+   that measured passing, so the owner is a commit that really turned it.
+   A probe is measured on the start first, since a process item's probe
+   may assert what the start never had, and one that does not pass there
+   names no commit. A measurement is kept per commit and per what it
+   runs, so a later round or a resume measures no commit twice. A search
+   that names no commit is no evidence of an owner: the note then goes, as
+   every unowned note does, to the defect claimers, else to every subtask —
+   a process item's, to the whole change (above).
+   The import graph never routes a regression. It reads one language and
+   sees only a module the test imports; a test that drives the code through
+   a child process, a fixture, a browser or a file on disk names none of
+   it. A test file's own path names no subtask either: a subtask's diff
+   holds no test file. Before this, a control was routed by the import
+   graph, a base-form note by its own test file (so always by the
+   fallback), and a process item's probe by the import graph, else to
+   every subtask with a change (#1453). Each fell to every subtask in plan
+   order, and the first group's turn closed it for all the rest (rule 3 *A
+   turn is taken once*), so the subtask whose change broke it could never
+   be handed it.
    In one repository (leerie 0.113.410) a held-back control started three
    command-line scripts by path and pinned their one-line usage message;
    one subtask, planned to change exactly those scripts, replaced it with a
@@ -22366,8 +22377,9 @@ it is reported. The held-back names of rule 6 are the one deliberate exception. 
 decide that per kind of finding, and the code holds the decision in one table, not in each step
 that reads it. Each kind has three settings:
 
-- **owner** (rule 2): every claimer of an item; the subtasks a failing file, a check, a defect's
-  `file` or a base-form note touches; the defect notes together.
+- **owner** (rule 2): every claimer of an item; the subtasks a failing defect file, a check or a
+  defect's `file` touches, and those a regression's first failing commit touches (a control, a
+  base-form note, a process item's probe); the defect notes together.
 - **open** (rule 3): whether the finding is still open at a group's start. No finding is open once
   workers' turns closed it (*A turn is taken once*). A set file is re-measured, a red check is
   read from the start's kept measurement, and every other finding is open while its reading is its
@@ -26756,8 +26768,10 @@ cases, their failures, and the command that shows the original test. The
 note asks for the change that keeps both — the cases pass as the original
 test wrote them while every required item stays met, the pinned behaviour
 restored wherever the task does not need it changed — and never for undoing
-what the task asks. It is routed like a control, on the shared re-drive
-budget, and judged by the re-drive's own checks: the base-form run against
+what the task asks. It is routed like a control, to the subtasks whose diff
+touches the commit that turned its cases failing (§8 *Delivery re-drive*
+rule 2, *A regression is owned by the commit that made it*), on the shared
+re-drive budget, and judged by the re-drive's own checks: the base-form run against
 the run's base (did its cases pass?), the round's own base-form check (did it
 break another pinned case?), the shown held-out sets, the delivery ratchet
 (did a met item go unmet?), the clean-tree gate; a round that fixed none of

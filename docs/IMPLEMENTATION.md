@@ -9433,7 +9433,7 @@ against the task before anything restores it*; rows below).
 | `_task_contradiction_status(res, failures) -> str` | `unsettled` with failures; else `exclusive` when `mutually_exclusive` and `same_behaviour` are true, `unsettled` when only `mutually_exclusive` is, `both_can_hold` otherwise. |
 | `_task_contradiction_code(repo, base, head, globs) -> dict` | The non-`_is_test_file` paths `git diff --name-only --no-renames -z base head` names, as `base` has them (none for a file the run added; none with a NUL byte), whole files in path order while they fit `_TASK_CONTRADICTION_CODE_MAX` (60000) characters. |
 | `_task_contradiction_prompt(task, items, rel, case, line_no, line, message, pinned, code, evidence=None) -> str` | `TASK`, `REQUIRED ITEMS` (`[item i] <text>`), the `PINNED test file` at the base (≤ `_TASK_CONTRADICTION_PINNED_MAX` = 40000 characters), `PINNED case`, `Failing line (line N): <line>`, the runner's failure message (ANSI stripped), and `PRODUCTION FILES THE RUN CHANGED (before the run)`, each in a fence longer than any backtick run in them (`_unmet_fence`); with `evidence`, last, `ROUNDS THAT KEPT THIS CASE AND WERE ROLLED BACK:` and per round "Round <r>, group <g> (<model>): …", per item `[item i]`, per part `- unmet: <requirement>` and per cite `  cites <path>:<start>-<end>: <quote>`. Without `evidence` the text is unchanged. |
-| `_redrive_base_form_notes(st, staging)` | The re-drive's `base_form_case` notes, and the final conformance's (`_final_base_form_notes`), from `existing_behaviour` when its `tree_sha` is staging's `_view_tree_sha` and it has no `error`: one per file of `changed` less the cases in `cause_open` and `cause_unkept`, `{kind, key: "base-form:<file>", file, base, cases[], messages[] (ANSI stripped, ≤ `_REDRIVE_BASE_FORM_MESSAGE` = 300 chars), exercised: [file]}`; `[]` otherwise. Merged on every pass into `delivery_redrive.base_form_open` (`_redrive_base_form_merge`; DESIGN §8 *Base-form work is what the run's latest measurement shows*). |
+| `_redrive_base_form_notes(st, staging)` | The re-drive's `base_form_case` notes, and the final conformance's (`_final_base_form_notes`), from `existing_behaviour` when its `tree_sha` is staging's `_view_tree_sha` and it has no `error`: one per file of `changed` less the cases in `cause_open` and `cause_unkept`, `{kind, key: "base-form:<file>", file, base, cases[], messages[] (ANSI stripped, ≤ `_REDRIVE_BASE_FORM_MESSAGE` = 300 chars)}` — no `exercised`: a round's `open_base_forms` gives each its culprit files (*A regression is owned by the commit that made it*, `_redrive_base_form_fails`), never its own test file; `[]` otherwise. Merged on every pass into `delivery_redrive.base_form_open` (`_redrive_base_form_merge`; DESIGN §8 *Base-form work is what the run's latest measurement shows*). |
 | `_redrive_base_form_merge(rec, notes) -> list[str]` | Each of `notes`' cases (with its message) not already in its key's `base_form_open` note joins it; a note whose key has none is appended whole. Returns the cases that joined. `_redrive_reopen_base_forms`, every pass's merge and `_redrive_base_form_pre_existing` add through it. |
 | `_redrive_base_form_pre_existing(st, caps, staging, rec, bf, *, label, log_path) -> list[str]` | A round's base-form check `bf` (`newv["base_form"]`): its `pre_existing` rows (failing in their base form on the group's start as on its commit) whose case is in no `base_form_open` note, not `_redrive_task_required_cases(rec)` and not in `existing_behaviour`'s `cause_open`/`cause_unkept`, measured against the run's base on staging's commit (`_redrive_base_form_measure` over their files, remembered); the rows of its `changed` (failing there, passing on the base) merged as notes (`_redrive_base_form_merge`, base `_diff_base(st)`). Returns the cases that joined; nothing to measure, nothing measured. Run in `_redrive_group_verdict`, when the round's check has `pre_existing` rows, as the step `base_form_pre@<post_sha>`, so a resume reads it. |
 | `_redrive_base_form_open(rec)` | The notes still to drive, counted per case (`_redrive_base_form_tries`: the finished attempts — an `interrupted` one does not count — whose `cases` hold it; DESIGN §8 *Base-form work is what the run's latest measurement shows*), over a note's cases less `fixed` not in `reopened` and less `_redrive_task_required_cases(rec)`: the cases no finished attempt carried, as found; else those one finished attempt carried, once more, `escalation: True`; else none (two attempts: they ride along). |
@@ -17932,17 +17932,18 @@ and saved as it finishes:
   (`[{path, start_line?, end_line?}]`, the verified cites of its unmet
   parts; prose is never parsed; no extension filter) and
   `location_owners(locations)` is non-empty — in `_run_delivery_redrive`,
-  `probe_owners(probe)` is `_redrive_probe_owners(exercised, subfiles,
-  touched) -> list[str]`, with `exercised`
-  `_redrive_exercised(_js_source_graph(run repo, staging HEAD), {dir,
-  defect_files: [file]}, file)` and `touched`
+  `probe_owners(probe)` is `_redrive_probe_owners(culprit, subfiles,
+  touched) -> list[str]`, with `culprit` the probe's culprit files
+  measured at the round's start (`find_culprits`: `_redrive_culprit_files`
+  over `_diff_base..HEAD` with `_redrive_probe_fails`, `start_passes`
+  False; see *A regression is owned by the commit that made it* below) and `touched`
   `_redrive_kept_files(staging, rec, sids)` (sid -> the source files
   `git diff --name-only <pre_sha> <post_sha>` of every group in
   `rec.rounds` with both, not `rolled_back`, that it was a member of,
   filtered as `_redrive_subtask_files` filters): the subtasks (`subfiles`
-  order) whose `subfiles` ∪ `touched` files meet `exercised`; with none —
-  an empty `exercised` (a browser-suite probe imports no application
-  source; the graph reads JS/TS only) or one no subtask's diff meets — every
+  order) whose `subfiles` ∪ `touched` files meet `culprit`; with none —
+  no commit named (the probe fails on the start too, or a step gave no
+  verdict) or one no subtask's diff meets — every
   subtask in `subfiles` whose `subfiles` ∪ `touched` set is non-empty
   (DESIGN §8 *Delivery re-drive* rule 2, #795); `[]` only when none has a
   change. Its note's `claimed_by` is those owners
@@ -18575,23 +18576,37 @@ and saved as it finishes:
   defect notes go to the union of subtasks whose files meet any defect
   file's exercised files, else `fallback` (the audited fix sites'
   claimers; in a held-back round the subtasks earlier groups drove), else
-  every subtask (`defects`). A control set file's (`control_regression`,
-  `held_control`) exercised files are its culprit's
-  (DESIGN §8 *A control regression is owned by the commit that made it*):
-  `_redrive_set_note(basis, k, v, kind, culprit_files=...)`, filled at a
-  round's start in `_run_delivery_redrive` from
-  `_redrive_control_culprit(st, caps, staging, set, file, head) -> str |
-  None` — the first-parent commits `acceptance.validity_base..head`
-  (the run's own start, where every control case passed) oldest first,
-  bisected by `_redrive_first_failing(commits, measure) -> str | None`
-  (`head` taken as failing, the base as passing; a step measuring None
-  ends it with None), each step `_evaluate_acceptance_sets` of
-  `{**set, "defect_files": [], "control_files": [file]}` at `rev=<commit>`
-  (failing when `file` is in its `failing_files`, None when unmeasured;
-  reused per commit by `_heldout_results_on`) — and
+  every subtask (`defects`). A regression's exercised files are its
+  culprit's (DESIGN §8 *A regression is owned by the commit that made it*):
+  a control set file's (`control_regression`, `held_control`) through
+  `_redrive_set_note(basis, k, v, kind, culprit_files=...)`, a
+  `base_form_case` note's through `open_base_forms`, a process item's shown
+  probe's through `probe_owners` — each filled by `find_culprits` at a
+  round's start in `_run_delivery_redrive`, before any note is built, from
+  `_redrive_culprit_files(staging, base, head, fails, *, what,
+  start_passes=True) -> list[str]`: the first-parent commits `base..head`
+  oldest first, bisected by `_redrive_first_failing(commits, measure) ->
+  str | None` (`head` taken as failing, `base` as passing — with
+  `start_passes` False, `fails(base)` is measured first and anything but
+  False names no commit; a step measuring None ends it with None), and
   `_redrive_commit_files(staging, commit)`, the culprit's
-  `_redrive_routable` files against its first parent; [] with no culprit. A
-  control's exercised files never come from the import graph. A `touching`
+  `_redrive_routable` files against its first parent; [] with no culprit.
+  `fails(commit) -> bool | None` (True failing, False passing, None
+  unmeasured) is per kind: `_redrive_control_fails(st, caps, staging, set,
+  file)`, base `acceptance.validity_base` (the run's own start, where every
+  control case passed) — `_evaluate_acceptance_sets` of `{**set,
+  "defect_files": [], "control_files": [file]}` at `rev=<commit>`, failing
+  when `file` is in its `failing_files`, reused per commit by
+  `_heldout_results_on`; `_redrive_base_form_fails(st, caps, staging, file,
+  cases)`, base `_diff_base` — `_base_form_place(..., [file], [commit,
+  head])` and `_confirm_against_base(base_sha=commit, final_tree=staging,
+  candidates=cases, files_default=[file], replace=, remove_base=,
+  remove_final=)`, True when a case is `pre_existing`, False when every case
+  is `new`, else None (settled verdicts and reruns kept per commit by B*'s
+  memos); `_redrive_probe_fails(st, caps, staging, item_index, probe)`,
+  base `_diff_base`, `start_passes` False — `_redrive_probe_verdicts(...,
+  rev=<commit>)`, `fail` True, `pass` False, else None. A regression's
+  exercised files never come from the import graph or its own test file. A `touching`
   note (a failing set control, a held-back
   control, a red check via `_redrive_ci_files`: its diagnostics' files
   under its cwd, a coverage glob matched with `_ci_glob_match`; a
