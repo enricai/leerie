@@ -20026,6 +20026,40 @@ consulted. So:
    side pulls, and settles no line. A verdict whose every draw fails is
    asked again, as one call was. The PR lists only trade-offs the draws
    agree on, and the record keeps each draw's facts.
+8. *Two probes conflict on an exact line only when their inputs lie on
+   one side of it.* Measured on a measurement run (leerie 0.113.410,
+   #1424): all three draws on a pair found opposite outcomes on a line
+   the task states, exactly, on the new probe's side ("the redirect
+   target's capture is a 2xx"), and the kept probe was withdrawn as
+   evidence for two items. The kept probe's fixture had a target that
+   answered 200 and expected "landed"; the new probe's had one that
+   answered 302 and expected "not landed". Their inputs lay on the two
+   sides of the very property the judge named, so the code that decides
+   it passes both: no trade-off, and a valid regression watch removed.
+   A second verdict of the same run withdrew two kept probes the same way
+   on another stated line. Agreement (point 7) cannot catch this: the
+   draws agreed on a free fact nothing grounded. The contradiction judge
+   already asks the same thing of a pinned case and a probe (*the same
+   input by meaning*, rule 4 of *Delivery re-drive*). So the judge says,
+   per pair, on which side of the separating property each probe's own
+   input lies — read from what its case sets up and passes in, never
+   from what it expects — each with the line of that probe's file that
+   sets the input, which code finds verbatim there when it says the
+   outcomes are opposite; a strict majority of draws decides whether the
+   two lie on one side (point 7), and no majority is not. A pair is
+   *opposed* only with the same entry point, opposite outcomes and, when
+   its line is exact, both inputs on one side. On a line that cannot be
+   decided exactly the sides are estimates, and that is what makes the
+   pair pull (point 4, the #793 shape), so there the sides decide
+   nothing. Only an opposed pair is decided by its line (points 4 and 5),
+   withdraws a kept probe or settles a line for another pair (point 6):
+   a pair whose probes do not conflict states no side for anyone. Any
+   other verified pair `holds` and withdraws nothing. Measured before
+   shipping (sonnet, 3 draws each, the saved payloads of both verdicts
+   and two synthetic controls): both recorded verdicts gave inputs on
+   different sides 3 of 3 with every input quote found in its probe; a
+   pair with one input and opposite expectations gave one side 3 of 3;
+   the #793 shape gave a line not exact 3 of 3, so it still pulls.
 
 The same holds for any language and any kind of item: a probe that picks
 a stricter reading than the task cannot re-open an item on its own.
