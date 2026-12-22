@@ -45,7 +45,7 @@ def _review_run(repo: SyntheticRepo, on_new_code: bool) -> dict:
     script["intent_resolver"] = [{
         "decision": "the code that ships still miscounts an empty crate",
         "answer": "yes", "task_asks": "all", "base_has_it": False,
-        "status": "settled",
+        "status": "settled", "lines_required": [],
         "evidence": [{"source": "task", "locator": "task",
                       "quote": harness.TASK}]}] * 12
     return {"repo": repo, "script": script}

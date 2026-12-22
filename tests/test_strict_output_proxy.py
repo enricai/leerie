@@ -653,6 +653,8 @@ _RECHECKED_BOUNDS = {
         "_falsifier_item_quotes",
     "classifier/properties/fixes_issues/items/properties/number":
         "_fixes_issues",
+    "intent_resolver/properties/lines_required/items":
+        "_lines_required_issues",
 }
 
 

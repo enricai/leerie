@@ -10059,6 +10059,28 @@ stubbed. It checks:
 - A `no` on two lines settles nothing once one of them changes: a read
   quoting only the line left stays unmet (a `no` is not carried, rule 5).
 
+`tests/test_split_ruling_binds_ruled_lines.py` (6 tests; DESIGN §8 *Reads
+that split on unchanged lines are a reading of the task, asked once*, rule 3
+*A ruling binds only the lines it rules on*, #1449) drives the real
+`_delivery_judge_unmet` (through `_settle_reading_splits`, `_split_standing`
+and `_settle_intent_question`) over a real git tree of three cited lines.
+Only `claude_p` and the resolver's checkout (`_intent_reading`) are stubbed;
+the resolver answers the split `yes` with `lines_required` `[1]`. It checks:
+- The resolver's prompt lists the question's lines numbered. A met draw the
+  ruling makes unmet is handed only line 1, in its evidence and its
+  `unmet_parts`.
+- An unmet draw citing all three lines and one other is handed line 1 and
+  the other line, never the two cleared ones.
+- A verdict without `lines_required`, or a person's answer, binds every line
+  asked (`_ruled_scope` returns the context as asked).
+- With line 1's file gone, a read quoting only the cleared lines is not
+  decided by the ruling and nothing is carried; their split is its own
+  question, about them alone.
+- A rewrite of line 1 carries only line 1: the carried question names no
+  cleared line, and its `no` leaves the met read standing.
+- `_lines_required_issues` sends back a number outside 1..n and a `yes`
+  naming none when lines are listed, and passes a `no`'s `[]`.
+
 On origin/main 4 of 7 fail: the `no` case, the drop, the repository case
 and the changed-line case (main keeps no lines in the set-aside's
 context). The other 3 pass there, because they pin today's behaviour.

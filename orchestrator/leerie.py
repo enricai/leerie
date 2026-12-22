@@ -4893,7 +4893,7 @@ SCHEMAS: dict[str, dict] = {
         "type": "object",
         "additionalProperties": False,
         "required": ["task_asks", "base_has_it", "decision", "answer",
-                     "evidence", "status"],
+                     "evidence", "status", "lines_required"],
         "properties": {
             "task_asks": {"type": "string", "enum": list(INTENT_TASK_ASKS)},
             "base_has_it": {"type": "boolean"},
@@ -4915,6 +4915,12 @@ SCHEMAS: dict[str, dict] = {
                 },
             },
             "status": {"type": "string", "enum": list(INTENT_STATUSES)},
+            # DESIGN §8 *Reads that split on unchanged lines*, rule 3
+            # (#1449): the numbers of the question's numbered lines the task
+            # requires changed — what a `yes` binds; [] on a `no` or when the
+            # question lists none (`_lines_required_issues`).
+            "lines_required": {"type": "array",
+                               "items": {"type": "integer", "minimum": 1}},
             # DESIGN §8 *A reading is settled once per item, not once per
             # sample or commit* (#883): the id of a decided reading the
             # question lists that asks the same thing, "" for none. Optional,
@@ -77200,6 +77206,37 @@ def _split_carried_lines(tree: str | Path, ctx: dict, sha: str,
     return out
 
 
+def _ruled_scope(st: "State", qid: str) -> dict:
+    """The context of question `qid` narrowed to the lines its decision
+    binds (DESIGN §8 *Reads that split on unchanged lines*, rule 3; #1449):
+    for a `yes` the resolver decided whose verdict names `lines_required`,
+    those of `context.lines`, and the unmet parts' citations of them (a
+    part citing none of them is dropped); otherwise the context as asked —
+    a `no`, a person's answer, a verdict recorded before the numbers."""
+    q = st.data["intent_questions"][qid]
+    ctx = q.get("context") or {}
+    v = q.get("verdict") if isinstance(q.get("verdict"), dict) else {}
+    nums = v.get("lines_required")
+    if (not isinstance(nums, list) or not nums
+            or _intent_decided_by(st, qid) != "resolver"
+            or _intent_decision(st, qid) != "yes"):
+        return ctx
+    lines = [x for n, x in enumerate(ctx.get("lines") or [], 1) if n in nums]
+    parts = [{**p, "cites": cites} for p in ctx.get("unmet_parts") or []
+             if isinstance(p, dict)
+             and (cites := [c for c in p.get("cites") or []
+                            if _cite_on_lines(c, lines)])]
+    return {**ctx, "lines": lines, "unmet_parts": parts}
+
+
+def _cite_on_lines(c: object, lines: Iterable[dict]) -> bool:
+    """Whether citation `c` quotes one of `lines` (`{path, text}`): the same
+    path, and its non-blank stripped quote inside that line's text."""
+    quote = str(c.get("quote") or "").strip() if isinstance(c, dict) else ""
+    return bool(quote) and any(x["path"] == c.get("path")
+                               and quote in x["text"] for x in lines)
+
+
 def _split_carry_qid(qid: str, lines: list[dict]) -> str:
     """The question whether ruling `qid` still holds on the code `lines`
     that replaced its own: one per ruling and replacement."""
@@ -77211,8 +77248,9 @@ def _split_carry_qid(qid: str, lines: list[dict]) -> str:
 def _split_carry_question(i: int, item_text: str, ruling: dict,
                           lines: list[dict], sha: str) -> str:
     """The question a `yes` ruling's carried lines ask (DESIGN §8 rule 5),
-    from typed fields: the ruled lines, the ruling's question and decision,
-    and the lines now in their place at `sha`."""
+    from typed fields: the ruled lines (`ruling`'s context, narrowed to
+    the lines it binds), the ruling's question and decision, and the lines
+    now in their place at `sha`."""
     ctx = ruling.get("context") or {}
     base = str((ctx.get("lines") or [{}])[0].get("sha") or "")[:12]
     v = ruling.get("verdict") if isinstance(ruling.get("verdict"), dict) \
@@ -77246,8 +77284,11 @@ async def _split_standing(st: "State", tree: str | Path, sha: str, qid: str,
     once per ruling and replacement — when that is answered `yes`. Else
     None: the read is judged on its own."""
     q = (st.data.get("intent_questions") or {}).get(qid)
-    ctx = q.get("context") if isinstance(q, dict) else None
-    if not isinstance(ctx, dict) or not ctx.get("lines"):
+    if not isinstance(q, dict) or not isinstance(q.get("context"), dict):
+        return None
+    # Only the lines the ruling binds stand, carry and are handed (rule 3).
+    ctx = _ruled_scope(st, qid)
+    if not ctx.get("lines"):
         return None
     if await _off_loop(_lines_present_at, tree, sha, ctx["lines"], memo):
         return qid
@@ -77271,7 +77312,8 @@ async def _split_standing(st: "State", tree: str | Path, sha: str, qid: str,
         # call's own arguments, so storing it makes no caller's name state.
         _register_intent_question(
             st, cid, "split",
-            _split_carry_question(i, item_text, q, lines, sha),
+            _split_carry_question(i, item_text, {**q, "context": ctx},
+                                  lines, sha),
             {"item_index": i, "lines": lines, "unmet_parts": parts,
              "reads": list(ctx.get("reads") or []), "carries": str(qid),
              "at": str(sha)})
@@ -77348,7 +77390,7 @@ async def _settle_reading_splits(
                         _lines_present_at, staging, head, ctx["lines"], memo):
                     continue
                 s_id, d = q_id, _intent_decision(st, q_id)
-            ruled = st.data["intent_questions"][s_id]["context"]
+            ruled = _ruled_scope(st, s_id)
             covered = drawn == "met" or (
                 cur["lines"] is not None
                 and await _off_loop(_line_places, staging, head,
@@ -77383,9 +77425,17 @@ async def _settle_reading_splits(
         verdict = "unmet" if decision == "yes" else "met"
         if verdict == "met":
             by_idx.pop(i, None)
-        elif drawn == "met":
-            ctx = st.data["intent_questions"][qid].get("context") or {}
+        else:
+            # A `yes` targets its settled parts whatever the draw (rule 4),
+            # and only the lines it binds (rule 3): an unmet draw's parts
+            # on lines the question asked are replaced by the ruling's, so
+            # no line it cleared is handed; its parts on other lines are
+            # new evidence and stay.
+            ctx = _ruled_scope(st, qid)
+            asked = (st.data["intent_questions"][qid].get("context")
+                     or {}).get("lines") or []
             by_idx[i] = {
+                **by_idx.get(i, {}),
                 "item_index": i, "item": normalized[i].get("item", ""),
                 "evidence": (
                     f"intent ruling {qid}: the task requires the run not to "
@@ -77393,8 +77443,13 @@ async def _settle_reading_splits(
                         f"{x['path']}: {x['text']}"
                         for x in ctx.get("lines") or []))[:1200]}
             if details is not None and isinstance(details.get(i), dict):
-                details[i]["unmet_parts"] = list(ctx.get("unmet_parts")
-                                                 or [])
+                details[i]["unmet_parts"] = list(
+                    ctx.get("unmet_parts") or []) + [
+                    p for p in (details[i].get("unmet_parts") or []
+                                if drawn == "unmet" else [])
+                    if isinstance(p, dict) and not any(
+                        _cite_on_lines(c, asked)
+                        for c in p.get("cites") or [])]
         if details is not None and isinstance(details.get(i), dict):
             details[i]["reading_split"] = {
                 "qid": qid, "decision": decision, "reads": pair,
@@ -92286,10 +92341,14 @@ def _task_file_copies(st: "State") -> list[Path]:
 
 
 def _intent_resolver_prompt(st: "State", question: str, base: str | None,
-                            files: list[Path]) -> str:
+                            files: list[Path],
+                            lines: Iterable[dict] = ()) -> str:
     """The resolver's user message, as benched (B2 `driver.user_prompt`):
-    the question, the base commit, the task's referenced files by path and
-    the task verbatim."""
+    the question, the lines it is about numbered (`lines`, its context's;
+    DESIGN §8 rule 3, #1449), the base commit, the task's referenced files
+    by path and the task verbatim."""
+    numbered = "".join(f"[{n}] {x['path']}:\n{x['text']}\n"
+                       for n, x in enumerate(lines, 1))
     listed = "\n".join(f"- {p}" for p in files) or "(none)"
     where = ("The repositories are the trees listed under `## Workspace "
              "repositories`, each at the commit the run starts from."
@@ -92297,7 +92356,11 @@ def _intent_resolver_prompt(st: "State", question: str, base: str | None,
              "The repository is your working directory, checked out at "
              f"commit {base}.")
     return (f"QUESTION: {question}\n\n"
-            f"{where}\n"
+            + (f"THE LINES THIS QUESTION IS ABOUT, numbered:\n{numbered}"
+               "In `lines_required`, name the numbers of those lines the "
+               "task requires changed: at least one when you answer yes, "
+               "[] when you answer no.\n\n" if numbered else "")
+            + f"{where}\n"
             f"The task's referenced files:\n{listed}\n\n"
             f"THE TASK (verbatim):\n\n{st.data.get('task', '')}\n")
 
@@ -92548,6 +92611,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
     log(f"  intent: asking the resolver {qid}"
         + (f" ({samples} draws)" if samples > 1 else ""))
     listed = [str(x) for x in ctx.get("settled_readings") or []]
+    numbered = [x for x in ctx.get("lines") or [] if isinstance(x, dict)]
     try:
         async with _intent_reading(st, at) as (cwd, base):
 
@@ -92562,7 +92626,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                     st.bump_workers(caps)
                     return await claude_p(
                         user_prompt=_intent_resolver_prompt(
-                            st, q["question"], base, files)
+                            st, q["question"], base, files, numbered)
                         + "".join("\n\n" + f for f in fb_slot),
                         system_prompt=_load_prompt("intent_resolver"),
                         schema_key="intent_resolver", cwd=str(cwd),
@@ -92591,7 +92655,8 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                             "intent_resolver", r or {}, st) + (
                             _intent_evidence_issues(_evidence(r))
                             if (r or {}).get("status") == "settled" else [])
-                        + _same_reading_issues(r, listed),
+                        + _same_reading_issues(r, listed)
+                        + _lines_required_issues(r, len(numbered)),
                         name="intent_resolver",
                         propagate_errors=True,
                         max_rounds=caps.get(
@@ -92607,6 +92672,8 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                      "base_has_it": (out or {}).get("base_has_it"),
                      "status": (out or {}).get("status"), "evidence": ev,
                      "trusted": _intent_verdict_trusted(ev)}
+                if isinstance((out or {}).get("lines_required"), list):
+                    d["lines_required"] = list(out["lines_required"])
                 same = str((out or {}).get("same_reading_as") or "")
                 if same in listed:
                     d["same_reading_as"] = same
@@ -92685,6 +92752,25 @@ def _same_reading_issues(out: dict | None, listed: list[str]) -> list[str]:
             + (", ".join(listed) if listed else "it lists none")
             + "); name one of those ids, or \"\" when none asks the same "
             "thing"]
+
+
+def _lines_required_issues(out: dict | None, n: int) -> list[str]:
+    """A resolver output's `lines_required` that does not name the lines a
+    `yes` binds among the question's `n` numbered lines, as a finding it is
+    sent back (DESIGN §8 *Reads that split on unchanged lines*, rule 3;
+    #1449): a number that is no listed line, or a `yes` on a question that
+    lists lines naming none."""
+    got = (out or {}).get("lines_required")
+    if not isinstance(got, list):
+        return []
+    bad = [x for x in got if type(x) is not int or not 1 <= x <= n]
+    if bad:
+        return [f"LINES_REQUIRED: {json.dumps(bad)} — not a line the "
+                f"question lists (it numbers {n}); name only those numbers"]
+    if n and not got and (out or {}).get("answer") == "yes":
+        return [f"LINES_REQUIRED: none named on a yes — name the numbers of "
+                f"the question's {n} lines the task requires changed"]
+    return []
 
 
 async def _plan_intent_check(st: "State", subtasks: dict, caps: dict,
