@@ -131,8 +131,9 @@ def test_a_set_aside_no_settles_a_later_read_of_the_same_lines(
     (qid, q), = w.st.data["intent_questions"].items()
     assert q["source"] == "set_aside"
     assert q["context"]["item_index"] == 0
-    assert q["context"]["lines"] == [{"path": DELIVERY_CITED_FILE,
-                                      "text": DELIVERY_CITED_LINE}]
+    assert q["context"]["lines"] == [{
+        "path": DELIVERY_CITED_FILE, "text": DELIVERY_CITED_LINE,
+        "sha": q["context"]["reads"][0]["sha"], "first": 1, "last": 1}]
     assert [r["verdict"] for r in q["context"]["reads"]] == ["unmet"]
     # The ruling is asked of those lines.
     assert (f"{DELIVERY_CITED_FILE}: {DELIVERY_CITED_LINE}"

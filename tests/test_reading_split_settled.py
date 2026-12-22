@@ -115,8 +115,9 @@ def test_a_split_on_unchanged_lines_is_asked_once_and_no_keeps_it_met(
     assert len(qs) == 1 and len(w.resolver_calls) == 1
     (qid, q), = qs.items()
     assert q["context"]["item_index"] == 0
-    assert q["context"]["lines"] == [{"path": DELIVERY_CITED_FILE,
-                                      "text": DELIVERY_CITED_LINE}]
+    assert q["context"]["lines"] == [{
+        "path": DELIVERY_CITED_FILE, "text": DELIVERY_CITED_LINE,
+        "sha": q["context"]["reads"][0]["sha"], "first": 1, "last": 1}]
     assert [r["verdict"] for r in q["context"]["reads"]] == ["unmet", "met"]
     assert DELIVERY_CITED_LINE in q["question"]
     assert d["reading_split"]["qid"] == qid
@@ -128,8 +129,10 @@ def test_a_split_on_unchanged_lines_is_asked_once_and_no_keeps_it_met(
         "qid": qid, "decision": "no",
         "reads": q["context"]["reads"], "drawn": "unmet", "verdict": "met"}
     assert len(w.resolver_calls) == 1
-    assert w.st.data["item_reads"]["0"]["unmet"]["lines"] == [
-        {"path": DELIVERY_CITED_FILE, "text": DELIVERY_CITED_LINE}]
+    kept = w.st.data["item_reads"]["0"]["unmet"]
+    assert kept["lines"] == [
+        {"path": DELIVERY_CITED_FILE, "text": DELIVERY_CITED_LINE,
+         "sha": kept["sha"], "first": 1, "last": 1}]
 
 
 def test_yes_makes_a_met_draw_unmet_with_the_settled_lines_as_target(

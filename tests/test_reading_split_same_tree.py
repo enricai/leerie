@@ -24,7 +24,10 @@ from tests.test_reading_split_settled import (OTHER_LINE, TASK, World,
 
 RECORD_LINE = ("[orchestrator held-out acceptance set 4] result on the final "
                "tree: failed")
-CITED = [{"path": DELIVERY_CITED_FILE, "text": DELIVERY_CITED_LINE}]
+def CITED_AT(sha: str) -> list[dict]:
+    """The cited line as a read keeps it: a place at the commit read."""
+    return [{"path": DELIVERY_CITED_FILE, "text": DELIVERY_CITED_LINE,
+             "sha": sha, "first": 1, "last": 1}]
 
 
 def _record_part() -> dict:
@@ -68,7 +71,7 @@ def test_a_met_and_an_unmet_read_of_one_commit_split_whatever_lines_they_quote(
     assert reads["unmet"]["sha"] == reads["met"]["sha"]
     assert unmet == []
     (qid, q), = w.splits().items()
-    assert q["context"]["lines"] == CITED
+    assert q["context"]["lines"] == CITED_AT(reads["unmet"]["sha"])
     assert [r["verdict"] for r in q["context"]["reads"]] == ["unmet", "met"]
     assert "Both reads are of the same code." in q["question"]
     assert d["reading_split"]["qid"] == qid
@@ -100,12 +103,12 @@ def test_a_record_only_part_is_left_out_and_the_file_lines_are_compared(
     assert any(c["path"] == "RECORD" for p in d["unmet_parts"]
                for c in p["cites"])
     kept = w.st.data["item_reads"]["0"]["unmet"]
-    assert kept["lines"] == CITED
+    assert kept["lines"] == CITED_AT(kept["sha"])
     assert [p["requirement"] for p in kept["parts"]] == ["names no provider"]
     unmet, d = _read(w, [_vote(True)])
     assert unmet == []
     (qid, q), = w.splits().items()
-    assert q["context"]["lines"] == CITED
+    assert q["context"]["lines"] == CITED_AT(kept["sha"])
     assert [c["path"] for p in q["context"]["unmet_parts"]
             for c in p["cites"]] == [DELIVERY_CITED_FILE]
     assert RECORD_LINE not in q["question"]

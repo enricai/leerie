@@ -27,7 +27,10 @@ _git = functools.partial(run_git_out, config=("user.email=t@t", "user.name=t"))
 
 ITEM = "The change names no provider from the report."
 RULE = "PROVIDER_PATH = '/collect/v1'"
-LINES = [{"path": DELIVERY_CITED_FILE, "text": DELIVERY_CITED_LINE}]
+def LINES(sha: str) -> list[dict]:
+    """The cited line as a read keeps it: a place at the commit read."""
+    return [{"path": DELIVERY_CITED_FILE, "text": DELIVERY_CITED_LINE,
+             "sha": sha, "first": 1, "last": 1}]
 
 
 def _vote(met: bool, quote: str = DELIVERY_CITED_LINE, line: int = 1) -> dict:
@@ -121,14 +124,14 @@ def test_a_ratchet_met_then_a_judge_unmet_on_the_same_lines_is_asked_once(
     assert out["confirmed"] == []
     kept = w.st.data["item_reads"]["0"]["met"]
     assert (kept["sha"], kept["phase"], kept["lines"]) == (
-        post, "ratchet-g1", LINES)
+        post, "ratchet-g1", LINES(post))
     w.commit("later.txt", "2\n")
     assert w.judge([_vote(False)] * 3) == []
     (qid, q), = w.splits().items()
     assert len(w.resolver) == 1
     assert [(r["verdict"], r["phase"]) for r in q["context"]["reads"]] == [
         ("met", "ratchet-g1"), ("unmet", "final")]
-    assert q["context"]["lines"] == LINES
+    assert q["context"]["lines"] == LINES(q["context"]["reads"][1]["sha"])
 
 
 def test_a_judge_unmet_then_a_ratchet_met_is_asked_at_the_ratchet(

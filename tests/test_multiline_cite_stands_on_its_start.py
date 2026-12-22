@@ -106,7 +106,8 @@ def test_a_rewrapped_quote_stands_on_its_lines(tree, record):
     assert leerie._verify_delivery_cite(_cite(8, 9, joined), tree, record,
                                         {}) == "test_passes_on_base"
     assert leerie._cite_whole_lines(_cite(8, 9, joined), tree, "", {}) == {
-        "path": REL, "text": "    got = add(0, 0)\n    assert got == 0"}
+        "path": REL, "text": "    got = add(0, 0)\n    assert got == 0",
+        "first": 8, "last": 9}
 
 
 def test_a_reads_lines_are_the_whole_lines_its_quote_spans(tree):
@@ -115,10 +116,12 @@ def test_a_reads_lines_are_the_whole_lines_its_quote_spans(tree):
     for ls, le in ((8, 9), (7, 9), (1, 1)):
         assert leerie._cite_whole_lines(_cite(ls, le, QUOTE_B), tree, "",
                                         {}) == {
-            "path": REL, "text": "    got = add(0, 0)\n    assert got == 0"}
+            "path": REL, "text": "    got = add(0, 0)\n    assert got == 0",
+            "first": 8, "last": 9}
     part = "add(2, 3)\n    assert got"
     assert leerie._cite_whole_lines(_cite(4, 5, part), tree, "", {}) == {
-        "path": REL, "text": "    got = add(2, 3)\n    assert got == 5"}
+        "path": REL, "text": "    got = add(2, 3)\n    assert got == 5",
+        "first": 4, "last": 5}
 
 
 def test_the_span_is_the_first_run_of_lines_holding_the_quote():

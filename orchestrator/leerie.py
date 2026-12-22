@@ -76973,10 +76973,10 @@ def _delivery_repack(packs: list[list[int]],
 
 def _cite_whole_lines(cite: object, tree: str | Path, record: str,
                       cache: dict) -> dict | None:
-    """`{path, text}`: the whole lines of `tree`'s HEAD a file citation's
-    quote spans, byte for byte; None for a citation that locates no file
-    line (the executed record, an absence or unchanged claim, a quote not
-    in its file)."""
+    """`{path, text, first, last}`: the whole lines of `tree`'s HEAD a file
+    citation's quote spans, byte for byte, with their 1-based first and last
+    line; None for a citation that locates no file line (the executed
+    record, an absence or unchanged claim, a quote not in its file)."""
     if not isinstance(cite, dict) or not isinstance(cite.get("quote"), str):
         return None
     status, lo, hi = _delivery_cite_located(cite, tree, record, cache)
@@ -76987,33 +76987,63 @@ def _cite_whole_lines(cite: object, tree: str | Path, record: str,
     span = _quote_span(lines, _delivery_cite_norm(cite["quote"]), lo, hi)
     if span is None:
         return None
-    return {"path": rel, "text": "\n".join(lines[span[0]:span[1]])}
+    return {"path": rel, "text": "\n".join(lines[span[0]:span[1]]),
+            "first": span[0] + 1, "last": span[1]}
 
 
-def _read_lines_key(lines: Iterable[dict]) -> set[tuple[str, str]]:
-    """Every non-blank line of `lines`, as `(path, line)`: what two reads'
-    quoted lines are compared by."""
-    return {(str(x["path"]), ln) for x in lines
-            for ln in str(x["text"]).split("\n") if ln.strip()}
+def _line_carried(tree: str | Path, sha: str, x: dict,
+                  memo: dict) -> tuple[int, int, str] | None:
+    """Line `x` — a place: its path and its lines `first`-`last` at commit
+    `x["sha"]` — carried to commit `sha` through the diff between them
+    (`_lines_carried`; DESIGN §8 *Reads that split on unchanged lines*,
+    rule 1; #1448): its 1-based lines there and the text they hold. None
+    for a line with no place, or when the diff or the file at `sha` cannot
+    be read."""
+    if not all(isinstance(x.get(k), int) for k in ("first", "last")) \
+            or not x.get("sha"):
+        return None
+    key = ("SPLIT_AT", sha, x["path"])
+    if key not in memo:
+        got = subprocess.run(
+            ["git", *_tree_git_args(tree), "show", f"{sha}:{x['path']}"],
+            capture_output=True, check=False)
+        memo[key] = (None if got.returncode != 0
+                     else got.stdout.decode("utf-8", "replace"))
+    at = ("SPLIT_CARRY", str(x["sha"]), sha, x["path"], x["first"], x["last"])
+    if at not in memo:
+        memo[at] = _lines_carried(_tree_git_args(tree), str(x["sha"]), sha,
+                                  x["path"], x["first"], x["last"])
+    span = memo[at]
+    if span is None or memo[key] is None:
+        return None
+    lo = max(1, span[0])
+    got = memo[key].split("\n")[lo - 1:span[1]]
+    return lo, lo + len(got) - 1, "\n".join(got)
 
 
 def _lines_present_at(tree: str | Path, sha: str, lines: Iterable[dict],
                       memo: dict) -> bool:
-    """Every `{path, text}` of `lines` is in its file at commit `sha`, as
-    whole lines, byte for byte. A file or commit that cannot be read is a
-    change."""
+    """Every line of `lines` is at its place at commit `sha`, byte for
+    byte (`_line_carried`): never the same text elsewhere in its file. A
+    line that cannot be carried is a change."""
     for x in lines:
-        key = ("SPLIT_AT", sha, x["path"])
-        if key not in memo:
-            got = subprocess.run(
-                ["git", *_tree_git_args(tree), "show", f"{sha}:{x['path']}"],
-                capture_output=True, check=False)
-            memo[key] = (None if got.returncode != 0
-                         else got.stdout.decode("utf-8", "replace"))
-        text = memo[key]
-        if text is None or f"\n{x['text']}\n" not in f"\n{text}\n":
+        c = _line_carried(tree, sha, x, memo)
+        if c is None or c[2] != x["text"]:
             return False
     return True
+
+
+def _line_places(tree: str | Path, sha: str, lines: Iterable[dict],
+                 memo: dict) -> set[tuple[str, int]]:
+    """Every non-blank line `lines` carry to at commit `sha`, as `(path,
+    line number)`: what reads and rulings are compared by."""
+    out: set[tuple[str, int]] = set()
+    for x in lines:
+        c = _line_carried(tree, sha, x, memo)
+        if c is not None:
+            out |= {(str(x["path"]), c[0] + k)
+                    for k, ln in enumerate(c[2].split("\n")) if ln.strip()}
+    return out
 
 
 def _judge_read(votes: list[dict], verdict: str, sha: str,
@@ -77044,7 +77074,7 @@ def _judge_read(votes: list[dict], verdict: str, sha: str,
                     continue
                 seen.add(key)
                 rec["parts"].append(part)
-                got = [x for c in part.get("cites") or []
+                got = [{**x, "sha": sha} for c in part.get("cites") or []
                        if (x := _cite_whole_lines(c, tree, record, cache))]
                 comparable = comparable and bool(got)
                 lines += [x for x in got if x not in lines]
@@ -77057,7 +77087,7 @@ def _judge_read(votes: list[dict], verdict: str, sha: str,
         for p in v.get("parts") or []:
             for c in (p.get("cites") or []) if isinstance(p, dict) else []:
                 x = _cite_whole_lines(c, tree, record, cache)
-                if x and x not in lines:
+                if x and (x := {**x, "sha": sha}) not in lines:
                     lines.append(x)
     rec["lines"] = lines
     return rec
@@ -77094,23 +77124,25 @@ def _same_tree(tree: str | Path, a: str, b: str, memo: dict) -> bool:
 def _reads_split(unmet: dict, met: dict, tree: str | Path,
                  memo: dict) -> bool:
     """Whether an unmet and a met read of one item split on the same lines:
-    the unmet read's lines are comparable and present, byte-identical, at
-    both reads' commits, and — unless both commits have the same tree,
-    when the two read identical code — the met read quotes at least one of
-    them (#1094)."""
+    the unmet read's lines are comparable and, carried from their places,
+    present at the met read's commit (`_lines_present_at`), and — unless
+    both commits have the same tree, when the two read identical code — the
+    met read quotes at least one of those places (#1094, #1448)."""
     u, m = unmet.get("lines"), met.get("lines")
     if not u or m is None or not unmet.get("sha") or not met.get("sha"):
         return False
-    return ((_same_tree(tree, unmet["sha"], met["sha"], memo)
-             or bool(_read_lines_key(u) & _read_lines_key(m)))
-            and _lines_present_at(tree, unmet["sha"], u, memo)
-            and _lines_present_at(tree, met["sha"], u, memo))
+    return (_lines_present_at(tree, met["sha"], u, memo)
+            and (_same_tree(tree, unmet["sha"], met["sha"], memo)
+                 or bool(_line_places(tree, met["sha"], u, memo)
+                         & _line_places(tree, met["sha"], m, memo))))
 
 
 def _split_qid(i: int, lines: list[dict]) -> str:
     """The question of item `i`'s split on `lines`: one per item and set of
     unmet lines, so the same disagreement is asked once."""
-    key = json.dumps(sorted(_read_lines_key(lines)))
+    key = json.dumps(sorted([str(x["path"]), str(x.get("sha") or ""),
+                             x.get("first"), x.get("last"), str(x["text"])]
+                            for x in lines))
     return f"intent-split-{i}-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
 
 
@@ -77130,8 +77162,9 @@ def _split_question(i: int, item_text: str, unmet: dict, met: dict,
     out.append(f"The read of commit {str(met['sha'])[:12]} found it met: "
                f"{met.get('evidence') or ''}")
     out.append("Both reads are of the same code." if same_tree else
-               "Every unmet line quoted above is unchanged between the two "
-               "commits, and the met read quotes them too.")
+               "The diff between the two commits leaves every unmet line "
+               "quoted above in its place, unchanged, and the met read "
+               "quotes them too.")
     out.append("Does the task require the run not to do what these lines "
                "do, so the code must change?")
     return "\n".join(out)
@@ -77152,36 +77185,16 @@ async def _decide_split(st: "State", qid: str, caps: dict,
 def _split_carried_lines(tree: str | Path, ctx: dict, sha: str,
                          memo: dict) -> list[tuple[str, str, int, int]]:
     """A ruling's lines (`ctx`, a `split` question's context) as they stand
-    at commit `sha` (DESIGN §8 rule 5; #1404), each `(path, text, first,
-    last)` with its 1-based lines at `sha`: a line still there as it is;
-    a gone one located as whole lines at the commit of the ruling's unmet
-    read and carried to `sha` through the diff (`_lines_carried`), its
-    text the lines now in its place. A line whose file, diff or base
-    location cannot be read is dropped."""
-    base = next((str(r.get("sha")) for r in ctx.get("reads") or []
-                 if isinstance(r, dict) and r.get("verdict") == "unmet"
-                 and r.get("sha")), "")
-
-    def at(commit: str, x: dict) -> tuple[int, int] | None:
-        if not _lines_present_at(tree, commit, [x], memo):
-            return None
-        text = memo[("SPLIT_AT", commit, x["path"])]
-        lo = text[:f"\n{text}\n".index(f"\n{x['text']}\n")].count("\n") + 1
-        return lo, lo + x["text"].count("\n")
-
+    at commit `sha` (DESIGN §8 rule 5; #1404, #1448), each `(path, text,
+    first, last)`: each carried from its place to `sha` (`_line_carried`),
+    a line still there as it is, a changed one the lines now in its place.
+    A line that cannot be carried, or carries to blank lines, is
+    dropped."""
     out: list[tuple[str, str, int, int]] = []
     for x in ctx.get("lines") or []:
-        span = at(sha, x)
-        if span is None and base and (old := at(base, x)) is not None:
-            span = _lines_carried(_tree_git_args(tree), base, sha, x["path"],
-                                  *old)
-        text = memo.get(("SPLIT_AT", sha, x["path"]))
-        if span is None or text is None:
-            continue
-        lo = max(1, span[0])
-        got = text.split("\n")[lo - 1:span[1]]
-        if "".join(got).strip():
-            row = (x["path"], "\n".join(got), lo, lo + len(got) - 1)
+        c = _line_carried(tree, sha, x, memo)
+        if c is not None and c[2].strip():
+            row = (x["path"], c[2], c[0], c[1])
             if row not in out:
                 out.append(row)
     return out
@@ -77190,7 +77203,8 @@ def _split_carried_lines(tree: str | Path, ctx: dict, sha: str,
 def _split_carry_qid(qid: str, lines: list[dict]) -> str:
     """The question whether ruling `qid` still holds on the code `lines`
     that replaced its own: one per ruling and replacement."""
-    key = json.dumps([qid, sorted(_read_lines_key(lines))])
+    key = json.dumps([qid, sorted([str(x["path"]), str(x["text"])]
+                                  for x in lines)])
     return f"intent-carry-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
 
 
@@ -77200,9 +77214,7 @@ def _split_carry_question(i: int, item_text: str, ruling: dict,
     from typed fields: the ruled lines, the ruling's question and decision,
     and the lines now in their place at `sha`."""
     ctx = ruling.get("context") or {}
-    base = next((str(r.get("sha"))[:12] for r in ctx.get("reads") or []
-                 if isinstance(r, dict) and r.get("verdict") == "unmet"
-                 and r.get("sha")), "")
+    base = str((ctx.get("lines") or [{}])[0].get("sha") or "")[:12]
     v = ruling.get("verdict") if isinstance(ruling.get("verdict"), dict) \
         else {}
     out = [f"Required item {i} (\"{item_text}\") was settled by an earlier "
@@ -77244,7 +77256,8 @@ async def _split_standing(st: "State", tree: str | Path, sha: str, qid: str,
     got = await _off_loop(_split_carried_lines, tree, ctx, sha, memo)
     if not got:
         return None
-    lines = [{"path": p, "text": t} for p, t, _a, _b in got]
+    lines = [{"path": p, "text": t, "sha": str(sha), "first": a, "last": b}
+             for p, t, a, b in got]
     cites = [{"path": p, "line_start": a, "line_end": b, "quote": t}
              for p, t, a, b in got]
     cid = _split_carry_qid(qid, lines)
@@ -77337,8 +77350,11 @@ async def _settle_reading_splits(
                 s_id, d = q_id, _intent_decision(st, q_id)
             ruled = st.data["intent_questions"][s_id]["context"]
             covered = drawn == "met" or (
-                cur["lines"] is not None and _read_lines_key(cur["lines"])
-                <= _read_lines_key(ruled["lines"]))
+                cur["lines"] is not None
+                and await _off_loop(_line_places, staging, head,
+                                    cur["lines"], memo)
+                <= await _off_loop(_line_places, staging, head,
+                                   ruled["lines"], memo))
             # A carried question's `no` says only that the rewrite removed
             # what its ruling forbade (DESIGN §8 rule 5).
             if (d == "yes" and split) or (d == "no" and covered

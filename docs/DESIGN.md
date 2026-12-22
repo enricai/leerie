@@ -22568,7 +22568,14 @@ So code compares each judge read of an item with the last read that
 reached the other verdict, and keeps both:
 
 1. *A read's lines* are the whole lines each of its verified file
-   citations quotes, with their path, taken from the commit it read. For
+   citations quotes, each a place: its path and its line span at the
+   commit the read was made on. A line is that place, never its text: the
+   same text elsewhere in the file, the base's own lines included, is a
+   different line (#1448). A line is *present* at another commit when its
+   place, carried there through the diff between the two commits (the
+   carry a standing defect's lines take, §9 *One claim, one decision*),
+   holds the same text, byte for byte; a file or diff that cannot be read,
+   or a line recorded by an older leerie with no place, is not present. For
    an unmet read, its unmet votes' unmet parts; for a met read, its met
    votes' parts. Comparability is per part. A part resting only on the
    executed record — every citation it keeps is of `RECORD` — carries
@@ -22582,12 +22589,13 @@ reached the other verdict, and keeps both:
    restated a held-out set's failure from the record, and the read was
    never compared).
 2. *Two reads split on the same lines* when one is unmet and the other met,
-   every unmet line is present, byte-identical and whole, in its file at
-   both reads' commits, and — when the two commits' trees differ — the
-   met read's votes quote at least one of those lines. They read the same
-   code and disagreed on it. A met that rests only on other lines of a
-   different tree — new code elsewhere that answers the objection — is not
-   a split, and the newer read stands. Two reads of one tree read
+   every unmet line is present (rule 1) at the met read's commit — the
+   diff between the two commits leaves each in its place, unchanged — and,
+   when the two commits' trees differ, the met read's votes quote at least
+   one of those places. They read the same code and disagreed on it. A
+   met that rests only on other lines of a different tree — new code
+   elsewhere that answers the objection — is not a split, and the newer
+   read stands. Two reads of one tree read
    identical code: there is no other code for the met read to have seen,
    so whatever lines each quoted, their disagreement is a reading of the
    task (#1094: the ratchet's read and the re-check's read of one commit,
@@ -22596,25 +22604,29 @@ reached the other verdict, and keeps both:
 3. *A split is one intent question* (§11 source (f)): the item, the unmet
    parts with their quoted lines, and the met read's evidence; does the
    task require the run not to do what those lines do, so the code must
-   change? The question is keyed on the item and its unmet lines, so the
+   change? It states that the lines are unchanged only because the diff
+   shows it (rule 2). The question is keyed on the item and its unmet
+   lines' places, so the
    same disagreement is asked once. An open question stops and asks there,
    as §11 step 4 does; a resume reads the answer.
 4. *A settled answer decides every later read whose settled lines are all
    still present.* `yes`: the item is unmet, its target the settled unmet
    parts, whatever the draw. `no`: the item is met when the read is met or
-   its unmet lines are among the settled ones. An unmet read that quotes a
-   line the ruling did not cover is new evidence and stands. Code applies
+   its unmet lines are among the settled ones, place for place. An unmet
+   read that quotes a line the ruling did not cover — the same text at
+   another place included — is new evidence and stands. Code applies
    the answer from typed fields only: the verdicts, the quoted lines and
    the decision. It never reads the item's wording.
 5. *A `yes` follows its code* (#1404). A ruling that the code must change
    is about what the lines do, not their bytes. When a settled line is
-   gone from a read's commit, code carries each of the ruling's lines from
-   the commit its unmet read was made on to the read's commit through the
-   diff between them (the carry a standing defect's lines take, §9 *One
-   claim, one decision*): a line still there stays, a changed one becomes
+   not present at a read's commit (rule 1) — whatever the rest of its file
+   holds, so a ruled line whose text the base repeats elsewhere is carried
+   too (#1448) — each of the ruling's lines is carried from its place to
+   the read's commit: a line still there stays, a changed one becomes
    the lines that replaced it, and one whose file is gone or whose diff
-   cannot be read is dropped. If none is left, the ruling does not stand
-   there and the read is judged on its own. Otherwise the question is a
+   cannot be read, or that has no place, is dropped. If none is left, the
+   ruling does not stand there and the read is judged on its own.
+   Otherwise the question is a
    claim about the code at that commit — the ruling's lines, its decision,
    the lines now in their place: does the code there still do what the
    ruling forbade? — asked of the resolver reading that commit and decided
@@ -22642,6 +22654,18 @@ reached the other verdict, and keeps both:
    question about the rewrite, the resolver answered `yes` 5 of 5; about
    the same tree with the catch removed, `no` 5 of 5; and about two other
    recorded rewrites that did fix what their rulings asked, `no` 10 of 10.
+
+   Measured (#1448): an import-style item was read unmet on one relative
+   import the run added to a test file that already held eight base cases
+   with the byte-identical line. A later round rewrote the run's line to
+   the required form and the recheck read the item met. Read as text, the
+   quoted line was still "present" through the base's copies, so the two
+   reads split, the question told the resolver the lines were unchanged,
+   and its `yes` vetoed every later met read: the run ended `unconverged`
+   on a tree that met the item, where a release before the split rule
+   ended `done` on the same task. Read as a place, the line changed, no
+   split is registered, and a `yes` ruling already made goes to the
+   carried question.
 
 6. *The same question, asked by a set-aside, is the same ruling* (#1413).
    The final conformer may set aside an item's unmet verdict, and a
@@ -37728,8 +37752,10 @@ the evidence, and its answer is applied by code:
      that split on unchanged lines are a reading of the task, asked once*).
      One read of a required item is unmet and another met, the unmet votes'
      quoted lines (a part resting only on the executed record left out) are
-     byte-identical at both reads' commits, and — unless the two reads are
-     of one tree, and so of the same code — the met votes quote them too.
+     at their places at both reads' commits, carried through the diff and
+     byte-identical — never the same text elsewhere in the file (#1448) —
+     and, unless the two reads are of one tree, and so of the same code,
+     the met votes quote them too.
      The question: does the task require the run not
      to do what those lines do, so the code must change? — with the item,
      the unmet parts and their lines, and the met read's evidence. `yes`
