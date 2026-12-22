@@ -41,7 +41,6 @@ READERS = {"tests/test_bare_reader.py", "tests/test_import_reader.py"}
 
 def test_near_includes_readers_of_changed_data(leerie, tmp_path):
     root, head = _repo(tmp_path, {"zeta/table.json": '{"k": 2}\n'})
-    leerie._SOURCE_GRAPHS.clear()
     near = leerie._near_test_files(root, head, ["zeta/table.json"])
     assert READERS <= near
     assert "tests/test_plain.py" not in near
@@ -49,7 +48,6 @@ def test_near_includes_readers_of_changed_data(leerie, tmp_path):
 
 def test_reach_includes_readers_and_matches_coupling(leerie, tmp_path):
     root, head = _repo(tmp_path, {"zeta/table.json": '{"k": 2}\n'})
-    leerie._SOURCE_GRAPHS.clear()
     reached, _unknown = leerie._change_reach(root, head, ["zeta/table.json"])
     coupled = leerie._coupled_test_files(root, head, ["zeta/table.json"])
     assert READERS <= reached
@@ -58,7 +56,6 @@ def test_reach_includes_readers_and_matches_coupling(leerie, tmp_path):
 
 def test_unread_data_file_reaches_nothing(leerie, tmp_path):
     root, head = _repo(tmp_path, {"solo/orphan.json": '{"o": 2}\n'})
-    leerie._SOURCE_GRAPHS.clear()
     reached, unknown = leerie._change_reach(root, head, ["solo/orphan.json"])
     assert "solo/orphan.json" in unknown
     assert "tests/test_import_reader.py" not in reached

@@ -254,7 +254,6 @@ def test_main_refuses_strict_output_on_an_old_cli(leerie, monkeypatch, tmp_path,
                                                  capsys):
     """Behavioural: real `main()` with the flag on and a 2.1.280 CLI dies at
     the floor (not at some unrelated earlier gate)."""
-    monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
     repo = tmp_path / "repo"
     init_git_repo(repo)
     _stub_version(tmp_path, monkeypatch, "2.1.280 (Claude Code)")

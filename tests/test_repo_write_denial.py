@@ -250,7 +250,6 @@ class TestStateRootInsideTheCheckout:
     def test_the_skip_is_announced_not_silent(self, leerie, monkeypatch):
         """Silent would leave the operator believing acting workers are
         confined when they are not."""
-        monkeypatch.setattr(leerie, "_denial_skipped_warned", False)
         msgs = []
         monkeypatch.setattr(leerie, "log", lambda m: msgs.append(m))
         leerie._repo_write_denials("/repo", "/repo/.leerie/runs/r1")
@@ -259,7 +258,6 @@ class TestStateRootInsideTheCheckout:
 
     def test_the_warning_fires_at_most_once_per_process(
             self, leerie, monkeypatch):
-        monkeypatch.setattr(leerie, "_denial_skipped_warned", False)
         msgs = []
         monkeypatch.setattr(leerie, "log", lambda m: msgs.append(m))
         for _ in range(3):
@@ -310,7 +308,6 @@ class TestSymlinkedCheckout:
         """`.resolve()` must stay: a run dir inside the checkout reached by
         its symlinked name is still inside it, and must still skip the
         denial rather than deny a worker its own worktree."""
-        monkeypatch.setattr(leerie, "_denial_skipped_warned", False)
         monkeypatch.setattr(leerie, "log", lambda m: None)
         base = tmp_path.resolve()
         real = base / "checkout"; real.mkdir()

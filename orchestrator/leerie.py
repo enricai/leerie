@@ -13117,7 +13117,7 @@ _CPU_LEDGER_DIR: Path | None = None
 _CPU_LIVE_WORKERS = 0
 # This process's run record, `(ledger, name, locked fd)`, held for its life
 # (`_cpu_register_run`).
-_CPU_RUN_RECORD: tuple[Path, str, int] | None = None
+_CPU_RUN_RECORD: tuple[Path, str, _KeptFd] | None = None
 
 
 def _configure_cpu_ledger(d: Path | None) -> None:
@@ -13470,11 +13470,11 @@ def _cpu_register_run() -> None:
             "as one more run")
         return
     old = _CPU_RUN_RECORD
-    _CPU_RUN_RECORD = (d, name, fd)
+    _CPU_RUN_RECORD = (d, name, _KeptFd(fd))
     if old is not None:
         with contextlib.suppress(OSError):
             os.unlink(str(old[0] / old[1]))
-        _close_fd(old[2])
+        old[2].close()
 
 
 class _CpuAgent:
@@ -31026,6 +31026,41 @@ def _close_fd(fd: int | None) -> None:
     if fd is not None:
         with contextlib.suppress(OSError):
             os.close(fd)
+
+
+class _KeptFd:
+    """A descriptor kept in leerie's own state for the process's life,
+    owned: closed once, by `close()` or when nothing holds it any more
+    (DESIGN §6 *A descriptor the process keeps is owned by what records
+    it*). A bare number outlives whatever forgets its entry, open with
+    nothing left that can close it."""
+
+    __slots__ = ("fd",)
+    # Its own reference: at interpreter exit the module's names may be gone
+    # before the last holder is.
+    _os_close = staticmethod(os.close)
+
+    def __init__(self, fd: int) -> None:
+        self.fd = fd
+
+    def fileno(self) -> int:
+        return self.fd
+
+    def close(self) -> None:
+        fd, self.fd = self.fd, -1
+        if fd >= 0:
+            try:
+                self._os_close(fd)
+            except OSError:
+                pass
+
+    __del__ = close
+
+    def __reduce__(self) -> NoReturn:
+        # A copy would be a second owner, closing the number again after
+        # the process has reused it for another file.
+        raise TypeError("a kept descriptor has one owner; it cannot be "
+                        "copied")
 
 
 def _enforce_and_record_cgroup_containment(st: "State",
@@ -61671,7 +61706,7 @@ def _legacy_high_slots_clear(d: Path) -> bool:
     return True
 
 
-def _legacy_slot_fds(d: Path) -> list[int] | None:
+def _legacy_slot_fds(d: Path) -> list[_KeptFd] | None:
     """This process's descriptors on an older release's `slot-0 ...
     slot-<_LEGACY_SLOT_FENCE - 1>` in `d`, opened once and kept (a fence
     then only locks and unlocks them); reopened when a file was removed,
@@ -61681,23 +61716,23 @@ def _legacy_slot_fds(d: Path) -> list[int] | None:
     directory the process ever claimed in (#568)."""
     key = str(d)
     fds = _BUILD_SLOT_FDS.get(key)
-    if fds and all(os.fstat(fd).st_nlink > 0 for fd in fds):
+    if fds and all(os.fstat(fd.fileno()).st_nlink > 0 for fd in fds):
         return fds
     for other in [k for k in _BUILD_SLOT_FDS
                   if k != key and not _BUILD_FENCES.get(k)]:
         for fd in _BUILD_SLOT_FDS.pop(other):
-            _close_fd(fd)
+            fd.close()
     for fd in fds or []:
-        _close_fd(fd)
+        fd.close()
     fds = []
     for i in range(_LEGACY_SLOT_FENCE):
         path = str(d / f"slot-{i}")
         try:
             try:
-                fds.append(os.open(path, os.O_RDONLY | os.O_NOFOLLOW))
+                fds.append(_KeptFd(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)))
             except FileNotFoundError:
-                fds.append(os.open(path, os.O_RDONLY | os.O_CREAT
-                                   | os.O_NOFOLLOW, 0o644))
+                fds.append(_KeptFd(os.open(path, os.O_RDONLY | os.O_CREAT
+                                           | os.O_NOFOLLOW, 0o644)))
         except OSError:
             continue
     _BUILD_SLOT_FDS[key] = fds
@@ -61709,7 +61744,7 @@ def _legacy_fence(d: Path) -> bool:
     `d` shared (`_legacy_slot_fds`); False, holding nothing, when an older
     release's run holds any `slot-<i>` file in `d` exclusive now."""
     fds = _legacy_slot_fds(d) or []
-    taken: list[int] = []
+    taken: list[_KeptFd] = []
     for fd in fds:
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -61729,7 +61764,7 @@ def _legacy_fence(d: Path) -> bool:
 
 # Per directory: this process's slot-file descriptors, and how many of its
 # claims there hold the fence on them.
-_BUILD_SLOT_FDS: dict[str, list[int]] = {}
+_BUILD_SLOT_FDS: dict[str, list[_KeptFd]] = {}
 _BUILD_FENCES: dict[str, int] = {}
 
 

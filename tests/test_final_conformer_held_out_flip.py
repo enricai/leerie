@@ -27,8 +27,8 @@ from pathlib import Path
 import pytest
 
 from tests.test_acceptance_gate import (  # noqa: F401  (fixtures by name)
-    BUGGY, EFFORTS, FIXED, MODELS, _caps, _clear_deps_memo, _confirm_at_once,
-    _git, _no_set_audit, _repo, _st, _staging)
+    BUGGY, EFFORTS, FIXED, MODELS, _caps, _confirm_at_once, _git,
+    _no_set_audit, _repo, _st, _staging)
 
 # Set 1 tests a function the integrated tree does not have yet (its defect
 # is open); sets 2-5 test `add`, which the integrated tree fixed.

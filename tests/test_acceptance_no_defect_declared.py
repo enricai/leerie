@@ -23,11 +23,9 @@ from tests.test_acceptance_gate import (CONTROL_TEST, DEFECT_TEST, EFFORTS,
 
 
 @pytest.fixture(autouse=True)
-def _clear_deps_memo(leerie, monkeypatch):
-    leerie._DEPS_INSTALLED.clear()
+def _quiet_host(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     yield
-    leerie._DEPS_INSTALLED.clear()
 
 
 def _spies(leerie, monkeypatch) -> tuple[list, list]:

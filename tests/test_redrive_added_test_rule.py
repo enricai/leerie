@@ -397,9 +397,7 @@ def _run_written(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     monkeypatch.setattr(leerie, "_probe_case_facts_placed", _placed(
         lambda tree, src, case: _facts_for(Path(src).read_text())))
-    leerie._DEPS_INSTALLED.clear()
     yield
-    leerie._DEPS_INSTALLED.clear()
 
 
 def test_the_group_s_own_edit_of_the_run_test_is_still_a_breach(

@@ -33,13 +33,6 @@ CONFTEST = ("import os, pytest\n\n@pytest.fixture(autouse=True)\n"
             "def _deps():\n    assert os.path.exists('deps/ok')\n")
 
 
-@pytest.fixture(autouse=True)
-def _clear_deps_memo(leerie, monkeypatch):
-    monkeypatch.setattr(leerie, "_DEPS_INSTALLED", set())
-    monkeypatch.setattr(leerie, "_DEPS_FAILED", {})
-    monkeypatch.setattr(leerie, "_BASELINE_RETRIES", {})
-
-
 def _setup(leerie, tmp_path, monkeypatch):
     run = _repo(leerie, tmp_path, monkeypatch, ignore="deps/\n")
     repo, staging = run["repo"], run["staging"]

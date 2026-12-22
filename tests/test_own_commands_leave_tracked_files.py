@@ -38,13 +38,6 @@ NODE_TEST = (
     "if(!/X = [12]/.test(m)){process.exit(1)}")
 
 
-@pytest.fixture(autouse=True)
-def _clear_deps_memo(leerie):
-    leerie._DEPS_INSTALLED.clear()
-    yield
-    leerie._DEPS_INSTALLED.clear()
-
-
 def _status(p) -> str:
     return subprocess.run(["git", "status", "--porcelain",
                            "--untracked-files=all"], cwd=p,

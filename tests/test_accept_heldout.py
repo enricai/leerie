@@ -379,8 +379,7 @@ def test_a_kept_residual_names_no_accepted_case(leerie, finished_run):
 # --- the gate does not repair an accepted case --------------------------------
 
 from tests.test_acceptance_gate import (  # noqa: E402  (fixtures, autouse)
-    _caps, _clear_deps_memo, _confirm_at_once, _make_sets, _no_set_audit,
-    _repo, _st, _staging)
+    _caps, _confirm_at_once, _make_sets, _no_set_audit, _repo, _st, _staging)
 
 
 def _gate(leerie, monkeypatch, st) -> list:

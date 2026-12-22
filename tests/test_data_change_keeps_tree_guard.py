@@ -53,7 +53,6 @@ def test_tree_guard_stays_coupled_beside_a_data_reader(leerie, tmp_path,
              for p in changed}
     edits = {p: (v if v != FILES[p] else v + " ") for p, v in edits.items()}
     root, head = _repo(tmp_path, edits)
-    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, changed)
     assert got.get("tests/test_vocab_guard.py") == sorted(changed)
     if "data/table.json" in changed:

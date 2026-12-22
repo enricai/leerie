@@ -56,10 +56,8 @@ def _write(leerie, st, monkeypatch, workers, n=1, task=TASK):
 
 @pytest.fixture(autouse=True)
 def _fast(leerie, monkeypatch):
-    leerie._DEPS_INSTALLED.clear()
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     yield
-    leerie._DEPS_INSTALLED.clear()
 
 
 def _base_repo(tmp_path: Path) -> tuple[Path, str]:

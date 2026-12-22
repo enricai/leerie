@@ -5932,9 +5932,10 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
     module), calls it with `grants.rw` plus, with `sandbox`, `sandbox.view`,
     plus the shim's `PRIVATE` (`/tmp`, `/dev/shm`, `/dev/pts`); and
     `grants.ro`. A path returned is passed as `--grants-record <path>`,
-    before the `--rw`s. `tests/conftest.py`'s `_no_real_heldout_sandbox`
-    puts `_GRANTS_RECORD_RUN` back to None around every test, as it clears
-    `ISOLATE_ENV`.
+    before the `--rw`s. A test starts with `_GRANTS_RECORD_RUN` None, as
+    with every other module name (`tests/conftest.py`'s
+    `pytest_runtest_setup`), and `_no_real_heldout_sandbox` clears
+    `ISOLATE_ENV` before it.
   - `_read_grants_record(path: Path) -> tuple[list[str], list[str]]` —
     `(rw, ro)`, or `GrantScanError` naming `path` and why: not absolute;
     cannot be opened `O_RDONLY|O_NOFOLLOW` (the errno); not a regular file;
@@ -13847,12 +13848,21 @@ environment limit*.
   The fence: `_legacy_slot_fds(d)` opens `slot-0 …
   slot-<_LEGACY_SLOT_FENCE − 1>` (`_LEGACY_SLOT_FENCE` = 64) `O_RDONLY`,
   creating only a missing one, once per process and directory
-  (`_BUILD_SLOT_FDS`; reopened when one was removed or none opened), and
+  (`_BUILD_SLOT_FDS`, each a `_KeptFd`; reopened when one was removed or
+  none opened), and
   opening them for `d` closes and forgets those of every other directory
   in which no claim of the process holds the fence (`_BUILD_FENCES`
   count 0), so a process keeps 64 per directory it holds a claim in plus
   the last it claimed in, never one set per directory it ever claimed in
-  (#568); `_legacy_fence(d) ->
+  (#568). `_KeptFd(fd)` owns a descriptor leerie keeps in its own state
+  for the process's life (DESIGN §6 *A descriptor the process keeps is
+  owned by what records it*): `fileno()` gives it to `flock`/`fstat`,
+  `close()` closes it once (later calls do nothing), dropping the last
+  reference closes it too, and it cannot be copied (`copy`/`deepcopy`
+  raise `TypeError`, as a file object's do: a copy would be a second owner
+  closing a reused number), so a table entry forgotten (`_BUILD_SLOT_FDS`
+  emptied, `_CPU_RUN_RECORD` rebound) never leaves it open.
+  `_legacy_fence(d) ->
   bool` locks them all `LOCK_SH | LOCK_NB` and then checks
   `_legacy_high_slots_clear(d)` (every other `slot-<i>` in `d` probed
   through `_shared_slot_fd(path)`: None when held exclusive, -1 when it
@@ -13897,7 +13907,9 @@ environment limit*.
   O_CREAT`, `flock LOCK_EX` in the agent thread, never on the event loop),
   `budget.json`, one record per claim, `c<seq:012d>-<uuid4 hex>` (JSON
   `{name, want, run, cpus}`, `run` this process's run record or null), and one per run, `r<seq:012d>-<uuid4 hex>`, held
-  by `_cpu_register_run()` for the orchestrator's life (`_CPU_RUN_RECORD`).
+  by `_cpu_register_run()` for the orchestrator's life (`_CPU_RUN_RECORD`,
+  `(dir, name, _KeptFd)`: its descriptor owned, closed when replaced or
+  forgotten).
   Both are made by `_cpu_link_record(d, prefix, seq, payload) -> (name,
   fd)` under the ledger lock: created `O_EXCL` as `.t-<uuid>`,
   `flock(LOCK_EX | LOCK_NB)`, filled, `link`ed in, the temp unlinked.

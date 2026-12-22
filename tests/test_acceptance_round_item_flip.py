@@ -34,7 +34,7 @@ import pytest
 from tests.conftest import run_git_out as _git
 from tests.conftest import per_repo
 from tests.test_acceptance_gate import (  # noqa: F401  (autouse fixtures)
-    _clear_deps_memo, _confirm_at_once, _no_set_audit)
+    _confirm_at_once, _no_set_audit)
 from tests.test_delivery_detection import (PROBE_REL, PROBE_SRC, _claim,
                                            _facts_for, _placed, _staging)
 

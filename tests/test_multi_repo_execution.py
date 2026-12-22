@@ -76,8 +76,6 @@ def two_repo_run(leerie, tmp_path, monkeypatch):
     monkeypatch.setenv(
         "LEERIE_REPO_PR_BASES", f"web={PR_BASES['web']}")
     monkeypatch.setenv("LEERIE_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
-    monkeypatch.setattr(leerie, "_PEER_VIEWS", {})
     work = tmp_path / "work"
     users = {a: _user_repo(work / a, b) for a, b in BRANCHES.items()}
     monkeypatch.chdir(work)
@@ -380,7 +378,6 @@ def test_one_repository_keeps_its_paths_and_branch_names(leerie, tmp_path,
     monkeypatch.setenv("LEERIE_REPO_ALIASES", "api")
     monkeypatch.setenv("LEERIE_REPO_ALIAS", "api")
     monkeypatch.setenv("LEERIE_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
     user = _user_repo(tmp_path / "api", "main")
     monkeypatch.chdir(user)
     st = leerie.State(tmp_path / "state", RUN_ID, repo_root=user)
