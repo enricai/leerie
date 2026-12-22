@@ -193,7 +193,10 @@ def test_a_process_items_probe_follows_a_kept_rounds_diff(
     work, _files = _note_work_and_selfcheck(_drives(w)[1]["prompt"])
     assert [(x["item"], x["probe"]["test_file"]) for x in work] == [
         (NO_REGRESSIONS, rel)]
-    assert asked[:2] == [[1], [0]]
+    # Round 2's read is of every item with no read of its commit: item 0
+    # it was sent for, and item 1, met on round 1's commit, falsified again
+    # on the tree round 2 moved before anything builds on it (#1423).
+    assert asked[:2] == [[1], [0, 1]]
     assert w.st.data["delivery_gate"]["unmet_final"] == []
     assert "unrouted_items" not in rec
 

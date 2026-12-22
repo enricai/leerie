@@ -112235,10 +112235,10 @@ def _redrive_items_unread(st: "State", indices: Iterable[int], sha: str,
     `delivery_gate.items` row's own read — `redrive_recheck.sha`, else
     `det_sha`, the detection the re-drive routed from, for an item no read
     was kept of — is of another commit (an index with no row is read where
-    detection read). Decided per item: a round's re-check reads only the
-    items that round's groups drove, so the commit it ran on says nothing
-    of the others (DESIGN §8 *Every item verdict keyed to the tree that
-    ships was read on it*)."""
+    detection read). Decided per item: a read covers only the items with no
+    finished read of its commit, and a crashed read reads nothing, so the
+    commit it ran on says nothing of the others (DESIGN §8 *Every item
+    verdict keyed to the tree that ships was read on it*)."""
     rows = {r.get("item_index"): r for r in (st.data.get("delivery_gate")
                                              or {}).get("items") or []
             if isinstance(r, dict)}
@@ -112250,7 +112250,9 @@ def _redrive_items_unread(st: "State", indices: Iterable[int], sha: str,
 def _redrive_rounds_spent(rec: dict) -> int:
     """The delivery re-drive rounds whose charge stands: a round counts when
     one of its groups drew its members' round (`charge_draws`) and was not
-    cut off with those draws handed back (`interrupted.refunded`). A round
+    cut off with those draws handed back (`interrupted.refunded`), nor
+    rolled back for another group's break with every one of them handed
+    back (`draws_handed_back`, `roll_back_kept_from`; #1423). A round
     that drew nothing — an escalation, which its own record bounds, or one
     whose groups were all skipped — spends no member's round, so it spends
     none of the ceiling either: the ceiling and the members' counters count
@@ -112259,6 +112261,8 @@ def _redrive_rounds_spent(rec: dict) -> int:
     return sum(1 for rd in rec.get("rounds") or [] if isinstance(rd, dict)
                and any(isinstance(ge, dict) and ge.get("charge_draws")
                        and not (ge.get("interrupted") or {}).get("refunded")
+                       and len(ge.get("draws_handed_back") or ())
+                       < len(ge["charge_draws"])
                        for ge in rd.get("groups") or []))
 
 
@@ -116401,12 +116405,15 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     reread = bool(det_epoch and not _epoch_equal(det_epoch, await _workspace_epoch(st)))
 
     async def roll_back_kept_from(kept: list[tuple[int, int, dict]], at: int,
-                                  reason: str, causes: tuple[str, ...]
-                                  ) -> None:
+                                  reason: str, causes: tuple[str, ...],
+                                  guilty: set[tuple[int, int]]) -> None:
         # Kept group `at` goes, and every kept group after it, which was
         # built on its commit (one restore: staging back to its start); what
         # they were handed is open again. A reset that does not land stops
-        # the run (`_roll_back_round`).
+        # the run (`_roll_back_round`). A later group not in `guilty` (the
+        # groups the rollback's own finding names) is taken only for being
+        # built on another's commit: its members' draw is handed back, once
+        # per draw, newest first (DESIGN §8 rule 3, §13; #1423).
         r0, g0, ge0 = kept[at]
         label = f"r{r0}g{g0}"
         await _roll_back_round(
@@ -116428,6 +116435,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     rec, ge_, rnd=r_, gi=g_, pre_sha=ge_["pre_sha"],
                     commit=ge_["post_sha"], reason=ge_["rollback_reason"]):
                 ge_["held_rollback_pass"] = list(ge_["held_fixed_cases"])
+        for r_, g_, ge_ in reversed(kept[at + 1:]):
+            if (r_, g_) not in guilty and ge_.get("charge_draws"):
+                ge_["draws_handed_back"] = _hand_back_draws(
+                    st, ge_["charge_draws"],
+                    f"(delivery re-drive r{r_}g{g_}) was rolled back only "
+                    f"for being built on {label}")
         _redrive_defects_unkept(rec)
 
     async def flip_culprits(ver: dict[int, dict],
@@ -116474,7 +116487,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         for r_, g_, ge_ in kept[at:]:
             if by_group.get((r_, g_)):
                 ge_["flip_regressed"] = by_group[(r_, g_)]
-        await roll_back_kept_from(kept, at, reason, causes)
+        await roll_back_kept_from(kept, at, reason, causes, set(by_group))
         rec.setdefault("flip_rollbacks", []).append({
             "group": label, "pre_sha": first["pre_sha"],
             "items": [c["item_index"] for c, _s in culprits]})
@@ -116589,7 +116602,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                     map(str, ge0["zero_progress_deferred_items"])))
         reason = ("it fixed no failing case it could be measured on, and "
                   + "; and ".join(found))
-        await roll_back_kept_from(kept, at, reason, ("no_progress",))
+        await roll_back_kept_from(kept, at, reason, ("no_progress",),
+                                  {(r_, g_) for r_, g_, _ge in unfixed})
         ge0["zero_progress"] = True
         log(f"  delivery re-drive: r{r0}g{g0} rolled back — {reason}")
         _save()
@@ -116598,7 +116612,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     async def reread_after_unfixed(label: str, also: Iterable[int] = ()
                                    ) -> tuple[dict, list, str]:
         # The tree staging is back on after `roll_back_unfixed`, or
-        # after a flip's rollback found after a round: what the rolled-back
+        # after a flip's rollback: what the rolled-back
         # groups had fixed is open again, so the items open at the start,
         # those driven and `also` (the flipped items) are re-checked there,
         # and the shown sets and the test-ID baseline measured again.
@@ -116618,6 +116632,55 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                       f"redrive-ids-defects-{label}")
         _save()
         return failing, ids, now
+
+    async def read_moved_tree(also: Iterable[int] = ()
+                              ) -> tuple[dict[int, dict], set[int]]:
+        # The one read of a tree kept groups moved, after every round that
+        # moved it and at the pass's end, before another round builds on it
+        # (DESIGN §8 *A kept group that turns a met item's confirmed probe
+        # from passing to failing is rolled back*; #1423): every open item
+        # (`start_items`, `unmet_final`, `also`), every item a failed
+        # ratchet left unverified and every met item (*Every item the tree
+        # that ships reports met passed detection's bar on it*), each with
+        # no finished read of the commit — one already read there takes
+        # that read. Returns the read and `_redrive_met_items` before it,
+        # for `flip_culprits` (*An item already unmet is tried too*; #851).
+        ep = await _whole_change_head(st, staging) or ""
+        _reuse_item_reads(st, ep, range(len(st.data.get("required_items")
+                                            or [])))
+        met_before = _redrive_met_items(st)
+        want = set(_redrive_items_unread(
+            st, [*start_items, *also,
+                 *(u.get("item_index") for u in (st.data.get(
+                     "delivery_gate") or {}).get("unmet_final") or []
+                   if isinstance(u, dict))], ep, det_sha))
+        want |= {int(k) for k in (_ratchet_record(st).get("unverified")
+                                  or {}) if str(k).isdigit()}
+        met = [i for i in _redrive_met_unread(st, ep) if i not in want]
+        if met:
+            log(f"  delivery re-drive: {len(met)} met item(s) not read on "
+                f"{_epoch_text(ep)} since a kept group moved it — judged and "
+                f"falsified there {met}")
+        want |= set(met)
+        ver: dict[int, dict] = {}
+        if want:
+            ver = await _redrive_recheck_items(
+                leerie_dir, st, caps, models, efforts, staging, sorted(want))
+            await _off_loop(_redrive_apply_read, st, ver, ep,
+                            await _shipped_trees_of(st, staging, ep))
+            done_ = {i for i, v in ver.items() if not v.get("crashed")}
+            rr = _ratchet_record(st)
+            left = {k: v for k, v in (rr.get("unverified") or {}).items()
+                    if not (str(k).isdigit() and int(k) in done_)}
+            if left != (rr.get("unverified") or {}):
+                if left:
+                    rr["unverified"] = left
+                else:
+                    rr.pop("unverified", None)
+                st.data["delivery_ratchet"] = rr
+                st.save()
+                _set_ratchet_unverified_gap(st)
+        return ver, met_before
 
     while True:
         # Whether any group drove this pass: the outer re-entry below re-enters
@@ -117186,22 +117249,12 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 break
             now = await _branch_head_sha(str(staging))
             now_ep = await _whole_change_head(st, staging)
-            if (routed_items and now
-                    and not _epoch_equal(now_ep, rechecked_sha)):
-                met_before = _redrive_met_items(st)
-                ver = await _redrive_recheck_items(
-                    leerie_dir, st, caps, models, efforts, staging,
-                    _reuse_item_reads(st, now_ep, sorted(routed_items)))
-                await _off_loop(_redrive_apply_read,
-                                st, ver, now_ep, await _shipped_trees_of(
-                    st, staging, now_ep))
+            if now and not _epoch_equal(now_ep, rechecked_sha):
+                # Read in full before the next round builds on it: a break
+                # found here costs only the round that made it (#1423).
+                ver, met_before = await read_moved_tree(routed_items)
                 rechecked_sha = rec["items_rechecked_sha"] = now_ep
                 _save()
-                # A probe this re-check confirmed that a kept group turned
-                # from passing to failing is that group's regression, met
-                # item or not: it goes now, and the next round is handed
-                # the note, never the regression as fresh evidence (DESIGN
-                # §8 *An item already unmet is tried too*; #851).
                 culprits = await flip_culprits(ver, met_before)
                 if culprits:
                     await roll_back_flips(culprits)
@@ -117236,95 +117289,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             await _run_ci_parity_final(leerie_dir, st, caps)
             await _redrive_refresh_test_id_diff(leerie_dir, st, caps, staging)
             final_tree = await _shipped_trees_of(st, staging, final_ep)
-            # An item already read on `final` takes that read, whatever
-            # commit its row describes now (DESIGN §8 *A finished read of an
-            # item is reused on the commit it was made on*).
-            _reuse_item_reads(st, final_ep,
-                              range(len(st.data.get("required_items") or [])))
-            # Every open item is read on `final`, routed or not; the last
-            # round's re-check read only what its groups drove.
-            unread = _redrive_items_unread(
-                st, [*start_items,
-                     *(u.get("item_index") for u in (st.data.get(
-                         "delivery_gate") or {}).get("unmet_final") or []
-                       if isinstance(u, dict))], final_ep, det_sha)
-            # Every read below is of a tree kept groups moved: what each one
-            # confirms is tried against them, met item or not (DESIGN §8 *An
-            # item already unmet is tried too*; #851).
-            met_before = _redrive_met_items(st)
-            read_final: dict[int, dict] = {}
-            if unread:
-                ver = await _redrive_recheck_items(
-                    leerie_dir, st, caps, models, efforts, staging, unread)
-                await _off_loop(_redrive_apply_read,
-                                st, ver, final_ep, final_tree)
-                read_final.update(ver)
-            # A kept group whose ratchet failed left items unverified: they are
-            # read once more on `final`; a read that crashes again leaves them
-            # unknown and listed (review round 13 claims M1).
-            unv = sorted(int(k) for k in (_ratchet_record(st).get("unverified")
-                                          or {}) if str(k).isdigit())
-            if unv:
-                ver = await _redrive_recheck_items(
-                    leerie_dir, st, caps, models, efforts, staging, unv)
-                done_ = {i: v for i, v in ver.items() if not v.get("crashed")}
-                await _off_loop(_redrive_apply_item_verdicts,
-                                st, done_, final_ep, final_tree)
-                read_final.update(done_)
-                rr = _ratchet_record(st)
-                left = {k: v for k, v in (rr.get("unverified") or {}).items()
-                        if not (str(k).isdigit() and int(k) in done_)}
-                if left:
-                    rr["unverified"] = left
-                else:
-                    rr.pop("unverified", None)
-                st.data["delivery_ratchet"] = rr
-                st.save()
-                _set_ratchet_unverified_gap(st)
-            # Every item `final` reports met has passed detection's bar on it
-            # (DESIGN §8 *Every item the tree that ships reports met passed
-            # detection's bar on it*): a kept group invalidated detection's
-            # falsification of every item it can reach, and its ratchet read
-            # the items no group was sent for with its judge alone.
-            met = _redrive_met_unread(st, final_ep)
-            if met:
-                log(f"  delivery re-drive: {len(met)} met item(s) not read on "
-                    f"{_epoch_text(final_ep)} since a kept group moved it — judged and "
-                    f"falsified there {met}")
-                ver = await _redrive_recheck_items(
-                    leerie_dir, st, caps, models, efforts, staging, met)
-                # A judge that crashed read nothing: unknown and listed, never
-                # met, and the verdict is not re-keyed to `final` (below).
-                await _off_loop(_redrive_apply_read,
-                                st, ver, final_ep, final_tree)
-                read_final.update(ver)
-            # An item whose confirmed probe passed on a kept group's start and
-            # fails on its commit, under B*, was regressed by that group: it is
-            # rolled back, not shipped (DESIGN §8 *A kept group that turns a
-            # met item's confirmed probe from passing to failing is rolled
-            # back*).
+            read_final, met_before = await read_moved_tree()
             culprits = await flip_culprits(read_final, met_before)
             if culprits:
                 await roll_back_flips(culprits)
-                now = await _whole_change_head(st, staging)
-                now_tree = await _shipped_trees_of(st, staging, now)
-                # What the rolled-back groups had fixed is open again, and
-                # each flipped item reads met again only by detection's bar,
-                # on the tree staging is back on.
-                redo = _reuse_item_reads(st, now, sorted(
-                    set(start_items)
-                    | set(rec.get("items_driven") or [])
-                    | {c["item_index"] for c, _s in culprits}))
-                ver2 = await _redrive_recheck_items(
-                    leerie_dir, st, caps, models, efforts, staging, redo)
-                await _off_loop(_redrive_apply_read, st, ver2, now, now_tree)
-                rechecked_sha = rec["items_rechecked_sha"] = now
-                F, _u = await measure(shown, "redrive-flip-rollback")
+                F, ids_before, rechecked_sha = await reread_after_unfixed(
+                    "flip-end", also=[c["item_index"] for c, _s in culprits])
                 H_known = None
-                ids_before = await _redrive_test_ids(
-                    st, caps, staging, "redrive-ids-flip")
                 reread = True
-                _save()
                 continue
             # The diff may have moved even when no item needed a re-check.
             _resettle_test_outcome_rows(st, final_tree)
@@ -120427,6 +120399,22 @@ def _refund_round_charge(st: "State", ident: str | None, *,
         st.data.pop("round_refunds", None)
     _round_refunded(st, rec, back)
     return back
+
+
+def _hand_back_draws(st: "State", cells: list[dict], reason: str
+                     ) -> list[str]:
+    """Hand back the draws `cells` (`[{path, n}]`) of a round that reached
+    its verdict and was then undone for another round's doing (DESIGN §13
+    *A round a crash interrupted hands its charge back, once*; §8 rule 3):
+    its closed record opens again and goes through the one refund path,
+    `_refund_round_charge`, so each draw is handed back once and one a later
+    standing draw moved past stays spent. Returns the draws handed back; the
+    caller saves."""
+    ident = "+".join(sorted(_round_draw_id(c["path"], int(c["n"]))
+                            for c in cells))
+    st.data.setdefault("round_charges", {})[ident] = {
+        "cells": [dict(c) for c in cells]}
+    return _refund_round_charge(st, ident, reason=reason)
 
 
 def _log_refund_once(st: "State", line: str) -> None:

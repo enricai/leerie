@@ -20583,7 +20583,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    the failure (#1212); and one whose commit was rolled back, since the tree
    it was asked about is back. Any other group's round is spent, also one
    that changed nothing: handing that draw back let the next round ask
-   again. A group with no note left open is skipped and draws no round (rule
+   again. A group rolled back only for being built on another group's
+   commit hands its draw back too (*A break costs only the round that made
+   it*, #1423). A group with no note left open is skipped and draws no round (rule
    8), and a round is not opened for an item, a check or a defect whose
    turns are taken.
 
@@ -22355,8 +22357,9 @@ that item has a finished read on (`delivery_item_reads`, detection's and
 the re-checks' alike, *A finished read of an item is reused on the commit
 it was made on*; else its row's own `redrive_recheck.sha`, or for an item
 no read was kept of, detection's `final_sha`), never from the commit the last
-re-check ran on: the re-check after a round reads only the items that
-round's groups drove, so its commit says nothing of the others. Before
+re-check ran on: a read covers only the items with no finished read of its
+commit, and a read that crashed reads nothing, so its commit says nothing
+of an item it did not read. Before
 this the end of the re-drive skipped its read of the items open at its
 start whenever the last round's re-check had run on the commit it ended
 on, and the re-key below then stamped their verdicts with that commit.
@@ -22714,10 +22717,12 @@ tell which items those are from what it holds. The ratchet judge's
 `evidence_files` are the files its own verdict cited. They sample an item's
 reach, chosen by the judge whose verdict is in question, and a sweep item
 reaches every file that renders a string. A diff names the files that
-moved, not the items that read them. So the rule takes them all. When the
-re-drive pass ends on a commit other than the one this pass started on, or
-the verdict it holds is not of that commit, it collects every item that
-meets three conditions (`_redrive_met_unread`):
+moved, not the items that read them. So the rule takes them all. The read
+of a tree kept groups moved — after every round that moved it, and at the
+end of a pass that ends on a commit other than the one it started on or
+holds a verdict of another commit (*A break costs only the round that made
+it*) — collects every item that meets three conditions
+(`_redrive_met_unread`):
 
 - its row reads met, or every part of it other than its test outcome does;
 - the falsifier is asked about it (`_falsifier_item`: never `external`,
@@ -22738,8 +22743,9 @@ leaves it unverified
 (`unknown`, listed for a human, the verdict not re-keyed to that commit),
 never met.
 
-The rule runs once, on the tree that ships, and not after every kept
-group. A confirm on one tree is detection's verdict, not a reason to roll
+The rule runs once per round that moved the tree, not after every kept
+group, and the end of the pass reads again only what no round's read
+covered. A confirm on one tree is detection's verdict, not a reason to roll
 back: the ratchet's rollback rule was benched with its judge alone (N5),
 and the falsifier's measured false unmet is 8.1% per item. A confirm that
 one kept group demonstrably wrote is a different measurement, and it does
@@ -22749,10 +22755,12 @@ re-drive, 10 kept at least one group and ended on a moved commit (12 kept
 groups in all). Those 10 runs hold 23 met items that this rule reads,
 2.3 per run. A met item's falsification at detection took 2.98 samples on
 average (107 recorded rows), and 136 of those 319 samples were re-asked.
-That is about 4.3 falsifier calls per item, or about 10 per affected run.
-The 563 recorded falsifier calls had a median latency of 57 s and a mean of
-107 s. Each affected run also pays one cited judge pass over those items.
-A re-drive that keeps nothing pays nothing.
+That is about 4.3 falsifier calls per item, or about 10 per affected run
+when one read ran per pass; one read per kept round multiplies that by the
+rounds that moved the tree (one to three in the recorded re-drives). The
+563 recorded falsifier calls had a median latency of 57 s and a mean of
+107 s. Each such read also pays one cited judge pass over those items. A
+re-drive that keeps nothing pays nothing.
 
 **A kept group that turns a met item's confirmed probe from passing to
 failing is rolled back.** *Built 2026-11-10 (lane FL, barnacle 22a30525).*
@@ -22795,12 +22803,13 @@ through URL normalisation); 2dcb4cce item 8 across held-out repair round 1
 (a bare `aria-expanded` combobox made a trigger, which broke a layered
 widget of the item's own shape). Each flip names one group.
 
-**The rule.** Every read the re-drive makes of a tree its kept groups
-moved tries what it confirms: the re-check after each round of the items
-that round's groups drove, and, at the end of the pass, the reads of the
-open items, of the items a failed ratchet left unverified and of the met
-items (*Every item the tree that ships reports met passed detection's bar
-on it*). Each item one of those reads holds unmet with a confirmed sample,
+**The rule.** The re-drive reads a tree its kept groups moved one way,
+after every round that moved it and again at the end of the pass, before
+any round builds on it (*A break costs only the round that made it*,
+below): the open items, the items a failed ratchet left unverified and the
+met items (*Every item the tree that ships reports met passed detection's
+bar on it*), each one with no finished read of that commit. Every such read
+tries what it confirms. Each item it holds unmet with a confirmed sample,
 met before it or already unmet, is tried against every kept group in the
 order they landed (`_redrive_flip_culprit`), less any whose per-repair watch
 already measured that item (*An item's confirmed probe that a kept repair
@@ -22843,6 +22852,48 @@ item it was driving unmet, as it was before the re-drive. A flip found at
 the end of the pass runs the end of the pass again, even on the start
 commit, since its verdicts described a tree that no longer ships; one found
 after a round goes straight to the next round.
+
+**A break costs only the round that made it.** *Issue #1423.* The rule the
+final conformer already keeps (§8 *A final-conformer round that turns a
+passing held-out case failing is rolled back*: "Checked in the round, a
+break costs only the round that made it"),
+applied to every check that can roll a kept re-drive round back. Measured
+(one repository, leerie 0.113.410): round 1's group regressed a met item;
+the read after it was of the items it drove, so round 2's group was kept on
+its commit (about 42 minutes of worker time, a 1,458 s scoped test run, its
+re-check, held-out sets and review). Only the end-of-pass read of the met
+items, begun 71 minutes after round 1 ended, found the flip, and round 1
+was rolled back 82 minutes after it ended; round 1 went
+and took round 2 with it, whose own commit flipped nothing. Its two draws
+stayed spent, so the round that would have been handed the two items'
+latest evidence was skipped for budget with 88% of the re-drive time budget
+unused, and the run ended unconverged. Two rules close it:
+
+1. *The decisive read runs before the next build.* The read after a round
+   is the end-of-pass read: every item, not only those the round drove. A
+   met item's fresh falsification is the one read that finds a met item's
+   flip, so a read that skips it lets a round build on a break. Reads are
+   kept per commit (*A finished read of an item is reused on the commit it
+   was made on*), so the end of the pass reads again only what no round's
+   read covered; the cost is one read of the met items per kept round
+   before the last (about 11 minutes in the run above).
+2. *A round taken only for another's break hands its draw back.* A rollback
+   still takes every kept group after its culprit, built on its commit: a
+   read that crashed, a flip one round's falsifier samples missed and the
+   next round's caught, a zero-progress judgment a crash deferred. Each
+   later group the rollback's own finding does not name (not a flip's
+   culprit, not a group the judgment found fixed nothing) regressed
+   nothing; its members' draw is handed back, once per draw, through the
+   one refund path (§13 *A round a crash interrupted hands its charge back,
+   once*), newest first, and the round ceiling no longer counts it. The
+   culprit's draw stays spent. A draw a later standing draw moved past stays
+   spent too, as §13 says.
+
+Within a round the groups build on one another and the read runs once,
+after the round: a group taken for an earlier group's break of the same
+round loses its worker time but not its draw. Reading after every group
+would multiply the falsifier's reads by the groups in a round (two to four
+in the recorded runs).
 
 **An item already unmet is tried too.** *Issue #851.* Measured (a
 TypeScript target repository, leerie 0.113.129 → 0.113.138, 2026-12-08):
@@ -38584,6 +38635,12 @@ the same round counts it as spent.**
   back — so a round cut off by an exception the run survives is handed back
   the same way. No loop refunds on its own, and a loop that draws through
   the mechanism cannot lack a refund.
+- **A round undone for another round's doing is handed back the same
+  way.** A delivery re-drive group that reached its verdict and was then
+  rolled back only for being built on another group's commit reached a
+  verdict on a tree that no longer ships, through nothing it did (§8 *A
+  break costs only the round that made it*): its closed record opens again
+  and goes through the same refund, under the same once per draw (#1423).
 - **A round's identity is the count it draws.** The redo of a round handed
   back draws the same count from the same counter again — the same round,
   whatever ordinal its loop gives the redo. A second interruption finds
