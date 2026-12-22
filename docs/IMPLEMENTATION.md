@@ -9795,7 +9795,7 @@ The verdict ledger reads `reading_split` through `_row_reading_split`, `_verdict
 | `_final_conformer_prompt(st, leerie_dir, working_branch, rules_paths_str, pre, unmet_required_items, contract_unmet, blt_feedback, defect_feedback, keep_pr_ids=None, extra_findings=None, tree_sha=None, ci_unmet=None, base_form=None, unmet_read_on=None) -> list[str]` | One final-conformer round's user prompt, as lines: the framing, `RULES_FILES`, `DIFF_BASE`, the unmet-items section when items or a contract are given (`_format_unmet_required_items_section(unmet_required_items, contract_unmet, read_on=unmet_read_on)`), `_format_pr_review_section(st, keep_pr_ids, extra_findings)`, `_append_conformer_context_sections(pre, tree_sha=tree_sha)` (its `BLT_RESULTS:` tests cases typed by the failing-test-ID diff of `tree_sha`, see *`BLT_RESULTS:` tests cases*; its BASELINE section rendered from `_baseline_for(st, pre["tests"])`, so a scoped replacement's base side is the one the round's checks read), then the two feedback notes, then `_format_ci_unmet_feedback(ci_unmet)` when `ci_unmet` names a red merge check, then `_format_base_form_feedback(base_form)` when `base_form` holds a `base_form_case` note. `_run_final_conformance` calls `_measure_base_files` over `_base_files_to_measure(st, pre["tests"])` before the prompt, and sets `baseline` to `_baseline_for(st, pre["tests"])` (and `clean_baseline` to it, or to `_baseline_with_red_tests` of it when the previous round's diff had already found nothing new). Built here for `_run_final_conformance`'s rounds (`keep_pr_ids` the `pr-*` ids of that round's `_set_aside_findings`, computed per round on the commit the round starts from, `before_sha`, reading staging's own repository by `_tree_blob` — a round's commit reaches the run repository only by `_bring_commit` — so a finding an earlier round removed the code of is not shown again) and `_redecide_final_defects` (`keep_pr_ids` the findings on a still-unmet item, `extra_findings` the shipped tree's review's new findings, the standing defects as `defect_feedback`). |
 | `_format_base_form_feedback(notes) -> str` | The final conformer's note of the existing tests failing in their base form on the tree its round starts from (DESIGN §9 *An existing test's base-form verdict reaches the final conformer*; #1078): a header (`EXISTING TESTS FAILING IN THEIR BASE FORM ON THIS TREE: …`, what it means, fix in production code, each listed test file only put back exactly as the original, the check runs the original), then per `base_form_case` note (`_redrive_base_form_notes`) `- <file> — original: `git show <base>:<file>``, then each case `    <case>: <message, whitespace-collapsed>` (at most `_REDRIVE_CASES_MAX` cases per file). |
 | `_final_base_form_notes(leerie_dir, st, caps, models, efforts, staging) -> list[dict]` | `_check_existing_behaviour(...)`, then `_redrive_base_form_notes(st, staging)`: the base-form cases handed to a final-conformer round, of the tree it reads. |
-| `_format_ci_unmet_feedback(unmet) -> str` | The final conformer's note of the merge checks red on the tree its round starts from (DESIGN §9 *A merge check's verdict reaches the final conformer*): a header, then per `ci_parity.final.unmet` entry the check id, its `why` (`red` / `new_diagnostics` / `coverage_ratchet`), its command (`shlex.join(argv)`) and `cwd`, then its `diagnostics` (each `file<TAB>message`; the first `_CI_DIAG_LIMIT`, then `... and <n> more: run the command to see every one` when it has more — the record keeps every one) or its fired coverage `thresholds`. |
+| `_format_ci_unmet_feedback(unmet) -> str` | The final conformer's note of the merge checks red on the tree its round starts from (DESIGN §9 *A merge check's verdict reaches the final conformer*): a header, then per `ci_parity.final.unmet` entry the check id, its `why` (`red` / `new_diagnostics` / `coverage_ratchet`), its command (`shlex.join(argv)`) and `cwd`, then its `diagnostics` (each `file<TAB>message`; the first `_CI_DIAG_LIMIT`, then `... and <n> more, in: <file> (<count>), …` over the rest's files (`_ci_file_counts`) when it has more — the record keeps every one) or its fired coverage `thresholds`. The header says each is red because of this run's changes, that what follows is what it reports there and not at the base, and that leerie runs each whole check itself, so the worker runs it on the files named, as operands. A `red` entry's rows are `_ci_red_rows(entry)`. |
 | `_final_defects_record(st) -> (record, tree) \| None` | The latest finished judgment of the solution defects (DESIGN §9 *Where it runs, and what it starts from*, *A finished judgment of a tree is kept with that tree*; #856), read by V11, by `_run_delivery_redrive`'s `open_defects()`, by `_redecide_final_defects`' standing set and by `_final_conformance_payload` (the PR's conformance notes). Of the finished re-decisions (no `error`) — `conformance._shipped`, then `conformance._shipped_earlier`'s values newest first — less every one whose `sha` the run branch no longer holds (`_judged_commit_left`: its `sha` is a commit of the run's own repository that is neither `_shipping_commit(st)` nor an ancestor of it — a re-drive group judged in its round or kept, then rolled back; DESIGN §9 *A judgment of a commit the run branch no longer holds judges nothing that ships*, #1121), the one whose `tree` is `_shipping_tree(st)`, else the first (the latest), with its `tree`, whatever tree it is of; else `conformance._final` with its `tree_sha`; else None. A crashed `_shipped` is never it. When `_shipping_commit(st)` is "" no record is left out. |
 | `_judged_commit_left(st, sha, shipping) -> bool` | Whether a judgment stamped on commit `sha` describes a commit the run branch no longer holds: `shipping` (the run branch's head) and `sha` both non-empty, `sha != shipping`, `sha` a commit of `_run_repo(st)` (`git cat-file -e <sha>^{commit}`) and `git merge-base --is-ancestor <sha> <shipping>` exits 1. False otherwise, so a record whose commit git cannot read is never left out on a guess. Read by `_final_defects_record` (#1121). |
 | `_keep_displaced_judgment(holder, slot, kept, tree)` | Before `holder[slot]` is replaced — by a judgment of another tree, or by the re-decision of the same tree made again because a standing defect was handed since: when it is a dict without `error` and `tree` (its tree) is non-empty, moves it to `holder[kept][_epoch_key(tree)]`, re-inserted last so `kept` is ordered oldest to newest. A crashed one is dropped. Used for `st.data["pr_review_shipped"]` (`kept` `pr_review_shipped_earlier`) and `conformance["_shipped"]` (`kept` `_shipped_earlier`) (DESIGN §9 *A finished judgment of a tree is kept with that tree*; #856). |
@@ -16045,7 +16045,9 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   `gate_diagnostics`: `_ci_diagnostic_keys` of its run's log, in the tree,
   under the check's `cwd`, and `gate_partial` when that reading is not
   whole), a diagnostic ratchet's
-  `{strict_rc, diagnostics}` (with `partial`, `_ci_reading_partial` of
+  `{strict_rc, diagnostics, strict_log, where}` (`strict_log` its log's
+  path, `where` the tree it ran in, which a red gate's hand-off reads; with
+  `partial`, `_ci_reading_partial` of
   that run with the record's `omitted`, when it is not whole) —
   `{strict_rc, strict_unmeasured}`, no
   `diagnostics`, when `_ci_run_unmeasured` of its strict run is not None —
@@ -16142,9 +16144,14 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   final pass measures `run_recs` in `ci-final`; when nothing must run, no
   worktree is made and nothing runs. `final.read` is `{id: by}` over the
   checks read, `{}` when none. A gate that B\* confirms red goes to `unmet` as `{id, kind,
-  why: "red", argv, cwd, rc, diagnostics}`, `diagnostics` the sorted keys
-  of its final run's `gate_diagnostics`, every one (DESIGN
-  §9 *The repository's own merge checks run too*, step 5). A diagnostic
+  why: "red", argv, cwd, rc, read_by, lines, located, diagnostics,
+  base_diagnostics, since, changed}`: `_ci_red_handoff(rec, <its raw
+  result>, rec["base"], tree=wt, ref_log=<the verdict's base_logs[id]>,
+  ref_tree=<the verdict's base_tree>)`, `since` `_ci_red_since(<the
+  previous final record>, id, base_sha)` and `changed` the first
+  `WHOLE_AXIS_SELECTION_MAX` of `_ci_touched(staging, since, sha)` (DESIGN
+  §8 *The lines a check's fixer is handed are the commit's own*; §9 *The
+  repository's own merge checks run too*, step 5). A diagnostic
   ratchet's final reading that is not whole (`partial`) proves presence,
   never absence: its new keys, when any, are `unmet` as for a whole one;
   none → `final.unmeasured` `{id, why: <the partial reason>}`, never a
@@ -16417,8 +16424,8 @@ shape).
 `_ci_parity_unmet(st)` returns `ci_parity.final.unmet` — the record
 `_decide_outcome` reads and a delivery re-drive consumes; and
 `_prior_delivery_residual` hands it to the next same-task run's planners as
-`ci_unmet` (`{id, why, argv, cwd, diagnostics[≤5], thresholds[≤5]}`, at most
-5).
+`ci_unmet` (`{id, why, argv, cwd, diagnostics[≤5], thresholds[≤5]}`, and on
+`red` its hand-off's `lines[≤5]` and `located`, at most 5).
 
 ### A kept round's merge checks — `_ci_round_regressions`
 
@@ -16443,9 +16450,13 @@ checks, their confirm and `_ci_new_lines`, which reads files there; none →
 kept (`_ci_remember(…, "repair <label>", <its prepare wall>)`); the gates not `passed` (every one ran) go to
 `_ci_confirm_red(st, caps, pre_sha, wt, <those>, durations=…,
 label="<label>-confirm")`, and each `new` id is broke `{id, kind, why:
-"red", argv: _ci_gate_argv, cwd, rc, lines, located}` (`lines, located =
-_ci_new_lines(<its post log text>, <the verdict's base_logs[id] text>,
-tree=wt, base_tree=Path(verdict.base_tree), cwd)`); `pre_existing`,
+"red", argv: _ci_gate_argv, cwd, rc, **_ci_red_handoff(rec, <its raw
+result>, <the start's raw result of it>, tree=wt, ref_log=<the verdict's
+base_logs[id]>, ref_tree=<the verdict's base_tree>), since: pre_sha,
+changed}` (`changed` the first `WHOLE_AXIS_SELECTION_MAX` of
+`_ci_touched(staging, pre_sha, post_sha)`; the start's ratchet readings,
+below, are taken before the confirm, so the hand-off reads them);
+`pre_existing`,
 `resource_affected`, `no_verdict`, `budget_short_unsettled` and `b_star`
 are recorded as B\* split them, none a rollback. Ratchets read the start's
 raw values from `_ci_remembered(st, await _ci_tree(st, pre_sha), <ratchets>)`, else measure
@@ -16466,7 +16477,8 @@ fixer is handed are the commit's own*): each side's log lines
 (`_ci_log_lines(text, tree)`: `_CI_ANSI_RE` stripped, right-stripped, blank
 lines and the `=== ci ` header dropped, `<tree>/` — as given and resolved —
 removed) compared as multisets by `_ci_line_key` (whitespace flattened,
-every digit run masked `#`): a commit line is dropped while the base side
+every digit run masked `#`, every run of one repeated non-word,
+non-space character (`_CI_RULE_RUN_RE`) cut to three): a commit line is dropped while the base side
 still holds an unmatched line of its key. The rest is ordered: lines
 `_ci_line_locates(line, tree, cwd, seen)` — some whitespace token, stripped
 of leading quotes and brackets, whose prefix up to `:`, `(`, `)`, `[`, `]`,
@@ -16478,7 +16490,32 @@ then lines matching `_CI_ERROR_LINE_RE` (`\berror\b`, any case), then the
 rest, each in log order; up to `_CI_ERROR_LINES = 5`, each cut at
 `_CI_ERROR_LINE_MAX = 300`. `located` is whether any kept line locates.
 For a diagnostic ratchet `lines` is the new keys, for coverage a line per
-threshold; neither carries `located`. Returns `{pre_sha,
+threshold; neither carries `located`.
+
+`_ci_red_handoff(r, got, ref, *, tree, ref_log, ref_tree) -> {read_by,
+lines, located, diagnostics, base_diagnostics}` (DESIGN §8 *The lines a
+check's fixer is handed are the commit's own*): `read_by` `"strict"` when
+`r` is a diagnostic ratchet and `got` and `ref` both carry a `strict_log`,
+neither is `partial`, and `ref.diagnostics` is a dict — the two strict
+logs are compared (`ref.where` the base side's tree) and the keys are
+`got.diagnostics` against `ref.diagnostics`; else `"gate"`: `got`'s gate
+log against `ref_log` in `ref_tree`, keys `got.gate_diagnostics` against
+`_ci_diagnostic_keys(<ref_log text>, ref_tree, cwd)` (`{}` without a
+tree), and when `_ci_omitted_line(<got's log text>, r.omitted)` finds the
+tool's own omission line, `lines` `[]`, `located` False and `diagnostics`
+`[]`. Otherwise `lines, located = _ci_new_lines(...)` of the two texts and
+`diagnostics = _ci_keys_above(keys, base_keys)` — the keys counted more
+often than the reference's, sorted; `base_diagnostics` the reference's
+keys. `_ci_red_since(prior, cid, base_sha) -> str`: the previous final
+record's `since` for `cid` when its `unmet` has one, else its `sha` when
+its `results[cid].rc` is 0, else `base_sha`. `_ci_red_rows(b) -> list[str]`
+renders a red gate's hand-off for every note: `b.lines`, then, when
+`b.located` is False, one statement — it passed (at `since`, 12 chars) and
+fails here, what it prints names no file its run there did not (a tool may
+cap what it prints), the files changed since (`changed`), and to run the
+check on those files, named as operands.
+
+Returns `{pre_sha,
 post_sha, checks[], read, broke[], pre_existing[], resource_affected[],
 no_verdict[], budget_short_unsettled[], b_star?, unmeasured?,
 ratchets_unmeasured?}`. `_ci_broke_text(broke)` is each id with its first
@@ -16604,17 +16641,15 @@ and measure again only when HEAD moved. A measurement that raises returns
   start (12 chars) and `{checks}` the rows `_merge_check_reask_note(mc)`
   renders, one per `mc.broke` entry: ``  - `<id>` (<why>): run `<shlex.join
   (argv)>` in `<cwd or .>` `` (the `: run …` part only when `argv` is a
-  non-empty list), then each of its `lines` indented six spaces, then,
-  when its `located` is False, `MERGE_CHECK_UNLOCATED`, indented six
-  spaces: the check exits non-zero only on that commit, and what it
-  printed there names no file its run on the commit before it did not (a
-  tool may cap what it prints); run the command and find what fails —
-  worded for any reader, since a later group's note carries it too. It says
+  non-empty list), then each row of `_ci_red_rows(b)` indented six
+  spaces — worded for any reader, since a later group's note carries it
+  too. It says
   the lines are printed on the worker's commit and not on the start and the round is rolled back
   when its final commit leaves any red; fix them inside the change and
   commit; never disable, skip or weaken a check, its rules or its
-  configuration; keep the rest of the change; run each command and confirm
-  it passes.
+  configuration; keep the rest of the change; leerie runs each whole check
+  itself, so run it on the files it names or the change touched, named as
+  operands, to confirm.
 - `_merge_checks_of(mc, pre_sha, post_sha) -> dict | None` — `mc` when it
   is a dict whose `pre_sha`/`post_sha` are those (both non-empty), else
   None.
@@ -17636,8 +17671,7 @@ nor void.
   detail}` — the detail says an earlier attempt turned it red, confirmed
   against the tree before it, and was reverted, "Keep it passing.", then
   "What it printed on that commit and not on the tree before it:" and
-  `b.lines`, one per line, then `MERGE_CHECK_UNLOCATED` when `b.located` is
-  False.
+  `_ci_red_rows(b)`, one per line.
 
 ### Delivery re-drive — `_run_delivery_redrive`
 
@@ -18558,8 +18592,10 @@ and saved as it finishes:
   close is handed once, then settled*, #958): over the notes not cleared,
   `_redrive_checks_read(st, caps, notes, head_tree, touched) -> dict[str,
   dict]` gives each note's `{green, diagnostics}` from the same kept
-  measurement (`diagnostics`: every key of a red gate's
-  `gate_diagnostics`, or every `_ci_new_diagnostics` key of a diagnostic
+  measurement (`diagnostics`: a red gate's keys of the note's `read_by` —
+  the strict form's `diagnostics` when `"strict"`, else `gate_diagnostics`
+  — counted more often than the note's `base_diagnostics`
+  (`_ci_keys_above`), or every `_ci_new_diagnostics` key of a diagnostic
   ratchet, sorted; else []; a reading that is not whole — a ratchet's
   `partial`, a gate's `gate_partial` — reads as a strict run with no
   measurement: not green, `diagnostics` [], so it is never settled, DESIGN
@@ -18877,7 +18913,10 @@ and saved as it finishes:
   held-back control paragraph's `git diff`) opens `DELIVERY
   RE-DRIVE (round <rnd>).` — the round's ordinal,
   its `ci_check` entries `{kind, check, why, command, diagnostics}` with the
-  first `_CI_DIAG_LIMIT` of the note's diagnostics, and, when it has more,
+  first `_CI_DIAG_LIMIT` of the note's diagnostics, a `red` one's
+  `reports_here_not_at_base` (`_ci_red_rows` of the note, which
+  `open_checks` gives a red check's `read_by`, `lines`, `located`,
+  `since`, `changed` and `base_diagnostics`), and, when it has more,
   `diagnostics_total` and `all_diagnostics_file`, the note's
   `diagnostics_file`: run off the loop by the group loop before the note,
   `_redrive_ci_diag_files(notes, run_dir, notes_dir) -> {note key: path}`
@@ -23536,7 +23575,7 @@ command line overrides it.
 | `acceptance_dispute` | dict | `{failing_sets, total_sets, cases[], accepted?, unacted?, redispute?}` written when held-out sets fail on HEAD — as a new dispute when the previous completed same-task run had NOT already disputed, and again with `accepted: true` when it had (the carry-forward); `_prior_acceptance_dispute` reads it from that sibling on the next run, which then accepts no work instead of disputing again. `unacted: true` is set by `_mark_dispute_unacted` when the disputing run still ended as no work by another exit (empty plans, or the satisfied-probe sweep emptying the plan); `_prior_acceptance_dispute` does not count such a dispute unless it also carries `redispute: true` — written when the dispute was raised because the previous run's dispute was unacted (`_prior_acceptance_dispute_record`), so a second unacted dispute counts and the wrong-tests loop stays bounded at two extra runs (DESIGN §8 *A dispute counts only once it is acted on*). |
 | `declared_unrun_warnings` | dict | per-sid list of `DECLARED_CMD_UNRUN` issues on an `empty_handoff`-rescued subtask that settled `complete` without running them. No longer written — such a rescue is now settled by execution or re-driven (DESIGN §8 *Settled by execution*) — but still read by `phase_finalize`, so a run recorded before the change keeps surfacing it. |
 | `settled_by_execution` | dict[str, dict] | per-sid record of `_settle_by_execution` (DESIGN §8 *Settled by execution*): `{verdict, why, commands: [{argv, rc, attempts, passed, resource_affected, environment_limit, tail, read_from?, unmeasured?}], dirty, removed_untracked?, forbidden?}` (`read_from`: the `by` of the commit's kept result read in place of a run, DESIGN §8 *A command's result on a commit is one record, whoever ran it*) (`forbidden[{argv, forbidden}]` only when a verify argv runs a command the task forbids — then nothing ran), (`unmeasured`: `{reason: "timed_out", budget_sec}` on a command whose run hit its budget, or was served from `blt_timeouts`; the verdict is then `unmeasured`, DESIGN §8 *A verify command that hits its time budget is no verdict*) written on every execution whatever the verdict; `no_op: true` when `_settle_nothing_to_change` ran it for a no-op claim (the one-re-drive rule). |
-| `ci_parity` | dict \| absent | CI parity (DESIGN §9 *The repository's own merge checks run too*), written by `_discover_ci_checks`, `_capture_ci_parity_baseline` and `_run_ci_parity_final`: `{discovery?, baseline_progress?, axis_env{axis: {name: value}}, baseline_done, config_files[], excluded_by_worker[], skipped?, base_sha, prepare_sec?, checks[], final?}` (`prepare_sec`: the baseline's `_ci_prepare` wall) (`discovery` only between discovery and the finished baseline, which then adds its keys to what the dict holds, in one assignment, `_ci_baseline_finish`: the waves it runs beside read discovery's record whole and keep what they measured). Each check `{id, kind, argv, command?, shell?, cwd, env, runner_inputs?, other_job_inputs?, toolchain?[{tool, version, source, file, quote, url, label_url, label_quote, exact?}], toolchain_refused?[{tool, why}], toolchain_state?{tool: {state: installed \| fallback, exact?, bin?[], why?}}, toolchain_path?[], prerequisites, trigger, requires, strict_argv, strict_command?, source, coverage, selected, reason?, problems?, duplicate_of?, strict_from?, forbidden?, strict_forbidden?, strict_problems?, gate?: plain \| strict, ratchet?: diagnostic \| coverage, omitted?, base?{rc, dirty, strict_rc?, strict_unmeasured?, strict_first?{argv, rc, why}, strict_respell_problems?[], reading_first?{argv, rc, why, omitted_line, proposals[{argv, why}]}, diagnostics?{"file\ttext": count}, coverage?{"glob\|metric": pct}, wall_sec}}`; `reason` one of `left_to_test_axis`, `not_merge_gating`, `external_resource`, `other_job_inputs` (with `other_job_inputs`, the typed `[{job, what}]`), `needs_ci_runner`, `db_reset`, `forbidden_by_task` (with `forbidden`, the entry the argv hits), `provenance` (with `problems`), `duplicate` (with `duplicate_of`, the id of the selected check that runs the same thing — `_ci_run_key`), `writes_tracked_files`, `unmeasured_at_baseline`, `red_at_baseline`, `coverage_unmeasured`; `strict_forbidden` is the entry a selected check's `strict_argv` hit, and `strict_problems` the `_ci_strict_problems` of one that failed provenance (that `strict_argv` then `null`; the check stays selected). `final` `{sha, results{id: {...}}, unmet[{id, kind, why: red \| new_diagnostics \| coverage_ratchet, argv, cwd, rc?, diagnostics?, thresholds?}], resource_affected[], pre_existing[], no_verdict[], unmeasured[{id, why}] (`why` a `_ci_run_unmeasured` reason, or a `_ci_reading_partial` one for a reading that is not whole and locates no new key), budget_short_unsettled[], sized_out?[], budget_sec?, b_star?, skipped?, read{id: by}}` (`diagnostics`: on `red`, its final run's `gate_diagnostics` keys; on `new_diagnostics`, the new keys — every one) (`omitted`: the check's `_ci_omitted_pattern_from` pattern, set at the baseline from `ci_reading`'s quote, `""` when none) (`budget_sec`: the `confirm_budget_sec` the final confirm ran with, when it left a check `budget_short_unsettled`, which `_unmeasured_on_shipping_tree` then lists) (`read`: each check read from the commit's kept measurement, and the `by` that measured it). `measured` `{<tree sha>: {label, results{key: raw}, prepare_sec?}}` — `_ci_measure`'s raw results per commit's tree (each with `wall_sec` and `by`, its writer's label), `prepare_sec` its tree's `_ci_prepare` wall, the last `_CI_MEASURED_KEEP`, written (merged per check) by `_ci_remember` from the final pass, `_ci_round_regressions`, `_passing_command_run` (`by: "item-commands"`) and `_settle_by_execution` (`by: "settle-exec <sid>"`): `results` is keyed by `_ci_result_id` (a check's id for its plain argv, `<id>:<digest>` for its strict one), and also by `command:<digest>` (`_command_record_id`) for a command no check runs (DESIGN §8 *A command's result on a commit is one record, whoever ran it*). `baseline_done` is the baseline's resume sentinel; `baseline_progress` `{base_sha, prepare_sec?, checks{id: <a check's final record>}, browser_suite?}` sits beside `discovery` until the baseline finishes: what a baseline a stop cut short finished at the run's cut, kept by the resume (`_ci_baseline_progress_keep`); `final.sha` equal to the staging HEAD is the final half's. `browser_suite` (present only when `_browser_suite_candidate` found one, DESIGN §8 *A repository's browser suite is a channel the run provisions*): `{check_id, argv, runner, template, env[{name, value}], prerequisites[], requires[], source, viable, base{rc, timed_out, passed, failed, skipped, load_error, why?} | {why}}`, written by `_establish_browser_suite` before `ci_parity` is saved; `_browser_suite(st)` returns it only when `viable`. |
+| `ci_parity` | dict \| absent | CI parity (DESIGN §9 *The repository's own merge checks run too*), written by `_discover_ci_checks`, `_capture_ci_parity_baseline` and `_run_ci_parity_final`: `{discovery?, baseline_progress?, axis_env{axis: {name: value}}, baseline_done, config_files[], excluded_by_worker[], skipped?, base_sha, prepare_sec?, checks[], final?}` (`prepare_sec`: the baseline's `_ci_prepare` wall) (`discovery` only between discovery and the finished baseline, which then adds its keys to what the dict holds, in one assignment, `_ci_baseline_finish`: the waves it runs beside read discovery's record whole and keep what they measured). Each check `{id, kind, argv, command?, shell?, cwd, env, runner_inputs?, other_job_inputs?, toolchain?[{tool, version, source, file, quote, url, label_url, label_quote, exact?}], toolchain_refused?[{tool, why}], toolchain_state?{tool: {state: installed \| fallback, exact?, bin?[], why?}}, toolchain_path?[], prerequisites, trigger, requires, strict_argv, strict_command?, source, coverage, selected, reason?, problems?, duplicate_of?, strict_from?, forbidden?, strict_forbidden?, strict_problems?, gate?: plain \| strict, ratchet?: diagnostic \| coverage, omitted?, base?{rc, dirty, strict_rc?, strict_unmeasured?, strict_first?{argv, rc, why}, strict_respell_problems?[], reading_first?{argv, rc, why, omitted_line, proposals[{argv, why}]}, diagnostics?{"file\ttext": count}, strict_log?, where?, coverage?{"glob\|metric": pct}, wall_sec}}`; `reason` one of `left_to_test_axis`, `not_merge_gating`, `external_resource`, `other_job_inputs` (with `other_job_inputs`, the typed `[{job, what}]`), `needs_ci_runner`, `db_reset`, `forbidden_by_task` (with `forbidden`, the entry the argv hits), `provenance` (with `problems`), `duplicate` (with `duplicate_of`, the id of the selected check that runs the same thing — `_ci_run_key`), `writes_tracked_files`, `unmeasured_at_baseline`, `red_at_baseline`, `coverage_unmeasured`; `strict_forbidden` is the entry a selected check's `strict_argv` hit, and `strict_problems` the `_ci_strict_problems` of one that failed provenance (that `strict_argv` then `null`; the check stays selected). `final` `{sha, results{id: {...}}, unmet[{id, kind, why: red \| new_diagnostics \| coverage_ratchet, argv, cwd, rc?, read_by?, lines?, located?, diagnostics?, base_diagnostics?, since?, changed?, thresholds?}], resource_affected[], pre_existing[], no_verdict[], unmeasured[{id, why}] (`why` a `_ci_run_unmeasured` reason, or a `_ci_reading_partial` one for a reading that is not whole and locates no new key), budget_short_unsettled[], sized_out?[], budget_sec?, b_star?, skipped?, read{id: by}}` (on `red`, `_ci_red_handoff`'s record with `since` and `changed`: `diagnostics` the keys its whole reading counts more often than the base's; on `new_diagnostics`, the new keys — every one) (`omitted`: the check's `_ci_omitted_pattern_from` pattern, set at the baseline from `ci_reading`'s quote, `""` when none) (`budget_sec`: the `confirm_budget_sec` the final confirm ran with, when it left a check `budget_short_unsettled`, which `_unmeasured_on_shipping_tree` then lists) (`read`: each check read from the commit's kept measurement, and the `by` that measured it). `measured` `{<tree sha>: {label, results{key: raw}, prepare_sec?}}` — `_ci_measure`'s raw results per commit's tree (each with `wall_sec` and `by`, its writer's label), `prepare_sec` its tree's `_ci_prepare` wall, the last `_CI_MEASURED_KEEP`, written (merged per check) by `_ci_remember` from the final pass, `_ci_round_regressions`, `_passing_command_run` (`by: "item-commands"`) and `_settle_by_execution` (`by: "settle-exec <sid>"`): `results` is keyed by `_ci_result_id` (a check's id for its plain argv, `<id>:<digest>` for its strict one), and also by `command:<digest>` (`_command_record_id`) for a command no check runs (DESIGN §8 *A command's result on a commit is one record, whoever ran it*). `baseline_done` is the baseline's resume sentinel; `baseline_progress` `{base_sha, prepare_sec?, checks{id: <a check's final record>}, browser_suite?}` sits beside `discovery` until the baseline finishes: what a baseline a stop cut short finished at the run's cut, kept by the resume (`_ci_baseline_progress_keep`); `final.sha` equal to the staging HEAD is the final half's. `browser_suite` (present only when `_browser_suite_candidate` found one, DESIGN §8 *A repository's browser suite is a channel the run provisions*): `{check_id, argv, runner, template, env[{name, value}], prerequisites[], requires[], source, viable, base{rc, timed_out, passed, failed, skipped, load_error, why?} | {why}}`, written by `_establish_browser_suite` before `ci_parity` is saved; `_browser_suite(st)` returns it only when `viable`. |
 | `blt_peak` | dict \| absent | the commands' measured peaks on the host that measured them (DESIGN §6 *A peak is its command's, on the host that measured it*): `{host: [MemTotal, cpus], commands: {cmd: {memory_bytes, pids, capped?}}, worker_memory_max_bytes, worker_pids_max}` — per command the largest `memory.peak` / `pids.peak` recorded (`_note_peak`); a command's `memory_bytes` is the size of its host build claims (DESIGN §6 *A host-wide build semaphore*), and the uncapped ones raised the caps `_apply_blt_peak` applied. Read only on the host it names (`_host_peaks`); re-applied on resume there. A record with no `host` (0.113.317 and earlier: `{memory_bytes, pids, axis, …}`) is never read. |
 | `answers` | dict[str, str] | user answers to classifier questions (and source-of-truth) |
 | `artifact_registry` | list[dict] | shared artifact vocabulary (DESIGN §5 *Artifact-registry worker*). |

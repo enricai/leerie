@@ -101,7 +101,7 @@ def test_the_worker_is_handed_the_commits_diagnostic_not_the_bases_prose(
     note = leerie._merge_check_reask_note(mc)
     assert "non-null" not in note
     assert "      calc.py format ━━━━━━━━━━" in note
-    assert leerie.MERGE_CHECK_UNLOCATED not in note
+    assert "(It passed" not in note
     assert leerie._ci_broke_text(mc["broke"]) == \
         "ci-lint (calc.py format ━━━━━━━━━━)"
     # B* kept the start's passing rerun, and that is what was compared with.
@@ -123,16 +123,19 @@ def test_a_tool_that_hid_its_diagnostic_is_said_plainly(
     assert b["located"] is False
     note = leerie._merge_check_reask_note(mc)
     assert "non-null" not in note
-    assert f"      {leerie.MERGE_CHECK_UNLOCATED}" in note
-    # The plain statement follows the check's lines.
-    assert note.index("Diagnostics not shown: 1.") < \
-        note.index(leerie.MERGE_CHECK_UNLOCATED)
+    # The plain statement follows the check's lines, naming the start it
+    # passed at and the file the round changed.
+    stated = leerie._ci_red_rows(b)[-1]
+    assert stated.startswith(f"(It passed at {b['since'][:12]} and fails here")
+    assert "The files changed since: calc.py." in stated
+    assert f"      {stated}" in note
+    assert note.index("Diagnostics not shown: 1.") < note.index(stated)
     assert leerie._ci_broke_text(mc["broke"]) == "ci-lint (Found 1 error.)"
     rn = leerie._redrive_merge_check_note(b)
     assert "non-null" not in rn["detail"]
     # Read by a later group about an earlier attempt's commit: never "yours".
     assert "your commit" not in rn["detail"]
-    assert rn["detail"].endswith(leerie.MERGE_CHECK_UNLOCATED)
+    assert rn["detail"].endswith(stated)
 
 
 # --- pure ---------------------------------------------------------------------
