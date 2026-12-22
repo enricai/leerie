@@ -5994,9 +5994,9 @@ SCHEMAS: dict[str, dict] = {
         "type": "object",
         "additionalProperties": False,
         "required": ["verdict", "probe_path", "case_name", "assertion_quote",
-                     "item_span_quote", "entry_point", "observed_deviation",
-                     "untested_scope", "stated_by", "reading_settled",
-                     "conflicts_with", "reason"],
+                     "item_span_quote", "item_part", "entry_point",
+                     "observed_deviation", "untested_scope", "stated_by",
+                     "reading_settled", "conflicts_with", "reason"],
         "properties": {
             "verdict": {"type": "string",
                         "enum": ["unmet_demonstrated",
@@ -6009,6 +6009,11 @@ SCHEMAS: dict[str, dict] = {
             "assertion_quote": {"type": "string"},
             # The span of the item text the assertion tests, verbatim.
             "item_span_quote": {"type": "string"},
+            # The item's part the assertion tests, copied from the `parts`
+            # leerie showed the sample ("" when it lists none): what decides
+            # a regression probe (`_regression_probe`, #1387), never the
+            # quote's words matched against a part's.
+            "item_part": {"type": "string"},
             "entry_point": {"type": "string"},
             # What the sample conceded, as data (DESIGN §8 *One re-ask*,
             # #660): what the finished tree does that differs from the
@@ -6035,16 +6040,18 @@ SCHEMAS: dict[str, dict] = {
             # asserts; whether those words and the item's own settle it; and
             # each other required item whose stated behaviour cannot hold
             # together with it — every entry with a verbatim quote code checks
-            # (`_falsifier_item_quotes`).
+            # (`_falsifier_item_quotes`), a `stated_by` one also with the part
+            # of that item it lies in, copied from its `parts` (#1387).
             "stated_by": {
                 "type": "array",
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["item_index", "item_quote"],
+                    "required": ["item_index", "item_quote", "part"],
                     "properties": {
                         "item_index": {"type": "integer", "minimum": 0},
                         "item_quote": {"type": "string"},
+                        "part": {"type": "string"},
                     },
                 },
             },
@@ -94940,30 +94947,32 @@ def _falsifier_needs_reask(result: dict | None, activity: dict) -> bool:
             and not (activity.get("created") and activity.get("ran")))
 
 
+def _named_part(item: object, name: object) -> int | None:
+    """The index of the item's part a worker named (`name`, copied from the
+    item's `parts` leerie showed it), compared as `_scope_norm`ed strings
+    with them: 0 for an item with no parts, None for a name matching none.
+    Never a quote's words matched against a part's: a quote copies the
+    item's sentence, a part is the classifier's wording (DESIGN §8, #1385,
+    #1387)."""
+    parts = [_scope_norm(p) for p in _falsifier_item_parts(
+        item if isinstance(item, dict) else {})]
+    n = _scope_norm(name if isinstance(name, str) else "")
+    return 0 if not parts else parts.index(n) if n in parts else None
+
+
 def _falsifier_held_scope(result: dict | None, item: dict,
                           settled: set[int]) -> list[dict]:
     """The `untested_scope` entries of `result` a probe is held to: a
-    non-blank `span_quote` whose `part` is not in `settled`
-    (`_probe_settled_parts`). The part is the one the entry names, copied
-    from the item's `parts` leerie showed the sample, compared as
-    `_scope_norm`ed strings with them; an item with no parts is part 0, and
-    a name matching no part is held to (DESIGN §8 *A falsifier is asked
-    only what a probe can observe*, #1385). Never the span's own words: a
-    span quotes the item's sentence, a part is the classifier's wording."""
+    non-blank `span_quote` whose named part (`_named_part`) is not in
+    `settled` (`_probe_settled_parts`); a name matching no part is held to
+    (DESIGN §8 *A falsifier is asked only what a probe can observe*,
+    #1385)."""
     if not isinstance(result, dict):
         return []
-    parts = [_scope_norm(p) for p in _falsifier_item_parts(item)]
-    held = []
-    for e in result.get("untested_scope") or []:
-        if not (isinstance(e, dict) and isinstance(e.get("span_quote"), str)
-                and e["span_quote"].strip()):
-            continue
-        name = _scope_norm(e.get("part") if isinstance(e.get("part"), str)
-                           else "")
-        if (0 if not parts else
-                parts.index(name) if name in parts else None) not in settled:
-            held.append(e)
-    return held
+    return [e for e in result.get("untested_scope") or []
+            if isinstance(e, dict) and isinstance(e.get("span_quote"), str)
+            and e["span_quote"].strip()
+            and _named_part(item, e.get("part")) not in settled]
 
 
 def _falsifier_conceded(result: dict | None, held: list[dict]) -> bool:
@@ -95418,19 +95427,17 @@ def _test_outcome_claim(it: object) -> bool:
     return _test_id_diff_item(it) or bool(_test_outcome_parts(it))
 
 
-def _regression_probe(it: object, quote: object) -> bool:
-    """Whether a falsifier sample quoting `quote` (its `item_span_quote`)
-    probes the item's test outcome, so asserts a regression its base check
-    must show: the whole item is a `_test_id_diff_item`, or the quote lies
-    within a part `_test_outcome_parts` names, compared as `_scope_norm`ed
-    strings on the classifier's own part text (DESIGN §8 *A test outcome is
-    the failing-test-ID diff's to settle*, #698). A mixed item's probe of
-    any other part asserts nothing about the start."""
-    if _test_id_diff_item(it):
-        return True
-    q = _scope_norm(quote if isinstance(quote, str) else "")
-    return bool(q) and any(q in _scope_norm(p)
-                           for p in _test_outcome_parts(it))
+def _regression_probe(it: object, part: object) -> bool:
+    """Whether a falsifier sample naming `part` (its `item_part`, or a
+    `stated_by` entry's `part`) probes the item's test outcome, so asserts a
+    regression its base check must show: the whole item is a
+    `_test_id_diff_item`, or the named part (`_named_part`) is one of its
+    test-outcome parts (DESIGN §8 *A test outcome is the failing-test-ID
+    diff's to settle*, #698, #1387). A mixed item's probe of any other part,
+    or naming none listed, asserts nothing about the start."""
+    return _test_id_diff_item(it) or (
+        isinstance(it, dict)
+        and _named_part(it, part) in _probe_settled_parts(it, ()))
 
 
 def _test_outcome_note(item: dict) -> str:
@@ -95440,8 +95447,8 @@ def _test_outcome_note(item: dict) -> str:
     it runs none of them, only its one probe (DESIGN §8 *A test outcome is
     the failing-test-ID diff's to settle*; the conformer's *falsify, don't
     re-run*). For a mixed item the parts it concerns are named, and a probe
-    of one is asked to quote that part's own words: the quote is what
-    `_regression_probe` keys the base check on."""
+    naming one as its `item_part` is said to be run on the start commit too
+    (`_regression_probe`)."""
     if not _test_outcome_claim(item):
         return ""
     parts = ([] if _test_id_diff_item(item)
@@ -95461,10 +95468,9 @@ def _test_outcome_note(item: dict) -> str:
             "behaviour no existing test pins."
             + ("" if not parts else
                " If your probe asserts one of those parts — behaviour the "
-               "START COMMIT had that this tree lost — copy that part's own "
-               "words as your item_span_quote: leerie then runs your probe "
-               "on the start commit too, and it shows a regression only if "
-               "it passes there."))
+               "START COMMIT had that this tree lost — and names it as your "
+               "item_part, leerie runs your probe on the start commit too, "
+               "and it shows a regression only if it passes there."))
 
 
 async def _regression_base_check(st: "State", caps: dict, rec: dict,
@@ -95991,8 +95997,9 @@ def _falsifier_item_quotes(entries: object, normalized: list[dict],
     """The `{item_index, item_quote}` entries of a sample's reading that
     check (DESIGN §8 *A confirmed probe's reading is the task's to settle*):
     another item of `normalized` than `i`, whose quote, whitespace
-    collapsed, is inside that item's sentence or one of its parts. Once per
-    item and quote."""
+    collapsed, is inside that item's sentence or one of its parts, with the
+    entry's `part` (a `stated_by` entry's, #1387) when it is a string. Once
+    per item and quote."""
     out: list[dict] = []
     seen: set[tuple[int, str]] = set()
     for c in entries if isinstance(entries, list) else []:
@@ -96006,7 +96013,9 @@ def _falsifier_item_quotes(entries: object, normalized: list[dict],
             continue
         if (j, q) not in seen:
             seen.add((j, q))
-            out.append({"item_index": j, "item_quote": str(c["item_quote"])})
+            out.append({"item_index": j, "item_quote": str(c["item_quote"]),
+                        **({"part": c["part"]}
+                           if isinstance(c.get("part"), str) else {})})
     return out
 
 
@@ -96056,11 +96065,12 @@ def _falsifier_stated_samples(records: Mapping[str, object],
     `stated_by` names j: evidence against j as against its own item (DESIGN
     §8 *A confirmed probe is evidence against every item that states its
     behaviour*, #988). Each copy's `item_span_quote` is j's quoted words, the
-    span of j the probe asserts, and `stated` keeps the probed item and its
-    own span. A copy whose quote lies in j's test outcome counts only when
-    its probe passed on the run's start, the bar j's own sample meets
-    (`_regression_probe`). A copy is never itself a source. Read from the
-    typed, quote-checked field only (§12)."""
+    span of j the probe asserts, its `item_part` the entry's part of j, and
+    `stated` keeps the probed item and its own span. A copy whose part is
+    j's test outcome counts only when its probe passed on the run's start,
+    the bar j's own sample meets (`_regression_probe`). A copy is never
+    itself a source. Read from the typed, quote-checked field only
+    (§12)."""
     out: dict[int, list[dict]] = {}
     for key, fi in records.items():
         if not (str(key).isdigit() and isinstance(fi, dict)):
@@ -96077,7 +96087,7 @@ def _falsifier_stated_samples(records: Mapping[str, object],
                 j, q = c["item_index"], c["item_quote"]
                 if j in named:
                     continue
-                if (_regression_probe(normalized[j], q)
+                if (_regression_probe(normalized[j], c.get("part"))
                         and (s_.get("gates") or {}).get(
                             "passes_on_base") is not True):
                     continue
@@ -96086,6 +96096,7 @@ def _falsifier_stated_samples(records: Mapping[str, object],
                 cp["stated"] = {"from_item": i, "item_span_quote":
                                 s_.get("item_span_quote") or ""}
                 cp["item_span_quote"] = q
+                cp["item_part"] = c.get("part", "")
                 out.setdefault(j, []).append(cp)
     return out
 
@@ -96838,8 +96849,8 @@ async def _falsify_items_holding(
 
     A "no regressions" item (`_test_id_diff_item`, not `base_claim`) gets
     the regression leads in its payload, and a regression probe's sample
-    (`_regression_probe`: that item's, or a mixed item's whose quote lies
-    in its test-outcome part) the gates confirmed stays confirmed only when
+    (`_regression_probe`: that item's, or a mixed item's naming its
+    test-outcome part) the gates confirmed stays confirmed only when
     its saved probe passes on the run's start and fails on `sha`
     (`gates.passes_on_base`, through the flip runner): a probe failing on
     both asserts what the base never had (DESIGN §8 *A test outcome is the
@@ -97057,14 +97068,14 @@ async def _falsify_items_holding(
             rec["reask_reasons"].append(reasons)
         rec.update({key: res.get(key) for key in (
             "verdict", "probe_path", "case_name", "assertion_quote",
-            "item_span_quote", "entry_point", "observed_deviation",
-            "untested_scope", "stated_by", "reading_settled",
-            "conflicts_with", "reason")})
+            "item_span_quote", "item_part", "entry_point",
+            "observed_deviation", "untested_scope", "stated_by",
+            "reading_settled", "conflicts_with", "reason")})
         # A probe of the item's test outcome — the whole item, or the part
-        # its quote lies in — asserts a regression, whatever the item's
-        # shape (#698).
+        # it names — asserts a regression, whatever the item's shape (#698,
+        # #1387).
         is_regression = not base_claim and _regression_probe(
-            item, res.get("item_span_quote"))
+            item, res.get("item_part"))
         # A probe the sample ran through the browser suite's runner is
         # confirmed through it; any other through the test command.
         via = None

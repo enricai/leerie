@@ -299,13 +299,15 @@ class TestAReadingIsJudgedAgainstTheWordsThatStateIt:
             self, leerie, tmp_path, monkeypatch):
         schema = leerie.SCHEMAS["falsifier"]
         assert "stated_by" in schema["required"]
+        # Each entry names the part of that item it lies in (#1387).
         assert schema["properties"]["stated_by"]["items"]["required"] == [
-            "item_index", "item_quote"]
+            "item_index", "item_quote", "part"]
         st, caps, _h = _one_run(leerie, tmp_path, monkeypatch)
         calls = _stub(leerie, monkeypatch, st,
                       {"reading_settled": True, "conflicts_with": [],
                        "stated_by": [{"item_index": 3,
-                                      "item_quote": "keeps its name"}]},
+                                      "item_quote": "keeps its name",
+                                      "part": ""}]},
                       None)
         _gate, _row0, smp = _detect(leerie, st, caps)
         p0 = next(c["user_prompt"] for c in calls
@@ -315,7 +317,8 @@ class TestAReadingIsJudgedAgainstTheWordsThatStateIt:
                 "your probe asserts") in p0
         # The sample's record keeps what it returned.
         assert smp["stated_by"] == [{"item_index": 3,
-                                     "item_quote": "keeps its name"}]
+                                     "item_quote": "keeps its name",
+                                     "part": ""}]
 
     def test_a_reading_the_stating_item_settles_asks_no_one(
             self, leerie, tmp_path, monkeypatch):

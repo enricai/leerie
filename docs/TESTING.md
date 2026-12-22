@@ -15605,15 +15605,25 @@ given flip result or a raise (named in its docstring).
   `_test_outcome_claim` to the whole item turns 2 red; dropping the note
   from `_falsifier_user_prompt` turns 2 red.
 - The base check is the probe's, not the item's shape (#698): a mixed
-  item's sample whose `item_span_quote` lies in its `test_id_diff` part
-  (`_regression_probe`) is base-checked. One failing on the run's start
+  item's sample naming its `test_id_diff` part as its `item_part`
+  (`_regression_probe`) is base-checked, its `item_span_quote` the item's
+  sentence ("introduce no regressions"), which no part's text contains —
+  the shape every sample of #1387 had. One failing on the run's start
   too is not confirmed and keeps no saved probe; one passing there stays
-  confirmed. A probe quoting the other part keeps no base check and stays
+  confirmed. A probe naming the other part keeps no base check and stays
   confirmed. Real detection lists a mixed item whose regression probe's
   base check is unmeasured under "Needs human verification".
-  `_regression_probe` is pinned on 10 cases (whitespace normalised, a
-  sentence span the part does not contain is not the part's), and the
-  mixed note asks a regression probe to quote its part's words.
+  `_regression_probe` is pinned on 10 cases (whitespace normalised; words
+  inside a part, or the sentence's, name no part), and the mixed note says
+  a probe naming one of its parts as its `item_part` runs on the start.
+  #1387: against origin/main 5 of this file's mixed-item and
+  `_regression_probe` tests are red (the three detection tests with
+  `KeyError: 'base_check'`, the `"regressions"` case, the note), and
+  `tests/test_stated_probe_counts_for_stating_item.py`'s
+  `test_a_named_test_outcome_part_needs_a_base_pass` (a `stated_by`
+  entry quoting the stating item's sentence and naming its test-outcome
+  part is carried only with a base pass). Mutation: the substring rule
+  restored with both callers passing the quote turns 4 + 1 red.
   Against origin/main's `leerie.py` 13 of the 14 new tests are red (the
   other-part one holds there), and so is the edited #614 mixed test.
   Mutation-checked: deciding the base check by `_test_id_diff_item` again

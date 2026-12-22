@@ -220,6 +220,7 @@ def test_falsifier(check_contract):
         "falsifier",
         {"verdict": "could_not_demonstrate", "probe_path": "",
          "case_name": "", "assertion_quote": "", "item_span_quote": "",
+         "item_part": "",
          "entry_point": "helper", "observed_deviation": "",
          "untested_scope": [], "stated_by": [], "reading_settled": True,
          "conflicts_with": [], "reason": "holds"},
