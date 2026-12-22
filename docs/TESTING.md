@@ -81,6 +81,22 @@ leerie's; it builds what it asserts about instead:
   `make_world` draws the world's ID (`w["cid"]`), as containerd's is the
   container's own; `test_another_worlds_shim_never_answers_for_this_one`
   puts another world's empty shim on the host first.
+- *The directories above a test's temp root are still* (#1464). A grant
+  names everything outside the state root by listing each directory on the
+  root's path (`_beside`); in production that path is `/`, which nothing
+  changes during a run, but a test's state root lies beneath its temp root,
+  whose ancestors (TMPDIR, pytest's basetemp root, the xdist session) other
+  workers and other suites write into. Two grants of one test differed by a
+  `leerie-index-*` directory another worker's `_fresh_status` had open, and
+  `test_extra_reads.py` failed the same way under that churn.
+  `tests/conftest.py::_outside_the_world_is_still` splits the listing at the
+  test's temp root (`_beside(top, root)` is `_beside(top, world) +
+  _beside(world, root)`, level for level) and takes the part above it once
+  per test; what the test makes beneath its temp root is listed live, by the
+  real function. It replaces `test_measurement_grant_lifetime.py`'s own
+  filter, which dropped every read on the root's path from one comparison.
+  `tests/test_grant_outside_is_still.py` makes a directory above the world
+  between two grants; with the fixture off, its two comparisons fail.
 - *No verdict rests on the host's speed* (#1299). Stand-in work given a
   length in real seconds (`await asyncio.sleep(0.15)`) lasts that long only
   on an idle host, and a bound on how long real work took (`elapsed < 5`)
@@ -10799,6 +10815,15 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   worker imports it, while the hook's pip user base is its checkout's and no
   worker reads it, and the checkout has `core.hooksPath` set and a `.git`
   file (DESIGN §6½ step 1).
+- `tests/test_grant_outside_is_still.py` (4 tests, *A test's world is its
+  own, not the host's*, #1464): a directory another process makes above
+  the test's temp root between two grants is in neither the second
+  `_reads_outside` nor the install grant `_measurement_grants` builds after
+  a measurement's, so the two compare equal; what was there at the test's
+  first read stays in every grant of it, and what the test makes beneath its
+  temp root is listed live. Falsified: with
+  `conftest.py::_outside_the_world_is_still` off, the two comparisons fail
+  with #1464's diff.
 - `tests/test_store_classes.py` (12 tests, DESIGN §6 *Which stores an
   install may share*): every store variable has exactly one class; a run
   tree's commands get that tree's own stores, each made 0700 (review round

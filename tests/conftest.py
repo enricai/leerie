@@ -1490,6 +1490,40 @@ def _own_temp_dir_restored():
 
 
 @pytest.fixture(autouse=True)
+def _outside_the_world_is_still(request, tmp_path_factory, monkeypatch):
+    """The directories above this test's own temp root are listed once per
+    test (docs/TESTING.md *A test's world is its own, not the host's*,
+    #1464). A grant names everything outside the state root by listing
+    each directory on its path (`_beside`); in production that path is
+    `/`, which nothing changes during a run, but a test's state root lies
+    beneath its temp root, whose ancestors (TMPDIR, pytest's basetemp
+    root, the xdist session) other workers and other suites write into,
+    so two grants of one test differed by another process's file. The
+    listing is split at the temp root — `_beside(top, root)` is
+    `_beside(top, world) + _beside(world, root)`, level for level — and
+    only the part above the test's world is taken once: everything the
+    test makes is listed live, by the real function."""
+    if "leerie" not in request.fixturenames:
+        yield
+        return
+    leerie = request.getfixturevalue("leerie")
+    real = leerie._beside
+    world = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+    above: dict[Path, list[str]] = {}
+
+    def beside(top: Path, root: Path) -> list[str]:
+        top, root = Path(top), Path(root)
+        if top == world or not (root.is_relative_to(world)
+                                and world.is_relative_to(top)):
+            return real(top, root)
+        if top not in above:
+            above[top] = real(top, world)
+        return above[top] + real(world, root)
+    monkeypatch.setattr(leerie, "_beside", beside)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _fresh_fake_run_dir(tmp_path_factory):
     # Laid out as leerie lays a run out, `<state-root>/runs/<id>`, so the
     # root is this test's own and never the shared base temp directory.
