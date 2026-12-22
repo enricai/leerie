@@ -9382,7 +9382,7 @@ against the task before anything restores it*; rows below).
 |---|---|
 | `_base_form_case(rel, globs)` | Whether an `_is_test_file` path is a test-case file the check runs: its basename matches one of `_BASE_FORM_CASE_RES` (`_BASE_FORM_JS_RE`: `<stem>.test.`/`.spec.` + `[cm]?[jt]sx?`; `test_*.py`/`*_test.py`; `*_test.go`; `*_test.rb`/`*_spec.rb`/`test_*.rb`) or it is a cargo integration test (`_is_cargo_integration_test`). Not a helper, `conftest.py`, fixture or snapshot. |
 | `_base_form_snapshot(rel)` | A JS test-case file's `__snapshots__/<name>.snap` beside it; None for any other file. |
-| `_base_form_files(repo, base, head, globs)` | `(files, unsupported)` from `git diff --name-status --no-renames base head`: each `_is_test_file` path present at `base` (status not `A`) that `head` modified or deleted; `unsupported` those whose extension is in `_BASE_FORM_NO_REPORT_EXT` (`.java .kt .kts .scala .groovy .cs .fs .ex .exs .php .swift`: no runner leerie reads a report from, `_RUNNER_REPORTS`), `files` the rest that `_base_form_case` accepts. |
+| `_base_form_files(repo, base, head, globs)` | `(files, unsupported)` from `git diff --name-status --no-renames base head` (`head` None: `base` against `repo`'s working tree, uncommitted edits included — the self-check's call-time form, as is `_base_form_unchanged`'s `head` None): each `_is_test_file` path present at `base` (status not `A`) that `head` modified or deleted; `unsupported` those whose extension is in `_BASE_FORM_NO_REPORT_EXT` (`.java .kt .kts .scala .groovy .cs .fs .ex .exs .php .swift`: no runner leerie reads a report from, `_RUNNER_REPORTS`), `files` the rest that `_base_form_case` accepts. |
 | `_base_form_writable(repo, rev, rel)` | Whether `rel` at `rev` may be written or removed without following a link, read with one `git ls-tree -z rev -- <each directory on the way> rel`: no directory on the way is a row of its own (a directory pathspec lists its contents; anything else is a row), and `rel` is absent or mode `100644`/`100755`. |
 | `_base_form_place(st, repo, base, files, trees)` | `(pairs, taken, removed)`: each file's `base` blob written to `<run-dir>/base-form/<base[:12]>/<path>` and paired with its own path, which it replaces; a JS file's base `__snapshots__/<name>.snap` paired the same way when the base had it. A file is `taken`, and never placed, when it or its snapshot is not `_base_form_writable` at one of `trees`. `removed` maps each tree to the paths removed there: every `_base_form_case` file `git diff --name-status base <tree>` shows added (`A`) and writable, and a non-taken JS file's snapshot the tree has and the base did not. |
 | `_base_form_recorded_files(st) -> list[str]` | The sorted files of every pinned case the run's record names broken (DESIGN §8 *A case once broken stays measured*): each `delivery_redrive.base_form_open[*].file`, each `delivery_redrive.base_form_driven[*].file`, and each row `file` of `existing_behaviour`'s `changed` and `task_required`. Read from the recorded case IDs' files alone, no import or name analysis. |
@@ -9569,7 +9569,14 @@ Where it runs:
   commit gave no verdict").
   `_redrive_note` renders the note as `{kind, test_file, base_form: "git show
   <base>:<file>", failing: [{case, failure}]}`, adds its sentence to the
-  kinds paragraph, and a `BASE-FORM CHECK:` paragraph when one is present.
+  kinds paragraph, and a `BASE-FORM CHECK:` paragraph when one is present:
+  the self-check runs the original (no manual procedure; DESIGN §8 *Every
+  check that can roll a group back is one its self-check runs*: a group
+  whose self-check has `base_form` gets a `SELF-CHECK OF EXISTING TESTS:`
+  paragraph naming the command, whatever its notes; the `SELF-CHECK:`
+  paragraph of the sets only when `run_files` is non-empty), and the
+  test files it is run with may only be put back as the original has them
+  or left as found.
 - **A keep-both swing for a reconcilable probe** (DESIGN §8 *A keep-both
   swing before a reconcilable probe is contested*) — at the contest point,
   reached only once the group is to be rolled back (a kept group schedules
@@ -18517,22 +18524,27 @@ and saved as it finishes:
   for its session, which its self-check uses through its environment) and
   the self-check prepared
   (DESIGN §8 *A held-out set never enters a tree a worker commits from*):
-  `_selfcheck_prepare(st, caps, staging, shown, label, probes=()) -> dict`
+  `_selfcheck_prepare(st, caps, staging, shown, label, probes=(), base=None) -> dict`
   (also a falsifier sample's, `label` `falsifier-<name>-s<n>`, `staging`
-  its checkout, no `probes`: *Delivery detection*) writes `<run>/selfcheck/<label>/` holding `sets/set-<index>/<rel>` (a
+  its checkout, no `probes`, no `base`: *Delivery detection*) writes `<run>/selfcheck/<label>/` holding `sets/set-<index>/<rel>` (a
   read-only copy of each shown set's files, the source the note points
   at; never under the read-denied `acceptance/`) and
   `sets/probe-i<k>/<rel>` for each of `probes` — `_redrive_probe_sets(live)`:
   per item whose note carries a shown `probe`, `{index: "probe-i<k>",
   item_index, dir, defect_files: [file], control_files: [],
   support_files: [], via_browser_suite?}` (`via_browser_suite: true` when
-  the probe has it); the self-check is prepared (and the implementer
-  given a database) when the group has shown sets or such probes —,
+  the probe has it); a re-drive group's self-check is prepared, and its
+  implementer given a database (`drive["db"]` is `bool(sc)`), whenever the
+  run has a base (`_redrive_selfcheck` passes `base=_diff_base(st)`) —,
   `config.json` (`{tree,
   repo_root, repo, discovered_blts, sets[{index, dir, defect_files, control_files,
   support_files}] with `dir` the copy, snap_root
   (`_selfcheck_copies(st.run_dir, label)`), env (empty), database_url,
-  suite, forbidden, timeout, log}`; `repo` is `_repo_alias()` and
+  suite, forbidden, timeout, log, base_form}`; `base_form` is None, or —
+  with `base` given and a scoped test command resolving
+  (`resolve_test_files_scoped`) — `{base, globs, recorded}`: the run's base,
+  `resolve_test_file_globs(st.repo_root)` and `_base_form_recorded_files(st)`;
+  `repo` is `_repo_alias()` and
   `discovered_blts` a copy of `_DISCOVERED_BLTS`, what the command was
   resolved with (#1375); `database_url` is the URL of
   `_test_db_target(st, staging, label)` — the database the implementer's
@@ -18548,7 +18560,7 @@ and saved as it finishes:
   bin, command, src, run_files, name_flag, probes{item_index: path}}` —
   `run_files` the shown sets' defect and control files and each probe's
   file, `probes` each probe's copy, `command` the wrapper when either
-  channel has files, `name_flag` the runners' own test-name flag
+  channel has files or `base_form` is set, `name_flag` the runners' own test-name flag
   (`_SELFCHECK_NAME_FLAGS`: vitest/jest `-t`, pytest `-k`, playwright
   `-g`) when every channel's runner — the one read off
   `_acceptance_cmd(st, <run_files not on the suite>, staging)`, the
@@ -18563,9 +18575,14 @@ and saved as it finishes:
   for the fixer's self-check and is no measurement: every verdict on the
   group's probes is measured in a view.
   `scripts/selfcheck.py` imports the orchestrator and calls
-  `selfcheck_main(argv) -> int` (public: its caller is `scripts/selfcheck.py`, a separate process, like `run_rebaser`'s `host-finalize.sh`) holds the config's `discovered_blts` (`_adopt_discovered_blts`) and renders each test-command run's `_acceptance_cmd` bound to its `repo` (`_bound_repo`), so it resolves the command the orchestrator resolved (DESIGN §6½ *Every process that acts for the run holds the commands the run read*); `_selfcheck_args(args, run_files)`
+  `selfcheck_main(argv) -> int` (public: its caller is `scripts/selfcheck.py`, a separate process, like `run_rebaser`'s `host-finalize.sh`) holds the config's `discovered_blts` (`_adopt_discovered_blts`) and renders each test-command run's `_acceptance_cmd` bound to its `repo` (`_bound_repo`), so it resolves the command the orchestrator resolved (DESIGN §6½ *Every process that acts for the run holds the commands the run read*); with `base_form` set it first works out the call's base-form files from the worker's working tree
+  (`_selfcheck_base_form_files(tree, base_form) -> list[str]`:
+  `_base_form_files(tree, base, None, globs)` — `head` None diffs the
+  working tree — and `_base_form_unchanged(tree, base, None, recorded,
+  globs)`), which join the set test files `_selfcheck_args` matches;
+  `_selfcheck_args(args, run_files)`
   splits the arguments into a subset (each argument naming exactly one
-  set test file: its path, its file name or a unique path suffix; one
+  test file it runs: its path, its file name or a unique path suffix; one
   naming several is a usage error, exit 2), a name filter
   (`-t`/`--testNamePattern`/`-k`/`-g` with a value, `=`-joined or not) and the
   rest, passed through to the runner (bench I3-3's selection); SIGTERM,
@@ -18607,6 +18624,20 @@ and saved as it finishes:
   UNMEASURED: <files> not run — <reason>`, the call record gains
   `unmeasured{<file>: "forbidden_by_task"}` and `forbidden` (kept by
   `_selfcheck_calls`), and the other channel still runs; then, with
+  after the sets, the base-form files to run (the subset's, else every
+  one) are placed in the copy by `_selfcheck_place_base_forms(tree, snap,
+  base, files, globs) -> (placed, taken)` — each file's content at `base` (`git show`) written
+  over the copy's (`_write_beneath`, mode 0o444), a JS file's base snapshot
+  (`_base_form_snapshot`) too or, when the base has none, its final one
+  removed, and every test-case file of the copy's listing
+  (`_untracked_listing(tree, cached=True)`) absent at `base` removed
+  (`_unlink_beneath`); a file with a link on the way to its path is
+  `taken`, never written through: `SELF-CHECK UNMEASURED: <files> not run
+  in its base form …`, the record gains `unmeasured{<file>:
+  "base_form_path_taken"}` and the call has no verdict for it (as for a
+  channel not launched) — then `SELF-CHECK: base form of N existing test
+  file(s) …` is printed and the placed files run through the same gates;
+  nothing is put back, the copy is deleted. With
   `database_url` set, a channel that needs the database (the test
   command's always, the suite's when `suite.database`) is never launched
   unless `DATABASE_URL` and `DIRECT_URL` in the call's environment are both
@@ -18621,7 +18652,9 @@ and saved as it finishes:
   pass), else 0. It prints
   the runner's output, then `SELF-CHECK PASSED|FAILED (exit N) …`, deletes the copy
   (`_rmtree_owned`) and appends `{ts,
-  args, subset, name_filter, files, shared, linked, copied, rc, secs_*}`
+  args, subset, name_filter, files, shared, linked, copied, base_form?, rc, secs_*}`
+  (`base_form` the base-form files the call ran; `_selfcheck_calls` keeps
+  it)
   to the config's `log` (`shared` the number of paths shared). After the
   group's last re-ask (its `_clean_tree_gate` and `_merge_check_gate`, whose
   re-asks run with the drive's `_redrive_session`, #855) the group records

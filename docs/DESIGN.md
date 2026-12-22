@@ -20557,7 +20557,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    of 24 with one (every one of the 24 closed its sets). The self-check
    reproduces every failure a note hands on: every set a group's note
    names is a shown set that is not typed broken, and every set file it
-   names is among that self-check's files. The re-drive never hands a
+   names is among that self-check's files; and every check the group's
+   verdict can roll it back on that runs content outside the worker's tree
+   — the existing tests in their base form included — is one its
+   self-check runs (*Every check that can roll a group back is one its
+   self-check runs*, below). The re-drive never hands a
    worker a failure its self-check cannot reproduce, and the code checks
    it before a group is driven: a note outside its self-check is a leerie
    defect, raised, never driven. In ddd383ea it was driven: four
@@ -24715,8 +24719,56 @@ orchestrator); one call:
    the defect, so the channel is not launched, its files are unmeasured
    (`no_database`) and the call has no verdict, as for a channel the task
    forbids — never a failed run (#686);
-5. prints the runner's output and a one-line verdict, and deletes the
+5. for a re-drive group, then writes the original form of each existing
+   test the group's base-form check measures on that working tree over the
+   copy's file and runs it the same way (*Every check that can roll a group
+   back is one its self-check runs*, below);
+6. prints the runner's output and a one-line verdict, and deletes the
    copy.
+
+**Every check that can roll a group back is one its self-check runs.**
+*Designed 2026-12-21 (#1386).* A re-drive group's verdict runs content its
+worker's tree does not hold: the shown sets, the shown probes, and each
+existing test's base form — the original of every test-case file the base
+had that the commit modifies or deletes, and of every file the run's record
+names broken (*What an existing test pins on the base holds on the tree that
+ships*, *A case once broken stays measured*), run with the base's test-case
+files only. A worker can run what its tree holds itself; it can run the rest
+only through its self-check. The self-check held the sets and the probes,
+each added when a group was rolled back on one it could not run (#312,
+#1034), and never the base forms: those reached a worker only as a manual
+instruction — write the original over the file and run it — given only with
+a `base_form_case` note. A group handed an item, a solution defect or a
+probe was told nothing, and its verdict ran the base-form check all the
+same. Measured (#1386, the four runs of one repository behind #1383): every one
+of the 7 rollbacks for a broken pinned case was of a test file in its base
+form, none of the 7 groups had a base-form note, and in 5 of them the file
+was one the round itself had changed — unchanged from the base when the
+group began.
+
+**Root cause:** what a group's self-check runs was a list of kinds, each
+added after a rollback on the kind it lacked, rather than what the group's
+verdict runs that is not in the tree. **Invariant:** the self-check runs
+every out-of-tree content its group's verdict can roll it back on. So the
+self-check of every re-drive group also runs the base forms, worked out at
+each call from the worker's working tree, uncommitted edits included — a
+test file the round itself changes is covered from the moment it changes:
+each test-case file present at the run's base that the working tree
+modifies or deletes, and each of the record's files present there and left
+as the base had it (its own base form), with the base's content written over
+the copy's file (a JavaScript file's base snapshot over its final one, and a
+final snapshot the base lacks removed), every test-case file the base did
+not have removed from the copy, as the verdict's sandbox removes them, run
+through the same test command with the same database. It runs after the
+sets, so the removals need no undoing: the copy is deleted. It runs every
+such file, a superset of the verdict's, which narrows to the files the
+round's diff reaches; and like the sets it confirms nothing under B*, so a
+case that already failed when the round began shows failing too — the
+verdict rolls a group back only on a case its own start passes. The group
+is given the self-check, and its worker the database the self-check runs
+with, whenever its run has a base, not only when it has shown sets or
+probes. A falsifier is never rolled back on the base-form check, and its
+self-check runs no base form.
 
 **A held-out file a worker may run is run where, and as, the evaluation
 runs it.** Whether a runner collects a file is the repository's own

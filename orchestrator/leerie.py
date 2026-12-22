@@ -102435,7 +102435,8 @@ _SELFCHECK_CALLS_MAX = 50
 
 def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
                        shown: list[dict], label: str,
-                       probes: Iterable[dict] = ()) -> dict:
+                       probes: Iterable[dict] = (),
+                       base: str | None = None) -> dict:
     """The out-of-tree self-check of a worker shown held-out sets — a
     delivery re-drive group's implementer, or a falsifier sample (`label`
     `falsifier-<name>-s<n>`, `staging` its checkout) — (DESIGN §8 *A
@@ -102462,7 +102463,14 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
     suite's `template` and `env` — less the database variables when the
     suite requires a database, whose values are the implementer's own
     (`TEST_DB_ENV_NAMES`). `name_flag` is offered only when every channel's
-    runner takes one."""
+    runner takes one.
+
+    `base` (a re-drive group's: the run's base): the self-check also runs
+    the existing tests the group's base-form check measures, each in its
+    base form, worked out at each call from the worker's working tree
+    (`selfcheck_main`; DESIGN §8 *Every check that can roll a group back is
+    one its self-check runs*) — when a scoped test command resolves, since
+    the check runs them through it."""
     root = st.run_dir / "selfcheck" / label
     _rmtree_owned(root)
     _rmtree_owned(_selfcheck_copies(st.run_dir, label))
@@ -102507,6 +102515,15 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
                              if not (db and k in TEST_DB_ENV_NAMES)},
                      "database": db}
         runners.append(str(suite.get("runner") or ""))
+    base_form = None
+    if base and resolve_test_files_scoped(st.repo_root):
+        base_form = {"base": base,
+                     "globs": resolve_test_file_globs(st.repo_root),
+                     "recorded": _base_form_recorded_files(st)}
+        if not cmd:
+            # The base forms run through the test command too.
+            runners.append(_acceptance_runner(
+                resolve_test_files_scoped(st.repo_root), _RUNNER_REPORTS, []))
     flags = {_SELFCHECK_NAME_FLAGS.get(r or "") for r in runners}
     bin_dir = root / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -102520,7 +102537,7 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
            "sets": sets, "run_files": run_files,
            "snap_root": str(_selfcheck_copies(st.run_dir, label)),
            "env": {}, "database_url": target[2] if target else None,
-           "suite": suite_cfg,
+           "suite": suite_cfg, "base_form": base_form,
            "forbidden": _forbidden_specs(getattr(st, "data", None)),
            "timeout": float(caps.get("worker_timeout_sec",
                                      DEFAULT_CAPS["worker_timeout_sec"])),
@@ -102532,7 +102549,9 @@ def _selfcheck_prepare(st: "State", caps: dict, staging: Path,
         f"exec python3 {shlex.quote(str(SELFCHECK_SCRIPT))} "
         f"{shlex.quote(str(root / 'config.json'))} \"$@\"\n").encode(), 0o755)
     return {"dir": str(root), "bin": str(bin_dir),
-            "command": str(wrapper) if cmd or suite_cfg else None,
+            "command": (str(wrapper) if cmd or suite_cfg or base_form
+                        else None),
+            "base_form": bool(base_form),
             "src": str(root / "sets"), "run_files": run_files,
             "name_flag": (flags.pop() if len(flags) == 1 else None),
             "probes": probe_paths}
@@ -102549,6 +102568,8 @@ def _selfcheck_calls(sc: dict) -> list[dict]:
                 r = json.loads(line)
                 out.append({k: r.get(k) for k in (
                     "args", "subset", "name_filter", "rc", "secs_total")})
+                if "base_form" in r:
+                    out[-1]["base_form"] = r["base_form"]
                 # A channel the task forbids: its files and why, typed.
                 out[-1].update({k: r[k] for k in ("unmeasured", "forbidden")
                                 if k in r})
@@ -102762,10 +102783,65 @@ def _selfcheck_say(msg: str) -> None:
     sys.stdout.flush()
 
 
+def _selfcheck_base_form_files(tree: str, bf: dict) -> list[str]:
+    """The test files the group's base-form check measures on `tree`'s
+    working tree, uncommitted edits included (DESIGN §8 *Every check that can
+    roll a group back is one its self-check runs*): each test-case file
+    present at the base that the tree modifies or deletes, and each of the
+    record's files (`bf["recorded"]`) the tree leaves as the base had it."""
+    base, globs = bf["base"], bf.get("globs")
+    files, _unsupported = _base_form_files(tree, base, None, globs)
+    kept = _base_form_unchanged(
+        tree, base, None,
+        [f for f in bf.get("recorded") or [] if f not in files], globs)
+    return sorted(set(files) | set(kept))
+
+
+def _selfcheck_place_base_forms(tree: str, snap: Path, base: str,
+                                files: list[str],
+                                globs: list[str] | None
+                                ) -> tuple[list[str], list[str]]:
+    """Put `files` in their base form into `snap`, the self-check's copy of
+    `tree`, as the base-form check's sandbox does (`_base_form_place`): each
+    file's content at `base` written over the copy's, a JS file's base
+    snapshot over its final one (a final snapshot the base lacks removed),
+    and every test-case file of the copy the base did not have removed.
+    Nothing is put back: the copy is deleted after the call. Returns
+    `(placed, taken)`: a file whose path has a link on the way is taken,
+    never written through, and measured by nothing (the verdict's
+    `unmeasured`, "the base form's path is a link or not a file")."""
+    placed: list[str] = []
+    taken: list[str] = []
+    for rel in files:
+        snap_rel = _base_form_snapshot(rel)
+        try:
+            for frm in [rel, *([snap_rel] if snap_rel else [])]:
+                got = subprocess.run(
+                    ["git", *_tree_git_args(tree), "show", f"{base}:{frm}"],
+                    capture_output=True, check=False)
+                if got.returncode == 0:
+                    _write_beneath(snap, snap / frm, got.stdout)
+                else:
+                    _unlink_beneath(snap, snap / frm)
+        except OSError:
+            taken.append(rel)
+            continue
+        placed.append(rel)
+    at_base = set(_redrive_git(tree, "ls-tree", "-r", "-z", "--name-only",
+                               base).split("\0"))
+    for f in _untracked_listing(tree, cached=True) or []:
+        if f not in at_base and _base_form_case(f, globs):
+            with contextlib.suppress(OSError):
+                _unlink_beneath(snap, snap / f)
+    return placed, taken
+
+
 def selfcheck_main(argv: list[str]) -> int:
-    """`scripts/selfcheck.py <config.json> [args…]`: run the shown sets
+    """`scripts/selfcheck.py <config.json> [args…]`: run the shown sets —
+    and, for a re-drive group, the existing tests in their base form —
     against a copy of the worker's current working tree, outside it (DESIGN
-    §8 *A held-out set never enters a tree a worker commits from*). Exit:
+    §8 *A held-out set never enters a tree a worker commits from*, *Every
+    check that can roll a group back is one its self-check runs*). Exit:
     the runner's, 3 for a set path the tree already has, 2 for a usage
     error or a call that launched no failing channel and left one unrun (a
     channel the task forbids, or one needing the database its worker was
@@ -102780,7 +102856,10 @@ def selfcheck_main(argv: list[str]) -> int:
     sets = cfg["sets"]
     run_files = list(cfg["run_files"])
     set_files = sorted({f for s_ in sets for f in _set_files(s_)})
-    parsed = _selfcheck_args(list(argv[2:]), run_files)
+    bf = cfg.get("base_form") or None
+    bf_files = _selfcheck_base_form_files(tree, bf) if bf else []
+    parsed = _selfcheck_args(list(argv[2:]),
+                             sorted(set(run_files) | set(bf_files)))
     if isinstance(parsed, str):
         _selfcheck_say(f"SELF-CHECK ERROR: {parsed}")
         return 2
@@ -102891,13 +102970,38 @@ def selfcheck_main(argv: list[str]) -> int:
         # file a worker may run is run where, and as, the evaluation runs
         # it*, #1384).
         timed_out = False
-        for s_ in sets:
-            own = set(s_.get("defect_files") or []) | set(
-                s_.get("control_files") or [])
-            sel = [f for f in run if f in own]
-            if not sel:
-                continue
-            copied, _complete = _place_set(s_, snap, mode=0o444)
+        # Last, the existing tests the group's verdict runs in their base
+        # form: their removals need no undoing, the copy is deleted (DESIGN
+        # §8 *Every check that can roll a group back is one its self-check
+        # runs*).
+        bf_sel = [f for f in (subset or bf_files) if f in set(bf_files)]
+        for s_ in [*sets, *([None] if bf_sel else [])]:
+            if s_ is None:
+                sel, taken = _selfcheck_place_base_forms(
+                    tree, snap, bf["base"], bf_sel, bf.get("globs"))
+                rec["base_form"] = sel
+                if taken:
+                    # As the verdict reads it: no verdict, never a pass.
+                    unrun = True
+                    rec.setdefault("unmeasured", {}).update(
+                        {f: "base_form_path_taken" for f in taken})
+                    _selfcheck_say(
+                        f"SELF-CHECK UNMEASURED: {', '.join(taken)} not run "
+                        "in its base form — the base form's path is a link "
+                        "or not a file")
+                _selfcheck_say(
+                    f"SELF-CHECK: base form of {len(sel)} existing test "
+                    "file(s) your tree changed or deleted, or this run once "
+                    "broke — each run as the repository had it before this "
+                    "run: " + ", ".join(sel))
+                copied: list[Path] = []
+            else:
+                own = set(s_.get("defect_files") or []) | set(
+                    s_.get("control_files") or [])
+                sel = [f for f in run if f in own]
+                if not sel:
+                    continue
+                copied, _complete = _place_set(s_, snap, mode=0o444)
             try:
                 runs = _runs_of(sel)
                 if runs is None:
@@ -105071,7 +105175,7 @@ def _base_form_snapshot(rel: str) -> str | None:
     return posixpath.join(d, "__snapshots__", posixpath.basename(rel) + ".snap")
 
 
-def _base_form_files(repo: str | Path, base: str, head: str,
+def _base_form_files(repo: str | Path, base: str, head: str | None,
                      globs: list[str] | None = None
                      ) -> tuple[list[str], list[str]]:
     """`(files, unsupported)`: every test-case file present at `base` that
@@ -105079,9 +105183,10 @@ def _base_form_files(repo: str | Path, base: str, head: str,
     a language whose runner gives no report leerie reads
     (`_BASE_FORM_NO_REPORT_EXT`). A test helper, a fixture or a
     `conftest.py` is neither: it is not a case, and it is reached through
-    the cases that use it."""
+    the cases that use it. `head` None: `repo`'s working tree, uncommitted
+    edits included (the self-check's call)."""
     rows = _redrive_git(repo, "diff", "--name-status", "--no-renames", "-z",
-                        base, head).split("\0")
+                        base, *([head] if head else [])).split("\0")
     files: list[str] = []
     unsupported: list[str] = []
     for status, f in zip(rows[0::2], rows[1::2]):
@@ -105094,13 +105199,14 @@ def _base_form_files(repo: str | Path, base: str, head: str,
     return sorted(files), sorted(unsupported)
 
 
-def _base_form_unchanged(repo: str | Path, base: str, head: str,
+def _base_form_unchanged(repo: str | Path, base: str, head: str | None,
                          files: Iterable[str],
                          globs: list[str] | None = None) -> list[str]:
     """Of `files`, the test-case files present at `base` that `head` leaves
     as the base had them (`_base_form_case`, a language whose runner leerie
     reads a report from): each is its own base form (DESIGN §8 *A file the
-    run left as the base had it is its own base form*)."""
+    run left as the base had it is its own base form*). `head` None:
+    `repo`'s working tree."""
     want = sorted({f for f in files if isinstance(f, str) and f
                    and _base_form_case(f, globs)
                    and posixpath.splitext(f)[1] not in _BASE_FORM_NO_REPORT_EXT})
@@ -105108,7 +105214,8 @@ def _base_form_unchanged(repo: str | Path, base: str, head: str,
         return []
     changed = set(_redrive_git(repo, "--literal-pathspecs", "diff",
                                "--name-only", "--no-renames", "-z", base,
-                               head, "--", *want).split("\0"))
+                               *([head] if head else []), "--",
+                               *want).split("\0"))
     return [f for f in want if f not in changed
             and _redrive_exists_at(repo, base, f)]
 
@@ -105141,7 +105248,7 @@ def _base_form_recorded_files(st: "State") -> list[str]:
         for n in rec.get("base_form_open") or []:
             if isinstance(n, dict) and n.get("file"):
                 out.add(str(n["file"]))
-        for d in (rec.get("base_form_driven") or {}).values():
+        for d in list((rec.get("base_form_driven") or {}).values()):
             if isinstance(d, dict) and d.get("file"):
                 out.add(str(d["file"]))
     eb = _repo_record(st.data).get("existing_behaviour")
@@ -111313,10 +111420,10 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "Keep what made those cases pass, and make the change without "
             "that harm: the harm is listed among your entries too and must "
             "stay fixed.")
-    if selfcheck:
+    if selfcheck and selfcheck["run_files"]:
         cmd = selfcheck["command"]
         files = selfcheck["run_files"]
-        first = os.path.basename(files[0]) if files else ""
+        first = os.path.basename(files[0])
         parts.append(
             "SELF-CHECK: the " + ("already-passing part of the "
                                   if held_names else "")
@@ -111335,12 +111442,29 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                f"{selfcheck['name_flag']} '<name pattern>'`"
                if selfcheck.get("name_flag") else "")
             + ". Do not copy the set's files into this tree.")
+    if selfcheck and selfcheck.get("base_form"):
+        cmd = selfcheck["command"]
+        parts.append(
+            "SELF-CHECK OF EXISTING TESTS: after your commit, every test "
+            "file the repository had before this run that your tree changes "
+            "or deletes — and every one this run was found to break — is run "
+            "in its ORIGINAL form against your tree, and a case the original "
+            "pinned that passes where this round started and fails on your "
+            "commit rolls the round back. This command runs exactly that "
+            "check on a copy of your current working tree (uncommitted "
+            "changes included), writing the originals over the copy's "
+            "files; nothing is written to your tree:\n"
+            f"  {cmd}\n"
+            "Name a test file to run only its original. Run it before you "
+            "commit. A case it shows failing that already failed when this "
+            "round started is not a break of yours unless an entry above "
+            "hands it to you.")
     if any(n["kind"] == "base_form_case" for n in notes):
         parts.append(
             "BASE-FORM CHECK: a kind=base_form_case entry is checked by "
-            "running the original test: write it over the file (its "
-            "`base_form` command, redirected) and run it with the "
-            "repository's test command. Change production code only. The "
+            "running the original test, which the self-check of existing "
+            "tests above does (read the original with the entry's "
+            "`base_form` command). Change production code only. The "
             "test file and everything it is run with — the test files, "
             "mocks, fixtures and helpers it imports, the test runner's "
             "configuration and setup files — you may only put back exactly "
@@ -115147,9 +115271,13 @@ async def _redrive_selfcheck(st: "State", caps: dict, staging: Path,
                                      for p_ in probes):
             await _ci_prepare(staging, [_browser_suite_rec(suite)], st, caps,
                               "redrive", done=set() if done is None else done)
-        if shown or probes:
+        # Every group's verdict runs the existing tests in their base form,
+        # so every group whose run has a base gets one (DESIGN §8 *Every
+        # check that can roll a group back is one its self-check runs*).
+        base = _diff_base(st)
+        if shown or probes or base:
             sc = await _off_loop(_selfcheck_prepare, st, caps, staging,
-                                 shown, label, probes=probes)
+                                 shown, label, probes=probes, base=base)
         yield sc
     finally:
         calls = _selfcheck_calls(sc) if sc else None
@@ -116855,7 +116983,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                             "cells") or []] if charge_id else [],
                         "trade_pairs": [list(p) for p in sorted(trade_pairs)],
                         "note": note,
-                        "db": bool(shown or probe_sets or keep_sets)}
+                        "db": bool(sc and sc.get("command"))}
                     rec["in_flight"]["drive"] = drive
                     # The same attempt, on resume (DESIGN §14 *The round
                     # ledger*).
