@@ -800,6 +800,7 @@ class World:
     def __init__(self, leerie, tmp_path, *, n_sets=1, items=None,
                  claims=None, unmet=None):
         self.L = leerie
+        self.runner_names = False
         repo, base = _repo(tmp_path)
         self.repo, self.base = repo, base
         for sid, rel in (("s1", "src/a.ts"), ("s2", "src/b.ts")):
@@ -893,7 +894,13 @@ class World:
                 if "BROKE" in text:
                     failing.append(CONTROL)
                 out.append({"index": s_["index"], "passed": not failing,
-                            "unmeasured": False, "failing_files": failing})
+                            "unmeasured": False, "failing_files": failing,
+                            # What the runner names: a declared case of a
+                            # failing file reaches a note only as one.
+                            **({"failing_cases": {
+                                r: [f"{r} :: {c}" for c in s_["cases"][r]]
+                                for r in failing}}
+                               if world.runner_names and failing else {})})
             return out
 
         async def fake_claude_p(**kw):
@@ -1089,6 +1096,7 @@ def test_rechecked_items_rekey_the_detection_verdict(
 
 def test_held_back_names_round(leerie, tmp_path, monkeypatch):
     w = World(leerie, tmp_path, n_sets=4)
+    w.runner_names = True
     w.install(monkeypatch)
     w.edits = [lambda w: w.write("export const a = 1; // FIXED\n"),
                lambda w: w.write("export const a = 1; // FIXED GENERAL\n")]

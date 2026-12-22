@@ -73178,31 +73178,37 @@ def _acceptance_control_file_excused(set_: dict, rel: str,
         set_).get(rel, set())
 
 
-def _acceptance_name_accepted(set_: dict, rel: str | None,
-                              name: str) -> bool:
-    """Whether the writer's declared case `name` (of file `rel`; any file of
-    the set when None) is one the operator accepted. A runner's case ID is
-    `<file> :: <title>`, its title the case's own name behind what scopes
-    it — a describe path and a space (jest, vitest), a module and class and
-    a dot (pytest) — so a declared name matches an accepted ID whose title
-    is it, or ends with it right after a character that cannot be part of
-    an identifier: leerie's own mechanical strings (DESIGN §12). A control
-    case the task requires breaking counts as accepted here
-    (`_acceptance_excused`): it is not named to a repair either."""
-    whole, ids = _acceptance_excused(set_)
-    if whole:
-        return True
-    pool = (ids.get(rel, set()) if rel is not None
-            else {c for v in ids.values() for c in v})
+def _failing_case_names(set_: dict, rel: str,
+                        failing_cases: dict | None) -> list[str]:
+    """The names a hand-off gives for failing file `rel` of `set_`: the case
+    IDs the runner measured failing in it on the commit `failing_cases` (a
+    result's runner IDs by file) was read on, each by its title (the ID
+    without the file it names), less the cases the operator accepted or the
+    task requires breaking (`_acceptance_excused`). `[]` when the runner
+    named none: the hand-off says so, never lists the cases the writer
+    declared (DESIGN §8 *A hand-off names what failed on the commit it
+    describes*)."""
+    whole, excused = _acceptance_excused(set_)
+    ids = (failing_cases or {}).get(rel) if isinstance(
+        failing_cases, dict) else None
+    if whole or not isinstance(ids, list):
+        return []
+    return [_case_title(c) for c in ids
+            if str(c) not in excused.get(rel, ())]
 
-    def _names(cid: str) -> bool:
-        title = cid.partition(" :: ")[2] or cid
-        if title == name:
-            return True
-        cut = len(title) - len(name)
-        return (cut > 0 and title.endswith(name)
-                and not (title[cut - 1].isalnum() or title[cut - 1] == "_"))
-    return bool(name) and any(_names(c) for c in pool)
+
+def _case_title(cid: object) -> str:
+    """A runner case ID (`<file> :: <title>`) without its file."""
+    return str(cid).partition(" :: ")[2] or str(cid)
+
+
+def _measured_case_names(set_: dict, failing_cases: dict | None
+                         ) -> list[str]:
+    """`_failing_case_names` of every file `failing_cases` names, in its
+    order."""
+    return [n for rel in (failing_cases if isinstance(failing_cases, dict)
+                          else {})
+            for n in _failing_case_names(set_, rel, failing_cases)]
 
 
 def _acceptance_failure_unaccepted(set_: dict, result: dict) -> bool:
@@ -73378,9 +73384,10 @@ def _acceptance_residual_unbroken(residual: dict | None,
     — applied when the residual is READ, so a set typed after its run
     finished is excluded too. None when nothing is left to hand on.
 
-    Its `cases` are re-derived here, at the read, from the shown sets alone
-    (DESIGN §8 *Nothing a held-out evaluation produces reaches a fixer*): a
-    residual recorded before that rule named held-back sets' cases too. One
+    Its `cases` are derived here, at the read, from the shown sets alone
+    (DESIGN §8 *Nothing a held-out evaluation produces reaches a fixer*) and
+    from the cases measured failing in them (`failing_cases_by_set`; DESIGN
+    §8 *A hand-off names what failed on the commit it describes*). One
     recorded before per-set indices existed (no `sets`) cannot tell them
     apart, so it hands on no names."""
     if not residual:
@@ -73405,17 +73412,14 @@ def _acceptance_residual_unbroken(residual: dict | None,
         return None
     shown = _acceptance_shown_indices(
         [s_ for s_ in sets if isinstance(s_, dict) and "index" in s_])
-    by_set = residual.get("cases_by_set") or {}
     out = dict(residual)
     out["sets"] = keep
     out["failing_sets"] = len(keep)
     out["held_back_failing_sets"] = sum(1 for i in keep if i not in shown)
-    # A case the operator accepted is no work to plan at (DESIGN §8 *An
-    # operator accepts a held-out case the task does not require*).
     out["cases"] = [c for i in keep if i in shown
-                    for c in by_set.get(str(i), [])
-                    if not _acceptance_name_accepted(by_index.get(i) or {},
-                                                     None, c)][:20]
+                    for c in _measured_case_names(by_index.get(i) or {},
+                                                  ids_by_set.get(str(i)))
+                    ][:20]
     return out
 
 
@@ -75858,11 +75862,7 @@ def _acceptance_digest_lines(acc: object, head_sha: str,
         elif k not in shown:
             verdict = "failed (a held-back set: its tests are not named)"
         else:
-            # The cases that FAILED, never every case the writer
-            # declared in a failing file: a declared case that passed
-            # is false evidence (ddd383ea).
-            names = [str(c)[:160] for rel in failing
-                     for c in (ids.get(rel) or [])][:5]
+            names = [c[:160] for c in _measured_case_names(set_, ids)][:5]
             verdict = ("failed: " + ", ".join(
                 str(f) for f in failing[:5])
                 + (f" (cases: {'; '.join(names)})" if names else ""))
@@ -84941,9 +84941,10 @@ def _format_acceptance_failures_section(results: list[dict],
     case_lines: list[str] = []
     control_names: list[str] = []
     import_cases: list[str] = []
-    shown_fails = unnamed = False
+    shown_fails = unnamed = import_unnamed = False
     # The kinds of the failing files no name is given for: every file of a
-    # held-back set, and a shown file that declared no case names.
+    # held-back set, and a shown file whose runner named none of its
+    # failing cases.
     unnamed_kinds: set[str] = set()
     for r in results:
         # An unmeasured set is no verdict, never a failure to describe.
@@ -84961,17 +84962,21 @@ def _format_acceptance_failures_section(results: list[dict],
         for rel in r["failing_files"]:
             kind = ("control" if rel in (set_.get("control_files") or [])
                     else "defect")
-            names = ([n for n in set_["cases"].get(rel, [])
-                      if not _acceptance_name_accepted(set_, rel, n)][:12]
+            names = (_failing_case_names(set_, rel,
+                                         r.get("failing_cases"))[:12]
                      if is_shown else [])
-            if not names:
-                unnamed_kinds.add(kind)
-                unnamed = unnamed or is_shown
             # `modes` records what validation SAW on the base (a declared
             # import defect whose file failed to load there), never runner
             # output: a fact about the unfixed tree that case names alone do
             # not say.
-            elif (set_.get("modes") or {}).get(rel) == "import":
+            is_import = (set_.get("modes") or {}).get(rel) == "import"
+            if not names:
+                unnamed_kinds.add(kind)
+                # A shown import file the runner named none of is said so
+                # under the could-not-load paragraph, not among the others.
+                import_unnamed = import_unnamed or (is_shown and is_import)
+                unnamed = unnamed or (is_shown and not is_import)
+            elif is_import:
                 import_cases.extend(names)
             elif kind == "control":
                 control_names.extend(names)
@@ -84988,9 +84993,10 @@ def _format_acceptance_failures_section(results: list[dict],
         head += ("You cannot see the tests or their output; the failing "
                  "cases are named below. ")
     elif shown_fails:
-        # A shown set failed on a file that declared no case names (the
-        # schema allows it): nothing is hidden, there is just nothing to name.
-        head += "The failing tests declared no case names, so none follow. "
+        # A shown set failed on files whose failing cases the runner named
+        # none of: nothing is hidden, there is just nothing to name.
+        head += ("The test runner named none of the failing cases, so none "
+                 "follow. ")
     else:
         # Only held-back sets fail: say so, and of which kind, rather than
         # promise a list that is empty (DESIGN §8).
@@ -85012,20 +85018,24 @@ def _format_acceptance_failures_section(results: list[dict],
     lines = [(head + ("Re-derive the cause from the report itself (the task "
                       "names it)." if defect_fails else "")).rstrip(),
              *case_lines]
-    if import_cases:
+    if import_cases or import_unnamed:
         lines.append("These cases' tests could not even load against the "
                      "UNFIXED tree: the module or entry point the report names "
                      "was missing there or failed to import. The contract "
                      "starts with it existing and importing cleanly, and then "
                      "behaving as the report says:")
         lines.extend(f"  - {c}" for c in import_cases)
+        if import_unnamed:
+            lines.append("  (the runner named no failing case of such a "
+                         "file on this tree)")
     if control_names:
         lines.append(_control_cases_paragraph(control_names, diff_base))
     if "control" in unnamed_kinds:
         lines.append(_control_cases_paragraph([], diff_base))
     if (defect_named or control_names) and unnamed:
         # Named and unnamed failures mixed: the names are not the whole list.
-        lines.append("  (other failing tests declared no case names)")
+        lines.append("  (the runner named no failing case of other failing "
+                     "tests)")
     lines.append("DEFECT CONTRACT: " + (defect_shape or "(none recorded)"))
     return "\n".join(lines)
 
@@ -88188,7 +88198,7 @@ def _acceptance_residual_add(old: object, new: dict) -> dict:
         merged = [*(old.get(k) or []), *(new.get(k) or [])]
         if merged:
             out[k] = merged
-    for k in ("cases_by_set", "files_by_set", "failing_cases_by_set"):
+    for k in ("files_by_set", "failing_cases_by_set"):
         out[k] = {**(old.get(k) or {}), **(new.get(k) or {})}
     out["cases"] = [*(old.get("cases") or []), *(new.get("cases") or [])][:20]
     return out
@@ -88208,12 +88218,9 @@ def _acceptance_residual_of(basis: list[dict], sets: list[dict]) -> dict:
     by_index = {s_["index"]: s_ for s_ in sets}
     shown = _acceptance_shown_indices(sets)
     measured = _acceptance_measured(basis)
-    cases_by_set = {
-        str(r["index"]): [c for rel in r["failing_files"]
-                          for c in (by_index.get(r["index"]) or {}).get(
-                              "cases", {}).get(rel, [])][:20]
-        for r in measured if not r["passed"] and r["index"] in shown}
-    names = [c for v in cases_by_set.values() for c in v]
+    names = [c for r in measured if not r["passed"] and r["index"] in shown
+             for c in _measured_case_names(by_index.get(r["index"]) or {},
+                                           r.get("failing_cases"))]
     # A failing set whose held case failed only with resource signatures
     # (DESIGN §8 *A held case that fails again*, rule 3), typed as such.
     intermittent = [r["index"] for r in measured if not r["passed"]
@@ -88228,13 +88235,13 @@ def _acceptance_residual_of(basis: list[dict], sets: list[dict]) -> dict:
         # Which sets, so a set typed broken later can be left out of the
         # next run's residual (`_acceptance_residual_unbroken`).
         "sets": [r["index"] for r in measured if not r["passed"]],
-        "cases_by_set": cases_by_set,
         # Which files failed, so a variant set (no counted case among them)
         # can be left out when the residual is read.
         "files_by_set": {str(r["index"]): list(r["failing_files"])
                          for r in measured if not r["passed"]},
         # The runner's failing case IDs per file, where its report named
-        # them: has-work is decided per case when the residual is read.
+        # them: has-work is decided per case, and the shown sets' names
+        # derived, when the residual is read.
         "failing_cases_by_set": {
             str(r["index"]): dict(r["failing_cases"])
             for r in measured if not r["passed"]
@@ -89810,22 +89817,16 @@ def _acceptance_all_fixed_by_execution(acc: dict) -> bool:
 def _settle_case_names(set_: dict, rel: str,
                        failing_cases: dict | None) -> list[str]:
     """The names a dispute gives for one failing file that is work: the
-    runner's failing case IDs, only the counted ones when the scope judge
-    bounded the set; with no per-case record, the counted IDs of a bounded
-    set, else the writer's declared names for the file (the file counts
-    whole)."""
-    failing = (failing_cases or {}).get(rel) if isinstance(
-        failing_cases, dict) else None
+    cases measured failing in it (`_failing_case_names`), only the counted
+    ones when the scope judge bounded the set; `[]` when the runner named
+    none (DESIGN §8 *A hand-off names what failed on the commit it
+    describes*)."""
     scope = set_.get("scope") if isinstance(set_.get("scope"), dict) else {}
     counted = ((scope.get("counted_cases") or {}).get(rel)
                if _acceptance_counted_files(set_) is not None else None)
-    if isinstance(failing, list) and failing:
-        if counted is None:
-            return [str(c) for c in failing]
-        return [str(c) for c in failing if c in set(counted)]
-    if counted is not None:
-        return [str(c) for c in counted]
-    return [str(c) for c in (set_.get("cases") or {}).get(rel, [])]
+    ids = [str(c) for c in ((failing_cases or {}).get(rel) or [])
+           if counted is None or c in set(counted)]
+    return _failing_case_names(set_, rel, {rel: ids})
 
 
 async def _falsify_no_work(st: "State", caps: dict, models: dict,
@@ -111146,11 +111147,12 @@ def _redrive_note(notes: list[dict], *, rnd: int,
     for n in notes:
         k = n["kind"]
         if k in ("defect", "control_regression") and n.get("file"):
-            e_ = {"kind": k, "test_file": n["file"],
-                  "cases": list(n.get("cases") or [])[:_REDRIVE_CASES_MAX]}
+            e_ = {"kind": k, "test_file": n["file"]}
             for f_ in ("failing_cases", "contested_cases"):
                 if n.get(f_):
                     e_[f_] = list(n[f_])[:_REDRIVE_CASES_MAX]
+            if not n.get("failing_cases"):
+                e_["failing_cases_not_named"] = True
             shown.append(e_)
         elif k == "control_regression":
             e_ = {"kind": k, "test": n.get("test"), "detail": n.get("detail")}
@@ -111612,9 +111614,14 @@ def _redrive_note(notes: list[dict], *, rnd: int,
     if held_names:
         # Each case under its kind, never the set's visibility (DESIGN §8 *A
         # repair note names a control case as what it is*).
-        defects = [h["name"] for h in held_names if h.get("kind") != "control"]
-        controls = [h["name"] for h in held_names
-                    if h.get("kind") == "control"]
+        # A file whose runner named none of its failing cases is said so
+        # under its kind, never given its declared cases (DESIGN §8 *A
+        # hand-off names what failed on the commit it describes*).
+        named = [(h.get("kind"), h["name"] if h.get("name") is not None
+                  else "(a failing test whose failing cases the runner did "
+                       "not name)") for h in held_names]
+        defects = [n for k_, n in named if k_ != "control"]
+        controls = [n for k_, n in named if k_ == "control"]
         held = [
             "HELD-BACK ACCEPTANCE FAILURES: the shown acceptance tests now "
             "pass, but further independent tests of the same contract, "
@@ -113717,14 +113724,30 @@ async def _redrive_measure_own(st: "State", caps: dict, staging: Path,
 def _redrive_set_note(basis: dict, k: str, v: dict, kind: str) -> dict:
     """A re-drive note for a set file `v` failing under key `k`, with the
     runner's ids of its failing cases (`failing_cases`) — what a fixer's
-    claim about a case names (`_redrive_set_objections`)."""
+    claim about a case names (`_redrive_set_objections`), and the only
+    cases the note names (DESIGN §8 *A hand-off names what failed on the
+    commit it describes*)."""
     s_ = basis["by_index"][v["set_index"]]
     return {"kind": kind, "key": k, "set_index": v["set_index"],
             "file": v["file"],
-            "cases": list((s_.get("cases") or {}).get(v["file"], [])),
             "failing_cases": [str(c) for c in v.get("failing_cases") or []],
             "exercised": _redrive_exercised(basis.get("graph") or {}, s_,
                                             v["file"])}
+
+
+def _redrive_held_names(notes: list[dict]) -> list[dict]:
+    """`{name, kind}` for each held-back note's cases measured failing, by
+    title (the held-back file's path stays out, DESIGN §8 rule 6); a note
+    whose runner named none gives one `name: None` (DESIGN §8 *A hand-off
+    names what failed on the commit it describes*)."""
+    out: list[dict] = []
+    for n in notes:
+        if not n["kind"].startswith("held_"):
+            continue
+        names = [_case_title(c) for c in n.get("failing_cases") or []]
+        out += [{"name": c, "kind": n["kind"][5:]}
+                for c in (names or [None])[:_REDRIVE_CASES_MAX]]
+    return out
 
 
 def _redrive_group_entry(rec: dict, rnd: int, gi: int) -> dict:
@@ -117227,11 +117250,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                                "title": (specs.get(m) or {}).get("title"),
                                "intent": (specs.get(m) or {}).get("intent")}
                               for m in members[1:]]
-                    held_names = ([{"name": c, "kind": n["kind"][5:]}
-                                   for n in live
-                                   if n["kind"].startswith("held_")
-                                   for c in (n.get("cases")
-                                             or [])[:_REDRIVE_CASES_MAX]]
+                    held_names = (_redrive_held_names(live)
                                   if held_mode else [])
                     files = await _off_loop(
                         _redrive_ci_diag_files, list(gnotes),

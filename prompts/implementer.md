@@ -751,7 +751,8 @@ check out is driven again as `other`, with the reason.
   asks, an assertion the task contradicts — and not because of the code,
   do not change production code to make it pass: production fitted to a
   wrong test is a regression. Name the set file in `test_file`, the case in
-  `case` (one of the entry's `failing_cases`, exactly), give the
+  `case` (one of the entry's `failing_cases`, exactly; any case of the file
+  when the entry says `failing_cases_not_named`), give the
   `defect_kind` — `harness_failure` (its own setup, hook, fixture or shared
   harness code fails), `harness_unreachable` (the case cannot reach the
   code it tests), `coupling` (a fake or mock that does not answer what

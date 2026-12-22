@@ -87,8 +87,6 @@ def _residual(failing: dict) -> dict:
             "cases": ["asks for more than the report",
                       "a variant the judge left out"],
             "sets": [1],
-            "cases_by_set": {"1": ["asks for more than the report",
-                                   "a variant the judge left out"]},
             "files_by_set": {"1": sorted(failing)},
             "failing_cases_by_set": {"1": failing}}
 
@@ -366,8 +364,6 @@ def test_a_kept_residual_names_no_accepted_case(leerie, finished_run):
     data = _state(finished_run)
     failing = {F1: [OVER, GOOD]}
     res = _residual(failing)
-    res["cases_by_set"]["1"] = ["asks for more than the report",
-                                "the report's own scenario"]
     data["acceptance"]["gate"]["residual"] = res
     finished_run.state.write_text(json.dumps(data))
     assert _accept(finished_run, f"1/{OVER_TITLE}").returncode == 0
@@ -377,7 +373,7 @@ def test_a_kept_residual_names_no_accepted_case(leerie, finished_run):
             "acceptance_unmet") or {}
     finally:
         nxt.release_lock()
-    assert unmet.get("cases") == ["the report's own scenario"]
+    assert unmet.get("cases") == ["write body the report's own scenario"]
 
 
 # --- the gate does not repair an accepted case --------------------------------
@@ -465,7 +461,8 @@ def test_the_gate_repairs_and_names_only_what_was_not_accepted(
     calls = _gate(leerie, monkeypatch, st)
     assert calls, "the sibling was not accepted: the set is repaired"
     up = calls[0]["user_prompt"]
-    assert "- test_add_sums" in up
+    # The runner's title of the case that failed, the accepted one left out.
+    assert "  - acc.test_defect_1.test_add_sums" in up
     assert "test_add_more_than_asked" not in up
 
 

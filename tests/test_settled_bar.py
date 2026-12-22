@@ -948,5 +948,7 @@ def test_dispute_evidence_names_only_the_counted_failing_cases(
                "no_work_confirmation": {"judge_evidence": "j"}}
     assert asyncio.run(leerie._settle_pending_no_work(
         st, dict(leerie.DEFAULT_CAPS))) is False
-    assert st.data["acceptance_dispute"]["cases"] == [
-        f"{f}::counted", "whole file"]
+    # Set 3's runner named no case: none is named for it, never its
+    # declared "whole file" (DESIGN §8 *A hand-off names what failed on the
+    # commit it describes*).
+    assert st.data["acceptance_dispute"]["cases"] == [f"{f}::counted"]

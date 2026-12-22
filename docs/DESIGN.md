@@ -16956,12 +16956,14 @@ for a scoped test template before discovery, read none, and ended the run
 as no work on the judge's reading alone, while 0.113.255, whose template
 was read without discovery, held the same confirmation and its held-out
 sets failed 5 of 5 on HEAD. Every measured set passing ends the run as no work.
-Any set failing is a dispute: the failing case names become the
+Any set failing is a dispute: the failing case names — the cases measured
+failing on HEAD, never a failing file's declared list (*A hand-off names what
+failed on the commit it describes*) — become the
 `no_work_dispute` evidence and the run plans the work. Only the names from
 sets a repair round would be shown are used: the planners' words reach the
 implementers, and the held-back sets must stay unseen until the gate
 re-judges on them. When no case names are left — only held-back sets fail,
-or the failing shown sets named no cases — the evidence gives the counts,
+or the runner named no failing case in the failing shown sets — the evidence gives the counts,
 saying which of the two it is; when some failing shown tests named cases
 and others did not, it says so after the names. But held-out tests
 can be wrong — on a finished task whose report states no expected behaviour,
@@ -20109,7 +20111,8 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    delivery judge's record, which states such a set's failure as settled
    (broken) or as outside the report's own scenarios (variant), never as
    plain failed, and names a failing set's failing cases, never the cases
-   its writer declared. In a live run (barnacle ddd383ea, leerie 0.44.7)
+   its writer declared (*A hand-off names what failed on the commit it
+   describes*). In a live run (barnacle ddd383ea, leerie 0.44.7)
    the record told the judge "set 1 … failed" for a set typed broken whose
    counted cases were none, listing declared cases that had passed; the
    judge marked two items unmet on it, and no tree change ever re-judged
@@ -21940,7 +21943,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    (*Held-out acceptance tests*). Once the shown sets pass — or every shown
    file still failing is the fixed side of a conflict (rule 5), which no
    group is handed again — the held-back
-   ones run; if any fail, one round names their failing cases — names
+   ones run; if any fail, one round names their failing cases — those
+   measured failing on the commit, never every case a failing file declares
+   (*A hand-off names what failed on the commit it describes*) — names
    only, never source or output, each under its kind (*A repair note names
    a control case as what it is*): the defect cases as the report's
    contract, with "fitting these names will fail the recheck", the control
@@ -28655,7 +28660,8 @@ classifier-typed parts verbatim — neither is held-out data, and a round
 shown neither repairs blind: in the replayed barnacle 7cc87f9a pass 1 both
 rounds, never told that the task forbade defensive code, guessed that the
 hidden tests stub the crypto source and added a fallback for it — and is
-told which declared cases failed and the defect contract — cases whose
+told which cases failed (measured on the round's commit, *A hand-off names
+what failed on the commit it describes*) and the defect contract — cases whose
 file was SEEN failing to load against the unfixed tree (declared an
 import defect by the writer and confirmed by the runner's report) listed
 apart, as a fact about that tree, which a case name alone does not say;
@@ -28678,7 +28684,7 @@ change broke (*A repair note names a control case as what it is*) — rather
 than being promised a list of failing cases that is empty; when a shown set
 fails but names no cases, it is told that instead, never that tests are
 hidden; and when named and unnamed failures mix, the names are followed by
-a note that other failing tests declared none. The sets are evaluated on a
+a note that the runner named none of the other failing tests' cases. The sets are evaluated on a
 given commit once per invocation (a resume measures afresh): the no-work
 settle, the pre-sweep protection check and the already-fixed check all
 read the same HEAD during planning, so the later ones reuse the first
@@ -28702,6 +28708,26 @@ pinned conformer fixed the contract from HEAD 1/2 times, medium 2/3,
 high every time it finished (6/6) — effort, not turn budget, was the
 lever, and only failing runs pay for it.
 
+**A hand-off names what failed on the commit it describes.** Every
+hand-off that names a failing held-out file's cases — a repair round's
+note, a delivery re-drive entry shown or held back, the delivery judge's
+record, the no-work dispute's evidence, the residual a next same-task run
+is handed — names the cases the runner measured failing in that file on
+the commit the hand-off describes (`_failing_case_names`: the measured IDs,
+by title, less what the operator accepted or the task requires breaking).
+Never the cases the set's writer declared: a declared case is a name, not
+a measurement, and a declared case that passes, handed on as failing, is
+false evidence. A file the runner reported failing without naming a case
+(a file that does not load, a report it could not read) is said to name
+none, never filled in with its declared list. Measured (one repository,
+leerie 0.113.410): a held-back round named all five declared cases of a
+control file of which three failed; two fixers ran the five, saw them
+pass as their names say, and answered `cannot_reproduce`, and the run
+ended unconverged on the three. The delivery judge's record had the rule
+already, written at its one site after a set typed broken was handed to
+the judge with passing declared cases listed as failed; it is the one
+rule now, read by every hand-off.
+
 **Nothing a held-out evaluation produces reaches a fixer but its verdict
 and leerie's own identifiers.** (I3, its relay half: the rule above keeps
 a set out of a fixer's tree, this one keeps what the set yields out of a
@@ -28711,7 +28737,9 @@ and a fixer then reads in the judge's evidence — is the set's index, its
 verdict (passed, failed, unmeasured), the kind its writer declared for
 each file that failed (defect or control: the writer's own declaration and
 the verdict, no text of the test), and, for a set a repair round is
-shown, the paths and case names its writer declared. Never runner output:
+shown, its paths and the names of the cases the runner reported failing
+(the titles the set's own source gives its tests, never a message). Never
+runner output:
 the code under evaluation is a worker's, so whatever the runner prints is
 chosen by it, and an assertion diff prints the test's expected values.
 Runner output is read in code only, for its resource signature
@@ -28726,7 +28754,8 @@ relays, each closed where it relayed:
   its own from the same report and the same prompt, so those names
   describe its held-back tests, and the planner's words reach its
   implementers — the reason the no-work dispute already took names from
-  shown sets only (*No work is declared on executed evidence*). The residual names the shown sets' cases and
+  shown sets only (*No work is declared on executed evidence*). The residual names the shown sets' failing cases, derived when it is
+  read from the measured IDs it records (`failing_cases_by_set`), and
   counts the failing held-back sets apart (`held_back_failing_sets`), and
   a residual recorded before this rule is re-derived when it is read.
 - *The delivery judge's record.* `_orchestrator_results_digest` named

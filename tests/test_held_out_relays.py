@@ -36,7 +36,10 @@ def _sets() -> list[dict]:
 def _results(sets: list[dict], failing: set[int]) -> list[dict]:
     return [{"index": s_["index"], "passed": s_["index"] not in failing,
              "failing_files": (list(s_["defect_files"])
-                               if s_["index"] in failing else [])}
+                               if s_["index"] in failing else []),
+             **({"failing_cases": {rel: [f"{rel} :: {n}" for n in names]
+                                   for rel, names in s_["cases"].items()}}
+                if s_["index"] in failing else {})}
             for s_ in sets]
 
 
@@ -65,8 +68,7 @@ def _prior_run(root: Path, task: str, residual: dict, sets: list[dict]
 def test_the_residual_names_shown_sets_only(leerie):
     sets = _sets()
     res = leerie._acceptance_residual_of(_results(sets, {1, 4}), sets)
-    blob = json.dumps(res["cases"]) + json.dumps(res["cases_by_set"])
-    assert SENTINEL not in blob
+    assert SENTINEL not in json.dumps(res["cases"])
     assert res["cases"] == [SHOWN_NAME]
     assert res["failing_sets"] == 2
     assert res["held_back_failing_sets"] == 1
@@ -95,8 +97,12 @@ def test_a_residual_recorded_before_the_rule_is_re_derived(leerie,
     legacy = {"failing_sets": 2, "total_sets": 4,
               "cases": [SHOWN_NAME, f"{SENTINEL} expects 42"],
               "sets": [1, 4],
-              "cases_by_set": {"1": [SHOWN_NAME],
-                               "4": [f"{SENTINEL} expects 42"]},
+              "failing_cases_by_set": {
+                  "1": {shown["defect_files"][0]: [
+                      f"{shown['defect_files'][0]} :: {SHOWN_NAME}"]},
+                  "4": {held["defect_files"][0]: [
+                      f"{held['defect_files'][0]} :: {SENTINEL} "
+                      "expects 42"]}},
               "files_by_set": {"1": shown["defect_files"],
                                "4": held["defect_files"]}}
     st = _state(leerie, tmp_path / "state", "run-new")

@@ -50,7 +50,6 @@ def test_a_resumed_sets_failure_joins_the_recorded_residual(
     assert g["residual"] == {
         "failing_sets": 2, "held_back_failing_sets": 0, "total_sets": 2,
         "sets": [1, 2], "cases": ["case_a", "case_b"],
-        "cases_by_set": {"1": ["case_a"], "2": ["case_b"]},
         "files_by_set": {"1": ["tests/a_test.py"],
                          "2": ["tests/b_test.py"]},
         "failing_cases_by_set": {"1": {"tests/a_test.py": ["case_a"]},
@@ -64,19 +63,19 @@ def test_every_part_of_both_residuals_is_kept(leerie):
     list the recorded one then the new one, each map the union."""
     old = {"failing_sets": 1, "held_back_failing_sets": 1, "total_sets": 3,
            "sets": [4], "intermittent": [4], "cases": ["o"],
-           "cases_by_set": {"4": ["o"]}, "files_by_set": {"4": ["o.py"]},
+           "files_by_set": {"4": ["o.py"]},
            "failing_cases_by_set": {"4": {"o.py": ["o"]}},
            "unmeasured_final": True}
     new = {"failing_sets": 2, "held_back_failing_sets": 0, "total_sets": 2,
            "sets": [5, 6], "intermittent": [6], "cases": ["n"],
-           "cases_by_set": {"5": ["n"]}, "files_by_set": {"5": ["n.py"]},
+           "files_by_set": {"5": ["n.py"]},
            "failing_cases_by_set": {"5": {"n.py": ["n"]}}}
     got = leerie._acceptance_residual_add(old, new)
     for k in ("failing_sets", "held_back_failing_sets", "total_sets"):
         assert got[k] == old[k] + new[k], k
     for k in ("sets", "intermittent", "cases"):
         assert got[k] == old[k] + new[k], k
-    for k in ("cases_by_set", "files_by_set", "failing_cases_by_set"):
+    for k in ("files_by_set", "failing_cases_by_set"):
         assert got[k] == {**old[k], **new[k]}, k
     assert got["unmeasured_final"] is True
     # The recorded residual itself is not changed.
