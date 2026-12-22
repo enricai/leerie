@@ -15399,7 +15399,7 @@ worker may change". In `tests/test_process_item_typed_locations.py`,
 on real git, and `test_real_git_line_of_an_unrouted_subtask_routes_to_no_one`
 that a non-routed subtask's integrate merge stays no one's.
 
-A process item's shown probe whose import graph reaches no subtask's diff
+A process item's shown probe no subtask's diff owns
 (#795). `tests/test_shown_probe_contest.py`'s
 `test_a_process_items_suite_probe_reaches_the_subtask_that_changed_code`
 drives the real `_run_delivery_redrive` over that file's World with the
@@ -15409,16 +15409,19 @@ s1, the subtask with a change, is handed it, its fix makes it pass through
 the suite (`probes_after` `pass`) and the item is met — on main the item was
 recorded `no_code_target` with no implementer call. In
 `tests/test_every_confirmed_finding_routed_or_typed.py`,
-`test_a_process_items_probe_no_diff_imports_goes_to_every_changed_subtask`
-pins two shapes, a probe importing nothing in-repo and one importing only a
-module the run wrote outside every subtask's diff: round 1 routes it to `s1`
+`test_a_process_items_probe_no_subtask_turned_goes_to_every_changed_subtask`
+pins two shapes, a probe that fails on the run's start too (no commit of the
+run turned it) and one a commit the run made outside every subtask's diff
+turned: round 1 routes it to `s1`
 and `s2` and hands it to `s1`, its note carrying the probe; `s1` changes
 nothing, which closes it for `s2` that round (#1285). The latter shape was the old
 `probe_without_owner` case of `test_a_process_item_with_no_code_target_is_typed`,
 removed because it pinned the defect. A unit test pins
-`_redrive_probe_owners`: narrowed by the import graph (a kept group's files
-included), else every subtask with a non-empty diff, `[]` only when none has
-a change.
+`_redrive_probe_owners`: narrowed by the files of the commit that turned the
+probe (a kept group's files included), else every subtask with a non-empty
+diff, `[]` only when none has a change. The file's process-item routing tests
+state which commit broke the probe (`_probe_breaks_with`, standing in for
+`_redrive_probe_fails`), never what it imports.
 
 `tests/test_redrive_located_test_lines.py` (#685) drives the real
 `_run_delivery_redrive` (the `World` of `tests/test_delivery_redrive.py`) with
@@ -19556,14 +19559,15 @@ after its line. On origin/main all 3 fail. Mutants, each red here:
 | the detection line's two commits swapped | `test_detection_on_a_moved_head_names_the_head_first` |
 | no verdict recorded worded as "of another commit" | `test_each_heldout_remeasure_names_its_commit_first` |
 
-## A control regression is owned by the commit that made it (#1431)
+## A regression is owned by the commit that made it (#1431, #1453)
 
 `tests/test_redrive_control_culprit.py` (7 tests) pins DESIGN §8 *Delivery
-re-drive* rule 2, *A control regression is owned by the commit that made
-it*. It drives the real `_redrive_first_failing` (the bisection: the commit
+re-drive* rule 2, *A regression is owned by the commit that made it*, for a
+control. It drives the real `_redrive_first_failing` (the bisection: the commit
 that turned it at every position, the first commit after the run's start,
 and a step with no verdict ending the search with no owner), the real
-`_redrive_control_culprit` and `_redrive_commit_files` over a real git
+`_redrive_culprit_files` with `_redrive_control_fails` and
+`_redrive_commit_files` over a real git
 history (only that control file measured, on the one commit between), and
 the real `_run_delivery_redrive` over the `World` of
 `tests/test_delivery_redrive.py`, with only the held-out evaluation and the
@@ -19579,3 +19583,19 @@ real held-back control at that commit, named the culprit subtask's
 integrate merge in 4 measurements over 11 first-parent commits, and the
 real `_redrive_route` then handed the note to that one group (it had gone
 to 8).
+
+`tests/test_redrive_regression_culprit.py` (5 tests) pins the same rule for a
+base-form case and a process item's probe (#1453). The first runs the real
+`_redrive_culprit_files` with the real `_redrive_base_form_fails` over a real
+git history: a real pytest base-form run under the real B*
+(`_confirm_against_base`), confined as a measurement is, names the commit
+that changed `lib.py` among three, and the real `_redrive_route` hands the
+note to that subtask alone; `_redrive_base_form_note` carries no
+`exercised`. Two drive the real `_run_delivery_redrive` over the `World` of
+`tests/test_base_form_redrive.py` with only `_confirm_against_base` and the
+workers stubbed: the base-form note goes to the second subtask, whose merge
+broke it, alone (before: `[['s1'], ['s2']]`, the first in plan order handed
+it by the fallback), measured on the one commit between; with no verdict it
+takes the fallback. Two pin a probe's search: the start is measured first,
+the culprit's files name its owner, and a probe failing on the start names
+no commit, so the whole change owns it.
