@@ -18,8 +18,8 @@ from pathlib import Path
 
 from tests.source_calls import callers
 from tests.test_acceptance_gate import (  # noqa: F401  (fixtures by name)
-    FAILING_CONTROL, FIXED, _caps, _clear_deps_memo, _confirm_at_once, _git,
-    _make_sets, _no_set_audit, _repo, _st, _staging)
+    FAILING_CONTROL, FIXED, _caps, _confirm_at_once, _git, _make_sets,
+    _no_set_audit, _repo, _st, _staging)
 
 
 def _fixture(leerie, tmp_path):

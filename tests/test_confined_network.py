@@ -53,12 +53,11 @@ DEV = ["--rw", "/dev/null", "--rw", "/dev/urandom"]
 
 
 @pytest.fixture
-def proxy(leerie, monkeypatch):
+def proxy(leerie):
     """A fresh egress proxy of this process's, in its own 0700 directory
-    (not the one a proxy started earlier in this process serves: the
-    monkeypatch puts that one back, still listening). Stopped, and its
-    directory removed, at teardown."""
-    monkeypatch.setattr(leerie, "_EGRESS", None)
+    (each test starts with none: `tests/conftest.py`'s
+    `pytest_runtest_setup`). Stopped, and its directory removed, at
+    teardown."""
     p = leerie._egress_server()
     yield p
     p.stop()

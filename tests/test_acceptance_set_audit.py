@@ -41,10 +41,8 @@ OVERSPECIFIED_LINE = "assert add(2, 3) == 5 and add.__name__ == 'plus_impl'"
 
 @pytest.fixture(autouse=True)
 def _fast(leerie, monkeypatch):
-    leerie._DEPS_INSTALLED.clear()
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     yield
-    leerie._DEPS_INSTALLED.clear()
 
 
 def _set(st, k, defect_text, *, control=True):

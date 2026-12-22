@@ -5932,9 +5932,10 @@ DESIGN §6 *A worker writes only where it is granted (I5)*.
     module), calls it with `grants.rw` plus, with `sandbox`, `sandbox.view`,
     plus the shim's `PRIVATE` (`/tmp`, `/dev/shm`, `/dev/pts`); and
     `grants.ro`. A path returned is passed as `--grants-record <path>`,
-    before the `--rw`s. `tests/conftest.py`'s `_no_real_heldout_sandbox`
-    puts `_GRANTS_RECORD_RUN` back to None around every test, as it clears
-    `ISOLATE_ENV`.
+    before the `--rw`s. A test starts with `_GRANTS_RECORD_RUN` None, as
+    with every other module name (`tests/conftest.py`'s
+    `pytest_runtest_setup`), and `_no_real_heldout_sandbox` clears
+    `ISOLATE_ENV` before it.
   - `_read_grants_record(path: Path) -> tuple[list[str], list[str]]` —
     `(rw, ro)`, or `GrantScanError` naming `path` and why: not absolute;
     cannot be opened `O_RDONLY|O_NOFOLLOW` (the errno); not a regular file;

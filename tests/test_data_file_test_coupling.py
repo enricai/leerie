@@ -57,7 +57,6 @@ def _repo(tmp_path, change):
 
 def test_json_reader_is_coupled_by_path_and_by_directory(leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"zeta/table.json": '{"k": 2}\n'})
-    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, ["zeta/table.json"])
     assert got["src/by-path.test.ts"] == ["zeta/table.json"]
     assert got["src/by-dir.test.ts"] == ["zeta/table.json"]
@@ -67,7 +66,6 @@ def test_json_reader_is_coupled_by_path_and_by_directory(leerie, tmp_path):
 
 def test_yaml_reader_python_importing_source_is_coupled(leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"zeta/rules.yaml": "k: 2\n"})
-    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, ["zeta/rules.yaml"])
     assert got["tests/test_by_path.py"] == ["zeta/rules.yaml"]
     assert "tests/test_plain.py" not in got
@@ -76,7 +74,6 @@ def test_yaml_reader_python_importing_source_is_coupled(leerie, tmp_path):
 
 def test_reader_importing_nothing_is_coupled_to_plain_text(leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"zeta/notes.txt": "j\n"})
-    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, ["zeta/notes.txt"])
     assert got["tests/test_bare_reader.py"] == ["zeta/notes.txt"]
     assert "src/plain.test.ts" not in got
@@ -84,14 +81,12 @@ def test_reader_importing_nothing_is_coupled_to_plain_text(leerie, tmp_path):
 
 def test_direct_coupling_is_imports_only(leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"zeta/table.json": '{"k": 2}\n'})
-    leerie._SOURCE_GRAPHS.clear()
     assert leerie._coupled_test_files(
         root, head, ["zeta/table.json"], direct=True) == {}
 
 
 def test_source_change_coupling_is_unchanged(leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"src/widget.ts": "export const w = 2;\n"})
-    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, ["src/widget.ts"])
     assert got["src/by-path.test.ts"] == ["src/widget.ts"]
     assert got["src/plain.test.ts"] == ["src/widget.ts"]
@@ -106,7 +101,6 @@ def test_source_change_coupling_is_unchanged(leerie, tmp_path):
 
 def test_near_tests_include_the_reader(leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"zeta/table.json": '{"k": 2}\n'})
-    leerie._SOURCE_GRAPHS.clear()
     near = leerie._near_test_files(root, head, ["zeta/table.json"])
     assert {"src/by-path.test.ts", "src/by-dir.test.ts"} <= near
     assert "src/plain.test.ts" not in near
@@ -115,7 +109,6 @@ def test_near_tests_include_the_reader(leerie, tmp_path):
 def test_change_reach_holds_the_reader_but_the_path_stays_unknown(
         leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"zeta/table.json": '{"k": 2}\n'})
-    leerie._SOURCE_GRAPHS.clear()
     reached, unknown = leerie._change_reach(root, head, ["zeta/table.json"])
     assert {"src/by-path.test.ts", "src/by-dir.test.ts"} <= reached
     assert "src/plain.test.ts" not in reached
@@ -124,7 +117,6 @@ def test_change_reach_holds_the_reader_but_the_path_stays_unknown(
 
 def test_scoped_replacement_includes_the_reader(leerie, tmp_path, monkeypatch):
     root, base, _h = _repo(tmp_path, {"zeta/table.json": '{"k": 2}\n'})
-    leerie._SOURCE_GRAPHS.clear()
     ran = _stub_measure(leerie, monkeypatch)
     st = _measure_st(leerie, root, base, {"process_constraints": {
         "entries": SUITE}})

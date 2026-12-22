@@ -39,11 +39,6 @@ def proxy_on(monkeypatch):
     monkeypatch.setattr(leerie, "_STRICT_PROXY", _FakeProxy())
 
 
-@pytest.fixture
-def proxy_off(monkeypatch):
-    monkeypatch.setattr(leerie, "_STRICT_PROXY", None)
-
-
 class TestSuffixAppliedOnlyBehindTheProxy:
     def test_sonnet_gets_the_suffix_when_proxy_active(self, proxy_on):
         assert leerie._model_arg("sonnet") == "sonnet[1m]"
@@ -51,7 +46,7 @@ class TestSuffixAppliedOnlyBehindTheProxy:
     def test_opus_gets_the_suffix_when_proxy_active(self, proxy_on):
         assert leerie._model_arg("opus") == "opus[1m]"
 
-    def test_no_suffix_when_proxy_inactive(self, proxy_off):
+    def test_no_suffix_when_proxy_inactive(self):
         # On the direct path `sonnet` already resolves to Sonnet 5.5's native
         # 1M window, so the suffix would be redundant. Keeping argv identical
         # to the pre-feature invocation is what makes this fix inert for the

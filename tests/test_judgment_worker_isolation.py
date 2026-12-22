@@ -37,16 +37,6 @@ MODULE = (pathlib.Path(__file__).resolve().parents[1]
           / "orchestrator" / "leerie.py")
 
 
-@pytest.fixture(autouse=True)
-def _clear_blt_verbs_cache(leerie):
-    """`_BLT_VERBS_CACHE` is module-level and conftest's `leerie` fixture is
-    session-scoped, so without this a verb list computed from one test's tmp
-    repo leaks into every later file that exercises the widening — the same
-    order-dependence CLAUDE.md records for `_active_admissions`."""
-    leerie._BLT_VERBS_CACHE.clear()
-    yield
-    leerie._BLT_VERBS_CACHE.clear()
-
 _REPO_ROOT_EXPRS = {"str(repo_root)", "os.getcwd()", "repo_root",
                     "str(os.getcwd())"}
 
@@ -313,7 +303,6 @@ class TestL3AllowlistWidening:
         repo = tmp_path / "repo"
         repo.mkdir()
         (repo / "package.json").write_text('{"name": "r"}')
-        monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
         first = _drive(leerie, monkeypatch, tmp_path, schema_key="classifier",
                        cwd=str(tmp_path / "wt"), repo_root=repo,
                        skip_perms=True, allowed_tools=leerie.INSPECT_TOOLS)

@@ -42,9 +42,7 @@ def _quiet(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     monkeypatch.setattr(leerie, "_probe_case_facts_placed", _placed(
         lambda tree, src, case: _facts_for(Path(src).read_text())))
-    leerie._DEPS_INSTALLED.clear()
     yield
-    leerie._DEPS_INSTALLED.clear()
 
 
 # The one outcome reason the world leaves open whatever the re-drive does.

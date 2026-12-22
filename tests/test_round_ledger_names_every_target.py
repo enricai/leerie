@@ -16,8 +16,7 @@ import json
 from pathlib import Path
 
 from tests.test_run_final_conformance import (  # noqa: F401  (fixtures)
-    _clean_result, _restore_claude_p, _restore_measure_axes,
-    _stub_claude_p, env)
+    _clean_result, _stub_claude_p, env)
 
 
 def _state(leerie, root: Path):

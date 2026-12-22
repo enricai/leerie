@@ -1067,7 +1067,6 @@ def _coupled_repo(tmp_path):
 
 def test_coupled_test_files_follow_the_import_closure(leerie, tmp_path):
     root, _base, head = _coupled_repo(tmp_path)
-    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(
         root, head, ["src/lib/rand.ts", "pkg/core.py", "src/new.test.ts"])
     assert got["src/lib/rand.test.ts"] == ["src/lib/rand.ts"]
@@ -1116,7 +1115,6 @@ def _stub_measure(leerie, monkeypatch):
 def test_measure_axes_replaces_a_forbidden_suite_with_the_coupled_tests(
         leerie, tmp_path, monkeypatch):
     root, base, _head = _coupled_repo(tmp_path)
-    leerie._SOURCE_GRAPHS.clear()
     ran = _stub_measure(leerie, monkeypatch)
     st = _measure_st(leerie, root, base, {"process_constraints": {
         "entries": SUITE}})
@@ -1146,7 +1144,6 @@ def test_measure_axes_replaces_a_forbidden_suite_with_the_coupled_tests(
 def test_measure_axes_defers_at_the_baseline_and_flags_a_gap(
         leerie, tmp_path, monkeypatch):
     root, base, _head = _coupled_repo(tmp_path)
-    leerie._SOURCE_GRAPHS.clear()
     ran = _stub_measure(leerie, monkeypatch)
     # Baseline: no recorded base sha yet -> nothing runs, typed deferral.
     st = _measure_st(leerie, root, None, {"process_constraints": {
@@ -1235,7 +1232,6 @@ def test_direct_coupling_keeps_only_direct_importers(leerie, tmp_path):
     reaching the change only through another module is not coupled, and a
     changed test file is not coupled by itself."""
     root, _base, head = _coupled_repo(tmp_path)
-    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(
         root, head, ["src/lib/rand.ts", "pkg/core.py", "src/new.test.ts"],
         direct=True)

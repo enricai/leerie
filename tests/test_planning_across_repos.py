@@ -26,7 +26,6 @@ _git = functools.partial(run_git_out, config=("user.email=t@example.com", "user.
 def state(leerie, tmp_path, monkeypatch):
     monkeypatch.setenv("LEERIE_REPO_ALIASES", ",".join(ALIASES))
     monkeypatch.delenv("LEERIE_REPO_ALIAS", raising=False)
-    monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
     work = tmp_path / "work"
     for alias in ALIASES:
         repo = work / alias

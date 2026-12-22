@@ -50,9 +50,7 @@ CID = "tests/test_client.py::test_does_not_retry_a_500"
 @pytest.fixture(autouse=True)
 def _quiet(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
-    leerie._DEPS_INSTALLED.clear()
     yield
-    leerie._DEPS_INSTALLED.clear()
 
 
 def _defect_note(key: str = "solution-defect-aaaa") -> dict:

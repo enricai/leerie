@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 
 from tests.test_acceptance_gate import (  # noqa: F401  (fixtures by name)
-    EFFORTS, FIXED, MODELS, _caps, _clear_deps_memo, _confirm_at_once, _git,
-    _Killed, _make_sets, _no_set_audit, _repo, _script_axes, _st, _staging)
+    EFFORTS, FIXED, MODELS, _caps, _confirm_at_once, _git, _Killed,
+    _make_sets, _no_set_audit, _repo, _script_axes, _st, _staging)
 
 
 def _setup(leerie, tmp_path, monkeypatch):

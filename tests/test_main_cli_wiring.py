@@ -81,7 +81,6 @@ class TestMainReachesOrchestrateBoundary:
         """One of the die() branches inside the owned region (32863-32900):
         --dangerously-force-strict-output refuses when ANTHROPIC_BASE_URL is
         already set, rather than silently hijacking or ignoring it."""
-        monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
         repo = tmp_path / "repo"
         init_git_repo(repo)
         fake_claude_on_path(tmp_path, monkeypatch)
@@ -99,7 +98,6 @@ class TestMainReachesOrchestrateBoundary:
     def test_bedrock_env_also_conflicts(self, leerie, monkeypatch, tmp_path):
         """Same guard, the other collision named at line ~32892: Bedrock env
         vars, not just an explicit ANTHROPIC_BASE_URL."""
-        monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
         repo = tmp_path / "repo"
         init_git_repo(repo)
         fake_claude_on_path(tmp_path, monkeypatch)
@@ -117,7 +115,6 @@ class TestMainReachesOrchestrateBoundary:
 
     def test_missing_run_id_dies(self, leerie, monkeypatch, tmp_path):
         """`--run-id` is mandatory outside `resume` (line ~32684)."""
-        monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
         repo = tmp_path / "repo"
         init_git_repo(repo)
         fake_claude_on_path(tmp_path, monkeypatch)
@@ -132,7 +129,6 @@ class TestMainReachesOrchestrateBoundary:
                                             tmp_path):
         """`shutil.which('claude')` failing dies before any git/state work
         (line ~32611)."""
-        monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
         repo = tmp_path / "repo"
         init_git_repo(repo)
         monkeypatch.chdir(repo)
@@ -148,7 +144,6 @@ class TestMainReachesOrchestrateBoundary:
             self, leerie, monkeypatch, tmp_path):
         """`resume <id> --run-id <other-id>` disagreeing dies rather than
         silently picking one (lines ~32583-32586)."""
-        monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
         repo = tmp_path / "repo"
         init_git_repo(repo)
         fake_claude_on_path(tmp_path, monkeypatch)
@@ -166,7 +161,6 @@ class TestMainReachesOrchestrateBoundary:
         """A second `main()` invocation against a run id already `State`-held
         (flocked) surfaces StateLockedError and exits EXIT_LOCKED, rather
         than racing the first (lines ~32696-32711)."""
-        monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
         repo = tmp_path / "repo"
         init_git_repo(repo)
         fake_claude_on_path(tmp_path, monkeypatch)
@@ -194,7 +188,6 @@ class TestMainListAndReportShortCircuits:
 
     def test_list_short_circuits_before_claude_check(self, leerie,
                                                        monkeypatch, tmp_path):
-        monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
         repo = tmp_path / "repo"
         repo.mkdir()
         monkeypatch.chdir(repo)
@@ -208,7 +201,6 @@ class TestMainListAndReportShortCircuits:
     def test_report_short_circuits_before_claude_check(self, leerie,
                                                          monkeypatch,
                                                          tmp_path):
-        monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
         repo = tmp_path / "repo"
         repo.mkdir()
         monkeypatch.chdir(repo)
