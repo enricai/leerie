@@ -113,8 +113,8 @@ def test_every_exit_of_a_launch_ends_it_whole(tmp_path: Path, how) -> None:
         calls = [c.split()[2:] for c in (
             w["world"] / "nerdctl.calls").read_text().splitlines()
             if c.split()[2:3] in (["kill"], ["rm"])]
-        assert calls[-2:] == [["kill", "stubcid"], ["rm", "-f", "stubcid"]]
-        assert all(c == ["kill", "stubcid"] for c in calls[:-1]), calls
+        assert calls[-2:] == [["kill", w["cid"]], ["rm", "-f", w["cid"]]]
+        assert all(c == ["kill", w["cid"]] for c in calls[:-1]), calls
         assert containers(w) == {}
 
         # The run: its branch is the user's, its capture named, not applied.

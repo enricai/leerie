@@ -39,8 +39,9 @@ CONTAINER_SECONDS = "300"
 
 def _where_it_waits(w: dict) -> str:
     """What a launcher still running HANG_SEC after the signal was doing:
-    the stub's calls (a `kill stubcid` means its trap ran) and every process
-    of the launch. Taken before `reap`, which kills them."""
+    the stub's calls (a `kill` of the world's container ID means its trap
+    ran) and every process of the launch. Taken before `reap`, which kills
+    them."""
     calls = w["world"] / "nerdctl.calls"
     return ("\nnerdctl calls:\n"
             + (calls.read_text() if calls.exists() else "(none)\n")
@@ -73,7 +74,7 @@ def test_a_signal_stops_the_run_promptly(tmp_path: Path, sig, rc):
                         + _where_it_waits(w))
         assert got == rc, got
         calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
-        assert "--namespace leerie kill stubcid" in calls, calls
+        assert f"--namespace leerie kill {w['cid']}" in calls, calls
         # The container and its client are gone, not left behind.
         assert container not in marked_pids(w["mark"])
         assert marked_pids(w["mark"]) == []

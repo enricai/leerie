@@ -66,6 +66,21 @@ leerie's; it builds what it asserts about instead:
   asked the host's own BuildKit and read whatever 20 s of a launch had
   printed (#1254). A step the launcher gains is answered in the world, once,
   not in the tests it turns red.
+- *A name the code looks up host-wide is the world's own* (#1420). What the
+  code under test finds by searching the whole host (a process in `/proc` by
+  its argv, a socket, a lock) is named uniquely in the world that makes it,
+  never by a constant every world shares: then another world's copy, a
+  concurrent test's or one a killed session left running, answers for the
+  test's own. Every stub world's container ID was `stubcid`, so the
+  launcher's `_launch_container_is_empty`, which finds the container's shim
+  as the host's first `containerd-shim` whose argv holds `-id <ID>`, read a
+  shim leaked days earlier by another test session: it had no process left,
+  so the launcher finished "from the run directory" and never stopped the
+  test's still-running container. Green on CI only because a fresh runner
+  holds no leaked shim; its `-n 4` workers could collide the same way.
+  `make_world` draws the world's ID (`w["cid"]`), as containerd's is the
+  container's own; `test_another_worlds_shim_never_answers_for_this_one`
+  puts another world's empty shim on the host first.
 - *No verdict rests on the host's speed* (#1299). Stand-in work given a
   length in real seconds (`await asyncio.sleep(0.15)`) lasts that long only
   on an idle host, and a bound on how long real work took (`elapsed < 5`)
@@ -9537,7 +9552,8 @@ and reads, at the abnormal-exit cleanup, the report, the removal of the run's
 stores and the end record itself, whether a record exists, whether the run's
 lock is held and whether the stores are there. The launcher's side is
 `tests/test_launcher_waits_on_run_end.py`: an ended run whose container is
-still up is killed and the launch finishes, also when the kill never answers.
+still up is killed and the launch finishes, also when the kill never answers,
+and another launch's empty shim on the host never answers for its own.
 `tests/test_payload_only_workers.py` (7 tests) drives `capture_repo_deps` and
 `_compose_pr_via_llm` through the real `claude_p` (`_invoke` stubbed) and
 reads the argv and cwd: an empty `<run_dir>/payload-only/`, `--allowedTools

@@ -95,7 +95,7 @@ def test_a_signalled_launch_leaves_no_container(tmp_path: Path, sig, rc):
         assert proc.wait(timeout=HANG_SEC) == rc
         assert containers(w) == {}, containers(w)
         calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
-        assert "--namespace leerie rm -f stubcid" in calls, calls
+        assert f"--namespace leerie rm -f {w['cid']}" in calls, calls
         left = _left_after(w)
         assert left == {}, left
     finally:
@@ -116,7 +116,7 @@ def test_a_launch_that_ends_leaves_no_container(tmp_path: Path, client_rm):
     assert run_argv(w), out
     assert containers(w) == {}, containers(w)
     calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
-    assert "--namespace leerie rm -f stubcid" in calls, calls
+    assert f"--namespace leerie rm -f {w['cid']}" in calls, calls
 
 
 def test_a_container_with_no_id_is_removed_by_its_name(tmp_path: Path):
@@ -205,7 +205,7 @@ def test_the_next_launch_removes_only_what_a_dead_launch_left(tmp_path: Path):
         assert n in out, out
     calls = (w["world"] / "nerdctl.calls").read_text().splitlines()
     # Never forced: a container that started meanwhile is refused.
-    assert [c for c in calls if " rm " in f" {c} " and "stubcid" not in c] \
+    assert [c for c in calls if " rm " in f" {c} " and w["cid"] not in c] \
         == [f"--namespace leerie rm {n}" for n in gone], calls
     # Before the run: the sweep is the launch's, not its exit's.
     first_rm = next(i for i, c in enumerate(calls) if c.startswith("--namespace leerie rm leerie-"))
