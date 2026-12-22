@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.launcher_stub_run import launch, make_world, reap, run_argv
+from tests.launcher_stub_run import launch, make_world, run_argv
 from tests.model_time import until
 
 HOUR_MS = 3600 * 1000
@@ -106,7 +106,6 @@ def test_the_staged_login_follows_the_host_while_the_container_runs(
             os.kill(proc.pid, signal.SIGTERM)
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=60)
-        reap(w["mark"])
 
 
 # --- the orchestrator ---------------------------------------------------------

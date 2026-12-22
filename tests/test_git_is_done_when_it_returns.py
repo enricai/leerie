@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import REPO_ROOT, init_git_repo, run_git_out
-from tests.launcher_stub_run import launch_env, make_world, reap
+from tests.launcher_stub_run import launch_env, make_world
 from tests.test_git_never_takes_the_callers_repository import _install_step
 
 CALLER_ENV = REPO_ROOT / "scripts" / "git-caller-env.sh"
@@ -166,14 +166,11 @@ def test_the_launcher_leaves_none(tmp_path: Path, traced: Traced) -> None:
     w = make_world(tmp_path)
     env = {k: v for k, v in launch_env(w).items()
            if not k.startswith(("GIT_", "XDG_CONFIG"))}
-    try:
-        r = subprocess.run(
-            [str(inst / "leerie"), "--no-push", "a task"], cwd=w["repo"],
-            env={**env, "GIT_TRACE2_EVENT": str(traced.dir)},
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=300, start_new_session=True)
-    finally:
-        reap(w["mark"])
+    r = subprocess.run(
+        [str(inst / "leerie"), "--no-push", "a task"], cwd=w["repo"],
+        env={**env, "GIT_TRACE2_EVENT": str(traced.dir)},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=300, start_new_session=True)
     assert "commit(s) behind" in r.stderr, r.stdout + r.stderr
     assert traced.quiet_after("fetch")
 

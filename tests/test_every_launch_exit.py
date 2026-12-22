@@ -23,8 +23,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import HAS_JQ, run_git_out
-from tests.launcher_stub_run import (containers, launch, make_world,
-                                     marked_pids, reap)
+from tests.launcher_stub_run import containers, launch, make_world
+from tests.process_marker import processes_marked
 
 pytestmark = pytest.mark.skipif(
     not (HAS_JQ and sys.platform.startswith("linux")),
@@ -89,44 +89,41 @@ def test_every_exit_of_a_launch_ends_it_whole(tmp_path: Path, how) -> None:
     if how == "the run fails":
         env["STUB_RUN_RC"] = "3"
     log = tmp_path / "log"
-    try:
-        with open(log, "wb") as out:
-            proc = launch(w, ["--no-push", "a task"], env_extra=env,
-                          stdout=out, stderr=subprocess.STDOUT,
-                          stdin=subprocess.DEVNULL)
-        if not ends_itself:
-            # The stub writes the cidfile after the container's PID.
-            _until("the container runs", lambda: proc.poll() is not None
-                   or any(f.read_text() for f in
-                          w["state"].glob(".cidfile-*")))
-            assert proc.poll() is None, log.read_text()
-            container = int((w["world"] / "container.pid").read_text())
-            if how == CLIENT_KILLED:
-                os.kill(_parent(container), signal.SIGKILL)
-            else:
-                proc.send_signal(how)
-        rc = proc.wait(timeout=120)
-        said = log.read_text()
-        assert rc == EXITS[how], said
+    with open(log, "wb") as out:
+        proc = launch(w, ["--no-push", "a task"], env_extra=env,
+                      stdout=out, stderr=subprocess.STDOUT,
+                      stdin=subprocess.DEVNULL)
+    if not ends_itself:
+        # The stub writes the cidfile after the container's PID.
+        _until("the container runs", lambda: proc.poll() is not None
+               or any(f.read_text() for f in
+                      w["state"].glob(".cidfile-*")))
+        assert proc.poll() is None, log.read_text()
+        container = int((w["world"] / "container.pid").read_text())
+        if how == CLIENT_KILLED:
+            os.kill(_parent(container), signal.SIGKILL)
+        else:
+            proc.send_signal(how)
+    rc = proc.wait(timeout=120)
+    said = log.read_text()
+    assert rc == EXITS[how], said
 
-        # The container: stopped, then removed, by the ID in the cidfile.
-        calls = [c.split()[2:] for c in (
-            w["world"] / "nerdctl.calls").read_text().splitlines()
-            if c.split()[2:3] in (["kill"], ["rm"])]
-        assert calls[-2:] == [["kill", w["cid"]], ["rm", "-f", w["cid"]]]
-        assert all(c == ["kill", w["cid"]] for c in calls[:-1]), calls
-        assert containers(w) == {}
+    # The container: stopped, then removed, by the ID in the cidfile.
+    calls = [c.split()[2:] for c in (
+        w["world"] / "nerdctl.calls").read_text().splitlines()
+        if c.split()[2:3] in (["kill"], ["rm"])]
+    assert calls[-2:] == [["kill", w["cid"]], ["rm", "-f", w["cid"]]]
+    assert all(c == ["kill", w["cid"]] for c in calls[:-1]), calls
+    assert containers(w) == {}
 
-        # The run: its branch is the user's, its capture named, not applied.
-        assert run_git_out(w["repo"], "rev-parse", BRANCH) == tip, said
-        assert f"leerie config --apply-capture {RUN_ID}" in said
-        assert not (w["repo"] / ".leerie").exists()
+    # The run: its branch is the user's, its capture named, not applied.
+    assert run_git_out(w["repo"], "rev-parse", BRANCH) == tip, said
+    assert f"leerie config --apply-capture {RUN_ID}" in said
+    assert not (w["repo"] / ".leerie").exists()
 
-        # What those steps read, and the staged credentials, are gone.
-        assert [p.name for pattern in (".cidfile-*", ".runid-*")
-                for p in w["state"].glob(pattern)] == []
-        assert list((w["home"] / ".cache/leerie").glob("cfg-*")) == []
-        _until("no process of the launch is left",
-               lambda: not marked_pids(w["mark"]))
-    finally:
-        reap(w["mark"])
+    # What those steps read, and the staged credentials, are gone.
+    assert [p.name for pattern in (".cidfile-*", ".runid-*")
+            for p in w["state"].glob(pattern)] == []
+    assert list((w["home"] / ".cache/leerie").glob("cfg-*")) == []
+    _until("no process of the launch is left",
+           lambda: not processes_marked(w["mark"]))

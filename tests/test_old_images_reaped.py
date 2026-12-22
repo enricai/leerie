@@ -30,8 +30,8 @@ import pytest
 
 from tests.conftest import FRONTEND_SH_SOURCE
 from tests.launcher_stub_run import VERSION as CUR
-from tests.launcher_stub_run import (BASE, images, launch, make_world, reap,
-                                     run_argv)
+from tests.launcher_stub_run import BASE, images, launch, make_world, run_argv
+from tests.process_marker import kill_marked
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -87,15 +87,14 @@ def _holds(w: dict) -> Path:
 def _run(w: dict, args: list[str], env: dict | None = None,
          before=None) -> tuple[int, str]:
     log = w["world"] / f"launch-{uuid.uuid4().hex}.log"
-    try:
-        with open(log, "wb") as f:
-            p = launch(w, args, env_extra=env or {}, stdout=f,
-                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-            if before:
-                before(p, log)
-            rc = p.wait(timeout=120)
-    finally:
-        reap(w["mark"])
+    with open(log, "wb") as f:
+        p = launch(w, args, env_extra=env or {}, stdout=f,
+                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        if before:
+            before(p, log)
+        rc = p.wait(timeout=120)
+    # The world's next launch starts alone: no lock holder of this one's left.
+    kill_marked(w["mark"])
     return rc, log.read_text(errors="replace")
 
 

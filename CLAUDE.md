@@ -476,7 +476,11 @@ inventory itself.
   CI bounds every test (`--timeout=600`), which ends a hang by raising inside
   the test; conftest's autouse `_no_process_outlives_its_test` then kills
   every process carrying the test's `PYTEST_LEERIE_TEST_ID` (it survives a
-  new process group, `setsid` and reparenting), and `_quiet_host_pressure`
+  new process group, `setsid` and reparenting), and, since that teardown
+  runs only if the pytest process lives to run it, the session's watchdog
+  (`_no_process_outlives_its_session`, `tests/process_marker.py`) kills
+  every process carrying the session's marker once that process is gone,
+  however it went (#1451), and `_quiet_host_pressure`
   makes the B* confirm gate's default read a quiet host (opt out:
   `@pytest.mark.real_host_pressure`); `_no_tree_build_backoff` likewise
   drops the 30 s/60 s held-out tree-build backoff waits (opt out:

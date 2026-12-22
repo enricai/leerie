@@ -8732,8 +8732,11 @@ pre-change launcher.
 `tests/launcher_stub_run.py` runs the real launcher with a stub `nerdctl`
 (shell builtins and absolute paths only) whose `run` records its argv and
 "runs the container" as a `sleep` that `kill` ends. Every process a launch
-starts carries a unique `LEERIE_TEST_MARK`, and each test kills whatever
-still carries it in `finally`. The world, not the host, decides the
+starts carries the world's own marker, `w["mark"]` (`child_marker`, beneath
+the running test's `PYTEST_LEERIE_TEST_ID`): `processes_marked(w["mark"])`
+is what of that launch is alive, and the test's teardown and the session's
+watchdog end whatever is left (#1451; the harness's own `LEERIE_TEST_MARK`
+and `reap` in every test's `finally` are gone). The world, not the host, decides the
 launcher's AppArmor gate: a stub `cat` answers the three files the probes
 read (the LSM list, the loaded profiles' names, the installed profile; their
 paths read from `scripts/runtime-install.sh`) from the world, and passes
@@ -12686,6 +12689,22 @@ bound, both measured on the first full local run under `--timeout=600`:
   out for real in an inner pytest whose shell started one grandchild in the
   test's session and one under `setsid`: with the fixture both are gone;
   without it both are alive (its anti-vacuity case).
+
+  A teardown runs only if the pytest process lives to run it (#1451). A
+  guard pass's `timeout 1800` signalled its process group and ended the
+  xdist workers before any teardown, while a launch world's processes, in a
+  session of their own, carried on: the stub `nerdctl run`, the launcher's
+  `tail -f` of the run log and its lock holder lived 3.5 days. So a marker
+  is a path, `<session>.<test>[.<part>]` (`SESSION_MARKER`, `child_marker`),
+  a scan for a prefix finds everything beneath it, and the session-scoped
+  autouse `_no_process_outlives_its_session` starts, in every process that
+  runs tests, a watchdog (`tests/process_marker.py`, in a session of its
+  own, deaf to TERM/INT/HUP) that kills every process carrying the session's
+  marker once its pytest is gone. The test file's inner pytest starts the
+  real `test_launcher_waits_on_run_end` tree and ends three ways:
+  pytest-timeout's `thread` method (`os._exit`, no teardown) and a SIGKILL
+  each left 12 marked processes before the watchdog and none with it; the
+  `signal` method, whose teardown runs, leaves none either way.
 
   Inheritance alone left a blind spot (issue 20, 2026-11-10): a `Popen`
   given its own `env` starts a child without the marker. Over a hundred test

@@ -23,10 +23,11 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import (_POPEN_ENV_POS, TEST_PROCESS_ENV, _popen_init,
-                            kill_marked, processes_marked)
+from tests.conftest import _POPEN_ENV_POS, HAS_JQ, _popen_init
 from tests.handshake import published
 from tests.model_time import HANG_SEC
+from tests.process_marker import (TEST_PROCESS_ENV, kill_marked,
+                                  processes_marked)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -294,3 +295,148 @@ def test_without_the_fixture_the_fifo_reader_stays(tmp_path):
         for p in pids:
             with contextlib.suppress(OSError):
                 os.kill(p, 9)
+
+
+# --- a pytest that ends without its teardown (#1451) ------------------------
+#
+# A guard pass's `timeout 1800` signalled its process group, ending the xdist
+# workers before any teardown ran; the launch world's processes, in a session
+# of their own, carried on for 3.5 days. The inner test here starts that
+# same tree -- the real launcher on the stub shim that never answers, as
+# `test_launcher_waits_on_run_end.py::test_a_run_that_has_not_ended_is_waited_on`
+# does -- in a fixture, publishes its marker and how many processes carry it,
+# and then waits on the launcher for good. Its function alone is timed
+# (`timeout_func_only`), so the tree is up before any timeout fires, however
+# slow the host.
+
+INNER_SESSION_CONFTEST = """\
+from tests.conftest import _no_process_outlives_its_test  # noqa: F401
+{session_line}
+"""
+
+INNER_LAUNCH_TEST = """\
+import os
+
+import pytest
+
+from tests.handshake import publish
+from tests.process_marker import TEST_PROCESS_ENV, processes_marked
+from tests.test_launcher_waits_on_run_end import (_init_pid, _shim_env,
+                                                  _start, _world)
+
+
+@pytest.fixture
+def launched(tmp_path):
+    w, run_dir = _world(tmp_path)
+    p, _log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS="300",
+                                  STUB_SHIM_HANG="1"))
+    _init_pid(w)
+    marker = os.environ[TEST_PROCESS_ENV]
+    publish({ready!r}, f"{{marker}} {{len(processes_marked(marker))}}")
+    return p
+
+
+def test_waits_on_the_launcher(launched):
+    launched.wait()
+"""
+
+
+def _inner_launch(tmp_path: Path, *, watchdog: bool,
+                  end: str) -> tuple[str, int, list[int]]:
+    """Run the inner launch test in a pytest of its own and end it by `end`:
+    pytest-timeout's `thread` or `signal` method, or a SIGKILL from here
+    once the tree is up. Returns the inner test's marker, how many processes
+    carried it when the tree was up, and which still do once that pytest is
+    gone (the HANG_SEC a dying tree is given to go)."""
+    d = tmp_path / f"{end}-{'watched' if watchdog else 'unwatched'}"
+    d.mkdir()
+    ready = d / "ready"
+    (d / "conftest.py").write_text(INNER_SESSION_CONFTEST.format(
+        session_line=("from tests.conftest import "
+                      "_no_process_outlives_its_session  # noqa: F401"
+                      if watchdog else "")))
+    (d / "test_inner.py").write_text(
+        INNER_LAUNCH_TEST.format(ready=str(ready)))
+    env = {**os.environ,
+           "PYTHONPATH": os.pathsep.join(
+               [str(REPO_ROOT), *filter(None, [os.environ.get("PYTHONPATH")])])}
+    argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            "-p", "no:xdist", "-o", "addopts=", "--rootdir", str(d),
+            "--basetemp", str(d / "bt")]
+    if end != "kill":
+        argv += ["--timeout=2", f"--timeout-method={end}",
+                 "-o", "timeout_func_only=true"]
+    p = subprocess.Popen([*argv, str(d / "test_inner.py")], cwd=d, env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    marker, count = published(ready).split()
+    if end == "kill":
+        p.kill()
+    out = p.communicate(timeout=HANG_SEC * 2)[0].decode(errors="replace")
+    if end != "kill":
+        assert "Timeout" in out, out
+    end_by = time.monotonic() + HANG_SEC
+    while processes_marked(marker) and time.monotonic() < end_by:
+        time.sleep(0.1)
+    return marker, int(count), processes_marked(marker)
+
+
+ENDS_WITHOUT_TEARDOWN = ["thread", "kill"]
+
+
+# The launch pushes by default, and the launcher refuses one without jq.
+NEEDS_JQ = pytest.mark.skipif(not HAS_JQ, reason="the launcher refuses a "
+                              "pushing launch on a host without jq")
+
+
+@NEEDS_JQ
+@pytest.mark.skipif(importlib.util.find_spec("pytest_timeout") is None,
+                    reason="pytest-timeout is not installed here")
+@pytest.mark.parametrize("end", [*ENDS_WITHOUT_TEARDOWN, "signal"])
+def test_a_pytest_that_ends_however_leaves_no_launch_process(tmp_path, end):
+    """The launch tree (launcher, stub `nerdctl run`, `tail -f` of the run
+    log, lock holder, shim) is gone once its pytest is, whether that pytest
+    ran the test's teardown (`signal`) or ended without it (`thread`:
+    `os._exit`; `kill`: SIGKILL). Falsified for `thread` and `kill`: the
+    watchdog's start dropped from `_no_process_outlives_its_session`."""
+    marker, count, left = _inner_launch(tmp_path, watchdog=True, end=end)
+    # Substance: the tree was there to leave -- the launcher, its relay and
+    # lock holder, the stub client and the shim and its init all carried the
+    # inner test's marker.
+    assert count >= 6, count
+    assert left == [], left
+
+
+@NEEDS_JQ
+@pytest.mark.skipif(importlib.util.find_spec("pytest_timeout") is None,
+                    reason="pytest-timeout is not installed here")
+@pytest.mark.parametrize("end", ENDS_WITHOUT_TEARDOWN)
+def test_without_the_watchdog_a_pytest_ended_so_leaves_the_tree(tmp_path,
+                                                                 end):
+    """Anti-vacuity: the same ends, without the session's watchdog, leave
+    the launch tree running (killed here, through the marker it carries)."""
+    marker, count, left = _inner_launch(tmp_path, watchdog=False, end=end)
+    try:
+        assert count >= 6 and len(left) == count, (count, left)
+    finally:
+        kill_marked(marker)
+
+
+def test_a_marker_finds_what_lies_beneath_it_and_nothing_beside_it(tmp_path):
+    """`<m>` finds `<m>` and `<m>.<part>`, never `<m>x`: a scan for a test's
+    marker reaches a launch world's, and a test whose marker another's
+    begins with is not swept with it."""
+    base = uuid.uuid4().hex
+    procs = {}
+    for value in (base, f"{base}.part", f"{base}x"):
+        procs[value] = subprocess.Popen(
+            ["/usr/bin/sleep", "300"],
+            env={"PATH": "/usr/bin:/bin", TEST_PROCESS_ENV: value})
+    try:
+        pids = {v: p.pid for v, p in procs.items()}
+        found = set(_marked([pids[base], pids[f"{base}.part"]], base))
+        assert found == {pids[base], pids[f"{base}.part"]}
+        assert set(processes_marked(f"{base}.part")) == {pids[f"{base}.part"]}
+    finally:
+        for p in procs.values():
+            p.kill()
+            p.wait()
