@@ -16,8 +16,8 @@ from pathlib import Path
 
 from tests.conftest import run_git_cwd_first_stdout as _git
 from tests.test_acceptance_gate import (  # noqa: F401  (autouse fixtures)
-    CONTROL_TEST, DEFECT_TEST, FIXED, _caps, _clear_deps_memo, _commit_fix,
-    _confirm_at_once, _repo, _st, _staging)
+    CONTROL_TEST, DEFECT_TEST, FIXED, _caps, _commit_fix, _confirm_at_once,
+    _repo, _st, _staging)
 from tests.test_acceptance_set_audit import (  # noqa: F401  (autouse _fast)
     EFFORTS, MODELS, OVERSPECIFIED, Workers, _failing, _fast, _good_rewrite,
     _run, _set, _setup, _typed)

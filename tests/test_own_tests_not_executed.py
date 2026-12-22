@@ -45,13 +45,6 @@ NEEDS_SETUP = (
 FAILING_ELSEWHERE = "def test_elsewhere():\n    assert False\n"
 
 
-@pytest.fixture(autouse=True)
-def _restore_run_conformer(leerie):
-    original = leerie._run_conformer
-    yield
-    leerie._run_conformer = original
-
-
 def _world(leerie, tmp_path, monkeypatch, *, canonical: str = CANONICAL,
            extra: dict[str, str] | None = None,
            red_base: bool = False) -> dict:

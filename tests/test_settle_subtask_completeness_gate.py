@@ -184,13 +184,6 @@ def _stub_claude_p(leerie_mod, result):
     leerie_mod.claude_p = _stub
 
 
-@pytest.fixture(autouse=True)
-def _restore_claude_p(leerie):
-    original = leerie.claude_p
-    yield
-    leerie.claude_p = original
-
-
 _DEFECT = {"kind": "unhandled_input", "concrete_case": "empty list",
            "where": "src.py:10", "file": "src.py", "line": 10,
            "why_ships_a_defect": "crashes"}

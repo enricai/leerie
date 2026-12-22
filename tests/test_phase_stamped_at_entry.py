@@ -19,8 +19,8 @@ import json
 import pytest
 
 from tests.test_acceptance_gate import (  # noqa: F401  (fixtures by name)
-    EFFORTS, MODELS, _caps, _clear_deps_memo, _git, _make_sets, _repo,
-    _script_axes, _st, _staging)
+    EFFORTS, MODELS, _caps, _git, _make_sets, _repo, _script_axes, _st,
+    _staging)
 
 PHASE_4 = "phase 4-5: implementing"
 

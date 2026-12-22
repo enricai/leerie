@@ -92,13 +92,6 @@ def test_a_worker_copy_of_the_heading_is_stripped(leerie):
 
 # --- the real `_compose_pr_via_llm` path, on a real run repository --------
 
-@pytest.fixture(autouse=True)
-def _restore(leerie):
-    saved = leerie.claude_p
-    yield
-    leerie.claude_p = saved
-
-
 @pytest.fixture
 def env(leerie, tmp_path):
     repo = tmp_path / "repo"

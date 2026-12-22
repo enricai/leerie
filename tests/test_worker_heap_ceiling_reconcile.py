@@ -54,7 +54,6 @@ def repo_root(tmp_path, monkeypatch, leerie):
     monkeypatch.delenv("LEERIE_WORKER_MEMORY_MAX", raising=False)
     # Restored after each test: `_write_node_repo` sets the commands the
     # run read from the repository.
-    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
     monkeypatch.setitem(_MODULE, "leerie", leerie)
     return tmp_path
 

@@ -62,8 +62,6 @@ def ledger(leerie, tmp_path, monkeypatch):
     monkeypatch.setattr(leerie, "_CPU_LEDGER_DIR", d)
     monkeypatch.setattr(leerie, "_CPU_QUOTA", (time.monotonic() + 3600,
                                                 None))
-    monkeypatch.setattr(leerie, "_CPU_RUN_RECORD", None)
-    monkeypatch.setattr(leerie, "_CPU_LIVE_WORKERS", 0)
     yield d
     rec = leerie._CPU_RUN_RECORD
     if rec is not None:
@@ -569,13 +567,12 @@ time.sleep(120)
 
 
 def test_a_record_that_does_not_parse_makes_the_ledger_unusable(
-        leerie, ledger, tmp_path, monkeypatch, capsys):
+        leerie, ledger, tmp_path, capsys):
     """A record held by a live process that does not parse is never taken
     for a waiter (which would hold back every claim behind it, forever):
     the ledger is unusable for this process, which says so, and its claim
     runs unbudgeted rather than never (DESIGN §6 *CPU is one host-wide
     budget*, 8.)."""
-    monkeypatch.setattr(leerie, "_LOGGED_ONCE", set())
     _fix_budget(ledger, 4)
     out = tmp_path / "corrupt"
     kid = _child(_LINK_A_RECORD, str(ledger), "corrupt", str(out), "{}")
@@ -931,9 +928,7 @@ def test_every_confined_spawn_names_its_cpus(leerie):
 
 def test_without_a_ledger_a_claim_is_not_budgeted_and_says_so(
         leerie, monkeypatch):
-    monkeypatch.setattr(leerie, "_CPU_LEDGER_DIR", None)
     monkeypatch.delenv(leerie._HOST_DIR_ENV, raising=False)
-    monkeypatch.setattr(leerie, "_LOGGED_ONCE", set())
     logged: list[str] = []
     monkeypatch.setattr(leerie, "log", logged.append)
     c = leerie._cpu_claim("alone", None)
@@ -1071,7 +1066,6 @@ def test_invoke_hands_a_workers_cli_the_claim_socket(leerie, ledger,
     monkeypatch.setattr(leerie, "_cgroup_enroll", lambda sid, pid: None)
     monkeypatch.setattr(leerie, "_cgroup_destroy", lambda sid: None)
     monkeypatch.setattr(leerie, "_cgroup_stat", lambda sid: None)
-    monkeypatch.setattr(leerie, "_CPU_SERVER", None)
     real_start = leerie._cpu_claim_start
     monkeypatch.setattr(leerie, "_cpu_claim_start",
                         lambda *a, **k: claims.append(a) or real_start(*a,
@@ -1127,7 +1121,6 @@ def test_the_broker_reads_the_tightest_quota_on_the_slice_and_up(tmp_path):
 
 def test_the_orchestrator_caps_the_budget_by_the_brokers_quota(
         leerie, monkeypatch):
-    monkeypatch.setattr(leerie, "_CPU_QUOTA", None)
     monkeypatch.setattr(leerie, "_cgroup_request", lambda v: "OK 2500")
     assert leerie._cgroup_cpu_quota() == 2.5
     monkeypatch.setattr(leerie, "_CPU_QUOTA", None)
