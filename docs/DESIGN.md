@@ -21941,8 +21941,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    file still failing is the fixed side of a conflict (rule 5), which no
    group is handed again — the held-back
    ones run; if any fail, one round names their failing cases — names
-   only, never source or output, with "fitting these names will fail the
-   recheck". It takes its round from the same counter.
+   only, never source or output, each under its kind (*A repair note names
+   a control case as what it is*): the defect cases as the report's
+   contract, with "fitting these names will fail the recheck", the control
+   cases as behaviour the run's change broke, to restore. It takes its
+   round from the same counter.
    The round is charged when it is scheduled, as an item's key is charged
    when its group is driven (rule 8), and a held-back round that failed at
    its cases stays spent. A fix that passed is not a fix that did not pass
@@ -28645,7 +28648,9 @@ repair the shown cases, not the defect. When four or more sets are valid, the tw
 highest-indexed are never shown at all; every round is re-judged on all
 sets, so a fix fitted to the shown names still fails the hidden ones.
 When only hidden sets fail, the round is told exactly that — every failing
-test is one it is not shown — and works from the contract alone, rather
+test is one it is not shown, and of which kind: defect tests, worked from
+the contract alone, or control tests, behaviour the base had that the run's
+change broke (*A repair note names a control case as what it is*) — rather
 than being promised a list of failing cases that is empty; when a shown set
 fails but names no cases, it is told that instead, never that tests are
 hidden; and when named and unnamed failures mix, the names are followed by
@@ -28679,7 +28684,9 @@ a set out of a fixer's tree, this one keeps what the set yields out of a
 fixer's input.) What may leave an evaluation of a held-out set for any
 worker's input — a prompt, a file a worker reads, a record a judge cites
 and a fixer then reads in the judge's evidence — is the set's index, its
-verdict (passed, failed, unmeasured), and, for a set a repair round is
+verdict (passed, failed, unmeasured), the kind its writer declared for
+each file that failed (defect or control: the writer's own declaration and
+the verdict, no text of the test), and, for a set a repair round is
 shown, the paths and case names its writer declared. Never runner output:
 the code under evaluation is a worker's, so whatever the runner prints is
 chosen by it, and an assertion diff prints the test's expected values.
@@ -30651,6 +30658,26 @@ broke that must hold again together with the defect contract and the
 required items, never by undoing what either asks. Telling a repair that a
 control case is the contract inverts the evidence, and that is what the run
 above repaired by.
+
+The rule is the case's kind, never its set's visibility: every hand-off of a
+failing held-out case, shown or held back — the acceptance repair and the
+delivery re-drive's held-back round alike — frames it by what it is, and says
+"the report's contract" only of defect cases. A failing control case is a
+regression the run's own change made: behaviour the base had, so the note
+points at the run's diff against its base (`git diff <base>..HEAD`), where the
+change that broke it is. What a held-back set may tell the repair is still
+only its kind of failure (*Nothing a held-out evaluation produces reaches a
+fixer*): when only held-back sets fail, the round is told whether their
+failing files are defect files, control files or both, and named nothing.
+Measured (one repository, leerie 0.113.410, #1429): held-back set 4's only
+failing file was a control pinning three scripts' one-line usage message,
+which the run's change had replaced. Both repair rounds were told "every
+failing test is one you are not shown … they encode the REPORT'S contract",
+spent about 30 minutes each hardening the defect side and were rolled back
+as fixing no failing case; the re-drive's held-back note opened with the same
+sentence over the five control names, and its three workers wrote "best
+guess", "behaved as the cases expect" and `cannot_reproduce`. The fix was
+three string literals. #1068 had applied this rule to shown sets only.
 
 **A case has one name in every tree.** A set runs in several trees: its
 validation and its scope judge in its own (`acceptance-N`,

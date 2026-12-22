@@ -84889,21 +84889,49 @@ def _format_acceptance_task_section(task: str, items: list) -> str:
     return "\n\n".join(out)
 
 
+def _control_cases_paragraph(names: list[str],
+                             diff_base: str | None) -> str:
+    """What every hand-off says of failing held-out CONTROL cases, shown or
+    held back (DESIGN §8 *A repair note names a control case as what it
+    is*): behaviour the base had that the run's own change broke — never the
+    report's contract. `names` empty: the failing control tests are not
+    shown."""
+    diff = (f"`git diff {diff_base}..HEAD`" if diff_base
+            else "the run's diff against its base")
+    body = ("not the report's contract: they pin behaviour the report did "
+            "NOT ask to change, passed on the base, and fail on this tree, so "
+            "the run's own change broke them — find what it changed in the "
+            f"code they drive with {diff}. Make them hold again together "
+            "with the defect contract and every required item — never by "
+            "undoing what the contract or an item asks")
+    if not names:
+        return ("Some failing tests, not named here, are CONTROL tests, "
+                + body + ".")
+    return "\n".join(["These are CONTROL cases, " + body + ":",
+                      *(f"  - {c}" for c in names)])
+
+
 def _format_acceptance_failures_section(results: list[dict],
                                         sets: list[dict], shown: set[int],
                                         rnd: int, defect_shape: str,
                                         rounds: int = 2,
-                                        held_back: bool = True) -> str:
+                                        held_back: bool = True,
+                                        diff_base: str | None = None) -> str:
     """Names, never output or source (DESIGN §8: a conformer shown the
-    runner output special-cased it)."""
+    runner output special-cased it). Every failing case is framed by its
+    kind, never by its set's visibility: a held-back set is named nothing,
+    but whether its failing files are defect or control files is said."""
     by_index = {s_["index"]: s_ for s_ in sets}
     case_lines: list[str] = []
-    control_lines: list[str] = []
+    control_names: list[str] = []
     import_cases: list[str] = []
     shown_fails = unnamed = False
+    # The kinds of the failing files no name is given for: every file of a
+    # held-back set, and a shown file that declared no case names.
+    unnamed_kinds: set[str] = set()
     for r in results:
         # An unmeasured set is no verdict, never a failure to describe.
-        if r["passed"] or r.get("unmeasured") or r["index"] not in shown:
+        if r["passed"] or r.get("unmeasured"):
             continue
         set_ = by_index[r["index"]]
         # A case the operator accepted, or one in a set the audit typed
@@ -84912,58 +84940,62 @@ def _format_acceptance_failures_section(results: list[dict],
         # case is classified before a fixing round is spent on it*).
         if not _acceptance_repairable_failure(set_, r):
             continue
-        shown_fails = True
+        is_shown = r["index"] in shown
+        shown_fails = shown_fails or is_shown
         for rel in r["failing_files"]:
-            names = [n for n in set_["cases"].get(rel, [])
-                     if not _acceptance_name_accepted(set_, rel, n)][:12]
-            unnamed = unnamed or not names
+            kind = ("control" if rel in (set_.get("control_files") or [])
+                    else "defect")
+            names = ([n for n in set_["cases"].get(rel, [])
+                      if not _acceptance_name_accepted(set_, rel, n)][:12]
+                     if is_shown else [])
+            if not names:
+                unnamed_kinds.add(kind)
+                unnamed = unnamed or is_shown
             # `modes` records what validation SAW on the base (a declared
             # import defect whose file failed to load there), never runner
             # output: a fact about the unfixed tree that case names alone do
             # not say.
-            if (set_.get("modes") or {}).get(rel) == "import":
+            elif (set_.get("modes") or {}).get(rel) == "import":
                 import_cases.extend(names)
-            elif rel in (set_.get("control_files") or []):
-                # Behaviour the report did not ask to change, never its
-                # contract (DESIGN §8 *A repair note names a control case
-                # as what it is*).
-                control_lines.extend(f"  - {c}" for c in names)
+            elif kind == "control":
+                control_names.extend(names)
             else:
                 case_lines.extend(f"  - {c}" for c in names)
+    defect_named = bool(case_lines or import_cases)
+    defect_fails = defect_named or "defect" in unnamed_kinds
     head = (f"ACCEPTANCE FAILURES (held-out acceptance gate, round {rnd} of "
             f"{rounds}): "
             "independent tests written from the defect report alone, by "
             "workers that never saw this run's code, FAIL on this integrated "
             "tree. ")
-    defect_named = bool(case_lines or import_cases)
-    if defect_named or control_lines:
+    if defect_named or control_names:
         head += ("You cannot see the tests or their output; the failing "
-                 "cases are named below. "
-                 + (("They encode the REPORT'S contract — "
-                     if not control_lines else
-                     "The defect cases encode the REPORT'S contract — ")
-                    + "fix the defect at its root so the contract holds in "
-                    "general. " if defect_named else "")
-                 + ("Fitting these names will fail the recheck, which also "
-                    "runs further tests you are not shown. " if held_back
-                    else "Fitting these names alone does not fix the defect. "))
+                 "cases are named below. ")
     elif shown_fails:
         # A shown set failed on a file that declared no case names (the
         # schema allows it): nothing is hidden, there is just nothing to name.
-        head += ("The failing tests declared no case names, so none follow. "
-                 "They encode the REPORT'S contract — fix the defect at its "
-                 "root so the contract below holds in general. "
-                 + ("Further tests you are not shown also run on the "
-                    "recheck. " if held_back else ""))
+        head += "The failing tests declared no case names, so none follow. "
     else:
-        # Only held-back sets fail: say so, rather than promise a list that
-        # is empty (DESIGN §8).
+        # Only held-back sets fail: say so, and of which kind, rather than
+        # promise a list that is empty (DESIGN §8).
+        kinds = " and ".join(f"{k} tests" for k in sorted(unnamed_kinds))
         head += ("Every failing test is one you are not shown, so no case "
-                 "names follow. They encode the REPORT'S contract — fix the "
-                 "defect at its root so the contract below holds in "
-                 "general. ")
-    lines = [head + "Re-derive the cause from the report itself (the task "
-             "names it).", *case_lines]
+                 "names follow" + (f"; they are {kinds}" if kinds else "")
+                 + ". ")
+    if defect_fails:
+        head += (("The defect cases encode" if control_names
+                  or "control" in unnamed_kinds else "They encode")
+                 + " the REPORT'S contract — fix the defect at its root so "
+                 "the contract holds in general. ")
+    if defect_named or control_names:
+        head += ("Fitting these names will fail the recheck, which also "
+                 "runs further tests you are not shown. " if held_back
+                 else "Fitting these names alone does not fix the defect. ")
+    elif shown_fails and held_back:
+        head += "Further tests you are not shown also run on the recheck. "
+    lines = [(head + ("Re-derive the cause from the report itself (the task "
+                      "names it)." if defect_fails else "")).rstrip(),
+             *case_lines]
     if import_cases:
         lines.append("These cases' tests could not even load against the "
                      "UNFIXED tree: the module or entry point the report names "
@@ -84971,15 +85003,11 @@ def _format_acceptance_failures_section(results: list[dict],
                      "starts with it existing and importing cleanly, and then "
                      "behaving as the report says:")
         lines.extend(f"  - {c}" for c in import_cases)
-    if control_lines:
-        lines.append("These are CONTROL cases, not the report's contract: "
-                     "they pin behaviour the report did NOT ask to change, "
-                     "passed before this run, and fail on this tree. Make "
-                     "them hold again together with the defect contract and "
-                     "every required item — never by undoing what the "
-                     "contract or an item asks:")
-        lines.extend(control_lines)
-    if (defect_named or control_lines) and unnamed:
+    if control_names:
+        lines.append(_control_cases_paragraph(control_names, diff_base))
+    if "control" in unnamed_kinds:
+        lines.append(_control_cases_paragraph([], diff_base))
+    if (defect_named or control_names) and unnamed:
         # Named and unnamed failures mixed: the names are not the whole list.
         lines.append("  (other failing tests declared no case names)")
     lines.append("DEFECT CONTRACT: " + (defect_shape or "(none recorded)"))
@@ -87555,7 +87583,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 *_task_files_section(st),
                 _format_acceptance_failures_section(
                     final, sets, shown, rnd, shape, rounds,
-                    held_back=bool(hidden)),
+                    held_back=bool(hidden), diff_base=_diff_base(st)),
             ]
             error: str | None = None
             try:
@@ -111084,14 +111112,17 @@ def _redrive_escalate(st: "State", caps: dict, members: list[str],
 def _redrive_note(notes: list[dict], *, rnd: int,
                   merged: list[dict], held_names: list[dict],
                   defect_shape: str, selfcheck: dict | None,
-                  held_previous_fix: dict | None = None) -> str:
+                  held_previous_fix: dict | None = None,
+                  diff_base: str | None = None) -> str:
     """The typed DELIVERY RE-DRIVE note (bench P8d / Q3 L1 wording; its
     SELF-CHECK section the out-of-tree command, bench I3 OUT3 wording).
     `selfcheck` is `_selfcheck_prepare`'s result, or None.
     `held_previous_fix` (`{pre_sha, commit, reason}`) is the latest
     held-back round rolled back after making held-back cases pass (DESIGN
     §8 rule 6; #1017): its whole change and why it was undone, never the
-    held-back sets' content. The header names
+    held-back sets' content. `diff_base` is the run's base commit, the
+    `git diff` the held-back control cases' paragraph points at
+    (`_control_cases_paragraph`). The header names
     the round's ordinal and no budget: the members' counters and the run's
     ceiling are other units, and swings run past both (DESIGN §8 rule 8,
     *The note names its round and states no budget*; #981)."""
@@ -111563,22 +111594,28 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                 f"  - {m['id']}: {m.get('title') or ''}\n    intent: "
                 f"{str(m.get('intent') or '')[:600]}" for m in merged))
     if held_names:
-        parts.append(
+        # Each case under its kind, never the set's visibility (DESIGN §8 *A
+        # repair note names a control case as what it is*).
+        defects = [h["name"] for h in held_names if h.get("kind") != "control"]
+        controls = [h["name"] for h in held_names
+                    if h.get("kind") == "control"]
+        held = [
             "HELD-BACK ACCEPTANCE FAILURES: the shown acceptance tests now "
             "pass, but further independent tests of the same contract, "
             "written from the defect report alone by workers that never "
             "saw this run's code, FAIL on this tree. You cannot see these "
-            "tests or "
-            "their output; the failing cases are named below. They encode "
-            "the REPORT'S contract — fix the defect at its root so the "
-            "contract holds in general. Fitting these names will fail the "
-            "recheck. Re-derive the cause from the report itself (the task "
-            "names it).\n" + "\n".join(
-                f"  - {h['name']}" + ("  (behaviour that passed at the run's "
-                                      "start; keep it passing)"
-                                      if h.get("kind") == "control" else "")
-                for h in held_names)
-            + "\nDEFECT CONTRACT: " + (defect_shape or "(none recorded)"))
+            "tests or their output; the failing cases are named below."]
+        if defects:
+            held.append(
+                ("The defect cases encode" if controls else "They encode")
+                + " the REPORT'S contract — fix the defect at its root so the "
+                "contract holds in general. Fitting these names will fail the "
+                "recheck. Re-derive the cause from the report itself (the task "
+                "names it).\n" + "\n".join(f"  - {n}" for n in defects))
+        if controls:
+            held.append(_control_cases_paragraph(controls, diff_base))
+        parts.append("\n".join(held) + "\nDEFECT CONTRACT: "
+                     + (defect_shape or "(none recorded)"))
     if held_names and held_previous_fix:
         hp = held_previous_fix
         parts.append(
@@ -117194,7 +117231,8 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         selfcheck=sc if sc and sc.get("command") else None,
                         held_previous_fix=(
                             (rec.get("held_rollback_passes") or [None])[-1]
-                            if held_mode else None))
+                            if held_mode else None),
+                        diff_base=_diff_base(st))
                     # The group's drive is on record from here: a resume
                     # continues it rather than undoing it, whatever stopped
                     # the run (DESIGN §6 *A delivery re-drive group whose
