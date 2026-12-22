@@ -111,19 +111,41 @@ def test_zombie_reaper_reaps_an_orphaned_child(leerie, model_time):
         os.kill(pid, 0)
 
 
-def test_reaper_is_wired_into_orchestrate(leerie):
-    """The reaper only helps if `_orchestrate()` actually spawns AND cancels it
-    in its `finally`. Source-pin the wiring so a
-    refactor can't silently drop it — the fix is inert without this."""
-    import inspect
+def test_reaper_is_wired_into_orchestrate(leerie, monkeypatch, tmp_path):
+    """The reaper only helps if `_orchestrate()` runs it beside the phases and
+    ends it itself: running while `_run_phases` runs, and ended by the time
+    `_orchestrate()` returns, not left to `asyncio.run`'s own cleanup."""
+    from types import SimpleNamespace
 
-    src = inspect.getsource(leerie._orchestrate)
-    assert call_offsets(src, "_zombie_reaper"), (
-        "_orchestrate() must spawn _zombie_reaper() as a background task")
-    assert "reaper_task = asyncio.create_task" in src, (
-        "reaper task must be created as a background task")
-    assert "reaper_task.cancel()" in src, (
-        "reaper task must be cancelled in _orchestrate()'s finally")
+    seen: list[str] = []
+
+    async def _reaper(*_a, **_k) -> None:
+        seen.append("started")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            seen.append("cancelled")
+            raise
+
+    async def _phases(*_a, **_k) -> None:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        seen.append("phases")
+
+    monkeypatch.setattr(leerie, "_zombie_reaper", _reaper)
+    monkeypatch.setattr(leerie, "_run_phases", _phases)
+    after: list[list[str]] = []
+
+    async def outer() -> None:
+        await leerie._orchestrate(
+            SimpleNamespace(), dict(leerie.DEFAULT_CAPS,
+                                    force_strict_output=False),
+            tmp_path, SimpleNamespace(run_dir=tmp_path, data={}),
+            "both", "quiet", {}, {})
+        after.append(list(seen))
+
+    asyncio.run(outer())
+    assert after == [["started", "phases", "cancelled"]]
 
 
 def test_main_installs_subreaper(leerie):

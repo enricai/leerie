@@ -413,7 +413,9 @@ class TestOverrideReachesEveryConsumer:
 
     def test_orchestrate_passes_the_resolved_cap_to_the_proxy(self, leerie):
         import inspect
-        src = inspect.getsource(leerie._orchestrate)
+        assert call_offsets(inspect.getsource(leerie._orchestrate),
+                            "_strict_output_proxy")
+        src = inspect.getsource(leerie._strict_output_proxy)
         assert call_offsets(src, "_StrictOutputProxy")
         assert 'caps.get("worker_timeout_sec"' in src, (
             "the proxy is constructed without the resolved ceiling")

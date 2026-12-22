@@ -2067,7 +2067,7 @@ def test_no_write_only_error_counter_survives(leerie):
 def _summary_for(leerie, **counters) -> str:
     """Render the end-of-run summary for a given set of counters."""
     block, start = next(
-        (n.body, i) for n in ast.walk(source_tree(leerie._orchestrate))
+        (n.body, i) for n in ast.walk(source_tree(leerie._strict_output_proxy))
         if isinstance(n, ast.If) for i, s in enumerate(n.body)
         if isinstance(s, ast.Assign) and has_code(s, "_p = _STRICT_PROXY"))
     end = next(i for i, s in enumerate(block)

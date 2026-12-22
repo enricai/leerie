@@ -1,12 +1,14 @@
-"""Regression test for `_orchestrate()`'s `finally` block
-(leerie:32599-32660).
+"""Regression test for the teardown of `_orchestrate()`'s companions.
 
-`_orchestrate()` starts the `_loop_watch` thread and `reaper_task`
-(`_zombie_reaper`) before `_run_phases`, and — when
-`--dangerously-force-strict-output` is active — a `_StrictOutputProxy`. All
-three are torn down in the `finally`: the thread is stopped and joined, the
-task is cancelled and awaited, and the proxy's `stop()` is called (`_pool.shutdown(wait=False,
-cancel_futures=True)`). Nothing previously exercised this under an
+`_orchestrate()` runs `_run_phases` inside the blocks that start and end its
+companions (DESIGN §14 *A companion is started by the block whose exit ends
+it*): `_loop_watching` (the `_loop_watch` thread), `_owned_tasks` (the
+`_zombie_reaper` task) and — when `--dangerously-force-strict-output` is
+active — `_strict_output_proxy(run=True)` (a `_StrictOutputProxy`). Every
+exit of those blocks stops and joins the thread, cancels and awaits the task,
+and calls the proxy's `stop()` (`_pool.shutdown(wait=False,
+cancel_futures=True)`); a `die()` at the proxy's start included (#1433).
+Nothing previously exercised this under an
 adversarial slow-coroutine condition — a `while
 True: await asyncio.sleep(interval)` background task that swallowed
 `asyncio.CancelledError` (e.g. via a bare `except:` or `except
@@ -31,14 +33,14 @@ from tests.model_time import HANG_SEC
 
 # The backstop of a hang in real time (a thread never joined, a cancellation
 # swallowed for ever) is a SIGALRM -- deliberately NOT `asyncio.wait_for`.
-# Measured: the real `finally` awaits each background task inside
-# `contextlib.suppress(asyncio.CancelledError)` (leerie:32605-32608); if that
-# task's own cancellation handling is broken (swallows CancelledError and
-# keeps sleeping -- exactly the regression class this file guards against),
-# `asyncio.wait_for`'s own cancellation of the outer `_orchestrate()` task
-# lands inside that same `suppress` block and gets silently swallowed too,
-# so `asyncio.run(asyncio.wait_for(...))` hangs right along with the bug it
-# was meant to catch. A `SIGALRM` fires at the interpreter level, independent
+# The reaper's block ends it through `_end_tasks`, which waits for the task
+# to end however often its caller is cancelled meanwhile
+# (`_finish_despite_cancel`); if the task's own cancellation handling is
+# broken (swallows CancelledError and keeps sleeping -- exactly the
+# regression class this file guards against), `asyncio.wait_for`'s own
+# cancellation of the outer `_orchestrate()` task is held there too, so
+# `asyncio.run(asyncio.wait_for(...))` hangs right along with the bug it was
+# meant to catch. A `SIGALRM` fires at the interpreter level, independent
 # of asyncio task cancellation, so it cannot be defeated by the same defect.
 _HARD_TIMEOUT_SEC = int(HANG_SEC)
 
@@ -251,3 +253,50 @@ def test_orchestrate_stops_strict_proxy_promptly_on_raise(
         f"exception with force_strict_output=True -- proxy teardown is "
         f"hanging")
     assert leerie._STRICT_PROXY is None
+
+
+def test_orchestrate_ends_its_clock_when_the_strict_proxy_cannot_start(
+        leerie, monkeypatch, tmp_path):
+    """#1433: the strict proxy's failed start `die()`s. The run's clock was
+    started ahead of the `try` whose `finally` stopped it, so that exit left
+    the `leerie-loop-watch` thread running past `_orchestrate()`, where a
+    later test in the same process saw it. Read in the calling coroutine,
+    before `asyncio.run`'s own cleanup: the clock was told to stop and its
+    thread has ended when `_orchestrate()` is left."""
+    stops: list[threading.Event] = []
+    threads: list[threading.Thread] = []
+
+    def _watch(st, loop, loop_thread, stop, **_k) -> None:
+        stops.append(stop)
+        threads.append(threading.current_thread())
+        stop.wait()
+
+    async def _boom_start(self) -> int:
+        raise OSError("address already in use")
+
+    monkeypatch.setattr(leerie, "_loop_watch", _watch)
+    _patched(leerie, monkeypatch)
+    monkeypatch.setattr(leerie._StrictOutputProxy, "start", _boom_start)
+    seen: dict = {}
+
+    async def outer() -> None:
+        try:
+            await leerie._orchestrate(
+                _args(dangerously_force_strict_output=True),
+                _caps(leerie, force_strict_output=True, max_parallel=2),
+                tmp_path, _st(tmp_path), "both", "quiet", {}, {})
+        finally:
+            seen["stopped"] = [s.is_set() for s in stops]
+            seen["alive"] = [t.is_alive() for t in threads]
+
+    try:
+        with _hard_timeout(_HARD_TIMEOUT_SEC), pytest.raises(SystemExit):
+            asyncio.run(outer())
+        assert seen == {"stopped": [True], "alive": [False]}
+        assert leerie._STRICT_PROXY is None
+    finally:
+        # On a leerie that leaks the clock, end it here, never in a later test.
+        for s in stops:
+            s.set()
+        for t in threads:
+            t.join()

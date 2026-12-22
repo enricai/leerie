@@ -13967,7 +13967,8 @@ The fix routes those orphans to the orchestrator and reaps them there.
 `_become_subreaper()` (called once early in `main()`) issues
 `prctl(PR_SET_CHILD_SUBREAPER)` so orphaned descendants reparent to the
 orchestrator instead of climbing to PID 1; `_zombie_reaper()` — a
-background asyncio task started and cancelled by `_orchestrate()` —
+background asyncio task of the block `_orchestrate()` runs the phases in,
+ended by that block's exit —
 reaps them roughly once a second, keeping `pids.current` flat. `prctl` is
 Linux-only and a logged no-op elsewhere.
 
@@ -39452,7 +39453,8 @@ CLI dropped the end of it, and leerie retried the worker with a fresh session
 as if the worker had failed — and nothing said where the loop had been.
 
 So the run's clock is a thread, not a task (`_loop_watch`, started and stopped
-by `_orchestrate`). Every second it asks the loop to answer
+by the block `_orchestrate` runs the phases in, `_loop_watching`). Every
+second it asks the loop to answer
 (`call_soon_threadsafe`); a question unanswered for `LOOP_STALL_SEC` (60 s) is
 a stall, and the thread writes, to `stalls.ndjson` in the run directory, one
 `start` record while the loop is still stopped — the phase, the live worker
@@ -39581,10 +39583,22 @@ ended and how each ended has been read.** Four things follow:
 
 One place in the orchestrator starts a group of tasks and ends it; a test
 over the whole module refuses any other. A background loop beside its one
-owner (a worker's idle watchdog, the zombie reaper) is no fan-out: it has no
-result and no sibling, it handles its own errors, and its owner's end is what
-stops it. A server's connection tasks are the server's: started by the
-server, ended by its stop.
+owner (a worker's idle watchdog, the zombie reaper, the run's clock) is no
+fan-out: it has no result and no sibling, it handles its own errors, and its
+owner's end is what stops it. A server's connection tasks are the server's:
+started by the server, ended by its stop.
+
+**A companion is started by the block whose exit ends it.** Its owner's end
+is every way out of the owner from the companion's start on, so the end is
+in force the moment the start returns, never in a teardown the owner enters
+later. Started first and handed to a `finally` a few lines on, it outlives its
+owner on any exit in between: `_orchestrate` started the run's clock, the
+zombie reaper and the strict-output proxy ahead of the `try` that stopped
+them, and the proxy's failed start `die()`d between, leaving the clock running
+on a loop that had closed (#1433; #621 was the same gap for an execution-lock
+hold). So each is a block of its own (`_loop_watching`, `_owned_tasks`,
+`_strict_output_proxy`), and `_orchestrate` is those blocks around the
+phases.
 
 ### A step waits only for what it reads
 
