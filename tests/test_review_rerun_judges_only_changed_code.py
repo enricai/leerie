@@ -134,7 +134,8 @@ def test_at_several_repositories_each_finding_is_checked_in_its_own(
     """At several repositories a review's head is an epoch: each finding is
     checked in the repository it names (`repo`), between that repository's
     commits in the two epochs, under its binding. A finding on `a`'s lines
-    a later commit of `a` left alone is not new; the same lines changed are
+    the first review raised, which a later commit of `a` left alone, is not
+    new; the same lines changed are
     read afresh; a finding naming a repository neither epoch lists is new,
     since nothing shows its lines unchanged."""
     monkeypatch.setenv(leerie.REPO_ALIASES_ENV, "a,b")
@@ -162,7 +163,8 @@ def test_at_several_repositories_each_finding_is_checked_in_its_own(
     quote = "def g():\n    return 3" if changed else G["quote"]
     st = SimpleNamespace(run_dir=str(run), run_id="r1", data={
         "pr_review": {"head": {"a": heads["a"][0], "b": heads["b"][0]},
-                      "at": "2026-01-01T00:00:00+00:00", "findings": []},
+                      "at": "2026-01-01T00:00:00+00:00",
+                      "findings": [{**G, "repo": "a", "verified": True}]},
         "pr_review_shipped": {
             "head": {"a": heads["a"][1], "b": heads["b"][0]},
             "at": "2026-01-02T00:00:00+00:00",
@@ -171,3 +173,90 @@ def test_at_several_repositories_each_finding_is_checked_in_its_own(
                          {**G, "repo": "c", "verified": True}]}})
     got = [fid for fid, _ in leerie._shipped_review_new_findings(st)]
     assert got == (["prs-0", "prs-1"] if changed else ["prs-1"])
+
+
+# --- An earlier review's silence judges nothing (#1441, mode 1) -------------
+
+def test_lines_an_earlier_review_read_without_comment_are_new(
+        env, monkeypatch):  # noqa: F811
+    """The first review raises nothing on g; an unrelated commit moves the
+    tree; the review of the tree that ships raises g's unchanged lines. No
+    finding ever raised them, so no decision ever saw them: the finding is
+    new, and the re-decision judges it. On the rule before it, the first
+    review's silence "stood" and the finding reached nothing."""
+    leerie = env["leerie"]
+    _setup(env)
+    _stub(leerie, monkeypatch, [[], [G]])
+    _review(env)
+    _commit(env["staging"], "src.py", "def f():\n    return 1\n", "change f")
+    _review_shipping(env)
+    assert _new(env) == [("prs-0", "api.py", "def g():\n    return 2")]
+
+
+def test_an_intermediate_reviews_finding_on_silent_lines_is_new_once(
+        env, monkeypatch):  # noqa: F811
+    """#1441's shape: the first review is silent on g; the review of an
+    intermediate tree raises g's unchanged lines (new, handed to that tree's
+    re-decision); the tree moves again without touching g. The next review
+    raising g again is covered by the intermediate review's handed finding,
+    so it is not new: each region is new once, and #1148's convergence
+    holds."""
+    leerie = env["leerie"]
+    _setup(env)
+    _stub(leerie, monkeypatch, [[], [G], [G_AGAIN]])
+    _review(env)
+    _commit(env["staging"], "src.py", "def f():\n    return 1\n", "change f")
+    _review_shipping(env)
+    assert _new(env) == [("prs-0", "api.py", "def g():\n    return 2")]
+    _commit(env["staging"], "src.py", "def f():\n    return 5\n", "f again")
+    _review_shipping(env)
+    assert _new(env) == []
+
+
+def test_lines_beside_an_earlier_finding_are_not_covered_by_it(
+        env, monkeypatch):  # noqa: F811
+    """The first review raises g's `def` line only; the shipped review
+    raises the line under it, unchanged. Lines next to an earlier finding
+    were not raised by it: the finding is new."""
+    leerie = env["leerie"]
+    _setup(env)
+    body = {**G, "line_start": 2, "line_end": 2, "quote": "    return 2",
+            "explanation": "g returns a constant"}
+    _stub(leerie, monkeypatch, [[G_AGAIN], [body]])
+    _review(env)
+    _commit(env["staging"], "src.py", "def f():\n    return 1\n", "change f")
+    _review_shipping(env)
+    assert _new(env) == [("prs-0", "api.py", "    return 2")]
+
+
+def test_the_pr_lists_an_earlier_finding_a_later_review_is_silent_on(
+        env, monkeypatch):  # noqa: F811
+    """#1441's disclosure: an intermediate review raises a regression on g
+    (no required item, so a set-aside of it stays advisory); the last review
+    raises only f. g's lines are unchanged at the head, so the PR still
+    lists the intermediate finding, naming the review that raised it, and
+    `pr_review_shown` carries it; the first review's finding on f, whose
+    lines a commit changed, is not listed."""
+    leerie = env["leerie"]
+    _setup(env)
+    reg = {**G, "kind": "regression",
+           "explanation": "an unchanged caller now passes the new value"}
+    f1 = {**G, "path": "src.py", "line_end": 1, "quote": "    return 1",
+          "explanation": "f returns a constant"}
+    f5 = {**f1, "quote": "    return 5", "explanation": "f returns five"}
+    _stub(leerie, monkeypatch, [[], [reg, f1], [f5]])
+    _review(env)
+    _commit(env["staging"], "src.py", "def f():\n    return 1\n", "change f")
+    mid = _review_shipping(env)["head"]
+    _commit(env["staging"], "src.py", "def f():\n    return 5\n", "f again")
+    last = _review_shipping(env)["head"]
+    leerie._record_pr_review_shown(env["st"])
+    shown = env["st"].data["pr_review_shown"]
+    assert [(f["path"], f["kind"], f.get("reviewed")) for f in
+            shown["findings"]] == [("src.py", "bug", None),
+                                   ("api.py", "regression", mid)]
+    assert shown["reviewed"] == last
+    body = leerie._format_pr_end_state_section(env["st"].data)
+    assert (f"[regression] an unchanged caller now passes the new value "
+            f"(raised by the review of `{mid[:12]}`)") in body
+    assert "f returns a constant" not in body

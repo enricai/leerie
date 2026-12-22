@@ -86,3 +86,27 @@ def test_a_review_of_an_earlier_head_names_the_trees_that_ship(
     assert rec["reviewed_tree"] == ""
     assert rec["tree"] == {a: t for a, (_c, t) in heads.items()}
     assert rec["findings"] == [] and rec["n_quote_gone"] == 0
+
+
+def test_an_earlier_reviews_finding_is_listed_in_its_own_repository(
+        leerie, tmp_path, monkeypatch):
+    """#1441 at several repositories: the review of the trees that ship is
+    silent on `api`'s finding the first review raised, on lines unchanged
+    at `api`'s run branch head. It is still listed, checked in its own
+    repository and naming the commit its review read; `web`'s finding, whose
+    quote is not in its file, is not."""
+    monkeypatch.setenv("LEERIE_REPO_ALIASES", "api,web")
+    st = leerie.State(tmp_path / "state", "r1441", repo_root=tmp_path)
+    heads = _run_repos(leerie, tmp_path, st)
+    epoch = {a: c for a, (c, _t) in heads.items()}
+    own_api = _finding("api", "src/handler.py", "return req.body")
+    st.data["pr_review"] = {
+        "head": epoch, "at": "2026-01-01T00:00:00+00:00",
+        "findings": [own_api, _finding("web", "src/view.ts", "absent()")]}
+    st.data["pr_review_shipped"] = {
+        "head": epoch, "at": "2026-01-02T00:00:00+00:00", "findings": []}
+    leerie._record_pr_review_shown(st)
+    rec = st.data["pr_review_shown"]
+    assert rec["source"] == "pr_review_shipped"
+    assert [(f["repo"], f["path"], f["reviewed"]) for f in rec["findings"]] \
+        == [("api", "src/handler.py", heads["api"][0])]

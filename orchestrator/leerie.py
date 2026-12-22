@@ -10576,6 +10576,9 @@ def _pr_advisory(state: dict) -> list[str]:
               [f"- {_pr_code(_pr_finding_path(f) + (':' + str(f.get('line_start')) + '-' + str(f.get('line_end')) if f.get('line_ok') is True else ''))}"
                f" [{_pr_entry(f.get('kind')) or 'finding'}] "
                f"{_pr_entry(f.get('explanation'))}"
+               + (f" (raised by the review of "
+                  f"{_pr_code(str(f['reviewed'])[:12])})"
+                  if f.get("reviewed") else "")
                for f in shown.get("findings") or [] if isinstance(f, dict)],
               [f"- {gone} more of that review's findings quote code the file "
                f"at {commit} no longer has; not listed (state.json "
@@ -91740,6 +91743,7 @@ def _record_pr_review_shown_multi(st: "State") -> None:
                 found.append({**f, "line_ok": line_ok})
             else:
                 gone += 1
+        found += _review_earlier_open(st, rec, found, commits)
         head = rec.get("head")
         reviewed = {a: _commit_tree_in(st, a, (head or {}).get(a)
                                        if isinstance(head, dict) else None)
@@ -91777,9 +91781,11 @@ def _record_pr_review_shown(st: "State") -> None:
     the newest review that did not crash (`pr_review_shipped`, else
     `pr_review`), each verified finding's quote checked again
     (`_pr_quote_check`) against its file at the run branch's head in the
-    run's own repository. Writes `pr_review_shown` `{source, reviewed,
-    reviewed_tree, commit, tree, findings, n_quote_gone}` — `findings` the
-    ones whose quote is there, `line_ok` of that file — or removes it when
+    run's own repository, then every earlier review's finding that still
+    stands there (`_review_earlier_open`). Writes `pr_review_shown`
+    `{source, reviewed, reviewed_tree, commit, tree, findings,
+    n_quote_gone}` — `findings` the ones whose quote is there, `line_ok` of
+    that file, an earlier review's with its `reviewed` — or removes it when
     there is no such review or the run branch cannot be read. Runs in
     `phase_finalize` after the outcome; the only reader is `_pr_advisory`."""
     if _multi_repo() and _BOUND_REPO.get() is None:
@@ -91806,6 +91812,8 @@ def _record_pr_review_shown(st: "State") -> None:
                 found.append({**f, "line_ok": line_ok})
             else:
                 gone += 1
+        found += _review_earlier_open(st, rec, found,
+                                      {_repo_alias(): commit})
         shown = {
             "source": key, "reviewed": rec.get("head"),
             "reviewed_tree": _commit_tree(st, rec.get("head")),
@@ -92103,44 +92111,100 @@ def _own_repo_finding(f: dict) -> bool:
     return not _multi_repo() or f.get("repo") == _repo_alias()
 
 
-def _review_lines_unchanged(st: "State", f: dict, old: str,
-                            new: str) -> bool:
-    """Whether review finding `f`, made on commit `new`, cites lines that
-    are byte for byte the same at commit `old`: the whole lines its quote
-    spans in its file at `new`, carried to `old` through the diff between
-    them (`_lines_carried`). Lines whose place cannot be followed — a file
-    absent at either commit, a quote not located, a diff not read — are not
-    shown unchanged (DESIGN §9 *A review made again on a later tree judges
-    only code that changed*; #1148)."""
-    path = _pr_finding_path(f)
-    text, before = _blob_at(st, new, path), _blob_at(st, old, path)
-    if text is None or before is None:
-        return False
+def _review_quote_lines(text: str, f: dict) -> tuple[int, int] | None:
+    """`(start, end)`, `text.split("\n")[start:end]`: the whole lines
+    review finding `f`'s quote spans in `text` (`_quote_span` of
+    `_delivery_cite_norm` of the quote, raw or diff-marker-stripped),
+    searched from its `line_start`..`line_end` first. None when not
+    located."""
     lines = text.split("\n")
     lo = max(int(f.get("line_start") or 1) - 1, 0)
     hi = max(int(f.get("line_end") or 0), lo + 1)
-    span = next((sp for cand in _pr_quote_forms(str(f.get("quote") or ""))
+    return next((sp for cand in _pr_quote_forms(str(f.get("quote") or ""))
                  if (q := _delivery_cite_norm(cand))
                  and (sp := _quote_span(lines, q, lo, hi)) is not None),
                 None)
-    if span is None:
-        return False
+
+
+def _review_lines_carried(st: "State", f: dict, old: str,
+                          new: str) -> tuple[int, int] | None:
+    """Where review finding `f`, made on commit `new`, cites lines at commit
+    `old`, as `(first, last)` 1-based, when they are byte for byte the same
+    there: the whole lines its quote spans in its file at `new`
+    (`_review_quote_lines`), carried to `old` through the diff between them
+    (`_lines_carried`). None when they changed, or when their place cannot
+    be followed — a file absent at either commit, a quote not located, a
+    diff not read (DESIGN §9 *A review made again on a later tree judges
+    only code that changed*; #1148)."""
+    path = _pr_finding_path(f)
+    text, before = _blob_at(st, new, path), _blob_at(st, old, path)
+    span = _review_quote_lines(text, f) if text is not None else None
+    if span is None or before is None:
+        return None
     at = _lines_carried(_git_at(_run_repo(st)), new, old, path, span[0] + 1,
                         span[1])
-    return (at is not None and
-            before.split("\n")[at[0] - 1:at[1]] == lines[span[0]:span[1]])
+    lines = text.split("\n")
+    return (at if at is not None and before.split("\n")[at[0] - 1:at[1]]
+            == lines[span[0]:span[1]] else None)
+
+
+def _review_finding_covers(st: "State", f: dict, f_commit: str, g: dict,
+                           g_commit: str) -> bool:
+    """Whether review finding `f`, made on `f_commit`, cites lines that are
+    unchanged at `g_commit` (`_review_lines_carried`) and overlap the lines
+    finding `g`, made there, cites in the same file: `g` raised them. The
+    one test of a review's lines against another's, for which finding of a
+    later review is new (`_shipped_review_new_findings`) and which earlier
+    finding the PR still lists (`_review_earlier_open`); a review's silence
+    covers nothing (DESIGN §9 *A review made again on a later tree judges
+    only code that changed*; #1441)."""
+    path = _pr_finding_path(f)
+    if path != _pr_finding_path(g):
+        return False
+    at = _review_lines_carried(st, f, g_commit, f_commit)
+    text = _blob_at(st, g_commit, path) if at is not None else None
+    span = _review_quote_lines(text, g) if text is not None else None
+    return span is not None and at[0] <= span[1] and span[0] + 1 <= at[1]
+
+
+def _review_alias(f: dict) -> str | None:
+    """The repository review finding `f` is of: its `repo` at several, the
+    one repository's alias at one."""
+    return f.get("repo") if _multi_repo() else _repo_alias()
+
+
+def _review_covered(st: "State", f: dict, f_head,
+                    others: list[tuple[dict, object]]) -> bool:
+    """Whether finding `f` of the review of epoch `f_head` cites lines some
+    finding `g` of `others` (`(g, g_head)`, `g_head` its review's epoch)
+    raised (`_review_finding_covers`), in `f`'s own repository under its
+    binding."""
+    alias = _review_alias(f)
+    new = _epoch_load(f_head).get(alias)
+    if not new:
+        return False
+    with (_bound_repo(alias) if _multi_repo()
+          else contextlib.nullcontext()):
+        return any(_review_finding_covers(st, f, new, g, old)
+                   for g, g_head in others if _review_alias(g) == alias
+                   and (old := _epoch_load(g_head).get(alias)))
 
 
 def _shipped_review_new_findings(st: "State") -> list[tuple[str, dict]]:
     """The verified findings of the review of the tree that ships
     (`pr_review_shipped`, when it did not crash and is of that tree) on
-    code that changed since every earlier finished review of the run read
-    it, as `(prs-<k>, finding)`: one whose lines are unchanged at an earlier
-    review's commit (`_review_lines_unchanged`) was judged by that review,
-    whose finding and decisions, or whose silence, stand (DESIGN §9 *A
-    review made again on a later tree judges only code that changed*;
-    #1148). Read only by the final conformance's re-decision on that tree
-    (`_redecide_final_defects`); the pass's own rounds never see them."""
+    lines no earlier finding handed to a decision raised as they are now,
+    as `(prs-<k>, finding)`. The findings handed to a decision are, review
+    by review oldest first (`pr_review`, then each finished
+    `pr_review_shipped_earlier` record, made before this one), each
+    verified finding no finding handed before it covers
+    (`_review_covered`): the first review's go to the final conformer's
+    rounds, a later review's new ones to its tree's re-decision, whose
+    decisions stand. An earlier review's silence judges nothing (DESIGN §9
+    *A review made again on a later tree judges only code that changed*;
+    #1148, #1441). Read only by the final conformance's re-decision on that
+    tree (`_redecide_final_defects`); the pass's own rounds never see
+    them."""
     rec = st.data.get("pr_review_shipped")
     # The review is of the whole change: its head is the epoch it read, of
     # every repository's tree that ships (`_shipping_trees`).
@@ -92151,25 +92215,58 @@ def _shipped_review_new_findings(st: "State") -> list[tuple[str, dict]]:
             else _commit_tree(st, rec.get("head")))
     if not _of_shipping(head, tree):
         return []
-    earlier = [r for r in [st.data.get("pr_review"),
-                           *(st.data.get("pr_review_shipped_earlier")
-                             or {}).values()]
-               if isinstance(r, dict) and "error" not in r
-               and str(r.get("at") or "") < str(rec.get("at") or "")]
-
-    def judged_before(f: dict) -> bool:
-        alias = f.get("repo") if _multi_repo() else _repo_alias()
-        new = _epoch_load(rec.get("head")).get(alias)
-        olds = [o for r in earlier
-                if (o := _epoch_load(r.get("head")).get(alias))]
-        if not new or not olds:
-            return False
-        with (_bound_repo(alias) if _multi_repo()
-              else contextlib.nullcontext()):
-            return any(_review_lines_unchanged(st, f, o, new) for o in olds)
+    handed: list[tuple[dict, object]] = []
+    for r in sorted((r for r in [st.data.get("pr_review"),
+                                 *(st.data.get("pr_review_shipped_earlier")
+                                   or {}).values()]
+                     if isinstance(r, dict) and "error" not in r
+                     and str(r.get("at") or "") < str(rec.get("at") or "")),
+                    key=lambda r: str(r.get("at") or "")):
+        handed += [(g, r.get("head")) for g in r.get("findings") or []
+                   if isinstance(g, dict) and g.get("verified")
+                   and not _review_covered(st, g, r.get("head"), handed)]
     return [(f"prs-{k}", f) for k, f in enumerate(rec.get("findings") or [])
             if isinstance(f, dict) and f.get("verified")
-            and not judged_before(f)]
+            and not _review_covered(st, f, rec.get("head"), handed)]
+
+
+def _review_earlier_open(st: "State", src: dict, listed: list[dict],
+                         commit_of: Mapping[str, str]) -> list[dict]:
+    """The verified findings of every finished review of the run but `src`
+    (the review the PR lists, whose shown findings are `listed`) that still
+    stand on the tree that ships, newest review first: each one whose lines
+    are unchanged at its repository's run branch head (`commit_of`,
+    `_review_lines_carried`) and that no finding listed before it covers
+    (`_review_covered`) — a later review's silence on unchanged lines is no
+    reading that it went away (DESIGN §9 *The review the PR shows is of the
+    tree that ships*; #1441). Each as listed, with `line_ok` of that file
+    and `reviewed`, the commit its review read."""
+    covering = [(f, src.get("head")) for f in listed]
+    out: list[dict] = []
+    for r in sorted((r for r in [st.data.get("pr_review"),
+                                 st.data.get("pr_review_shipped"),
+                                 *(st.data.get("pr_review_shipped_earlier")
+                                   or {}).values()]
+                     if isinstance(r, dict) and "error" not in r
+                     and r is not src),
+                    key=lambda r: str(r.get("at") or ""), reverse=True):
+        for g in r.get("findings") or []:
+            alias = _review_alias(g) if isinstance(g, dict) else None
+            old = _epoch_load(r.get("head")).get(alias)
+            ship = commit_of.get(alias)
+            if not (old and ship and g.get("verified")):
+                continue
+            with (_bound_repo(alias) if _multi_repo()
+                  else contextlib.nullcontext()):
+                if _review_lines_carried(st, g, ship, old) is None:
+                    continue
+                text = _blob_at(st, ship, _pr_finding_path(g))
+            if _review_covered(st, g, r.get("head"), covering):
+                continue
+            out.append({**g, "line_ok": _pr_quote_check(g, text)[1],
+                        "reviewed": old})
+            covering.append((g, r.get("head")))
+    return out
 
 
 def _format_pr_review_section(st: "State",
@@ -119829,8 +119926,8 @@ async def _redecide_final_defects(leerie_dir: Path, st: State, caps: dict,
     a kept re-drive group attempted one of them since it was made (still in
     `delivery_redrive.defects_driven`, which an untried defect never joins,
     #1088), whatever that round committed; or
-    when the review of the tree that ships has a verified finding on code
-    no earlier review read as it is now (`_shipped_review_new_findings`).
+    when the review of the tree that ships has a verified finding on lines
+    no earlier finding raised as they are now (`_shipped_review_new_findings`).
 
     One final-conformer round — the SAME derivation as the pass, differing
     only in the tree it reads: the same prompt (`_final_conformer_prompt`)
