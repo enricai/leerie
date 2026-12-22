@@ -28,7 +28,7 @@ from tests.test_kept_rounds_keep_merge_checks_green import _quiet_ci
 LINT = r'''
 import pathlib, sys
 if "LINTBAD" in pathlib.Path(sys.argv[1]).read_text():
-    print("src/a.ts lint/style/noVar: error")
+    print("lint/style/noVar: error")
     sys.exit(1)
 '''
 

@@ -897,6 +897,10 @@ class World:
             return out
 
         async def fake_claude_p(**kw):
+            if kw.get("schema_key") == "ci_reading":
+                # A red gate's first run is read for the tool's "left some
+                # out" line; these checks print none. No worker turn.
+                return {"omitted_line": "", "strict_argv": []}
             staged = [p for p in (world.staging / "src").glob("*.test.ts")]
             path = ((kw.get("env_extra") or {}).get("PATH") or "")
             world.calls.append({

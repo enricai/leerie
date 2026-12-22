@@ -37148,14 +37148,34 @@ of `0` that some tools read as "print none") read as "no diagnostics" in the
 same way: 58 of 58 recorded shellcheck ratchets compared nothing with
 nothing. #1342 trusted a worker's typed statement that a form prints
 everything; it was wrong for 1 in 5 capped tools and a wrong flag went
-blind, and it was reverted. **Invariant:** a reading — the diagnostics one
-run locates — is *whole* unless (A) the run is red and locates none, or (P)
-its output holds the tool's own line saying it left diagnostics out. That
-line is read, never guessed: at the baseline every red strict reading, and
+blind, and it was reverted. #1440 found the same blindness where leerie
+held the evidence itself: a lint gate green on the base went red on a tree;
+the tree's capped run printed only the 20 base warnings the base printed,
+its uncapped run printed the new error as a file-level line with no
+position, and the gate's own "not shown" line was never learned because
+the gate passed at the baseline — so the tree read as the base, the ratchet
+said "no new diagnostics", and leerie could name no fault (mode 2; mode 1
+for a check that only ratchets). **Invariant:** a reading — the diagnostics
+one run locates — is *whole* unless (A) the run is red and locates no
+diagnostic beyond the base's reading of the same form, taken where the
+check passed — a reading that cannot explain the red cannot be all of it —
+or (P) its output holds the tool's own line saying it left diagnostics out.
+(A)'s base reading is the gate's own passing run at the baseline, or, for a
+strict form read while its gate is red, the strict form's base reading;
+with none (at the baseline itself, a check that only ratchets, a base run
+read from a record that kept no output) it is empty, and (A) is "red and
+locates none". A diagnostic is located from a `path:line[:col]` line, an
+indented `line:col` line under a path line, or a line that begins with a
+file of the tree: a file-level diagnostic, keyed by the rest of the line
+with its digit runs masked, as it has no position to drop. The tool's line
+is read, never guessed: at the baseline every red strict reading, and
 the plain reading when that is red too and the strict one quoted no such
-line, is read once by `ci_reading` (no
+line, and after it a gate's first measured red run while the check has no
+pattern (once per check, whatever it quotes), is read by `ci_reading` (no
 tools), which quotes the line word for word, or nothing, and proposes the
-form that prints every diagnostic. Code keeps a quote only when it is one
+form that prints every diagnostic; a read after the baseline keeps only the
+quote, as the strict form is chosen at the baseline alone. Code keeps a
+quote only when it is one
 line of the output and no located diagnostic, and makes from it the
 check's `omitted` pattern (the line, escaped, each run of digits any
 number), which reads every later run of the check. A strict reading that is
@@ -37180,8 +37200,9 @@ file in the worker's notes holding all of them, which is what `ci_handed`
 records as handed. The rule reads an exit code, located keys and a line the
 tool printed, quoted by a worker and checked by code, so it is the same for
 every language and tool, with no table of tools. A tool that leaves
-diagnostics out without saying so is the one shape it cannot see; it
-behaves as before.
+diagnostics out without saying so is seen when its check turns red and the
+reading explains nothing; in a check that only ratchets it is the one shape
+the rule cannot see.
 
 **A check is the command its file runs.** *Built 2026-11-12 (lane HK;
 found by lane BP).* **Root cause.** The worker was asked for "one entry per

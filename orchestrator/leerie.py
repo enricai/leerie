@@ -68752,11 +68752,14 @@ _CI_PLACEHOLDER = "${{"
 # reading*).
 _CI_DIAG_LIMIT = 20
 # Fixed tool output: `path:line[:col]<sep>rest` (biome, ruff, eslint
-# unix/compact, tsc-style lint) or, under a path header line, an indented
-# `line:col  rest` (eslint stylish). Mechanical strings only.
+# unix/compact, tsc-style lint) or, under a path line, an indented
+# `line:col  rest` (eslint stylish); a line that begins with a file of the
+# tree is that file's (`_ci_diagnostic_keys`). Mechanical strings only.
 _CI_DIAG_PATH_LINE_RE = re.compile(r"^\s*(\S+?):(\d+)(?::(\d+))?[:\s]\s*(.*)$")
 _CI_DIAG_POS_LINE_RE = re.compile(r"^\s+(\d+):(\d+)\s+(.*)$")
 _CI_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Digit runs: the positions, counts and timings an edit moves.
+_CI_DIGITS_RE = re.compile(r"\d+")
 
 
 def _ci_flat(text: str) -> str:
@@ -69934,8 +69937,13 @@ def _ci_rel(path: str, tree: Path, cwd: str) -> str:
 def _ci_diagnostic_keys(output: str, tree: Path, cwd: str) -> dict[str, int]:
     """Count of each diagnostic in a lint run's output, keyed `file\\ttext`
     with positions dropped, so the same warning moved by an edit is the same
-    key. Fixed tool output, parsed mechanically; a line naming no file that
-    exists under the check's cwd is not a diagnostic."""
+    key: a `path:line[:col]` line, an indented `line:col` line under a path
+    line, or a line that begins with a file — a file-level diagnostic, its
+    text's digit runs masked as it has no position to drop, or the path
+    line itself when nothing follows (DESIGN §9 *A check's diagnostics are
+    compared only from a whole reading*). Fixed tool output, parsed
+    mechanically; a line naming no file that exists under the check's cwd
+    is not a diagnostic."""
     base = (tree / (cwd or ".")).resolve()
     counts: dict[str, int] = {}
     current = ""
@@ -69951,11 +69959,16 @@ def _ci_diagnostic_keys(output: str, tree: Path, cwd: str) -> dict[str, int]:
                     k = f"{rel}\t{text}"
                     counts[k] = counts.get(k, 0) + 1
                 continue
-        stripped = line.strip()
-        if stripped and " " not in stripped:
-            rel = _ci_rel(stripped, tree, cwd)
+        first, _, rest = line.strip().partition(" ")
+        if first:
+            rel = _ci_rel(first, tree, cwd)
             if (base / rel).is_file():
                 current = rel
+                text = _CI_DIGITS_RE.sub(
+                    "#", _ci_flat(rest).rstrip("━─ ").strip())
+                if text:
+                    k = f"{rel}\t{text}"
+                    counts[k] = counts.get(k, 0) + 1
                 continue
         m = _CI_DIAG_POS_LINE_RE.match(line)
         if m and current:
@@ -70005,14 +70018,21 @@ def _ci_omitted_line(output: str, pattern: str) -> str:
 
 
 def _ci_reading_partial(rc: object, output: str, keys: dict[str, int],
-                        pattern: str) -> str | None:
+                        pattern: str,
+                        ref: dict[str, int] | None = None) -> str | None:
     """Why the diagnostics one run located (`keys`) are not every one it
     found, else None (DESIGN §9 *A check's diagnostics are compared only
-    from a whole reading*): it is red and locates none, or its output holds
-    the tool's own line saying it left some out (`_ci_omitted_line`). An
-    exit code, located keys and a quoted line: every language and tool."""
-    if isinstance(rc, int) and rc != 0 and not keys:
-        return f"exit {rc}, and its output locates no diagnostic"
+    from a whole reading*): it is red and locates no diagnostic beyond
+    `ref`, the base's reading of the same form where the check passed (none
+    when there is no such reading), so it cannot explain the red; or its
+    output holds the tool's own line saying it left some out
+    (`_ci_omitted_line`). An exit code, located keys and a quoted line:
+    every language and tool."""
+    ref = ref or {}
+    if (isinstance(rc, int) and rc != 0
+            and all(n <= ref.get(k, 0) for k, n in keys.items())):
+        return (f"exit {rc}, and its output locates no diagnostic"
+                + (" the base's reading did not" if ref else ""))
     line = _ci_omitted_line(output, pattern)
     if line:
         return ("its output says diagnostics were left out: "
@@ -70646,10 +70666,11 @@ async def _ci_respell_strict(st: "State", caps: dict, models: dict[str, str],
 async def _ci_read(st: "State", caps: dict, models: dict[str, str],
                    efforts: dict[str, str | None], argv: list[str],
                    run: dict, *, sid: str, feedback: str = "") -> dict:
-    """`ci_reading`'s answer for one red run of a check at the baseline
-    (DESIGN §9 *A check's diagnostics are compared only from a whole
-    reading*): `{omitted_line, strict_argv}` — the line where the tool says
-    it left diagnostics out of this output, quoted, and the form that
+    """`ci_reading`'s answer for one red run of a check — at the baseline,
+    or a gate's first measured red run after it (DESIGN §9 *A check's
+    diagnostics are compared only from a whole reading*): `{omitted_line,
+    strict_argv}` — the line where the tool says it left diagnostics out
+    of this output, quoted, and the form that
     prints every one — or {} when the worker failed. No tools: it reads the
     command, its exit code and the end of its output, with `feedback` (an
     earlier proposal refused, and why) after."""
@@ -71686,6 +71707,18 @@ async def _run_ci_parity_baseline(st: State, caps: dict, ci: dict,
                                      "where": str(wt)})
                 if not r.get("gate") and run["passed"]:
                     r["gate"] = "plain"
+                gate_run = (srun if r.get("gate") == "strict"
+                            else run if r.get("gate") else {})
+                # What the check prints where it passes: a later red reading
+                # locating nothing beyond it is not whole (DESIGN §9 *A
+                # check's diagnostics are compared only from a whole
+                # reading*). A run read from a record kept no log; an empty
+                # reading reads as none.
+                gate_keys = (_ci_diagnostic_keys(_ci_log_text(gate_run), wt,
+                                                 r.get("cwd") or ".")
+                             if gate_run.get("log") else {})
+                if gate_keys:
+                    base["gate_diagnostics"] = gate_keys
                 if not r.get("gate") and not r.get("ratchet"):
                     r["reason"] = ("unmeasured_at_baseline"
                                    if _ci_run_unmeasured(run)
@@ -71785,8 +71818,11 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
     diagnostic keys its log prints, when it did not pass: where the check
     says the fault is), a diagnostic ratchet's `strict_rc` and its
     `diagnostics` keys — each with `gate_partial`/`partial`, why, when that
-    reading is not whole (`_ci_reading_partial`) — or, when its strict run
-    gave no measurement
+    reading is not whole (`_ci_reading_partial`: the gate's against the
+    base's `gate_diagnostics`, the strict one, while the gate is red,
+    against the base's `diagnostics`; a gate's first measured red run,
+    while the check has no `omitted`, read once by `ci_reading` for it) —
+    or, when its strict run gave no measurement
     (`_ci_run_unmeasured`), `strict_unmeasured` and no keys — a coverage
     ratchet's `rc` and `coverage` percentages. Log files are `logs/ci/<label>-<id>[-strict].log`."""
     out: dict[str, dict] = {}
@@ -71807,9 +71843,26 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
                 text = _ci_log_text(run)
                 res["gate_diagnostics"] = _ci_diagnostic_keys(
                     text, wt, r.get("cwd") or ".")
-                part = _ci_reading_partial(run["rc"], text,
-                                           res["gate_diagnostics"],
-                                           r.get("omitted") or "")
+                if (not r.get("omitted") and not r.get("omitted_read")
+                        and _ci_run_unmeasured(run) is None):
+                    # The tool's own "left some out" line is learned from a
+                    # gate's first measured red run too, once per check: a
+                    # gate green at the baseline was never read for it
+                    # (DESIGN §9 *A check's diagnostics are compared only
+                    # from a whole reading*).
+                    r["omitted_read"] = True
+                    said = await _ci_read(
+                        st, caps, st.data.get("models") or {},
+                        st.data.get("efforts") or {}, _ci_gate_argv(r), run,
+                        sid=f"ci-reading-{r['id']}-gate")
+                    pattern = _ci_omitted_pattern_from(
+                        str(said.get("omitted_line") or ""), text)
+                    if pattern:
+                        r["omitted"] = pattern
+                part = _ci_reading_partial(
+                    run["rc"], text, res["gate_diagnostics"],
+                    r.get("omitted") or "",
+                    (r.get("base") or {}).get("gate_diagnostics"))
                 if part:
                     res["gate_partial"] = part
         if r.get("ratchet") == "diagnostic":
@@ -71828,9 +71881,13 @@ async def _ci_measure(st: "State", caps: dict, wt: Path, recs: list[dict],
                 # Not every diagnostic it found: proves presence, never
                 # absence (DESIGN §9 *A check's diagnostics are compared
                 # only from a whole reading*).
-                part = _ci_reading_partial(srun["rc"], text,
-                                           res["diagnostics"],
-                                           r.get("omitted") or "")
+                # A red gate's strict reading must explain the red beyond
+                # the strict form's base reading.
+                part = _ci_reading_partial(
+                    srun["rc"], text, res["diagnostics"],
+                    r.get("omitted") or "",
+                    (r.get("base") or {}).get("diagnostics")
+                    if res.get("passed") is False else None)
                 if part:
                     res["partial"] = part
         if r.get("ratchet") == "coverage":
@@ -72343,7 +72400,6 @@ _CI_ERROR_LINE_MAX = 300
 # position, bracket or quote a tool prints around it (`a.ts:3:1`,
 # `a.ts(3,1)`, `"a.py",`).
 _CI_LINE_PATH_RE = re.compile(r"[^\s:()\[\]'\"`,<>]+")
-_CI_DIGITS_RE = re.compile(r"\d+")
 
 
 def _ci_log_lines(text: str, tree: Path | None) -> list[str]:

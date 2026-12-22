@@ -48,6 +48,10 @@ def _merge_check_run(repo: SyntheticRepo, breaks_it: bool) -> dict:
                    "step": _LINT},
         "coverage": {"summary_path": "", "config_file": "", "thresholds": []},
         "notes": "", "toolchain": []}]}] * 3
+    # The gate's first measured red run is read for a "not shown" line
+    # (DESIGN §9 *A check's diagnostics are compared only from a whole
+    # reading*); this lint prints none.
+    script["ci_reading"] = [{"omitted_line": "", "strict_argv": []}] * 3
     script["verifiability_classifier"] = [{"items": [{
         "item_index": 0, "verifiability": "in_tree",
         "reason": "the code"}]}] * 6

@@ -16826,7 +16826,9 @@ form caps its output below a position-less formatting error and whose strict
 form prints everything, and real B\* reruns. Pinned: the red gate is handed
 its strict reading's new lines, the error first, no base warning, and no
 diagnostic key the base locates too
-(`test_the_final_pass_hands_the_error_its_whole_reading_printed_not_the_bases_warnings`);
+(`test_the_final_pass_hands_the_error_its_whole_reading_printed_not_the_bases_warnings`;
+since #1440 the strict reading locates the position-less error as its file's
+key, so it is that key alone and the ratchet's `new_diagnostics` too);
 with only the capped form, nothing is handed as new, and the note names the
 commit where the previous final pass saw it pass and the file changed since
 (`test_a_capped_reading_names_nothing_as_new_and_says_where_it_last_passed`);
@@ -17077,6 +17079,32 @@ rule, `partial` unset, the round rule, the note's file, rule B, the word
 check, the quote check, the re-drive read, the send-back, the conformer
 note's bound, the separator, the PR line's forms tried), each fail at least
 one test.
+
+## A reading that cannot explain its check's red is not whole (#1440)
+
+`tests/test_ci_unlocated_reading.py` (DESIGN §9 *A check's diagnostics are
+compared only from a whole reading*) drives the real baseline and
+`_run_ci_parity_final` with `tests/test_ci_parity.py`'s fixture (only
+`claude_p`, the broker cgroup and the host-pressure gate stubbed) on a toy
+formatter whose plain run is green on warnings, caps its print at two and
+prints `Diagnostics not shown: N.`, prints a `LONG` line as a file-level
+`<path> format ━━━` error with no position, and a `CONFIG` file as an error
+naming no file. Pinned: a line that begins with a file of the tree is that
+file's diagnostic (the shape biome 2.5.2 prints, its digits masked); a red
+reading locating nothing beyond the base's reading of the same form is not
+whole, and with no base reading that is red-and-locates-none; the trace's
+shape — the gate's base reading is `base.gate_diagnostics`, the strict
+reading names `src/b.txt\tformat` as `new_diagnostics`, the capped gate's
+reading of only base keys is `gate_partial`, and the gate's first red run
+teaches `omitted` with one `ci-reading-lint-gate` call; a strict reading
+equal to the base's while the gate is red is `final.unmeasured`, never "no
+new diagnostics"; a capped red run that prints a new warning is
+`gate_partial` by the learned line, and a later measurement asks no reader
+again; a red gate run that gives no measurement (exit 127) is not read and
+leaves the check's one read for its first measured red run. On origin/main
+all 6 fail. Six mutations, each undoing one part (the path-first line, the
+base reference, the first-red read, the base gate reading, the strict
+reference, the measured-run condition), each fail at least one test.
 
 ## One record per merge check and commit (#828)
 
