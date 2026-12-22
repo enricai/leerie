@@ -25,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -32,6 +33,7 @@ import pytest
 
 from tests.conftest import needs_landlock, run_git_out as _git
 from tests.conftest import skip_without_landlock
+from tests.handshake import signal_wait
 from tests.model_time import HANG_SEC
 
 REPO = Path(__file__).resolve().parent.parent
@@ -46,19 +48,23 @@ RUN_ID = "fix-001-abcdef"
 # one pass), then the slow file says that it runs by making
 # `<SLOW_FLAG>.running` (its existence is the whole message), and the
 # budget runs out (`_slow`): the base-health run sees the flag, and nothing
-# after it does.
+# after it does. The slow file says so only once the interrupt that marker
+# brings can no longer be lost (`signal_wait`; #1434: as `time.sleep(600)`,
+# an interrupt taken just before the sleep blocked left it sleeping).
+SLOW_TEST = ("import os\n\n"
+             "def test_slow():\n"
+             "    flag = os.environ.get('SLOW_FLAG', '')\n"
+             "    if os.path.exists(flag):\n"
+             + textwrap.indent(
+                 signal_wait("open(flag + '.running', 'w').close()"),
+                 " " * 8))
 BASE_FILES = {
     "tests/test_a.py": "def test_a_fails():\n    assert 0\n\n"
                        "def test_a_passes():\n    assert 1\n",
     "tests/test_b.py": "def test_b_fails():\n    assert 0\n",
     "tests/test_c.py": "def test_c_passes():\n"
                        "    assert open('data.txt').read() == 'ok'\n",
-    "tests/test_z_slow.py": "import os, time\n\n"
-                            "def test_slow():\n"
-                            "    flag = os.environ.get('SLOW_FLAG', '')\n"
-                            "    if os.path.exists(flag):\n"
-                            "        open(flag + '.running', 'w').close()\n"
-                            "        time.sleep(600)\n",
+    "tests/test_z_slow.py": SLOW_TEST,
     "data.txt": "ok",
     # Its own rootdir, wherever the test's temp directory lies.
     "pytest.ini": "[pytest]\n",

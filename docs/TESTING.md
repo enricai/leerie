@@ -122,7 +122,12 @@ leerie's; it builds what it asserts about instead:
   reads like the right sleep before a negative assertion, a short budget
   handed to leerie's own code over real work, and a duration judged outside
   an `assert` comparison.
-- *A file waited for is published whole* (#1432). A file written in place is
+- *A handshake announces only what is already true.* A child tells the test
+  it is in some state (a file, a line, a marker), and the test acts on that
+  at once; if the child says it before it is so, the test acts in a window
+  where it is not. Two shapes so far:
+
+  *A file waited for is published whole* (#1432). A file written in place is
   created empty and then filled, so a process polling for it can read it
   between the two: #1432's child wrote its handshake with `write_text` and
   the test's `json.loads` got `''` (3 of 150 runs of that test under load;
@@ -140,6 +145,27 @@ leerie's; it builds what it asserts about instead:
   and shows a published file is never read torn. What it does not see: a
   shell stub's own `while [ ! -e ]` and a reader in a helper of another
   function than the wait.
+
+  *A child that waits for a signal says so only once it cannot lose it*
+  (#1434). CPython's handler only sets a flag, read at the next bytecode or
+  when a blocking call returns with EINTR: a signal taken after that read
+  and before `time.sleep` or `signal.pause` blocks wakes nothing, and the
+  call runs to its end. `test_stopped_run_keeps_failures.py`'s slow stand-in
+  made its `.running` marker and then slept 600 s; the test interrupts the
+  run the moment the marker appears, and about 1 run in 2,200 under load the
+  interrupt landed in that gap and the test hung until CI's bound (a signal
+  sent the instant a bare child announced was lost 1 to 7 times in 100). So
+  the child sets its wakeup fd before it announces and blocks reading it,
+  where the handler leaves a byte however early the signal came
+  (`tests/handshake.py`'s `signal_wait`). A child whose handler returns
+  waits on (`test_landlock_isolation.py`'s outer process, whose lost signal
+  would have passed its "never signalled" assertion). A shell's `trap` and
+  node's `process.on` do not lose a signal this way.
+  `tests/test_signal_waits_lose_nothing.py` takes the signal in that gap on
+  purpose (`_thread.interrupt_main` once the child is blocked) and refuses a
+  child program that installs a handler and sleeps; what it does not see is
+  a child relying on the default KeyboardInterrupt, which reads like any
+  sleep a test SIGKILLs.
 - *A clock is stepped:* a thread that samples on a timer is given a stop
   object whose `wait` is the test's (`test_run_log_progress.py::_Steps`), so
   each reading is taken where the test asks for it. Sleeping for what the

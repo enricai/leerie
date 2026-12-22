@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.handshake import signal_wait
 from tests.model_time import HANG_SEC, until
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -220,15 +221,16 @@ def test_outer_processes_cannot_be_signalled(root):
     pid, and `kill(n, 0)` there found the sandbox's own process)."""
     _view(root)
     hit = root / "outer-was-signalled"
+    # It says it is ready only once a signal it takes runs `got` (a signal
+    # lost before a sleep blocked would pass this test unsignalled; #1434).
     outer = subprocess.Popen(
         [sys.executable, "-I", "-c", textwrap.dedent(f"""
-            import signal, sys, time
+            import signal
             def got(*_):
                 open({str(hit)!r}, "w").close()
             signal.signal(signal.SIGUSR1, got)
-            print("ready", flush=True)
-            time.sleep(600)
-            """)], stdout=subprocess.PIPE, text=True)
+            """) + signal_wait('print("ready", flush=True)')],
+        stdout=subprocess.PIPE, text=True)
     try:
         assert outer.stdout.readline().strip() == "ready"
         r = _sandbox(root, f"""
