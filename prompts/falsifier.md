@@ -83,9 +83,12 @@ Return only the JSON object per your schema:
   public entry point could assert and yours did not, as `span_quote`, the
   span copied verbatim, and `part`, the item's part it lies in, copied
   exactly from its `parts` ("" when the item lists none) ([] if none)
+- `item_part`: the item's part your assertion tests, copied exactly from
+  its `parts` ("" when the item lists none)
 - `stated_by`: each OTHER REQUIRED ITEM whose words state the behaviour
-  your probe asserts, as `item_index` and `item_quote`, the span of that
-  item copied verbatim ([] if none)
+  your probe asserts, as `item_index`, `item_quote`, the span of that
+  item copied verbatim, and `part`, that item's part the span lies in,
+  copied exactly from its `parts` ("" when it lists none) ([] if none)
 - `reading_settled`: true when the words that state the behaviour your
   probe asserts (the item's own, and every item in `stated_by`) settle it;
   false when they leave it open and your probe picks one of the readings

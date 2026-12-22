@@ -59,7 +59,8 @@ _NO_COMMAND = {"command": "", "evidence": "none declared", "source_file": "",
 _NOT_RUN = {"ran": False, "passed": False, "command": ""}
 _NOT_DEMONSTRATED = {
     "verdict": "could_not_demonstrate", "probe_path": "", "case_name": "",
-    "assertion_quote": "", "item_span_quote": "", "entry_point": "",
+    "assertion_quote": "", "item_span_quote": "", "item_part": "",
+    "entry_point": "",
     "observed_deviation": "", "untested_scope": [], "stated_by": [],
     "reading_settled": True, "conflicts_with": [], "reason": "scripted"}
 

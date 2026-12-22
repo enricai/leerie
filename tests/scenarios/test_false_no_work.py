@@ -56,7 +56,8 @@ def probe_fails(repo) -> Answer:
     return Answer({
         "verdict": "unmet_demonstrated", "probe_path": _PROBE_PATH,
         "case_name": _PROBE_CASE, "assertion_quote": _PROBE_ASSERTION,
-        "item_span_quote": harness.TASK, "entry_point": repo.source_path,
+        "item_span_quote": harness.TASK, "item_part": "",
+        "entry_point": repo.source_path,
         "observed_deviation": "the count rounds down", "untested_scope": [],
         "stated_by": [], "reading_settled": True, "conflicts_with": [],
         "reason": "7 items at 3 per crate give 2"},

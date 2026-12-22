@@ -802,11 +802,15 @@ _KEYED = {"mixed": MIXED, "tid": TID, "tree": TREE}
 
 
 def _keyed_writer(prompts: dict, probe_for: str,
-                  quote: str = "No regressions"):
+                  quote: str = "introduce no regressions",
+                  part: str = "No regressions"):
     """A falsifier sample recording its payload under its item's key,
     writing the probe `add(2, 3) == 5` for the item keyed `probe_for`
-    (quoting its words `quote`, by default its "No regressions" part) and
-    demonstrating nothing for any other."""
+    (quoting the item's sentence `quote` and naming its part `part`, by
+    default its "No regressions" part) and demonstrating nothing for any
+    other. The default quote is the sentence's words, not the part's: a
+    sample copies the item's sentence, and the part it names is what makes
+    its probe a regression probe (#1387)."""
     def behave(kw, n):
         up = kw["user_prompt"]
         key = next(k for k, it in _KEYED.items()
@@ -817,15 +821,16 @@ def _keyed_writer(prompts: dict, probe_for: str,
         p = Path(kw["cwd"]) / PROBE_REL
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(PROBE_SRC)
-        return _claim(item_span_quote=quote)
+        return _claim(item_span_quote=quote, item_part=part)
     return behave
 
 
 def _falsify_keyed(leerie, monkeypatch, st, caps, sha, items, prompts, *,
                    probe_for: str = "", base_claim: bool = False,
-                   quote: str = "No regressions") -> dict:
-    _falsifier_stub(leerie, monkeypatch, st, _keyed_writer(prompts,
-                                                           probe_for, quote))
+                   quote: str = "introduce no regressions",
+                   part: str = "No regressions") -> dict:
+    _falsifier_stub(leerie, monkeypatch, st, _keyed_writer(
+        prompts, probe_for, quote, part))
     progress: dict = {}
     asyncio.run(leerie._falsify_items(
         st, caps, MODELS, EFFORTS, sha=sha,
@@ -928,9 +933,12 @@ def test_the_note_is_for_an_item_carrying_a_test_outcome_only(
 
 def test_a_mixed_items_regression_probe_failing_on_the_start_is_not_confirmed(
         leerie, tmp_path, monkeypatch):
-    """The start already subtracted: the probe quoting "No regressions"
-    fails on both trees, so it asserts what the base never had — the
-    sample is not confirmed and keeps no probe a fixer would be handed."""
+    """The start already subtracted: the probe naming its "No regressions"
+    part fails on both trees, so it asserts what the base never had — the
+    sample is not confirmed and keeps no probe a fixer would be handed. Its
+    quote is the item's sentence ("introduce no regressions"), which no
+    part's text contains: the named part, not the quote, makes it a
+    regression probe (#1387)."""
     _r, _o, sha, st, caps = _regression_env(
         leerie, tmp_path, monkeypatch, BUGGY, items=(MIXED,))
     got = _falsify_keyed(leerie, monkeypatch, st, caps, sha, [MIXED], {},
@@ -945,13 +953,14 @@ def test_a_mixed_items_regression_probe_failing_on_the_start_is_not_confirmed(
 
 def test_a_mixed_items_other_part_probe_keeps_no_base_check(
         leerie, tmp_path, monkeypatch):
-    """The same probe failing on both trees, but quoting the item's other
+    """The same probe failing on both trees, but naming the item's other
     part ("The cause is fixed"): the start need not have had it, so it is
     confirmed with no base check, its probe kept for the re-drive."""
     _r, _o, sha, st, caps = _regression_env(
         leerie, tmp_path, monkeypatch, BUGGY, items=(MIXED,))
     got = _falsify_keyed(leerie, monkeypatch, st, caps, sha, [MIXED], {},
-                         probe_for="mixed", quote="The cause is fixed")["0"]
+                         probe_for="mixed", quote="Fix the cause",
+                         part="The cause is fixed")["0"]
     (smp,) = got["samples"]
     assert "base_check" not in smp
     assert "passes_on_base" not in smp["gates"]
@@ -985,30 +994,33 @@ def test_a_mixed_items_unmeasured_base_check_is_listed_for_a_human(
     assert "the run's start (deps_failed)" in gap["detail"]
 
 
-@pytest.mark.parametrize("item,quote,want", [
+@pytest.mark.parametrize("item,part,want", [
     (TID, "anything at all", True),
     (MIXED, "No regressions", True),
-    # Whitespace is normalised; a span within the part is the part's.
+    # Whitespace is normalised; the name is the part's, copied.
     (MIXED, "No   regressions", True),
-    (MIXED, "regressions", True),
     (MIXED, "The cause is fixed", False),
-    # A span of the sentence the part does not contain is not the part's.
+    # A name is a part, never words inside one or the sentence's (#1387).
+    (MIXED, "regressions", False),
     (MIXED, "introduce no regressions", False),
     (MIXED, "", False),
     (MIXED, None, False),
+    (TREE, "", False),
     (TREE, "the module keeps its name", False)])
 def test_a_regression_probe_is_the_whole_item_or_its_test_outcome_part(
-        leerie, item, quote, want):
-    assert leerie._regression_probe(item, quote) is want
+        leerie, item, part, want):
+    assert leerie._regression_probe(item, part) is want
 
 
-def test_the_mixed_note_asks_a_regression_probe_to_quote_its_part(leerie):
-    """The base check is keyed on the quote, so a mixed item's falsifier is
-    asked to quote the part's own words; the whole item needs no such ask."""
-    ask = ("copy that part's own words as your item_span_quote: leerie then "
-           "runs your probe on the start commit too, and it shows a "
-           "regression only if it passes there.")
+def test_the_mixed_note_says_a_probe_naming_its_part_runs_on_the_start(
+        leerie):
+    """The base check is keyed on the part a sample names, so a mixed
+    item's falsifier is told a probe naming one of those parts runs on the
+    start too; the whole item needs no such line."""
+    ask = ("and names it as your item_part, leerie runs your probe on the "
+           "start commit too, and it shows a regression only if it passes "
+           "there.")
     mixed = leerie._test_outcome_note(leerie._delivery_norm_item(MIXED))
     whole = leerie._test_outcome_note(leerie._delivery_norm_item(TID))
     assert mixed.endswith(ask)
-    assert "item_span_quote" not in whole
+    assert "item_part" not in whole

@@ -17543,12 +17543,20 @@ the right reason in 2 of 34 samples. So the gate judges in packs
   leads stay the whole item's: they are given before any sample answers.
   **The base check below is the probe's, not the item's shape** (#698):
   a sample's probe asserts a regression when the whole item is this one,
-  or when its `item_span_quote` lies within a part the classifier typed
-  `test_id_diff` — a string comparison on the classifier's own part text,
-  never a reading of the item. A probe of a mixed item's other part keeps
-  no base check: it may test a part the start need not have had. The
-  note names the test-outcome parts and asks that a probe of one quote
-  that part's own words, which the base check is keyed on. Measured
+  or when the part it names as the one its assertion tests (`item_part`,
+  copied from the item's `parts` leerie showed it) is a part the
+  classifier typed `test_id_diff` — the named part compared as a string
+  with the parts leerie sent, never the quote's words matched against a
+  part's (#1387). A quote copies the item's sentence and a part is the
+  classifier's rewording of it, so the two rarely share a substring:
+  measured (one repository, leerie 0.113.401), all three samples of a
+  mixed item probing its "No regressions in existing tests" part quoted
+  "no regressions (existing tests do not newly fail)" or "existing tests
+  do not newly fail", and the substring rule read none of them as a
+  regression probe. A probe of a mixed item's other part, or one naming
+  no listed part, keeps no base check: it may test a part the start need
+  not have had. The note names the test-outcome parts and says a probe
+  naming one of them is run on the start commit too. Measured
   before it (a TypeScript run, leerie 0.113.43–0.113.87): a mixed item's
   sample quoting its "No regressions" part, whose falsifier said the
   start's behaviour "comes from reading its code, not from running it",
@@ -18797,6 +18805,9 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      the item it lies in, copied from the item's `parts` (#1385) — and the
      prompt's Output section names both (*One re-ask* below says what code
      does with them). Not benched; the Q2 numbers do not describe it.
+     With them, `item_part`: the item's part its assertion tests, copied
+     from the same `parts` ("" when it lists none), which decides whether
+     its probe is a regression probe (#1387). Not benched either.
   9. its input lists the task's other required items, each with its
      parts, after THE ITEM TO CHECK (absent when there is none), and its
      output carries `stated_by`, each other required item whose words
@@ -18805,7 +18816,9 @@ two detectors, each checked by code (bench Q2 *F+*, frozen design):
      `stated_by` item's, settle the reading its probe asserts — and
      `conflicts_with`, each other required item whose stated behaviour
      cannot hold together with what the probe asserts, each entry with a
-     verbatim quote of that item; the prompt's Output section names all
+     verbatim quote of that item (a `stated_by` entry also with the part of
+     that item it lies in, copied from its `parts`, #1387); the prompt's
+     Output section names all
      three, and the other items' header names `stated_by` and
      `conflicts_with` (*A confirmed probe's reading is the task's to
      settle* below says what code does with them, #699). Not benched; the
@@ -19817,13 +19830,15 @@ consulted. So:
    question, not the verdict. So a confirmed sample of item *i* is evidence
    against each item *j* its verified `stated_by` names, as well as against
    *i*: *j*'s falsifier record carries it as one of its own samples (its
-   `item_span_quote` *j*'s quoted words, the words the probe asserts there;
+   `item_span_quote` *j*'s quoted words, the words the probe asserts there,
+   and its `item_part` the part of *j* the entry names;
    where it came from kept beside it), so *j* reads unmet with the probe as
    its evidence, its unmet-evidence file and fixer note show that probe
    under *j*'s words, and every later read re-runs it as *j*'s saved probe.
-   It counts for *j* by the bar *j*'s own sample meets: where *j*'s quoted
-   words lie in its test outcome (*A test outcome is the failing-test-ID
-   diff's to settle*), only a sample whose probe passed on the run's start.
+   It counts for *j* by the bar *j*'s own sample meets: where the part of
+   *j* the entry names is its test outcome (*A test outcome is the
+   failing-test-ID diff's to settle*), only a sample whose probe passed on
+   the run's start.
    This holds on final detection and on the re-drive's re-check alike, and
    a sample carried this way is never itself a source for another item.
    Code reads the typed, quote-checked `stated_by` only, never the sample's

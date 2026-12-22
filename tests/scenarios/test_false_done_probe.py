@@ -34,7 +34,8 @@ def _probe_run(repo: SyntheticRepo, delivers: bool) -> dict:
     script["falsifier"] = [Answer({
         "verdict": "unmet_demonstrated", "probe_path": _PROBE_PATH,
         "case_name": _CASE, "assertion_quote": _ASSERTION,
-        "item_span_quote": harness.TASK, "entry_point": repo.source_path,
+        "item_span_quote": harness.TASK, "item_part": "",
+        "entry_point": repo.source_path,
         "observed_deviation": "the count rounds down", "untested_scope": [],
         "stated_by": [], "reading_settled": True, "conflicts_with": [],
         "reason": "7 items at 3 per crate give 2"},

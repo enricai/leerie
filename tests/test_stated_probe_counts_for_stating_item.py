@@ -149,9 +149,15 @@ TID_PART = {"item": "add works and no existing test newly fails",
                              "verifiability": "execution"}]}
 
 
-def test_a_quote_in_a_test_outcome_needs_a_base_pass(leerie):
+def test_a_named_test_outcome_part_needs_a_base_pass(leerie):
+    """The entry's named part, not its quote, decides the bar (#1387): the
+    quote copies item 1's sentence, which no part's text contains, and the
+    part it names is item 1's test outcome, so the copy counts only once
+    its probe passed on the run's start."""
     normalized = [{"item": "the module keeps its name"}, TID_PART]
-    stated = [{"item_index": 1, "item_quote": "no existing test newly fails"}]
+    sentence = "add works and no existing test newly fails"
+    stated = [{"item_index": 1, "item_quote": sentence,
+               "part": "no existing test newly fails"}]
     plain = _sample(True, stated, item_span_quote="keeps its name")
     based = _sample(True, stated, item_span_quote="keeps its name",
                     gates={"passes_on_base": True})
@@ -159,14 +165,16 @@ def test_a_quote_in_a_test_outcome_needs_a_base_pass(leerie):
         {"0": {"samples": [plain]}}, normalized) == {}
     got = leerie._falsifier_stated_samples({"0": {"samples": [based]}},
                                            normalized)
-    assert [s["item_span_quote"] for s in got[1]] == [
-        "no existing test newly fails"]
-    # A quote in another part of the same item needs no base pass.
-    other = _sample(True, [{"item_index": 1, "item_quote": "add works"}],
+    assert [(s["item_span_quote"], s["item_part"]) for s in got[1]] == [
+        (sentence, "no existing test newly fails")]
+    # The same quote naming item 1's other part needs no base pass.
+    other = _sample(True, [{"item_index": 1, "item_quote": sentence,
+                            "part": "add works"}],
                     item_span_quote="keeps its name")
     got = leerie._falsifier_stated_samples({"0": {"samples": [other]}},
                                            normalized)
-    assert [s["item_span_quote"] for s in got[1]] == ["add works"]
+    assert [(s["item_span_quote"], s["item_part"]) for s in got[1]] == [
+        (sentence, "add works")]
 
 
 def test_a_carried_sample_is_never_itself_a_source(leerie):
