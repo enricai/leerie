@@ -18506,7 +18506,12 @@ and saved as it finishes:
   held-back round is not spent (`held_round_done` unset, or set False by
   `_redrive_held_rollback_reprieve`, DESIGN §8 rule 6): the held-back sets
   are measured and their
-  failing files become names-only notes (`HELD-BACK ACCEPTANCE FAILURES`).
+  failing files become names-only notes (`HELD-BACK ACCEPTANCE FAILURES`):
+  `_redrive_note` says "the REPORT'S contract" (and "fitting these names
+  will fail the recheck") only over the defect files' names, and lists the
+  control files' names under `_control_cases_paragraph(names, diff_base)`,
+  `diff_base` being `_diff_base(st)` (DESIGN §8 *A repair note names a
+  control case as what it is*).
   Per group, in order: the notes `_redrive_open_at_start` reads open are kept (a set note only when
   its file still fails; a `ci_check` note only when
   `_redrive_checks_cleared(st, caps, notes, head_tree, touched) -> set[str]` does not
@@ -18836,7 +18841,9 @@ and saved as it finishes:
   item unmet is rolled back, answer each key in `item_answers` (`fixed`,
   `not_attempted`, `contested_reading` with `reason`), and an item key not
   attempted or not answered is asked again before the commit is measured. `_redrive_note(notes, *,
-  rnd, merged, held_names, defect_shape, selfcheck, held_previous_fix=None)` opens `DELIVERY
+  rnd, merged, held_names, defect_shape, selfcheck, held_previous_fix=None,
+  diff_base=None)` (`diff_base` the run's base, `_diff_base(st)`, for the
+  held-back control paragraph's `git diff`) opens `DELIVERY
   RE-DRIVE (round <rnd>).` — the round's ordinal,
   its `ci_check` entries `{kind, check, why, command, diagnostics}` with the
   first `_CI_DIAG_LIMIT` of the note's diagnostics, and, when it has more,
@@ -20578,13 +20585,19 @@ what it is* (#1068).
     sentence.
   - A replacing rewrite (`_acceptance_audit_and_rewrite`) moves the set's
     `task_required` to `rewrite.original.task_required`.
-- **The repair note.** `_format_acceptance_failures_section` lists the names
-  of a failing control file's cases under a separate CONTROL paragraph (they
-  pin behaviour the report did not ask to change; make them hold again
-  together with the defect contract and every required item, never by
-  undoing either), and says "The defect cases encode the REPORT'S contract"
-  only of the defect cases; with no control case named, the wording is as
-  before.
+- **The repair note.** `_format_acceptance_failures_section(results, sets,
+  shown, rnd, defect_shape, rounds=2, held_back=True, diff_base=None)` frames
+  every failing case by its kind, shown or held back (DESIGN §8 *A repair
+  note names a control case as what it is*). A shown control file's case
+  names go under `_control_cases_paragraph(names, diff_base)` (they pin
+  behaviour the base had and the run's change broke — the paragraph gives
+  `git diff <diff_base>..HEAD` — to make hold again together with the defect
+  contract and every required item, never by undoing either), shared with
+  the re-drive's held-back note. "The REPORT'S contract" is said only of
+  defect cases, shown or held back. A held-back set's failing files are
+  never named; when only held-back sets fail, the note says which kinds
+  fail (held-back defect tests, held-back control tests, or both).
+  `_run_acceptance_gate_inner` passes `diff_base=_diff_base(st)`.
 - **Tests:** `tests/test_heldout_control_task_required.py` — the real gate on
   a real pytest repository whose integrated tree breaks a control case, only
   `claude_p` stubbed: `exclusive` → no repair worker, the case on

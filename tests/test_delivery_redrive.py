@@ -718,7 +718,15 @@ def test_note_typed_entries_held_names_and_selfcheck(leerie):
     assert "`/run/sc/bin/leerie-selfcheck a.test.ts`" in sc
     assert "`/run/sc/bin/leerie-selfcheck -t '<name pattern>'`" in sc
     assert "  - held case\n" in note
-    assert "  - kept  (behaviour that passed" in note
+    # Each held-back case under its kind (DESIGN §8 *A repair note names a
+    # control case as what it is*; #1429): the control never under the
+    # report's contract.
+    contract, sep, controls = note[i_held:i_self].partition(
+        "These are CONTROL cases")
+    assert sep
+    assert "The defect cases encode the REPORT'S contract" in contract
+    assert "kept" not in contract
+    assert "  - kept\n" in controls
     assert "Fitting these names will fail the recheck." in note
     assert note.rstrip().endswith("Commit your change.")
     assert "with the command above" in note

@@ -17880,6 +17880,20 @@ case). Mutations: the gate's judgement call removed — 2 fail; the note's
 control branch removed — 2 fail; the excusal's task-required ids dropped —
 1 fails; the PR section reading one repository's record only — 1 fails.
 
+`tests/test_heldout_control_framed_by_kind.py` (#1429; DESIGN §8 *A repair
+note names a control case as what it is*, the held-back half of #1068): every
+hand-off frames a failing held-out case by its kind, never its set's
+visibility. The real `_run_acceptance_gate` over five valid sets (two held
+back), whose held-back set 4 fails only on a control the integrated tree
+breaks, with only `claude_p` stubbed: the repair note carries no "REPORT'S
+contract", says the unnamed failures are control tests, points at
+`git diff <base>..HEAD`, and names no held-back case. Unit tests: held-back
+defect and control failures together say the contract of the defect cases
+only; `_redrive_note`'s held-back section lists control names under the
+CONTROL paragraph and defect names under the contract sentence, never the
+reverse. On origin/main bb4fd118e all four fail; with the kind split undone
+(every failing file read as a defect) all four fail.
+
 ## A measurement the task forbids is the task's own constraint, never "no report"
 
 `tests/test_base_form_forbidden_by_task.py` (#1114; DESIGN §6 *`done` rests
