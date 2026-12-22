@@ -11,6 +11,23 @@ whole point — every test asserts the union tiles the range exactly.
 """
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
+
+
+@pytest.fixture(scope="session")
+def leerie():
+    spec = importlib.util.spec_from_file_location("leerie", LEERIE_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 def _tiles_exactly(regions, lo, hi):
     """True iff `regions` cover [lo, hi] with no gap and no overlap."""

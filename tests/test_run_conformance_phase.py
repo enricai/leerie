@@ -68,6 +68,39 @@ from tests.conftest import register_worker_transcript, relocate_into_run_repo
 
 # --- shared fixtures -------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _restore_run_conformer(leerie):
+    """Snapshot `leerie._run_conformer` before each test and restore after.
+
+    `_stub_run_conformer` below rebinds `leerie._run_conformer = _stub`
+    directly (not via monkeypatch). Without this autouse fixture, the
+    stub leaks into the shared session-scoped `leerie` fixture and
+    breaks any later test that calls `inspect.getsource(leerie._run_conformer)`
+    — it sees the stub's source, not the real one. This caught
+    `tests/test_worker_timeout_handoff.py::test_run_conformer_*`
+    failing under full-suite collection but passing when run in
+    isolation."""
+    original = leerie._run_conformer
+    yield
+    leerie._run_conformer = original
+
+
+@pytest.fixture(autouse=True)
+def _restore_measure_axes(leerie):
+    """Snapshot `leerie._measure_axes` before each test and restore after.
+
+    Same hazard, same fix as `_restore_run_conformer` above: `_stub_measure_axes`
+    rebinds the module attribute directly rather than via monkeypatch, so
+    without this the stub leaks into the session-scoped `leerie` fixture and
+    every later test in the run measures whatever the last stub returned.
+    Caught by `test_clean_result_exits_after_one_round` passing in isolation
+    and failing under batch collection — the classic tell.
+    """
+    original = leerie._measure_axes
+    yield
+    leerie._measure_axes = original
+
+
 def _run(cmd, cwd, check=True):
     """Run a git command, asserting success unless check=False."""
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)

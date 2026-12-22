@@ -41,7 +41,9 @@ def _quiet_host(leerie, monkeypatch):
     # B*'s gate reads the host's PSI file; pin it quiet so a loaded host
     # cannot stretch these tests by the gate's wait.
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
+    leerie._DEPS_INSTALLED.clear()
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 def _repo(tmp_path: Path, config: str | None = None) -> tuple[Path, str]:

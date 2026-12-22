@@ -135,6 +135,7 @@ def test_a_connection_reaching_a_stopping_proxy_is_closed_unserved(
     iteration as it, so its task is not yet among those `stop` ends) is
     closed without being served, whether the proxy's close lands before the
     client's request (#1356: a broken pipe on the send) or after it."""
+    monkeypatch.setattr(leerie, "_EGRESS", None)
     p = leerie._egress_server()
     p._closing = True
     c = socket.socket(socket.AF_UNIX)

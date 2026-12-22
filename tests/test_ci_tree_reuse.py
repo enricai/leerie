@@ -174,6 +174,7 @@ def ci(leerie, env, monkeypatch):
               leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED,
               leerie._MEASURE_POOLS):
         d.clear()
+    leerie._DEPS_INSTALLED.clear()
 
 
 def _round(leerie, env, pre: str, post: str, label: str) -> dict:

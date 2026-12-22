@@ -56,8 +56,10 @@ CONTROL_BROKEN = ("def add(a, b):\n"
 
 @pytest.fixture(autouse=True)
 def _fast(leerie, monkeypatch):
+    leerie._DEPS_INSTALLED.clear()
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 def _commit(repo: Path, text: str, msg: str) -> str:

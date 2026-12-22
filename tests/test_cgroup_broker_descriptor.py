@@ -196,7 +196,8 @@ def test_a_timed_out_request_leaves_nothing_for_the_next(leerie, served,
     assert leerie._cgroup_request("ping", timeout=HANG_SEC) == "OK ping"
 
 
-def test_no_descriptor_is_an_unreachable_broker(leerie):
+def test_no_descriptor_is_an_unreachable_broker(leerie, monkeypatch):
+    monkeypatch.setattr(leerie, "_CGROUP_BROKER", None)
     with pytest.raises(OSError):
         leerie._cgroup_request("ping")
     assert leerie._cgroup_probe() is False

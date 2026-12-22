@@ -93,6 +93,7 @@ def test_a_guard_naming_other_files_is_coupled_to_the_change(leerie,
                                                               tmp_path):
     """Its allowlist names `src/lib/http.ts`; the change is elsewhere."""
     root, _b, head = _repo(tmp_path, "src/lib/http.ts")
+    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, [CHANGED])
     assert got == {GUARD: [CHANGED],
                    "src/scraper/request-step.test.ts": [CHANGED]}
@@ -102,6 +103,7 @@ def test_a_guard_naming_other_files_is_reached_by_the_change(leerie,
                                                              tmp_path):
     """The ledger never carries the guard's pass past the change."""
     root, _b, head = _repo(tmp_path, "src/lib/http.ts")
+    leerie._SOURCE_GRAPHS.clear()
     assert leerie._change_reach(root, head, [CHANGED]) == (
         {GUARD, "src/scraper/request-step.test.ts"}, [])
 
@@ -110,6 +112,7 @@ def test_the_scoped_replacement_runs_the_guard(leerie, tmp_path, monkeypatch):
     """The consumer: a forbidden suite's replacement measures the guard, and
     still leaves out the test no change reaches."""
     root, base, _h = _repo(tmp_path, "src/lib/http.ts")
+    leerie._SOURCE_GRAPHS.clear()
     ran = _stub_measure(leerie, monkeypatch)
     st = _measure_st(leerie, root, base, {"process_constraints": {
         "entries": SUITE}})
@@ -137,6 +140,7 @@ def test_a_word_the_guard_shares_with_the_product_never_narrows_it(
     change does not touch. Importing nothing of the product, it references
     none of it: it stays coupled."""
     root, base, head = _repo(tmp_path, CHANGED)
+    leerie._SOURCE_GRAPHS.clear()
     # The premise: the guard's words do include a product definition.
     g = leerie._js_source_graph(root, head)
     assert "push" in (leerie._code_identifiers(GUARD, g["src"][GUARD])

@@ -19,6 +19,15 @@ import pytest
 from tests.source_calls import call_at, call_offsets
 
 
+@pytest.fixture(autouse=True)
+def _reset(leerie):
+    """The latch is module-level (once per process, not once per subtask), so
+    it leaks across tests unless cleared on both sides."""
+    leerie._scoped_degrade_warned = False
+    yield
+    leerie._scoped_degrade_warned = False
+
+
 def _warns(leerie, capture, blt, scoped, mode="scoped"):
     leerie._warn_scoped_degraded_once(blt, scoped, mode)
     return [m for m in capture if "no delta proxy resolved" in m]

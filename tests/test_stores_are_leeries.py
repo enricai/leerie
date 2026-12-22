@@ -65,6 +65,11 @@ if os.environ.get("POISON"):
 '''
 
 
+@pytest.fixture(autouse=True)
+def _no_views(leerie):
+    yield
+
+
 def _world(leerie, tmp_path, monkeypatch, *, run: str = "") -> dict:
     """A run whose recipe installs `dep` from a registry, with the run's
     stores set on the orchestrator's environment as `main()` sets them."""

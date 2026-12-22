@@ -56,6 +56,7 @@ def test_untracked_files(leerie, repo):
 
 
 def test_paths_at_a_commit(leerie, repo):
+    leerie._PATHS_AT.clear()
     got = leerie._git_paths_at(repo, _git(repo, "rev-parse", "HEAD"))
     assert "caf\udce9/m.ts" in got
     assert all(_opens(repo, p) for p in got)

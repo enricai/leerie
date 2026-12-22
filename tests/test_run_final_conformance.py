@@ -24,6 +24,19 @@ from tests.conftest import per_repo
 from tests.source_calls import call_at, call_offsets
 
 
+@pytest.fixture(autouse=True)
+def _restore_claude_p(leerie):
+    """Snapshot leerie.claude_p before each test; restore after.
+
+    The tests below rebind leerie.claude_p = _stub directly. Without
+    this autouse fixture, the stub would leak into the shared
+    session-scoped `leerie` fixture and break any later test that
+    introspects the real claude_p."""
+    original = leerie.claude_p
+    yield
+    leerie.claude_p = original
+
+
 def _run(cmd, cwd, check=True):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     if check:
@@ -148,6 +161,21 @@ def _stub_claude_p(leerie_mod, queue, *, commits=None):
 
 
 # --- skip conditions ------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _restore_measure_axes(leerie):
+    """Snapshot `leerie._measure_axes` before each test and restore after.
+
+    Same hazard, same fix as `_restore_run_conformer` above: `_stub_measure_axes`
+    rebinds the module attribute directly rather than via monkeypatch, so
+    without this the stub leaks into the session-scoped `leerie` fixture and
+    every later test in the run measures whatever the last stub returned.
+    Caught by `test_clean_result_exits_after_one_round` passing in isolation
+    and failing under batch collection — the classic tell.
+    """
+    original = leerie._measure_axes
+    yield
+    leerie._measure_axes = original
 
 def test_skipped_when_staging_worktree_absent(env):
     c = env["leerie"]

@@ -15,8 +15,12 @@ from tests.test_acceptance_gate import (CONTROL_TEST, DEFECT_TEST, EFFORTS,
 
 @pytest.fixture(autouse=True)
 def _clear_memos(leerie, monkeypatch):
+    leerie._DEPS_INSTALLED.clear()
+    leerie._DEPS_FAILED.clear()
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     yield
+    leerie._DEPS_INSTALLED.clear()
+    leerie._DEPS_FAILED.clear()
 
 
 def _setup(leerie, tmp_path, monkeypatch):

@@ -37,7 +37,9 @@ ITEM2 = "no change leaves mul(2, 3) returning anything but 6"
 @pytest.fixture(autouse=True)
 def _quiet_host(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
+    leerie._DEPS_INSTALLED.clear()
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 def _replay(leerie, tmp_path, monkeypatch, *, item2_met_when_fixed: bool):

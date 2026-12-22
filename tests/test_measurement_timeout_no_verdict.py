@@ -72,6 +72,13 @@ def st(tmp_path):
         state_root=measure_state_root(tmp_path))
 
 
+@pytest.fixture(autouse=True)
+def _clear_deps(leerie):
+    leerie._DEPS_INSTALLED.clear()
+    yield
+    leerie._DEPS_INSTALLED.clear()
+
+
 @pytest.fixture
 def ax(leerie, repo):
     return _timed_out(leerie, repo)

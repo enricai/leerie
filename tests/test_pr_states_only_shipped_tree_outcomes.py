@@ -30,6 +30,13 @@ from tests.conftest import per_repo
 FAILING_TEST = "src/scripts/recon-generate-shape-verdict-base-headers.test.ts"
 
 
+@pytest.fixture(autouse=True)
+def _restore(leerie):
+    saved = (leerie.claude_p, leerie._measure_axes)
+    yield
+    leerie.claude_p, leerie._measure_axes = saved
+
+
 @pytest.fixture
 def env(leerie, tmp_path):
     repo = tmp_path / "repo"

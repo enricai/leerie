@@ -42,6 +42,7 @@ def repo(leerie, tmp_path, monkeypatch):
     monkeypatch.chdir(r)
     monkeypatch.delenv("LEERIE_STATE_DIR", raising=False)
     fake_claude_on_path(tmp_path, monkeypatch)
+    monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
     return r
 
 

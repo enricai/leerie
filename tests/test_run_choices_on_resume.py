@@ -57,6 +57,7 @@ class _Captured(Exception):
 
 @pytest.fixture
 def run_env(leerie, tmp_path, monkeypatch):
+    monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
     repo = init_git_repo(tmp_path / "repo")
     fake_claude_on_path(tmp_path, monkeypatch)
     monkeypatch.chdir(repo)

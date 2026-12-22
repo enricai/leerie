@@ -16,7 +16,7 @@ import subprocess
 import pytest
 
 from tests.test_run_final_conformance import (  # noqa: F401  (fixtures)
-    _clean_result, env)
+    _clean_result, _restore_claude_p, _restore_measure_axes, env)
 
 SLEEP = "sleep 30"
 FAIL = "echo FAIL; exit 1"
@@ -40,7 +40,9 @@ def _unconfined_runner(leerie, monkeypatch):
             raise subprocess.TimeoutExpired(argv, timeout)
         return proc.returncode, out.decode(errors="replace")
     monkeypatch.setattr(leerie, "_run_streaming", run)
+    leerie._DEPS_INSTALLED.clear()
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 @pytest.fixture

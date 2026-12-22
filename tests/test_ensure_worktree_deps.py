@@ -21,6 +21,15 @@ import pytest
 from tests.conftest import measure_run_dir, measure_state_root
 
 
+@pytest.fixture(autouse=True)
+def _clear_deps_memo(leerie):
+    leerie._DEPS_INSTALLED.clear()
+    leerie._DEPS_FAILED.clear()
+    yield
+    leerie._DEPS_INSTALLED.clear()
+    leerie._DEPS_FAILED.clear()
+
+
 @pytest.fixture
 def st(tmp_path):
     return types.SimpleNamespace(

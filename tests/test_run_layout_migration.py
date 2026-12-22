@@ -64,6 +64,7 @@ def layout4(leerie, tmp_path, monkeypatch):
     state_root = tmp_path / "state"
     monkeypatch.setenv("LEERIE_STATE_DIR", str(state_root))
     fake_claude_on_path(tmp_path, monkeypatch)
+    monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
     rd = state_root / "runs" / RID
     (rd / "logs").mkdir(parents=True)
 

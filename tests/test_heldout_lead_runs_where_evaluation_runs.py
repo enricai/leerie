@@ -41,7 +41,9 @@ TID = {"item": "Introduce no regressions in existing behaviour.",
 @pytest.fixture(autouse=True)
 def _quiet_host(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
+    leerie._DEPS_INSTALLED.clear()
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 def _src_only_repo(tmp_path: Path) -> tuple[Path, str]:

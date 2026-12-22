@@ -24,6 +24,7 @@ import ast
 import asyncio
 import inspect
 
+import pytest
 
 from tests.model_time import HANG_SEC
 from tests.source_calls import call_at, call_offsets, first_call
@@ -51,6 +52,18 @@ def _stub_broker(leerie, monkeypatch, responses):
 
 async def _async_noop(_s):
     return None
+
+
+@pytest.fixture(autouse=True)
+def _reset_admissions(leerie):
+    """`_active_admissions` is module-level mutable state and conftest's
+    `leerie` fixture is **session-scoped** — the module is loaded once for
+    the whole suite, so entries survive across tests AND across files.
+    Clear on both sides: before, so these tests are order-independent;
+    after, so they cannot perturb any other file that exercises the gate."""
+    leerie._active_admissions.clear()
+    yield
+    leerie._active_admissions.clear()
 
 
 # ---- _cgroup_slice_info: broker client -------------------------------------
@@ -599,6 +612,21 @@ def test_claude_p_spawns_through_the_admitted_wrapper(leerie):
     src = inspect.getsource(leerie.claude_p)
     assert call_offsets(src, "_invoke_admitted")
     assert "max_parallel=" in src
+
+
+def test_reservation_state_needs_explicit_reset(leerie):
+    """Guard-the-guard for `_reset_admissions`. conftest's `leerie` fixture
+    is session-scoped, so `_active_admissions` is one dict shared by the
+    entire suite — the isolation these tests need comes from the autouse
+    fixture, not from module reloading."""
+    from pathlib import Path
+    conftest_src = (Path(__file__).resolve().parent / "conftest.py").read_text()
+    i = conftest_src.index("def leerie(")
+    decorator = conftest_src[:i].rsplit("@pytest.fixture", 1)[1]
+    assert 'scope="session"' in decorator, (
+        "the leerie fixture is no longer session-scoped; re-check whether "
+        "_reset_admissions is still required")
+    assert leerie._active_admissions == {}
 
 
 def test_admission_signature_takes_no_max_parallel(leerie):

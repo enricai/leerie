@@ -90,6 +90,13 @@ def _no_set_audit(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
 
 
+@pytest.fixture(autouse=True)
+def _clear_deps_memo(leerie):
+    leerie._DEPS_INSTALLED.clear()
+    yield
+    leerie._DEPS_INSTALLED.clear()
+
+
 def _repo(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "repo"
     repo.mkdir()

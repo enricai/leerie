@@ -127,10 +127,12 @@ def test_settling_releases_the_view(leerie, planned):
         planned["repos"]["api"], "worktree", "list")
 
 
-def test_a_link_view_is_fixed_for_its_tip(leerie, planned, tmp_path):
+def test_a_link_view_is_fixed_for_its_tip(leerie, planned, tmp_path,
+                                          monkeypatch):
     # The provider's link view at one tip is never rebuilt for another: a
     # moved tip makes a new view beside it, the old one left as it was
     # while a tree holds it, and removed once none does.
+    monkeypatch.setattr(leerie, "_LINK_VIEW_REFS", {})
     st, api = planned["st"], planned["repos"]["api"]
     old_tree, new_tree = "/x/consumer-old", "/x/consumer-new"
     views = []
@@ -168,11 +170,12 @@ def test_a_link_view_is_fixed_for_its_tip(leerie, planned, tmp_path):
 
 
 def test_a_worker_in_a_linked_tree_reads_its_link_views(
-        leerie, planned, tmp_path):
+        leerie, planned, tmp_path, monkeypatch):
     # The tree's link environment (a GOWORK) reaches a worker started in
     # it: its grant reads the provider views the tree holds, as a command
     # leerie runs there does, and writes none of them.
     from tests.test_extra_reads import _worker
+    monkeypatch.setattr(leerie, "_LINK_VIEW_REFS", {})
     st, api = planned["st"], planned["repos"]["api"]
     sha = _commit(leerie, api, tmp_path, "one")
     own = str(planned["own"].resolve())
@@ -191,6 +194,7 @@ def test_a_running_worker_holds_the_link_views_its_grant_names(
     # While a worker started in a linked tree runs, its tree is linked again
     # at a new tip and lets its old view go: the reap leaves the view the
     # worker's grant names, and takes it once the worker ends.
+    monkeypatch.setattr(leerie, "_LINK_VIEW_REFS", {})
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     st, api = planned["st"], planned["repos"]["api"]

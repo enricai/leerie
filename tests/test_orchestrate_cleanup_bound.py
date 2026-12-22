@@ -87,6 +87,15 @@ def _caps(leerie, **overrides) -> dict:
     return caps
 
 
+@pytest.fixture(autouse=True)
+def _reset_strict_proxy(leerie):
+    """`_STRICT_PROXY` is a module global `_orchestrate()` sets and clears --
+    reset it around each test so a failure in one test can't leak a live
+    proxy/port into the next."""
+    yield
+    leerie._STRICT_PROXY = None
+
+
 def _patched(leerie, monkeypatch) -> list:
     """Installs the reaper double and returns the shared `entered` list so
     callers can assert the double actually ran before being cancelled."""

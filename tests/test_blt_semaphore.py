@@ -23,6 +23,19 @@ import pytest
 from tests.conftest import measure_run_dir, measure_state_root, peaks_here
 
 
+@pytest.fixture(autouse=True)
+def _reset_sem(leerie):
+    """Clear the per-loop gate cache around every test.
+
+    It is keyed by running loop in a WeakKeyDictionary, so entries for finished
+    loops drop on their own — but conftest's `leerie` fixture is session-scoped
+    and a cap from one test would otherwise size the gate for any test that
+    happens to share a loop. Same leak `_active_admissions` documents."""
+    leerie._BLT_SEMS.clear()
+    yield
+    leerie._BLT_SEMS.clear()
+
+
 def _tree(tmp_path, name):
     """A plain directory, deliberately NOT a git repo.
 

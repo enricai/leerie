@@ -226,6 +226,7 @@ def test_a_token_probe_is_reused_within_the_cache_window(
                 "seven_day_util": 0.1, "seven_day_opus_util": None,
                 "five_hour_resets_at": None, "seven_day_resets_at": None}
 
+    monkeypatch.setattr(leerie, "_TOKEN_PROBE_CACHE", {})
     monkeypatch.setattr(leerie, "_probe_token_usage_a", probe)
     monkeypatch.setattr(leerie.time, "monotonic", lambda: now[0])
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKENS", "tok-a,tok-b")

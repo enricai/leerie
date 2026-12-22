@@ -53,6 +53,13 @@ def st(tmp_path):
     return s
 
 
+@pytest.fixture(autouse=True)
+def _clear_deps(leerie):
+    leerie._DEPS_INSTALLED.clear()
+    yield
+    leerie._DEPS_INSTALLED.clear()
+
+
 @pytest.fixture
 def measure(leerie, monkeypatch):
     """Stub `_run_streaming`; return the call log."""

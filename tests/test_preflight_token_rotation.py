@@ -107,6 +107,7 @@ def run(leerie, tmp_path, monkeypatch):
     # `_use_run_tmp` (first thing `_run_phases` does) rewrites these.
     monkeypatch.setenv("TMPDIR", os.environ.get("TMPDIR", "/tmp"))
     monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
+    monkeypatch.setattr(leerie, "_SYSTEM_TEMP_DIR", {})
 
     repo = tmp_path / "repo"
     repo.mkdir()

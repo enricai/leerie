@@ -158,55 +158,23 @@ leerie's; it builds what it asserts about instead:
   block reads come from the launcher's own lines
   (`test_prepush_preflight.py::_run_launcher_preflight`), once, not from a
   preamble per test.
-- *No test starts with another test's leftovers* (#1361, #1450). The
-  `leerie` module is session-scoped, and a run keeps what it fills as it
-  goes -- memos, registries, allowlists, latches -- at module level and in
-  `os.environ`; whatever one test leaves there is the next test's world,
-  and which test that is depends on how xdist deals the tests out. So the
-  start state is read off the module, never listed, for every module that
-  outlives a test -- the repository's own imported by name (`from leerie
-  import ...` off `orchestrator/`, `chain`), and each a test loaded from a
-  path that something longer-lived holds: the session's `leerie`, a copy a
-  file holds from its import, one a fixture holds for a file. A plugin
-  `tests/conftest.py` registers (`_ModuleStartReader`; a conftest's own
-  hook never sees a session-scoped fixture, whose node is the session)
-  records each one's import state before any test runs in it: as
-  collection ends, for those in `sys.modules` and those test files hold,
-  and as a fixture loads one later, forgotten with the fixture. Before
-  every test, ahead of every fixture, `pytest_runtest_setup` binds
-  every name of each such module to what import bound it to,
-  deletes a name added since, gives a container or an instance of the
-  module's own classes whose contents changed import's contents back in
-  place, empties every functools cache (`fresh_module_state`), and puts
-  `os.environ` back to what the first test started with (`fresh_environ`).
-  A test ends as the process it stands for does: what such a module
-  registered with `atexit` (removing the private temp directories its trees
-  made, releasing the run directories it owned) runs as the test is torn
-  down (`pytest_runtest_teardown`), before the next start empties the
-  registries those duties read.
-  Assigned, not monkeypatched, so a test's own monkeypatch undoes to it; a
-  hook, not an autouse fixture, so it is part of no test's reading
-  (`tests/repo_guards.py` would read its walk of the module's names as every
-  test reading leerie.py). Five files' own copies of the `leerie` fixture,
-  each a second module no reset reached, are gone. A list never held: a
-  table of eleven names (#1361), a fixture per file saving and restoring
-  the one or two names its tests touched, and a `.clear()` or a
-  `monkeypatch.setattr` back to import's value at the top of a test each
-  left the next name out. #1450: a
-  file using `test_run_conformance_phase`'s `_stub_measure_axes`, which
-  binds a stub over `_measure_axes`, did not also import that file's
-  restore fixture; the stub, returning `{}`, outlived the file, and a later
-  test on the same worker measured nothing. Every such fixture, leading
-  `.clear()` and leading `setattr` back to import's value is gone; one in
-  the middle of a test, modelling a new process, or overriding what a
-  fixture set, stays. A fake that replaces a function of a module leerie shares
-  (`leerie.os` is `os`) calls the original it captured before patching,
-  never the patched name, which is itself
+- *No test starts with another test's leftovers* (#1361). The `leerie`
+  module is session-scoped, so a memo, registry or allowlist it fills as a
+  run goes is the next test's world unless each test is given its own:
+  `tests/conftest.py::PER_TEST_MODULE_STATE` names every such value with
+  its fresh start, and the autouse `_module_state_per_test` gives each test
+  those values through its own `monkeypatch` (`fresh_module_state`). State a
+  test leaks is a row there, never a per-file fixture or a `finally` that
+  puts one value back: five fixtures, each resetting its own one or two
+  values, and `finally` blocks inside single tests, had left the zombie
+  reaper's allowlist to carry every pid an earlier test's
+  `_DescendantTracker` published, and a `test_subreaper` case failed on CI
+  whenever one of them came before its own. A fake that replaces a function
+  of a module leerie shares (`leerie.os` is `os`) calls the original it
+  captured before patching, never the patched name, which is itself
   (`test_zombie_reaper_discards_on_other_oserror`, its `ci-1361` case
   seeding the allowlist CI printed). `tests/test_module_state_per_test.py`
-  leaves each kind of leftover behind and asserts it is gone, and runs two
-  tests in a pytest of their own, the first leaving #1450's stub, the
-  second running the measurement it emptied.
+  leaves each value behind and asserts the next test does not see it.
 
 **A test pins behaviour, never an incidental shape of the code or of its
 own fixture (#1241).** Twenty-four tests went red on `main` and stopped
@@ -797,9 +765,12 @@ guard existed.
 The burst-reservation state `_active_admissions` (token → monotonic stamp,
 mutated by `_await_worker_memory_admission` and
 `_release_worker_memory_admission`) is **module-level** and conftest's
-`leerie` fixture is **session-scoped**; every test starts with it empty
-because every test starts from the module's import state (*No test starts
-with another test's leftovers*), not from a reset fixture of its file's.
+`leerie` fixture is **session-scoped**, so `tests/test_slice_aware_memory.py`
+clears it in an autouse fixture on both sides — without that its burst
+tests are order-dependent and leak reservations into every other file that
+exercises the gate; a guard-the-guard test source-couples to the fixture's
+`scope="session"` so a scope change forces that reasoning to be
+re-examined.
 
 `tests/test_memory_admission_degrade.py` covers the **first** admission
 stage, `_degrade_max_parallel_for_wave` — the synchronous wave-entry
@@ -8385,7 +8356,7 @@ cache a measurement that measured nothing.
 - **The accept message names the bound, not "one dispute"**
   (`test_a_second_failing_run_accepts_no_work`).
 - **A fresh `_HEAD_ACCEPTANCE_RESULTS` per test** (`tests/conftest.py`'s
-  `pytest_runtest_setup`): the `leerie` module is session-scoped.
+  `PER_TEST_MODULE_STATE`): the `leerie` module is session-scoped.
 
 Five reversions, each caught: the container check over the whole command,
 raw-token file comparison, a whole-token operator reading, the note before
