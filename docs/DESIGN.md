@@ -22609,9 +22609,36 @@ reached the other verdict, and keeps both:
    lines' places, so the
    same disagreement is asked once. An open question stops and asks there,
    as §11 step 4 does; a resume reads the answer.
+
+   *A ruling binds only the lines it rules on* (#1449). A question names
+   several lines and gets one `answer`, so the resolver also types which of
+   them the task requires changed: the question lists its lines numbered,
+   and the resolver names the numbers (`lines_required`), every one a line
+   the question lists, at least one on a `yes`. A `yes` binds only those
+   lines — its standing (rule 4), its carry (rule 5), every read it decides
+   and every hand-off, whose target is the unmet parts' citations of those
+   lines, plus an unmet draw's own parts on lines the question did not ask
+   (new evidence). A line it leaves out is not ruled: no fixer is handed it,
+   and a read of it alone is judged on its own, as any unruled line is. A
+   `no` is about every line, and a decision that names no lines — a
+   person's answer, or a verdict recorded before the resolver typed them —
+   binds every line it was asked of. Code reads the scope from the typed
+   numbers only, never from the decision's prose or from `task_asks`.
+   Measured: a split over three import lines was answered `yes` with
+   `task_asks` `part`, the decision clearing two of them, and the hand-off
+   named all three; three re-drive groups edited the two cleared lines in
+   tests the run had added, and each was undone or rolled back. Asked the
+   recorded question with its lines numbered (on opus, with the resolver's
+   prompt and schema, no tools, and the facts the recorded resolver had read
+   given in the message), the resolver named only the first 3 of 3 times,
+   and all three 3 of 3 times when all three broke the rule; one of the
+   first three draws typed `task_asks` `all` while naming one line, so
+   `task_asks` cannot carry the scope.
 4. *A settled answer decides every later read whose settled lines are all
-   still present.* `yes`: the item is unmet, its target the settled unmet
-   parts, whatever the draw. `no`: the item is met when the read is met or
+   still present* — the lines the ruling binds (rule 3). `yes`: the item is
+   unmet, its target the settled unmet parts, whatever the draw, and an
+   unmet draw's parts on lines the question did not ask. `no`: the item is
+   met when the read is met or
    its unmet lines are among the settled ones, place for place. An unmet
    read that quotes a line the ruling did not cover — the same text at
    another place included — is new evidence and stands. Code applies
@@ -22621,8 +22648,8 @@ reached the other verdict, and keeps both:
    is about what the lines do, not their bytes. When a settled line is
    not present at a read's commit (rule 1) — whatever the rest of its file
    holds, so a ruled line whose text the base repeats elsewhere is carried
-   too (#1448) — each of the ruling's lines is carried from its place to
-   the read's commit: a line still there stays, a changed one becomes
+   too (#1448) — each of the lines the ruling binds (rule 3) is carried
+   from its place to the read's commit: a line still there stays, a changed one becomes
    the lines that replaced it, and one whose file is gone or whose diff
    cannot be read, or that has no place, is dropped. If none is left, the
    ruling does not stand there and the read is judged on its own.
@@ -37805,7 +37832,12 @@ the evidence, and its answer is applied by code:
    where reading a free-text `no_reason` struck a required, unmet item in 1
    of 6 samples and the typed facts struck it in 0 of 18). A user's `no`,
    and a verdict recorded before the facts, carry no `task_asks` and strike
-   nothing.
+   nothing. A question that names lines (a split, a set-aside of an item's
+   reading, a carried ruling; §8 *Reads that split on unchanged lines*)
+   lists them numbered, and the resolver types a third fact,
+   `lines_required`: the numbers of those lines the task requires changed,
+   `[]` on a `no` or when the question lists none. A `yes` binds only those
+   lines (§8 rule 3).
    For (b), `yes` refuses the set-aside, `no` accepts it. Either way the
    ruling, its status and its verified quotes are kept in state
    (`intent_questions`) and listed in the PR (`## Intent decisions`).

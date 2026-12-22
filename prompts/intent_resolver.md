@@ -90,6 +90,11 @@ Decide the two facts first; your answer follows from them.
     `:line` or `:start-end`; for `history`, the commit hash; for `task`,
     `task.md`; for `report`, the file's name; for `web`, the URL.
 - `status`: `settled` or `unsettled`.
+- `lines_required`: when the question lists its lines numbered, the numbers
+  of those lines the task requires changed — at least one when you answer
+  `yes`, only the ones your decision says must change; a line you find fine
+  is left out, and only the lines you name are handed to be changed. `[]` when
+  you answer `no` or the question lists no numbered lines.
 - `same_reading_as`: when the question lists readings of the item already
   decided (each under its id, with its probe and its decision), the id of the
   one that asks the same thing as this question: whether the task requires the

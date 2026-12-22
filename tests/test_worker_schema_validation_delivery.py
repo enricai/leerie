@@ -115,7 +115,7 @@ def test_intent_resolver(check_contract):
          "answer": "yes",
          "evidence": [{"source": "task", "quote": "add it",
                        "locator": "line 1"}],
-         "status": "settled"},
+         "status": "settled", "lines_required": []},
         missing="evidence",
         wrong=("evidence", []))
 

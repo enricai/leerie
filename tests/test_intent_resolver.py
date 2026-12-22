@@ -101,6 +101,7 @@ def _verdict(answer="yes", status="settled", *, code_quote="# repo",
     return {"decision": f"{answer.capitalize()}. The report counts 303.",
             "answer": answer, "status": status,
             "task_asks": task_asks, "base_has_it": base_has_it,
+            "lines_required": [],
             "evidence": [
                 {"source": "report", "quote": REPORT,
                  "locator": "report.md"},
