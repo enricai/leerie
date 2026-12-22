@@ -31,6 +31,15 @@ _SLICE_54_9_GIB = 58986594304          # the measured host
 _PEAK = None                            # filled from the module in fixtures
 
 
+@pytest.fixture(autouse=True)
+def _reset_admissions(leerie):
+    """`_active_admissions` is module-level and conftest's `leerie` fixture is
+    session-scoped — see tests/test_slice_aware_memory.py."""
+    leerie._active_admissions.clear()
+    yield
+    leerie._active_admissions.clear()
+
+
 def _slice(leerie, monkeypatch, unreclaimable, slice_max=_SLICE_54_9_GIB):
     monkeypatch.setattr(leerie, "_cgroup_slice_info",
                         lambda: (slice_max, 3, unreclaimable))

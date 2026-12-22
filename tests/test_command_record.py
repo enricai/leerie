@@ -352,6 +352,7 @@ def test_the_entry_names_the_run_and_a_resume_appends(
         leerie, tmp_path, monkeypatch):
     """The run is named by the confinement check every entry runs (fresh,
     `resume`, `--phase`); a second entry for the same run appends."""
+    monkeypatch.setattr(leerie, "_COMMANDS_RECORD_RUN", None)
     for name in ("_require_landlock", "_require_state_root_apart",
                  "_require_heldout_sandbox", "_require_worker_view"):
         monkeypatch.setattr(leerie, name, lambda *a, **k: None)

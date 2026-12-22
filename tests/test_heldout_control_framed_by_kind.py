@@ -19,8 +19,8 @@ from __future__ import annotations
 import asyncio
 
 from tests.test_acceptance_gate import (  # noqa: F401  (autouse fixtures)
-    DEFECT_TEST, FIXED, _caps, _confirm_at_once, _git, _no_set_audit, _repo,
-    _st, _staging)
+    DEFECT_TEST, FIXED, _caps, _clear_deps_memo, _confirm_at_once, _git,
+    _no_set_audit, _repo, _st, _staging)
 
 TASK = "Make add return the sum of its two arguments."
 DEFECT = "acc/test_defect_1.py"

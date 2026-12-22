@@ -273,6 +273,7 @@ def test_the_hold_reads_no_repository_test_command(
     yet (phase 1), a confirmed claim on a defect-fix run is held: whether
     any repository's sets can be written is learned after phase 1½ (DESIGN
     §8 *No work is declared on executed evidence*)."""
+    monkeypatch.setattr(leerie, "_DISCOVERED_BLTS", {})
     finished = []
     monkeypatch.setattr(leerie, "_finish_no_work_run",
                         lambda st, m, **k: finished.append(m))

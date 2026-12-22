@@ -249,7 +249,8 @@ async def _no_view(st, tree):
     return None
 
 
-def test_the_scoped_tests_warning_names_why(leerie, capsys):
+def test_the_scoped_tests_warning_names_why(leerie, monkeypatch, capsys):
+    monkeypatch.setattr(leerie, "_scoped_degrade_warned", False)
     leerie._warn_scoped_degraded_once({"test": "make test"}, {}, "scoped",
                                       "no_scoped_runner:make")
     out = " ".join(capsys.readouterr().out.split())

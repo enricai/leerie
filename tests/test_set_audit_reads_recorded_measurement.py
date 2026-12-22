@@ -31,8 +31,10 @@ from tests.test_acceptance_set_audit import (EFFORTS, MODELS, OVERSPECIFIED,
 
 @pytest.fixture(autouse=True)
 def _fast(leerie, monkeypatch):
+    leerie._DEPS_INSTALLED.clear()
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 class Spy:

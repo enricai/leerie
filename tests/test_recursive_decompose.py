@@ -13,6 +13,7 @@ fit_judge / splitter responses. Verifies:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import re
@@ -24,6 +25,18 @@ import pytest
 
 from tests.conftest import _fit_response, _run, _split_response
 from tests.conftest import _make_caps as _shared_make_caps
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LEERIE_PY = REPO_ROOT / "orchestrator" / "leerie.py"
+
+
+@pytest.fixture(scope="session")
+def leerie():
+    spec = importlib.util.spec_from_file_location("leerie", LEERIE_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +135,7 @@ def _make_caps(leerie, **overrides):
         "subfile_split_max_span", leerie.DEFAULT_CAPS["subfile_split_max_span"]
     )
     return _shared_make_caps(leerie, **overrides)
+
 
 
 # ---------------------------------------------------------------------------

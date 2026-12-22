@@ -25,8 +25,8 @@ from pathlib import Path
 import pytest
 
 from tests.test_acceptance_gate import (  # noqa: F401  (fixtures by name)
-    BUGGY, EFFORTS, MODELS, _caps, _confirm_at_once, _git, _make_sets,
-    _no_set_audit, _repo, _st, _staging)
+    BUGGY, EFFORTS, MODELS, _caps, _clear_deps_memo, _confirm_at_once, _git,
+    _make_sets, _no_set_audit, _repo, _st, _staging)
 from tests.test_delivery_redrive import CONTROL, World
 from tests.test_final_conformer_held_out_flip import (  # noqa: F401
     FIXED, _break_add, _conformer_result, run)

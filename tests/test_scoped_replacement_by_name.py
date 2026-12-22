@@ -121,6 +121,7 @@ def test_coupling_selects_the_whole_suite(leerie, tmp_path):
     every test file — the replacement on origin/main ran all of them."""
     root, base = _repo(tmp_path, {"core.py": CORE.replace(
         "return w * h", "return h * w")})
+    leerie._SOURCE_GRAPHS.clear()
     head = _git(root, "rev-parse", "HEAD")
     assert set(leerie._coupled_test_files(root, head, ["core.py"])) == set(
         TESTS)
@@ -190,6 +191,7 @@ def test_a_name_nothing_references_couples_no_test(leerie, tmp_path):
     file's importers would be the forbidden suite again (#592's rule did,
     and selected every importer)."""
     root, base = _repo(tmp_path, {"core.py": CORE + "UNUSED = 1\n"})
+    leerie._SOURCE_GRAPHS.clear()
     head = _git(root, "rev-parse", "HEAD")
     got = leerie._name_coupled_tests(root, base, head, ["core.py"])
     assert got == {GUARD: ["core.py"]}
@@ -215,6 +217,7 @@ def test_a_comment_names_nothing(leerie, tmp_path):
     """Only the guard, which reads the file's text, is still coupled."""
     root, base = _repo(tmp_path, {"core.py": CORE.replace(
         "LIMIT = 10", "# the cap\nLIMIT = 10")})
+    leerie._SOURCE_GRAPHS.clear()
     head = _git(root, "rev-parse", "HEAD")
     assert leerie._name_coupled_tests(root, base, head, ["core.py"]) == {
         GUARD: ["core.py"]}

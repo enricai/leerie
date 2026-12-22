@@ -50,6 +50,13 @@ def _pnpm_js(version: str) -> Path | None:
     return None
 
 
+@pytest.fixture(autouse=True)
+def _no_views(leerie):
+    leerie._DEPS_INSTALLED.clear()
+    yield
+    leerie._DEPS_INSTALLED.clear()
+
+
 def _dep_tarball() -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:

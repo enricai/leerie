@@ -120,6 +120,7 @@ def test_the_scoped_replacement_runs_the_guards_listing_a_new_file(
     that names the directory only on the way to another file or a computed
     name."""
     root, base, _h = _repo(tmp_path, {NEW: HERO})
+    leerie._SOURCE_GRAPHS.clear()
     ran = _stub_measure(leerie, monkeypatch)
     st = _measure_st(leerie, root, base, {"process_constraints": {
         "entries": SUITE}})
@@ -144,6 +145,7 @@ def test_a_guard_listing_a_changed_file_is_coupled_whatever_it_imports(
     `card.tsx` by its file name, which the reach has always followed.)"""
     root, _b, head = _repo(tmp_path, {OLD: "export function Card() {\n"
                                            "  return 2;\n}\n"})
+    leerie._SOURCE_GRAPHS.clear()
     assert leerie._coupled_test_files(root, head, [OLD]) == {
         CARD_TEST: [OLD], GLOB_GUARD: [OLD], GUARD: [OLD]}
     assert leerie._change_reach(root, head, [OLD]) == (
@@ -155,6 +157,7 @@ def test_an_added_file_reaches_its_listers_and_stays_unknown(leerie,
     """No test imports the new file: its listers are reached, and listing
     makes no path's reach known."""
     root, _b, head = _repo(tmp_path, {NEW: HERO})
+    leerie._SOURCE_GRAPHS.clear()
     assert leerie._change_reach(root, head, [NEW]) == (
         {GLOB_GUARD, GUARD}, [NEW])
 
@@ -164,6 +167,7 @@ def test_a_listing_outside_the_changed_directory_couples_nothing(leerie,
     """A change outside every listed directory and glob couples no lister."""
     root, _b, head = _repo(tmp_path, {"src/server/api.ts":
                                       "export const api = 1;\n"})
+    leerie._SOURCE_GRAPHS.clear()
     g = leerie._js_source_graph(root, head)
     assert leerie._tree_listers(g, ["src/server/api.ts"], None) == {}
     assert leerie._tree_listers(g, ["src/app/page.tsx"], None) == {

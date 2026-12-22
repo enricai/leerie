@@ -98,6 +98,7 @@ def tree(leerie, env, monkeypatch):
               leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED,
               leerie._KEPT_PREREQS, leerie._KEPT_REBUILT):
         d.clear()
+    leerie._DEPS_INSTALLED.clear()
 
 
 def _use(leerie, env) -> dict:

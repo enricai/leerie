@@ -109,6 +109,13 @@ def _install_probe(leerie, monkeypatch, answers: dict) -> list[str]:
     return probed
 
 
+@pytest.fixture(autouse=True)
+def _clear_probe_cache(leerie):
+    leerie._TOKEN_PROBE_CACHE.clear()
+    yield
+    leerie._TOKEN_PROBE_CACHE.clear()
+
+
 # --- the probe reads every window the server reports -------------------------
 
 def test_a_healthy_token_with_only_the_seven_day_window_is_probed(

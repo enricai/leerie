@@ -52,7 +52,9 @@ def _quiet(leerie, monkeypatch):
                         **_kw):
         return final
     monkeypatch.setattr(leerie, "_acceptance_audit_and_rewrite", unchanged)
+    leerie._DEPS_INSTALLED.clear()
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 # --- the measurement -------------------------------------------------------

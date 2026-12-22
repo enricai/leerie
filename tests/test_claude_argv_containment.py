@@ -256,6 +256,7 @@ def test_model_goes_through_model_arg_under_the_strict_proxy(leerie,
                                                             monkeypatch):
     """The one call site that most needs the 1M restoration had no --model to
     rewrite. `[1m]` must appear when the proxy owns ANTHROPIC_BASE_URL."""
+    monkeypatch.setattr(leerie, "_STRICT_PROXY", None)
     argv = leerie._contained_claude_argv(
         schema="{}", allowed_tools="Read", max_turns=1, model="sonnet")
     assert _adjacent(argv, "--model") == "sonnet"

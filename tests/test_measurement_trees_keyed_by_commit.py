@@ -98,6 +98,7 @@ def pool(leerie, env, monkeypatch):
               leerie._KEPT_INSTALLS, leerie._DEPS_KEPT, leerie._DEPS_REUSED,
               leerie._INSTALL_OUTPUTS, leerie._DEPS_FAILED):
         d.clear()
+    leerie._DEPS_INSTALLED.clear()
 
 
 def test_another_caller_at_the_same_commit_takes_the_installed_tree(

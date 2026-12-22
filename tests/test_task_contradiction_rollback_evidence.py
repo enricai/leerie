@@ -39,7 +39,9 @@ UNMET_PARTS = [{"requirement": "no fallback branch for test-only inputs",
 @pytest.fixture(autouse=True)
 def _quiet(leerie, monkeypatch):
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
+    leerie._DEPS_INSTALLED.clear()
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 def _world(leerie, tmp_path) -> World:

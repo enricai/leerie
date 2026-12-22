@@ -69,6 +69,7 @@ def repo(leerie, tmp_path, monkeypatch):
     # suite) and `_CURRENT_RUN_ID` is a module-level global that `die()` reads
     # to annotate its message -- it otherwise leaks a prior test's run id into
     # this one's error text.
+    monkeypatch.setattr(leerie, "_CURRENT_RUN_ID", None, raising=False)
     return r
 
 

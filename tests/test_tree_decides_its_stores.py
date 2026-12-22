@@ -54,6 +54,15 @@ from tests.conftest import REAL_HOME
 PNPM_VERSION = "10.4.1"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_records(leerie):
+    leerie._DEPS_INSTALLED.clear()
+    leerie._CLONE_CACHES.clear()
+    yield
+    leerie._DEPS_INSTALLED.clear()
+    leerie._CLONE_CACHES.clear()
+
+
 @pytest.fixture()
 def stores_env(leerie, run, monkeypatch):
     """The run's stores on the orchestrator's environment, as `main()` sets

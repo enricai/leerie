@@ -28,8 +28,10 @@ SET = {1: {DEFECT: ("defect", DEFECT_TEST, ["sums"]),
 
 @pytest.fixture(autouse=True)
 def _fresh_installs(leerie, monkeypatch):
+    leerie._DEPS_INSTALLED.clear()
     monkeypatch.setattr(leerie, "_host_cpu_psi", lambda *a, **k: 0.0)
     yield
+    leerie._DEPS_INSTALLED.clear()
 
 
 @pytest.fixture

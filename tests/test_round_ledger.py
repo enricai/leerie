@@ -31,8 +31,9 @@ from tests.test_confined_home import _st, _view
 from tests.test_worker_confinement import _abi as _landlock_abi
 from tests.test_worker_confinement import run  # noqa: F401  (fixture)
 from tests.test_run_conformance_phase import (  # noqa: F401  (fixtures)
-    _clean_result, _failing_axis, _run, _stub_measure_axes,
-    _stub_run_conformer, env)
+    _clean_result, _failing_axis, _restore_measure_axes,
+    _restore_run_conformer, _run, _stub_measure_axes, _stub_run_conformer,
+    env)
 
 
 def _events(run_dir: Path, name: str = "rounds.ndjson") -> list[dict]:

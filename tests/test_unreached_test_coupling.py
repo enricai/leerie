@@ -66,6 +66,7 @@ def _repo(tmp_path, change: dict[str, str]):
 def test_a_test_naming_no_production_file_is_coupled_to_every_change(
         leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"src/other.ts": "export const o = 2;\n"})
+    leerie._SOURCE_GRAPHS.clear()
     got = leerie._coupled_test_files(root, head, ["src/other.ts"])
     # The two that name a script are coupled too: a test importing nothing
     # of the product has no reach its text can bound (#605).
@@ -83,6 +84,7 @@ def test_a_test_naming_a_production_file_is_coupled_to_every_change_too(
     root, _b, head = _repo(tmp_path, {
         "src/scripts/gen.ts": "export const gen = 2;\n",
         "pkg/tool.py": "X = 2\n"})
+    leerie._SOURCE_GRAPHS.clear()
     changed = ["src/scripts/gen.ts", "pkg/tool.py"]
     got = leerie._coupled_test_files(root, head, changed)
     assert got["src/scripts/gen-e2e.test.ts"] == sorted(changed)
@@ -100,6 +102,7 @@ def test_a_test_naming_a_production_file_is_coupled_to_every_change_too(
 
 def test_direct_coupling_is_imports_only(leerie, tmp_path):
     root, _b, head = _repo(tmp_path, {"src/other.ts": "export const o = 2;\n"})
+    leerie._SOURCE_GRAPHS.clear()
     assert leerie._coupled_test_files(
         root, head, ["src/other.ts"], direct=True) == {
             "src/other.test.ts": ["src/other.ts"]}
@@ -108,6 +111,7 @@ def test_direct_coupling_is_imports_only(leerie, tmp_path):
 def test_the_scoped_replacement_runs_the_guard(leerie, tmp_path, monkeypatch):
     """The consumer: a forbidden suite's replacement measures the guard."""
     root, base, _h = _repo(tmp_path, {"src/other.ts": "export const o = 2;\n"})
+    leerie._SOURCE_GRAPHS.clear()
     ran = _stub_measure(leerie, monkeypatch)
     st = _measure_st(leerie, root, base, {"process_constraints": {
         "entries": SUITE}})
@@ -129,6 +133,7 @@ def test_a_test_naming_no_production_file_is_reached_by_every_change(
     test is never carried past a change, and never makes a path's own reach
     known."""
     root, _b, head = _repo(tmp_path, {"src/other.ts": "export const o = 2;\n"})
+    leerie._SOURCE_GRAPHS.clear()
     reached, unknown = leerie._change_reach(root, head, ["src/other.ts"])
     assert reached == {"src/other.test.ts", "src/guard.test.ts",
                        "src/testing/fake.test.ts",
