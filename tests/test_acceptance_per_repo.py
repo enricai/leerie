@@ -170,7 +170,7 @@ def test_measured_trees_never_hold_any_repositorys_sets(leerie, two_repos):
 
 # --- the no-work rule --------------------------------------------------------
 
-_SETS = [{"index": 1, "cases": {"t/test_a.py": ["case one"]}}]
+_SETS = [{"index": 1, "cases": {"t/test_a.py": ["case one", "passing a"]}}]
 
 
 def _settle_setup(leerie, monkeypatch, tmp_path, fails: set[str]):
@@ -192,8 +192,13 @@ def _settle_setup(leerie, monkeypatch, tmp_path, fails: set[str]):
         evaluated.append((leerie._repo_alias(), alias,
                           [s_["repo"] for s_ in sets]))
         fail = alias in fails
+        # As the runner reports it: the failing case IDs it measured, never
+        # every case the writer declared ("passing a" passes).
         return [{"index": s_["index"], "passed": not fail,
-                 "failing_files": list(s_["cases"]) if fail else []}
+                 "failing_files": list(s_["cases"]) if fail else [],
+                 **({"failing_cases": {rel: [f"{rel} :: {names[0]}"]
+                                       for rel, names in s_["cases"].items()}}
+                    if fail else {})}
                 for s_ in sets]
 
     async def sha(path):

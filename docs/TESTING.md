@@ -11357,6 +11357,16 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   record (through the real `claude_p` → `_invoke_admitted` → `_invoke`);
   leerie's runs of set files log on the held-out side. Each absence is
   paired with a shown set's names still arriving.
+- `tests/test_handoff_names_measured_failures.py` (6 tests; DESIGN §8 *A
+  hand-off names what failed on the commit it describes*, #1430): a held-out
+  file declaring five cases of which the runner measured three failing,
+  driven through each real hand-off builder — the delivery re-drive's
+  held-back round (`_redrive_failing` → `_redrive_set_note` →
+  `_redrive_held_names` → `_redrive_note`) and its shown entry, the repair
+  round's note, the residual (written and read) and the no-work dispute —
+  names the three and never the two passing declared cases; a file the
+  runner named no case of is said to name none, never filled with its
+  declared list; an operator-accepted case is left out by its runner ID.
 - `tests/test_worker_transcript_record.py` (13 tests; DESIGN §8 *What a
   worker ran is read from its own transcript, never from a command's
   output*): a measured command prints a forged `tool_use`/`tool_result`

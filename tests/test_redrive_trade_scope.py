@@ -48,6 +48,9 @@ def test_a_conflict_on_the_shown_sets_still_runs_the_held_back_round(
     conflict. The shown defect files are not driven again, but the held-back
     sets — work the pair does not involve — still get their round."""
     w = tdr.World(leerie, tmp_path, n_sets=4)
+    # The runner's measured failing IDs, as real results carry them: the
+    # held-back note names those, never a failing file's declared cases.
+    w.runner_names = True
     # A round left for the held-back work after the two trades.
     w.caps["subtask_redrive_rounds"] = 3
     w.install(monkeypatch)

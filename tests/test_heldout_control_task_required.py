@@ -133,7 +133,7 @@ def test_a_control_case_both_can_hold_is_repaired_as_a_control(
     head, sep, controls = up.partition("These are CONTROL cases")
     assert sep, up
     # Named under its own paragraph, never as the report's contract.
-    assert "  - test_add_keeps_subtracting" in controls
+    assert "  - acc.test_control_1.test_add_keeps_subtracting" in controls
     assert "test_add_keeps_subtracting" not in head
     assert "REPORT'S contract" not in head.split("ACCEPTANCE FAILURES")[-1]
 
@@ -168,7 +168,10 @@ def test_the_repair_note_separates_defect_and_control_cases(leerie):
              "cases": {DEFECT: ["sums two numbers"],
                        CONTROL: ["keeps a lone lookup result"]}}]
     res = [{"index": 1, "passed": False,
-            "failing_files": [DEFECT, CONTROL]}]
+            "failing_files": [DEFECT, CONTROL],
+            "failing_cases": {DEFECT: [f"{DEFECT} :: sums two numbers"],
+                              CONTROL: [f"{CONTROL} :: keeps a lone "
+                                        "lookup result"]}}]
     text = leerie._format_acceptance_failures_section(res, sets, {1}, 1,
                                                       "the contract")
     head, sep, tail = text.partition("These are CONTROL cases")
@@ -180,7 +183,8 @@ def test_the_repair_note_separates_defect_and_control_cases(leerie):
     assert "sums two numbers" not in tail
     # Without a control case the wording is as it was.
     only = leerie._format_acceptance_failures_section(
-        [{"index": 1, "passed": False, "failing_files": [DEFECT]}], sets,
+        [{"index": 1, "passed": False, "failing_files": [DEFECT],
+          "failing_cases": {DEFECT: res[0]["failing_cases"][DEFECT]}}], sets,
         {1}, 1, "the contract")
     assert "They encode the REPORT'S contract" in only
     assert "CONTROL" not in only

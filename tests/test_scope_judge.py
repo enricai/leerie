@@ -165,11 +165,13 @@ def test_work_fails_vs_any_fails(leerie):
 
 def test_residual_drops_variant_sets_at_read_time(leerie):
     residual = {"failing_sets": 2, "total_sets": 2, "cases": ["x", "y"],
-                "sets": [1, 2], "cases_by_set": {"1": ["x"], "2": ["y"]},
+                "sets": [1, 2],
+                "failing_cases_by_set": {"1": {"t/d.test.ts": ["x"]},
+                                         "2": {"t/d.test.ts": ["c1"]}},
                 "files_by_set": {"1": ["t/d.test.ts"], "2": ["t/d.test.ts"]}}
     out = leerie._acceptance_residual_unbroken(
         residual, [_set(1, BOUND_NONE), _set(2, BOUND_ONE)])
-    assert out["sets"] == [2] and out["cases"] == ["y"]
+    assert out["sets"] == [2] and out["cases"] == ["c1"]
     assert leerie._acceptance_residual_unbroken(
         residual, [_set(1, BOUND_NONE), _set(2, BOUND_NONE)]) is None
     # A residual recorded before files_by_set falls back to the set's bound.

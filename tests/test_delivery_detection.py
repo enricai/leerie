@@ -419,7 +419,8 @@ def _digest_state(leerie, tmp_path, commit, tree):
                        "failing_cases": {"acc/test_d.py": [
                            "acc/test_d.py :: test_x"]}},
                       {"index": 3, "passed": False, "unmeasured": True}],
-            "residual": {"cases_by_set": {"2": ["acc/test_d.py :: test_x"]}}}},
+            "residual": {"failing_cases_by_set": {"2": {"acc/test_d.py": [
+                "acc/test_d.py :: test_x"]}}}}},
     }
     return st
 
@@ -437,7 +438,7 @@ def test_orchestrator_results_digest_values_and_order(leerie, tmp_path):
         "[orchestrator held-out acceptance set 1] result on the final "
         "tree: passed",
         "[orchestrator held-out acceptance set 2] result on the final "
-        "tree: failed: acc/test_d.py (cases: acc/test_d.py :: test_x)",
+        "tree: failed: acc/test_d.py (cases: test_x)",
         "[orchestrator held-out acceptance set 3] result on the final "
         "tree: not measured"]
     assert "result: passed — ok" in d and "result: failed — 1 failed" in d
@@ -474,8 +475,8 @@ def test_the_record_states_only_work_as_failed(leerie, tmp_path):
             {"index": 4, "passed": True},
             {"index": 5, "passed": False, "failing_files": [f5]},
             {"index": 9, "passed": False, "failing_files": ["acc/x.py"]}],
-            "residual": {"cases_by_set": {
-                "2": ["declared passes", "declared fails"]}}}}
+            "residual": {"failing_cases_by_set": {
+                "2": {f2: ["declared fails"]}}}}}
     lines = [ln.split("result on the final tree: ", 1)[1]
              for ln in leerie._orchestrator_results_digest(
                  st, staging).splitlines() if "acceptance set" in ln]

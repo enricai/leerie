@@ -957,7 +957,7 @@ def test_a_broken_set_is_not_unfinished_work(leerie, tmp_path, monkeypatch):
         "sets": [{"index": 1, "broken": True}],
         "gate": {"final": [fail], "residual": {
             "failing_sets": 1, "total_sets": 1, "sets": [1], "cases": ["c"],
-            "cases_by_set": {"1": ["c"]}}}}
+            "failing_cases_by_set": {"1": {"a": ["a :: c"]}}}}}
     assert leerie._decide_outcome(st, any_commits=True) == "done"
     st.data["acceptance"]["sets"][0]["broken"] = False
     assert leerie._decide_outcome(st, any_commits=True) == "unconverged"

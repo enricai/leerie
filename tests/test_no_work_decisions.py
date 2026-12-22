@@ -120,7 +120,10 @@ def test_dispute_names_count_measured_and_name_shown_work_only(leerie):
         _res(5, True),
     ]
     got = leerie._settle_dispute_names({"sets": _sets()}, res)
-    assert got == (3, 4, [["a one", "a two"], ["b1"]], True)
+    # Set 1's runner named no case: none, never its declared "a one", "a
+    # two" (DESIGN §8 *A hand-off names what failed on the commit it
+    # describes*).
+    assert got == (3, 4, [[], ["b1"]], True)
 
 
 def test_only_a_held_back_failure_names_nothing_and_shows_no_failure(leerie):

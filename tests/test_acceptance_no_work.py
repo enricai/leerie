@@ -166,14 +166,19 @@ def test_a_repository_with_no_test_command_ends_no_work_after_the_falsifier(
 
 # --- settling on executed evidence -------------------------------------------
 
-_SETS = [{"index": 1, "cases": {"t/test_a.py": ["case one"]}},
-         {"index": 2, "cases": {"t/test_b.py": ["case two"]}},
-         {"index": 3, "cases": {"t/test_c.py": ["case three"]}}]
+_SETS = [{"index": 1, "cases": {"t/test_a.py": ["case one", "passing a"]}},
+         {"index": 2, "cases": {"t/test_b.py": ["case two", "passing b"]}},
+         {"index": 3, "cases": {"t/test_c.py": ["case three", "passing c"]}}]
 
 
 def _results(passed):
+    # As the runner reports it: the failing case IDs it measured, never
+    # every case the writer declared (each "passing *" case passes).
     return [{"index": s["index"], "passed": p,
-             "failing_files": [] if p else list(s["cases"])}
+             "failing_files": [] if p else list(s["cases"]),
+             **({} if p else {"failing_cases": {
+                 rel: [f"{rel} :: {names[0]}"]
+                 for rel, names in s["cases"].items()}})}
             for s, p in zip(_SETS, passed)]
 
 
@@ -215,6 +220,7 @@ def test_failing_sets_dispute_once_and_plan(leerie, tmp_path, monkeypatch,
     assert st.data["acceptance_dispute"]["failing_sets"] == 2
     ev = st.data["no_work_dispute"]["judge_evidence"]
     assert "case one" in ev and "case two" in ev and "case three" not in ev
+    assert "passing a" not in ev and "passing b" not in ev
     assert "no_work_pending" not in st.data
 
 
@@ -248,7 +254,8 @@ def test_a_third_run_still_does_not_dispute(leerie, tmp_path, monkeypatch,
     assert _settle(leerie, monkeypatch, st, _results([False, False, False])) is True
 
 
-_FIVE = [{"index": k, "cases": {f"t/test_{k}.py": [f"case {k}"]}}
+_FIVE = [{"index": k, "cases": {f"t/test_{k}.py": [f"case {k}",
+                                                   f"passing {k}"]}}
          for k in range(1, 6)]
 
 
@@ -265,7 +272,10 @@ def test_dispute_evidence_names_only_shown_sets(
 
     async def fake(st_, caps):
         return [{"index": k, "passed": k not in failing,
-                 "failing_files": [f"t/test_{k}.py"] if k in failing else []}
+                 "failing_files": [f"t/test_{k}.py"] if k in failing else [],
+                 **({"failing_cases": {f"t/test_{k}.py": [
+                     f"t/test_{k}.py :: case {k}"]}} if k in failing
+                    else {})}
                 for k in range(1, 6)]
     monkeypatch.setattr(leerie, "_acceptance_results_on_head", fake)
     st.data.update(acceptance={"sets": _FIVE}, no_work_pending=True,
@@ -346,16 +356,18 @@ def test_accepted_warning_never_ends_in_an_empty_case_list(
 def test_dispute_evidence_says_when_names_are_partial(
         leerie, tmp_path, monkeypatch, finished):
     st = _st(leerie, tmp_path)
-    mixed = [{"index": 1, "cases": {"t/test_1.py": ["case 1"],
+    mixed = [{"index": 1, "cases": {"t/test_1.py": ["case 1", "passing 1"],
                                     "t/test_u.py": []}},
-             {"index": 2, "cases": {"t/test_2.py": ["case 2"]}},
+             {"index": 2, "cases": {"t/test_2.py": ["case 2", "passing 2"]}},
              {"index": 3, "cases": {"t/test_3.py": ["case 3"]}}]
 
     async def fake(st_, caps):
         return [{"index": 1, "passed": False,
-                 "failing_files": ["t/test_1.py", "t/test_u.py"]},
+                 "failing_files": ["t/test_1.py", "t/test_u.py"],
+                 "failing_cases": {"t/test_1.py": ["t/test_1.py :: case 1"]}},
                 {"index": 2, "passed": False,
-                 "failing_files": ["t/test_2.py"]},
+                 "failing_files": ["t/test_2.py"],
+                 "failing_cases": {"t/test_2.py": ["t/test_2.py :: case 2"]}},
                 {"index": 3, "passed": True, "failing_files": []}]
     monkeypatch.setattr(leerie, "_acceptance_results_on_head", fake)
     st.data.update(acceptance={"sets": mixed}, no_work_pending=True,

@@ -710,7 +710,8 @@ def test_a_set_typed_broken_is_not_handed_on(leerie, tmp_path, broken, want):
             "gate": {"residual": {
                 "failing_sets": 2, "total_sets": 3, "cases": ["one", "two"],
                 "sets": [1, 2],
-                "cases_by_set": {"1": ["one"], "2": ["two"]}}}}})
+                "failing_cases_by_set": {"1": {"a.py": ["a.py :: one"]},
+                                         "2": {"b.py": ["b.py :: two"]}}}}}})
     got = (leerie._prior_delivery_residual(st) or {}).get("acceptance_unmet")
     if want is None:
         assert got is None

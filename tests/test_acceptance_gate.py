@@ -319,6 +319,13 @@ def _make_sets(leerie, st, n):
     return sets
 
 
+def _ran(k: int) -> str:
+    """The title the runner reports for set `k`'s defect case: what a
+    hand-off names, never the writer's declared "case from set k" (DESIGN §8
+    *A hand-off names what failed on the commit it describes*)."""
+    return f"acc.test_defect_{k}.test_add_sums"
+
+
 def _staging(st, repo):
     staging = leerie._staging_path(st.run_dir)
     # On the run's own branch (`_compute_run_branch`), as setup-run.sh leaves
@@ -1616,13 +1623,27 @@ def test_import_cases_are_named_as_import_failures_in_the_repair_section(
                        "acc/test_defect_add.py": ["add sums"]}}]
     res = [{"index": 1, "passed": False,
             "failing_files": ["acc/test_defect_mul.py",
-                              "acc/test_defect_add.py"]}]
+                              "acc/test_defect_add.py"],
+            "failing_cases": {
+                "acc/test_defect_mul.py": ["acc/test_defect_mul.py :: "
+                                           "mul exists"],
+                "acc/test_defect_add.py": ["acc/test_defect_add.py :: "
+                                           "add sums"]}}]
     text = leerie._format_acceptance_failures_section(res, sets, {1}, 1, "x")
     # A fact about the UNFIXED tree, never a claim about the current one
     # (final review of #282: the entry point may exist by now).
     head, _, tail = text.partition("could not even load against the UNFIXED")
     assert "  - add sums" in head and "mul exists" not in head
     assert "  - mul exists" in tail
+    # The import file still does not load here: the runner names none of
+    # its cases, and its declared ones are not named in their place.
+    still = leerie._format_acceptance_failures_section(
+        [{**res[0], "failing_cases": {
+            "acc/test_defect_add.py": res[0]["failing_cases"][
+                "acc/test_defect_add.py"]}}], sets, {1}, 1, "x")
+    _h, _, tail = still.partition("could not even load against the UNFIXED")
+    assert "mul exists" not in still
+    assert "runner named no failing case of such a file" in tail
 
 
 def test_an_unhonourable_import_declaration_drops_only_its_file(
@@ -2239,11 +2260,15 @@ def test_failures_section_is_names_only_and_hides_the_holdout(leerie, tmp_path):
     st = _st(leerie, tmp_path, repo, head)
     sets = _make_sets(leerie, st, 5)
     results = [{"index": k, "passed": False,
-                "failing_files": [f"acc/test_defect_{k}.py"]} for k in range(1, 6)]
+                "failing_files": [f"acc/test_defect_{k}.py"],
+                "failing_cases": {f"acc/test_defect_{k}.py": [
+                    f"acc/test_defect_{k}.py :: {_ran(k)}"]}}
+               for k in range(1, 6)]
     text = leerie._format_acceptance_failures_section(
         results, sets, {1, 2, 3}, 1, "add subtracts")
-    assert "case from set 1" in text and "case from set 3" in text
-    assert "case from set 4" not in text and "case from set 5" not in text
+    assert f"  - {_ran(1)}" in text and f"  - {_ran(3)}" in text
+    assert _ran(4) not in text and _ran(5) not in text
+    assert "case from set" not in text              # never the declared list
     assert "assert add(2, 3) == 5" not in text      # never the test source
     assert "add subtracts" in text
 
@@ -2307,7 +2332,8 @@ def test_gate_repairs_at_high_effort_and_records_a_clean_final(
     assert calls[0]["effort"] == "high" == leerie.EFFORT_ACCEPTANCE_REPAIR
     assert calls[0]["schema_key"] == "conformer"
     up = calls[0]["user_prompt"]
-    assert "case from set 1" in up and "case from set 5" not in up
+    assert f"  - {_ran(1)}" in up and _ran(5) not in up
+    assert "case from set" not in up                # never the declared list
     gate = st.data["acceptance"]["gate"]
     assert all(r["passed"] for r in gate["final"]) and "residual" not in gate
     # The commit `final` describes: the repaired HEAD, not the start — what
@@ -2328,7 +2354,8 @@ def test_unfixed_tree_ships_with_a_residual_after_two_rounds(
     calls = _run_gate(leerie, monkeypatch, st, lambda _p: None)
     assert len(calls) == 2                      # at most two rounds
     res = st.data["acceptance"]["gate"]["residual"]
-    assert res["failing_sets"] == 5 and "case from set 1" in res["cases"]
+    assert res["failing_sets"] == 5 and _ran(1) in res["cases"]
+    assert not any("case from set" in c for c in res["cases"])
 
 
 def test_repair_that_turns_the_test_axis_red_is_rolled_back(
@@ -2576,12 +2603,14 @@ def test_no_hidden_sets_means_no_claim_of_hidden_tests(leerie, tmp_path,
     calls = _run_gate(leerie, monkeypatch, st, _commit_fix)
     up = calls[0]["user_prompt"]
     assert "not shown" not in up
-    assert "case from set 3" in up                  # every set is shown
+    assert f"  - {_ran(3)}" in up                   # every set is shown
     assert "none is held back" in capsys.readouterr().out
     sets = [{"index": k, "cases": {f"acc/test_defect_{k}.py": [f"c{k}"]}}
             for k in range(1, 6)]
     res = [{"index": k, "passed": False,
-            "failing_files": [f"acc/test_defect_{k}.py"]} for k in range(1, 6)]
+            "failing_files": [f"acc/test_defect_{k}.py"],
+            "failing_cases": {f"acc/test_defect_{k}.py": [
+                f"acc/test_defect_{k}.py :: c{k}"]}} for k in range(1, 6)]
     held = leerie._format_acceptance_failures_section(
         res, sets, {1, 2, 3}, 1, "x", held_back=True)
     assert "further tests you are not shown" in held
@@ -2604,9 +2633,10 @@ def test_a_section_with_only_hidden_failures_promises_no_names(leerie):
 
 
 def test_a_shown_set_naming_no_cases_is_not_called_hidden(leerie):
-    """The schema allows `cases: []`. A shown set failing on such a file
-    has nothing to name, but nothing is hidden either (#283 review)."""
-    sets = [{"index": k, "cases": {f"acc/test_defect_{k}.py": []}}
+    """A shown set failing on a file whose runner named no failing case has
+    nothing to name, but nothing is hidden either (#283 review) — and its
+    declared cases are not named in their place."""
+    sets = [{"index": k, "cases": {f"acc/test_defect_{k}.py": ["declared"]}}
             for k in range(1, 4)]
     res = [{"index": 1, "passed": False,
             "failing_files": ["acc/test_defect_1.py"]},
@@ -2615,7 +2645,8 @@ def test_a_shown_set_naming_no_cases_is_not_called_hidden(leerie):
     text = leerie._format_acceptance_failures_section(
         res, sets, {1, 2, 3}, 1, "c", held_back=False)
     assert "not shown" not in text and "named below" not in text
-    assert "declared no case names" in text
+    assert "runner named none of the failing cases" in text
+    assert "declared" not in text
 
 
 def test_an_unmeasured_shown_set_is_not_a_failure_without_names(leerie):
@@ -2634,29 +2665,31 @@ def test_an_unmeasured_shown_set_is_not_a_failure_without_names(leerie):
     text = leerie._format_acceptance_failures_section(
         res, sets, {1, 2}, 1, "c", held_back=True)
     assert "Every failing test is one you are not shown" in text
-    assert "declared no case names" not in text
+    assert "runner named none" not in text
 
 
 def test_mixed_named_and_unnamed_failures_say_the_list_is_partial(leerie):
-    sets = [{"index": 1, "cases": {"acc/test_a.py": ["c1"],
-                                   "acc/test_u.py": []}}]
+    sets = [{"index": 1, "cases": {"acc/test_a.py": ["c1", "c2"],
+                                   "acc/test_u.py": ["u1"]}}]
     res = [{"index": 1, "passed": False,
-            "failing_files": ["acc/test_a.py", "acc/test_u.py"]}]
+            "failing_files": ["acc/test_a.py", "acc/test_u.py"],
+            "failing_cases": {"acc/test_a.py": ["acc/test_a.py :: c1"]}}]
     text = leerie._format_acceptance_failures_section(
         res, sets, {1}, 1, "c", held_back=False)
     assert "  - c1" in text
-    assert "other failing tests declared no case names" in text
+    assert "c2" not in text and "u1" not in text     # passed / not named
+    assert "runner named no failing case of other failing tests" in text
     # Only import-mode names: the note still follows them, never precedes.
     imp = [{"index": 1, "modes": {"acc/test_a.py": "import"},
             "cases": sets[0]["cases"]}]
     imp_text = leerie._format_acceptance_failures_section(
         res, imp, {1}, 1, "c", held_back=False)
     assert imp_text.index("  - c1") < imp_text.index(
-        "other failing tests declared no case names")
+        "runner named no failing case of other failing tests")
     only_named = leerie._format_acceptance_failures_section(
         [dict(res[0], failing_files=["acc/test_a.py"])], sets, {1}, 1, "c",
         held_back=False)
-    assert "declared no case names" not in only_named
+    assert "runner named no" not in only_named
 
 
 def test_shown_indices_hold_back_the_two_highest_from_four(leerie):
@@ -3550,7 +3583,8 @@ def test_residual_reaches_the_next_runs_planner_ctx(leerie, tmp_path):
             "gate": {"residual": {
                 "failing_sets": 1, "total_sets": 3,
                 "cases": ["add sums two ints"], "sets": [1],
-                "cases_by_set": {"1": ["add sums two ints"]}}}}}))
+                "failing_cases_by_set": {"1": {"acc/test_sum.py": [
+                    "acc/test_sum.py :: add sums two ints"]}}}}}}))
     res = leerie._prior_delivery_residual(st)
     assert res["acceptance_unmet"]["cases"] == ["add sums two ints"]
     assert res["acceptance_unmet"]["held_back_failing_sets"] == 0
@@ -4059,6 +4093,7 @@ def test_repair_rounds_get_the_task_and_required_items_not_held_data(
          "parts": ["Root-cause fix with no defensive code",
                    "No regressions in existing functionality"]},
         {"item_index": 1, "item": "a plain-string item"}]
+    assert _ran(4) not in up and _ran(5) not in up
     assert "case from set 4" not in up and "case from set 5" not in up
     assert "assert add(2, 3) == 5" not in up
 
