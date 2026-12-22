@@ -33876,8 +33876,9 @@ defects and a kept delivery re-drive group attempted one of them — was
 handed it and did not leave it untried (§8 *Delivery re-drive* rule 1,
 *Handing a round a target is not attempting it*; #1088) — whatever that
 round committed; or the review of the tree that ships (below) has a
-verified finding on code no earlier review of the run read as it is now
-(§9 *A review made again on a later tree judges only code that changed*).
+verified finding on lines no earlier finding of the run raised as they
+are now (§9 *A review made again on a later tree judges only code that
+changed*).
 The second is #495: the
 re-drive's implementer reported both handed defects already fixed and
 committed nothing, nothing judged them again, and the run ended
@@ -34973,8 +34974,16 @@ tree that ships*), and code enforces it in two steps:
   The heading names the commit the findings were checked on and, when it
   differs, the commit the review read: a reviewer can check out both.
   Only when the second review crashed does a finding of the first review
-  reach the PR, and then only with its quote still in the shipped file,
-  under the commit it was reviewed on.
+  reach the PR as the review it lists, and then only with its quote still
+  in the shipped file, under the commit it was reviewed on.
+  A finding of an earlier review is listed too, under the commit it was
+  reviewed on, when the lines it cites are byte for byte the same at the
+  run branch's head and no finding listed from a newer review cites any of
+  them: a later review's silence on unchanged lines is one sample's
+  omission, not a reading that the finding no longer holds (*A review made
+  again on a later tree judges only code that changed*; #1441). Lines a
+  commit changed since an earlier review were read afresh by the newer
+  review, so that earlier finding is not listed.
 
 A quote still present is not proof a finding still holds — a fix can
 land beside the quoted line — which is why the second review exists and
@@ -34988,31 +34997,46 @@ open defects anywhere, the run's set of open defects would be a fresh draw
 each time, not a property of the code, and the re-drive would chase it
 forever. Measured on one run (six reviews of the tree that ships in eight
 hours): 5, 6, 3, 4, 2 and 7 findings; the last review's 7 all cite lines
-an earlier review had read unchanged, 6 of them lines an earlier review had
-raised (rows for some of them had left an earlier re-decision, then came
-back under new keys), and all 7 became open defects of the tree that
-ships. So a finding of a review is new only when
-the lines it cites — the whole lines its quote spans in its file, followed
-through the diff to where they stood — are not byte for byte the same at
-the commit of every earlier finished review of the run (the first review,
-and each kept review of an earlier tree made before it). Lines unchanged
-since an earlier review were judged by that review: if it raised them, its
+an earlier review had read unchanged, 6 of them lines an earlier review
+had raised (rows for some of them had left an earlier re-decision, then
+came back under new keys), and all 7 became open defects of the tree that
+ships. So a finding of a review is new unless the lines it cites — the
+whole lines its quote spans in its file, followed through the diff to
+where they stood — are byte for byte the same at the commit of an earlier
+finding of the run handed to a decision, and overlap the lines that
+finding cites (the earlier reviews are the first review and each kept
+review of an earlier tree made before it). Lines unchanged since an
+earlier review were judged by that review only where it raised them: its
 finding and every decision made on it stand — the first review's finding
 is still shown, scoped as above, until a decision on it binds (*A decision
 on a finding binds every later round that reads the same code*), and an
-earlier tree's finding was judged
-by that tree's re-decision, a standing defect now or settled — a decision
-asked of the finding's own words, since a row the finding was grouped into
-keeps them (*Every row the pass adds is asked too*; #1376); if it did
-not, its reading stands. Only code a commit changed, or code no earlier
-review saw, gets a fresh reading. Lines whose place cannot be followed or
-read are not shown unchanged, so they are read afresh. It is the review's
-form of the rule the delivery judge's reads follow (§8 *Reads that split
-on unchanged lines are a reading of the task, asked once*): one reading of
-unchanged code is decided once. The rule replaces the one before it, which
-called a finding new unless the first review had made one with the very
-same words and line bounds, so any rewording, and any finding an
-intermediate review had raised and the run had decided, came back as new.
+earlier tree's finding was judged by that tree's re-decision, a standing
+defect now or settled — a decision asked of the finding's own words, since
+a row the finding was grouped into keeps them (*Every row the pass adds is
+asked too*; #1376). A finding judges lines only when it was handed to a
+decision: every verified finding of the first review (the final
+conformer's rounds), and each later review's verified findings that were
+new by this rule (that tree's re-decision). A finding of the new review is
+judged before when its lines, followed to an earlier such finding's
+commit, are unchanged there and overlap the lines that finding cites. An
+earlier review's silence judges nothing: a review is a sample, and lines
+it read without comment were not decided, so a finding on them is new —
+once, since its own decision then binds every later re-raise. Measured on
+one run (#1441): the review of an intermediate tree raised a verified
+regression, a new member of a verdict type passing an unchanged caller's
+test of the old failing value, on a line the first review had read without
+comment; the filter dropped it as judged, no decision ever saw it, the
+next review did not raise it again, and it was in no record a reader sees.
+Only code a commit changed, code no earlier review saw, or code no earlier
+finding raised, gets a fresh reading. Lines whose place cannot be followed
+or read are not shown unchanged, so they are read afresh. It is the
+review's form of the rule the delivery judge's reads follow (§8 *Reads
+that split on unchanged lines are a reading of the task, asked once*): one
+reading of unchanged code is decided once. The rule replaces the one
+before it, which called a finding new unless the first review had made one
+with the very same words and line bounds, so any rewording, and any
+finding an intermediate review had raised and the run had decided, came
+back as new.
 
 **Base-tree health baseline.** Before this existed, the conformer was the
 first place the repo's build/lint/test suite ran at all, so a red base tree

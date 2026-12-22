@@ -3019,6 +3019,31 @@ by the later step in `tests/test_redecided_defects_are_redriven.py`,
 `tests/test_redecision_run_case_change_is_handed.py` and
 `tests/test_introduced_defect_carries_its_fix.py`.
 
+
+### An earlier review's silence judges nothing (#1441)
+
+Four more tests in `tests/test_review_rerun_judges_only_changed_code.py`
+(11 in all) pin the rule's #1441 form, on the same real path: a finding on
+lines the first review read without comment is new; an intermediate
+review's finding on such lines is new once and a later re-raise of them is
+covered by it (#1148's convergence holds); lines beside an earlier finding
+are not covered by it; and the PR (`_record_pr_review_shown`, then
+`_format_pr_end_state_section`) still lists an intermediate review's
+regression the last review is silent on, naming the commit its review read,
+while the earlier finding on lines a commit changed is not listed.
+`tests/test_pr_review_shown_per_repo.py`'s
+`test_an_earlier_reviews_finding_is_listed_in_its_own_repository` holds the
+listing at several repositories. All five fail on `origin/main` (its filter
+counted an earlier review's silence as a judgment, and the PR listed only the
+newest review); dropping the `_review_earlier_open` call fails the PR test
+(mutation). The several-repository filter case's first review now raises
+`a`'s lines, since a silence there no longer judges them.
+`tests/scenarios/test_never_converging_review.py` runs three whole runs: a
+later review's finding on lines the final conformer wrote opens a defect; its
+re-raise of an unchanged line the first review raised and the pass decided
+`no` opens nothing (`done`); and its finding on an unchanged line the first
+review read without comment is decided (`unconverged`, `prs-0`), which ends
+`done` on the base commit, with the finding never decided.
 ### A classifier item that contradicts itself is refused (#1393)
 
 `tests/test_required_item_contradictions.py` (13 tests) pins DESIGN §8 *An
@@ -19387,7 +19412,7 @@ holds the behaviour, both are undone together, and the row says so.
 | integration repair backs out at `cap + 1` rounds | `test_never_converging_integration.py` | `merge_rejected` repaired 3 times |
 | `_round_record` never keeps a finished worker's record | `test_never_converging_resume.py` | `recorded` samples the conformer again |
 | `_coverage_redrive_allowed` at `cap + 1` | `test_never_converging_uncovered.py` | `gap_left` draws 2 rounds |
-| `_shipped_review_new_findings`' `judged_before` returns False | `test_never_converging_review.py` | `unchanged_code` reads `unconverged` |
+| `_shipped_review_new_findings`' `_review_covered` returns False | `test_never_converging_review.py` | `unchanged_code` reads `unconverged` |
 | the no-work judge's `confirmed` is not read | `test_false_no_work.py` | `disputed` reads `confirmed` |
 | settle-by-execution passes every verify run | `test_false_no_work.py` | `disputed` is settled |
 | settle-by-execution fails every verify run | `test_false_no_work_empty_implementer.py` | `noop` reads `unconverged` |
