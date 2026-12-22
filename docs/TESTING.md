@@ -10115,6 +10115,28 @@ question carried again 1; the ratchet's start check back to byte presence
 1; a `no` ruling carried 1; a ruling with nothing to carry held as
 standing 1.
 
+`tests/test_ruled_line_is_a_place.py` (4 tests; DESIGN §8 *Reads that split
+on unchanged lines are a reading of the task, asked once*, rules 1, 2, 4 and
+5, #1448), on `test_split_ruling_follows_its_code.py`'s harness (real
+`_delivery_judge_unmet` over a real run tree, only `claude_p` and
+`_intent_reading` stubbed), each over a file holding the ruled construct at
+one place and an untouched byte-identical copy at another: a `yes` ruling
+whose own place a later commit rewrote is carried to the code now there
+(one `intent-carry-…` question, its lines the replacement, never the copy),
+and its carried `no` leaves the met read standing; an unmet read on the
+place, the place rewritten, and a met read quoting the copy register no
+split and ask nothing; a `no` ruling does not cover an unmet read quoting
+only the copy, which stands; and a split over a line an unrelated edit
+shifted is registered on the line carried to its new number, its question
+stating that the diff leaves it in its place, unchanged. On origin/main
+4 of 4 fail. Mutants: presence back to text anywhere in the file 1 fail;
+compared places back to line text 1; both 3. The split tests' line records
+(`test_reading_split_settled.py`, `test_reading_split_same_tree.py`,
+`test_ratchet_reads_split_with_judge_reads.py`,
+`test_set_aside_ruling_binds_item_reading.py`,
+`test_multiline_cite_stands_on_its_start.py`) assert each line's place
+(`sha`, `first`, `last`) beside its path and text.
+
 `tests/test_reading_split_same_tree.py` (4 tests; DESIGN §8 *Reads that
 split on unchanged lines are a reading of the task, asked once*, rules 1-2,
 #1094), through the real `_delivery_judge_unmet` over a real git tree, only
