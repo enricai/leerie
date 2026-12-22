@@ -1036,12 +1036,14 @@ first, since it *describes* the forbidden scan), `_DescendantTracker._poll_loop`
 calls `_mark_reapable` (the fix is inert without the wiring), and
 `_mark_reapable` never admits an `_ASYNCIO_MANAGED_PIDS` member; plus a
 `_reparented_orphans`-accepts-`ppid==getpid` test, and source-coupling
-guards that `main()` calls `_become_subreaper()` and `_orchestrate()`
-spawns+cancels `_zombie_reaper`.
+guard that `main()` calls `_become_subreaper()`, and a run of `_orchestrate()`
+showing `_zombie_reaper` running beside `_run_phases` and cancelled before
+`_orchestrate()` returns (`test_reaper_is_wired_into_orchestrate`).
 
-`_orchestrate()`'s own `finally` block (stops the `_loop_watch` thread,
-cancels `reaper_task` and, when `force_strict_output` is set, stops
-`_StrictOutputProxy`) is bounded end-to-end in
+The exits of `_orchestrate()`'s companion blocks (`_loop_watching` stops
+the `_loop_watch` thread, `_owned_tasks` cancels the reaper and, when
+`force_strict_output` is set, `_strict_output_proxy(run=True)` stops
+`_StrictOutputProxy`) are bounded end-to-end in
 `tests/test_orchestrate_cleanup_bound.py`, which also asserts no
 `leerie-loop-watch` thread outlives `_orchestrate()`: `_zombie_reaper`
 is replaced with a `while True: await asyncio.sleep(9999)` double so only
@@ -1052,11 +1054,21 @@ prompt cancellation (not a short default `interval_sec`) lets
 cleared). It runs on `model_time` and takes no time at all: the sleep is
 never waited out. A hang is ended by a `SIGALRM`-based hard
 timeout rather than `asyncio.wait_for`, since `wait_for`'s own cancellation
-lands inside the same `contextlib.suppress(asyncio.CancelledError)` the
-regression class already defeats and would hang right along with it. An
+is held by `_end_tasks`'s wait for the very task the regression class keeps
+alive, and would hang right along with it. An
 `entered` list asserts each double actually reached its sleep before being
 cancelled, so a double cancelled pre-schedule can't pass the test
 vacuously.
+
+The same file pins #1433
+(`test_orchestrate_ends_its_clock_when_the_strict_proxy_cannot_start`): the
+strict proxy's failed start `die()`s, and the run's clock, started ahead of the
+`try` whose `finally` stopped it, outlived `_orchestrate()` on that exit — a
+later test in the same xdist worker saw the live `leerie-loop-watch` thread
+(3 of 10 first runs at load ~15). A `_loop_watch` double that waits on its
+stop event shows, read in the calling coroutine before `asyncio.run`'s own
+cleanup, that the clock was stopped and its thread joined (DESIGN §14 *A
+companion is started by the block whose exit ends it*).
 
 **A stopped event loop is recorded from outside it** (DESIGN §14, #1153).
 `tests/test_loop_watch.py` stops a real event loop in a real `flock` another

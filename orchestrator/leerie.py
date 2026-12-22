@@ -29631,49 +29631,53 @@ class _StrictOutputProxy:
 
 
 @contextlib.asynccontextmanager
-async def _strict_output_proxy(caps: dict, label: str) -> AsyncIterator[None]:
-    """Run the enclosed block with `_STRICT_PROXY` live iff the flag is set.
+async def _strict_output_proxy(caps: dict, label: str, *,
+                               verbosity: str = VERBOSITY_DEFAULT,
+                               run: bool = False) -> AsyncIterator[None]:
+    """Run the enclosed block with `_STRICT_PROXY` live iff the flag is set:
+    the proxy is started by the block and ended by its exit, however the
+    block is left (DESIGN §14 *A companion is started by the block whose
+    exit ends it*). `_invoke` gates purely on this global being non-None, so
+    a caller needs nothing beyond wrapping its worker calls in this.
 
-    `_orchestrate()` starts one proxy per run before its first worker and
-    closes it in its own `finally` (DESIGN §7). Three entrypoints never
-    reach that code and so need their own short-lived instance, or the flag
-    is silently inert for every worker they invoke: `run_rebaser` and
-    `run_recapture_deps` (each a separate host-seam `python3` process, where
-    the module-level global starts fresh at `None` regardless of config) and
-    `main()`'s `--phase heal` branch (which returns before `_orchestrate` is
-    called). `_invoke` gates purely on this global being non-None, so a
-    caller needs nothing beyond wrapping its own worker call in this.
+    `run` is the run's own proxy (`_orchestrate`, DESIGN §7): it dies rather
+    than continue when its listener cannot bind (*It fails closed at
+    startup*), and reports its counters once, at the run's end.
 
-    Fails soft in BOTH directions, because all three callers are best-effort
-    paths that must never block a push or abort a multi-run loop: a `start()`
-    `OSError` logs and proceeds unconstrained (the guarantee is lost, not the
-    run — DESIGN §7 *It fails open*), and a `stop()` failure is logged and
-    swallowed rather than propagated out of the `finally`, where it would
-    escape past an already-successful result and be misreported as a worker
-    failure. The global is reset unconditionally either way, which
+    The other callers fail soft in BOTH directions, because they are
+    best-effort paths that must never block a push or abort a multi-run
+    loop: `run_rebaser` and `run_recapture_deps` (each a separate host-seam
+    `python3` process, where the module-level global starts fresh at `None`
+    regardless of config) and `main()`'s `--phase heal` branch (which returns
+    before `_orchestrate` is called). A `start()` `OSError` logs and proceeds
+    unconstrained (the guarantee is lost, not the call — DESIGN §7 *It fails
+    open*). For every caller a `stop()` failure is logged and swallowed
+    rather than propagated out of the `finally`, where it would escape past
+    an already-successful result and be misreported as a worker failure.
+    The global is reset unconditionally either way, which
     `run_recapture_deps` relies on per loop iteration: a stale non-None value
     would silently route the NEXT target run through this run's closed proxy,
     even a run whose own state has the flag off.
 
-    `label` names the calling path in log lines only — the proxy itself is
-    identical for all three.
-
-    Deliberately NOT reused by `_orchestrate`: that one is scoped to a whole
-    run rather than a single call, reports four aggregate counters at
-    shutdown, and dies rather than continuing when its listener cannot bind
-    (DESIGN §7 *It fails closed at startup*) — the opposite of the fail-soft
-    contract these three need.
+    `label` names the calling path in log lines only.
     """
     global _STRICT_PROXY
     started = False
     if caps.get("force_strict_output"):
         proxy = _StrictOutputProxy(
-            caps["max_parallel"], VERBOSITY_DEFAULT,
+            caps["max_parallel"], verbosity,
             caps.get("worker_timeout_sec",
                      DEFAULT_CAPS["worker_timeout_sec"]))
         try:
             port = await proxy.start()
         except OSError as e:
+            if run:
+                # Fail closed: continuing would hand the operator ordinary
+                # post-hoc validation while they believe generation is
+                # constrained.
+                die(f"--dangerously-force-strict-output: could not start the "
+                    f"local proxy on 127.0.0.1 ({e}). Re-run without the flag "
+                    f"to use the CLI's ordinary post-hoc validation.")
             log(f"strict output: could not start local proxy for {label} "
                 f"({e}); continuing without constrained decoding")
         else:
@@ -29694,6 +29698,56 @@ async def _strict_output_proxy(caps: dict, label: str) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if started and run:
+            # The pass-through count is the only signal that the private tool
+            # interface changed under us: the run still succeeds, but silently
+            # without the guarantee it was asked for.
+            # Report each category as itself. The previous single-sentence
+            # form described every pass-through as a possible upstream change
+            # and every upstream error as a possible rewrite rejection — so a
+            # run with 395 successful rewrites, zero 400s and zero fallbacks
+            # announced itself as suspect and pointed at a re-run to "confirm"
+            # a problem that did not exist. A summary that cries wolf on a
+            # healthy run is worse than no summary.
+            _p = _STRICT_PROXY
+            parts = [f"strict output: {_p.rewritten} request(s) rewritten, "
+                     f"{_p.passed_through} without a StructuredOutput tool "
+                     f"(normal — the CLI injects it only on turns that ask "
+                     f"for structured output)"]
+            # A RENAMED tool is invisible per-request — it yields zero hits,
+            # exactly like an ordinary turn that never asked for structured
+            # output — so it cannot be caught where the other shape problems
+            # are. Across a whole run it is visible: leerie passes
+            # `--json-schema` to every worker, so if anything was proxied at
+            # all, something must have carried the tool. Nothing rewritten
+            # means the tool is renamed or gone, and the flag has been silently
+            # doing nothing. Fires once per run, so it cannot reintroduce the
+            # per-request false positives this summary exists to remove.
+            if _p.rewritten == 0 and _p.passed_through:
+                parts.append(
+                    "NOTHING was rewritten — the injected tool appears to have "
+                    f"been renamed or removed (expected `{_STRICT_OUTPUT_TOOL_NAME}`). "
+                    "No worker got constrained decoding this run")
+            if _p.unexpected_tool_shape:
+                parts.append(
+                    f"{_p.unexpected_tool_shape} request(s) carried a "
+                    "StructuredOutput tool leerie could not use (duplicated, "
+                    "or no input_schema) — those did NOT get constrained "
+                    "decoding, and the injected tool may have changed upstream")
+            if _p.fell_back:
+                parts.append(
+                    f"{_p.fell_back} schema(s) fell back to post-hoc "
+                    "validation (would not compile into a grammar)")
+            if _p.schema_errors:
+                parts.append(
+                    f"{_p.schema_errors} schema rejection(s) — the rewrite "
+                    "itself is being rejected; re-run without the flag to "
+                    "confirm")
+            if _p.transient_errors:
+                parts.append(
+                    f"{_p.transient_errors} transient upstream error(s) "
+                    "(rate-limit/overload, unrelated to the rewrite)")
+            log("; ".join(parts))
         if started:
             try:
                 await _STRICT_PROXY.stop()
@@ -37014,6 +37068,26 @@ def _thread_stack(thread: threading.Thread) -> tuple[str | None, list[str]]:
     return (f"{own[-1].name} ({Path(own[-1].filename).name}:"
             f"{own[-1].lineno})",
             [f"{f.filename}:{f.lineno} in {f.name}" for f in frames])
+
+
+@contextlib.contextmanager
+def _loop_watching(st: "State") -> Iterator[None]:
+    """Run the enclosed block with the run's clock (`_loop_watch`) beside the
+    running loop: started by the block, stopped and joined by its exit,
+    however the block is left (DESIGN §14 *A stopped event loop is recorded
+    from outside it*, *A companion is started by the block whose exit ends
+    it*)."""
+    stop = threading.Event()
+    watch = threading.Thread(
+        target=_loop_watch, name="leerie-loop-watch", daemon=True,
+        args=(st, asyncio.get_running_loop(), threading.current_thread(),
+              stop))
+    watch.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        watch.join()
 
 
 def _loop_watch(st: "State", loop: asyncio.AbstractEventLoop,
@@ -128834,105 +128908,22 @@ async def _orchestrate(args, caps: dict, leerie_dir: Path, st: State,
                       models: dict[str, str],
                       efforts: dict[str, str | None]) -> None:
     """The async portion of a run: every phase that spawns a `claude -p`
-    worker. main() handles sync setup, then drives this with `asyncio.run`."""
-    # The run's clock — loop stalls and memory samples — is a thread, so a
-    # stopped loop is recorded rather than silencing it (DESIGN §14 *A stopped
-    # event loop is recorded from outside it*). Stopped in the finally so it
-    # never outlives the run.
-    watch_stop = threading.Event()
-    watch = threading.Thread(
-        target=_loop_watch, name="leerie-loop-watch", daemon=True,
-        args=(st, asyncio.get_running_loop(), threading.current_thread(),
-              watch_stop))
-    watch.start()
-    # Zombie reaper: `_become_subreaper()` (called in main()) routes orphaned
-    # worker descendants to us; this task `wait()`s them so they don't rot as
-    # zombies against the worker cgroup's pids.max (DESIGN §6 *Zombie reaping*).
-    # Cancelled in the finally so it never outlives the run.
-    reaper_task = asyncio.create_task(_zombie_reaper())
-    # Forced constrained decoding (DESIGN §7 *Forcing constrained decoding*).
-    # Started before the first worker so `_STRICT_PROXY` is already listening
-    # when `claude_p` builds a worker env, and torn down in the same finally as
-    # the tasks above so a crash, SIGINT or SIGTERM cannot leave the port held.
-    global _STRICT_PROXY
-    if caps.get("force_strict_output"):
-        _STRICT_PROXY = _StrictOutputProxy(
-            caps["max_parallel"], verbosity,
-            caps.get("worker_timeout_sec",
-                     DEFAULT_CAPS["worker_timeout_sec"]))
-        try:
-            port = await _STRICT_PROXY.start()
-        except OSError as e:
-            # Fail closed: continuing would hand the operator ordinary
-            # post-hoc validation while they believe generation is constrained.
-            _STRICT_PROXY = None
-            die(f"--dangerously-force-strict-output: could not start the "
-                f"local proxy on 127.0.0.1 ({e}). Re-run without the flag to "
-                f"use the CLI's ordinary post-hoc validation.")
-        log(f"strict output: rewriting worker API requests via "
-            f"127.0.0.1:{port} — `strict: true` forced on the "
-            f"StructuredOutput tool (--dangerously-force-strict-output)")
-    try:
-        await _run_phases(args, caps, leerie_dir, st, sot_pref, verbosity,
-                          models, efforts)
-    finally:
-        watch_stop.set()
-        watch.join()
-        reaper_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await reaper_task
-        if _STRICT_PROXY is not None:
-            # The pass-through count is the only signal that the private tool
-            # interface changed under us: the run still succeeds, but silently
-            # without the guarantee it was asked for.
-            # Report each category as itself. The previous single-sentence
-            # form described every pass-through as a possible upstream change
-            # and every upstream error as a possible rewrite rejection — so a
-            # run with 395 successful rewrites, zero 400s and zero fallbacks
-            # announced itself as suspect and pointed at a re-run to "confirm"
-            # a problem that did not exist. A summary that cries wolf on a
-            # healthy run is worse than no summary.
-            _p = _STRICT_PROXY
-            parts = [f"strict output: {_p.rewritten} request(s) rewritten, "
-                     f"{_p.passed_through} without a StructuredOutput tool "
-                     f"(normal — the CLI injects it only on turns that ask "
-                     f"for structured output)"]
-            # A RENAMED tool is invisible per-request — it yields zero hits,
-            # exactly like an ordinary turn that never asked for structured
-            # output — so it cannot be caught where the other shape problems
-            # are. Across a whole run it is visible: leerie passes
-            # `--json-schema` to every worker, so if anything was proxied at
-            # all, something must have carried the tool. Nothing rewritten
-            # means the tool is renamed or gone, and the flag has been silently
-            # doing nothing. Fires once per run, so it cannot reintroduce the
-            # per-request false positives this summary exists to remove.
-            if _p.rewritten == 0 and _p.passed_through:
-                parts.append(
-                    "NOTHING was rewritten — the injected tool appears to have "
-                    f"been renamed or removed (expected `{_STRICT_OUTPUT_TOOL_NAME}`). "
-                    "No worker got constrained decoding this run")
-            if _p.unexpected_tool_shape:
-                parts.append(
-                    f"{_p.unexpected_tool_shape} request(s) carried a "
-                    "StructuredOutput tool leerie could not use (duplicated, "
-                    "or no input_schema) — those did NOT get constrained "
-                    "decoding, and the injected tool may have changed upstream")
-            if _p.fell_back:
-                parts.append(
-                    f"{_p.fell_back} schema(s) fell back to post-hoc "
-                    "validation (would not compile into a grammar)")
-            if _p.schema_errors:
-                parts.append(
-                    f"{_p.schema_errors} schema rejection(s) — the rewrite "
-                    "itself is being rejected; re-run without the flag to "
-                    "confirm")
-            if _p.transient_errors:
-                parts.append(
-                    f"{_p.transient_errors} transient upstream error(s) "
-                    "(rate-limit/overload, unrelated to the rewrite)")
-            log("; ".join(parts))
-            await _STRICT_PROXY.stop()
-            _STRICT_PROXY = None
+    worker. main() handles sync setup, then drives this with `asyncio.run`.
+
+    The run's companions are each started by the block whose exit ends it,
+    so every way out of the run — a `die()` at the strict proxy's start
+    included — ends every one already started (DESIGN §14 *A companion is
+    started by the block whose exit ends it*): the run's clock
+    (`_loop_watching`), the zombie reaper (DESIGN §6 *Zombie reaping*), and,
+    started before the first worker, the strict-output proxy (DESIGN §7
+    *Forcing constrained decoding*)."""
+    with _loop_watching(st):
+        async with _owned_tasks() as start:
+            start(_zombie_reaper())
+            async with _strict_output_proxy(caps, "run", verbosity=verbosity,
+                                            run=True):
+                await _run_phases(args, caps, leerie_dir, st, sot_pref,
+                                  verbosity, models, efforts)
 
 
 async def _run_phases(args, caps: dict, leerie_dir: Path, st: State,

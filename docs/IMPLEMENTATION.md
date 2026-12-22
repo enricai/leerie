@@ -3064,9 +3064,11 @@ record*): one line per confined repository command, at
 outside it*). `_loop_watch(st, loop, loop_thread, stop, *,
 stall_sec=LOOP_STALL_SEC,
 ping_sec=LOOP_PING_SEC, sample_sec=MEMORY_SAMPLE_SEC)` is the body of a daemon
-`threading.Thread` named `leerie-loop-watch` that `_orchestrate` starts first
-thing (with `asyncio.get_running_loop()`, `threading.current_thread()` and a
-`threading.Event`) and stops in its `finally` (`stop.set()`, `join`). A record
+`threading.Thread` named `leerie-loop-watch` that `_loop_watching(st)`, a
+context manager and the outermost block of `_orchestrate`, starts on entry
+(with `asyncio.get_running_loop()`, `threading.current_thread()` and a
+`threading.Event`) and stops on every exit (`stop.set()`, `join`; DESIGN §14
+*A companion is started by the block whose exit ends it*). A record
 it cannot write is lost, never raised; `st.run_dir` is read again for every
 write.
 
@@ -3074,7 +3076,7 @@ write.
   `memory.ndjson` sample (`_write_memory_sample`) at start, every
   `MEMORY_SAMPLE_SEC` (30) and once more at stop. Once `stop` is set it makes
   one last pass, which settles an answer already in (a stall the loop came
-  out of just before `_orchestrate`'s `finally` ran still gets its records)
+  out of just before `_loop_watching`'s exit still gets its records)
   and takes that last sample, and asks nothing more.
   At every sample but that last one it also reads the run's CPU and writes
   the run log's progress line when it is due (`_note_run_working`, DESIGN
@@ -4680,9 +4682,16 @@ direct path.
 
 **Mechanism.** `_StrictOutputProxy` is an `asyncio.start_server` loopback
 listener, one per run, started in `_orchestrate()` before the first worker
-and closed in its `finally` (covering normal completion, `die()`, and
-SIGINT — no separate abnormal-exit hook is needed since SIGKILL is reaped by
-the container boundary, DESIGN §6). Workers reach it via `ANTHROPIC_BASE_URL`
+by the block `async with _strict_output_proxy(caps, "run",
+verbosity=verbosity, run=True)` around `_run_phases`, and closed by that
+block's exit (covering normal completion, `die()`, and SIGINT — no separate
+abnormal-exit hook is needed since SIGKILL is reaped by the container
+boundary, DESIGN §6). With `run=True` a `start()` `OSError` `die()`s (DESIGN
+§7 *It fails closed at startup*), inside `_orchestrate`'s `_loop_watching`
+and `_owned_tasks` blocks, so the run's clock and the zombie reaper end with
+it (DESIGN §14 *A companion is started by the block whose exit ends it*;
+#1433), and the exit logs the run's counters before the stop. Workers reach
+it via `ANTHROPIC_BASE_URL`
 injected into `worker_env`; no port mapping is needed since the orchestrator
 is PID 1 and workers are its children.
 
@@ -4696,15 +4705,17 @@ is PID 1 and workers are its children.
 | `run_recapture_deps` | separate `python3` process (`./leerie config --recapture`'s seam, §6½) | same, re-read per `target_run_dir` |
 | `main()`'s `--phase heal` branch | `return`s before `_orchestrate()` is called | `caps`, already resolved in `main()` |
 
-All three wrap their worker call in the shared `_strict_output_proxy(caps,
-label)` async context manager, which constructs, starts, and tears down one
-short-lived instance scoped to that call. The two host-seam entrypoints read
+All three wrap their worker call in the same `_strict_output_proxy(caps,
+label)` async context manager (`run=False`, the default), which constructs,
+starts, and tears down one short-lived instance scoped to that call. The
+two host-seam entrypoints read
 the value `_orchestrate()` already persisted to `state.json` for that run
 rather than re-resolving the CLI flag, which never crosses the process
 boundary; a `state.json` predating that field falls back to a CLI-blind
 resolve. The proxy fails **soft** in both directions here (a `start()`
 `OSError` logs and proceeds unconstrained; a `stop()` failure is caught and
-swallowed) because all three callers are best-effort paths that must never
+swallowed, as it is for the run's proxy) because all three callers are
+best-effort paths that must never
 block a push, abort multi-run consolidation, or fail a heal — a deliberate
 departure from `_orchestrate`'s fail-closed startup rule (DESIGN §7).
 `tests/test_strict_output_proxy.py`'s `TestStrictOutputReachesEveryEntrypoint`
@@ -8118,8 +8129,9 @@ away). Neither alone is sufficient.
    *Zombie reaping*). `_become_subreaper()` — called once early in
    `main()` — issues `prctl(PR_SET_CHILD_SUBREAPER, 1)` (Linux-guarded, a
    logged no-op elsewhere) so orphans reparent to the orchestrator.
-   `_zombie_reaper()` is a background asyncio task `_orchestrate()`
-   starts and cancels in its `finally`. It is an **allowlist, never a
+   `_zombie_reaper()` is a background asyncio task of `_orchestrate()`'s
+   `_owned_tasks()` block (`start(_zombie_reaper())`), which cancels and
+   awaits it on every exit. It is an **allowlist, never a
    `/proc` scan**:
    `os.waitpid(pid, WNOHANG)`s only PIDs in `_REAPABLE_PIDS`.
 
