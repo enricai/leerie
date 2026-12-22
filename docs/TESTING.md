@@ -13223,12 +13223,11 @@ unmet only where `mul` still adds.
   item(s)"); round 2 starts on round 1's start with the `met-item-1`
   `control_regression` note in its "unmet before it" wording, is kept, and
   the run ships item 1 met.
-- A met item's flip, found by the end-of-pass read, still records
-  `was_met` true, cause `regressed_met_item` and the "met before it" note.
-  The end-of-pass reads of open and unverified items add their verdicts to
-  the same `read_final` this test drives through `flip_culprits` and
-  `roll_back_flips`; no replay of its own covers an open item no round
-  routes.
+- A met item's flip still records `was_met` true, cause
+  `regressed_met_item` and the "met before it" note. The reads of open,
+  unverified and met items are one read (`read_moved_tree`, #1423) whose
+  verdicts this test drives through `flip_culprits` and `roll_back_flips`;
+  no replay of its own covers an open item no round routes.
 - Units pin `_redrive_flip_note`'s two wordings and `_redrive_met_items`.
 
 On origin/main all four fail (round 1 kept: `KeyError: 'rolled_back'`).
@@ -13236,6 +13235,38 @@ Falsified two ways, each turning the first test red: the per-round culprit
 search removed (round 1 kept); and `_redrive_read_by_detection_bar` removed
 (after the rollback the re-read re-runs only the flipped probe, which
 passes on the restored tree, so item 1 reads met and no round 2 runs).
+
+## A break costs only the round that made it
+
+`tests/test_break_costs_only_its_round.py` (DESIGN §8, issue #1423) on the
+same harness (the real `_run_delivery_redrive`, ratchet, re-checks,
+falsifier gates and the flip's B\* reruns; only `claude_p` and the TS AST
+facts stubbed), with a third item the judge reads unmet until the second
+drive, so a second round is scheduled while round 1 is kept. Round 1 fixes
+item 1 and breaks met item 0.
+
+- The read after round 1 falsifies met item 0 on round 1's commit and
+  rolls round 1 back there: round 2 starts on round 1's start, and no group
+  is rolled back as "built on" another.
+- A late flip (the falsifier's samples miss the break on round 1's commit
+  and catch it on round 2's): round 1 is the culprit and keeps its draw;
+  round 2, rolled back only for being built on it, records
+  `draws_handed_back` `["redrive_rounds","s1"]@2`, the draw is in
+  `round_refunds`, round 3 draws `@2` again, and `_redrive_rounds_spent`
+  counts rounds 1 and 3 only. That shape is the issue's run: on the
+  fix-1-only code, round 3 is skipped for budget.
+- A zero-progress judgment deferred past round 2 (stubbed to find nothing
+  until two groups are kept) rolls round 1 back with round 2 built on it:
+  naming round 1 alone, round 2's draw is handed back; naming both, round
+  2 fixed nothing itself and its draw stays spent (parametrized).
+
+On origin/main the first two fail (round 2's `pre_sha` is round 1's commit;
+`KeyError: 'draws_handed_back'`), and so does the zero-progress case that
+expects a hand-back. Falsified three ways, each turning its own test red: the
+hand-back loop disabled (`KeyError: 'draws_handed_back'`), the after-round
+read narrowed back to the routed items (round 2 built on round 1), and the
+zero-progress rollback's `guilty` set emptied (round 2's draw handed back
+though the judgment named it).
 
 ## An item's confirmed probe that a kept repair made pass is watched from that repair on
 

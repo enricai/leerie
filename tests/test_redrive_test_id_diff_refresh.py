@@ -156,8 +156,10 @@ def test_the_redrive_tail_refreshes_and_resettles(leerie):
     from tests.source_calls import first_call
     fn = leerie._run_delivery_redrive
     ref = first_call(fn, "_redrive_refresh_test_id_diff")
-    # The final read's epoch (`final_ep`: the workspace's at several).
-    app = first_call(fn, "_redrive_apply_read", "st", "ver", "final_ep",
-                     after=ref)
+    # The final read: the one read of a moved tree every round's end makes
+    # too (`read_moved_tree`, DESIGN §8 *A break costs only the round that
+    # made it*; #1423), which applies it on the commit it read.
+    app = first_call(fn, "read_moved_tree", after=ref)
+    first_call(fn, "_redrive_apply_read", "st", "ver", "ep")
     first_call(fn, "_resettle_test_outcome_rows", "st", "final_tree",
                after=app)
