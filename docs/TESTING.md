@@ -7309,6 +7309,30 @@ re-ask keeps none, a continuation carries none, the PR reads the register
 only, no de-duplication, a group's newer report replaces nothing, an
 emptied group list not written, a settle re-ask's report dropped.
 
+The same rule for every round on staging (#1412: an acceptance repair
+round's conformer result was discarded, a final-conformer round's
+`exercised: false` naming its resource reached only a warning). In
+`tests/test_staging_rounds_hand_their_risks.py`, over the real
+`_run_final_conformance` and `_run_acceptance_gate` (the world of
+`tests/test_final_conformer_held_out_flip.py`) into the real
+`_format_pr_end_state_section`: a kept final round's resource is listed
+under "Needs human verification" as `**final conformer round <n>**`, and
+is on `_final.rounds`; a final round rolled back for a broken held-out case
+takes its resource with its commit while the round kept before it stays;
+a pass whose one round is rolled back records no `rounds`; a kept
+acceptance repair round's resource is on its `gate.rounds` entry and listed
+as `**acceptance repair round <n>**`; a repair round rolled back for fixing
+nothing lists nothing; in each kind, a round whose worker left its tree
+dirty hands its I1 re-ask's `exercised: false` report to the kept round.
+Over the real `_run_conformance_phase`: a subtask conformer's I1 re-ask's
+`production_evidence` replaces the round's. Six of the eight fail on
+`origin/main` (the two rolled-back controls pass there, where nothing is
+recorded). Mutation-probed, nine mutants, each killed: the reader skips
+final rounds, skips acceptance rounds, or reads rolled-back acceptance
+rounds; the acceptance settle copies no risks; a final rollback cuts
+nothing; a final round's call or its re-ask records nothing; an acceptance
+re-ask records nothing; a subtask re-ask's report is dropped.
+
 **Conformer threading**, in `tests/test_run_conformance_phase.py`:
 behavioral probes that execute both consumers — `_run_conformance_phase`
 threads the challenge text (detail values, not a key) into the

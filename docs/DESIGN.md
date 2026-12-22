@@ -31746,20 +31746,31 @@ Two further disciplines sit at the §12 axis:
   `production_evidence` is, as above, the newer answer to whether the
   path ran: a re-ask's report after the result replaces the result's,
   and in a group a later call's report replaces the group's earlier
-  `exercised: false` entry. A delivery re-drive group's calls — its drive, every re-ask
-  whatever gate asks, and its run-test follow-up with its re-asks — commit
-  to staging, not to a subtask's branch, and have no conformer: their
-  entries go on the group's own record, paths verified in staging, each
-  once. The group's entries are the PR's exactly while the group is kept
-  (its commit still in staging's history): a group rolled back, at its
-  verdict or later for harm elsewhere, takes its entries with its commit,
-  with nothing to add or remove. They are routed by the same types as the
-  register's, listed under the group's members and the round:
+  `exercised: false` entry; a subtask conformer's re-ask likewise gives
+  the newer report of its round. Every round that commits to staging
+  rather than to a subtask's branch — a delivery re-drive group (its
+  drive, every re-ask whatever gate asks, and its run-test follow-up with
+  its re-asks), an acceptance repair round and a final-conformer round
+  (each its conformer's call and every re-ask of it) — has no conformer
+  after it: its calls' entries go on the round's own record, paths
+  verified in staging, each once. A round's entries are the PR's exactly
+  while the round is kept, by that round's own rule (its commit still in
+  staging's history): a round rolled back, at its verdict or later for
+  harm elsewhere — a reset to a commit takes every round that started
+  there or after — takes its entries with its commit, with nothing to add
+  or remove. One recorder and one reader serve every such round, whatever
+  loop makes it. They are routed by the same types as the register's,
+  listed under the round (and a re-drive group's members):
   `unverified_external` with its `resource` under "Needs human
   verification", a simulated interleaving under its concurrency group,
   and `test_missing` / `test_weak` under "Reported test gaps the run could
-  not measure" — no coverage measurement follows a delivery re-drive, so
-  the run measured none of them. Measured (#1408): the one kept re-drive
+  not measure" — no coverage measurement follows a round on staging, so
+  the run measured none of them. Measured (#1412): an acceptance repair
+  round's conformer result was discarded whole, and a final-conformer
+  round's `exercised: false` naming the resource it needs reached only a
+  warning; a recorded kept final round named "a real browser session
+  against a live Post/Redirect/Get form", and the PR asked for no check.
+  Measured (#1408): the one kept re-drive
   round of a run fixed a defect through a dependency's private method,
   and its implementer disclosed `unverified_external` naming the real
   connection it needs; nothing read it, and the PR asked for no check —

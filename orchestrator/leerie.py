@@ -10229,7 +10229,7 @@ def _pr_open_risks(state: dict, in_pr: Callable[[str], bool]
                    ) -> list[tuple[str, str | None, dict]]:
     """`(who, repo, entry)` for every unaddressed risk with a detail of
     work the PR contains: each `risk_register` entry of a subtask in the
-    PR, then each kept delivery re-drive group's (`_kept_group_risks`).
+    PR, then each kept round's on staging (`_kept_round_risks`).
     `repo` is the repository its paths are relative to."""
     out: list[tuple[str, str | None, dict]] = []
     register = state.get("risk_register")
@@ -10240,24 +10240,38 @@ def _pr_open_risks(state: dict, in_pr: Callable[[str], bool]
         out += [(sid, _planned_repo(state, sid), e) for e in entries
                 if isinstance(e, dict) and e.get("addressed") is not True
                 and _pr_entry(e.get("detail"))]
-    return out + _kept_group_risks(state)
+    return out + _kept_round_risks(state)
 
 
-def _kept_group_risks(state: dict) -> list[tuple[str, str | None, dict]]:
-    """`(who, repo, entry)` for every entry with a detail on a delivery
-    re-drive group still in staging's history (`_redrive_kept_groups`,
-    every repository's record), `who` its members and round: a group
-    rolled back took its entries with its commit (DESIGN §9 *Every call of
-    a committing worker hands its risks to what it committed*)."""
+def _kept_round_risks(state: dict) -> list[tuple[str, str | None, dict]]:
+    """`(who, repo, entry)` for every entry with a detail on a round still
+    in staging's history, each kind by its own rule, of every repository's
+    record: a delivery re-drive group (`_redrive_kept_groups`), an
+    acceptance repair round (`_acceptance_kept_rounds`), a final-conformer
+    round (`conformance._final.rounds`). A round rolled back took its
+    entries with its commit (DESIGN §9 *Every call of a committing worker
+    hands its risks to what it committed*)."""
     out: list[tuple[str, str | None, dict]] = []
     for alias, holder in _repo_holders(state):
         rd = holder.get("delivery_redrive")
-        for r, g, ge in (_redrive_kept_groups(rd)
-                         if isinstance(rd, dict) else ()):
-            who = (", ".join(str(m) for m in ge.get("members") or [])
-                   + f" (delivery re-drive r{r}g{g})")
-            out += [(who, alias, e) for e in ge.get("risks") or []
-                    if isinstance(e, dict) and _pr_entry(e.get("detail"))]
+        acc = holder.get("acceptance")
+        gate = acc.get("gate") if isinstance(acc, dict) else None
+        final = (holder.get("conformance") or {}).get("_final")
+        rounds = [
+            *((", ".join(str(m) for m in ge.get("members") or [])
+               + f" (delivery re-drive r{r}g{g})", ge)
+              for r, g, ge in (_redrive_kept_groups(rd)
+                               if isinstance(rd, dict) else ())),
+            *((f"acceptance repair round {e.get('round')}", e)
+              for e in (_acceptance_kept_rounds(gate)
+                        if isinstance(gate, dict) else ())),
+            *((f"final conformer round {e.get('round')}", e)
+              for e in ((final.get("rounds") or [])
+                        if isinstance(final, dict) else ())
+              if isinstance(e, dict))]
+        out += [(who, alias, e) for who, rec in rounds
+                for e in rec.get("risks") or []
+                if isinstance(e, dict) and _pr_entry(e.get("detail"))]
     return out
 
 
@@ -10446,7 +10460,7 @@ def _unmeasured_gap_lines(state: dict, in_pr: Callable[[str], bool]
     no runner — each with why, of a subtask whose work the PR contains
     (DESIGN §9 *Changed lines no test executes are re-driven*): never a
     coverage round, and never dropped silently; then each such entry of a
-    kept delivery re-drive group (`_kept_group_risks`)."""
+    kept round on staging (`_kept_round_risks`)."""
     recs = state.get("coverage_redrive") if isinstance(state, dict) else None
     out: list[str] = []
     for sid, rec in sorted(recs.items() if isinstance(recs, dict) else []):
@@ -10461,14 +10475,14 @@ def _unmeasured_gap_lines(state: dict, in_pr: Callable[[str], bool]
                                        _planned_repo(state, sid))
                            + (f" — {_pr_entry(g.get('how'))}"
                               if _pr_entry(g.get("how")) else ""))
-    # A kept re-drive group's test gaps: no coverage measurement follows a
-    # delivery re-drive (DESIGN §9 *Every call of a committing worker hands
-    # its risks to what it committed*).
+    # A kept round's test gaps: no coverage measurement follows a round on
+    # staging (DESIGN §9 *Every call of a committing worker hands its risks
+    # to what it committed*).
     out += [f"- [ ] **{who}**: [{e['gap']}] {_pr_entry(e.get('detail'))}"
             + _pr_paths(e.get("where_paths"), repo)
-            + " — disclosed by a delivery re-drive round, which no coverage "
+            + " — disclosed by a round on staging, which no coverage "
             "measurement follows"
-            for who, repo, e in _kept_group_risks(state)
+            for who, repo, e in _kept_round_risks(state)
             if e.get("gap") in ("test_missing", "test_weak")]
     return out
 
@@ -23061,23 +23075,26 @@ def _verify_risk_paths(entries: list[dict], worktree: str | Path
     return entries
 
 
-def _add_group_risks(ge: dict, res: dict | None, tree: str | Path) -> None:
+def _add_round_risks(rec: dict, res: dict | None, tree: str | Path,
+                     source: str) -> None:
     """Put one call's typed risks (`_typed_risks`, both tiers, paths
-    verified in `tree`) on a delivery re-drive group's record
-    `ge["risks"]`, each entry once: the group's calls commit to staging,
-    and its entries are the PR's while the group is kept
-    (`_kept_group_risks`; DESIGN §9 *Every call of a committing worker
-    hands its risks to what it committed*). A call reporting
-    `production_evidence` again replaces the group's earlier `evidence`
-    entry (`_kept_prior_risks`)."""
-    have = _kept_prior_risks(ge.get("risks"), res, None)
-    for e in _verify_risk_paths(_typed_risks(res, "implementer"), tree):
+    verified in `tree`) on the record `rec["risks"]` of the round on
+    staging that made it — a delivery re-drive group, an acceptance repair
+    round, a final-conformer round — each entry once: its entries are the
+    PR's while the round is kept (`_kept_round_risks`; DESIGN §9 *Every
+    call of a committing worker hands its risks to what it committed*). A
+    call of `source` reporting `production_evidence` again replaces the
+    round's earlier `evidence` entry of that source (`_kept_prior_risks`)."""
+    have = _kept_prior_risks(rec.get("risks"),
+                             *((res, None) if source == "implementer"
+                               else (None, res)))
+    for e in _verify_risk_paths(_typed_risks(res, source), tree):
         if e not in have:
             have.append(e)
     if have:
-        ge["risks"] = have
+        rec["risks"] = have
     else:
-        ge.pop("risks", None)
+        rec.pop("risks", None)
 
 
 def _fold_risks(res: dict, items: list[dict]) -> None:
@@ -60568,15 +60585,24 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
         # dirty after the re-asks, the round is rolled back to its start —
         # its commits and its untracked files, ignored ones kept — and
         # recorded; its repair records then describe nothing on the branch.
+        def newer_report(r: dict | None) -> None:
+            # A re-ask's `production_evidence` is the round's newer report
+            # on its exercise, the one the register reads (DESIGN §9 *Every
+            # call of a committing worker hands its risks to what it
+            # committed*).
+            ev = (r or {}).get("production_evidence")
+            if last_res is not None and isinstance(ev, dict):
+                last_res["production_evidence"] = ev
+
         unclean = await _clean_tree_gate(
             worktree, caps=caps, label=f"{sid} conformer round {c_round}",
-            reask=_clean_tree_reasker(
+            reask=_keeping_risks(_clean_tree_reasker(
                 st, caps, log_sid=f"{sid}-conformer", cwd=worktree,
                 schema_key="conformer",
                 system_prompt=_load_prompt("conformer"),
                 model=models.get("conformer", MODEL_DEFAULT),
                 effort=efforts.get("conformer"),
-                max_turns=60),
+                max_turns=60), newer_report),
             branch=sub_branch, base=before_sha)
         if unclean:
             why = _unclean_reason("the conformer", unclean)
@@ -87354,11 +87380,15 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             fixes nothing is speculative, and worse is counted in cases).
             The decision is on disk before the reset."""
             nonlocal final, final_sha
-            asked = ((gate.get("round_pre") or {}).get("worker")
-                     or {}).get("merge_check_reasks")
-            if asked and (gate.get("round_pre") or {}).get(
-                    "round") == entry.get("round"):
-                entry["merge_check_reasks"] = list(asked)
+            # What the round's worker record holds of its calls: its
+            # merge-check re-asks and its typed risks (DESIGN §9 *Every call
+            # of a committing worker hands its risks to what it committed*).
+            if (gate.get("round_pre") or {}).get("round") == entry.get(
+                    "round"):
+                worker = gate["round_pre"].get("worker") or {}
+                for k in ("merge_check_reasks", "risks"):
+                    if worker.get(k):
+                        entry[k] = list(worker[k])
             pre = entry.get("pre_sha") or ""
             moved = bool(entry.get("results")) and entry.get("sha") != pre
 
@@ -87493,7 +87523,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             return True
 
         async def _round_worker(rnd: int, round_pre: str | None,
-                                prev: list[dict], prev_sha: str
+                                prev: list[dict], prev_sha: str, rec: dict
                                 ) -> tuple[bool, str | None, dict,
                                            list[dict], dict | None]:
             """Round `rnd`'s worker, then I1 on its tree, then its near
@@ -87507,7 +87537,10 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             (the round is then recorded rolled back by `_round_unclean`),
             else `(False, error, mc, reasks, near)` — `error` the worker's
             failure, None when it returned; `mc` the gate's last
-            measurement; `near` `_near_before_gate`'s record."""
+            measurement; `near` `_near_before_gate`'s record. The typed
+            risks of the worker's call and of every re-ask go on `rec`
+            (`_add_round_risks`; DESIGN §9 *Every call of a committing
+            worker hands its risks to what it committed*)."""
             up = [
                 "Run the acceptance repair pass on the merged run branch.",
                 f"LEERIE_DIR is {leerie_dir} (absolute).",
@@ -87531,7 +87564,7 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                 # Every round already committed has had its rollback check —
                 # each round's runs before the next round counts its worker.
                 st.bump_workers(caps)
-                await claude_p(
+                _add_round_risks(rec, await claude_p(
                     user_prompt="\n".join(up),
                     system_prompt=_load_prompt("conformer"),
                     schema_key="conformer", cwd=str(staging),
@@ -87539,19 +87572,20 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
                     autonomous=True, caps=caps, st=st,
                     model=models.get("conformer", MODEL_DEFAULT),
                     effort=EFFORT_ACCEPTANCE_REPAIR,
-                    sid=f"acceptance-repair-r{rnd}")
+                    sid=f"acceptance-repair-r{rnd}"), staging, "conformer")
             except Exception as e:
                 # Any failure, not only WorkerError/timeout: `claude_p` lets
                 # an OSError spawning the worker (EAGAIN) through unchanged,
                 # and after an earlier round's commit that must not skip the
                 # rollback check.
                 error = _brief_worker_exc(e)
-            reask = _clean_tree_reasker(
+            reask = _keeping_risks(_clean_tree_reasker(
                 st, caps, log_sid=f"acceptance-repair-r{rnd}",
                 cwd=str(staging), schema_key="conformer",
                 system_prompt=_load_prompt("conformer"),
                 model=models.get("conformer", MODEL_DEFAULT),
-                effort=EFFORT_ACCEPTANCE_REPAIR, max_turns=120)
+                effort=EFFORT_ACCEPTANCE_REPAIR, max_turns=120),
+                lambda r: _add_round_risks(rec, r, staging, "conformer"))
             if await _round_unclean(rnd, round_pre, prev, prev_sha, reask):
                 return True, None, {}, [], None
             near = await _near_before_gate(
@@ -87610,12 +87644,13 @@ async def _run_acceptance_gate_inner(leerie_dir: Path, st: "State",
             if done is not None:
                 error = done.get("error")
             else:
+                rec: dict = {}
                 unclean, error, mc, asked, near = await _round_worker(
-                    rnd, round_pre, prev, prev_sha)
+                    rnd, round_pre, prev, prev_sha, rec)
                 if unclean:
                     break
                 head = await _branch_head_sha(str(staging))
-                flight["worker"] = {"sha": head, "error": error}
+                flight["worker"] = {"sha": head, "error": error, **rec}
                 if asked:
                     flight["worker"]["merge_check_reasks"] = asked
                 if near and near["post_sha"] == head:
@@ -101564,7 +101599,7 @@ async def _redrive_run_test_change(leerie_dir: Path, st: "State", caps: dict,
         max_turns=120,
         session_kw=_redrive_session(members, label=f"{label}-run-test",
                                     bin_dir=None, db=False)),
-        lambda r: _add_group_risks(ge, r, staging))
+        lambda r: _add_round_risks(ge, r, staging, "implementer"))
     unclean = await _clean_tree_gate(
         staging, caps=caps, label=f"{label} run-test follow-up",
         reask=reask, branch=_compute_run_branch(st.run_id), base=pre_sha)
@@ -111679,7 +111714,7 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
     redone*): its session gets the prompt and `note`,
     then `continue_note`. `sid` names the call (default `label`); its
     database stays keyed by `label`. Its typed risks go on the group's
-    record `ge` (`_add_group_risks`)."""
+    record `ge` (`_add_round_risks`)."""
     if db and not await _ensure_worktree_deps(
             str(staging), st, caps,
             log_path=_logs_dir(st.run_dir) / _REDRIVE_LOG,
@@ -111709,7 +111744,7 @@ async def _redrive_drive(leerie_dir: Path, st: "State", caps: dict,
             effort=effort, sid=sid or label, notes_id=s.notes_id, db=s.db,
             db_key=s.db_key, measured=s.measured, env_extra=s.env_extra,
             selfcheck_dir=s.selfcheck_dir)
-        _add_group_risks(ge, res, staging)
+        _add_round_risks(ge, res, staging, "implementer")
         out = {"status": res.get("status"),
                "summary": str(res.get("summary") or "")[:500]}
         if isinstance(res.get("probe_objections"), list):
@@ -115179,7 +115214,7 @@ def _redrive_group_reasker(st: "State", caps: dict, staging: Path, ge: dict,
                            ) -> Callable[..., Awaitable[dict | None]]:
     """The re-ask of a re-drive group's worker, whoever asks: its newest
     session (`drive["sids"]`), with what its first call was given; its
-    typed risks go on the group's record (`_add_group_risks`)."""
+    typed risks go on the group's record (`_add_round_risks`)."""
     label = drive["label"]
     return _redrive_answering_reasker(_keeping_risks(_clean_tree_reasker(
         st, caps, log_sid=drive["sids"][0], cwd=str(staging),
@@ -115187,7 +115222,8 @@ def _redrive_group_reasker(st: "State", caps: dict, staging: Path, ge: dict,
         model=drive["model"], effort=drive["effort"], max_turns=120,
         session_kw=_redrive_session(list(drive["members"]), label=label,
                                     bin_dir=bin_dir, db=bool(drive["db"])),
-        sids=drive["sids"]), lambda r: _add_group_risks(ge, r, staging)),
+        sids=drive["sids"]),
+        lambda r: _add_round_risks(ge, r, staging, "implementer")),
         ge, drive["live"])
 
 
@@ -117669,6 +117705,10 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     clobber_base_sha = await _merge_base_sha(
         str(staging), working_branch, staging_before_sha)
     clobbered_files: list[str] = list(cv.get("clobbered_files") or [])
+    # The pass's rounds whose commits stand, `{round, pre_sha, risks}`: the
+    # typed risks of each kept round's calls are the PR's (DESIGN §9 *Every
+    # call of a committing worker hands its risks to what it committed*).
+    kept_rounds: list[dict] = list(cv.get("kept_rounds") or [])
 
     # The final pass's first measurement of the integrated tree runs the
     # CANONICAL commands, never a delta proxy (DESIGN §6). Its whole purpose
@@ -117761,8 +117801,18 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     async def _end_round(c_round: int, stop: bool) -> None:
         """The round ends: its ledger round settles, and what it hands the
         next round (or the pass's end, `stop`) is the pass record's, in one
-        save, with the round's own record dropped."""
+        save, with the round's own record dropped. A round whose worker ran
+        is kept with its risks, unless it was rolled back: a reset to a
+        commit takes every round that started there or after."""
         await _settle_round()
+        rb = flight.get("rollback")
+        if rb:
+            kept_rounds[:] = list(itertools.takewhile(
+                lambda k: k["pre_sha"] != rb["rev"], kept_rounds))
+        elif "worker" in flight:
+            kept_rounds.append({"round": c_round, "pre_sha": flight["sha"],
+                                "risks": flight["worker"].get("risks")
+                                or []})
         pass_rec["carry"] = json.loads(json.dumps({
             "warnings": warnings, "last_res": last_res,
             "settled_res": settled_res, "blt_feedback": blt_feedback,
@@ -117774,7 +117824,8 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             "clobbered_files": clobbered_files,
             "skipped_round": skipped_round,
             "clean_red": clean_baseline is not baseline,
-            "c_round": c_round, "stop": stop}))
+            "c_round": c_round, "stop": stop,
+            "kept_rounds": kept_rounds}))
         pass_rec["next"] = c_round + 1
         pass_rec.pop("round", None)
         st.save()
@@ -117893,6 +117944,9 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                              if fid.startswith("pr-")},
                 tree_sha=pre_tree, ci_unmet=ci_unmet, base_form=base_form)
             res = crashed = None
+            # The typed risks of the round's calls (DESIGN §9 *Every call of
+            # a committing worker hands its risks to what it committed*).
+            rec: dict = {}
             try:
                 st.bump_workers(caps)
                 res = await claude_p(
@@ -117904,6 +117958,7 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
                     model=models["conformer"],
                     effort=efforts["conformer"],
                     sid=f"final-conformer-r{c_round}")
+                _add_round_risks(rec, res, staging, "conformer")
             except WorkerError as e:
                 crashed = f"WorkerError: {e}"
             except subprocess.TimeoutExpired:
@@ -117918,15 +117973,16 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
             # recorded, which makes the run unconverged.
             unclean = await _clean_tree_gate(
                 staging, caps=caps, label=f"final conformer {label}",
-                reask=_clean_tree_reasker(
+                reask=_keeping_risks(_clean_tree_reasker(
                     st, caps, log_sid=f"final-conformer-r{c_round}",
                     cwd=str(staging), schema_key="conformer",
                     system_prompt=sys_prompt,
                     model=models.get("conformer", MODEL_DEFAULT),
                     effort=efforts.get("conformer"), max_turns=60),
+                    lambda r: _add_round_risks(rec, r, staging, "conformer")),
                 branch=_compute_run_branch(st.run_id), base=before_sha)
             return {"sha": await _branch_head_sha(str(staging)), "res": res,
-                    "error": crashed, "unclean": unclean or []}
+                    "error": crashed, "unclean": unclean or [], **rec}
         def rollback_rec(rev: str, reason: str, cause: str, where: str,
                          said: list[str]) -> dict:
             # The decision is on disk before the reset: a resume takes the
@@ -118315,6 +118371,9 @@ async def _run_final_conformance(leerie_dir: Path, st: State, caps: dict,
     if final_defects:
         final_rec["residual_defects"] = [
             _residual_defect_row(d) for d in final_defects]
+    if any(k["risks"] for k in kept_rounds):
+        final_rec["rounds"] = [{"round": k["round"], "risks": k["risks"]}
+                               for k in kept_rounds if k["risks"]]
     conf.pop("_final_pass", None)
     conf["_final"] = final_rec
     st.save()
