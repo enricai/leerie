@@ -41,7 +41,14 @@ def _pair(**over) -> dict:
     return {"kept": 0, "same_entry_point": True, "opposite_outcomes": True,
             "separating_property": PROPERTY, "line_stated": False,
             "line_exact": False, "task_quote": "", "new_quote": NEW_QUOTE,
-            "kept_quote": KEPT_QUOTE, **over}
+            "kept_quote": KEPT_QUOTE,
+            # Both inputs on one side: the probes conflict on any line
+            # (DESIGN §8 point 8).
+            "new_input_has_property": True, "kept_input_has_property": True,
+            "new_input_quote": NEW_QUOTE, "kept_input_quote": KEPT_QUOTE,
+            # What code agrees from those two (`_probe_tradeoff_agree`),
+            # for tests deciding a pair directly.
+            "same_side": True, **over}
 
 
 def _watched_run(leerie, tmp_path, monkeypatch, *, watched: bool = True):
@@ -251,7 +258,9 @@ class TestTheJudgesRegistration:
             "kept", "same_entry_point", "opposite_outcomes",
             "separating_property", "line_stated", "line_side",
             "line_exact", "task_quote", "new_quote", "kept_quote",
-            "same_line_as"}
+            "same_line_as", "new_input_has_property",
+            "kept_input_has_property", "new_input_quote",
+            "kept_input_quote"}
 
 
 KEPT2_CASE = "test_add_keeps_zero"
@@ -279,7 +288,8 @@ def test_a_new_probe_is_compared_with_every_kept_probe_of_an_item(
         head, "r2g0") == [3]
     calls = _stub(leerie, monkeypatch, st, {"pairs": [
         _pair(kept=0, same_entry_point=False),
-        _pair(kept=1, kept_quote=KEPT2_QUOTE)], "explanation": "x"})
+        _pair(kept=1, kept_quote=KEPT2_QUOTE,
+              kept_input_quote=KEPT2_QUOTE)], "explanation": "x"})
     _gate, _row0, smp = _detect(leerie, st, caps)
     call = _one_verdicts_draws(leerie, calls)
     prompt = call["user_prompt"]

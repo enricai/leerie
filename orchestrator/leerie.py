@@ -6674,6 +6674,9 @@ SCHEMAS: dict[str, dict] = {
                     "additionalProperties": False,
                     "required": ["kept", "same_entry_point",
                                  "opposite_outcomes", "separating_property",
+                                 "new_input_has_property",
+                                 "kept_input_has_property",
+                                 "new_input_quote", "kept_input_quote",
                                  "line_stated", "line_side", "line_exact",
                                  "task_quote", "new_quote", "kept_quote",
                                  "same_line_as"],
@@ -6682,6 +6685,15 @@ SCHEMAS: dict[str, dict] = {
                         "same_entry_point": {"type": "boolean"},
                         "opposite_outcomes": {"type": "boolean"},
                         "separating_property": {"type": "string"},
+                        # Which side of the separating property each probe's
+                        # own input lies on, each with the line of its probe's
+                        # file that sets the input: on an exact line, two
+                        # probes conflict only on one side (DESIGN §8 point
+                        # 8, #1424).
+                        "new_input_has_property": {"type": "boolean"},
+                        "kept_input_has_property": {"type": "boolean"},
+                        "new_input_quote": {"type": "string"},
+                        "kept_input_quote": {"type": "string"},
                         "line_stated": {"type": "boolean"},
                         # Which probe's outcome a stated line's words state
                         # (DESIGN §8 *A confirmed probe's reading is the
@@ -96351,9 +96363,11 @@ def _probe_tradeoff_line_settled(st: "State",
     linked to it through verified `same_line_as` answers, transitively, are
     one line. It is settled by a reading on it decided `yes` (the task
     requires what the new probe asserts: side `new`), else by the first
-    recorded verified pair on it whose line is stated and exact with a
-    `line_side` of `new` or `kept` (DESIGN §8 *A line is settled once per
-    item and kept probe, not once per probe file*)."""
+    recorded verified pair on it whose probes conflict
+    (`_probe_tradeoff_opposed`: a pair that does not states no side, DESIGN
+    §8 point 8) and whose line is stated and exact with a `line_side` of
+    `new` or `kept` (DESIGN §8 *A line is settled once per item and kept
+    probe, not once per probe file*)."""
     pairs = {p_["id"]: p_ for v in st.data.get("probe_tradeoffs") or []
              if isinstance(v, dict)
              for p_ in v.get("pairs") or []
@@ -96376,6 +96390,7 @@ def _probe_tradeoff_line_settled(st: "State",
             return node, "new"
     for pid, p_ in pairs.items():
         if (pid in line and not p_.get("failures")
+                and _probe_tradeoff_opposed(p_)
                 and p_.get("line_stated") is True
                 and p_.get("line_exact") is True
                 and p_.get("line_side") in ("new", "kept")):
@@ -96405,9 +96420,8 @@ def _probe_tradeoff_apply_line(st: "State", pair: dict) -> bool:
         return False
     pair.setdefault("drawn_status", pair.get("status"))
     pair["status"] = status
-    pair["withdraws_kept"] = (status == "holds"
-                              and pair.get("same_entry_point") is True
-                              and pair.get("opposite_outcomes") is True)
+    pair["withdraws_kept"] = status == "holds" and _probe_tradeoff_opposed(
+        {**pair, "line_exact": True})
     return True
 
 
@@ -96425,7 +96439,9 @@ def _probe_tradeoff_check(pair: dict, new_src: str, kept_src: str,
                           listed: Sequence[str] = ()) -> list[str]:
     """Code's check of one `probe_tradeoff_judge` pair; no failures is
     verified. `new_quote` and `kept_quote`, whitespace collapsed, are inside
-    the new and the kept probe's source; with `line_stated`, `task_quote` is
+    the new and the kept probe's source, and so, with `opposite_outcomes`,
+    are `new_input_quote` and `kept_input_quote` (DESIGN §8 point 8); with
+    `line_stated`, `task_quote` is
     inside one of `texts` (the task, every item's sentence and parts); a
     non-empty `same_line_as` is one of the ids the judge was shown for that
     kept probe (`listed`)."""
@@ -96434,7 +96450,11 @@ def _probe_tradeoff_check(pair: dict, new_src: str, kept_src: str,
     if same and same not in listed:
         fails.append(f"same_line_as {json.dumps(same)[:160]} was not "
                      "listed for this kept probe")
-    for field, src in (("new_quote", new_src), ("kept_quote", kept_src)):
+    quoted = [("new_quote", new_src), ("kept_quote", kept_src)]
+    if pair.get("opposite_outcomes") is True:
+        quoted += [("new_input_quote", new_src),
+                   ("kept_input_quote", kept_src)]
+    for field, src in quoted:
         q = _ws_norm(str(pair.get(field) or ""))
         if not q:
             fails.append(f"no {field}")
@@ -96449,18 +96469,29 @@ def _probe_tradeoff_check(pair: dict, new_src: str, kept_src: str,
     return fails
 
 
+def _probe_tradeoff_opposed(pair: dict) -> bool:
+    """Whether a pair's two probes conflict: the same entry point,
+    opposite outcomes and, on a line code decides exactly, both inputs on
+    one side of it (`same_side`) — inputs on its two sides are both passed
+    by the code that decides it. On a line that is estimated the sides are
+    estimates too, and decide nothing (DESIGN §8 point 8, #1424)."""
+    return (pair.get("same_entry_point") is True
+            and pair.get("opposite_outcomes") is True
+            and (pair.get("line_exact") is not True
+                 or pair.get("same_side") is True))
+
+
 def _probe_tradeoff_status(pair: dict, failures: list[str]) -> str:
-    """`unsettled` with failures. A verified pair whose probes drive the
-    same entry point to opposite outcomes is decided by the line between
-    them: stated by the task, decidable exactly, and its words stating the
-    new probe's outcome (`line_side` `new`) `holds`; the same with the kept
-    probe's (`kept`) `yields`; anything else `pulls` (DESIGN §8 *A
-    confirmed probe's reading is the task's to settle*, points 4 and 5).
-    Any other verified pair `holds`."""
+    """`unsettled` with failures. A verified pair whose probes conflict
+    (`_probe_tradeoff_opposed`) is decided by the line between them: stated
+    by the task, decidable exactly, and its words stating the new probe's
+    outcome (`line_side` `new`) `holds`; the same with the kept probe's
+    (`kept`) `yields`; anything else `pulls` (DESIGN §8 *A confirmed
+    probe's reading is the task's to settle*, points 4, 5 and 8). Any other
+    verified pair `holds`."""
     if failures:
         return "unsettled"
-    if not (pair.get("same_entry_point") is True
-            and pair.get("opposite_outcomes") is True):
+    if not _probe_tradeoff_opposed(pair):
         return "holds"
     if pair.get("line_stated") is True and pair.get("line_exact") is True:
         side = pair.get("line_side")
@@ -96472,8 +96503,17 @@ def _probe_tradeoff_status(pair: dict, failures: list[str]) -> str:
 
 
 _PROBE_TRADEOFF_FACTS = ("same_entry_point", "opposite_outcomes",
-                         "line_stated", "line_exact", "line_side",
-                         "same_line_as")
+                         "same_side", "line_stated", "line_exact",
+                         "line_side", "same_line_as")
+
+
+def _probe_tradeoff_same_side(pair: dict) -> bool:
+    """Whether a draw puts both probes' inputs on one side of the separating
+    property it found for opposite outcomes (DESIGN §8 point 8)."""
+    new, kept = (pair.get("new_input_has_property"),
+                 pair.get("kept_input_has_property"))
+    return (pair.get("opposite_outcomes") is True and isinstance(new, bool)
+            and new is kept)
 
 
 def _probe_tradeoff_agree(draws: Sequence[dict | None],
@@ -96485,7 +96525,9 @@ def _probe_tradeoff_agree(draws: Sequence[dict | None],
     Fewer than `threshold` verified draws: the first draw's failures (or a
     no-majority failure). Else every fact code decides on is the one at
     least `threshold` verified draws give: `same_entry_point`;
-    `opposite_outcomes` as both it and `same_entry_point`; the line's
+    `opposite_outcomes` as both it and `same_entry_point`; `same_side`
+    (`_probe_tradeoff_same_side`) as both it and `same_entry_point`; the
+    line's
     (`line_stated`, `line_exact`, `line_side`) together, else not stated,
     not exact, `neither`; `same_line_as`, else `""`. The text fields come
     from the first verified draw whose facts are the agreed ones, else the
@@ -96498,7 +96540,8 @@ def _probe_tradeoff_agree(draws: Sequence[dict | None],
         if d is None:
             record.append(None)
             continue
-        p_, fails = d["pair"], d["failures"]
+        fails = d["failures"]
+        p_ = {**d["pair"], "same_side": _probe_tradeoff_same_side(d["pair"])}
         record.append({**{f: p_.get(f) for f in _PROBE_TRADEOFF_FACTS},
                        "failures": fails,
                        "status": _probe_tradeoff_status(p_, fails)})
@@ -96515,13 +96558,15 @@ def _probe_tradeoff_agree(draws: Sequence[dict | None],
         return {"same_entry_point": same,
                 "opposite_outcomes": same
                 and p_.get("opposite_outcomes") is True,
+                "same_side": same and p_["same_side"],
                 "line": (p_.get("line_stated") is True,
                          p_.get("line_exact") is True,
                          str(p_.get("line_side") or "")),
                 "same_line_as": str(p_.get("same_line_as") or "")}
     votes = [facts(p_) for p_ in verified]
     nothing = {"same_entry_point": False, "opposite_outcomes": False,
-               "line": (False, False, "neither"), "same_line_as": ""}
+               "same_side": False, "line": (False, False, "neither"),
+               "same_line_as": ""}
     agreed: dict = {}
     for f, none in nothing.items():
         value, n = Counter(v[f] for v in votes).most_common(1)[0]
@@ -96533,13 +96578,14 @@ def _probe_tradeoff_agree(draws: Sequence[dict | None],
                       if v["line"] == agreed["line"]), verified[0]))
     pair = {"same_entry_point": agreed["same_entry_point"],
             "opposite_outcomes": agreed["opposite_outcomes"],
+            "same_side": agreed["same_side"],
             "line_stated": agreed["line"][0],
             "line_exact": agreed["line"][1],
             "line_side": agreed["line"][2],
             "same_line_as": agreed["same_line_as"],
             **{f: text.get(f) for f in (
                 "separating_property", "task_quote", "new_quote",
-                "kept_quote")}}
+                "kept_quote", "new_input_quote", "kept_input_quote")}}
     return pair, [], record
 
 
@@ -96678,18 +96724,18 @@ async def _probe_tradeoff_verdict(st: "State", caps: dict, models: dict,
             "assertion_quote": x["assertion_quote"][:cut],
             "probe_test_file": x["file"], "probe_dir": x["dir"],
             **{f: p_.get(f) for f in ("same_entry_point",
-                                      "opposite_outcomes", "line_stated",
-                                      "line_exact", "line_side")},
+                                      "opposite_outcomes", "same_side",
+                                      "line_stated", "line_exact",
+                                      "line_side")},
             **{f: _ws_norm(str(p_.get(f) or ""))[:cut] for f in (
                 "separating_property", "task_quote", "new_quote",
-                "kept_quote")},
+                "kept_quote", "new_input_quote", "kept_input_quote")},
             "same_line_as": str(p_.get("same_line_as") or "")[:cut],
             "failures": fails, "status": status,
             # The kept probe expects the opposite of a line the task's
-            # words decide for the new one (DESIGN §8 point 5, #910).
+            # words decide for the new one (DESIGN §8 points 5 and 8).
             "withdraws_kept": (status == "holds"
-                               and p_.get("same_entry_point") is True
-                               and p_.get("opposite_outcomes") is True),
+                               and _probe_tradeoff_opposed(p_)),
             "draws": record}
         _probe_tradeoff_apply_line(st, pair)
         pairs.append(pair)

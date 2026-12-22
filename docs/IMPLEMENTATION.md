@@ -4508,7 +4508,7 @@ which are specified in their own sections.)
 | `observability_judge` | `prompts/observability_judge.md` | sonnet | 0, or `OBSERVABILITY_SAMPLES` (3) concurrent samples per final delivery detection on a commit it has not typed (phase 5, `_run_delivery_detection` → `_observability_verdicts`, before the falsifier), and per no-work falsifier on a HEAD it has not typed (`_falsify_no_work` → `_observability_verdicts`, before its samples; cached in `delivery_gate.observability`, reused only on its `sha`); a failed sample is `None`, a vote for observable | `{items[{item_index, parts[{part_index, observable: reading\|test_command\|neither (OBSERVABLE_KINDS), needs: ""\|rendering_engine\|physical_device\|external_service (OBSERVABILITY_NEEDS), reason, cites[{path, line_start, line_end, quote}]}]}]}` — read-only (`TREE_READER_TOOLS`, `OBSERVABILITY_MAX_TURNS` = 12) in staging; user prompt `_observability_user_prompt(task, _observability_payload(normalized, indices), resolve_blt(repo_root)["test"])` over the falsifier's indices |
 | `contradiction_judge` | `prompts/contradiction_judge.md` | opus (effort high) | 0, or per pinned case a delivery re-drive group's commit broke while making shown probes pass (`_redrive_pinned_breaks`, at most `_REDRIVE_CONTEST_TESTS_MAX` cases — `_redrive_break_judged`; a group that broke more calls none, its cases unadjudicated: DESIGN §8 *A pinned case no verdict reads is no evidence either way*), one per passing item until one is `exclusive`, stopping at the first case none settles unless every case judged so far has a `both_can_hold` verdict (then the next case is judged too, so a later case some verdict settles task-required is left out of `_redrive_keep_both_schedule`'s cases to keep); a case of a test the run wrote is read at the group's start (`form: run`) and judged, after its probes, against each shown held-out set case the commit made pass too (`_redrive_set_sides`, none when there are more than `_REDRIVE_CONTEST_TESTS_MAX`; DESIGN §8 *A held-out set case the run's test contradicts is judged the same way*), the set file in the payload's `independent/`; a verdict is reused for the same case, form and probe — for a set side, the same set case (`delivery_redrive.contradiction_verdicts`, `key`), and recorded for each item that hands that probe (`reused_from`, no call), and a case whose facts cannot be read makes no call (phase 5, `_run_delivery_redrive` → `_redrive_task_required` → `_contradiction_verdict`) | `{same_entry_point, same_input_by_meaning, same_observable, mutually_exclusive, needs_new_distinction, evidence[{test: pinned\|independent\|code, quote}], explanation}` — read-only (`CONTRADICTION_JUDGE_TOOLS` = `Read,Grep,Glob`, `CONTRADICTION_JUDGE_MAX_TURNS` = 60, not autonomous) in its payload directory `<run_dir>/contradiction/<key>/`: the pinned file at the run's base, the probe, the production modules either reaches; user prompt `_contradiction_user_prompt` |
 | `task_contradiction_judge` | `prompts/task_contradiction_judge.md` (+ `prompts/_task_contradiction_evidence.md` when the case has evidence of rolled-back keep-both rounds; + `prompts/_task_contradiction_defects.md` when it has solution defects whose fix broke it; + `prompts/_task_contradiction_heldout.md` when the pinned file is a held-out control file) | opus (effort high) | 0, or once per broken pinned case per run, and once more per rolled-back keep-both round that adds evidence about it: each `changed` row of a base-form record without a cause, in phase 5's `_check_existing_behaviour` (every call, the final conformance's included) and in `_ratchet_exec(base_form=True)` when `models` is given, whose failure names a line of its base form; and each failing case of a held-out control file on the acceptance gate's integrated tree (`_heldout_control_task_required`, before any repair round); a verdict is reused for the same case, failing line, base, task and evidence (`task_contradiction_verdicts`, `key`) and a failed call is asked again (`_task_required_broken_cases` → `_task_contradiction_verdict`) | `{same_behaviour, mutually_exclusive, task_quote, term, explanation, item_index?}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `TASK_CONTRADICTION_MAX_TURNS` = 6, not autonomous); user prompt `_task_contradiction_prompt` |
-| `probe_tradeoff_judge` | `prompts/probe_tradeoff_judge.md` | sonnet (effort medium) | 0, or `PROBE_TRADEOFF_SAMPLES` (3) concurrent draws per falsifier sample the gates confirmed with a saved probe, each pair decided on a strict majority of them (DESIGN §8 point 7, #1025), before its reading check and whatever its reading (#819), while the ratchet's watched set is not empty, on detection's and the re-drive re-check's `_falsify_items` (never `base_claim`); a verdict is reused for the same task and probes (`probe_tradeoffs`, `key`) and one whose every draw failed is asked again (`_falsify_items` → `_probe_tradeoff_verdict`) | `{pairs[{kept, same_entry_point, opposite_outcomes, separating_property, line_stated, line_side, line_exact, task_quote, new_quote, kept_quote, same_line_as}], explanation}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `PROBE_TRADEOFF_MAX_TURNS` = 6, not autonomous); user prompt `_probe_tradeoff_prompt` |
+| `probe_tradeoff_judge` | `prompts/probe_tradeoff_judge.md` | sonnet (effort medium) | 0, or `PROBE_TRADEOFF_SAMPLES` (3) concurrent draws per falsifier sample the gates confirmed with a saved probe, each pair decided on a strict majority of them (DESIGN §8 point 7, #1025), before its reading check and whatever its reading (#819), while the ratchet's watched set is not empty, on detection's and the re-drive re-check's `_falsify_items` (never `base_claim`); a verdict is reused for the same task and probes (`probe_tradeoffs`, `key`) and one whose every draw failed is asked again (`_falsify_items` → `_probe_tradeoff_verdict`) | `{pairs[{kept, same_entry_point, opposite_outcomes, separating_property, new_input_has_property, kept_input_has_property, new_input_quote, kept_input_quote, line_stated, line_side, line_exact, task_quote, new_quote, kept_quote, same_line_as}], explanation}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `PROBE_TRADEOFF_MAX_TURNS` = 6, not autonomous); user prompt `_probe_tradeoff_prompt` |
 | `probe_objection_judge` | `prompts/probe_objection_judge.md` | sonnet (effort medium) | 0, or `PROBE_OBJECTION_SAMPLES` (3) concurrent draws per delivery re-drive group whose fixer objected (`PROBE_OBJECTION_RULED_KINDS`) to a probe it was handed that still `fail`s on the tree the group leaves, the objection sustained on a strict majority of checked `permitted` answers (DESIGN §8 *A probe is evidence only while its failure shows its deviation*, #1047); a ruling is reused for the same item, probe source and tree (`delivery_redrive.objection_rulings`, `key`) and one whose every draw failed is asked again (`_redrive_rule_objections` → `_probe_objection_ruling`) | `{fails_on: deviation\|permitted, failure_quote, item_quote, explanation}` — payload-only (`PAYLOAD_ONLY_TOOLS` in `_payload_only_cwd`, `PROBE_OBJECTION_MAX_TURNS` = 6, not autonomous); user prompt `_probe_objection_prompt` |
 | `forbidden_command_extractor` | `prompts/forbidden_command_extractor.md` | sonnet | `forbidden_command_samples` (3) per `phase_classify` call, concurrent with the classifier (`_gather_or_cancel`); a crashed sample is no vote and is not redrawn, budget exhaustion propagates | `{forbidden_commands[{command, evidence_quote, scope: any\|whole_suite}]}` — read-only (`TREE_READER_TOOLS`, `FORBID_EXTRACTOR_MAX_TURNS` = 8) from `_judgment_cwd`; user prompt `_forbidden_extractor_prompt(sources, units, repo_root)`: the task and each referenced report verbatim, plus `resolve_blt(repo_root)["test"]`. In `NOTICE_FREE_WORKERS`. DESIGN §9 *A command the task forbids* || `delivery_ratchet` | `prompts/delivery_judge.md` + `prompts/delivery_ratchet.md` | sonnet | per acceptance-repair round or delivery re-drive group that committed and survived its own rules, with a previously met `in_tree` item: 1 per pack (`_d1_judge_packs`), 3 when sample 1 flags an item or an item's `evidence_files` meet the diff (`_ratchet_judge`); ahead of the round's tests when its recorded cost is lower (`_ratchet_read`, DESIGN §8 *The ratchet's read of the met items is one of these checks*), that read being the ratchet's — the same commit is read again only when the tests typed an intermittent regression or the items to judge differ | the delivery judge's verdicts plus `evidence_files[]`; read-only (`TREE_READER_TOOLS`, `min(30 + 6×pack, 90)` turns) in staging |
 | `surrogate_fixer` | `prompts/surrogate_fixer.md` | sonnet | 0 or 1 per acceptance gate (only when a set still fails after the repair rounds and neither M1/M2 nor the set audit fired) | `{summary, files_changed[]}` — acting (`ACT_TOOLS`, 150 turns, autonomous) in a ref-less clone of the own start; never sees a set (its grant names none, `_worker_grants`) |
@@ -15108,32 +15108,43 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   probe verifiably"]`), `unsettled`. Else the agreed pair's
   `same_entry_point` is whether ≥ `threshold` verified draws say it true;
   `opposite_outcomes` whether ≥ `threshold` say both `same_entry_point` and
-  `opposite_outcomes` true; (`line_stated`, `line_exact`, `line_side`) the
+  `opposite_outcomes` true; `same_side` whether ≥ `threshold` say
+  `same_entry_point` and `opposite_outcomes` true with
+  `new_input_has_property` equal to `kept_input_has_property`
+  (`_probe_tradeoff_same_side`; DESIGN §8 point 8, #1424);
+  (`line_stated`, `line_exact`, `line_side`) the
   triple ≥ `threshold` verified draws give, else `false`, `false`,
   `"neither"`; `same_line_as` the id ≥ `threshold` verified draws name, else
   `""`; `separating_property`, `task_quote`, `new_quote`, `kept_quote` the
   first verified draw's whose own facts are the agreed ones, else the
   first whose line is the agreed line, else the first verified draw's.
   The recorded pair keeps `draws[]`, each draw's
-  `{same_entry_point, opposite_outcomes, line_stated, line_exact,
-  line_side, same_line_as, failures, status}` (`null` for a draw with no
+  `{same_entry_point, opposite_outcomes, same_side, line_stated,
+  line_exact, line_side, same_line_as, failures, status}` (`null` for a
+  draw with no
   answer), and the verdict's `explanation` is the first answering draw's.
   `_probe_tradeoff_check(pair, new_src, kept_src, texts)`
   → failures: `new_quote` / `kept_quote` empty or not inside its probe's
-  source (`_ws_norm`); with `line_stated`, `task_quote` empty or inside
-  none of `texts` (the task, each item's sentence and parts).
+  source (`_ws_norm`); with `opposite_outcomes`, `new_input_quote` /
+  `kept_input_quote` empty or not inside its probe's source; with
+  `line_stated`, `task_quote` empty or inside none of `texts` (the task,
+  each item's sentence and parts).
+  `_probe_tradeoff_opposed(pair)` → `same_entry_point` and
+  `opposite_outcomes` true and, when `line_exact` is true, `same_side`
+  true (DESIGN §8 point 8, #1424).
   `_probe_tradeoff_status(pair, failures)` → `unsettled` with failures;
-  else, when `same_entry_point` and `opposite_outcomes` are true: `holds`
+  else, when `_probe_tradeoff_opposed`: `holds`
   when `line_stated`, `line_exact` and `line_side` `new`; `yields` when
   `line_stated`, `line_exact` and `line_side` `kept`; else `pulls`. Any
   other verified pair is `holds`. A pair is `withdraws_kept` when it
-  `holds` with `same_entry_point` and `opposite_outcomes` true (DESIGN §8
+  `holds` and `_probe_tradeoff_opposed` (DESIGN §8
   *A confirmed probe's reading is the task's to settle*, point 5). The
   verdict (`{key, item_index, case_name, assertion_quote,
   probe_test_file, status, model, effort, pairs[{kept, item_index,
   case_name, assertion_quote, probe_test_file, probe_dir,
-  same_entry_point, opposite_outcomes, separating_property, line_stated,
-  line_exact, line_side, task_quote, new_quote, kept_quote, failures,
+  same_entry_point, opposite_outcomes, same_side, separating_property,
+  line_stated, line_exact, line_side, task_quote, new_quote, kept_quote,
+  new_input_quote, kept_input_quote, failures,
   status, withdraws_kept, draws}], explanation?, error?}`, `status`
   `yields` when any pair yields, else `pulls` when any pair pulls, else
   `holds`,
@@ -15161,8 +15172,10 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   of every recorded pair without failures, and this one, in both
   directions, and returns `(id, side)`: a question on the line whose
   `_intent_decision` is `yes` (sorted; side `new`), else the first pair on
-  it in record order with no failures, `line_stated` and `line_exact`
-  true and `line_side` `new` or `kept` (that side); else None.
+  it in record order with no failures, `_probe_tradeoff_opposed`,
+  `line_stated` and `line_exact` true and `line_side` `new` or `kept`
+  (that side; a pair whose probes do not conflict settles no line, DESIGN
+  §8 point 8); else None.
   `_probe_tradeoff_apply_line(st, pair)` (a pair with an `id` and no
   `failures`): when that returns an id other than the pair's own, the pair
   records it as `line_settled_by`, and its status becomes
@@ -23853,8 +23866,10 @@ Required fields, current shape:
   `_task_contradiction_status` decides.
 - **probe_tradeoff_judge** — required: `pairs` (array; each item requires
   `kept` (integer), `same_entry_point`, `opposite_outcomes`, `line_stated`,
-  `line_exact` (booleans), `line_side` (`new` | `kept` | `neither`),
+  `line_exact`, `new_input_has_property`, `kept_input_has_property`
+  (booleans), `line_side` (`new` | `kept` | `neither`),
   `separating_property`, `task_quote`, `new_quote`, `kept_quote`,
+  `new_input_quote`, `kept_input_quote`,
   `same_line_as` (strings; `""` for none)), `explanation` (`minLength`
   1); `additionalProperties: false` at both levels. Facts only;
   `_probe_tradeoff_check` verifies, `_probe_tradeoff_status` decides,
@@ -24012,7 +24027,7 @@ each other in both directions).
 | `pr_reviewer` | `findings`, `findings[].item_id`, `findings[].kind`, `findings[].path`, `findings[].line_start`, `findings[].line_end`, `findings[].quote`, `findings[].item_span_quote`, `findings[].explanation` |
 | `pr_writer` | `title`, `body`, `used_template` |
 | `probe_objection_judge` | `fails_on`, `failure_quote`, `item_quote`, `explanation` |
-| `probe_tradeoff_judge` | `pairs`, `pairs[].kept`, `pairs[].same_entry_point`, `pairs[].opposite_outcomes`, `pairs[].separating_property`, `pairs[].line_stated`, `pairs[].line_side`, `pairs[].line_exact`, `pairs[].task_quote`, `pairs[].new_quote`, `pairs[].kept_quote`, `pairs[].same_line_as`, `explanation` |
+| `probe_tradeoff_judge` | `pairs`, `pairs[].kept`, `pairs[].same_entry_point`, `pairs[].opposite_outcomes`, `pairs[].separating_property`, `pairs[].line_stated`, `pairs[].line_side`, `pairs[].line_exact`, `pairs[].task_quote`, `pairs[].new_quote`, `pairs[].kept_quote`, `pairs[].same_line_as`, `pairs[].new_input_has_property`, `pairs[].kept_input_has_property`, `pairs[].new_input_quote`, `pairs[].kept_input_quote`, `explanation` |
 | `provision` | `recipe`, `recipe[].kind`, `recipe[].command`, `recipe[].working_dir`, `links[].consumer_dir`, `links[].ecosystem`, `links[].package`, `links[].provider_repo`, `links[].provider_subdir`, `confidence.recipe_correctness`, `confidence.basis` |
 | `provision_judge` | `recipe_reviewed`, `recipe_failures`, `recipe_failures[].kind`, `recipe_failures[].step`, `recipe_failures[].command`, `recipe_failures[].concrete_reason`, `recipe_failures[].fix`, `rationale` |
 | `rebaser` | `status`, `final_branch_state`, `confidence.resolution`, `confidence.basis` |

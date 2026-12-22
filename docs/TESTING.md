@@ -9927,6 +9927,23 @@ again), the 7 detection-path tests fail. `tests/test_probe_tradeoff.py` and
 three draws of one payload in distinct sessions (`_one_verdicts_draws`)
 instead of one call.
 
+`tests/test_probe_tradeoff_input_side.py` (11 tests; DESIGN §8 *A confirmed
+probe's reading is the task's to settle*, point 8, #1424), through the real
+`_run_delivery_detection` / `_falsify_items`, only `claude_p` stubbed: three
+draws finding a stated exact line on the new probe's side with the two
+probes' inputs on different sides of it leave the sample confirmed, withdraw
+nothing (item 3's kept probe stays watched, the PR names no withdrawal); the
+same answer with both inputs on one side withdraws it (the #910 control);
+one draw of three placing the inputs on one side is no majority, and nothing
+is withdrawn. Plus `_probe_tradeoff_status` (on an exact line, inputs on two
+sides `holds` where one side `yields` or `pulls`; on an estimated line they
+still pull, the #793 shape), `_probe_tradeoff_check` (an opposed pair's
+input quotes must be in their own probe; a pair not opposed quotes none) and
+`_probe_tradeoff_line_settled` (a pair whose probes do not conflict settles
+no line). On origin/main 7 of 11 fail (the core one at `assert [3] == []`:
+the kept probe withdrawn); with the same-side term taken out of
+`_probe_tradeoff_opposed`, 5 fail.
+
 `tests/test_reading_split_settled.py` (7 tests; DESIGN §8 *Reads that split
 on unchanged lines are a reading of the task, asked once*, §11 source (f),
 #809), through the real `_delivery_judge_unmet` over a real git tree, a new

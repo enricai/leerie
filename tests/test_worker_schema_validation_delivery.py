@@ -302,7 +302,10 @@ def test_probe_tradeoff_judge(check_contract):
     pair = {"kept": 0, "same_entry_point": True, "opposite_outcomes": False,
             "separating_property": "", "line_stated": False,
             "line_side": "neither", "line_exact": False, "task_quote": "",
-            "new_quote": "", "kept_quote": "", "same_line_as": ""}
+            "new_quote": "", "kept_quote": "", "same_line_as": "",
+            "new_input_has_property": False,
+            "kept_input_has_property": False, "new_input_quote": "",
+            "kept_input_quote": ""}
     check_contract(
         "probe_tradeoff_judge",
         {"pairs": [pair], "explanation": "no tradeoff"},
