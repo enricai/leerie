@@ -21,6 +21,7 @@ import functools
 import json
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
 from stub_helpers import (DELIVERY_CITED_FILE, DELIVERY_CITED_LINE,  # noqa: E402
@@ -306,3 +307,31 @@ def test_the_ratchets_judge_is_handed_the_base_read(leerie, tmp_path,
         st, {**leerie.DEFAULT_CAPS}, {}, {}, staging, [[0]], normalized,
         {0: "met before"}, "0" * 40, "", set(), [], "sys", "test", out))
     assert [e.get("on_base") for e in seen] == [[_expected_record()]]
+
+
+# --- the rule leaves an absent behaviour a valid unmet ----------------------
+
+def _met_by_the_tree_section() -> str:
+    text = (Path(__file__).resolve().parent.parent / "prompts"
+            / "delivery_judge.md").read_text()
+    head = "## An item is met by what this tree does"
+    assert text.count(head) == 1
+    return " ".join(text.split(head, 1)[1].split("\n## ", 1)[0].split())
+
+
+def test_an_absent_behaviour_is_a_valid_unmet():
+    """The rule must not make a failing line the only allowed unmet: a
+    behaviour the tree simply lacks has no line that fails, and a judge
+    told to cite one is pushed toward citing something and reading met
+    (DESIGN §8 *An item is met by what the tree does*). The section states
+    absence as unmet, cited where it would have to be, and no longer limits
+    unmet to a failing line."""
+    s = _met_by_the_tree_section()
+    assert "no line of this tree does it" in s
+    assert "cite where it would have to be" in s
+    assert "An absent behaviour is a valid `unmet`" in s
+    assert "unmet` only for what this tree does" not in s
+    # Absence is offered beside the failing line, not after the record and
+    # change-request cases as an afterthought the "only" could still bar.
+    assert s.index("where it fails") < s.index("no line of this tree does it") \
+        < s.index("EXECUTED COMMANDS RECORD")

@@ -56,10 +56,14 @@ Work the numbered REQUIRED ITEMS one by one:
 
 That this run's diff does not touch something is never, by itself,
 evidence that an item is unmet: an item is met by what this tree does,
-not by what the run changed. Type a part `unmet` only for what this tree
-does — cite the line of this tree where it fails — for what the EXECUTED
-COMMANDS RECORD shows of an item about what was run, or when the item
-itself asks for a change this tree does not have.
+not by what the run changed. Type a part `unmet` for what this tree does
+or does not do: cite the line of this tree where it fails, or — when the
+behaviour is simply absent, so that no line of this tree does it — say so
+and cite where it would have to be (the entry point or function that
+lacks it). An absent behaviour is a valid `unmet`, as surely as a wrong
+one. Type it `unmet` too for what the EXECUTED COMMANDS RECORD shows of
+an item about what was run, or when the item itself asks for a change
+this tree does not have.
 
 An item entry may carry `on_base`: planned work claiming the item that
 leerie did not do because a check of the run's base commit found it

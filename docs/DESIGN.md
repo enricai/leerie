@@ -25736,13 +25736,18 @@ base yet has none to name, and the section is absent.
 **An item is met by what the tree does, never by what the run changed.**
 That the run's diff does not touch something is never, by itself, evidence
 that a required item is unmet: every judge reads the item on the tree it is
-given. Only how that tree behaves — a line of it, cited, that fails the
-item — what the executed-commands record shows of an item about what was
-run, or an item that itself asks for a change the tree does not have,
-reads it unmet. enricai/leerie#1479 (leerie 0.113.442, outcome
-`unconverged`): the satisfied probe dropped a subtask as `already_satisfied`
-on the base — the part of one required item it claimed, a default for two
-request headers — and three falsifier probes of it ran and passed there.
+given. Only how that tree behaves reads it unmet — a line of it, cited,
+that fails the item, or no line of it doing what the item asks, cited where
+that would have to be (the entry point or function that lacks it) — or what
+the executed-commands record shows of an item about what was run, or an
+item that itself asks for a change the tree does not have. An absent
+behaviour is unmet on the tree as surely as a wrong one: a rule that let
+only a failing line read unmet would leave a judge no way to say so of
+something the tree never does. enricai/leerie#1479 (leerie 0.113.442,
+outcome `unconverged`): the satisfied probe dropped a subtask as
+`already_satisfied` on the base — the part of one required item it
+claimed, a default for two request headers — and three falsifier probes of
+it ran and passed there.
 The run never touched that code. Of the twelve delivery-judge verdicts on
 the item, nine read that part unmet, each because "no diff touches" it or
 "the run left this code unchanged", citing the very lines that already did
@@ -25771,7 +25776,11 @@ change may have broken what the base had. The record is labelled a read of
 the base commit, and a `met` still needs every part answered and every
 `met` part cited on that tree's `HEAD`, each citation checked by code
 (*Delivery detection*) — so a behaviour the base had counts only when the
-judge shows it again on the commit it judges. Code never reads the record
+judge shows it again on the commit it judges. The base read itself is
+never re-run on the judged commit: what re-proves an item there is that
+citation check and the falsifier, which runs on the judged commit for every
+item it reports met (*Every item the tree that ships reports met passed
+detection's bar on it*). Code never reads the record
 to cast, drop or weigh a vote, and no subtask, item or falsifier sample is
 skipped for it. Measured on the issue's saved run (its own judge call on
 the commit it judged, six samples per input): with the record and the rule,
