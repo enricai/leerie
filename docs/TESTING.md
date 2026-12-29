@@ -3932,6 +3932,47 @@ answer filter removed, 5 of these and 1 of those fail; the reasker blind to
 the round's own defects, 4 and 3; the settle judging an unmoved commit
 again, 4 and 2.
 
+### A conflict stops the item that drives it, matched by what it is between (#1480)
+
+`tests/test_redrive_own_defect_conflict_stops_item.py` (11 test functions,
+14 cases) pins DESIGN §8 *A conflict stops the item that drives it, matched
+by what it is between* and rule 2 *A probe of an item in conflict is the
+resolver's question*. Real `_own_defect_settle`,
+`_redrive_own_defect_contests`, `_redrive_contests_by_item`,
+`_redrive_item_notes` and `_redrive_contest_text`; for the reading side the
+real `_run_delivery_detection` / `_falsify_items` path, only `claude_p`
+stubbed (the `tests/test_falsifier_reading_settled.py` harness). The guard
+is the issue's class: successive probes of one item, each a new input shape
+with its own evidence key, are handed until the first own-defect conflict
+and never after — not the conflict's probe nor any later one — while the
+defect side stays in `_redrive_conflicted`. The contest's values (item,
+kind `own_defect`, probe file, each finding's key, kind, where and concrete
+case, round, group) and its outcome text are asserted, one contest per
+item. Only the driven side is contested: a process item's probe, an item
+handed with no probe and an item whose probe still failed on the commit are
+handed later, and the contested item's judge evidence is still handed. No
+attempt (`not_attempted`, `in_run_test`, a failed hand-back) records no
+conflict and no contest. A settled sample of a conflicted item is the
+resolver's question showing the finding and asking about the task's input
+class: `no` leaves it unconfirmed, `yes` keeps it unmet evidence, and
+another item's conflict asks nothing. On origin/main 5 of the 9 fail (the 4
+no-change guards pass on both). Mutations: the contest not recorded, 3
+fail; the conflict not a reading trigger, 2 fail.
+
+*An input-class ruling binds only the input it judged* (5 of the 14 cases,
+`TestAnInputClassRulingBindsOnlyTheInputItJudged`; mode 1): a seeded
+settled, trusted over-reach `no` of item 0 and a new in-class failing probe
+whose draw names it in `same_reading_as` without `same_input_class`. A
+settled `yes` draw confirms the item unmet (it stays in `unmet_final`, the
+verdict records no match and no reversal); an unsettled one leaves the
+question open (exit 10), never the earlier `no`. A typed same class on a
+settled `no` binds; on an unsettled draw it binds nothing; on a question
+not about the input class a listed match binds as before (#883), an
+unsettled draw included. Before `_same_reading_binding`, 3 of the 5 fail
+(the settled draw was a reversal for a person, exit 10; the unsettled one
+inherited `no`: a false done). Mutations: the input-class gate removed, the
+same 3 fail; only the settled/trusted part removed, 1 fails.
+
 ### A round's own result is given back in the round; the judgment is the verdict's last step (#1314)
 
 `tests/test_redrive_verdict_hands_back.py` (10 tests at #1314; 6 since

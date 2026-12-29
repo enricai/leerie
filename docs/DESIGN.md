@@ -19855,6 +19855,32 @@ consulted. So:
      only a reading it finds different is answered on its own. A sample's
      own `reading_settled: false` may raise a question; its `true` never
      skips the match.
+   - *A probe of an item in conflict is the resolver's question* (#1480).
+     Once an item's probe is contested by an own-defect conflict (*A
+     conflict stops the item that drives it, matched by what it is
+     between*), every later confirmed sample of it is the resolver's
+     question as above, whatever its own `reading_settled`, and the
+     question shows the conflict — each finding's kind, location and
+     concrete case — and asks whether the probe's input lies within the
+     inputs the task describes for the item. A probe input outside the
+     input class the task describes is over-reach: `no`, no evidence. A
+     probe inside it that fails is still unmet evidence (`yes`); the item
+     stays contested, so no round is handed it, and a person decides.
+     *An input-class ruling binds only the input it judged.* Whether a
+     probe's input is inside the task's input class is decided by that
+     probe's concrete values — the very thing the match above sets aside —
+     so a ruling on one probe's input says nothing of another's. Found by
+     review of this rule's first form: an over-reach `no` on an invented
+     input, matched as "the same reading" by a later probe whose input was
+     inside the class and failed, would have decided it `no`: not
+     confirmed, the item off the unmet list, a false done. So on such a
+     question a decided reading decides this one only when the resolver
+     types it as judging an input of the same class (`same_input_class`),
+     on an answer of its own that is settled and trusted — the checks a
+     fresh answer passes; then a disagreeing answer is a person's question
+     as above. Any other match decides nothing, and the draw is decided on
+     its own answer. A question not about the input class matches as
+     before.
    Code reads the typed id and the decisions only, never the reading's
    words. Source (e) is then asked once per reading, as source (f) is.
 
@@ -21994,7 +22020,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    file is no longer handed to any group, and every other open note —
    items, merge checks, solution defects, base-form cases, keep-both
    swings, other set files, the held-back round — keeps its rounds, bounded
-   as before by its owners' counters and the re-drive budget. A later
+   as before by its owners' counters and the re-drive budget. One pair
+   names an item as the work its fix drove: an own-defect conflict (*A
+   conflict stops the item that drives it, matched by what it is
+   between*), whose driven items' probes are contested with it, the item
+   matched rather than the defect's id (#1480). A later
    recurring pair is a conflict of its own. Measured (issue #684): the
    first conflict ended the whole re-drive, so a base-form regression a
    rolled-back group had already been shown how to fix was never driven
@@ -27621,6 +27651,42 @@ reverted the fix, and the own-defect hand-back's worker answered
 judged the same commit again, declared a conflict for a person, and the
 question built for exactly those lines was never asked — the one fix every
 worker and review agreed on could never be kept.
+
+*A conflict stops the item that drives it, matched by what it is between.*
+*Issue #1480.* **Invariant:** *once a round's fix of an item is declared in
+conflict with a no-regression finding its own lines wrote, no later round is
+handed a probe of that item until the resolver or a person decides.* The
+conflict above has two sides: the defect, and the work whose fix the defect
+was the price of. Stopping only the defect left that work open, and the
+item's next probe — every fresh probe is a fresh evidence key — was handed
+to the next round, whose fix wrote the same class of regression at other
+lines under another defect id, which no conflict matched. Measured (a
+target repository, TypeScript, leerie 0.113.442): an item read as "any
+varying array" was handed three probes, each inventing a new input shape
+the task never named; each fix of one treated an ordinary name/value answer
+array as the new kind; leerie declared that conflict twice under two defect
+ids, handed the item to an escalated round between them, and finally left
+it unrouted for budget. So the conflict also contests the probe of each
+item on its driven side (`contested_probes`, kind `own_defect`, naming the
+defects it is with): each `unmet_item` note the round was handed whose
+probe the round's commit made pass (`probes_after`) — what the round fixed
+at the defect's price. The contest is the item's, never the probe key's or
+the defect id's, as any contested probe is (`contested_probes`, read by
+item through `_redrive_contests_by_item`), so no later probe of the item is
+handed, whatever input it invents and whatever id or lines the next
+regression would carry: the conflict is matched by the item, not by defect
+id or line range — nothing types a cause, and the item is the side the
+conflict names. The item
+stays unmet, the outcome names both sides, and no re-decision lifts it: a
+person decides. Three notes are not on the driven side, so no real work is
+stopped: a process item's (a constraint over the whole change, such as "no
+regressions", whose later probes are the very regressions to fix), an item
+handed without a probe, and an item whose probe the round did not make pass
+(the defect was not the price of fixing it). Only the probe stops: the
+item's other evidence (a judge's reading) is handed as before. A probe of a
+contested item is the resolver's question (rule 2 *A probe of an item in
+conflict is the resolver's question*), so an input outside the task's
+input class is settled as over-reach rather than handed.
 
 *The judgment in the round is the verdict on what it was handed.* When the
 round is kept on the very commit its judgment read, that judgment is also
