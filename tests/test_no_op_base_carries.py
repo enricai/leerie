@@ -87,6 +87,7 @@ def _spec(env, **fields):
            "success_criteria_seed": "every site passes mid_flow; existing "
                                     "site tests still pass",
            "files_likely_touched": [SRC],
+           "claims": {"items": [{"item_index": 2, "kind": "deliverable"}]},
            "verify": VERIFY, "verification_only": False}
     sub.update(fields)
     (env["run_dir"] / "subtasks" / f"{SID}.json").write_text(json.dumps(sub))
@@ -211,6 +212,14 @@ def test_passing_verify_and_satisfied_probe_settle_complete_and_dependents_run(
         {"id": SID, "title": "Audit and relink read_advance call sites",
          "reason": "satisfied_on_base",
          "evidence": "both sites pass mid_flow"}]
+    # A judge of the item it claims is told the base read (#1479, DESIGN §8
+    # *An item is met by what the tree does, never by what the run changed*).
+    assert drop["claims"] == [{"item_index": 2, "kind": "deliverable"}]
+    assert drop["criterion"] == ("every site passes mid_flow; existing "
+                                 "site tests still pass")
+    assert [(r["subtask"], r["reason"]) for r in
+            env["leerie"]._items_on_base(st)[2]] == [(SID,
+                                                      "satisfied_on_base")]
     c = env["leerie"]
     assert c._unconverged_predecessors(env["run_dir"], env["st"], DEP) == []
     assert c._unconverged_predecessors(env["run_dir"], env["st"], DEP2) == []

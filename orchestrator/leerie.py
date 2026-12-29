@@ -9929,7 +9929,9 @@ _PROBE_TRADEOFF_HEADING = "## Trade-offs between required items"
 # DESIGN §6 *What the base already had is stated from the run's records*:
 # the subtasks the run did not do because a check of the base found them
 # already there, by the drop record's typed reason, with how the PR says it.
-# A drop read on the run branch is no statement about the base.
+# A drop read on the run branch is no statement about the base. The same set
+# is what each judge of a claimed item is handed as `on_base` (DESIGN §8 *An
+# item is met by what the tree does, never by what the run changed*).
 _PR_ALREADY_ON_BASE_HEADING = "## Already on the base"
 _PR_BASE_HAD_IT_REASONS: dict[str, str] = {
     "already_satisfied": "found met on the base",
@@ -11043,6 +11045,82 @@ def _pr_already_on_base(state: dict) -> list[dict]:
         out.append({"id": str(sid), "title": _pr_entry(rec.get("title")),
                     "reason": rec["reason"],
                     "evidence": _pr_entry(rec.get("evidence"))})
+    return out
+
+
+# The base reads the planning sweep makes (`_probe_drop_reason`), each recorded
+# in `satisfied_probe_cache` with the commit and falsifier it was read under.
+_PLANNING_BASE_READS = frozenset({"already_satisfied", "equivalent_coverage"})
+
+
+def _subtask_criterion(spec: dict) -> str:
+    """What a subtask was to make hold: its intent, then its success criteria
+    seed — either alone when the other is blank."""
+    intent = str(spec.get("intent") or "").strip()
+    seed = str(spec.get("success_criteria_seed") or "").strip()
+    return " — ".join(x for x in (intent, seed) if x)
+
+
+def _drop_item_claims(spec: dict) -> dict:
+    """What a drop record keeps of the subtask it drops so a judge of a
+    claimed item can be told the base read (DESIGN §8 *An item is met by
+    what the tree does, never by what the run changed*): its typed item
+    claims and its criterion. The plan the run keeps holds survivors only."""
+    claims = spec.get("claims")
+    items = claims.get("items") if isinstance(claims, dict) else None
+    return {"claims": [dict(c) for c in items or [] if isinstance(c, dict)],
+            "criterion": _subtask_criterion(spec)}
+
+
+def _items_on_base(state: dict) -> dict[int, list[dict]]:
+    """Per required item index, the base reads of it (DESIGN §8 *An item is
+    met by what the tree does, never by what the run changed*): each subtask
+    claiming the item that the run did not do because a check of the base
+    found it already there — a `dropped_subtasks` record whose reason is a
+    base read (`_PR_BASE_HAD_IT_REASONS`) — with its criterion, the check's
+    evidence, the commit it was read on and the falsifier probes that ran
+    and passed there. A read of the base, never a verdict on the tree a
+    judge reads. Never raises."""
+    raw = state.get("dropped_subtasks") if isinstance(state, dict) else None
+    cache = state.get("satisfied_probe_cache") if isinstance(state,
+                                                             dict) else None
+    cache = cache if isinstance(cache, dict) else {}
+    out: dict[int, list[dict]] = {}
+    for sid, rec in sorted((raw if isinstance(raw, dict) else {}).items(),
+                           key=lambda kv: str(kv[0])):
+        if not (isinstance(rec, dict)
+                and rec.get("reason") in _PR_BASE_HAD_IT_REASONS
+                and isinstance(rec.get("claims"), list)):
+            continue
+        indices = {c.get("item_index") for c in rec["claims"]
+                   if isinstance(c, dict)
+                   and isinstance(c.get("item_index"), int)
+                   and not isinstance(c.get("item_index"), bool)
+                   and c["item_index"] >= 0}
+        if not indices:
+            continue
+        # The planning sweep's cache is the read only of the drops it made: a
+        # `satisfied_on_base` settle survived that sweep, so its entry there
+        # is the base read that found it NOT met.
+        probe = (cache.get(sid) if isinstance(cache.get(sid), dict)
+                 and rec["reason"] in _PLANNING_BASE_READS else {})
+        fal = probe.get("falsifier")
+        ran = [x for x in ((fal or {}).get("samples") or []
+                           if isinstance(fal, dict) else [])
+               if isinstance(x, dict)
+               and (x.get("probe_activity") or {}).get("ran") is True]
+        entry = {"subtask": str(sid), "reason": rec["reason"],
+                 "criterion": str(rec.get("criterion") or ""),
+                 "evidence": str(rec.get("evidence") or ""),
+                 "read_on": str(probe.get("base_sha") or ""),
+                 "probes_run": len(ran),
+                 # A probe B* would not confirm may still have failed: only
+                 # one that found nothing to demonstrate passed.
+                 "probes_passed": sum(
+                     1 for x in ran
+                     if x.get("verdict") == "could_not_demonstrate")}
+        for i in sorted(indices):
+            out.setdefault(i, []).append(entry)
     return out
 
 
@@ -25297,8 +25375,11 @@ async def _filter_satisfied_subtasks(
                     "provides": list(s.get("provides") or []),
                     # The plan the run keeps holds survivors only: the PR
                     # names this work by it (DESIGN §6 *What the base
-                    # already had is stated from the run's records*).
+                    # already had is stated from the run's records*), and a
+                    # judge of an item it claims is told the base read
+                    # (DESIGN §8 *An item is met by what the tree does …*).
                     "title": s.get("title", ""),
+                    **_drop_item_claims(s),
                 }
             return
         payload = {
@@ -25394,8 +25475,11 @@ async def _filter_satisfied_subtasks(
                 "provides": list(s.get("provides") or []),
                 # The plan the run keeps holds survivors only: the PR names
                 # this work by it (DESIGN §6 *What the base already had is
-                # stated from the run's records*).
+                # stated from the run's records*), and a judge of an item it
+                # claims is told the base read (DESIGN §8 *An item is met by
+                # what the tree does …*).
                 "title": s.get("title", ""),
+                **_drop_item_claims(s),
             }
 
     await _gather_or_cancel(*(probe_one(s) for s in probeable))
@@ -76875,11 +76959,15 @@ def _delivery_bounded_members(members: list[dict], cap: int) -> list[dict]:
 
 
 def _delivery_item_entry(item: dict, i: int,
-                         checklist: list[dict] | None = None) -> dict:
+                         checklist: list[dict] | None = None,
+                         on_base: list[dict] | None = None) -> dict:
     """One REQUIRED ITEMS entry of a delivery-judge prompt: the item, its
     anchor, its global `item_index`, the test-outcome parts code settles,
-    a sweep item's `instances`, and its numbered `checklist` when it has
-    one (DESIGN §8 *An item is judged on its declared parts*)."""
+    a sweep item's `instances`, its numbered `checklist` when it has one
+    (DESIGN §8 *An item is judged on its declared parts*), and `on_base`,
+    the base reads of it (`_items_on_base`), when it has any — the judge's
+    input only, never a vote (DESIGN §8 *An item is met by what the tree
+    does, never by what the run changed*)."""
     return {"item": item["item"],
             "source_ref": (item.get("span") or item.get("source_ref") or ""),
             "item_index": i,
@@ -76893,7 +76981,8 @@ def _delivery_item_entry(item: dict, i: int,
                                ("checklist_index", "part", "member_of",
                                 "unlisted")
                                if k in e} for e in checklist]}
-               if checklist else {})}
+               if checklist else {}),
+            **({"on_base": list(on_base)} if on_base else {})}
 
 
 def _run_base_section(base: "str | Mapping[str, str] | None") -> str | None:
@@ -78093,6 +78182,9 @@ async def _delivery_judge_unmet(
     # "lines this run added" members are computed from.
     run_base = _change_base(st)
     run_base_section = _run_base_section(run_base)
+    # The base reads of each item, handed to every judge of it (DESIGN §8 *An
+    # item is met by what the tree does, never by what the run changed*).
+    items_on_base = _items_on_base(st.data)
 
     def _pack_prompt(pack: list[int], with_contract: bool,
                      asked: dict[int, list[int] | None] | None = None
@@ -78102,7 +78194,8 @@ async def _delivery_judge_unmet(
         entries = [_delivery_item_entry(normalized[i], i, [
             e for e in checklists.get(i) or ()
             if (asked or {}).get(i) is None
-            or e["checklist_index"] in asked[i]])
+            or e["checklist_index"] in asked[i]],
+            on_base=items_on_base.get(i))
                    for i in pack]
         slice_note = (
             f"\n(These are {len(pack)} of the task's {n_items} required "
@@ -104496,7 +104589,9 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
         # test-outcome parts, those parts named (DESIGN §8 *The ratchet
         # reads an item on its declared parts*, #1014).
         checklists = {i: _delivery_checklist(normalized[i]) for i in pack}
-        entries = [{**_delivery_item_entry(normalized[i], i, checklists[i]),
+        on_base = _items_on_base(st.data)
+        entries = [{**_delivery_item_entry(normalized[i], i, checklists[i],
+                                           on_base=on_base.get(i)),
                     "prior_verified_evidence": prior.get(i, "")}
                    for i in pack]
         user_prompt = "\n\n".join([
@@ -124221,7 +124316,8 @@ async def _settle_nothing_to_change(
                                else "satisfied_by_sibling"),
                     "evidence": drop.get("evidence", ""),
                     "checked": list(drop.get("checked") or []),
-                    "title": subtask.get("title", "")}
+                    "title": subtask.get("title", ""),
+                    **_drop_item_claims(subtask)}
     if landed is not None:
         record["satisfied_by"] = landed
     if claimed:

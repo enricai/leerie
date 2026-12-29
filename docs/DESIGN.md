@@ -10690,8 +10690,11 @@ a pre-spawn or mid-run probe) is not a statement about the base and is not
 listed; nor is the run-level no-work confirmation, which never reaches a
 PR undisputed (a confirmed no-work run pushes nothing). Each drop record
 keeps its subtask's title, since the plan the run keeps holds survivors
-only. And the `pr_writer` payload carries `required_items` — each required
-item, its final verdict and whether that verdict was read on the tree that
+only — and, for the same reason, the item claims and criterion it carried,
+which hand each judge of a claimed item the base read (§8 *An item is met
+by what the tree does, never by what the run changed*). And the
+`pr_writer` payload carries `required_items` — each required item, its
+final verdict and whether that verdict was read on the tree that
 ships — and `already_on_base`, the section's entries, so the writer's
 summary can say which part of the task the base already had. The prompt
 asks it never to call a required item read `met` on the tree that ships
@@ -25708,9 +25711,11 @@ message names the whole pipe segment it refused, so `tail`, `sed -n` and
 `head` beside it in the message were never the refused part.
 
 **A reader of the run's change is told where the run started.** The
-delivery judge and its enumerator read the commit the run ships, and what
-they verify is the run's change: the lines this run added, what it
-plausibly touched, whether a string it was told to remove is gone. Their
+delivery judge and its enumerator read the commit the run ships, and part
+of what they verify is the run's change: the lines this run added, what it
+plausibly touched, whether a string it was told to remove is gone. (The
+item itself is judged on the tree, never on the diff: below, *An item is
+met by what the tree does, never by what the run changed*.) Their
 input named no commit to compare against, so each judge found one from
 history — `git log --oneline -8`, then `git diff HEAD~8 --stat`, guessing a
 depth — and `git log` is refused to them by discipline (1), so every such
@@ -25727,6 +25732,52 @@ section, and the grant they already hold answers every one of those
 questions exactly — `git diff --stat <base>`, `git diff <base> -- <path>`,
 `git diff -S'<text>' --stat <base>` — with no history verb added. A run with no
 base yet has none to name, and the section is absent.
+
+**An item is met by what the tree does, never by what the run changed.**
+That the run's diff does not touch something is never, by itself, evidence
+that a required item is unmet: every judge reads the item on the tree it is
+given. Only how that tree behaves — a line of it, cited, that fails the
+item — what the executed-commands record shows of an item about what was
+run, or an item that itself asks for a change the tree does not have,
+reads it unmet. enricai/leerie#1479 (leerie 0.113.442, outcome
+`unconverged`): the satisfied probe dropped a subtask as `already_satisfied`
+on the base — the part of one required item it claimed, a default for two
+request headers — and three falsifier probes of it ran and passed there.
+The run never touched that code. Of the twelve delivery-judge verdicts on
+the item, nine read that part unmet, each because "no diff touches" it or
+"the run left this code unchanged", citing the very lines that already did
+it; the met ones cited the same lines and said they were on the base. The
+judge's input said nothing about the base read, and nothing told it the
+item is about the tree.
+
+So every judge of an item — the delivery judge on every read of it
+(detection, the recheck, the re-drive's reads, each follow-up) and the
+ratchet's judge — is handed the typed base reads of that item, as the
+item entry's `on_base`: each subtask claiming the item (`claims.items`, §5
+*Required items are claimed too*) that the run did not do because a check of
+the base found it already there — a `dropped_subtasks` record whose reason
+is one of the base reads §6 *What the base already had is stated from the
+run's records* lists (`already_satisfied`, `equivalent_coverage`,
+`satisfied_on_base`) — with its criterion, the check's evidence, the commit
+it was read on, and how many falsifier probes ran on that commit and how
+many passed. A drop decided on the run branch is no statement about the
+base and is not handed. The record that drops a subtask keeps the item
+claims and the criterion it carried, as it keeps its title: the plan the run
+keeps holds survivors only, so a dropped subtask's claims are otherwise
+gone by the time an item is judged.
+
+A base read is never a verdict on the tree being judged: the run's own
+change may have broken what the base had. The record is labelled a read of
+the base commit, and a `met` still needs every part answered and every
+`met` part cited on that tree's `HEAD`, each citation checked by code
+(*Delivery detection*) — so a behaviour the base had counts only when the
+judge shows it again on the commit it judges. Code never reads the record
+to cast, drop or weigh a vote, and no subtask, item or falsifier sample is
+skipped for it. Measured on the issue's saved run (its own judge call on
+the commit it judged, six samples per input): with the record and the rule,
+the base-met part read met six times of six, against two of six before;
+the item's other part — work the run attempted, whose own test failed —
+read unmet twelve times of twelve under both inputs.
 
 **A base-tree reader's git names only the commits it is given.**
 Discipline (1) was held by the grant alone, and a grant only pre-approves:
