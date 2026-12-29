@@ -14159,8 +14159,19 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   plus `_orchestrator_results_digest(st, <leerie_dir>/worktrees/staging)`
   (`conformance._final.result`'s measured build/lint/test axes when
   `_final.tree_sha` is staging's `HEAD^{tree}`, `test_id_diff.new` when
-  its `tree_sha` is, and each `acceptance.gate.final` set's verdict when
-  `gate.final_sha` is staging's HEAD — work-aware: a failing set typed
+  its `tree_sha` is, and each valid set's held-out result on staging's
+  HEAD — `_acceptance_digest_lines(st, acc, head_sha, where)`, per set of
+  `acceptance.sets` in index order: `acceptance.gate.final`'s result for it
+  when `gate.final_sha` is HEAD and that result is measured, else the result
+  recorded on HEAD under the set's current inputs
+  (`_heldout_results_on(st, sets, head_sha)`, `heldout_results`, whichever
+  phase measured it — a re-drive round's, a re-check's; DESIGN §8
+  *Execution-shaped items are judged from the run's own records*, #1478;
+  `tests/test_delivery_detection.py::test_a_set_measured_on_a_redrive_commit_is_on_the_judges_record`,
+  `tests/test_post_wave_per_repo.py::test_results_digest_reads_each_repositorys_held_out_results_on_its_head`),
+  else the gate's unmeasured result (`not measured`), else no line; at
+  several repositories each repository's sets are looked up with it bound
+  (`_bound_repo(alias)`), their indices prefixed `<alias>/` — work-aware: a failing set typed
   broken (`_acceptance_set_broken`) reads `failed — typed broken by the set
   audit: settled, not unfinished work`, one whose failure is not work
   (`_acceptance_result_has_work(set, failing_files, failing_cases)` false: a

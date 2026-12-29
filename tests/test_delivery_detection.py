@@ -521,6 +521,147 @@ def test_a_result_of_another_tree_is_not_on_the_record(leerie, tmp_path):
     assert leerie._delivery_verdict_check(v, staging, rec) == ("met", "")
 
 
+# === every held-out result measured on the judged commit (#1478) ==========
+
+def _redrive_commit_state(leerie, tmp_path):
+    """A run whose gate measured its one shown set on an earlier commit
+    (failing) and whose re-drive then committed again: staging's HEAD is
+    the re-drive's commit, which the gate's verdict is not of — the state a
+    re-check judges in, before the delivery re-decision re-keys the gate.
+    Returns (st, staging, gate_commit, head)."""
+    import uuid
+    st = leerie.State(tmp_path / "s", uuid.uuid4().hex[:8])
+    staging = _delivery_tree(leerie._staging_path(st.run_dir))
+    gate_commit, _t = _head(staging)
+    subprocess.run(["git", "-C", str(staging), "-c", "user.email=t@t",
+                    "-c", "user.name=t", "commit", "-q", "--allow-empty",
+                    "-m", "re-drive round"], check=True)
+    head, _t = _head(staging)
+    acc_dir = tmp_path / "accset"
+    (acc_dir / "acc").mkdir(parents=True)
+    (acc_dir / "acc" / "test_d.py").write_text(
+        "def test_x():\n    assert False\n")
+    set1 = {"index": 1, "valid": True, "dir": str(acc_dir),
+            "defect_files": ["acc/test_d.py"], "control_files": [],
+            "support_files": []}
+    st.data = {"acceptance": {"sets": [set1], "gate": {
+        "final_sha": gate_commit,
+        "final": [{"index": 1, "passed": False,
+                   "failing_files": ["acc/test_d.py"],
+                   "failing_cases": {"acc/test_d.py": [
+                       "acc/test_d.py :: test_x"]}}]}}}
+    return st, staging, gate_commit, head
+
+
+def _record_on(leerie, st, sha, *, passed):
+    """A held-out measurement of set 1 on `sha` as every measurer records
+    it (`_heldout_result_put`, whoever measured it)."""
+    set1 = st.data["acceptance"]["sets"][0]
+    leerie._heldout_result_put(st, set1, {
+        "index": 1, "passed": passed, "sha": sha,
+        "failing_files": [] if passed else ["acc/test_d.py"],
+        **({} if passed else {"failing_cases": {"acc/test_d.py": [
+            "acc/test_d.py :: test_x"]}})})
+
+
+def _held_out_lines(text):
+    return [ln for ln in text.splitlines() if "held-out acceptance" in ln]
+
+
+def test_a_set_measured_on_a_redrive_commit_is_on_the_judges_record(
+        leerie, tmp_path):
+    """#1478: a set passes on a re-drive commit, measured there by the
+    re-drive round, while the gate's verdict is still of an earlier commit.
+    The record a re-check judge of that commit is handed (`_delivery_record`
+    → `own`, the only part a RECORD cite verifies against) names that
+    verdict, and a cite of it verifies."""
+    st, staging, _gate, head = _redrive_commit_state(leerie, tmp_path)
+    # Before anything measured the set on HEAD, the gate's verdict of the
+    # earlier commit is not of this one: no line.
+    assert _held_out_lines(
+        leerie._delivery_record(st.run_dir, st, None).own) == []
+    _record_on(leerie, st, head, passed=True)
+    own = leerie._delivery_record(st.run_dir, st, None).own
+    line = ("[orchestrator held-out acceptance set 1] result on the final "
+            "tree: passed")
+    assert _held_out_lines(own) == [line]
+    v = {"met": True, "parts": [{"status": "met", "cites": [
+        {"path": "RECORD", "quote": line}]}]}
+    assert leerie._delivery_verdict_check(
+        v, staging, leerie._ExecutedRecord(own, own)) == ("met", "")
+
+
+def test_a_result_recorded_on_another_commit_is_not_on_the_record(
+        leerie, tmp_path):
+    """Mode 1: a passing reading of the gate's earlier commit is not a
+    reading of HEAD — the record of HEAD has no line from it."""
+    st, staging, gate_commit, _h = _redrive_commit_state(leerie, tmp_path)
+    _record_on(leerie, st, gate_commit, passed=True)
+    assert _held_out_lines(
+        leerie._orchestrator_results_digest(st, staging)) == []
+
+
+def test_a_result_of_the_sets_earlier_inputs_is_not_on_the_record(
+        leerie, tmp_path):
+    """Mode 1: a set rewritten after its result on HEAD was recorded is
+    another measurement — the result of its old bytes is not its verdict."""
+    st, staging, _g, head = _redrive_commit_state(leerie, tmp_path)
+    _record_on(leerie, st, head, passed=True)
+    set1 = st.data["acceptance"]["sets"][0]
+    (Path(set1["dir"]) / "acc" / "test_d.py").write_text(
+        "def test_x():\n    assert 1 == 2\n")
+    assert _held_out_lines(
+        leerie._orchestrator_results_digest(st, staging)) == []
+
+
+def test_the_gates_verdict_of_head_stands_over_a_later_reading(
+        leerie, tmp_path):
+    """Mode 1: where the gate's own verdict of HEAD holds a measured result
+    for a set, that is the set's line — a later passing reading of the same
+    commit does not turn the gate's failing verdict into a pass."""
+    st, staging, _g, head = _redrive_commit_state(leerie, tmp_path)
+    st.data["acceptance"]["gate"]["final_sha"] = head
+    _record_on(leerie, st, head, passed=True)
+    assert _held_out_lines(
+        leerie._orchestrator_results_digest(st, staging)) == [
+        "[orchestrator held-out acceptance set 1] result on the final "
+        "tree: failed: acc/test_d.py (cases: test_x)"]
+
+
+def test_a_failing_result_on_a_redrive_commit_is_on_the_record(
+        leerie, tmp_path):
+    """Mode 3: a set a re-drive round measured failing on HEAD reads failed,
+    with its failing cases, though the gate's verdict is of another commit
+    — the work left is not hidden from the judge."""
+    st, staging, _g, head = _redrive_commit_state(leerie, tmp_path)
+    st.data["acceptance"]["gate"]["final"][0].update(
+        passed=True, failing_files=[], failing_cases={})
+    _record_on(leerie, st, head, passed=False)
+    assert _held_out_lines(
+        leerie._orchestrator_results_digest(st, staging)) == [
+        "[orchestrator held-out acceptance set 1] result on the final "
+        "tree: failed: acc/test_d.py (cases: test_x)"]
+
+
+def test_a_measured_result_on_head_stands_over_the_gates_unmeasured_one(
+        leerie, tmp_path):
+    """The gate's verdict of HEAD left the set unmeasured and a later
+    measurement there gave a verdict: the record names the verdict."""
+    st, staging, _g, head = _redrive_commit_state(leerie, tmp_path)
+    st.data["acceptance"]["gate"].update(final_sha=head, final=[
+        {"index": 1, "passed": False, "unmeasured": True,
+         "failing_files": []}])
+    assert _held_out_lines(
+        leerie._orchestrator_results_digest(st, staging)) == [
+        "[orchestrator held-out acceptance set 1] result on the final "
+        "tree: not measured"]
+    _record_on(leerie, st, head, passed=True)
+    assert _held_out_lines(
+        leerie._orchestrator_results_digest(st, staging)) == [
+        "[orchestrator held-out acceptance set 1] result on the final "
+        "tree: passed"]
+
+
 def test_the_judge_payload_carries_the_orchestrator_results(
         leerie, tmp_path, monkeypatch):
     run_dir = tmp_path / ".leerie" / "runs" / "r"

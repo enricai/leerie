@@ -75938,8 +75938,10 @@ def _orchestrator_results_digest(st: "State",
     """The orchestrator's OWN results for the executed-commands record
     (DESIGN §8 *Execution-shaped items are judged from the run's own
     records*): the final-tree build/lint/test axes it measured, the test IDs
-    B* confirmed newly failing, and each held-out acceptance set's final
-    verdict — a held-back set's verdict alone, never its files or case
+    B* confirmed newly failing, and each held-out acceptance set's result
+    on `tree`'s HEAD, from every measurement recorded on that commit,
+    whichever phase took it (`_acceptance_digest_lines`; #1478) — a
+    held-back set's verdict alone, never its files or case
     names: the judge's evidence reaches the fixers (DESIGN §8 *Nothing a
     held-out evaluation produces reaches a fixer*). A failing set that is
     not work — typed broken, or failing only on variant cases — says so,
@@ -75954,7 +75956,8 @@ def _orchestrator_results_digest(st: "State",
     commit a re-drive has since moved past, is not evidence of what ships
     (review round 10 claims M1). The final axes and the B* diff carry the
     committed tree they measured (`tree_sha`, None when that was not a
-    committed tree), the held-out sets the commit (`final_sha`)."""
+    committed tree), the held-out results the commit they were measured on
+    (`gate.final_sha`, each `heldout_results` entry's `sha`)."""
     lines: list[str] = []
     head_sha, tree_head = _head_identity(tree)
     # Every repository's final axes and B* diff (`_repo_holders`), each only
@@ -76008,38 +76011,53 @@ def _orchestrator_results_digest(st: "State",
                     "test(s) failing on every base rerun too (pre-existing, "
                     "not this run's): " + "; ".join(pre[:10])
                     + (f" (+{len(pre) - 10} more)" if len(pre) > 10 else ""))
-    # Every repository's held-out verdict, each only while it is of that
-    # repository's own staging HEAD (the tree it ships).
+    # Every repository's held-out results on its own staging HEAD (the tree
+    # it ships), each looked up with that repository bound: a result's key
+    # names the channel its repository's sets run through.
     for alias, holder in _acceptance_holders(st.data):
-        sha = (head_sha if alias is None
-               else _head_identity(_staging_path(st.run_dir, alias))[0])
-        lines += _acceptance_digest_lines(holder.get("acceptance") or {},
-                                          sha, f"{alias}/" if alias else "")
+        if alias is None:
+            lines += _acceptance_digest_lines(
+                st, holder.get("acceptance") or {}, head_sha, "")
+            continue
+        with _bound_repo(alias):
+            lines += _acceptance_digest_lines(
+                st, holder.get("acceptance") or {},
+                _head_identity(_staging_path(st.run_dir, alias))[0],
+                f"{alias}/")
     return "\n".join(lines)
 
 
-def _acceptance_digest_lines(acc: object, head_sha: str,
+def _acceptance_digest_lines(st: "State", acc: object, head_sha: str,
                              where: str) -> list[str]:
     """`_orchestrator_results_digest`'s lines for one repository's held-out
-    record: each set's final verdict, while it is of `head_sha`. `where`
+    record: each set's result on `head_sha`, from every measurement taken
+    there, whichever phase took it (DESIGN §8 *Execution-shaped items are
+    judged from the run's own records*; #1478) — the gate's verdict of that
+    commit where it holds a measured result for the set, else the result
+    recorded on that commit under the set's current inputs
+    (`heldout_results`), else the gate's unmeasured result. `where`
     prefixes a set's index with its repository at several."""
     lines: list[str] = []
-    gate = (acc.get("gate") or {}) if isinstance(acc, dict) else {}
-    final_sets = (gate.get("final") if isinstance(gate, dict) and head_sha
-                  and gate.get("final_sha") == head_sha else None)
-    if not isinstance(final_sets, list):
+    if not isinstance(acc, dict) or not head_sha:
         return lines
-    all_sets = [s_ for s_ in (acc.get("sets") or [])
-                if isinstance(s_, dict) and "index" in s_]
-    by_index = {s_["index"]: s_ for s_ in all_sets}
+    gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
+    gate_of_head = {r.get("index"): r for r in (
+        gate.get("final") if gate.get("final_sha") == head_sha
+        and isinstance(gate.get("final"), list) else [])
+        if isinstance(r, dict)}
+    all_sets = sorted((s_ for s_ in (acc.get("sets") or [])
+                       if isinstance(s_, dict) and "index" in s_),
+                      key=lambda s_: int(s_.get("index") or 0))
+    measured = {k: r for k, r in gate_of_head.items()
+                if not r.get("unmeasured")}
+    recorded = _heldout_results_on(
+        st, [s_ for s_ in all_sets if s_["index"] not in measured], head_sha)
     shown = _acceptance_shown_indices(all_sets)
-    for r in final_sets:
-        if not isinstance(r, dict):
-            continue
-        k = r.get("index")
-        set_ = by_index.get(k)
-        if set_ is None:
-            continue   # no set record: no verdict on any set
+    for set_ in all_sets:
+        k = set_["index"]
+        r = measured.get(k) or recorded.get(k) or gate_of_head.get(k)
+        if r is None:
+            continue   # nothing measured this set on this commit
         failing = list(r.get("failing_files") or [])
         ids = (r.get("failing_cases")
                if isinstance(r.get("failing_cases"), dict) else {})
