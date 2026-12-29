@@ -96795,8 +96795,21 @@ def _falsifier_reading_stated_by(res: dict, normalized: list[dict],
     return _falsifier_item_quotes(res.get("stated_by"), normalized, i)
 
 
+def _falsifier_item_conflicts(st: "State", i: int) -> list[dict]:
+    """Item `i`'s `own_defect` contests (`_redrive_own_defect_contests`)
+    in the bound repository's re-drive record: the declared conflicts a
+    probe of it is read against (DESIGN §8 *A probe of an item in conflict
+    is the resolver's question*; #1480)."""
+    rec = _repo_record(st.data).get("delivery_redrive")
+    raw = rec.get("contested_probes") if isinstance(rec, dict) else None
+    return [c for c in (raw if isinstance(raw, list) else [])
+            if isinstance(c, dict) and c.get("kind") == "own_defect"
+            and c.get("item_index") == i]
+
+
 def _falsifier_reading_contested(res: dict, normalized: list[dict],
-                                 i: int, settled: Sequence[dict] = ()
+                                 i: int, settled: Sequence[dict] = (),
+                                 conflicted: Sequence[dict] = ()
                                  ) -> dict | None:
     """`{reading_settled, conflicts, stated_by}` when the sample's reading is
     the resolver's question: its own typed facts contest it — the words that
@@ -96806,15 +96819,22 @@ def _falsifier_reading_contested(res: dict, normalized: list[dict],
     conflict) — or its item already has a decided reading (`settled`,
     `_falsifier_settled_readings`), which its own `reading_settled` never
     skips (DESIGN §8 *A sample's own word never skips the item's decided
-    readings*, #1010); else None. `stated_by` carries the verified entries,
-    so the question names the words the reading was judged against. Read
-    from the fields only, never the sample's prose (§12)."""
+    readings*, #1010) — or its item is in a declared conflict with a
+    no-regression finding (`conflicted`, `_falsifier_item_conflicts`),
+    carried as `item_conflicts` (DESIGN §8 *A probe of an item in conflict
+    is the resolver's question*, #1480); else None. `stated_by` carries the
+    verified entries, so the question names the words the reading was
+    judged against. Read from the fields only, never the sample's prose
+    (§12)."""
     conflicts = _falsifier_reading_conflicts(res, normalized, i)
     unsettled = res.get("reading_settled") is False
-    if not (unsettled or conflicts or settled):
+    if not (unsettled or conflicts or settled or conflicted):
         return None
-    return {"reading_settled": not unsettled, "conflicts": conflicts,
-            "stated_by": _falsifier_reading_stated_by(res, normalized, i)}
+    out = {"reading_settled": not unsettled, "conflicts": conflicts,
+           "stated_by": _falsifier_reading_stated_by(res, normalized, i)}
+    if conflicted:
+        out["item_conflicts"] = [dict(c) for c in conflicted]
+    return out
 
 
 def _falsifier_stated_samples(records: Mapping[str, object],
@@ -96932,6 +96952,10 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
         why.append(f"the falsifier found its probe cannot hold together "
                    f"with item {c['item_index']} (\"{other}\"), which says "
                    f"\"{c['item_quote']}\"")
+    if contested.get("item_conflicts"):
+        why.append("a fix of an earlier probe of this item wrote a "
+                   "regression the run could not clear, so the item is in a "
+                   "declared conflict (listed below)")
     if not why:
         why.append("the falsifier judged its reading settled, while the "
                    "item already has readings decided (listed below), and "
@@ -96951,6 +96975,22 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
         t, parts = _item_text_parts(it)
         lines.append(f"[item {j}] {t}")
         lines += [f"    part: {p_}" for p_ in parts]
+    if contested.get("item_conflicts"):
+        lines.append(f"Declared conflicts of item {i}: making an earlier "
+                     "probe of it pass wrote each finding below in lines "
+                     "the fix wrote, and a re-ask did not clear it — the "
+                     "item's fix and the finding could not both hold:")
+        for c in contested["item_conflicts"]:
+            lines.append(f"[round {c.get('round')}, group {c.get('group')}]"
+                         f" its probe: {c.get('probe_test_file') or ''}")
+            lines += [f"    finding [{d.get('kind')}] at {d.get('where')}: "
+                      f"{d.get('concrete_case')}"
+                      for d in c.get("defects") or [] if isinstance(d, dict)]
+        lines.append("Does this probe's input lie within the inputs the task "
+                     "describes for this item? A probe whose input lies "
+                     "outside them asks for more than the task does: answer "
+                     "no. A probe whose input lies within them and fails is "
+                     "unmet: answer yes.")
     if settled:
         lines.append(f"Readings of item {i} already decided (on this or "
                      "another commit, by another probe):")
@@ -97977,8 +98017,9 @@ async def _falsify_items_holding(
         item_text, _ = _item_text_parts(normalized[i])
         async with reading_locks.setdefault(item_text, asyncio.Lock()):
             settled = _falsifier_settled_readings(st, item_text)
-            contested = _falsifier_reading_contested(res, normalized, i,
-                                                     settled)
+            contested = _falsifier_reading_contested(
+                res, normalized, i, settled,
+                _falsifier_item_conflicts(st, i))
             if contested:
                 qid = f"intent-reading-{_name(i)}-s{n}-{sha[:12]}"
                 rec["reading"] = {**contested, "qid": qid}
@@ -98005,6 +98046,9 @@ async def _falsify_items_holding(
         if contested["conflicts"]:
             why.append("conflicts with item(s) " + str(sorted(
                 {c["item_index"] for c in contested["conflicts"]})))
+        if contested.get("item_conflicts"):
+            why.append("the item is in a declared conflict with a "
+                       "no-regression finding")
         if not why:
             why.append("the item's decided reading(s) "
                        + str([s_["qid"] for s_ in settled]))
@@ -100817,6 +100861,17 @@ def _redrive_contest_text(c: dict) -> str:
                 "change was rolled back and the probe is not driven again — "
                 "the two probes read the task two ways, a person decides; "
                 "the item stays unmet")
+    if c.get("kind") == "own_defect":
+        found = "; ".join(f"[{d.get('kind')}] {d.get('where')}"
+                          for d in c.get("defects") or []
+                          if isinstance(d, dict))
+        return (f"item {c.get('item_index')}: making its confirmed falsifier "
+                f"probe {c.get('probe_test_file')} pass wrote solution "
+                f"defect(s) {found or 'unnamed'} that a re-ask did not clear "
+                f"(round {c.get('round')}, group {c.get('group')}) — the "
+                "item's fix and the defect cannot both hold with the "
+                "approaches tried, so no probe of the item is driven again "
+                "— a person decides; the item stays unmet")
     if c.get("kind") == "own_probes":
         return (f"item {c.get('item_index')}: two of its confirmed falsifier "
                 f"probes cannot both pass with the approaches tried — making "
@@ -108200,6 +108255,54 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
                   [[k, f"r{rnd}g{gi}"] for k in keys],
          "round": rnd, "group": gi, "own_defect": True, "reason": reason})
     log(f"  WARNING: {reason}")
+    # The conflict's other side is the item whose fix the defect was the
+    # price of: its probe is contested by the item, so no later probe of
+    # it — a fresh key, a new input shape — is handed and writes the same
+    # regression again under another defect id (DESIGN §8 *A conflict stops
+    # the item that drives it, matched by what it is between*; #1480).
+    contests = rec.setdefault("contested_probes", [])
+    already = _redrive_contests_by_item(contests)
+    for c_ in _redrive_own_defect_contests(ge, vrec, own, rnd=rnd, gi=gi):
+        if c_["item_index"] not in already:
+            contests.append(c_)
+            log("  WARNING: delivery re-drive: " + _redrive_contest_text(c_))
+
+
+# How much of an own defect's concrete case an `own_defect` contest keeps:
+# what the outcome and the resolver's question show of the finding.
+_OWN_DEFECT_CASE_MAX = 1200
+
+
+def _redrive_own_defect_contests(ge: dict, vrec: dict, own: list[dict], *,
+                                 rnd: int, gi: int) -> list[dict]:
+    """The item side of an own-defect conflict (DESIGN §8 *A conflict stops
+    the item that drives it, matched by what it is between*; #1480): a
+    `contested_probes` record `{item_index, kind: "own_defect",
+    probe_test_file, defects, tests: [], round, group}` per `unmet_item`
+    note the round was handed (`vrec["live"]`) that carries a probe, is not
+    a process item's (a constraint over the whole change, whose later
+    probes are the regressions to fix), and whose probe the round's commit
+    made pass (`ge["probes_after"]`): what the round fixed at the defects'
+    price. `defects` names each of `own` by key, kind, where and concrete
+    case."""
+    after = ge.get("probes_after") or {}
+    found = [{"key": _solution_defect_key(d), "kind": str(d.get("kind") or ""),
+              "where": str(d.get("where") or ""),
+              "concrete_case": str(d.get("concrete_case")
+                                   or "")[:_OWN_DEFECT_CASE_MAX]}
+             for d in own]
+    out: dict[int, dict] = {}
+    for n in vrec.get("live") or []:
+        i = n.get("item_index")
+        if (n.get("kind") != "unmet_item" or n.get("process")
+                or not isinstance(n.get("probe"), dict)
+                or not isinstance(i, int) or isinstance(i, bool)
+                or after.get(str(i)) != "pass" or i in out):
+            continue
+        out[i] = {"item_index": i, "kind": "own_defect",
+                  "probe_test_file": str(n["probe"].get("file") or ""),
+                  "defects": found, "tests": [], "round": rnd, "group": gi}
+    return [out[i] for i in sorted(out)]
 
 
 # DESIGN §8 *A round's worker sees the existing test cases its commit broke*:
