@@ -10271,6 +10271,36 @@ question carried again 1; the ratchet's start check back to byte presence
 1; a `no` ruling carried 1; a ruling with nothing to carry held as
 standing 1.
 
+`tests/test_reading_widen_is_a_question.py` (10 tests; DESIGN §8 *Reads
+that split on unchanged lines are a reading of the task, asked once*, rule 7
+and rule 4, #1472), through the real `_delivery_judge_unmet` →
+`_settle_reading_splits` over a real git tree with a base commit
+(`repos.<alias>.base_sha`) and a `plan.json` typing the item's claim, only
+`claude_p` and the resolver's checkout (`_intent_reading`) stubbed: a
+`process` item read unmet on the run's line, which a kept commit then
+changed while adding another, and read unmet on the new line alone, is one
+`split` question whose context holds the new line and `widened_from` the
+fixed one, its prompt marking line 1 written by the run and naming the fixed
+line, and its `no` makes the item met; its `yes` with `lines_required` `[2]`
+hands only line 2; an earlier read on a commit since rolled back (not an
+ancestor) asks nothing; a read quoting the earlier line, still unchanged,
+plus a new one asks nothing; a `deliverable` item of the same shape asks
+nothing; a `process` item's read quoting only a base line is a question
+marking it "on that commit, not written by this run", and its `no` makes the
+item met; after a split's `no` on a deliverable item's line, an unmet draw
+quoting that line and a new one hands only the new one; and the same text
+at another line of the file is still handed (a line is its place). An
+unbound pass at several repositories (`_multi_repo` true where
+`_settle_reading_splits` asks, no repository bound) has no one base: a read
+quoting only a base line asks nothing, and a widening is still asked, its
+prompt marking no line as the run's or the base's. On origin/main 6 of 10
+fail (the `no`, `yes`, base-line, settled-part, place and unbound-widening
+cases; main hands every part); the four cases that ask nothing pass there.
+Mutants: the trigger removed 3 fail; the rule-4 drop removed 1; the
+ancestor check and the `process` scope removed together 2; the drop back to
+text matching (`_cite_on_lines`) 1; the base read on an unbound pass at
+several repositories 2.
+
 `tests/test_ruled_line_is_a_place.py` (4 tests; DESIGN §8 *Reads that split
 on unchanged lines are a reading of the task, asked once*, rules 1, 2, 4 and
 5, #1448), on `test_split_ruling_follows_its_code.py`'s harness (real

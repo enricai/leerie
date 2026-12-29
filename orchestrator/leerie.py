@@ -77332,6 +77332,106 @@ def _reads_split(unmet: dict, met: dict, tree: str | Path,
                          & _line_places(tree, met["sha"], m, memo))))
 
 
+def _reads_widen(prev: dict, cur: dict, tree: str | Path,
+                 memo: dict) -> bool:
+    """Whether unmet read `cur` of an item moved past the lines a kept change
+    fixed of its last unmet read `prev` (DESIGN §8 *Reads that split on
+    unchanged lines*, rule 7; #1472): `prev` was made on a commit `cur`'s
+    commit descends from, not every one of `prev`'s lines is present at
+    `cur`'s commit, and `cur` quotes a line at a place none of `prev`'s
+    lines carries to there. Comparable lines on both reads only."""
+    p, c = prev.get("lines"), cur.get("lines")
+    a, b = str(prev.get("sha") or ""), str(cur.get("sha") or "")
+    if not p or not c or not a or not b or a == b:
+        return False
+    if subprocess.run(["git", *_tree_git_args(tree), "merge-base",
+                       "--is-ancestor", a, b], capture_output=True,
+                      check=False).returncode != 0:
+        return False
+    return (not _lines_present_at(tree, b, p, memo)
+            and bool(_line_places(tree, b, c, memo)
+                     - _line_places(tree, b, p, memo)))
+
+
+def _lines_on_base(tree: str | Path, base: str | None, lines: list[dict],
+                   memo: dict) -> list[bool]:
+    """Per line of `lines`, whether it is present (`_lines_present_at`) at
+    `base`, the commit the run branch was cut from: a line the run did not
+    write (DESIGN §8 rule 7; #1472). All False with no base."""
+    return [bool(base) and _lines_present_at(tree, str(base), [x], memo)
+            for x in lines]
+
+
+def _process_items(st: "State") -> set[int]:
+    """The required items every claimer types `process` (`_item_claims` over
+    the run's plan): constraints over the whole change (DESIGN §8 *Delivery
+    re-drive* rule 2). Empty when the plan cannot be read."""
+    try:
+        plan = json.loads((st.run_dir / "plan.json").read_text())
+    except (OSError, ValueError):
+        return set()
+    specs = plan.get("subtasks") if isinstance(plan, dict) else None
+    return {i for i, c in _item_claims(
+        specs if isinstance(specs, dict) else {}).items()
+        if c.get("kind") == "process"}
+
+
+def _widen_question(i: int, item_text: str, cur: dict, prev: dict | None,
+                    on_base: list[bool] | None) -> str:
+    """The question a constraint's unmet read asks when its claim moved past
+    the lines a kept change fixed (`prev`, else None) or it quotes lines the
+    run did not write (`on_base`, per line of `cur`; None when no base was
+    read, and then no line is marked) (DESIGN §8 rule 7; #1472), built from
+    the reads' typed records."""
+    out = [f"Required item {i} (\"{item_text}\") is a constraint over the "
+           "whole change. The read of commit "
+           f"{str(cur['sha'])[:12]} found it unmet:"]
+    for p in cur.get("parts") or []:
+        out.append(f"- {p.get('requirement') or ''}")
+        for c in p.get("cites") or []:
+            out.append(f"    {c.get('path')}:{c.get('line_start')}: "
+                       f"\"{c.get('quote') or ''}\"")
+    marks = ("is on that commit, not written by this run",
+             "was written by this run")
+    if on_base is not None:
+        out.append("Of the numbered lines below, by the diff from the commit "
+                   "the run started from: " + "; ".join(
+                       f"[{n}] {marks[0] if b else marks[1]}"
+                       for n, b in enumerate(on_base, 1)) + ".")
+    if prev is not None:
+        out.append(f"An earlier read, of commit {str(prev['sha'])[:12]}, "
+                   "found it unmet on these lines, which a change the run "
+                   "kept has since changed:")
+        out += [f"    {x['path']}: {x['text']}" for x in prev.get("lines")
+                or []]
+        out.append("The read above quotes lines outside them.")
+    out.append("Weigh how the repository at the commit the run started from "
+               "writes what these lines quote. Does the task require the run "
+               "not to do what these lines do, so the code must change?")
+    return "\n".join(out)
+
+
+def _parts_off_lines(parts: list, lines: list[dict], tree: str | Path,
+                     sha: str, record: str, cache: dict,
+                     memo: dict) -> list:
+    """`parts` less each part every citation of which is on `lines` (DESIGN
+    §8 rule 4; #1472): its whole lines (`_cite_whole_lines` at `tree`'s
+    HEAD, commit `sha`) are places among those `lines` carry to there
+    (`_line_places`), never the same text at another place. A part with no
+    citation, or one citing anything else, stays."""
+    ruled = _line_places(tree, sha, lines, memo)
+
+    def on(c: object) -> bool:
+        x = _cite_whole_lines(c, tree, record, cache)
+        got = (_line_places(tree, sha, [{**x, "sha": sha}], memo)
+               if x else set())
+        return bool(got) and got <= ruled
+
+    return [p for p in parts
+            if not (isinstance(p, dict) and p.get("cites")
+                    and all(on(c) for c in p["cites"]))]
+
+
 def _split_qid(i: int, lines: list[dict]) -> str:
     """The question of item `i`'s split on `lines`: one per item and set of
     unmet lines, so the same disagreement is asked once."""
@@ -77528,7 +77628,14 @@ async def _settle_reading_splits(
     `no` alone (rule 6; #1413). Otherwise a
     read that splits with the item's last read of the other verdict on the
     same lines (`_reads_split`) registers the question and is decided by
-    it (`_decide_split`). Each read is kept in `item_reads`; a decided
+    it (`_decide_split`). Else an unmet read of an item every claimer
+    types `process` (`_process_items`) whose claim moved past the lines a
+    kept change fixed of its last unmet read (`_reads_widen`), or that
+    quotes a line the run did not write (`_lines_on_base`), registers the
+    same question on its own lines (`_widen_question`) and is decided by it
+    (rule 7; #1472). A read no question decides drops from its detail's
+    `unmet_parts` every part resting only on lines a standing `no` settled
+    (`_parts_off_lines`, rule 4). Each read is kept in `item_reads`; a decided
     item's detail records `reading_split`. Returns the pass's
     confirmed-unmet list, by item index."""
     if not item_votes:
@@ -77539,6 +77646,13 @@ async def _settle_reading_splits(
     memo: dict = {}
     reads = st.data.setdefault("item_reads", {})
     by_idx = {u["item_index"]: u for u in confirmed}
+    # Constraints over the whole change, whose claim is asked when it moves
+    # past fixed lines or quotes base lines (rule 7; #1472).
+    process = await _off_loop(_process_items, st)
+    # The commit the run branch was cut from, in the repository this pass
+    # reads; an unbound pass over several repositories has no one base.
+    base = (None if _multi_repo() and not _BOUND_REPO.get()
+            else _diff_base(st))
     for i, votes in sorted(item_votes.items()):
         drawn = "unmet" if i in by_idx else "met"
         cur = await _off_loop(_judge_read,
@@ -77549,6 +77663,9 @@ async def _settle_reading_splits(
         decision: str | None = None
         qid: str | None = None
         pair: list = []
+        # The lines of standing `no` rulings this draw quotes past: a part
+        # resting only on them is no unmet evidence (rule 4; #1472).
+        cleared: list[dict] = []
         # A split's question first, then a set-aside's of the same reading,
         # whose `yes` is its row's, not this rule's (DESIGN §8 rule 6).
         for q_id, q in sorted(
@@ -77592,6 +77709,8 @@ async def _settle_reading_splits(
                                          and not ruled.get("carries")):
                 decision, qid, pair = d, s_id, list(ruled.get("reads") or [])
                 break
+            if d == "no" and not ruled.get("carries"):
+                cleared += list(ruled.get("lines") or [])
         if decision is None and isinstance(other, dict):
             u, m = (cur, other) if drawn == "unmet" else (other, cur)
             if await _off_loop(_reads_split, u, m, staging, memo):
@@ -77608,6 +77727,36 @@ async def _settle_reading_splits(
                      "unmet_parts": u["parts"], "reads": pair})
                 decision = await _decide_split(st, qid, caps, models,
                                                efforts)
+        if (decision is None and drawn == "unmet" and i in process
+                and cur["lines"]):
+            # A constraint's claim that moved past the lines a kept change
+            # fixed, or that quotes lines the run did not write, is the
+            # same question (DESIGN §8 rule 7; #1472).
+            prev = kept.get("unmet")
+            moved = isinstance(prev, dict) and await _off_loop(
+                _reads_widen, prev, cur, staging, memo)
+            on_base = (await _off_loop(_lines_on_base, staging, base,
+                                       cur["lines"], memo) if base else None)
+            if moved or any(on_base or ()):
+                qid = _split_qid(i, cur["lines"])
+                pair = [{k: r.get(k) for k in ("sha", "verdict", "phase")}
+                        for r in ([prev] if moved else []) + [cur]]
+                _register_intent_question(
+                    st, qid, "split",
+                    _widen_question(i, str(normalized[i].get("item") or ""),
+                                    cur, prev if moved else None, on_base),
+                    {"item_index": i, "lines": cur["lines"],
+                     "unmet_parts": cur["parts"], "reads": pair,
+                     **({"widened_from": list(prev["lines"])}
+                        if moved else {})})
+                decision = await _decide_split(st, qid, caps, models,
+                                               efforts)
+        if (decision is None and drawn == "unmet" and cleared
+                and details is not None and isinstance(details.get(i),
+                                                       dict)):
+            details[i]["unmet_parts"] = await _off_loop(
+                _parts_off_lines, details[i].get("unmet_parts") or [],
+                cleared, staging, head, record, cache, memo)
         kept[drawn] = cur
         if decision is None or qid is None:
             continue

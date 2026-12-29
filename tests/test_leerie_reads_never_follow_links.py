@@ -528,8 +528,9 @@ _LEERIE_OWN = {
     # for (names only): leerie's own, which no grant names for writing.
     "_provider_repos", "_sid_repo", "_run_dir_aliases",
     # The plan's item claims, from the run directory's `plan.json`, routing
-    # the unmet items to each repository's final conformance.
-    "_unmet_items_of_repo",
+    # the unmet items to each repository's final conformance, and naming
+    # the constraints whose claim is a reading question (#1472).
+    "_unmet_items_of_repo", "_process_items",
 }
 _SYSTEM = {
     # The kernel's and the container's own files.
