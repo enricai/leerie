@@ -4893,7 +4893,8 @@ SCHEMAS: dict[str, dict] = {
         "type": "object",
         "additionalProperties": False,
         "required": ["task_asks", "base_has_it", "decision", "answer",
-                     "evidence", "status", "lines_required"],
+                     "evidence", "status", "lines_required",
+                     "lines_witness"],
         "properties": {
             "task_asks": {"type": "string", "enum": list(INTENT_TASK_ASKS)},
             "base_has_it": {"type": "boolean"},
@@ -4921,6 +4922,11 @@ SCHEMAS: dict[str, dict] = {
             # question lists none (`_lines_required_issues`).
             "lines_required": {"type": "array",
                                "items": {"type": "integer", "minimum": 1}},
+            # Rule 3 (#1472): the numbers of the numbered lines that need not
+            # change themselves but show the item unmet at other code — a
+            # `no` settles none of them (`_ruled_scope`); [] for none.
+            "lines_witness": {"type": "array",
+                              "items": {"type": "integer", "minimum": 1}},
             # DESIGN §8 *A reading is settled once per item, not once per
             # sample or commit* (#883): the id of a decided reading the
             # question lists that asks the same thing, "" for none. Optional,
@@ -77376,13 +77382,13 @@ def _process_items(st: "State") -> set[int]:
         if c.get("kind") == "process"}
 
 
-def _widen_question(i: int, item_text: str, cur: dict, prev: dict | None,
+def _widen_question(i: int, item_text: str, cur: dict, prev: dict,
                     on_base: list[bool] | None) -> str:
     """The question a constraint's unmet read asks when its claim moved past
-    the lines a kept change fixed (`prev`, else None) or it quotes lines the
-    run did not write (`on_base`, per line of `cur`; None when no base was
-    read, and then no line is marked) (DESIGN §8 rule 7; #1472), built from
-    the reads' typed records."""
+    the lines a kept change fixed, `prev`'s (DESIGN §8 rule 7; #1472),
+    built from the reads' typed records: each of `cur`'s lines marked on the
+    base or the run's by `on_base` (None when no base was read: no line is
+    marked), and no steer toward any answer."""
     out = [f"Required item {i} (\"{item_text}\") is a constraint over the "
            "whole change. The read of commit "
            f"{str(cur['sha'])[:12]} found it unmet:"]
@@ -77398,16 +77404,13 @@ def _widen_question(i: int, item_text: str, cur: dict, prev: dict | None,
                    "the run started from: " + "; ".join(
                        f"[{n}] {marks[0] if b else marks[1]}"
                        for n, b in enumerate(on_base, 1)) + ".")
-    if prev is not None:
-        out.append(f"An earlier read, of commit {str(prev['sha'])[:12]}, "
-                   "found it unmet on these lines, which a change the run "
-                   "kept has since changed:")
-        out += [f"    {x['path']}: {x['text']}" for x in prev.get("lines")
-                or []]
-        out.append("The read above quotes lines outside them.")
-    out.append("Weigh how the repository at the commit the run started from "
-               "writes what these lines quote. Does the task require the run "
-               "not to do what these lines do, so the code must change?")
+    out.append(f"An earlier read, of commit {str(prev['sha'])[:12]}, found "
+               "it unmet on these lines, which a change the run kept has "
+               "since changed:")
+    out += [f"    {x['path']}: {x['text']}" for x in prev.get("lines") or []]
+    out.append("The read above quotes lines outside them.")
+    out.append("Does the task require the run not to do what these lines "
+               "do, so the code must change?")
     return "\n".join(out)
 
 
@@ -77497,20 +77500,25 @@ def _split_carried_lines(tree: str | Path, ctx: dict, sha: str,
 
 def _ruled_scope(st: "State", qid: str) -> dict:
     """The context of question `qid` narrowed to the lines its decision
-    binds (DESIGN §8 *Reads that split on unchanged lines*, rule 3; #1449):
-    for a `yes` the resolver decided whose verdict names `lines_required`,
-    those of `context.lines`, and the unmet parts' citations of them (a
-    part citing none of them is dropped); otherwise the context as asked —
-    a `no`, a person's answer, a verdict recorded before the numbers."""
+    binds (DESIGN §8 *Reads that split on unchanged lines*, rule 3; #1449,
+    #1472): for a `yes` the resolver decided whose verdict names
+    `lines_required`, those of `context.lines`; for such a `no` whose
+    verdict names `lines_witness`, `context.lines` less those, which show
+    the item unmet at other code and are settled by no `no`; and the unmet
+    parts' citations of the kept lines (a part citing none of them is
+    dropped). Otherwise the context as asked — a person's answer, a verdict
+    recorded before the numbers."""
     q = st.data["intent_questions"][qid]
     ctx = q.get("context") or {}
     v = q.get("verdict") if isinstance(q.get("verdict"), dict) else {}
-    nums = v.get("lines_required")
+    d = _intent_decision(st, qid)
+    nums = v.get({"yes": "lines_required", "no": "lines_witness"}.get(
+        str(d), ""))
     if (not isinstance(nums, list) or not nums
-            or _intent_decided_by(st, qid) != "resolver"
-            or _intent_decision(st, qid) != "yes"):
+            or _intent_decided_by(st, qid) != "resolver"):
         return ctx
-    lines = [x for n, x in enumerate(ctx.get("lines") or [], 1) if n in nums]
+    lines = [x for n, x in enumerate(ctx.get("lines") or [], 1)
+             if (n in nums) == (d == "yes")]
     parts = [{**p, "cites": cites} for p in ctx.get("unmet_parts") or []
              if isinstance(p, dict)
              and (cites := [c for c in p.get("cites") or []
@@ -77630,12 +77638,15 @@ async def _settle_reading_splits(
     same lines (`_reads_split`) registers the question and is decided by
     it (`_decide_split`). Else an unmet read of an item every claimer
     types `process` (`_process_items`) whose claim moved past the lines a
-    kept change fixed of its last unmet read (`_reads_widen`), or that
-    quotes a line the run did not write (`_lines_on_base`), registers the
-    same question on its own lines (`_widen_question`) and is decided by it
-    (rule 7; #1472). A read no question decides drops from its detail's
-    `unmet_parts` every part resting only on lines a standing `no` settled
-    (`_parts_off_lines`, rule 4). Each read is kept in `item_reads`; a decided
+    kept change fixed of its last unmet read (`_reads_widen`) registers the
+    same question on its own lines (`_widen_question`, each line marked
+    on the base or the run's by `_lines_on_base`) and is decided by it
+    (rule 7; #1472); a base line alone asks nothing. A question decided in
+    the pass decides an unmet read `no` only when its ruled lines cover the
+    read's (rule 3: a `lines_witness` line is settled by no `no`). A read
+    no question decides drops from its detail's `unmet_parts` every part
+    resting only on lines a standing `no` settled (`_parts_off_lines`,
+    rule 4). Each read is kept in `item_reads`; a decided
     item's detail records `reading_split`. Returns the pass's
     confirmed-unmet list, by item index."""
     if not item_votes:
@@ -77647,7 +77658,7 @@ async def _settle_reading_splits(
     reads = st.data.setdefault("item_reads", {})
     by_idx = {u["item_index"]: u for u in confirmed}
     # Constraints over the whole change, whose claim is asked when it moves
-    # past fixed lines or quotes base lines (rule 7; #1472).
+    # past fixed lines (rule 7; #1472).
     process = await _off_loop(_process_items, st)
     # The commit the run branch was cut from, in the repository this pass
     # reads; an unbound pass over several repositories has no one base.
@@ -77730,27 +77741,41 @@ async def _settle_reading_splits(
         if (decision is None and drawn == "unmet" and i in process
                 and cur["lines"]):
             # A constraint's claim that moved past the lines a kept change
-            # fixed, or that quotes lines the run did not write, is the
-            # same question (DESIGN §8 rule 7; #1472).
+            # fixed is the same question (DESIGN §8 rule 7; #1472). A line
+            # the run did not write is marked, never a trigger: it is often
+            # the evidence of a break elsewhere (rule 3's witness).
             prev = kept.get("unmet")
-            moved = isinstance(prev, dict) and await _off_loop(
-                _reads_widen, prev, cur, staging, memo)
-            on_base = (await _off_loop(_lines_on_base, staging, base,
-                                       cur["lines"], memo) if base else None)
-            if moved or any(on_base or ()):
+            if isinstance(prev, dict) and await _off_loop(
+                    _reads_widen, prev, cur, staging, memo):
+                on_base = (await _off_loop(_lines_on_base, staging, base,
+                                           cur["lines"], memo)
+                           if base else None)
                 qid = _split_qid(i, cur["lines"])
                 pair = [{k: r.get(k) for k in ("sha", "verdict", "phase")}
-                        for r in ([prev] if moved else []) + [cur]]
+                        for r in (prev, cur)]
                 _register_intent_question(
                     st, qid, "split",
                     _widen_question(i, str(normalized[i].get("item") or ""),
-                                    cur, prev if moved else None, on_base),
+                                    cur, prev, on_base),
                     {"item_index": i, "lines": cur["lines"],
                      "unmet_parts": cur["parts"], "reads": pair,
-                     **({"widened_from": list(prev["lines"])}
-                        if moved else {})})
+                     "widened_from": list(prev["lines"])})
                 decision = await _decide_split(st, qid, caps, models,
                                                efforts)
+        if decision == "no" and drawn == "unmet" and qid is not None:
+            # A `no` decides an unmet draw only as far as its ruling settles
+            # the draw's lines — a standing question's was checked above, a
+            # question registered in this pass is checked here: a line it
+            # typed a witness of code elsewhere is settled by no `no`, so
+            # the read stands on it (DESIGN §8 rule 3; #1472).
+            ruled = _ruled_scope(st, qid)
+            if cur["lines"] is None or not (
+                    await _off_loop(_line_places, staging, head,
+                                    cur["lines"], memo)
+                    <= await _off_loop(_line_places, staging, head,
+                                       ruled["lines"], memo)):
+                cleared += list(ruled.get("lines") or [])
+                decision, qid, pair = None, None, []
         if (decision is None and drawn == "unmet" and cleared
                 and details is not None and isinstance(details.get(i),
                                                        dict)):
@@ -92803,7 +92828,12 @@ def _intent_resolver_prompt(st: "State", question: str, base: str | None,
             + (f"THE LINES THIS QUESTION IS ABOUT, numbered:\n{numbered}"
                "In `lines_required`, name the numbers of those lines the "
                "task requires changed: at least one when you answer yes, "
-               "[] when you answer no.\n\n" if numbered else "")
+               "[] when you answer no. In `lines_witness`, name the numbers "
+               "of those lines that need not change themselves but show the "
+               "task's requirement unmet at other code (a line that is fine "
+               "as written but relies on code the run changed elsewhere); "
+               "never a line you name in `lines_required`, [] when none."
+               "\n\n" if numbered else "")
             + f"{where}\n"
             f"The task's referenced files:\n{listed}\n\n"
             f"THE TASK (verbatim):\n\n{st.data.get('task', '')}\n")
@@ -93116,8 +93146,9 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                      "base_has_it": (out or {}).get("base_has_it"),
                      "status": (out or {}).get("status"), "evidence": ev,
                      "trusted": _intent_verdict_trusted(ev)}
-                if isinstance((out or {}).get("lines_required"), list):
-                    d["lines_required"] = list(out["lines_required"])
+                for k in ("lines_required", "lines_witness"):
+                    if isinstance((out or {}).get(k), list):
+                        d[k] = list(out[k])
                 same = str((out or {}).get("same_reading_as") or "")
                 if same in listed:
                     d["same_reading_as"] = same
@@ -93199,19 +93230,31 @@ def _same_reading_issues(out: dict | None, listed: list[str]) -> list[str]:
 
 
 def _lines_required_issues(out: dict | None, n: int) -> list[str]:
-    """A resolver output's `lines_required` that does not name the lines a
-    `yes` binds among the question's `n` numbered lines, as a finding it is
-    sent back (DESIGN §8 *Reads that split on unchanged lines*, rule 3;
-    #1449): a number that is no listed line, or a `yes` on a question that
-    lists lines naming none."""
-    got = (out or {}).get("lines_required")
+    """A resolver output's `lines_required` or `lines_witness` that does not
+    type the question's `n` numbered lines, as a finding it is sent back
+    (DESIGN §8 *Reads that split on unchanged lines*, rule 3; #1449, #1472):
+    a number that is no listed line, a line in both lists, or a `yes` on a
+    question that lists lines naming none required."""
+    out = out or {}
+    for key in ("lines_required", "lines_witness"):
+        nums = out.get(key)
+        bad = ([x for x in nums if type(x) is not int or not 1 <= x <= n]
+               if isinstance(nums, list) else [])
+        if bad:
+            return [f"{key.upper()}: {json.dumps(bad)} — not a line the "
+                    f"question lists (it numbers {n}); name only those "
+                    "numbers"]
+    got = out.get("lines_required")
+    wit = out.get("lines_witness")
+    both = (sorted(set(got) & set(wit))
+            if isinstance(got, list) and isinstance(wit, list) else [])
+    if both:
+        return [f"LINES_WITNESS: {json.dumps(both)} — also in "
+                "lines_required; a line the task requires changed is not "
+                "one that only shows the requirement unmet elsewhere"]
     if not isinstance(got, list):
         return []
-    bad = [x for x in got if type(x) is not int or not 1 <= x <= n]
-    if bad:
-        return [f"LINES_REQUIRED: {json.dumps(bad)} — not a line the "
-                f"question lists (it numbers {n}); name only those numbers"]
-    if n and not got and (out or {}).get("answer") == "yes":
+    if n and not got and out.get("answer") == "yes":
         return [f"LINES_REQUIRED: none named on a yes — name the numbers of "
                 f"the question's {n} lines the task requires changed"]
     return []

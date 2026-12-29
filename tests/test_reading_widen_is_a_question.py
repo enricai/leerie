@@ -1,6 +1,7 @@
-"""A constraint's claim that moves past the lines a kept change fixed, or
-that quotes lines the run did not write, is a reading question (DESIGN §8
-*Reads that split on unchanged lines*, rule 7; #1472).
+"""A constraint's claim that moves past the lines a kept change fixed is a
+reading question (DESIGN §8 *Reads that split on unchanged lines*, rule 7;
+#1472), and a line cited as evidence of a break elsewhere is settled by no
+`no` (rule 3's `lines_witness`).
 
 A whole-change constraint was read unmet on every commit while what it
 cited widened round over round, partly onto lines on the base the run never
@@ -42,7 +43,7 @@ def _vote(met, cites):
 
 class World:
     def __init__(self, leerie, tmp_path, monkeypatch, kind="process",
-                 answer="no", lines_required=()):
+                 answer="no", lines_required=(), lines_witness=()):
         self.leerie = leerie
         self.tree = tmp_path / "t"
         self.tree.mkdir()
@@ -60,6 +61,7 @@ class World:
         self.draws: list[dict] = []
         self.answer = answer
         self.lines_required = list(lines_required)
+        self.lines_witness = list(lines_witness)
 
         async def fake(**kw):
             if kw["schema_key"] == "delivery_enumerator":
@@ -72,6 +74,7 @@ class World:
                         "status": "settled",
                         "lines_required": ([] if ans == "no"
                                            else self.lines_required),
+                        "lines_witness": self.lines_witness,
                         "evidence": [{"source": "task",
                                       "quote": "Every function declares",
                                       "locator": "task"}]}
@@ -176,17 +179,80 @@ def test_a_deliverable_item_is_not_asked(leerie, tmp_path, monkeypatch):
     assert [u["item_index"] for u in unmet] == [0]
 
 
-def test_a_line_the_run_did_not_write_is_asked_not_counted(
+KEEP = "const k = 1;"  # on the base: the run never wrote it
+
+
+def test_a_line_the_run_did_not_write_asks_nothing_by_itself(
+        leerie, tmp_path, monkeypatch):
+    # The first unmet read quotes only an unchanged base line, cited as the
+    # evidence of a break elsewhere (an unchanged caller of what the run
+    # changed). Nothing was fixed and moved past, so no question is asked
+    # and the item stays unmet: a base line never by itself turns an unmet
+    # item met (#1472 review).
+    w = World(leerie, tmp_path, monkeypatch, answer="no")
+    unmet, d = w.read([_vote(False, [("src/keep.ts", KEEP)])] * 3,
+                      {"src/a.ts": A0})
+    assert w.questions() == {} and w.prompts == []
+    assert [u["item_index"] for u in unmet] == [0]
+    assert "reading_split" not in d
+    assert [c["quote"] for p in d["unmet_parts"] for c in p["cites"]] == [
+        KEEP]
+
+
+def test_a_widening_marks_base_lines_and_does_not_steer(
         leerie, tmp_path, monkeypatch):
     w = World(leerie, tmp_path, monkeypatch, answer="no")
-    unmet, d = w.read([_vote(False, [("src/keep.ts", "const k = 1;")])] * 3,
-                      {"src/a.ts": A0})
+    _widen(w, extra=[("src/keep.ts", KEEP)])
+    (prompt,) = w.prompts
+    assert "[1] was written by this run" in prompt
+    assert "[2] is on that commit, not written by this run" in prompt
+    assert "Weigh" not in prompt and "the commit the run started from " \
+        "writes" not in prompt
     (q,) = w.questions().values()
-    assert [x["path"] for x in q["context"]["lines"]] == ["src/keep.ts"]
-    assert "widened_from" not in q["context"]
-    assert "[1] is on that commit, not written by this run" in w.prompts[0]
-    assert unmet == []
-    assert d["reading_split"]["verdict"] == "met"
+    assert q["question"].endswith(
+        "The read above quotes lines outside them.\nDoes the task require "
+        "the run not to do what these lines do, so the code must change?")
+
+
+def test_a_no_whose_line_is_evidence_elsewhere_keeps_the_item_unmet(
+        leerie, tmp_path, monkeypatch):
+    # A widened read quotes the run's `b` and the unchanged base line; the
+    # resolver answers `no` (neither line itself must change) but types the
+    # base line a witness of a break at other code. The `no` settles `b`
+    # only: the read stands unmet on the witness, which is still handed.
+    w = World(leerie, tmp_path, monkeypatch, answer="no",
+              lines_witness=(2,))
+    unmet, d = _widen(w, extra=[("src/keep.ts", KEEP)])
+    (q,) = w.questions().values()
+    assert [x["path"] for x in q["context"]["lines"]] == [
+        "src/b.ts", "src/keep.ts"]
+    assert [u["item_index"] for u in unmet] == [0]
+    assert "reading_split" not in d
+    assert [c["path"] for p in d["unmet_parts"] for c in p["cites"]] == [
+        "src/keep.ts"]
+    # A later read quoting only `b` is covered by the `no`; one quoting the
+    # witness again is not.
+    unmet, d = w.read([_vote(False, [("src/b.ts", B0)])] * 3, {"y.txt": "1"})
+    assert unmet == [] and d["reading_split"]["verdict"] == "met"
+    unmet, d = w.read([_vote(False, [("src/keep.ts", KEEP)])] * 3,
+                      {"z.txt": "1"})
+    assert [u["item_index"] for u in unmet] == [0]
+    assert "reading_split" not in d
+
+
+def test_a_no_typing_every_line_a_witness_settles_nothing(
+        leerie, tmp_path, monkeypatch):
+    w = World(leerie, tmp_path, monkeypatch, answer="no",
+              lines_witness=(1,))
+    unmet, d = _widen(w)
+    assert len(w.questions()) == 1
+    assert [u["item_index"] for u in unmet] == [0]
+    assert [c["path"] for p in d["unmet_parts"] for c in p["cites"]] == [
+        "src/b.ts"]
+    # No standing ruling: the next read of `b` is judged on its own.
+    unmet, _d = w.read([_vote(False, [("src/b.ts", B0)])] * 3,
+                       {"y.txt": "1"})
+    assert [u["item_index"] for u in unmet] == [0]
 
 
 def test_a_part_on_lines_a_no_settled_is_never_handed(
@@ -205,6 +271,25 @@ def test_a_part_on_lines_a_no_settled_is_never_handed(
     assert [u["item_index"] for u in unmet] == [0]
     assert [c["path"] for p in d["unmet_parts"] for c in p["cites"]] == [
         "src/b.ts"]
+
+
+def test_a_split_no_on_a_witness_line_leaves_its_reads_unmet(
+        leerie, tmp_path, monkeypatch):
+    # Rule 3 holds for a split as well: unmet then met on the same base
+    # line splits; the resolver answers `no` and types the line a witness of
+    # a break elsewhere, so the `no` settles nothing and a later unmet read
+    # of that line stands, its part handed.
+    w = World(leerie, tmp_path, monkeypatch, kind="deliverable",
+              answer="no", lines_witness=(1,))
+    w.read([_vote(False, [("src/keep.ts", KEEP)])] * 3, {"x.txt": "0"})
+    w.read([_vote(True, [("src/keep.ts", KEEP)])], {"x.txt": "1"})
+    assert len(w.questions()) == 1
+    unmet, d = w.read([_vote(False, [("src/keep.ts", KEEP)])] * 3,
+                      {"x.txt": "2"})
+    assert [u["item_index"] for u in unmet] == [0]
+    assert "reading_split" not in d
+    assert [c["quote"] for p in d["unmet_parts"] for c in p["cites"]] == [
+        KEEP]
 
 
 def test_the_same_text_at_another_line_is_still_handed(
@@ -237,17 +322,6 @@ def _unbound_at_several(leerie, monkeypatch):
         sys._getframe(1).f_code.co_name == "_settle_reading_splits"
         or several()))
     assert leerie._BOUND_REPO.get() is None
-
-
-def test_an_unbound_pass_at_several_repositories_asks_no_base_line(
-        leerie, tmp_path, monkeypatch):
-    w = World(leerie, tmp_path, monkeypatch, answer="no")
-    _unbound_at_several(leerie, monkeypatch)
-    unmet, d = w.read([_vote(False, [("src/keep.ts", "const k = 1;")])] * 3,
-                      {"src/a.ts": A0})
-    assert w.questions() == {} and w.prompts == []
-    assert [u["item_index"] for u in unmet] == [0]
-    assert "reading_split" not in d
 
 
 def test_an_unbound_pass_at_several_repositories_still_asks_a_widening(

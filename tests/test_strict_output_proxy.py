@@ -655,6 +655,8 @@ _RECHECKED_BOUNDS = {
         "_fixes_issues",
     "intent_resolver/properties/lines_required/items":
         "_lines_required_issues",
+    "intent_resolver/properties/lines_witness/items":
+        "_lines_required_issues",
 }
 
 
