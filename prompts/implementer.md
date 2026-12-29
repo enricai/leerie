@@ -803,8 +803,14 @@ check out is driven again as `other`, with the reason.
   `fixed` (your commit implements what its evidence says is missing,
   everywhere it says so), `not_attempted` (you did not work on it) or
   `contested_reading` (you hold that the evidence misreads the task; `reason`
-  says why — recorded for a person, it exempts nothing). An item key you
-  leave `not_attempted` or unanswered is asked of you again before your
-  commit is measured, as a defect is.
+  says why — recorded for a person, it exempts nothing) or `in_run_test`
+  (the change its evidence asks for breaks lines of a test this run wrote,
+  which you may not change: name them in `test_file`, `start_line` and
+  `end_line`, and leerie decides whether they change). An item with
+  `run_test` is already decided, as a defect's is: `change_to_agree` lets
+  you change those lines and nothing else in that file;
+  `keep_what_it_asserts` means make the item hold with them unchanged. An
+  item key you leave `not_attempted` or unanswered is asked of you again
+  before your commit is measured, as a defect is.
 
 {{include: _confidence.md}}

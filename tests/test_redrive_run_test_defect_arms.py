@@ -1,8 +1,8 @@
 """Which defects the re-drive turns into the run-test intent question, and
-how (DESIGN §8 *Delivery re-drive*, *A defect located in a test the run
+how (DESIGN §8 *Delivery re-drive*, *A note located in a test the run
 wrote is a question about that test*; #1108, #1196).
 
-`_redrive_run_test_defect_decisions` reads the latest judgment's residual
+`_redrive_run_test_decisions` reads the latest judgment's residual
 defects; each one whose typed location is in a test file the run added
 (absent at the base, present at the head) — or, failing that, whose fixer
 answered `in_run_test` naming such lines — becomes one intent question,
@@ -39,7 +39,7 @@ def _qid(key: str, file: str, lo: int, hi: int, text: str) -> str:
 
 
 def _decide(leerie, w):
-    return asyncio.run(leerie._redrive_run_test_defect_decisions(
+    return asyncio.run(leerie._redrive_run_test_decisions(
         w.st, {}, {}, {}, w.rec, w.head))
 
 
@@ -81,12 +81,12 @@ def test_every_row_arm(leerie, world, monkeypatch):  # noqa: F811
                    "intent_qid": typed_qid, "intent_decision": "no"},
         K(opened): {"file": TEST_REL, "start_line": 4, "end_line": 4,
                     "intent_qid": asked[1][0], "intent_decision": "yes"}}
-    assert w.rec["run_test_defects"] == out
+    assert w.rec["run_test_notes"] == out
 
 
 def test_no_residual_defects_clears_the_record(leerie, world, monkeypatch):  # noqa: F811
     w = world
-    w.rec["run_test_defects"] = {"stale": {}}
+    w.rec["run_test_notes"] = {"stale": {}}
     monkeypatch.setattr(leerie, "_final_defects_record",
                         lambda _st: ({"residual_defects": []}, "tree"))
 
@@ -94,4 +94,4 @@ def test_no_residual_defects_clears_the_record(leerie, world, monkeypatch):  # n
         raise AssertionError("nothing to ask")
     monkeypatch.setattr(leerie, "resolve_intent_conflict", resolve)
     assert _decide(leerie, w) == {}
-    assert w.rec["run_test_defects"] == {}
+    assert w.rec["run_test_notes"] == {}

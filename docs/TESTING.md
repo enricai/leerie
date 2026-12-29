@@ -3912,14 +3912,14 @@ its one record) and *A repeat is a conflict, not another round — and only an
 attempt repeats*. Real git (the run's own repository: a run-added test, the
 round's commit git blame attributes the defect to), the real
 `_redrive_answering_reasker`, `_own_defect_settle` and
-`_redrive_run_test_defect_decisions`; stubbed the re-ask,
+`_redrive_run_test_decisions`; stubbed the re-ask,
 `_final_defects_record` and the intent resolver, the settle handed the own
 defects the commit's judgment reports (since #1314 the settle is pure, and a
 commit the hand-back did not move is read from the verdict's recorded step —
 `tests/test_redrive_verdict_hands_back.py` pins that). A hand-back answering
 `in_run_test` with the test's lines leaves no conflict, and the run-test
 question is asked of exactly those lines
-(`intent-run-test-defect-<key>-…`, `run_test_defects` written);
+(`intent-run-test-defect-<key>-…`, `run_test_notes` written);
 `not_attempted` and `already_fixed` record nothing; `fixed` on the judged
 commit is a conflict paired with the round's note; when the judgment also
 reports a defect the repair wrote anew, the handed defect is a conflict only
@@ -18317,7 +18317,7 @@ one naming only another file's frame are the plain cut. Mutations:
 `_case_message` reverted to the plain cut — 7 of the 8 fail; the JUnit
 frame file not passed to it — 1 fails.
 
-## A defect located in a test the run wrote is a question about that test (#1108)
+## A note located in a test the run wrote is a question about that test (#1108)
 
 A run on leerie's own repository whose task forbade the test runner: a kept
 re-drive round removed a literal the run's own test pinned, and the
@@ -18353,6 +18353,40 @@ test's group shows `added_test_breach == ["src/parse.test.ts (a test this run
 added)"]`). Mutations: the licence's solution-defect branch removed — 3 fail;
 an undecided defect handed anyway — 1 fails; the decision step reading no
 rows — 5 fail; the `in_run_test` answer ignored — 1 fails.
+
+### An unmet item a run-written test blocks is the same question (#1471)
+
+A TypeScript run (leerie 0.113.431): a constraint item the intent resolver had
+ruled required (remove a defensive fallback) was pinned by two cases of a test
+the run wrote; the item's only answers were `fixed`, `not_attempted` and
+`contested_reading`, so each fixer across six rounds reverted its fix and
+answered `contested_reading`, and the item was handed back every round.
+`tests/test_redrive_item_in_run_test.py` (7 tests). Run path: the real
+`_run_delivery_redrive` over the `World` of `tests/test_delivery_redrive.py`
+(real git, State, run repository, group loop, added-test rule; stubbed
+`claude_p`, the held-out evaluation and the delivery judge's model call): round
+1's fixer answers the judge-read item `in_run_test` naming line 1 of a test the
+run added; the line is asked about once (`intent-run-test-item-0-…`, the item's
+words and the line's text), ruled `yes`; round 2's prompt carries `run_test`
+`change_to_agree` and RUN-WRITTEN TEST LINES (round 1's did not), its change to
+that line and the code is kept (no `added_test_breach`, the test changed at its
+`post_sha`) and the item reads met. Real git with only the resolver stubbed
+(the `world` fixture of `tests/test_redrive_hand_back_answers.py`): the
+answer is kept with its lines and dropped without; `yes` gives the note
+`run_test` `change_to_agree`, and `_redrive_located_test_licence` licenses a
+commit changing that line alone (not without the decision, not one changing a
+line past it), the note showing it on the item's entry; an open question hands
+the item to no group; `no` hands it `keep_what_it_asserts`, a `fixed` answer
+settles nothing, an `in_run_test` one records `run_test_settled` once and
+hands it no more, and a change to those lines is a new question handed again.
+Pure: an `in_run_test` turn records neither `answered` nor `unmoved`, its asks
+closed for its own round alone (`run_test_asked`), and is no untried key. All
+7 fail on `origin/main`. Mutations: the decision step skipping items — 4 fail;
+the licence back to defects only — 2; the turn record closing the item — 2;
+settling without the answer — 1; `in_run_test` dropped from the answers — 5;
+`open_items()` without the decision (and the decision applied only to the
+round's own list, so a group's current note lost it) — the run-path test
+fails, the item re-handed past two groups; the round closure removed — 1.
 
 ## A turn is taken once (#1285)
 
@@ -18910,7 +18944,7 @@ break reverted (the mutations and their counts are in the commit message).
   carries `criteria`, `decided_by_execution` and `implementer_claim` exactly
   when its inputs call for them, with the matching instruction.
 - `tests/test_redrive_run_test_defect_arms.py` (2): every row arm of
-  `_redrive_run_test_defect_decisions` — the typed site and its exact
+  `_redrive_run_test_decisions` — the typed site and its exact
   question id, closed and repeated rows skipped, a row with no site left
   out, an open question re-read after the stop, no rows at all.
 - `tests/test_coverage_draws_its_own_counter.py` (1): a coverage round

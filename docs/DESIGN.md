@@ -20299,7 +20299,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    a test this run wrote, a case an existing test pins — and left it
    uncommitted), `in_run_test` (its fault is in lines of a test this run
    wrote, named by `test_file`, `start_line` and `end_line`, which no round
-   may change unlicensed: the question of *A defect located in a test the
+   may change unlicensed: the question of *A note located in a test the
    run wrote is a question about that test*, never an attempt; #1108), or
    `not_attempted`. Only an answer to a key the group was
    handed, of one of those six, is kept; its words are never read.
@@ -20373,10 +20373,18 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    attempting it either. Each such evidence key (`<item>:<key>`, e.g.
    `5:judge`) is shown on its entry and answered by that key
    (`item_answers`): `fixed` (the commit implements what the reading says
-   is missing), `not_attempted`, or `contested_reading` (the fixer holds
+   is missing), `not_attempted`, `contested_reading` (the fixer holds
    the reading wrong; it says why, and the answer is recorded for a
-   person, never an exemption). Only an answer to a key the group was
-   handed, of one of those three, is kept; its words are never read. Such
+   person, never an exemption), or `in_run_test` (what the reading asks
+   is kept from it by lines of a test the run wrote, which it may not
+   change: it names the test file and the lines, and they become the
+   orchestrator's question, *A note located in a test the run wrote is a
+   question about that test*, below; #1471). Only an answer to a key the
+   group was handed, of one of those four, is kept; its words are never
+   read. `in_run_test` is no attempt and no untried key: it is not asked
+   again in the round, no later group of the round is handed the note
+   before its question is asked, and it closes nothing of the item's
+   reading — the next round's note carries the decision. Such
    an item is measured by the check that found it: the judge reads it
    again on the group's own commit (rule 4), and a probe of the same item
    passing is its probe's progress, never the reading's. A key answered
@@ -21548,7 +21556,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    or a question left open is handed on undecided, and its note promises
    no judgment.
 
-   *A defect located in a test the run wrote is a question about that
+   *A note located in a test the run wrote is a question about that
    test.* The rules above reach a run-written case only through a measured
    failure: a group's commit breaks it, a ratchet sees it. A solution
    defect the latest judgment located in the run's own test reaches no
@@ -21575,7 +21583,7 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    defect), the cited lines' text and every required item's words: does
    handling the defect require these lines of the run's test to change —
    no if they assert what any required item requires
-   (`_redrive_run_test_defect_decisions`, at the re-drive's start, after
+   (`_redrive_run_test_decisions`, at the re-drive's start, after
    each re-decision and at each round's start; the question's id is over
    the defect's key, the path, the lines and their text, so it is asked once
    while they stand). It is answered by reading, so a forbidden runner does
@@ -21596,9 +21604,49 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    in any hand-back of the round (the answers are one record): it is no
    attempt, and when those lines are in a test the run added the same
    question is asked of them before the defect is handed again, and before
-   any rule may record it as a conflict (#1144). No cap is added; the
-   rule reads paths, line numbers, the repository's test globs and a
-   judged verdict, the same for every language.
+   any rule may record it as a conflict (#1144).
+
+   The rule is the note's, not the defect's: every note handed to a round,
+   defect or item, is closable by a change the round may keep. An unmet
+   item handed on a reading is answered the same way (rule 1, *A fixer
+   answers every item it is handed on a reading*): a fixer whose fix the
+   reading asks for breaks lines of a test the run wrote answers
+   `in_run_test` with them, and when they are in a test the run added the
+   same question is asked of them before the item is handed again — the
+   item's words and its evidence in place of the defect's, does carrying
+   out the item require these lines to change, no if they assert what any
+   required item requires (`_redrive_run_test_decisions`; the question's
+   id over the note's key, the path, the lines and their text). Its ruling
+   is the item's as a defect's is the defect's: `yes` hands the item with
+   the lines licensed (`run_test`, `change_to_agree`), `no` with the test as
+   its contract, an open question to no group. Measured (#1471, leerie
+   0.113.431, a TypeScript repository): the intent resolver had already
+   ruled that the task requires removing a defensive fallback and a
+   redundant re-check that a constraint item read unmet; two cases of a
+   test the run wrote asserted exactly those lines; the item's answers
+   were `fixed`, `not_attempted` and `contested_reading` alone, so each
+   fixer across six rounds reverted its fix and answered
+   `contested_reading` ("a run-added test pins it, and I may not edit that
+   test"), which exempts nothing, and the lines were byte-identical on
+   every round's tree and the one that shipped.
+
+   And a ruling the note was handed under is the last word on those lines.
+   A note handed with `keep_what_it_asserts` whose fixer answers
+   `in_run_test` again, naming lines of a test the run wrote, says that no
+   change to the code keeps them holding and closes the note — the one
+   change it names is the one the ruling withholds. So it is settled: it
+   is recorded once in the re-drive record (`run_test_settled`, with its
+   question, lines and where it was settled), handed to no later group,
+   and the run stays `unconverged` on it, the outcome naming it with its
+   reason (`run_test_keeps_what_it_asserts`). Its question's id is over the
+   lines' text, so a later change to them is a new question, read as it
+   is. **Invariant:** *a note — defect or item — whose fix a run-written
+   case blocks is decided before it is handed again; ruled to change, it
+   is handed with those lines licensed, so one round may close it; ruled
+   to stand, it is handed once with the test as its contract, and never
+   again once its fixer answers that the lines block it still.* No cap is
+   added; the rule reads paths, line numbers, the repository's test globs
+   and a judged verdict, the same for every language.
 
    Fitting a fix to the probe's wording (lane XC's G1: a generic passive
    "is …ed" pattern that made the probe sentence a no-op) is not caught
@@ -27228,10 +27276,11 @@ groups' line-grain licence, defeated by a formatter's re-wrap of an
 annotated cited line (its hunks lay on the twelve lines below it), by a
 whole-file restore asked for a single line outside the licence, and by
 evidence naming the other group's file, voided all four rounds. The same
-licence holds for the lines a handed solution defect is located at in a
-run-added test file once the intent resolver answered that handling the
-defect requires them to change (*A defect located in a test the run wrote
-is a question about that test*, #1108): there too a judgment found the
+licence holds for the lines a handed solution defect, or an item a fixer
+answered `in_run_test`, is located at in a run-added test file once the
+intent resolver answered that handling it requires them to change (*A note
+located in a test the run wrote is a question about that test*, #1108,
+#1471): there too a judgment found the
 test's own lines at fault. A third
 change is not counted: the layout of a run-added test file that a red
 merge check's diagnostics, handed to the group in its note, name. The
@@ -27524,7 +27573,7 @@ conflict (rule 5) pairing the defect with each note the round was handed,
 for a person, and is never handed again; it stays in the outcome as a
 residual defect, and the conflict's reason is one of the outcome's reasons.
 Any other answer is no attempt, so no repeat: `in_run_test` is the question
-of *A defect located in a test the run wrote is a question about that test*,
+of *A note located in a test the run wrote is a question about that test*,
 asked of those lines before the defect is handed again; a claim that the
 code no longer has it goes to the re-decision's adjudication (§9 *One
 claim, one decision*); `not_attempted`, or no answer, leaves it open as any

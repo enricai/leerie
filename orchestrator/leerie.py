@@ -3849,17 +3849,24 @@ SET_OBJECTION_UNDECIDED = ("abstained", "moot")
 # (`_withheld_change_gate`, DESIGN §8 rule 4; #1067). `in_run_test` names
 # lines of a test this run wrote as the fault: also the orchestrator's
 # question, asked of those lines before the defect is handed again
-# (`_redrive_run_test_defect_decisions`, DESIGN §8 *A defect located in a
-# test the run wrote is a question about that test*; #1108).
+# (`_redrive_run_test_decisions`, DESIGN §8 *A note located in a test the
+# run wrote is a question about that test*; #1108).
 REDRIVE_DEFECT_ANSWERS = ("fixed", "already_fixed", "not_reproduced",
                           "withheld", "in_run_test", "not_attempted")
 REDRIVE_DEFECT_CLAIMS = ("fixed", "already_fixed", "not_reproduced")
 # A re-drive fixer's typed answer to each unmet item evidence key it is
 # handed that is not a probe — a reading no test it can run measures (DESIGN
 # §8 *Delivery re-drive* rule 1, *A fixer answers every item it is handed on
-# a reading, typed*; #1104). Only `not_attempted` (or no answer) changes
-# anything: the key is handed back.
-REDRIVE_ITEM_ANSWERS = ("fixed", "not_attempted", "contested_reading")
+# a reading, typed*; #1104). `not_attempted` (or no answer) hands the key
+# back; `in_run_test` names lines of a test this run wrote that keep the fix
+# the reading asks for from being kept — the same run-test question a defect
+# answer opens (`_redrive_run_test_decisions`; #1471).
+REDRIVE_ITEM_ANSWERS = ("fixed", "not_attempted", "contested_reading",
+                        "in_run_test")
+# Why a note handed with a run-written test as its contract is handed no
+# more: its fixer answered that those lines still block it (DESIGN §8 *A note
+# located in a test the run wrote is a question about that test*; #1471).
+RUN_TEST_SETTLED_REASON = "run_test_keeps_what_it_asserts"
 
 # The contradiction judge (DESIGN §8 *Delivery re-drive* rule 4, *A pinned
 # case a required item's probe contradicts is task-required*): the payload
@@ -4493,6 +4500,11 @@ SCHEMAS: dict[str, dict] = {
                         "answer": {"type": "string",
                                    "enum": list(REDRIVE_ITEM_ANSWERS)},
                         "reason": {"type": "string"},
+                        # With `in_run_test`: the lines of the run's test
+                        # that block the fix (#1471).
+                        "test_file": {"type": "string"},
+                        "start_line": {"type": "integer"},
+                        "end_line": {"type": "integer"},
                     },
                 },
             },
@@ -6828,7 +6840,9 @@ REPO_SCOPED_FIELDS: dict[str, tuple[tuple[tuple[str, ...], str], ...]] = {
         (("$defs", "risk", "properties", "where_paths"), "list"),
         (("properties", "probe_objections", "items"), "object"),
         (("properties", "set_case_objections", "items"), "object"),
-        (("properties", "defect_answers", "items"), "object")),
+        (("properties", "defect_answers", "items"), "object"),
+        # An `in_run_test` answer's `test_file` (#1471).
+        (("properties", "item_answers", "items"), "object")),
     "integrator": (
         ((), "object"),
         (("properties", "superseded", "items"), "object")),
@@ -6971,7 +6985,8 @@ def _repo_fields(schema_key: str, result: object
 _REPO_REJECT_BY_REMOVAL = frozenset({
     "$defs.location", "properties.probe_objections.items",
     "properties.set_case_objections.items",
-    "properties.defect_answers.items", "properties.superseded.items",
+    "properties.defect_answers.items", "properties.item_answers.items",
+    "properties.superseded.items",
     "properties.file_updates.items",
     "properties.defects.items.properties.coverage_elsewhere",
 })
@@ -55368,6 +55383,17 @@ def _acceptance_outcome_reasons(st: State, acc: object,
                   f"{failing} held-out acceptance set(s){where} failing")]
 
 
+def _run_test_settled_text(got: dict) -> str:
+    """Why a note `rec["run_test_settled"]` records (`got`) stays open, for
+    the outcome's reasons (DESIGN §8 *A note located in a test the run wrote
+    is a question about that test*; #1471)."""
+    return (f"needs lines {got.get('start_line')}-{got.get('end_line')} of "
+            f"{got.get('file')}, a test this run wrote, to change, which the "
+            "task requires as they are; its fixer answered so under that "
+            "ruling, so no change a later round may keep can close it: "
+            f"settled ({got.get('reason')})")
+
+
 def _decide_outcome(st: State, *, any_commits: bool) -> str:
     """The run's single verdict — `done`, `no_work` or `unconverged` —
     written to `st.data["outcome"]` (and run.json) here and nowhere else
@@ -55526,6 +55552,21 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                             "under the licence to change them, so no change "
                             "a later round may keep can close it: settled "
                             f"({got.get('reason')})")
+            # An item its fixer said a run-written test blocks, handed with
+            # that test as its contract and answered so again (DESIGN §8 *A
+            # note located in a test the run wrote is a question about that
+            # test*, #1471): it stays unmet, typed.
+            for rd_ in rd_all:
+                for k_, got in sorted((rd_.get("run_test_settled")
+                                       or {}).items()):
+                    i_ = str(k_).removeprefix("item-")
+                    now = ((rd_.get("run_test_notes") or {}).get(k_) or {})
+                    if (isinstance(got, dict) and str(k_).startswith("item-")
+                            and i_.isdigit() and int(i_) in open_idx
+                            and now.get("intent_qid") == got.get(
+                                "intent_qid")):
+                        reasons.append(
+                            f"item {i_} " + _run_test_settled_text(got))
             # A probe a measured conflict contested, for a person to decide
             # (rule 4): the item stays unmet, and the tests it conflicts
             # with are named. A fixer's objection is named as its words.
@@ -55620,6 +55661,20 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                 reasons.append(_keyed(
                     (_final_defects_record(st) or ({}, ""))[1],
                     residual_defects, residual_defects))
+            # A residual defect handed with a run-written test as its
+            # contract whose fixer still named those lines (#1471).
+            fd = _final_defects_record(st)
+            residual = {_solution_defect_key(d) for d in (
+                (fd[0].get("residual_defects") if fd else None) or [])
+                if isinstance(d, dict)}
+            rd_ = _holder.get("delivery_redrive") or {}
+            for k_, got in sorted((rd_.get("run_test_settled")
+                                   or {}).items()):
+                now = (rd_.get("run_test_notes") or {}).get(k_) or {}
+                if (isinstance(got, dict) and k_ in residual
+                        and now.get("intent_qid") == got.get("intent_qid")):
+                    reasons.append((f"{alias}: " if alias else "") + k_ + " "
+                                   + _run_test_settled_text(got))
     reasons += _unclean_tree_reasons(st)
     # `done` only on what was measured on the tree that ships; a run with
     # no commits has nothing that ships to measure.
@@ -99589,12 +99644,18 @@ def _redrive_answered(rec: dict, at: str, turns: int, rnd: int | None = None
                       ) -> set[tuple[str, str | None]]:
     """What turns closed (`_redrive_record_turn`) for a group starting on
     commit `at`: each `(ask, reading)` answered, and `(ask, None)` for an ask
-    whose turns left `at` as it was: one in round `rnd`, or `turns` in all."""
+    whose turns left `at` as it was: one in round `rnd`, or `turns` in all;
+    and `(ask, None)` for an ask a group of round `rnd` answered
+    `in_run_test` (`run_test_asked`; #1471)."""
     out: set[tuple[str, str | None]] = set()
     unmoved: dict[str, list] = {}
     for rd in rec.get("rounds") or []:
         for ge in rd.get("groups") or []:
             out |= set((ge.get("answered") or {}).items())
+            # An `in_run_test` turn closes its note for its own round only:
+            # the question is asked at the next round's start (#1471).
+            if rnd is not None and rd.get("round") == rnd:
+                out |= {(a, None) for a in ge.get("run_test_asked") or ()}
             if ge.get("pre_sha") == at:
                 for a in ge.get("unmoved") or ():
                     unmoved.setdefault(a, []).append(rd.get("round"))
@@ -99617,15 +99678,27 @@ def _redrive_record_turn(ge: dict, live: list[dict]) -> None:
     (`answered`) — with a commit only those it tried, a defect then being
     `defects_driven`'s (#1121), and none when it was rolled back. A confirmed
     probe is answered only by passing on the commit; a keep-both swing's turn
-    is its item's too (`item_asks`)."""
+    is its item's too (`item_asks`). A note its fixer answered `in_run_test`
+    — a defect by its key, an item by any of its answer keys — answers
+    nothing: that answer is the run-test question, asked at the next round's
+    start (`_redrive_run_test_decisions`; #1471), so its asks go to
+    `run_test_asked`, closed for the rest of the round alone
+    (`_redrive_answered`)."""
     moved = not ge.get("no_change")
     if moved and ge.get("rolled_back"):
         return
     probes = ge.get("probes_after") or {}
     untried = set((ge.get("untried") or {}).get("items") or ())
+    in_run_test = {k for k, a in {**(ge.get("defect_answers") or {}),
+                                  **(ge.get("item_answers") or {})}.items()
+                   if (a or {}).get("answer") == "in_run_test"}
     unmoved: set[str] = set()
     answered: dict[str, str] = {}
+    asked: set[str] = set()
     for n in live:
+        if in_run_test & ({n["key"]} | set(_redrive_answer_keys(n))):
+            asked |= set(_redrive_asks(n)) | set(n.get("item_asks") or {})
+            continue
         asks = {a: n.get("reading") for a in _redrive_asks(n)
                 } | (n.get("item_asks") or {})
         if not moved:
@@ -99641,6 +99714,8 @@ def _redrive_record_turn(ge: dict, live: list[dict]) -> None:
         ge["unmoved"] = sorted(unmoved)
     if answered:
         ge["answered"] = answered
+    if asked:
+        ge["run_test_asked"] = sorted(asked)
 
 
 def _redrive_route(notes: list[dict], subfiles: dict[str, list[str]], *,
@@ -101941,7 +102016,7 @@ def _redrive_run_test_site(repo: str | Path, base: str, head: str,
     """`{file, start_line, end_line}` when `path` is a test the run added —
     test-shaped (`_is_test_file`), absent at the run's `base`, present at
     `head` — and `lo` a line of it (an int ≥ 1; `hi` below it, or no int,
-    reads as `lo`); else None (DESIGN §8 *A defect located in a test the run
+    reads as `lo`); else None (DESIGN §8 *A note located in a test the run
     wrote is a question about that test*; #1108). Paths and line numbers
     only, every language."""
     path = os.path.normpath(path) if path else ""
@@ -101955,23 +102030,30 @@ def _redrive_run_test_site(repo: str | Path, base: str, head: str,
     return {"file": path, "start_line": lo, "end_line": hi}
 
 
-def _redrive_in_run_test_answer(rec: dict, key: str
+def _redrive_in_run_test_answer(rec: dict, keys: Iterable[str]
                                 ) -> tuple[str, object, object] | None:
     """The test file and lines of the latest group's `in_run_test` answer to
-    solution defect `key` (`defect_answers`, rounds then groups in order —
-    its first call's or any re-ask's of its round, one record,
-    `_redrive_answering_reasker`; #1144), kept or rolled back alike: its
-    fixer's typed claim that the fault is in a test this run wrote (#1108).
-    None when no group gave one."""
+    any of a note's answer keys `keys` — a solution defect's key in
+    `defect_answers`, an unmet item's `"<item>:<key>"` in `item_answers`
+    (rounds then groups in order — its first call's or any re-ask's of its
+    round, one record, `_redrive_answering_reasker`; #1144), kept or rolled
+    back alike: its fixer's typed claim that lines of a test this run wrote
+    are what keeps the note from closing (#1108, #1471). None when no group
+    gave one."""
+    keys = set(keys)
     got = None
     for rd in rec.get("rounds") or []:
         for ge in (rd.get("groups") or []) if isinstance(rd, dict) else []:
-            a = ((ge.get("defect_answers") or {}).get(key)
-                 if isinstance(ge, dict) else None)
-            if (isinstance(a, dict) and a.get("answer") == "in_run_test"
-                    and a.get("test_file")):
-                got = (str(a["test_file"]), a.get("start_line"),
-                       a.get("end_line"))
+            if not isinstance(ge, dict):
+                continue
+            said = {**(ge.get("defect_answers") or {}),
+                    **(ge.get("item_answers") or {})}
+            for k in sorted(keys & set(said)):
+                a = said[k]
+                if (isinstance(a, dict) and a.get("answer") == "in_run_test"
+                        and a.get("test_file")):
+                    got = (str(a["test_file"]), a.get("start_line"),
+                           a.get("end_line"))
     return got
 
 
@@ -101979,7 +102061,7 @@ def _redrive_run_test_defect_question(d: dict, site: dict, text: str,
                                       items: Iterable[str] = ()) -> str:
     """The intent question for a solution defect located in lines of a test
     the run wrote (`site`, `_redrive_run_test_site`), read rather than
-    measured (DESIGN §8 *A defect located in a test the run wrote is a
+    measured (DESIGN §8 *A note located in a test the run wrote is a
     question about that test*; #1108): the defect in words, the lines'
     text and every required item's words. Does handling the defect require
     those lines to change — no if they assert what any required item
@@ -102008,27 +102090,59 @@ def _redrive_run_test_defect_question(d: dict, site: dict, text: str,
             "these lines of the test the run wrote assert.")
 
 
-async def _redrive_run_test_defect_decisions(st: "State", caps: dict,
-                                             models: dict, efforts: dict,
-                                             rec: dict, head: str
-                                             ) -> dict[str, dict]:
-    """Each open solution defect located in a test the run added — by its
-    typed location (`_defect_location`), else by its fixer's `in_run_test`
-    answer (`_redrive_in_run_test_answer`) — decided by the intent resolver
-    before it is handed (DESIGN §8 *A defect located in a test the run
-    wrote is a question about that test*; #1108): `{key: {file,
-    start_line, end_line, intent_qid, intent_decision}}`, written to
-    `rec["run_test_defects"]`. `yes` licenses its lines
+def _redrive_run_test_item_question(n: dict, site: dict, text: str,
+                                    items: Iterable[str] = ()) -> str:
+    """The intent question for an unmet item note `n` whose fixer answered
+    `in_run_test` (`site`, `_redrive_run_test_site`), read rather than
+    measured (DESIGN §8 *A note located in a test the run wrote is a
+    question about that test*; #1471): the item's words and the evidence it
+    is unmet on, the lines' text and every required item's words. Does
+    carrying out the item require those lines to change — no if they assert
+    what any required item requires."""
+    listed = [str(t)[:300] for t in items][:20]
+    lines = (f"line {site['start_line']}" if site["start_line"]
+             == site["end_line"] else
+             f"lines {site['start_line']}-{site['end_line']}")
+    return ("The task's required item ({}) \"{}\" reads unmet on this "
+            "run's change: {}\nA fixer handed it found that the change it "
+            "asks for breaks {} of `{}` — a test this run itself wrote "
+            "earlier, not a test the repository had at the run's base. Those "
+            "lines read:\n".format(
+                n.get("item_index"), str(n.get("item") or "")[:300],
+                str(n.get("evidence") or "")[:1500], lines, site["file"])
+            + text[:2000] + "\n"
+            + ("The task's required items: "
+               + "; ".join(f"({k}) \"{t}\"" for k, t in enumerate(listed))
+               + ". " if listed else "")
+            + "Does carrying out this required item require these lines of "
+            "the test the run wrote to change, so that they agree with the "
+            "code the task requires? Answer no if these lines assert what "
+            "the task requires — for any required item. The statement this "
+            "question is about — the one whose task_asks you state — is the "
+            "behaviour these lines of the test the run wrote assert.")
+
+
+async def _redrive_run_test_decisions(st: "State", caps: dict, models: dict,
+                                      efforts: dict, rec: dict, head: str,
+                                      items: Iterable[dict] = ()
+                                      ) -> dict[str, dict]:
+    """Each open note whose fix lines of a test the run added block, decided
+    by the intent resolver before it is handed (DESIGN §8 *A note located
+    in a test the run wrote is a question about that test*; #1108, #1471):
+    a solution defect of the latest judgment by its typed location
+    (`_defect_location`), else by its fixer's `in_run_test` answer; an
+    unmet item note of `items` (the open ones) by its fixer's `in_run_test`
+    answer to any of its answer keys (`_redrive_in_run_test_answer`).
+    `{note key: {file, start_line, end_line, intent_qid, intent_decision}}`,
+    written to `rec["run_test_notes"]`. `yes` licenses its lines
     (`_redrive_located_test_licence`), `no` hands it with the test as the
-    contract; an open question stops as `_redrive_judged_run_licence`'s
-    does, and a defect whose question is still open is handed to no group.
-    The question's id is over the key, the path, the lines and their text
-    at `head`, so it is asked once while they stand."""
+    contract (`_redrive_run_test_decided_note`); an open question stops as
+    `_redrive_judged_run_licence`'s does, and a note whose question is still
+    open is handed to no group. The question's id is over the note's key,
+    the path, the lines and their text at `head`, so it is asked once while
+    they stand."""
     got = await _off_loop(_final_defects_record, st)
-    rows = got[0].get("residual_defects") if got else None
-    if not rows:
-        rec["run_test_defects"] = {}
-        return {}
+    rows = (got[0].get("residual_defects") if got else None) or []
     repo = _run_repo(st)
     base = _diff_base(st) or ""
     globs = resolve_test_file_globs(st.repo_root)
@@ -102036,17 +102150,33 @@ async def _redrive_run_test_defect_decisions(st: "State", caps: dict,
              for it in st.data.get("required_items") or []]
     # Only what `open_defects()` would hand is asked about.
     closed = set(rec.get("defects_driven") or []) | _redrive_conflicted(rec)
-    out: dict[str, dict] = {}
-    for d in rows or []:
+    # (note key, how to ask, typed site or None, answer keys)
+    wanted: list[tuple[str, Callable[[dict, str], str], tuple | None,
+                       list[str]]] = []
+    for d in rows:
         if not isinstance(d, dict):
             continue
         key = _solution_defect_key(d)
-        if key in closed or key in out:
+        if key in closed:
             continue
-        site = await _off_loop(_redrive_run_test_site, repo, base,
-                               head, *_defect_location(d), globs)
+        wanted.append((key, (lambda site, text, d=d:
+                             _redrive_run_test_defect_question(
+                                 d, site, text, texts)),
+                       _defect_location(d), [key]))
+    for n in items:
+        if n.get("kind") == "unmet_item" and _redrive_answer_keys(n):
+            wanted.append((str(n["key"]), (lambda site, text, n=n:
+                                           _redrive_run_test_item_question(
+                                               n, site, text, texts)),
+                           None, _redrive_answer_keys(n)))
+    out: dict[str, dict] = {}
+    for key, ask, typed, answer_keys in wanted:
+        if key in out:
+            continue
+        site = (await _off_loop(_redrive_run_test_site, repo, base, head,
+                                *typed, globs) if typed else None)
         if site is None:
-            said = _redrive_in_run_test_answer(rec, key)
+            said = _redrive_in_run_test_answer(rec, answer_keys)
             if said:
                 site = await _off_loop(_redrive_run_test_site, repo,
                                        base, head, *said, globs)
@@ -102059,19 +102189,92 @@ async def _redrive_run_test_defect_decisions(st: "State", caps: dict,
             (key, site["file"], str(site["start_line"]),
              str(site["end_line"]), text)).encode()).hexdigest()[:8]
         qid = (f"intent-run-test-defect-"
-               f"{key.removeprefix('solution-defect-')}-{digest}")
+               f"{key.removeprefix('solution-defect-')}-{digest}"
+               if key.startswith("solution-defect-") else
+               f"intent-run-test-{key}-{digest}")
+        ctx = ({"defect": key} if key.startswith("solution-defect-")
+               else {"note": key})
         dec = await resolve_intent_conflict(
-            st, qid, _redrive_run_test_defect_question(d, site, text, texts),
-            {"defect": key, **site, "form": "run"}, caps, models, efforts)
+            st, qid, ask(site, text), {**ctx, **site, "form": "run"},
+            caps, models, efforts)
         if dec is None:
             _stop_for_intent_questions(st)
             dec = _intent_decision(st, qid)
-        log(f"  run-test defect: {key} at {site['file']}:"
+        log(f"  run-test note: {key} at {site['file']}:"
             f"{site['start_line']}-{site['end_line']}, a test this run "
             f"added: intent question {qid}: "
             f"{dec or 'open — handed to no group'}")
         out[key] = {**site, "intent_qid": qid, "intent_decision": dec}
-    rec["run_test_defects"] = out
+    rec["run_test_notes"] = out
+    return out
+
+
+def _redrive_run_test_decided_note(n: dict, rec: dict) -> dict | None:
+    """Note `n` as it may be handed, by its run-test decision
+    (`rec["run_test_notes"]`, `_redrive_run_test_decisions`; DESIGN §8 *A
+    note located in a test the run wrote is a question about that test*;
+    #1108, #1471): unchanged with no entry; None — handed to no group —
+    while its question is open, or once its decision's question is settled
+    (`rec["run_test_settled"]`, `_redrive_record_run_test_settled`); else
+    with `run_test = {file, start_line, end_line, intent_qid, decision}`,
+    `decision` `_RUN_CASE_DECISIONS[intent_decision]`."""
+    rt = (rec.get("run_test_notes") or {}).get(n.get("key"))
+    if not isinstance(rt, dict):
+        return n
+    decision = _RUN_CASE_DECISIONS.get(rt.get("intent_decision"))
+    settled = (rec.get("run_test_settled") or {}).get(n.get("key"))
+    if decision is None or (isinstance(settled, dict) and settled.get(
+            "intent_qid") == rt.get("intent_qid")):
+        return None
+    return {**n, "run_test": {"file": rt["file"],
+                              "start_line": rt["start_line"],
+                              "end_line": rt["end_line"],
+                              "intent_qid": rt["intent_qid"],
+                              "decision": decision}}
+
+
+def _redrive_record_run_test_settled(rec: dict, ge: dict, live: list[dict],
+                                     rnd: int, gi: int) -> list[str]:
+    """Settle each note of `live` handed with a run-written test as its
+    contract (`run_test` `keep_what_it_asserts`) whose fixer answered
+    `in_run_test` again — its defect's key in `ge["defect_answers"]`, or any
+    of its item's answer keys in `ge["item_answers"]` (DESIGN §8 *A note
+    located in a test the run wrote is a question about that test*; #1471):
+    the one change it names is the one the ruling withholds, so no change a
+    round may keep closes it. Each is recorded once in
+    `rec["run_test_settled"][key] = {reason, intent_qid, file, start_line,
+    end_line, round, group}` (`RUN_TEST_SETTLED_REASON`), and
+    `_redrive_run_test_decided_note` hands it no more while its question
+    stands.
+    Returns the keys it settled."""
+    said = {**(ge.get("defect_answers") or {}),
+            **(ge.get("item_answers") or {})}
+    settled = rec.setdefault("run_test_settled", {})
+    out: list[str] = []
+    for n in live:
+        rt = n.get("run_test")
+        if (not isinstance(rt, dict)
+                or rt.get("decision") != "keep_what_it_asserts"):
+            continue
+        keys = (_redrive_answer_keys(n) if n.get("kind") == "unmet_item"
+                else [n.get("key")])
+        if not any((said.get(k) or {}).get("answer") == "in_run_test"
+                   for k in keys):
+            continue
+        key = str(n["key"])
+        if (settled.get(key) or {}).get("intent_qid") == rt["intent_qid"]:
+            continue
+        settled[key] = {"reason": RUN_TEST_SETTLED_REASON,
+                        "intent_qid": rt["intent_qid"], "file": rt["file"],
+                        "start_line": rt["start_line"],
+                        "end_line": rt["end_line"], "round": rnd,
+                        "group": gi}
+        out.append(key)
+        log(f"  delivery re-drive r{rnd} g{gi}: {key} was handed with "
+            f"{rt['file']}:{rt['start_line']}-{rt['end_line']}, a test this "
+            "run wrote, as its contract, and its fixer answered that those "
+            "lines still block it — settled, handed to no later group "
+            f"({RUN_TEST_SETTLED_REASON})")
     return out
 
 def _redrive_judged_run_note(licensed: list[tuple[str, dict]],
@@ -102613,6 +102816,21 @@ def _redrive_probe_objections(raw: object, probes: list[dict]
     return out
 
 
+def _in_run_test_answer_site(a: dict) -> dict | None:
+    """`{test_file, start_line, end_line}` of a fixer's `in_run_test`
+    answer — to a defect or an item (#1108, #1471): `test_file` non-empty
+    (`os.path.normpath`, cut to 500) and `start_line` an int ≥ 1, not a bool
+    (`end_line` an int ≥ it, else `start_line`); else None. Its lines are
+    what the orchestrator's question reads, so an answer naming none names
+    nothing to decide."""
+    f = str(a.get("test_file") or "").strip()
+    lo, hi = a.get("start_line"), a.get("end_line")
+    if not f or type(lo) is not int or lo < 1:
+        return None
+    return {"test_file": os.path.normpath(f)[:500], "start_line": lo,
+            "end_line": hi if type(hi) is int and hi >= lo else lo}
+
+
 def _redrive_defect_answers(raw: object, live: list[dict]
                             ) -> dict[str, dict]:
     """The `defect_answers` a group's implementer returned, by key: the
@@ -102637,14 +102855,9 @@ def _redrive_defect_answers(raw: object, live: list[dict]
             continue
         site: dict = {}
         if answer == "in_run_test":
-            # Its lines are what the orchestrator's question reads (#1108):
-            # an answer naming none names nothing to decide.
-            f = str(a.get("test_file") or "").strip()
-            lo, hi = a.get("start_line"), a.get("end_line")
-            if not f or type(lo) is not int or lo < 1:
+            site = _in_run_test_answer_site(a)
+            if site is None:
                 continue
-            site = {"test_file": os.path.normpath(f)[:500], "start_line": lo,
-                    "end_line": hi if type(hi) is int and hi >= lo else lo}
         out[key] = {"answer": answer,
                     **{k: str(a[k])[:1200] for k in ("quote", "ran")
                        if str(a.get(k) or "").strip()},
@@ -102909,9 +103122,13 @@ def _redrive_item_answers(raw: object, live: list[dict]
     (`_redrive_answer_keys` over `live`) and whose `answer` is in
     `REDRIVE_ITEM_ANSWERS`, as `{answer, reason?}` (DESIGN §8 *Delivery
     re-drive* rule 1, *A fixer answers every item it is handed on a reading,
-    typed*; #1104). Nothing in it is trusted: the item's measurement is the
-    judge's re-read (rule 4); only an answer that it was not attempted
-    changes anything (`_redrive_untried_item_keys`)."""
+    typed*; #1104) — an `in_run_test` one only with the test file and lines
+    it names (`_in_run_test_answer_site`), kept as `test_file`,
+    `start_line`, `end_line` (#1471). Nothing in it is trusted: the item's
+    measurement is the judge's re-read (rule 4); an answer that it was not
+    attempted hands it back (`_redrive_untried_item_keys`), and an
+    `in_run_test` one is the run-test question
+    (`_redrive_run_test_decisions`)."""
     handed = {k for n in live for k in _redrive_answer_keys(n)}
     out: dict[str, dict] = {}
     for a in (raw if isinstance(raw, list) else [])[:40]:
@@ -102922,9 +103139,15 @@ def _redrive_item_answers(raw: object, live: list[dict]
         if (key not in handed or key in out
                 or answer not in REDRIVE_ITEM_ANSWERS):
             continue
+        site: dict = {}
+        if answer == "in_run_test":
+            site = _in_run_test_answer_site(a)
+            if site is None:
+                continue
         out[key] = {"answer": answer,
                     **({"reason": str(a["reason"])[:1200]}
-                       if str(a.get("reason") or "").strip() else {})}
+                       if str(a.get("reason") or "").strip() else {}),
+                    **site}
     return out
 
 
@@ -107491,9 +107714,10 @@ def _redrive_located_ranges(notes: Iterable[dict]
                             ) -> dict[str, list[tuple[int, int]]]:
     """The cited line ranges, by `os.path.normpath` path, of every process
     item's located note in `notes` (its every `locations` entry: the
-    group's own share, uncapped) and every solution defect whose run-test
-    lines the intent resolver decided must change (`run_test`,
-    `change_to_agree`; #1108) — what the located licence covers (DESIGN §8
+    group's own share, uncapped) and every note — a solution defect, an
+    unmet item — whose run-test lines the intent resolver decided must
+    change (`run_test`, `change_to_agree`; #1108, #1471) — what the located
+    licence covers (DESIGN §8
     *No re-drive round changes a test the run added*). An entry needs an
     int `start_line` >= 1; an `end_line` below it, or absent, reads as
     `start_line`."""
@@ -107501,17 +107725,15 @@ def _redrive_located_ranges(notes: Iterable[dict]
     for n in notes:
         if not isinstance(n, dict):
             continue
-        if n.get("kind") == "unmet_item" and n.get("process"):
-            cited = n.get("locations") or []
-        elif (n.get("kind") == "solution_defect"
-              and isinstance(n.get("run_test"), dict)
-              and n["run_test"].get("decision") == "change_to_agree"):
-            rt = n["run_test"]
-            cited = [{"path": rt.get("file"),
-                      "start_line": rt.get("start_line"),
-                      "end_line": rt.get("end_line")}]
-        else:
-            continue
+        cited = (list(n.get("locations") or [])
+                 if n.get("kind") == "unmet_item" and n.get("process")
+                 else [])
+        rt = n.get("run_test")
+        if (isinstance(rt, dict)
+                and rt.get("decision") == "change_to_agree"):
+            cited.append({"path": rt.get("file"),
+                          "start_line": rt.get("start_line"),
+                          "end_line": rt.get("end_line")})
         for x in cited:
             if not isinstance(x, dict) or not x.get("path"):
                 continue
@@ -107624,11 +107846,11 @@ def _redrive_located_test_licence(repo: str | Path, pre_sha: str,
                                   post_sha: str, notes: Iterable[dict]
                                   ) -> list[str]:
     """The files a group may change because a process item's located note,
-    or a solution defect whose run-test lines the intent resolver decided
-    must change (`run_test`, `change_to_agree`; #1108), it was handed cites
+    or a note whose run-test lines the intent resolver decided must change
+    (`run_test`, `change_to_agree`; #1108, #1471), it was handed cites
     lines in them, sorted — read only by the run-added test rule, so only a
     test file's entry matters (DESIGN §8 *No re-drive round changes a test
-    the run added*, *Delivery re-drive* rule 2, *A defect located in a test
+    the run added*, *Delivery re-drive* rule 2, *A note located in a test
     the run wrote is a question about that test*): a judgment named those
     lines as the code at fault. A cited path counts when the change left it
     in place and lies wholly inside its cited lines
@@ -108160,7 +108382,7 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
     (`r<n>g<i>`) when it was handed no note. An own defect is attempted when
     the group's answer to it (`defect_answers`) is `fixed`, or when the
     hand-back never named it (the repair wrote it anew); any other answer is
-    no attempt — `in_run_test` is `_redrive_run_test_defect_decisions`'
+    no attempt — `in_run_test` is `_redrive_run_test_decisions`'
     question, a claim the adjudication's, `not_attempted` leaves it open.
     A hand-back that failed showed the worker nothing: no attempt."""
     entry = ge["own_defect_reasks"][-1]
@@ -111790,6 +112012,14 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             if ak:
                 # The keys it answers in `item_answers` (rule 1; #1104).
                 e_["item_keys"] = ak
+            rt_ = n.get("run_test")
+            if isinstance(rt_, dict):
+                # Lines of a test the run wrote its fixer named, decided
+                # (#1471).
+                e_["run_test"] = {"test_file": rt_.get("file"),
+                                  "start_line": rt_.get("start_line"),
+                                  "end_line": rt_.get("end_line"),
+                                  "decision": rt_.get("decision")}
             shown.append(e_)
         elif k == "ci_check":
             diags = list(n.get("diagnostics") or [])
@@ -111982,20 +112212,21 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "which you may take too: the case it then "
             "breaks is adjudicated against the defect, never a reason to "
             "leave the fix uncommitted.")
-    if any(isinstance(n.get("run_test"), dict) for n in notes
-           if n["kind"] == "solution_defect"):
-        # DESIGN §8 *A defect located in a test the run wrote is a question
-        # about that test* (#1108).
+    if any(isinstance(n.get("run_test"), dict) for n in notes):
+        # DESIGN §8 *A note located in a test the run wrote is a question
+        # about that test* (#1108, #1471).
         parts.append(
-            "RUN-WRITTEN TEST LINES: a solution_defect with `run_test` is "
-            "located at `start_line`-`end_line` of `test_file`, a test this "
-            "run itself wrote, and what those lines must do was decided "
-            "from the task. `change_to_agree`: those lines are the code at "
-            "fault — change them, and nothing else in that file, to agree "
-            "with the code the task requires, and fix the production code "
-            "where the defect needs it too. `keep_what_it_asserts`: those "
-            "lines assert what the task requires — fix the production code "
-            "so they hold, and do not change that file.")
+            "RUN-WRITTEN TEST LINES: a solution_defect or unmet_item with "
+            "`run_test` is blocked by `start_line`-`end_line` of "
+            "`test_file`, a test this run itself wrote, and what those lines "
+            "must do was decided from the task. `change_to_agree`: those "
+            "lines are the code at fault — change them, and nothing else in "
+            "that file, to agree with the code the task requires, and fix "
+            "the production code where the defect or item needs it too. "
+            "`keep_what_it_asserts`: those lines assert what the task "
+            "requires — fix the production code so they hold, and do not "
+            "change that file; answering `in_run_test` on them again ends "
+            "the entry's re-drive unfixed.")
     if any(n.get("redecision_changes") for n in notes
            if n["kind"] == "control_regression"):
         parts.append(
@@ -112087,7 +112318,11 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "evidence says is missing, everywhere it says so; "
             "`not_attempted` — you did not work on it; `contested_reading` "
             "— you hold that the evidence misreads the task, and `reason` "
-            "says why (recorded for a person; it exempts nothing). An item "
+            "says why (recorded for a person; it exempts nothing); "
+            "`in_run_test` — the change the evidence asks for breaks lines "
+            "of a test this run wrote that you may not change; name them in "
+            "`test_file`, `start_line` and `end_line`, and leerie decides "
+            "whether they change. An item "
             "key you leave `not_attempted`, or do not answer, is asked of "
             "you again before your commit is measured, and never counted as "
             "tried; answer what you did, not what you hoped.")
@@ -112299,11 +112534,10 @@ def _redrive_note(notes: list[dict], *, rnd: int,
            "round that changes them is rolled back"
            if any(n["kind"] == "unmet_item" and n.get("process")
                   and n.get("locations") for n in notes) else "")
-        + ("; but where a kind=solution_defect entry's `run_test` is "
-           "`change_to_agree`, its lines of such a file are the code at "
-           "fault: change them, and nothing else in that file"
-           if any(n["kind"] == "solution_defect"
-                  and (n.get("run_test") or {}).get("decision")
+        + ("; but where an entry's `run_test` is `change_to_agree`, its "
+           "lines of such a file are the code at fault: change them, and "
+           "nothing else in that file"
+           if any((n.get("run_test") or {}).get("decision")
                   == "change_to_agree" for n in notes) else "")
         + ". Done "
         "means every listed case passes" + (" with the command above" if selfcheck else "")
@@ -115786,6 +116020,11 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     if not failed:
         _redrive_record_turn(ge, live)
         await _redrive_record_located_handed(st, rec, ge, live, pre_sha)
+        # A note handed with a run-written test as its contract whose fixer
+        # still names those lines as the block is settled (#1471).
+        rt_settled = _redrive_record_run_test_settled(rec, ge, live, rnd, gi)
+        if rt_settled:
+            ge["run_test_settled"] = rt_settled
     _charge_redrive_time(st, _worker_seconds() - w0)
     await _settle_redrive_group(
         st, rec, staging, rnd, gi, _redrive_group_items(
@@ -116782,6 +117021,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
     rec.setdefault("ci_unclosable", {})
     rec.setdefault("located_handed", [])
     rec.setdefault("item_unclosable", {})
+    rec.setdefault("run_test_settled", {})
     # A contest an earlier pass or session recorded is decided again over
     # what the run has settled since (DESIGN §8 *A case the task requires
     # to change conflicts with no item*).
@@ -116915,7 +117155,7 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 out[i] = p_
         return out
 
-    def open_items() -> list[dict]:
+    def read_items() -> list[dict]:
         # Only an item its fixer can reproduce or read is a note (rule 4).
         notes = item_split()[0]
         passes = rec.get("rollback_passes") or {}
@@ -116945,6 +117185,20 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             n["reading"] = _redrive_digest(
                 row.get("redrive_recheck") or row.get("judge"))
         return notes
+
+    def open_items() -> list[dict]:
+        # Each item as it may be handed, by its run-test decision (#1471),
+        # as `open_defects()` hands a defect: every reader — the round's
+        # notes and each group's current ones — sees the same note. The
+        # decision is part of what it reads.
+        out = []
+        for n in read_items():
+            m = _redrive_run_test_decided_note(n, rec)
+            if m is not None and "run_test" in m:
+                m["reading"] = _redrive_digest(m["reading"], m["run_test"])
+            if m is not None:
+                out.append(m)
+        return out
 
     def unreproducible_items() -> list[dict]:
         return item_split()[1]
@@ -117039,18 +117293,11 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             if n is None:
                 continue
             # A defect located in a test the run added is a question about
-            # that test, decided before it is handed: undecided, no group
-            # may close it, so none is handed it (#1108).
-            rt = (rec.get("run_test_defects") or {}).get(key)
-            if isinstance(rt, dict):
-                decision = _RUN_CASE_DECISIONS.get(rt.get("intent_decision"))
-                if decision is None:
-                    continue
-                n["run_test"] = {"file": rt["file"],
-                                 "start_line": rt["start_line"],
-                                 "end_line": rt["end_line"],
-                                 "intent_qid": rt["intent_qid"],
-                                 "decision": decision}
+            # that test, decided before it is handed: undecided, or settled,
+            # no group may close it, so none is handed it (#1108, #1471).
+            n = _redrive_run_test_decided_note(n, rec)
+            if n is None:
+                continue
             # A kept attempt the judgment after it found did not fix this
             # defect is handed on with it (rule 1; #763).
             tried = _redrive_defect_attempts(rec, key)
@@ -117153,13 +117400,15 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
         await decide_run_tests()
 
     async def decide_run_tests() -> None:
-        # A defect the judgment located in a test the run added is decided
-        # before it is handed, on the tree the next group starts from
-        # (DESIGN §8 *A defect located in a test the run wrote is a question
-        # about that test*; #1108).
-        await _redrive_run_test_defect_decisions(
+        # A note — a defect the judgment located, or one a fixer answered
+        # `in_run_test` — whose fix lines of a test the run added block is
+        # decided before it is handed, on the tree the next group starts
+        # from (DESIGN §8 *A note located in a test the run wrote is a
+        # question about that test*; #1108, #1471).
+        await _redrive_run_test_decisions(
             st, caps, models, efforts, rec,
-            await _branch_head_sha(str(staging)))
+            await _branch_head_sha(str(staging)),
+            await _off_loop(read_items))
         _save()
 
     async def unanswered(notes: list[dict]) -> list[dict]:
@@ -117628,14 +117877,14 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
             await find_culprits(
                 {k: v for k, v in H.items() if k not in conflicted}
                 if held_mode else F_open)
+            # A fixer's `in_run_test` answer, and the earlier groups'
+            # commits, are this round's start (#1108, #1471).
+            await decide_run_tests()
             items_open = await _off_loop(open_items)
             seen_keys.update(f"{n['item_index']}:{k}" for n in items_open
                              for k in n.get("evidence_keys") or ())
             items_open = await unanswered(items_open)
             checks_open = await unanswered(open_checks())
-            # A fixer's `in_run_test` answer, and the earlier groups'
-            # commits, are this round's start (#1108).
-            await decide_run_tests()
             defects_open = await unanswered(await _off_loop(open_defects))
             base_forms_open = open_base_forms()
             keep_both_open = open_keep_both()

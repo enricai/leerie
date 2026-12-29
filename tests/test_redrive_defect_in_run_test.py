@@ -1,5 +1,5 @@
 """A solution defect located in a test the run wrote is a question about that
-test, decided before it is handed (DESIGN §8 *A defect located in a test the
+test, decided before it is handed (DESIGN §8 *A note located in a test the
 run wrote is a question about that test*; #1108).
 
 A run of leerie on its own repository (0.113.261 → 0.113.267): the task
@@ -102,9 +102,8 @@ def test_yes_licenses_the_cited_lines_and_the_round_is_kept(
     note = _implementer_prompts(w)[0]
     assert '"decision": "change_to_agree"' in note
     assert "RUN-WRITTEN TEST LINES:" in note
-    assert ("where a kind=solution_defect entry's `run_test` is "
-            "`change_to_agree`, its lines of such a file are the code at "
-            "fault") in note
+    assert ("where an entry's `run_test` is `change_to_agree`, its lines "
+            "of such a file are the code at fault") in note
 
 
 def test_no_hands_the_defect_with_the_test_as_its_contract(
@@ -120,7 +119,7 @@ def test_no_hands_the_defect_with_the_test_as_its_contract(
     assert g["rolled_back"] is True
     note = _implementer_prompts(w)[0]
     assert '"decision": "keep_what_it_asserts"' in note
-    assert "kind=solution_defect entry's `run_test`" not in note
+    assert "where an entry's `run_test` is `change_to_agree`" not in note
     assert _git(w.staging, "show", f"HEAD:{RUN_REL}") == RUN_OLD.rstrip()
 
 
@@ -169,7 +168,7 @@ def test_a_question_left_open_hands_the_defect_to_no_group(
     w.edits = [_rewrite]
     w.run()
     assert _implementer_prompts(w) == []
-    rt = w.st.data["delivery_redrive"]["run_test_defects"][w.key]
+    rt = w.st.data["delivery_redrive"]["run_test_notes"][w.key]
     assert (rt["file"], rt["intent_decision"]) == (RUN_REL, None)
     assert _git(w.staging, "show", f"HEAD:{RUN_REL}") == RUN_OLD.rstrip()
 
@@ -314,4 +313,4 @@ def test_the_note_lets_a_re_decision_s_edit_of_decided_lines_be_taken(leerie):
     t = text(bare)
     assert "take its production change only" in t
     assert "RUN-WRITTEN TEST LINES:" not in t
-    assert "kind=solution_defect entry's `run_test`" not in t
+    assert "where an entry's `run_test` is `change_to_agree`" not in t
