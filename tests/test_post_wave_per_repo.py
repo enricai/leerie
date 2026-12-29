@@ -302,6 +302,40 @@ def test_results_digest_reads_every_repositorys_final_axes(leerie, ws):
     assert "[orchestrator final-tree tests (beta)] $ test-beta" in own
 
 
+
+def test_results_digest_reads_each_repositorys_held_out_results_on_its_head(
+        leerie, ws, tmp_path):
+    """#1478 at several repositories: a set measured on its repository's own
+    staging HEAD — by a re-drive round, the gate's verdict still of another
+    commit — is on the record under that repository, looked up with it
+    bound; a result of the other repository's HEAD is not its verdict."""
+    for a in ALIASES:
+        acc_dir = tmp_path / f"acc-{a}"
+        (acc_dir / "acc").mkdir(parents=True)
+        (acc_dir / "acc" / "test_d.py").write_text(f"# {a}\n")
+        set1 = {"index": 1, "valid": True, "dir": str(acc_dir),
+                "defect_files": ["acc/test_d.py"], "control_files": [],
+                "support_files": []}
+        _record(ws, a)["acceptance"] = {"sets": [set1], "gate": {
+            "final_sha": "0" * 40, "final": [{"index": 1, "passed": False,
+                                              "failing_files": [
+                                                  "acc/test_d.py"]}]}}
+    with leerie._bound_repo("beta"):
+        set_b = _record(ws, "beta")["acceptance"]["sets"][0]
+        leerie._heldout_result_put(ws, set_b, {
+            "index": 1, "passed": True, "failing_files": [],
+            "sha": _tip(leerie, ws, "beta")})
+    with leerie._bound_repo("alpha"):
+        set_a = _record(ws, "alpha")["acceptance"]["sets"][0]
+        leerie._heldout_result_put(ws, set_a, {
+            "index": 1, "passed": True, "failing_files": [],
+            "sha": _tip(leerie, ws, "beta")})
+    own = leerie._orchestrator_results_digest(
+        ws, leerie._staging_path(ws.run_dir, "alpha"))
+    assert [ln for ln in own.splitlines() if "held-out" in ln] == [
+        "[orchestrator held-out acceptance set beta/1] result on the final "
+        "tree: passed"]
+
 def test_one_repository_keeps_every_record_flat(leerie, tmp_path,
                                                 monkeypatch):
     monkeypatch.setenv("LEERIE_REPO_ALIASES", "app")

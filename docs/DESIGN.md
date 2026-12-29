@@ -18394,9 +18394,25 @@ unmet, and its remediation is the routed conformer RUNNING them,
 which the recheck's fresh record then shows. The record also carries
 the orchestrator's OWN results, which no worker log holds: the
 final-tree build/lint/test axes it measured, the test IDs B* confirmed
-newly failing, and each held-out acceptance set's final verdict
-(`_orchestrator_results_digest`), so an execution-shaped item is not
-called unmet merely because the run that settled it was leerie's own. A
+newly failing, and each held-out acceptance set's result on the judged
+commit (`_orchestrator_results_digest`), so an execution-shaped item is not
+called unmet merely because the run that settled it was leerie's own.
+A judge of an item on a commit gets every held-out result already
+recorded on that commit, whichever phase measured it — the gate, a
+delivery re-drive round's shown or held sets, a re-check: each set's line
+is the gate's own verdict of that commit where it holds a measured result
+for the set, else the result recorded on that commit under the set's
+current inputs (*A finished verdict is reused only on the commit it was
+measured on*). Until #1478 the record read the gate's verdict alone, and
+the gate's verdict moves to a commit only once the delivery re-drive has
+re-decided it: a re-check judging a kept group's commit had no held-out
+line, though the sets had been measured on that very commit seconds
+before (the log said so). With nothing else, the judges cited a worker's
+own failing test, run hours earlier in another tree, and read two items
+unmet that every held-out set — the cases behind those items included —
+passed on the commit that shipped: one whole re-drive round spent, two
+items left falsely unmet. A worker's run in another tree verifies
+nothing on its own (below). A
 final axis that failed is shown with whether the base failed the same command
 and, if it did, whether with the same output, so a failure the base shares is
 read as pre-existing rather than as the final tree's (issue #678; the judge
@@ -24379,10 +24395,11 @@ one makes nothing *met*:
   it), never in staging;
 - a `RECORD` cite verifies only against the orchestrator's own lines of
   the executed-commands record — the final-tree build/lint/test axes,
-  the B\* diff, the held-out sets' final verdicts — and those are in it
+  the B\* diff, the held-out sets' results on the commit — and those are in it
   only while they describe staging's HEAD: the axes and the B\* diff
   carry the committed tree they measured (the branch's, measured in its
-  committed view, §8 above), the held-out sets their commit.
+  committed view, §8 above), the held-out results their commit —
+  every result recorded there, whichever phase measured it.
   The orchestrator's entries are kept apart from the text the judge reads,
   and a cite is checked against that separate store, never against a
   tag in the text: a worker's entry cannot become one by its contents.
@@ -25347,7 +25364,9 @@ channel it runs through (the repository's scoped test command or the run's
 browser suite) — and that commit, never about who asks for it, so whoever
 measures it — a delivery re-drive round's shown or held
 sets, a re-check, the gate itself, the final conformer's round check —
-records it under exactly those inputs (`heldout_results`), and a later
+records it under exactly those inputs (`heldout_results`), whoever
+reads a verdict of that commit — the delivery judges' record — reads it
+there, and a later
 measurement of the sets on that commit — the gate's first verdict, a
 re-measure of its final one — measures only the sets with no result
 recorded there, taking the rest from the record. The set's index names the
