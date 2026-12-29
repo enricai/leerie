@@ -95,6 +95,14 @@ Decide the two facts first; your answer follows from them.
   `yes`, only the ones your decision says must change; a line you find fine
   is left out, and only the lines you name are handed to be changed. `[]` when
   you answer `no` or the question lists no numbered lines.
+- `lines_witness`: when the question lists its lines numbered, the numbers
+  of those lines that need not change themselves but show the task's
+  requirement unmet at other code — a line that is fine as written yet
+  relies on, or proves the break of, code the run changed elsewhere. Never a
+  line you name in `lines_required`. A `no` does not clear the lines you name
+  here: the item is still judged unmet on them, so name every such line
+  rather than answer as if the line alone were the question. `[]` when there
+  is none or the question lists no numbered lines.
 - `same_reading_as`: when the question lists readings of the item already
   decided (each under its id, with its probe and its decision), the id of the
   one that asks the same thing as this question: whether the task requires the

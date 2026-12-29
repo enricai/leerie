@@ -10271,6 +10271,52 @@ question carried again 1; the ratchet's start check back to byte presence
 1; a `no` ruling carried 1; a ruling with nothing to carry held as
 standing 1.
 
+`tests/test_reading_widen_is_a_question.py` (13 tests; DESIGN §8 *Reads
+that split on unchanged lines are a reading of the task, asked once*, rule 7,
+rule 3's `lines_witness` and rule 4, #1472), through the real
+`_delivery_judge_unmet` → `_settle_reading_splits` over a real git tree with
+a base commit (`repos.<alias>.base_sha`) and a `plan.json` typing the item's
+claim, only `claude_p` and the resolver's checkout (`_intent_reading`)
+stubbed: a `process` item read unmet on the run's line, which a kept commit
+then changed while adding another, and read unmet on the new line alone, is
+one `split` question whose context holds the new line and `widened_from` the
+fixed one, its prompt marking line 1 written by the run and naming the fixed
+line, and its `no` makes the item met; its `yes` with `lines_required` `[2]`
+hands only line 2; an earlier read on a commit since rolled back (not an
+ancestor) asks nothing; a read quoting the earlier line, still unchanged,
+plus a new one asks nothing; a `deliverable` item of the same shape asks
+nothing; a `process` item's first unmet read quoting only a base line asks
+nothing and stays unmet, its part handed (a base line is no trigger by
+itself); a widening that also quotes a base line marks it "on that commit,
+not written by this run" and its question ends on "Does the task require
+the run not to do what these lines do, so the code must change?" with no
+"Weigh" steer; a widening answered `no` with `lines_witness` `[2]` (the
+base line) stays unmet, only the witness part handed, a later read of the
+settled line alone is met and one of the witness alone stands unmet; a `no`
+typing every line a witness settles nothing, so the next read is judged on
+its own; a deliverable item's split answered `no` with its only line a
+witness leaves a later unmet read of that line unmet; after a split's `no`
+on a deliverable item's line, an unmet draw quoting that line and a new one
+hands only the new one; and the same text at another line of the file is
+still handed (a line is its place). An unbound pass at several repositories
+(`_multi_repo` true where `_settle_reading_splits` asks, no repository
+bound) has no one base: a widening is still asked, its prompt marking no
+line as the run's or the base's. On the PR's first commit (b843a6e26) the
+five base-line and witness cases fail (the base-line read asked and made
+met, the "Weigh" steer, and the three witness cases made met); every other
+case passes there. Mutants on this tree: the base-line trigger restored
+(asking with no widening) 2 fail; `_ruled_scope` not narrowing a `no` by
+`lines_witness` 3 fail; no cover check on a `no` decided in the pass 3 fail.
+
+`tests/test_split_ruling_binds_ruled_lines.py` also pins (#1472):
+`_lines_required_issues` sends back a `lines_witness` number outside 1..n
+and a line in both lists; `_ruled_scope` of a resolver's `no` with
+`lines_witness` `[1]` keeps lines 2..n and their citations, the whole
+context with `[]`, and the whole context for a person's `no`; and the
+resolver's message tells it to name in `lines_witness` the lines that need
+not change but show the requirement unmet at other code. All three fail on
+b843a6e26, and the `_ruled_scope` case fails with the narrowing mutant.
+
 `tests/test_ruled_line_is_a_place.py` (4 tests; DESIGN §8 *Reads that split
 on unchanged lines are a reading of the task, asked once*, rules 1, 2, 4 and
 5, #1448), on `test_split_ruling_follows_its_code.py`'s harness (real

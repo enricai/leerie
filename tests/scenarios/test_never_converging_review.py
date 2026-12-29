@@ -52,6 +52,7 @@ def _review_run(repo: SyntheticRepo, variant: str) -> dict:
         return {"decision": f"the code that ships: {answer}",
                 "answer": answer, "task_asks": "all", "base_has_it": False,
                 "status": "settled", "lines_required": [],
+                "lines_witness": [],
                 "evidence": [{"source": "task", "locator": "task",
                               "quote": harness.TASK}]}
     # A round leaves the finding unanswered; its silence is asked whether the

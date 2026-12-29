@@ -22688,9 +22688,24 @@ reached the other verdict, and keeps both:
    lines, plus an unmet draw's own parts on lines the question did not ask
    (new evidence). A line it leaves out is not ruled: no fixer is handed it,
    and a read of it alone is judged on its own, as any unruled line is. A
-   `no` is about every line, and a decision that names no lines — a
-   person's answer, or a verdict recorded before the resolver typed them —
-   binds every line it was asked of. Code reads the scope from the typed
+   `no` is about every line but one kind (#1472, below), and a decision
+   that names no lines — a person's answer, or a verdict recorded before
+   the resolver typed them — binds every line it was asked of.
+
+   *A line can be evidence of code elsewhere* (#1472). A judge cites a line
+   that need not change itself as proof that the item is unmet at other
+   code: an unchanged caller of a signature the run changed, cited for
+   "keep existing callers working". Asked whether the task requires the
+   run not to do what that line does, the literal answer is `no`, and a
+   `no` that settled it would keep the break unhanded, the item met, for
+   as long as the caller stands — a false done. So the resolver also types
+   which of the numbered lines show the item unmet at code other than
+   themselves (`lines_witness`), never one it names in `lines_required`. A
+   `no` settles only the lines it does not name there: a read quoting a
+   witness line is not covered by the `no` and is judged on its own, and a
+   part citing one is still handed. A line's citation never by itself
+   turns an unmet item met; only a ruling that the line itself is fine
+   does. Code reads the scope from the typed
    numbers only, never from the decision's prose or from `task_asks`.
    Measured: a split over three import lines was answered `yes` with
    `task_asks` `part`, the decision clearing two of them, and the hand-off
@@ -22709,7 +22724,12 @@ reached the other verdict, and keeps both:
    met when the read is met or
    its unmet lines are among the settled ones, place for place. An unmet
    read that quotes a line the ruling did not cover — the same text at
-   another place included — is new evidence and stands. Code applies
+   another place included — is new evidence and stands; only its parts on
+   other lines do. A part every citation of which is on a line a standing
+   `no` settled — never a line it typed a witness (rule 3) — is no unmet
+   evidence: it is never handed, whatever else the read quotes (#1472). Without that, a `no` on a constraint's lines
+   cleared nothing once the next draw quoted one line more, and the
+   settled lines went on being handed with it. Code applies
    the answer from typed fields only: the verdicts, the quoted lines and
    the decision. It never reads the item's wording.
 5. *A `yes` follows its code* (#1404). A ruling that the code must change
@@ -22786,6 +22806,60 @@ reached the other verdict, and keeps both:
    item is applied first, so no split verdict is overridden. At several
    repositories a pass's set-aside is of its own repository's lines, so
    it decides only a read of that repository.
+
+7. *A constraint's claim that moves past the lines a kept change fixed is
+   the same question* (#1472). A split and a set-aside are not the only
+   ways a reading reaches the resolver. An item every claimer types
+   `process` — a constraint over the whole change (*Delivery re-drive*
+   rule 2) — can be read unmet on every tree, so no two reads split, and no
+   fixer sets it aside, while what it claims grows each round: a kept round
+   fixes the cited lines, the next read cites other places, the re-drive
+   hands those, and nothing ever asks whether the constraint covers them.
+   So one unmet read of such an item whose lines are comparable (rule 1) is
+   this question when no question already decides it and it *moved past
+   the fixed lines*: the item's last unmet read was made on a commit this
+   read's commit descends from (a kept change, never a rolled-back one), at
+   least one of that read's lines is not present here, and this read quotes
+   a line at a place none of that read's lines carries to (rule 1, rule 5's
+   carry).
+
+   A line the run did not write is no trigger by itself. A constraint's
+   unmet read that quotes a line present at the run's base, with nothing
+   fixed and moved past, is judged on its own and stays unmet: such a line
+   is often the evidence of a break the run made elsewhere (rule 3's
+   witness), and asking about it alone would turn the read on that line's
+   own merit. When a widening asks, each numbered line is marked as on the
+   base or written by the run, as information for the resolver; a read over
+   several repositories bound to none has no one base, and no line is
+   marked.
+
+   The question is keyed, numbered and decided as a split's (rules 3-5):
+   the item, its unmet parts with their lines, each line's mark, the
+   earlier lines the kept change fixed, and whether the task requires the
+   run not to do what those lines do, so the code must change. It does not
+   steer the resolver toward the base's style or any other answer. Whether
+   a quoted line already complies is the resolver's to type in
+   `lines_required`, and whether it only shows the item unmet at other code
+   in `lines_witness`, never code's to infer from the quote. A `yes` binds
+   and hands only the lines it names, a `no` keeps the item met while reads
+   quote only the lines it settles, and a part resting only on them is
+   never handed (rule 4). One question per item and set of lines, asked
+   once, so a constraint whose citations widen is decided by the resolver
+   before another round is charged to it.
+   Measured (#1472, a TypeScript run): "explicit return types" was read
+   unmet on all 12 commits its reads were kept for, while the parts handed
+   for it rose from 14 to 216 over the 14 kept groups before the last
+   round. The citations widened from typed functions to every inline test
+   callback, which the issue's audit counted the repository's own base
+   writing untyped 4697 times to 6 typed; 89 of the 249 citations of the
+   last read blame to commits on the base, lines the run never wrote. No
+   question was ever asked of the item; the audit charged 13 re-drive
+   groups to it. Replayed through this rule, the item's reads widen at the
+   read after the first kept group, and each of its replayed reads that
+   quoted a base line had widened too. This is not *A red check no kept change can close is
+   handed once, then settled* (#1409): that rule settles a located note no
+   licensed change can close, whatever the task reads; this one asks what
+   the task reads, wherever the lines lie.
 
 The item's detail on each read records the settlement, `reading_split`:
 the question, its decision, the two reads that disagreed (commit and
@@ -37985,6 +38059,11 @@ the evidence, and its answer is applied by code:
      makes the item unmet on every later read where those lines stand,
      `no` keeps it met there; an open question stops the run where the
      read is made, and the answer decides the same read on a resume.
+     The same question is asked of one unmet read of a constraint over the
+     whole change whose claim moved past the lines a kept change fixed (§8
+     *Reads that split on unchanged lines*, rule 7; #1472); a line that
+     only shows the item unmet at other code is typed `lines_witness`, and
+     a `no` settles none of those (rule 3).
    - **(g) Work the task names but makes optional** (§8 *Requirement
      coverage*). The classifier typed a span or section `optional`, with
      the task's words that make it optional, checked verbatim. The

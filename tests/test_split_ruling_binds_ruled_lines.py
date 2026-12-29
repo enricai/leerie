@@ -205,3 +205,48 @@ def test_lines_required_is_checked_against_the_lines_listed(leerie):
     assert "none named on a yes" in f(
         {"answer": "yes", "lines_required": []}, 3)[0]
     assert f({"answer": "yes"}, 3) == []
+
+
+def test_lines_witness_is_checked_against_the_lines_listed(leerie):
+    # Rule 3 (#1472): the lines that only show the item unmet elsewhere are
+    # typed as the required ones are, and never both.
+    f = leerie._lines_required_issues
+    ok = {"answer": "no", "lines_required": [], "lines_witness": [2]}
+    assert f(ok, 3) == []
+    assert f({**ok, "lines_witness": [4]}, 3)[0].startswith(
+        "LINES_WITNESS: [4]")
+    assert f({**ok, "lines_witness": [0]}, 3)[0].startswith(
+        "LINES_WITNESS: [0]")
+    assert f({"answer": "yes", "lines_required": [1, 2],
+              "lines_witness": [2, 3]}, 3)[0].startswith(
+        "LINES_WITNESS: [2] — also in lines_required")
+
+
+def test_a_no_settles_every_line_but_its_witnesses(
+        leerie, tmp_path, monkeypatch):
+    w = World(leerie, tmp_path, monkeypatch)
+    w.read([_vote(False)] * 3)
+    w.read([_vote(True)])
+    (qid, q), = w.questions("intent-split-").items()
+    asked = [x["path"] for x in q["context"]["lines"]]
+    q["verdict"].update(answer="no", lines_required=[], lines_witness=[1])
+    got = leerie._ruled_scope(w.st, qid)
+    assert [x["path"] for x in got["lines"]] == asked[1:]
+    assert [c["path"] for p in got["unmet_parts"] for c in p["cites"]] == (
+        asked[1:])
+    # No witnesses: the `no` is about every line, as asked.
+    q["verdict"]["lines_witness"] = []
+    assert leerie._ruled_scope(w.st, qid) is q["context"]
+    # A person's `no` names no lines: every line.
+    q["verdict"]["lines_witness"] = [1]
+    w.st.data.setdefault("answers", {})[qid] = "no"
+    assert leerie._ruled_scope(w.st, qid) is q["context"]
+
+
+def test_the_resolver_is_told_to_type_witness_lines(
+        leerie, tmp_path, monkeypatch):
+    w = World(leerie, tmp_path, monkeypatch)
+    _split(w)
+    assert "In `lines_witness`, name the numbers of those lines that need " \
+        "not change themselves but show the task's requirement unmet at " \
+        "other code" in w.prompts[0]
