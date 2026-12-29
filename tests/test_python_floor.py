@@ -303,9 +303,13 @@ def test_the_suite_runs_on_the_floor() -> None:
     """CI's oldest Python is the floor the spec states: the name rule's
     answer for the floor is that leg's."""
     ci = (REPO_ROOT / ".github" / "workflows" / "test.yml").read_text()
-    matrix = re.search(r"python-version: \[(.*)\]", ci)[1]
-    assert min(tuple(map(int, v.split(".")))
-               for v in re.findall(r"[\d.]+", matrix)) == FLOOR
+    line = re.search(r"^\s*python-version: (.*)$", ci, re.M)[1]
+    lists = [re.findall(r"\d+\.\d+", arm)
+             for arm in re.findall(r"\[([^\]]*)\]", line)]
+    floor = lambda vs: min(tuple(map(int, v.split("."))) for v in vs)
+    # Every list the matrix can take holds the floor: a pull request's single
+    # leg and main's whole set both answer the name rule for it.
+    assert lists and all(floor(vs) == FLOOR for vs in lists)
     spec = (REPO_ROOT / "docs" / "IMPLEMENTATION.md").read_text()
     assert f"Leerie requires Python {FLOOR[0]}.{FLOOR[1]}+." in spec
 
