@@ -368,7 +368,7 @@ def test_an_item_waits_for_its_pending_swing(leerie):
     leerie._redrive_record_turn(ge, [
         {"kind": "keep_both_case", "key": "keep_both:0", "item_index": 0,
          "reading": "swing", "probe": {"file": "p"},
-         "item_asks": {"item-0": "r1"}}])
+         "item_asks": {"item-0": "r1"}}], ())
     assert ge["answered"]["item-0"] == "r1"
     assert _open(leerie, n, readings=now,
                  answered=leerie._redrive_answered(

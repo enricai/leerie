@@ -3867,6 +3867,11 @@ REDRIVE_ITEM_ANSWERS = ("fixed", "not_attempted", "contested_reading",
 # more: its fixer answered that those lines still block it (DESIGN §8 *A note
 # located in a test the run wrote is a question about that test*; #1471).
 RUN_TEST_SETTLED_REASON = "run_test_keeps_what_it_asserts"
+# The run-test question's bound on the lines' text it shows. The lines it
+# shows are the lines its ruling covers (`_redrive_run_test_site`): a line
+# the resolver was not shown is never licensed (DESIGN §8 *A note located in
+# a test the run wrote is a question about that test*).
+RUN_TEST_QUESTION_CHARS = 2000
 
 # The contradiction judge (DESIGN §8 *Delivery re-drive* rule 4, *A pinned
 # case a required item's probe contradicts is task-required*): the payload
@@ -99671,27 +99676,29 @@ def _redrive_is_answered(n: dict,
         for a in _redrive_asks(n))
 
 
-def _redrive_record_turn(ge: dict, live: list[dict]) -> None:
+def _redrive_record_turn(ge: dict, live: list[dict],
+                         run_test: Iterable[str]) -> None:
     """Record on `ge` what its worker's turn closed of what it was handed
     (DESIGN §8 *Delivery re-drive* rule 3 *A turn is taken once*): every ask
     when it left the tree as it was (`unmoved`), and the readings it answered
     (`answered`) — with a commit only those it tried, a defect then being
     `defects_driven`'s (#1121), and none when it was rolled back. A confirmed
     probe is answered only by passing on the commit; a keep-both swing's turn
-    is its item's too (`item_asks`). A note its fixer answered `in_run_test`
-    — a defect by its key, an item by any of its answer keys — answers
-    nothing: that answer is the run-test question, asked at the next round's
-    start (`_redrive_run_test_decisions`; #1471), so its asks go to
+    is its item's too (`item_asks`). A note one of whose answer keys — a
+    defect's key, an item's answer keys — is in `run_test` (the group's
+    `in_run_test` answers that are a question,
+    `_redrive_run_test_answer_keys`) answers nothing: that answer is the
+    run-test question, asked at the next round's start
+    (`_redrive_run_test_decisions`; #1471), so its asks go to
     `run_test_asked`, closed for the rest of the round alone
-    (`_redrive_answered`)."""
+    (`_redrive_answered`). An `in_run_test` answer that is no question
+    records as any other answer does."""
     moved = not ge.get("no_change")
     if moved and ge.get("rolled_back"):
         return
     probes = ge.get("probes_after") or {}
     untried = set((ge.get("untried") or {}).get("items") or ())
-    in_run_test = {k for k, a in {**(ge.get("defect_answers") or {}),
-                                  **(ge.get("item_answers") or {})}.items()
-                   if (a or {}).get("answer") == "in_run_test"}
+    in_run_test = set(run_test)
     unmoved: set[str] = set()
     answered: dict[str, str] = {}
     asked: set[str] = set()
@@ -102013,21 +102020,54 @@ async def _redrive_judged_run_licence(st: "State", caps: dict, models: dict,
 def _redrive_run_test_site(repo: str | Path, base: str, head: str,
                            path: str, lo: object, hi: object,
                            globs: list[str] | None = None) -> dict | None:
-    """`{file, start_line, end_line}` when `path` is a test the run added —
-    test-shaped (`_is_test_file`), absent at the run's `base`, present at
-    `head` — and `lo` a line of it (an int ≥ 1; `hi` below it, or no int,
-    reads as `lo`); else None (DESIGN §8 *A note located in a test the run
-    wrote is a question about that test*; #1108). Paths and line numbers
-    only, every language."""
+    """`{file, start_line, end_line, text}` — the lines of a test the run
+    added that its question shows, and so all its ruling covers — when
+    `path` is one — test-shaped (`_is_test_file`), absent at the run's
+    `base`, present at `head` — and `lo` a line of it at `head` (an int ≥ 1;
+    `hi` below it, or no int, reads as `lo`): the whole lines from `lo` up
+    to `hi` or the file's end whose `text` fits `RUN_TEST_QUESTION_CHARS`,
+    `end_line` the last of them; else None, and None when line `lo` alone
+    does not fit (DESIGN §8 *A note located in a test the run wrote is a
+    question about that test*; #1108, #1471). Paths, line numbers and the
+    blob only, every language."""
     path = os.path.normpath(path) if path else ""
     if not base or not path or type(lo) is not int or lo < 1:
         return None
     hi = hi if type(hi) is int and hi >= lo else lo
     if (not _is_test_file(path, globs)
-            or _redrive_exists_at(repo, base, path)
-            or not _redrive_exists_at(repo, head, path)):
+            or _redrive_exists_at(repo, base, path)):
         return None
-    return {"file": path, "start_line": lo, "end_line": hi}
+    whole = _git_blob_text(repo, head, path)
+    lines = (whole or "").splitlines()[lo - 1:hi]
+    shown: list[str] = []
+    for line in lines:
+        if len("\n".join(shown + [line])) > RUN_TEST_QUESTION_CHARS:
+            break
+        shown.append(line)
+    if whole is None or not shown:
+        return None
+    return {"file": path, "start_line": lo,
+            "end_line": lo + len(shown) - 1, "text": "\n".join(shown)}
+
+
+def _redrive_run_test_answer_keys(repo: str | Path, base: str, head: str,
+                                  ge: dict, globs: list[str] | None = None
+                                  ) -> set[str]:
+    """The answer keys of group `ge` (`defect_answers`, `item_answers`)
+    whose `in_run_test` answer names lines a run-test question shows at
+    `head` (`_redrive_run_test_site`) — the answers that are a question
+    (DESIGN §8 *A note located in a test the run wrote is a question about
+    that test*; #1471). Any other `in_run_test` answer asks nothing, so its
+    turn closes what it was handed as any answer's does
+    (`_redrive_record_turn`)."""
+    said = {**(ge.get("defect_answers") or {}),
+            **(ge.get("item_answers") or {})}
+    return {k for k, a in said.items()
+            if isinstance(a, dict) and a.get("answer") == "in_run_test"
+            and _redrive_run_test_site(repo, base, head,
+                                       str(a.get("test_file") or ""),
+                                       a.get("start_line"), a.get("end_line"),
+                                       globs) is not None}
 
 
 def _redrive_in_run_test_answer(rec: dict, keys: Iterable[str]
@@ -102057,13 +102097,14 @@ def _redrive_in_run_test_answer(rec: dict, keys: Iterable[str]
     return got
 
 
-def _redrive_run_test_defect_question(d: dict, site: dict, text: str,
+def _redrive_run_test_defect_question(d: dict, site: dict,
                                       items: Iterable[str] = ()) -> str:
     """The intent question for a solution defect located in lines of a test
     the run wrote (`site`, `_redrive_run_test_site`), read rather than
     measured (DESIGN §8 *A note located in a test the run wrote is a
     question about that test*; #1108): the defect in words, the lines'
-    text and every required item's words. Does handling the defect require
+    text (`site["text"]`, whole: what it shows is what it rules on) and
+    every required item's words. Does handling the defect require
     those lines to change — no if they assert what any required item
     requires."""
     words = _redrive_defect_words({
@@ -102078,7 +102119,7 @@ def _redrive_run_test_defect_question(d: dict, site: dict, text: str,
             f"defect, {words}, located at {lines} of `{site['file']}` — a "
             "test this run itself wrote earlier, not a test the repository "
             "had at the run's base. Those lines read:\n"
-            + text[:2000] + "\n"
+            + site["text"] + "\n"
             + ("The task's required items: "
                + "; ".join(f"({k}) \"{t}\"" for k, t in enumerate(listed))
                + ". " if listed else "")
@@ -102090,13 +102131,14 @@ def _redrive_run_test_defect_question(d: dict, site: dict, text: str,
             "these lines of the test the run wrote assert.")
 
 
-def _redrive_run_test_item_question(n: dict, site: dict, text: str,
+def _redrive_run_test_item_question(n: dict, site: dict,
                                     items: Iterable[str] = ()) -> str:
     """The intent question for an unmet item note `n` whose fixer answered
     `in_run_test` (`site`, `_redrive_run_test_site`), read rather than
     measured (DESIGN §8 *A note located in a test the run wrote is a
     question about that test*; #1471): the item's words and the evidence it
-    is unmet on, the lines' text and every required item's words. Does
+    is unmet on, the lines' text (`site["text"]`, whole) and every required
+    item's words. Does
     carrying out the item require those lines to change — no if they assert
     what any required item requires."""
     listed = [str(t)[:300] for t in items][:20]
@@ -102110,7 +102152,7 @@ def _redrive_run_test_item_question(n: dict, site: dict, text: str,
             "lines read:\n".format(
                 n.get("item_index"), str(n.get("item") or "")[:300],
                 str(n.get("evidence") or "")[:1500], lines, site["file"])
-            + text[:2000] + "\n"
+            + site["text"] + "\n"
             + ("The task's required items: "
                + "; ".join(f"({k}) \"{t}\"" for k, t in enumerate(listed))
                + ". " if listed else "")
@@ -102151,7 +102193,7 @@ async def _redrive_run_test_decisions(st: "State", caps: dict, models: dict,
     # Only what `open_defects()` would hand is asked about.
     closed = set(rec.get("defects_driven") or []) | _redrive_conflicted(rec)
     # (note key, how to ask, typed site or None, answer keys)
-    wanted: list[tuple[str, Callable[[dict, str], str], tuple | None,
+    wanted: list[tuple[str, Callable[[dict], str], tuple | None,
                        list[str]]] = []
     for d in rows:
         if not isinstance(d, dict):
@@ -102159,15 +102201,15 @@ async def _redrive_run_test_decisions(st: "State", caps: dict, models: dict,
         key = _solution_defect_key(d)
         if key in closed:
             continue
-        wanted.append((key, (lambda site, text, d=d:
+        wanted.append((key, (lambda site, d=d:
                              _redrive_run_test_defect_question(
-                                 d, site, text, texts)),
+                                 d, site, texts)),
                        _defect_location(d), [key]))
     for n in items:
         if n.get("kind") == "unmet_item" and _redrive_answer_keys(n):
-            wanted.append((str(n["key"]), (lambda site, text, n=n:
+            wanted.append((str(n["key"]), (lambda site, n=n:
                                            _redrive_run_test_item_question(
-                                               n, site, text, texts)),
+                                               n, site, texts)),
                            None, _redrive_answer_keys(n)))
     out: dict[str, dict] = {}
     for key, ask, typed, answer_keys in wanted:
@@ -102182,9 +102224,9 @@ async def _redrive_run_test_decisions(st: "State", caps: dict, models: dict,
                                        base, head, *said, globs)
         if site is None:
             continue
-        whole = (await _off_loop(_git_blob_text, repo, head,
-                                 site["file"]) or "").splitlines()
-        text = "\n".join(whole[site["start_line"] - 1:site["end_line"]])
+        # The lines asked about are those the question shows, and so all a
+        # ruling on it covers (`_redrive_run_test_site`).
+        text = site.pop("text")
         digest = hashlib.sha256("\0".join(
             (key, site["file"], str(site["start_line"]),
              str(site["end_line"]), text)).encode()).hexdigest()[:8]
@@ -102195,7 +102237,8 @@ async def _redrive_run_test_decisions(st: "State", caps: dict, models: dict,
         ctx = ({"defect": key} if key.startswith("solution-defect-")
                else {"note": key})
         dec = await resolve_intent_conflict(
-            st, qid, ask(site, text), {**ctx, **site, "form": "run"},
+            st, qid, ask({**site, "text": text}),
+            {**ctx, **site, "form": "run"},
             caps, models, efforts)
         if dec is None:
             _stop_for_intent_questions(st)
@@ -116018,7 +116061,12 @@ async def _redrive_group_verdict(leerie_dir: Path, st: "State", caps: dict,
     failed = ((ge.get("implementer") or {}).get("error")
               if ge.get("no_change") else None)
     if not failed:
-        _redrive_record_turn(ge, live)
+        # Only an `in_run_test` answer that is a question exempts its note
+        # from the turn (#1471).
+        _redrive_record_turn(ge, live, await _off_loop(
+            _redrive_run_test_answer_keys, _run_repo(st),
+            _diff_base(st) or "", ge.get("post_sha") or pre_sha, ge,
+            resolve_test_file_globs(st.repo_root)))
         await _redrive_record_located_handed(st, rec, ge, live, pre_sha)
         # A note handed with a run-written test as its contract whose fixer
         # still names those lines as the block is settled (#1471).

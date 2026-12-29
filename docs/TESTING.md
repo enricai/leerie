@@ -18361,7 +18361,7 @@ ruled required (remove a defensive fallback) was pinned by two cases of a test
 the run wrote; the item's only answers were `fixed`, `not_attempted` and
 `contested_reading`, so each fixer across six rounds reverted its fix and
 answered `contested_reading`, and the item was handed back every round.
-`tests/test_redrive_item_in_run_test.py` (7 tests). Run path: the real
+`tests/test_redrive_item_in_run_test.py` (11 tests). Run path: the real
 `_run_delivery_redrive` over the `World` of `tests/test_delivery_redrive.py`
 (real git, State, run repository, group loop, added-test rule; stubbed
 `claude_p`, the held-out evaluation and the delivery judge's model call): round
@@ -18387,6 +18387,27 @@ settling without the answer — 1; `in_run_test` dropped from the answers — 5;
 `open_items()` without the decision (and the decision applied only to the
 round's own list, so a group's current note lost it) — the run-path test
 fails, the item re-handed past two groups; the round closure removed — 1.
+
+*A ruling covers only what its question showed* (the four tests after the
+first seven). A review of this change found the run-test question showed
+`text[:2000]` of the named lines while a `yes` recorded and licensed the whole
+named range — on the saved state of the measured run, a 125-line test the run
+added named 1-100000: the question showed 68 lines, the licence was
+(1, 100000) — on the item path and on a defect's typed location (#1108) alike.
+Real git (`world`, a 200-line run-written test whose line 150 guards another
+item): an item's answer naming 1-100000 is asked and licensed over the whole
+lines that fit `RUN_TEST_QUESTION_CHARS`, exactly the question's lines (its
+qid's digest over them), the guarding line in neither, a commit changing it
+outside `_redrive_located_test_licence` and one changing a shown line inside;
+a defect located at 1-100000 likewise; a range past the file's end is cut to
+it and one starting past it asks nothing; an `in_run_test` answer naming the
+run's code file or lines past the test's end is no question
+(`_redrive_run_test_answer_keys` empty), so its unmoved turn closes the note
+past its own round instead of leaving it to be handed until `max_rounds`. The
+four fail on the branch's prior head (two by `RUN_TEST_QUESTION_CHARS`
+missing, one by the absent key helper, one `(3, 100000) == (3, 4)`).
+Mutations: the site's `end_line` back to the named end — 3 fail on values
+(`(1, 100000) == (1, 37)`); every `in_run_test` answer counted a question — 1.
 
 ## A turn is taken once (#1285)
 

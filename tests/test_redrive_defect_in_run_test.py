@@ -238,9 +238,16 @@ def test_the_site_is_a_test_the_run_added_only(leerie, tmp_path):
     r, base, head = _repo(tmp_path)
     f = leerie._redrive_run_test_site
     assert f(r, base, head, RUN_REL, 2, 3) == {
-        "file": RUN_REL, "start_line": 2, "end_line": 3}
+        "file": RUN_REL, "start_line": 2, "end_line": 3,
+        "text": "two\nthree"}
     assert f(r, base, head, "./" + RUN_REL, 2, 1) == {
-        "file": RUN_REL, "start_line": 2, "end_line": 2}
+        "file": RUN_REL, "start_line": 2, "end_line": 2, "text": "two"}
+    # The lines are those a question shows: cut at the file's end, none
+    # past it (#1471).
+    assert f(r, base, head, RUN_REL, 2, 100000) == {
+        "file": RUN_REL, "start_line": 2, "end_line": 3,
+        "text": "two\nthree"}
+    assert f(r, base, head, RUN_REL, 4, 9) is None
     # The base had it; not a test; no line; no base.
     assert f(r, base, head, "src/old.test.ts", 1, 1) is None
     assert f(r, base, head, "src/a.ts", 1, 1) is None

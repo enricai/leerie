@@ -200,7 +200,15 @@ def test_a_no_answered_in_run_test_again_is_settled_until_the_lines_change(
     assert leerie._redrive_run_test_decided_note(_item(), w.rec) is not None
 
 
-def test_an_in_run_test_answer_closes_nothing_of_the_items_reading(leerie):
+def _question_keys(leerie, w, ge: dict) -> set[str]:
+    """The group's `in_run_test` answers that are a question, as
+    `_redrive_group_verdict` reads them at the group's head."""
+    return leerie._redrive_run_test_answer_keys(
+        w.repo, leerie._diff_base(w.st), w.head, ge)
+
+
+def test_an_in_run_test_answer_closes_nothing_of_the_items_reading(
+        leerie, world):  # noqa: F811
     """An item answered `in_run_test` is the question, not an answered
     reading: the next round still hands it (with its decision), where a
     `contested_reading` turn closes it at its reading."""
@@ -208,24 +216,26 @@ def test_an_in_run_test_answer_closes_nothing_of_the_items_reading(leerie):
     ge = {"item_answers": {"5:judge": {"answer": "in_run_test",
                                        "test_file": TEST_REL,
                                        "start_line": 3, "end_line": 3}}}
-    leerie._redrive_record_turn(ge, [n])
+    assert _question_keys(leerie, world, ge) == {"5:judge"}
+    leerie._redrive_record_turn(ge, [n], _question_keys(leerie, world, ge))
     assert "answered" not in ge and "unmoved" not in ge
     ge = {"item_answers": {"5:judge": {"answer": "contested_reading"}}}
-    leerie._redrive_record_turn(ge, [n])
+    leerie._redrive_record_turn(ge, [n], _question_keys(leerie, world, ge))
     assert set(ge["answered"].values()) == {"r0"}
     # And `in_run_test` is no untried key: it is not asked again in-round.
     assert leerie._redrive_untried_item_keys(
         [n], {"5:judge": {"answer": "in_run_test"}}) == []
 
 
-def test_an_in_run_test_answer_closes_its_note_for_its_round_alone(leerie):
+def test_an_in_run_test_answer_closes_its_note_for_its_round_alone(
+        leerie, world):  # noqa: F811
     """A later group of the same round is not handed the note before its
     question is asked; the next round's start sees it open."""
     n = _item()
     ge = {"pre_sha": "c0", "item_answers": {"5:judge": {
         "answer": "in_run_test", "test_file": TEST_REL, "start_line": 3,
         "end_line": 3}}}
-    leerie._redrive_record_turn(ge, [n])
+    leerie._redrive_record_turn(ge, [n], _question_keys(leerie, world, ge))
     rec = {"rounds": [{"round": 2, "groups": [ge]}]}
     assert ge["run_test_asked"] == leerie._redrive_asks(n)
     assert leerie._redrive_is_answered(
@@ -341,3 +351,152 @@ def test_the_re_drive_hands_the_decided_item_and_keeps_its_licensed_round(
         RUN_NEW.rstrip()
     assert w.st.data["delivery_gate"]["unmet_final"] == []
     assert not rec.get("run_test_settled")
+
+
+# --- A ruling covers only what its question showed --------------------------
+#
+# The reviewer's shape (PR #1477): a fixer names lines 1-100000 of a long
+# test the run wrote; the question shows the lines' text up to its bound,
+# and a `yes` licensed the whole named range — every assertion past what the
+# resolver read, including one guarding another required item. Measured on
+# the saved state of #1471's run: a 125-line run-written test, the question
+# showed 68 lines, the licence was (1, 100000).
+
+GUARD_LINE = 150
+GUARD = '  expect(match({ code: "GUARD" }, "code")).toBe("item 7 holds");'
+
+
+def _long_run_test(leerie, w) -> list[str]:
+    """Commit a 200-line version of the run's own test (still absent at the
+    base), its line 150 an assertion guarding another required item. Moves
+    `w.head` to it."""
+    lines = ['import { match } from "./flag";']
+    for i in range(2, 201):
+        lines.append(GUARD if i == GUARD_LINE else
+                     f'  expect(match({{ code: "C{i:03d}" }}, "code"))'
+                     '.toBe(true);')
+    w.head = _commit(w.repo, TEST_REL, "\n".join(lines) + "\n",
+                     "run: a long test")
+    return lines
+
+
+def _shown_end(lines: list[str], bound: int) -> int:
+    """The last whole line from line 1 whose text fits `bound`."""
+    end = 0
+    while len("\n".join(lines[:end + 1])) <= bound:
+        end += 1
+    return end
+
+
+def test_a_yes_licenses_only_the_lines_its_question_showed(
+        leerie, world, monkeypatch):  # noqa: F811
+    """An item's `in_run_test` answer naming lines 1-100000: the question
+    shows the whole lines that fit its bound, and the ruling — recorded,
+    handed and licensed — covers exactly those; the guarding assertion past
+    them is in neither the question nor the licence, and a round changing it
+    is a breach."""
+    w = world
+    lines = _long_run_test(leerie, w)
+    end = _shown_end(lines, leerie.RUN_TEST_QUESTION_CHARS)
+    assert 1 < end < GUARD_LINE
+    _answered(leerie, w, _in_run_test(1, 100000))
+    out, asked = _decide(leerie, w, monkeypatch, "yes")
+    shown = "\n".join(lines[:end])
+    digest = hashlib.sha256("\0".join(
+        ("item-5", TEST_REL, "1", str(end), shown)).encode()).hexdigest()[:8]
+    qid = f"intent-run-test-item-5-{digest}"
+    assert out == {"item-5": {"file": TEST_REL, "start_line": 1,
+                              "end_line": end, "intent_qid": qid,
+                              "intent_decision": "yes"}}
+    question = asked[0][2]
+    assert f"lines 1-{end} of `{TEST_REL}`" in question
+    assert (question.split("Those lines read:\n", 1)[1]
+            .startswith(shown + "\n"))
+    assert lines[end] not in question and GUARD not in question
+    n = leerie._redrive_run_test_decided_note(_item(), w.rec)
+    assert leerie._redrive_located_ranges([n])[TEST_REL] == [(1, end)]
+    # From the long test, a round changing the guarding assertion is
+    # outside the licence; one changing a shown line is inside it.
+    pre = w.head
+    guard_changed = lines[:GUARD_LINE - 1] + [
+        GUARD.replace("item 7 holds", "loosened")] + lines[GUARD_LINE:]
+    guard_post = _commit(w.repo, TEST_REL, "\n".join(guard_changed) + "\n",
+                         "round: rewrites an assertion the resolver never "
+                         "read")
+    assert leerie._redrive_located_test_licence(
+        w.repo, pre, guard_post, [n]) == []
+    _commit(w.repo, TEST_REL, "\n".join(lines) + "\n", "back")
+    shown_changed = [lines[0], lines[1].replace("true", "false")] + lines[2:]
+    shown_post = _commit(w.repo, TEST_REL,
+                         "\n".join(shown_changed) + "\n",
+                         "round: changes a shown line")
+    assert leerie._redrive_located_test_licence(
+        w.repo, pre, shown_post, [n]) == [TEST_REL]
+
+
+def test_a_defects_typed_location_is_asked_only_as_far_as_shown(
+        leerie, world, monkeypatch):  # noqa: F811
+    """The same rule on a solution defect's typed location (#1108): a
+    defect located at lines 1-100000 of the run's long test is asked about,
+    and licensed, only as far as its question shows."""
+    w = world
+    lines = _long_run_test(leerie, w)
+    end = _shown_end(lines, leerie.RUN_TEST_QUESTION_CHARS)
+    located = {**w.st.data["conformance"]["_shipped"]["residual_defects"][0],
+               "where": f"{TEST_REL}:1", "file": TEST_REL, "line": 1,
+               "line_end": 100000}
+    w.st.data["conformance"]["_shipped"]["residual_defects"] = [located]
+    key = leerie._solution_defect_key(located)
+    asked: list[tuple[str, dict, str]] = []
+
+    async def resolve(_st, qid, question, ctx, *_a, **_k):
+        asked.append((qid, ctx, question))
+        return "yes"
+    monkeypatch.setattr(leerie, "resolve_intent_conflict", resolve)
+    monkeypatch.setattr(leerie, "_stop_for_intent_questions",
+                        lambda _st: None)
+    out = asyncio.run(leerie._redrive_run_test_decisions(
+        w.st, {}, {}, {}, w.rec, w.head, []))
+    assert (out[key]["start_line"], out[key]["end_line"]) == (1, end)
+    assert [(c["start_line"], c["end_line"]) for _q, c, _t in asked] == [
+        (1, end)]
+    assert GUARD not in asked[0][2]
+    n = leerie._redrive_run_test_decided_note(
+        {"kind": "solution_defect", "key": key}, w.rec)
+    assert leerie._redrive_located_ranges([n])[TEST_REL] == [(1, end)]
+
+
+def test_lines_past_the_files_end_are_no_licence(
+        leerie, world, monkeypatch):  # noqa: F811
+    """A range running past the file's end covers its last line; one
+    starting past it names no line, so no question is asked."""
+    w = world
+    _answered(leerie, w, _in_run_test(3, 100000))
+    out, _asked = _decide(leerie, w, monkeypatch, "yes")
+    assert (out["item-5"]["start_line"], out["item-5"]["end_line"]) == (3, 4)
+    _answered(leerie, w, _in_run_test(5, 100000))
+    out, asked = _decide(leerie, w, monkeypatch, "yes")
+    assert out == {} and asked == []
+
+
+def test_an_in_run_test_answer_that_is_no_question_closes_like_any_answer(
+        leerie, world):  # noqa: F811
+    """An `in_run_test` answer naming a file that is no test the run added
+    (here the run's code file) or lines past the test's end is no question: no ruling will ever come, so its
+    turn closes the note as an unmoved turn does — it is not handed round
+    after round until the budget runs out."""
+    w = world
+    n = _item()
+    for site in ({"test_file": CODE_REL, "start_line": 1, "end_line": 1},
+                 {"test_file": TEST_REL, "start_line": 9, "end_line": 9}):
+        ge = {"pre_sha": "c0", "no_change": True, "item_answers": {
+            "5:judge": {"answer": "in_run_test", **site}}}
+        keys = _question_keys(leerie, w, ge)
+        assert keys == set()
+        leerie._redrive_record_turn(ge, [n], keys)
+        assert "run_test_asked" not in ge
+        assert ge["unmoved"] == leerie._redrive_asks(n)
+        rec = {"rounds": [{"round": 2, "groups": [ge]}]}
+        # Closed past its own round, on the tree it left as it was.
+        assert leerie._redrive_is_answered(
+            n, leerie._redrive_answered(rec, "c0", 1, 3))

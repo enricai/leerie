@@ -18557,8 +18557,8 @@ and saved as it finishes:
   - `_redrive_asks(n) -> list[str]`: what the note asks, the unit a turn
     closes: the key, its sorted `evidence_keys` and `escalation` (when set)
     joined by `:`, or one `<that>@<digest>` per shown location.
-  - `_redrive_record_turn(ge, live)`: at the group's verdict, unless its
-    call failed and it made no commit. `ge["unmoved"]`, when `no_change`:
+  - `_redrive_record_turn(ge, live, run_test)`: at the group's verdict,
+    unless its call failed and it made no commit. `ge["unmoved"]`, when `no_change`:
     every ask of `live`, sorted. `ge["answered"] = {ask: reading}`, for the
     notes with a `reading`: nothing for a group rolled back with a commit; a
     note with a `probe` only when `probes_after` reads the item `pass`; with
@@ -18909,12 +18909,20 @@ and saved as it finishes:
   *A note located in a test the run wrote* (DESIGN §8 *A note located
   in a test the run wrote is a question about that test*; #1108, #1471).
   `_redrive_run_test_site(repo, base, head, path, lo, hi, globs=None) ->
-  dict | None`: `{file, start_line, end_line}` when `path`
+  dict | None`: `{file, start_line, end_line, text}` when `path`
   (`os.path.normpath`, non-empty) is a test file (`_is_test_file(path,
-  globs)`) absent at `base` and present at `head` (`_redrive_exists_at`),
-  `base` non-empty, and `lo` an int ≥ 1, not a bool (`hi` an int ≥ `lo`,
-  else `lo`);
-  else None. Paths and line numbers only.
+  globs)`) absent at `base` (`_redrive_exists_at`), `base` non-empty, `lo`
+  an int ≥ 1, not a bool (`hi` an int ≥ `lo`, else `lo`), and the file at
+  `head` (`_git_blob_text`) present with a line `lo`;
+  `end_line` is the last of the whole lines `lo`..min(`hi`, its last line)
+  whose text, joined by newlines (`text`), fits `RUN_TEST_QUESTION_CHARS =
+  2000` — the lines the question shows are exactly the lines recorded and
+  licensed; None when line `lo` is past the file's end or alone exceeds the
+  bound. Paths, line numbers and the blob only.
+  `_redrive_run_test_answer_keys(repo, base, head, ge, globs=None) ->
+  set[str]`: the keys of `ge["defect_answers"]` and `ge["item_answers"]`
+  whose answer is `in_run_test` and whose test file and lines give a
+  `_redrive_run_test_site` at `head` — the answers that are a question.
   `_in_run_test_answer_site(a) -> dict | None`: `{test_file (normpath, cut
   to 500), start_line, end_line}` of an `in_run_test` answer entry — to a
   defect or an item — with a non-empty `test_file` and an int `start_line`
@@ -18925,14 +18933,15 @@ and saved as it finishes:
   (rounds, then groups, in order) whose `defect_answers` or `item_answers`
   entry for any key of `keys` (a defect's key; an item note's answer keys,
   `_redrive_answer_keys`) is `in_run_test`.
-  `_redrive_run_test_defect_question(d, site, text, items) -> str`: the
+  `_redrive_run_test_defect_question(d, site, items) -> str`: the
   defect in words (`_redrive_defect_words` over its row's `kind`, `where`,
   `concrete_case`, `why_ships_a_defect`), the site's file and lines, their
-  text (cut to 2000), the first 20 required items (each cut to 300), and
+  text (the site's `text`, whole), the first 20 required items (each cut
+  to 300), and
   "Does handling this defect require these lines of the test the run wrote
   to change …? Answer no if these lines assert what the task requires — for
-  any required item." `_redrive_run_test_item_question(n, site, text,
-  items) -> str`: the same over an unmet item note — its index and words
+  any required item." `_redrive_run_test_item_question(n, site, items)
+  -> str`: the same over an unmet item note — its index and words
   (cut to 300) and its `evidence` (cut to 1500) in place of the defect —,
   asking "Does carrying out this required item require these lines of the
   test the run wrote to change …? Answer no if these lines assert what the
@@ -18949,7 +18958,8 @@ and saved as it finishes:
   without its "solution-defect-" prefix>-<digest>` for a defect,
   `intent-run-test-<note key>-<digest>` for an item, i.e.
   `intent-run-test-item-<i>-<digest>`; the digest — sha256, first 8 — over
-  the note key, path, start and end line and the lines' text at `head`;
+  the note key, path, start and end line and the lines' text at `head`,
+  all of the site `_redrive_run_test_site` gives;
   context `{defect: key}` or `{note: key}`, plus `{file, start_line,
   end_line, form: "run"}`), and on an open answer
   `_stop_for_intent_questions` then `_intent_decision`; writes and returns
@@ -18985,9 +18995,13 @@ and saved as it finishes:
   file, start_line, end_line, round, group}`; returns the keys it settled.
   `_redrive_group_verdict` runs it with `_redrive_record_turn` for every
   group whose worker ran, kept or rolled back, recording the keys as the
-  group's `run_test_settled`. `_redrive_record_turn` records neither
-  `unmoved` nor `answered` for a note its group answered `in_run_test` (a
-  defect by its key, an item by any of its answer keys); its asks go to the
+  group's `run_test_settled`. `_redrive_record_turn(ge, live, run_test)`
+  records neither `unmoved` nor `answered` for a note one of whose answer
+  keys (a defect's key, an item's answer keys) is in `run_test` — the
+  group's `_redrive_run_test_answer_keys` at its `post_sha` (else
+  `pre_sha`), which `_redrive_group_verdict` passes; an `in_run_test`
+  answer naming no lines a question can show records as any other
+  answer. Its asks go to the
   group's `run_test_asked`, which `_redrive_answered(rec, at, turns, rnd)`
   reads as `(ask, None)` only for a group of round `rnd`: closed for the
   rest of that round, open at the next round's start.

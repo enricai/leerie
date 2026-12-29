@@ -21630,6 +21630,25 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    test"), which exempts nothing, and the lines were byte-identical on
    every round's tree and the one that shipped.
 
+   A ruling covers only what its question showed. The resolver reads the
+   lines' text, and a question's text is bounded; so the lines asked about
+   are the whole lines from the first one named, up to the last one named
+   or the file's end, that fit the question's text bound
+   (`RUN_TEST_QUESTION_CHARS`), and they are the lines recorded, licensed
+   and handed (`_redrive_run_test_site`). A line the question did not show
+   is never in its ruling: a `yes` on the lines a fixer can see conflict
+   licenses those, never the assertions past them that may guard other
+   required items. A fixer that needs a later line names it in its next
+   `in_run_test` answer, and that is a new question over those lines.
+   Lines no question can show — a first line past the file's end, or one
+   longer than the bound — are no question, as lines of a file the run did
+   not add are none, and such an answer is what any other answer is: its
+   turn closes what it was handed as an unmoved or answered turn does
+   (rule 3 *A turn is taken once*), so a note it was given to is not handed
+   back round after round with nothing ever decided. Measured on the saved
+   state of #1471's run (a 125-line test the run added): the question
+   showed 68 lines, the licence was for lines 1-100000.
+
    And a ruling the note was handed under is the last word on those lines.
    A note handed with `keep_what_it_asserts` whose fixer answers
    `in_run_test` again, naming lines of a test the run wrote, says that no
