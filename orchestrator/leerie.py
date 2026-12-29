@@ -4932,6 +4932,12 @@ SCHEMAS: dict[str, dict] = {
             # question lists that asks the same thing, "" for none. Optional,
             # with "" its inert value, since strict output forces it present.
             "same_reading_as": {"type": "string"},
+            # DESIGN §8 *An input-class ruling binds only the input it
+            # judged* (#1480): on a question whether a probe's input lies
+            # within the task's input class, whether the reading named in
+            # `same_reading_as` judged a probe input of the same class as
+            # this probe's. `false` is its inert value: no binding.
+            "same_input_class": {"type": "boolean"},
         },
     },
     "restatement_judge": {
@@ -93167,7 +93173,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                 for k in ("lines_required", "lines_witness"):
                     if isinstance((out or {}).get(k), list):
                         d[k] = list(out[k])
-                same = str((out or {}).get("same_reading_as") or "")
+                same = _same_reading_binding(q, out, d)
                 if same in listed:
                     d["same_reading_as"] = same
                 return d
@@ -93231,6 +93237,27 @@ def _intent_majority_draw(draws: list[dict]) -> dict:
             return {**first, "draws": record}
     return {"decision": "", "answer": None, "status": "no_majority",
             "evidence": [], "trusted": False, "draws": record}
+
+
+def _same_reading_binding(q: dict, out: dict | None, d: dict) -> str:
+    """The decided reading the resolver output `out` binds draw `d` of
+    question `q` to: its `same_reading_as`, or "" when that match decides
+    nothing (DESIGN §8 *A reading is settled once per item, not once per
+    sample or commit*). On a question whether a probe's input lies within
+    the task's input class (`context.input_class`), the probe's concrete
+    values decide the answer, so a reading binds only when the resolver
+    typed it as judging an input of the same class (`same_input_class`) on
+    a settled, trusted draw of its own — the checks a fresh answer passes
+    (*An input-class ruling binds only the input it judged*; #1480)."""
+    same = str((out or {}).get("same_reading_as") or "")
+    ctx = q.get("context") if isinstance(q.get("context"), dict) else {}
+    if not same or ctx.get("input_class") is not True:
+        return same
+    if ((out or {}).get("same_input_class") is True
+            and d.get("status") == "settled" and d.get("trusted") is True
+            and d.get("answer") in INTENT_ANSWERS):
+        return same
+    return ""
 
 
 def _same_reading_issues(out: dict | None, listed: list[str]) -> list[str]:
@@ -97004,11 +97031,26 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
                 lines.append(f"    the resolver's reading: "
                              f"{s_['resolver_decision']}")
             lines += [f"    quote: \"{qt}\"" for qt in s_.get("quotes") or []]
-        lines.append("If one of these readings asks the same thing as this "
-                     "probe — whether the task requires the same behaviour "
-                     "of this item, whatever the commit or the probe's "
-                     "concrete values — return its id in same_reading_as; "
-                     "otherwise return \"\".")
+        if contested.get("item_conflicts"):
+            # DESIGN §8 *An input-class ruling binds only the input it
+            # judged* (#1480): this question is decided by the probe's
+            # concrete values, so only a reading of the same input class
+            # answers it.
+            lines.append("If one of these readings judged a probe input of "
+                         "the same class as this probe's — on the same side "
+                         "of the inputs the task describes for this item, "
+                         "which each probe's concrete values decide — return "
+                         "its id in same_reading_as and set same_input_class "
+                         "true; a reading of an input of another class does "
+                         "not decide this probe: return \"\" and "
+                         "same_input_class false, and answer this probe on "
+                         "its own.")
+        else:
+            lines.append("If one of these readings asks the same thing as "
+                         "this probe — whether the task requires the same "
+                         "behaviour of this item, whatever the commit or the "
+                         "probe's concrete values — return its id in "
+                         "same_reading_as; otherwise return \"\".")
     lines.append("Does the task require the behaviour this probe asserts, so "
                  "the code must change until it passes?")
     return "\n".join(lines)
@@ -98032,7 +98074,9 @@ async def _falsify_items_holding(
                     {"name": _name(i), "sha": sha, "item_index": i,
                      "item_text": item_text,
                      "settled_readings": [s_["qid"] for s_ in settled],
-                     "sample": json.loads(json.dumps(rec))})
+                     "sample": json.loads(json.dumps(rec)),
+                     **({"input_class": True}
+                        if contested.get("item_conflicts") else {})})
                 await _settle_intent_question(st, qid, caps, models,
                                               efforts)
         if not contested:

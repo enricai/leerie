@@ -19863,6 +19863,21 @@ consulted. So:
      input class the task describes is over-reach: `no`, no evidence. A
      probe inside it that fails is still unmet evidence (`yes`); the item
      stays contested, so no round is handed it, and a person decides.
+     *An input-class ruling binds only the input it judged.* Whether a
+     probe's input is inside the task's input class is decided by that
+     probe's concrete values — the very thing the match above sets aside —
+     so a ruling on one probe's input says nothing of another's. Found by
+     review of this rule's first form: an over-reach `no` on an invented
+     input, matched as "the same reading" by a later probe whose input was
+     inside the class and failed, would have decided it `no`: not
+     confirmed, the item off the unmet list, a false done. So on such a
+     question a decided reading decides this one only when the resolver
+     types it as judging an input of the same class (`same_input_class`),
+     on an answer of its own that is settled and trusted — the checks a
+     fresh answer passes; then a disagreeing answer is a person's question
+     as above. Any other match decides nothing, and the draw is decided on
+     its own answer. A question not about the input class matches as
+     before.
    Code reads the typed id and the decisions only, never the reading's
    words. Source (e) is then asked once per reading, as source (f) is.
 
@@ -27599,8 +27614,9 @@ at the defect's price. The contest is the item's, never the probe key's or
 the defect id's, as any contested probe is (`contested_probes`, read by
 item through `_redrive_contests_by_item`), so no later probe of the item is
 handed, whatever input it invents and whatever id or lines the next
-regression would carry: a conflict is matched by its cause — the item's
-behaviour against the finding — not by defect id or line range. The item
+regression would carry: the conflict is matched by the item, not by defect
+id or line range — nothing types a cause, and the item is the side the
+conflict names. The item
 stays unmet, the outcome names both sides, and no re-decision lifts it: a
 person decides. Three notes are not on the driven side, so no real work is
 stopped: a process item's (a constraint over the whole change, such as "no

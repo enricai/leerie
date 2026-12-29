@@ -275,3 +275,128 @@ class TestAProbeOfAnItemInConflictIsTheResolversQuestion:
         assert smp["confirmed"] is True and "reading" not in smp
         assert [u["item_index"] for u in gate["unmet_final"]] == [0]
         assert _reading_qs(st) == {}
+
+
+# An earlier probe of item 0, ruled over-reach (`no`, settled, trusted) on
+# another commit: its input lay outside the inputs the task describes.
+QA = "intent-reading-i0-s0-0123456789ab"
+
+
+def _seed_overreach_no(st) -> None:
+    from tests.test_delivery_detection import ITEMS
+    st.data.setdefault("intent_questions", {})[QA] = {
+        "source": "reading", "question": "Does this probe's input lie ...?",
+        "context": {"name": "i0", "sha": "0123456789ab" * 3, "item_index": 0,
+                    "item_text": ITEMS[0]["item"], "settled_readings": [],
+                    "input_class": True,
+                    "sample": {"case_name": "an_object_shape_never_named",
+                               "assertion_quote": "expect(read(o)).toBe(1)",
+                               "reason": "an invented input shape"}},
+        "verdict": {**_answer("no"), "trusted": True}}
+    st.save()
+
+
+def _same_class(ans: dict, qid: str, same: bool) -> dict:
+    return {**ans, "same_reading_as": qid, "same_input_class": same}
+
+
+class TestAnInputClassRulingBindsOnlyTheInputItJudged:
+    """Mode 1 (false done). An over-reach `no` is a ruling on one probe's
+    input; a later probe of the same item with an input inside the task's
+    class is not decided by it, whatever the resolver names in
+    `same_reading_as`, unless it types the match as the same input class
+    (`same_input_class`) on a settled, trusted answer of its own."""
+
+    @pytest.mark.parametrize("status", ["settled", "unsettled"])
+    def test_an_in_class_failing_probe_naming_the_overreach_no_stays_unmet(
+            self, leerie, tmp_path, monkeypatch, status):
+        """The review's path: the new draw names the `no` reading but does
+        not type the same input class. Before: an unsettled draw inherited
+        `no` (item dropped from unmet_final: false done) and a settled one
+        was a reversal for a person. Now the match does not bind: the draw
+        is decided on its own answer — a settled `yes` confirms the item
+        unmet; an unsettled one leaves the question open (exit 10), never
+        `no`."""
+        st, caps, head = _one_run(leerie, tmp_path, monkeypatch)
+        _seed_conflict(st, 0)
+        _seed_overreach_no(st)
+        assert leerie._intent_decision(st, QA) == "no"
+        _stub(leerie, monkeypatch, st,
+              {"reading_settled": True, "conflicts_with": []},
+              _same_class(_answer("yes", status=status, task_asks="all"),
+                          QA, False))
+        q1 = f"intent-reading-i0-s0-{head[:12]}"
+        if status == "unsettled":
+            with pytest.raises(SystemExit) as ex:
+                _detect(leerie, st, caps)
+            assert ex.value.code == leerie.EXIT_NEEDS_ANSWERS
+            assert leerie._intent_decision(st, q1) is None
+            assert "same_reading_as" not in _reading_qs(st)[q1]["verdict"]
+            return
+        gate, _row0, smp = _detect(leerie, st, caps)
+        v1 = _reading_qs(st)[q1]["verdict"]
+        assert "same_reading_as" not in v1 and "reverses" not in v1
+        assert smp["reading"]["decision"] == "yes"
+        assert smp["confirmed"] is True
+        assert [u["item_index"] for u in gate["unmet_final"]] == [0]
+        q = _reading_qs(st)[q1]
+        assert q["context"]["input_class"] is True
+        assert q["context"]["settled_readings"] == [QA]
+        assert "same_input_class" in q["question"]
+        assert "whatever the commit or the probe's concrete values" \
+            not in q["question"]
+
+    def test_a_typed_same_input_class_on_a_settled_answer_binds(
+            self, leerie, tmp_path, monkeypatch):
+        """Keep #883 for the input class: a draw that types the same input
+        class on a settled, trusted answer agreeing with the earlier `no` is
+        bound to it — the item is not unmet."""
+        st, caps, head = _one_run(leerie, tmp_path, monkeypatch)
+        _seed_conflict(st, 0)
+        _seed_overreach_no(st)
+        _stub(leerie, monkeypatch, st,
+              {"reading_settled": True, "conflicts_with": []},
+              _same_class(_answer("no"), QA, True))
+        gate, _row0, smp = _detect(leerie, st, caps)
+        q1 = f"intent-reading-i0-s0-{head[:12]}"
+        assert _reading_qs(st)[q1]["verdict"]["same_reading_as"] == QA
+        assert smp["reading"]["decision"] == "no"
+        assert 0 not in [u["item_index"] for u in gate["unmet_final"]]
+
+    def test_a_typed_same_input_class_on_an_unsettled_answer_does_not_bind(
+            self, leerie, tmp_path, monkeypatch):
+        """An inherited decision passes the checks a fresh one does: the
+        same input class typed on an unsettled draw inherits nothing; the
+        question stays open (exit 10), never the earlier `no`."""
+        st, caps, head = _one_run(leerie, tmp_path, monkeypatch)
+        _seed_conflict(st, 0)
+        _seed_overreach_no(st)
+        _stub(leerie, monkeypatch, st,
+              {"reading_settled": True, "conflicts_with": []},
+              _same_class(_answer("no", status="unsettled"), QA, True))
+        with pytest.raises(SystemExit) as ex:
+            _detect(leerie, st, caps)
+        assert ex.value.code == leerie.EXIT_NEEDS_ANSWERS
+        q1 = f"intent-reading-i0-s0-{head[:12]}"
+        assert "same_reading_as" not in _reading_qs(st)[q1]["verdict"]
+        assert leerie._intent_decision(st, q1) is None
+
+    def test_same_input_class_on_a_question_without_conflicts_changes_nothing(
+            self, leerie, tmp_path, monkeypatch):
+        """Only an input-class question reads the typed class: on an item
+        with no declared conflict, a listed match binds as before (#883),
+        an unsettled draw included."""
+        from tests.test_falsifier_reading_decided_binds import (
+            Q0, _decided_by_a_person)
+        st, caps, head = _one_run(leerie, tmp_path, monkeypatch)
+        _decided_by_a_person(st)
+        _stub(leerie, monkeypatch, st,
+              {"reading_settled": True, "conflicts_with": []},
+              _same_class(_answer("yes", status="unsettled",
+                                  task_asks="all"), Q0, False))
+        gate, _row0, smp = _detect(leerie, st, caps)
+        q1 = f"intent-reading-i0-s0-{head[:12]}"
+        assert _reading_qs(st)[q1]["verdict"]["same_reading_as"] == Q0
+        assert "input_class" not in _reading_qs(st)[q1]["context"]
+        assert smp["reading"]["decision"] == "no"
+        assert 0 not in [u["item_index"] for u in gate["unmet_final"]]

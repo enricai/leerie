@@ -3934,8 +3934,8 @@ again, 4 and 2.
 
 ### A conflict stops the item that drives it, matched by what it is between (#1480)
 
-`tests/test_redrive_own_defect_conflict_stops_item.py` (7 test functions,
-9 cases) pins DESIGN §8 *A conflict stops the item that drives it, matched
+`tests/test_redrive_own_defect_conflict_stops_item.py` (11 test functions,
+14 cases) pins DESIGN §8 *A conflict stops the item that drives it, matched
 by what it is between* and rule 2 *A probe of an item in conflict is the
 resolver's question*. Real `_own_defect_settle`,
 `_redrive_own_defect_contests`, `_redrive_contests_by_item`,
@@ -3958,6 +3958,20 @@ class: `no` leaves it unconfirmed, `yes` keeps it unmet evidence, and
 another item's conflict asks nothing. On origin/main 5 of the 9 fail (the 4
 no-change guards pass on both). Mutations: the contest not recorded, 3
 fail; the conflict not a reading trigger, 2 fail.
+
+*An input-class ruling binds only the input it judged* (5 of the 14 cases,
+`TestAnInputClassRulingBindsOnlyTheInputItJudged`; mode 1): a seeded
+settled, trusted over-reach `no` of item 0 and a new in-class failing probe
+whose draw names it in `same_reading_as` without `same_input_class`. A
+settled `yes` draw confirms the item unmet (it stays in `unmet_final`, the
+verdict records no match and no reversal); an unsettled one leaves the
+question open (exit 10), never the earlier `no`. A typed same class on a
+settled `no` binds; on an unsettled draw it binds nothing; on a question
+not about the input class a listed match binds as before (#883), an
+unsettled draw included. Before `_same_reading_binding`, 3 of the 5 fail
+(the settled draw was a reversal for a person, exit 10; the unsettled one
+inherited `no`: a false done). Mutations: the input-class gate removed, the
+same 3 fail; only the settled/trusted part removed, 1 fails.
 
 ### A round's own result is given back in the round; the judgment is the verdict's last step (#1314)
 
