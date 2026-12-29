@@ -18409,6 +18409,24 @@ missing, one by the absent key helper, one `(3, 100000) == (3, 4)`).
 Mutations: the site's `end_line` back to the named end — 3 fail on values
 (`(1, 100000) == (1, 37)`); every `in_run_test` answer counted a question — 1.
 
+The lines shown are git's lines (DESIGN §12 *A line number is git's*):
+`_redrive_run_test_site` numbered the test with `str.splitlines()`, which also
+cuts at `\f`, `\v`, `\x1c`-`\x1e`, `\x85`, `\u2028`, `\u2029` and a lone
+`\r`, while the licence is read from `git diff -U0` hunks, which count `\n`
+alone — a form feed on line 2 and a fixer naming line 9 showed line 8,
+licensed line 9. `test_the_line_shown_is_the_line_licensed` (5 cases: form
+feed, vertical tab, lone `\r`, NEL, `\u2028`), real git: the question shows
+git's line 9, the ruling is (9, 9), a commit changing line 9 is inside
+`_redrive_located_test_licence` and one changing line 8 outside; all 5 fail on
+the branch's prior head. `tests/test_git_lines.py` (32) holds `_git_lines` to
+every separator and to `keepends` round-trips, and each other site that
+numbers lines against git, a tree-sitter row or a runner's line on real git or
+real input: a located unit's digest, a carried line past a lone `\r` before a
+hunk header's text, an added line, a patch hunk, an assertion's rows, a
+runner's line in the unmet evidence, the schema gate's untranslated blob. 30
+of the 32 fail on origin/main. Mutations: `_git_lines` back to `splitlines` —
+23 of the 32 and all 5 fail; the three newline-translating reads restored — 3.
+
 ## A turn is taken once (#1285)
 
 `tests/test_redrive_turn_taken_once.py` drives the real

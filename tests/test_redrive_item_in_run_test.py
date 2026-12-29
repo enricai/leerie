@@ -29,6 +29,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import subprocess
+
+import pytest
 
 from tests.test_redrive_hand_back_answers import (CODE_REL,  # noqa: F401
                                                   TEST_REL, _commit, world)
@@ -500,3 +503,54 @@ def test_an_in_run_test_answer_that_is_no_question_closes_like_any_answer(
         # Closed past its own round, on the tree it left as it was.
         assert leerie._redrive_is_answered(
             n, leerie._redrive_answered(rec, "c0", 1, 3))
+
+
+# Characters `str.splitlines` (or a newline-translating read) cuts a line at
+# that git does not: a form feed, a vertical tab, a lone carriage return,
+# NEL and the Unicode line separator (DESIGN §12 *A line number is git's*).
+NOT_GITS_LINE_BREAKS = ["\x0c", "\x0b", "\r", "\x85", " "]
+
+
+@pytest.mark.parametrize("sep", NOT_GITS_LINE_BREAKS,
+                         ids=["form-feed", "vtab", "lone-cr", "nel",
+                              "u2028"])
+def test_the_line_shown_is_the_line_licensed(leerie, world, monkeypatch,
+                                             sep):  # noqa: F811
+    """The run's test carries `sep` inside line 2 and a fixer names line 9:
+    the question shows git's line 9 — the line its licence, read from git's
+    hunks, covers — and a round changing line 9 is inside that licence while
+    one changing line 8 is outside it (the reviewer's probe: a form feed on
+    line 2, line 8 shown, line 9 licensed)."""
+    w = world
+    lines = ['import { match } from "./flag";',
+             f'// section{sep}two']
+    lines += [f'  expect(match({{ code: "L{i}" }}, "code")).toBe(true);'
+              for i in range(3, 13)]
+    w.head = _commit(w.repo, TEST_REL, "\n".join(lines) + "\n",
+                     "run: a test with a separator git does not count")
+    blob = subprocess.run(["git", "-C", str(w.repo), "show",
+                           f"{w.head}:{TEST_REL}"], capture_output=True,
+                          check=True).stdout.decode()
+    git_line_9 = blob.split("\n")[8]
+    assert git_line_9 == lines[8] and '"L9"' in git_line_9
+    _answered(leerie, w, _in_run_test(9, 9))
+    out, asked = _decide(leerie, w, monkeypatch, "yes")
+    assert (out["item-5"]["start_line"], out["item-5"]["end_line"]) == (9, 9)
+    question = asked[0][2]
+    assert (question.split("Those lines read:\n", 1)[1]
+            .startswith(git_line_9 + "\n"))
+    assert lines[7] not in question
+    n = leerie._redrive_run_test_decided_note(_item(), w.rec)
+    assert leerie._redrive_located_ranges([n])[TEST_REL] == [(9, 9)]
+    pre = w.head
+    nine = _commit(w.repo, TEST_REL, "\n".join(
+        lines[:8] + [lines[8].replace("true", "false")] + lines[9:]) + "\n",
+        "round: changes the line shown")
+    assert leerie._redrive_located_test_licence(
+        w.repo, pre, nine, [n]) == [TEST_REL]
+    _commit(w.repo, TEST_REL, "\n".join(lines) + "\n", "back")
+    eight = _commit(w.repo, TEST_REL, "\n".join(
+        lines[:7] + [lines[7].replace("true", "false")] + lines[8:]) + "\n",
+        "round: changes a line the resolver was never shown")
+    assert leerie._redrive_located_test_licence(
+        w.repo, pre, eight, [n]) == []

@@ -74137,7 +74137,7 @@ def _added_line_numbers(tree: str | Path, own_start: str,
             out = None
             break
         lines: set[int] = set()
-        for h in d.stdout.decode("utf-8", "replace").splitlines():
+        for h in _git_lines(d.stdout.decode("utf-8", "replace")):
             m = _DIFF_HUNK_RE.match(h)
             if m:
                 start = int(m.group(1))
@@ -79727,12 +79727,14 @@ def _changed_definition_names(repo: str | Path, base: str, rev: str,
     diff, or no parser for a side that has changed lines."""
     got = subprocess.run(["git", "--literal-pathspecs", *_git_at(repo), "diff",
                           "-U0", "--no-renames", base, rev, "--", path],
-                         capture_output=True, text=True, check=False)
+                         capture_output=True, check=False)
     if got.returncode != 0:
         return None
     old: list[int] = []
     new: list[int] = []
-    for m in _DIFF_HUNK_BOTH_RE.finditer(got.stdout):
+    for row in _git_lines(got.stdout.decode("utf-8", "replace")):
+        if not (m := _DIFF_HUNK_BOTH_RE.match(row)):
+            continue
         for side, at, n in ((old, 1, 2), (new, 3, 4)):
             start = int(m.group(at))
             count = int(m.group(n)) if m.group(n) is not None else 1
@@ -80269,11 +80271,12 @@ def _acceptance_mechanical_findings(repo: str | Path, rev: str,
         if not f.endswith(_JS_SRC_EXT):
             continue
         try:
-            text = (Path(set_["dir"]) / f).read_text(errors="replace")
+            text = (Path(set_["dir"]) / f).read_bytes().decode(
+                "utf-8", "replace")
         except OSError:
             continue
         lines = [f"{i + 1}: {ln.strip()}"
-                 for i, ln in enumerate(text.splitlines())
+                 for i, ln in enumerate(_git_lines(text))
                  if _M1_POSITIONAL_MOCK_READ_RE.search(ln)]
         if lines:
             out.append({"check": "M1", "file": f, "lines": lines[:8]})
@@ -85641,11 +85644,12 @@ def _audit_case_key(set_: dict, rel: str, case_id: str,
     and `target` the repository modules the set file imports. None when the
     file is unreadable, or the case or an assertion is not found."""
     try:
-        text = (Path(set_["dir"]) / rel).read_text(errors="replace")
+        text = (Path(set_["dir"]) / rel).read_bytes().decode(
+            "utf-8", "replace")
     except (OSError, KeyError, TypeError):
         return None
     shape = _case_shape_facts(rel, text, case_id.split(" :: ", 1)[-1])
-    rows = text.splitlines()
+    rows = _git_lines(text)
     lines = [" ".join(" ".join(rows[a["start"] - 1:a["end"]]).split())
              for a in shape.get("asserts") or ()]
     if not lines:
@@ -86748,7 +86752,7 @@ def _settled_change_capture(git_dir: Path, own_start: str, tree: str,
 def _settled_change_hunks(patch: bytes) -> list[bytes]:
     """One file's patch as units each `git apply` can check alone: its header
     with each `@@` hunk. A binary patch, or one with no hunk, is one unit."""
-    lines = patch.splitlines(keepends=True)
+    lines = _git_lines(patch, keepends=True)
     first = next((i for i, ln in enumerate(lines) if ln.startswith(b"@@ ")),
                  None)
     if first is None or b"GIT binary patch" in patch:
@@ -90691,11 +90695,10 @@ def _diff_added_lines(cwd: Path, rev_range: list[str]) -> list[tuple[str, str]]:
     """`(file, line)` for every line `git diff --unified=0 <range>` adds."""
     diff = subprocess.run(
         ["git", *_tree_git_args(cwd), "diff", "--unified=0", *rev_range],
-        capture_output=True, text=True, errors="replace",
-        check=False).stdout
+        capture_output=True, check=False).stdout.decode("utf-8", "replace")
     added: list[tuple[str, str]] = []
     current = ""
-    for line in diff.splitlines():
+    for line in _git_lines(diff):
         if line.startswith("+++ b/"):
             current = line[6:]
         elif line.startswith("+") and not line.startswith("+++"):
@@ -96604,7 +96607,7 @@ def _falsifier_quoted_assertion_lines(source: str, quote: str,
     setup call, a helper's call — is not one, and no `asserts` means
     none."""
     q = _scope_norm(quote)
-    lines = source.splitlines()
+    lines = _git_lines(source)
     spans = [(x["start"], x["end"]) for x in asserts or []
              if isinstance(x, dict) and isinstance(x.get("start"), int)
              and isinstance(x.get("end"), int)]
@@ -99243,10 +99246,11 @@ def _blamed_commits(git_args: list[str], rev: str, path: str, lo: int,
     when git names none (no such file or lines at `rev`)."""
     r = subprocess.run(["git", *git_args, "--literal-pathspecs", "blame",
                         "-L", f"{lo},{hi}", "--porcelain", rev, "--", path],
-                       capture_output=True, text=True, check=False)
+                       capture_output=True, check=False)
     if r.returncode != 0:
         return set()
-    return {ln.split()[0] for ln in r.stdout.splitlines()
+    return {ln.split()[0] for ln in _git_lines(r.stdout.decode("utf-8",
+                                                              "replace"))
             if re.match(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}) \d+ \d+", ln)}
 
 
@@ -99458,7 +99462,7 @@ def _redrive_located_units(repo: str | Path, at: str,
             e_ = s_
         path = os.path.normpath(str(x.get("path") or ""))
         blob = _git_blob_bytes(repo, at, path)
-        lines = blob.splitlines(keepends=True) if blob is not None else []
+        lines = _git_lines(blob, keepends=True) if blob is not None else []
         if e_ > len(lines):
             return {}
         digest = hashlib.sha256(b"".join(lines[s_ - 1:e_])).hexdigest()
@@ -102038,7 +102042,7 @@ def _redrive_run_test_site(repo: str | Path, base: str, head: str,
             or _redrive_exists_at(repo, base, path)):
         return None
     whole = _git_blob_text(repo, head, path)
-    lines = (whole or "").splitlines()[lo - 1:hi]
+    lines = _git_lines(whole or "")[lo - 1:hi]
     shown: list[str] = []
     for line in lines:
         if len("\n".join(shown + [line])) > RUN_TEST_QUESTION_CHARS:
@@ -107871,12 +107875,14 @@ def _redrive_located_test_spans(repo: str | Path, pre_sha: str,
     for path, rs in sorted(_redrive_located_ranges(notes).items()):
         if not _redrive_exists_at(repo, post_sha, path):
             continue
+        diff = subprocess.run(
+            ["git", *_tree_git_args(repo), "--literal-pathspecs", "diff",
+             "-U0", "--no-renames", "--no-ext-diff", "--no-color", pre_sha,
+             post_sha, "--", path], capture_output=True, check=False)
         hunks = [(int(m.group(1)), 1 if m.group(2) is None
                   else int(m.group(2)))
-                 for m in _DIFF_HUNK_BOTH_RE.finditer(_redrive_git(
-                     repo, "--literal-pathspecs", "diff", "-U0",
-                     "--no-renames", "--no-ext-diff", "--no-color", pre_sha,
-                     post_sha, "--", path))]
+                 for row in _git_lines(diff.stdout.decode("utf-8", "replace"))
+                 if (m := _DIFF_HUNK_BOTH_RE.match(row))]
         if not hunks:
             continue
         out[path] = _located_outside(
@@ -109636,6 +109642,24 @@ def _git_blob_text(repo: str | Path, rev: str, rel: str) -> str | None:
     return None if got is None else got.decode("utf-8", "replace")
 
 
+def _git_lines(text: str | bytes, keepends: bool = False) -> list:
+    """`text`'s lines as git numbers them (DESIGN §12 *A line number is
+    git's*): cut at `\\n` alone, no line after a final `\\n`, each line's one
+    trailing `\\r` dropped unless `keepends` (which keeps every byte, so
+    the lines join back to `text`). `str.splitlines` also cuts at `\\r`,
+    `\\v`, `\\f`, `\\x1c`-`\\x1e`, `\\x85`, `\\u2028` and `\\u2029`, and
+    each one shifts every later line off the number git, a parser's rows or
+    a hunk give it. `text` must be decoded without newline translation."""
+    nl, cr = ("\n", "\r") if isinstance(text, str) else (b"\n", b"\r")
+    parts = text.split(nl)
+    last = parts.pop()
+    out = ([p + nl for p in parts] if keepends
+           else [p.removesuffix(cr) for p in parts])
+    if last:
+        out.append(last if keepends else last.removesuffix(cr))
+    return out
+
+
 def _redrive_base_form_merge(rec: dict, notes: list[dict]) -> list[str]:
     """Merge `notes` (`_redrive_base_form_note`) into `rec["base_form_open"]`:
     each case not already in its key's note joins it, with its message; a
@@ -111247,7 +111271,7 @@ async def _task_contradiction_verdict(st: "State", caps: dict, models: dict,
     pinned = (pinned_text if pinned_text is not None
               else await _off_loop(_git_blob_text, repo, base, rel)
               if rel and base else None)
-    lines = (pinned or "").splitlines()
+    lines = _git_lines(pinned or "")
     if (not task.strip() or pinned is None or not isinstance(n, int)
             or isinstance(n, bool) or not 1 <= n <= len(lines)
             or not lines[n - 1].strip()):
@@ -111673,8 +111697,8 @@ def _sg_required_fields(repo: str | Path, base: str, head: str, f: str,
     """(required fields, boolean ones, required where-keys, base source)
     for one production file: Prisma models the file names, its base
     `z.object` keys and interface/type members."""
-    base_src = _redrive_git(repo, "show", f"{base}:{f}")
-    head_src = _redrive_git(repo, "show", f"{head}:{f}")
+    base_src = _git_blob_text(repo, base, f) or ""
+    head_src = _git_blob_text(repo, head, f) or ""
     both = base_src + "\n" + head_src
     R: set[str] = set()
     BOOL: set[str] = set()
@@ -111800,16 +111824,19 @@ def _redrive_schema_hits(repo: str | Path, base: str, head: str
                                                     models)
         if not R:
             continue
-        head_src = _redrive_git(repo, "show", f"{head}:{f}")
-        head_lines = head_src.splitlines()
+        head_src = _git_blob_text(repo, head, f) or ""
+        head_lines = _git_lines(head_src)
         optional = _sg_optional_bases(base_src, head_src, R)
-        d = _redrive_git(repo, "--literal-pathspecs", "diff", "-U0", base,
-                         head, "--", f)
+        d = subprocess.run(
+            ["git", *_tree_git_args(repo), "--literal-pathspecs", "diff",
+             "-U0", base, head, "--", f],
+            capture_output=True, check=False).stdout.decode("utf-8",
+                                                            "replace")
         wl = _sg_where_lines(base_src)
         hunks: list[dict] = []
         cur: dict | None = None
         oln = nln = 0
-        for line in d.splitlines():
+        for line in _git_lines(d):
             m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line)
             if m:
                 oln, nln = int(m.group(1)), int(m.group(2))
@@ -119981,15 +120008,15 @@ def _lines_carried(git: list[str], base: str, rev: str, path: str, lo: int,
     r = subprocess.run(["git", "--literal-pathspecs", *git,
                         "diff", "-U0", "--no-renames", "--no-color",
                         "--no-ext-diff", base, rev, "--", path],
-                       capture_output=True, text=True, errors="replace",
-                       check=False)
+                       capture_output=True, check=False)
     if r.returncode != 0:
         return None
     hunks = [(int(m.group(1)),
               int(m.group(2)) if m.group(2) is not None else 1,
               int(m.group(3)),
               int(m.group(4)) if m.group(4) is not None else 1)
-             for m in _DIFF_HUNK_BOTH_RE.finditer(r.stdout)]
+             for row in _git_lines(r.stdout.decode("utf-8", "replace"))
+             if (m := _DIFF_HUNK_BOTH_RE.match(row))]
 
     def carry(x: int, last: bool) -> int:
         shift = 0
@@ -122720,7 +122747,7 @@ async def _changed_line_numbers(tree: Path, base_ref: str,
     r = await _run_proc(["git", *_tree_git_args(tree), "--literal-pathspecs", "diff", "-U0",
                         f"{base_ref}..HEAD", "--", path], cwd=str(tree))
     out: set[int] = set()
-    for line in r.stdout.splitlines() if r.returncode == 0 else []:
+    for line in _git_lines(r.stdout) if r.returncode == 0 else []:
         m = _DIFF_HUNK_RE.match(line)
         if m:
             start = int(m.group(1))
@@ -126566,7 +126593,7 @@ async def _diff_side_lines(cwd: str | Path, base: str, tip: str,
                           tip, "--", path) or ""
     added: set[str] = set()
     removed: set[str] = set()
-    for line in out.splitlines():
+    for line in _git_lines(out):
         if line.startswith("+") and not line.startswith("+++"):
             text = line[1:].strip()
             if len(text) >= _INTEGRATION_LINE_MIN:
@@ -129596,7 +129623,7 @@ def _unmet_attach(st: "State", entry: dict, dst: Path,
     rel = entry["file"]
     if text is None:
         return
-    lines = text.splitlines()
+    lines = _git_lines(text)
     entry["artifact"] = _operator_path(dst / rel)
     entry["lines_total"] = len(lines)
     marks = [c["line"] for c in entry["cases"]
@@ -129653,7 +129680,7 @@ def _unmet_falsifier_entry(st: "State", u: dict, samples: list[dict],
     saved = s_.get("probe_saved") or {}
     rel = str(saved.get("file") or s_.get("probe_path") or "")
     text = _unmet_copy(st, dst, saved.get("dir"), rel)
-    lines = (text or "").splitlines()
+    lines = _git_lines(text or "")
     cases: dict[str, dict] = {}
     for x in samples:
         for one in _probe_cases(x):
@@ -129794,7 +129821,7 @@ def _collect_unmet_evidence(st: "State",
                 text = texts.get(rel)
                 if text is None and rel not in texts:
                     text = _unmet_copy(st, dst, set_.get("dir"), rel)
-                lines = (text or "").splitlines()
+                lines = _git_lines(text or "")
                 cases = [_unmet_case(lines,
                                      c.split(" :: ", 1)[1] if " :: " in c else c,
                                      (ev.get(c) or {}).get("line"),

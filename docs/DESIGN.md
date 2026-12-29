@@ -21635,7 +21635,9 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    are the whole lines from the first one named, up to the last one named
    or the file's end, that fit the question's text bound
    (`RUN_TEST_QUESTION_CHARS`), and they are the lines recorded, licensed
-   and handed (`_redrive_run_test_site`). A line the question did not show
+   and handed (`_redrive_run_test_site`), numbered as git numbers them
+   (§12 *A line number is git's*), since the licence is read from git's
+   hunks. A line the question did not show
    is never in its ruling: a `yes` on the lines a fixer can see conflict
    licenses those, never the assertions past them that may guard other
    required items. A fixer that needs a later line names it in its next
@@ -38788,6 +38790,32 @@ the shape that froze a run for 33 identical rounds. The one string
 comparison the coverage gate makes, a `table_row` found verbatim in
 its anchor span, is a quote check on text the classifier copied, the
 same kind of check as verifying a judge's quoted line against the file.
+
+### A line number is git's
+
+A line number is a mechanical string, and leerie's are compared with
+numbers it did not count: a `git diff -U0` hunk, a `git blame -L` range,
+a located note's lines, a parser's rows, a runner's failing line. Git
+counts a file's lines at `\n` alone, and so does tree-sitter, whose rows
+give a case's and an assertion's lines; so every place leerie numbers
+a file's lines, or the lines of git's output about a file, counts them
+the same way
+(`_git_lines`): cut at `\n` alone, no line after a final `\n`, one
+trailing `\r` dropped from a line's text, from text decoded without
+newline translation. A general line splitter cuts at more — a form feed,
+a vertical tab, a lone carriage return, the Unicode line and paragraph
+separators — and a text read that translates newlines turns a lone `\r`
+into a line, and each such character shifts every later line one number
+from the line git names. Then the line shown is not the line licensed:
+measured on #1471's run-test question, a test the run added with a form
+feed on line 2 and a fixer naming line 9 showed the resolver line 8 while
+the licence, read from git's hunks, was line 9 — a ruling over a line the
+resolver was never shown (§8 *A note located in a test the run wrote is
+a question about that test*). The same count holds wherever a number
+crosses between leerie and git or a parser: a located range's digest, a
+carried line, a diff's hunk counters, an assertion's rows, an excerpt
+around a runner's line. It is the same for every language: bytes and
+one byte value.
 
 ### Opus-judgment, sonnet-workhorse (historical) — now sonnet for both
 
