@@ -1692,6 +1692,40 @@ def _own_temp_dir_restored():
 
 
 @pytest.fixture(autouse=True)
+def _outside_the_world_is_still(request, tmp_path_factory, monkeypatch):
+    """The directories above this test's own temp root are listed once per
+    test (docs/TESTING.md *A test's world is its own, not the host's*,
+    #1464). A grant names everything outside the state root by listing
+    each directory on its path (`_beside`); in production that path is
+    `/`, which nothing changes during a run, but a test's state root lies
+    beneath its temp root, whose ancestors (TMPDIR, pytest's basetemp
+    root, the xdist session) other workers and other suites write into,
+    so two grants of one test differed by another process's file. The
+    listing is split at the temp root — `_beside(top, root)` is
+    `_beside(top, world) + _beside(world, root)`, level for level — and
+    only the part above the test's world is taken once: everything the
+    test makes is listed live, by the real function."""
+    if "leerie" not in request.fixturenames:
+        yield
+        return
+    leerie = request.getfixturevalue("leerie")
+    real = leerie._beside
+    world = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+    above: dict[Path, list[str]] = {}
+
+    def beside(top: Path, root: Path) -> list[str]:
+        top, root = Path(top), Path(root)
+        if top == world or not (root.is_relative_to(world)
+                                and world.is_relative_to(top)):
+            return real(top, root)
+        if top not in above:
+            above[top] = real(top, world)
+        return above[top] + real(world, root)
+    monkeypatch.setattr(leerie, "_beside", beside)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _fresh_fake_run_dir(tmp_path_factory):
     # Laid out as leerie lays a run out, `<state-root>/runs/<id>`, so the
     # root is this test's own and never the shared base temp directory.
@@ -1817,22 +1851,30 @@ def _no_real_planning_worktree(request, monkeypatch):
     monkeypatch.setattr(leerie, "_ensure_planning_worktree", _stub)
 
 
+def reading_the_test_world(leerie: types.ModuleType, g: tuple, tmp: Path,
+                           state_root: Path) -> tuple:
+    """`g`, a `leerie.WorkerGrants`, reading `tmp`, the directory a test
+    builds its world in, outside the state root `state_root`, as the real
+    grant reads a directory that lies outside `/tmp`: every entry `_apart` names, whether `g` also writes
+    it or not (docs/TESTING.md *A test's world is read the same wherever its
+    temp root lies*, #1464). pytest's directories are under the host's
+    `/tmp`, which no grant names — an isolated command's `/tmp` is its own
+    (DESIGN §6 *Every confined process has its own `/tmp`, `/dev/shm` and
+    IPC*) — so a fake runner or installer a test puts there could not even
+    be executed. In production no tool lives in `/tmp`. Never the state root
+    or the host directory (`_apart`), never the rest of `/tmp`."""
+    return g._replace(ro=g.ro + tuple(
+        p for p in leerie._apart([str(tmp)], state_root) if p not in g.ro))
+
+
 def readable_by_measurements(leerie, monkeypatch, tmp: Path) -> None:
-    """Let a measured command read `tmp`, the directory a test builds its
-    world in, outside its state root. pytest's directories are under the
-    host's `/tmp`, which no grant names — an isolated command's `/tmp` is its
-    own (DESIGN §6 *Every confined process has its own `/tmp`, `/dev/shm` and
-    IPC*) — so a fake runner or installer a test puts there could not even be
-    executed. In production no tool lives in `/tmp`. Never the state root or
-    the host directory (`_apart`), never the rest of `/tmp`."""
+    """Let a measured command read `tmp` (`reading_the_test_world`)."""
     real = leerie._measurement_grants
 
     def grants(st, tree, kind=leerie.MEASURE_KIND, **kw):
-        g = real(st, tree, kind, **kw)
-        root = leerie._run_dir_of(st).parent.parent
-        extra = tuple(p for p in leerie._apart([str(tmp)], root)
-                      if p not in g.rw + g.ro)
-        return g._replace(ro=g.ro + extra)
+        return reading_the_test_world(
+            leerie, real(st, tree, kind, **kw), tmp,
+            leerie._run_dir_of(st).parent.parent)
     monkeypatch.setattr(leerie, "_measurement_grants", grants)
 
 

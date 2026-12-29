@@ -81,6 +81,36 @@ leerie's; it builds what it asserts about instead:
   `make_world` draws the world's ID (`w["cid"]`), as containerd's is the
   container's own; `test_another_worlds_shim_never_answers_for_this_one`
   puts another world's empty shim on the host first.
+- *The directories above a test's temp root are still* (#1464). A grant
+  names everything outside the state root by listing each directory on the
+  root's path (`_beside`); in production that path is `/`, which nothing
+  changes during a run, but a test's state root lies beneath its temp root,
+  whose ancestors (TMPDIR, pytest's basetemp root, the xdist session) other
+  workers and other suites write into. Two grants of one test differed by a
+  `leerie-index-*` directory another worker's `_fresh_status` had open, and
+  `test_extra_reads.py` failed the same way under that churn.
+  `tests/conftest.py::_outside_the_world_is_still` splits the listing at the
+  test's temp root (`_beside(top, root)` is `_beside(top, world) +
+  _beside(world, root)`, level for level) and takes the part above it once
+  per test; what the test makes beneath its temp root is listed live, by the
+  real function. It replaces `test_measurement_grant_lifetime.py`'s own
+  filter, which dropped every read on the root's path from one comparison.
+  `tests/test_grant_outside_is_still.py` makes a directory above the world
+  between two grants; with the fixture off, its two comparisons fail.
+- *A test's world is read the same wherever its temp root lies* (#1464).
+  Locally the temp root lies under `/home`, where `_reads_outside` lists the
+  test's world itself; on GitHub's runners it lies under `/tmp`
+  (`SHARED_TMP`), which no grant names, and conftest adds it.
+  `readable_by_measurements` (and a copy in `test_worker_confinement.py`)
+  left out every entry the grant also wrote, which the real listing never
+  does, so the toolchain kind's reads lacked its `MISE_DATA_DIR` on GitHub
+  alone and `test_measurement_grant_lifetime.py`'s whole-grant comparison was
+  red there and green on every local run. Now one helper,
+  `reading_the_test_world`, adds every entry `_apart` names not already
+  read, as the real grant reads a directory outside `/tmp`. A test of where
+  the temp root lies points `SHARED_TMP` at the temp root's parent, which is
+  how the GitHub shape is reproduced on a host whose temp root lies outside
+  `/tmp`.
 - *No verdict rests on the host's speed* (#1299). Stand-in work given a
   length in real seconds (`await asyncio.sleep(0.15)`) lasts that long only
   on an idle host, and a bound on how long real work took (`elapsed < 5`)
@@ -176,7 +206,8 @@ leerie's; it builds what it asserts about instead:
   rightly handed the others a bigger share.
 - *The world is where the run can read it:* a measured command reads no
   `/tmp`, where pytest's directories are. conftest's
-  `readable_by_measurements` grants the directory a test builds its world in:
+  `readable_by_measurements` (`reading_the_test_world`) grants the directory
+  a test builds its world in:
   its own `tmp_path` by a fixture, the one `scenarios/harness.run_leerie` is
   given by that call. Seven scenarios were red on CI alone for a directory
   made with `tmp_path_factory`.
@@ -10737,8 +10768,9 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   there, and writes nothing of it. No confined process, a worker or a
   measurement (2 cases), can open or list the host's build slots
   (`LEERIE_HOST_DIR`), while what lies beside that directory is read; the
-  worker case grants the test's `tmp_path` through `_apart`, as conftest's
-  `_test_tmp_readable_by_measurements` does for the measurement case,
+  worker case grants the test's `tmp_path` through conftest's
+  `reading_the_test_world`, as `_test_tmp_readable_by_measurements` does for
+  the measurement case,
   because a worker's grants never name `/tmp`, where pytest puts
   `tmp_path` — without it the worker case read nothing beside the host
   directory and passed only with `TMPDIR` beneath `$HOME`. With `_host_dir()`
@@ -10848,6 +10880,22 @@ round 2 records the pair in `trade_pairs`, round 3 contests item 1's probe
   worker imports it, while the hook's pip user base is its checkout's and no
   worker reads it, and the checkout has `core.hooksPath` set and a `.git`
   file (DESIGN §6½ step 1).
+- `tests/test_grant_outside_is_still.py` (9 tests, *A test's world is its
+  own, not the host's*, #1464): a directory another process makes above
+  the test's temp root between two grants is in neither the second
+  `_reads_outside` nor the install grant `_measurement_grants` builds after
+  a measurement's, so the two compare equal; what was there at the test's
+  first read stays in every grant of it, and what the test makes beneath its
+  temp root is listed live. Falsified: with
+  `conftest.py::_outside_the_world_is_still` off, the two comparisons fail
+  with #1464's diff.
+  The grant reads what the test made the same whether the temp root lies
+  beneath `SHARED_TMP` or not, for each of the four measurement kinds (a
+  directory the toolchain kind writes, its `MISE_DATA_DIR`, among the
+  reads), and beneath it the hook's and the toolchain's reads are the plain
+  grant's (*A test's world is read the same wherever its temp root lies*).
+  Falsified: with `reading_the_test_world` leaving out what the grant writes,
+  as before, the toolchain case and the whole-grant comparison fail.
 - `tests/test_store_classes.py` (12 tests, DESIGN §6 *Which stores an
   install may share*): every store variable has exactly one class; a run
   tree's commands get that tree's own stores, each made 0700 (review round

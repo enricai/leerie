@@ -142,19 +142,10 @@ def test_the_kinds_differ_only_where_designed(leerie, layout, tmp_path,
     assert data in t.rw and bin_ not in t.rw
     assert not any(o.upper for g in (t, m) for o in g.overlays
                    if not o.home)
-    # Every other grant is the same for all three — compared without the
-    # reads `_beside` lists outside the state root: those are the live
-    # entries of the directories on the root's path (`/tmp`, pytest's
-    # basetemp), which other processes — `-n 4`'s other workers among
-    # them — add to and remove from between the three calls.
-    root = layout.st.state_root.resolve()
-    above = {str(a) for a in root.parents}
-
-    def own(paths):
-        return {p for p in paths if str(Path(p).parent) not in above}
+    # Every other grant is the same for all three.
     for g in (h, t):
-        assert own(g.rw) - {data} == own(m.rw)
-        assert own(g.ro) == own(m.ro)
+        assert set(g.rw) - {data} == set(m.rw)
+        assert g.ro == m.ro
     with pytest.raises(ValueError):
         leerie._measurement_grants(layout.st, tree, "anything")
 
