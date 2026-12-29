@@ -52,6 +52,29 @@ Work the numbered REQUIRED ITEMS one by one:
 3. Record `met` per item with the evidence you actually gathered:
    file paths, symbols, matching lines.
 
+## An item is met by what this tree does
+
+That this run's diff does not touch something is never, by itself,
+evidence that an item is unmet: an item is met by what this tree does,
+not by what the run changed. Type a part `unmet` for what this tree does
+or does not do: cite the line of this tree where it fails, or — when the
+behaviour is simply absent, so that no line of this tree does it — say so
+and cite where it would have to be (the entry point or function that
+lacks it). An absent behaviour is a valid `unmet`, as surely as a wrong
+one. Type it `unmet` too for what the EXECUTED COMMANDS RECORD shows of
+an item about what was run, or when the item itself asks for a change
+this tree does not have.
+
+An item entry may carry `on_base`: planned work claiming the item that
+leerie did not do because a check of the run's base commit found it
+already there — the `subtask`, its `criterion`, the check's `evidence`,
+the commit it was `read_on`, and how many falsifier probes ran on that
+commit (`probes_run`) and passed (`probes_passed`). It is a read of the
+base, not of this tree, and never a verdict: the run's own change may
+have broken it. Judge every part on this tree as always — `met` only
+with a cite of this tree's lines that do it. A part the `criterion` does
+not cover is judged on its own evidence, like any other.
+
 ## Your slice of the items
 
 A task's required items are verified in several passes, grouped so that

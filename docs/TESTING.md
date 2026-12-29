@@ -7614,6 +7614,33 @@ pins the same for a `satisfied_on_base` settle. With the section's append,
 both payload fields and both titles removed, 5 of the 7 fail (the
 no-section control and the heading strip pass) and the no-op test fails.
 
+**An item is met by what the tree does, never by what the run changed**
+(DESIGN §8; enricai/leerie#1479: a subtask claiming part of an item was
+dropped `already_satisfied` on the base with three falsifier probes passing
+there, the run never touched that code, and two of three delivery-judge
+samples read the item unmet because "the diff adds nothing" for it), in
+`tests/test_item_met_on_base_judged_on_tree.py` (8 tests), driving the real
+`_delivery_judge_unmet` over a real git tree, the real
+`_filter_satisfied_subtasks` and the real `_ratchet_judge_packs` with only
+`claude_p` stubbed. The guard: an item the base had, with the run's diff
+empty for it, reads met, and every judge call of it was handed `on_base`
+with the record's values (subtask, reason, criterion, evidence, commit read
+on, probes run and passed). No record when the drop was read on the run
+branch or claims another item. Mode 1: a base read never buys a `met` with
+no citation or a citation not on HEAD, never drops an unmet vote (three of
+three still confirm it), and leaves an item's other part unmet. Selection
+(`_items_on_base`, typed fields only): base reads only, a record with no
+`claims` names no item, probes counted only when they ran and passed
+only when they found nothing to demonstrate (a failing probe B* would not
+confirm is no pass). The real
+`_filter_satisfied_subtasks` keeps the dropped subtask's claims and
+criterion; the ratchet's judge is handed the same record.
+`tests/test_no_op_base_carries.py::test_passing_verify_and_satisfied_probe_settle_complete_and_dependents_run`
+pins the claims and criterion of a `satisfied_on_base` settle. On origin/main
+7 of the 8 fail (the no-record control passes); with the judge's
+pass-through removed 4 fail, with the record's claims removed 1, with the
+ratchet's pass-through removed 1.
+
 **Whether the base had a no-op's work is read from the base** (DESIGN §8;
 enricai/leerie#1414: a testing subtask's no-op was recorded
 `satisfied_on_base`, and the PR's `## Already on the base` credited the base
