@@ -1,11 +1,17 @@
-# Runs pytest across the supported Python matrix on every PR and on
-# pushes to main. Coverage is reported (no gate) per CLAUDE.md's stance
+# Runs pytest on every PR (on the floor, Python 3.10) and on pushes to main
+# (on every supported Python). Coverage is reported (no gate) per CLAUDE.md's stance
 # on coverage targets.
 name: test
 
 on:
   push:
     branches: [main]
+    # A push changing only the manifests is a release commit (all 720 such
+    # commits on main were), and its code was tested on the merge before it.
+    # Filtered here rather than by a job `if`: a skipped run still joins the
+    # concurrency group, cancels the merge's pending run and tests nothing.
+    paths-ignore:
+      - '.claude-plugin/**'
   pull_request:
     branches: [main]
 
@@ -31,7 +37,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.11', '3.12']
+        # A pull request runs the floor alone: the floor's stdlib-name rule
+        # (tests/test_python_floor.py) has its answer only there, and a break
+        # only a newer Python shows is still caught by main's full set.
+        # December 2026: every failure seen on 3.10/3.11 alone was a flake or
+        # test pollution that later reached 3.12 too.
+        python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.10"]' || '["3.10", "3.11", "3.12"]') }}
         # `i/n` for conftest's `--shard`; every entry names the same n.
         shard: ['1/4', '2/4', '3/4', '4/4']
 
@@ -96,7 +107,7 @@ jobs:
           retention-days: 1
 
   # A shard's own coverage says nothing about the suite's; this is the one
-  # report, over every shard and Python version.
+  # report, over every shard and Python version that ran.
   coverage:
     needs: test
     if: ${{ !cancelled() }}

@@ -6193,6 +6193,10 @@ suite, so a name only a newer module version has (`asyncio.timeout`) is red
 on CI's 3.10 leg, executed or not, and green on a newer one. Each rule has its
 positive controls, and the names a function binds itself are never taken for
 the module they hide.
+`test_the_suite_runs_on_the_floor` holds every list `test.yml`'s matrix can
+take to the floor as its oldest version: a pull request runs 3.10 alone and
+`main` runs 3.10, 3.11 and 3.12, so the name rule is answered on both. A
+matrix dropping 3.10 from either list is red.
 
 ## Call-arity static scan
 
