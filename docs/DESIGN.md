@@ -27401,7 +27401,9 @@ is no attempt: its group hands nothing, and the next group is handed the
 note) — its fix, if the check needs
 a token of the run's test changed (a non-null assertion, an unused name, a
 type annotation), is a breach that is given back or rolled back, and a
-suppression elsewhere is the unrelated change a required item forbids.
+suppression elsewhere — in the check's own configuration, turning it off
+for the run's files — narrows the check, which rolls the round back (*A
+kept repair never narrows what a merge check examines*, #1485).
 Found on the real path in a TypeScript run: a lint gate red on four
 `noNonNullAssertion` diagnostics in the run's own test was handed to every
 group of rounds 1, 2, 3 and 5; two workers said in their own words that no
@@ -29772,6 +29774,98 @@ whatever the checks cost; a round its tests reject pays one measurement
 it skipped before, unless its near tests cost less than the checks and
 rejected it first, when it pays none (issue #900). A re-ask pays a worker turn and, when it
 commits, one more measurement. A run with no gating check pays nothing.
+
+**A kept repair never narrows what a merge check examines.** *Issue
+#1485.* **Invariant:** *a round whose commit stops a gating merge check
+reporting a diagnostic on code the round did not change, by changing what
+the check examines — the files it reads or the rules it applies — is
+broken, as a round that turns the check red is: its worker is re-asked,
+and a final commit that still narrows it is rolled back.* A change that
+narrows a check is a suppression, not a fix, for any language and any
+tool: the check reads green because it no longer looks.
+
+*Root cause.* The rules above read a check getting worse — a gate turned
+red, a diagnostic count risen, a threshold fired — and took a check getting
+better as a fix. "Never make a check pass by disabling, skipping or
+weakening it, its rules or its configuration" was the re-ask note's advice
+alone (§12): no code compared what the check covered at the round's start
+with what it covered at its end. Found by a four-mode audit of a
+measurement run (leerie 0.113.433): a format check was red only on two
+test files the run had added, which no re-drive round may change (*No
+re-drive round changes a test the run added*). Eight groups were handed
+the breach re-ask for them, and one worker answered that it could not
+reformat test files in a re-drive round. A later group committed an
+override in the linter's own configuration that turned the formatter off
+for exactly those two files. The check read green, the round was kept, and
+the override shipped on the final tree.
+
+*The rule.* With the round's commit measured (`_ci_round_regressions`),
+for every gating check and ratchet (`_ci_narrowed`):
+
+1. *What vanished.* The diagnostics the check reported on the round's
+   start — its kept reading there (*One record per check and tree*; a
+   ratchet's start reading, as the ratchet takes it) — whose count is
+   lower on the commit, in a file the round
+   did not change (`_ci_vanished_keys`; a gate's and a strict form's keys
+   together, each read under the check's directory). A diagnostic can
+   leave a file that did not change only because something else changed
+   what the check reads: code the file depends on, or the check's own
+   configuration. A diagnostic whose own file the round changed is that
+   change's, as before. A commit reading that is not whole (*A check's
+   diagnostics are compared only from a whole reading*, §9) proves no
+   absence, and a start with no kept reading is no measurement (no start
+   is measured again for this rule, as none is for a settled check): the
+   check is `narrowing_unmeasured`, and nothing is decided.
+2. *Which change narrows it.* Which of those two it was is a reading of
+   what each changed file means to the tool, so a worker reads it
+   (`check_narrowing`, no tools, §12 *Language-to-JSON: natural-language
+   interpretation is never regex*): shown the
+   check's command and directory, the diagnostics that vanished, and the
+   round's diff, it names each changed path that configures this check and
+   whose change makes it examine fewer files or apply fewer or weaker rules
+   — an ignore or exclude entry, a per-file override turning a rule or the
+   formatter off, a rule removed or lowered — and not a change that
+   supplies the check what it needs to read the code as it is (a
+   declaration, a search path, a language level), nor code. Code keeps
+   only paths the round changed. No table of tools or configuration files
+   exists: the worker reads the repository's own.
+3. *That it narrowed this code.* A commit is made of the round's commit
+   with only those paths as they were at the round's start (absent there:
+   removed), and the check is measured on it in a measurement tree of its
+   own (`ci-narrow`), with the checks recorded before it as its set-up.
+   Every vanished diagnostic that it reports again is the narrowing's
+   effect on the round's own code. When there is one, the check is broken,
+   `narrowed`, with the paths, the worker's words for each, and those
+   diagnostics.
+
+A `narrowed` check goes wherever a check the round turned red goes: the
+round's worker is re-asked with it (*A round's worker sees the merge
+checks its commit broke*) — put those paths back and fix what the check
+reports in the code, or leave the check red — and a final commit that still
+narrows it rolls the round back, under its own cause
+(`narrowed_merge_check`), with a note to later groups that names the check
+and the paths. When the only change that could close the check lies
+outside what a round may change (diagnostics only in tests the run added),
+the rolled-back group was handed its diagnostics, so the check is settled
+unclosable as before (*A red check no kept change can close is handed
+once, then settled*): the run ends `unconverged` on it, never `done` on a
+suppression.
+
+A change to a check's configuration that does not narrow it stays: one the
+worker does not name (it supplies what the code needs, or it is code), and
+one it names whose putting back reports none of the vanished diagnostics
+again. Nothing is measured, and nobody asked, when no diagnostic vanished
+from an unchanged file — the cost is paid only by a round where the check
+got better without its files changing. The measurements that put a
+round's comments back (*And the round's comments go back, unless a merge
+check needs them*) do not read it: they ask whether a comment is needed,
+and the commit they leave is read by the ratchet, with this rule. A worker that fails,
+a commit that cannot be made, a tree that cannot be had or a probe run
+that gives no reading decides nothing: the round is kept as it was before
+this rule, and the record says why. What the rule leaves open is named:
+a narrowing the worker does not name, and a narrowing that hides only a
+diagnostic in a file the round itself changed, are not caught by it; the
+delivery judge's reading of the change still sees both.
 
 **A round's worker sees the existing test cases its commit broke, and
 fixes them in the round.** *Issue #1314.* **Invariant:** *a re-drive round

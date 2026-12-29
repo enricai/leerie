@@ -17097,6 +17097,42 @@ behaviour tests fail; with only the follow-up's gate call removed, its
 test fails; with the ratchet's reuse removed three fail, each on the
 measurement the ratchet then repeats.
 
+## A kept repair never narrows what a merge check examines (#1485)
+
+A format check red only on two test files the run had added was closed by a
+later re-drive group's override in the linter's own configuration, turning
+the formatter off for exactly those files; the check read green and the
+round was kept. `tests/test_merge_check_narrowing.py` drives the real
+`_ci_round_regressions`, `_ci_narrowed`, `_commit_blobs`, `_ci_touched`,
+`_ci_round_diff` and `_merge_check_gate` over a real git repository; only
+the measurement pool (a real detached worktree per lease), the install, the
+check's run (a toy format checker over the leased tree that honours an
+ignore list) and the `check_narrowing` worker are stubbed. Pinned: a round
+that adds the red files to the checker's ignore list — creating it, or
+editing one the start had — is broke `narrowed` with that path and both
+diagnostics, its probe commit the round's commit with only that path as the
+start had it (removed when the start had none), and only the commit and the
+probe measured
+(`test_a_config_that_exempts_the_red_files_is_broke`); a configuration
+change the worker does not name, and a named path whose putting back
+reports nothing again, stay
+(`test_a_config_change_the_worker_does_not_name_stays`,
+`test_a_named_path_whose_putting_back_reports_nothing_stays`); a path the
+round did not change is never put back; a diagnostic that left a file the
+round changed asks no worker; a failed worker, a commit reading that is not
+whole and a start with no kept reading decide nothing, the last measuring
+nothing extra (the reuse guards of #1197 stay green); a diagnostic
+ratchet's start is the reading the ratchet takes; `narrowing=False` reads
+none, and `_comment_only_restore`, executed, measures its put-back
+commit with it (both its calls pass it); the gate
+re-asks with `MERGE_CHECK_NARROWED_NOTE` and a re-ask that puts the path
+back narrows nothing; the rollback's cause is `narrowed_merge_check` (with
+a red check beside it, `red_merge_check` naming both) and the later
+groups' control note names the path, never a red run; `_commit_blobs`
+removes a path given None. On origin/main 15 of its 16 tests fail (the one
+that passes pins that an ordinary fix asks no worker); with the narrowed
+entries not appended to `broke`, 4 fail.
+
 ## The lines a check's fixer is handed are the commit's own (#911)
 
 A round's commit turned a Biome lint gate red on a formatting error, and the
@@ -19490,6 +19526,7 @@ on a stale `CHECK_EXEMPTIONS` key.
 | `schema:surrogate_fixer` | `tests/test_worker_schema_validation_delivery.py::test_surrogate_fixer` |
 | `schema:ci_checks` | `tests/test_worker_schema_validation_delivery.py::test_ci_checks` |
 | `schema:ci_reading` | `tests/test_worker_schema_validation_delivery.py::test_ci_reading` |
+| `schema:check_narrowing` | `tests/test_worker_schema_validation_delivery.py::test_check_narrowing` |
 | `schema:pr_reviewer` | `tests/test_worker_schema_validation_delivery.py::test_pr_reviewer` |
 | `schema:intent_resolver` | `tests/test_worker_schema_validation_delivery.py::test_intent_resolver` |
 | `schema:restatement_judge` | `tests/test_worker_schema_validation_delivery.py::test_restatement_judge` |

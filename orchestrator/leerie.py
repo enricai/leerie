@@ -2643,6 +2643,11 @@ EFFORT_DEFAULT_PER_WORKER: dict[str, str] = {
     # left diagnostics out (DESIGN §9 *A check's diagnostics are compared
     # only from a whole reading*); measured at medium (#1337).
     "ci_reading": "medium",
+    # Reads a round's diff for the changes that narrow a merge check (DESIGN
+    # §8 *A kept repair never narrows what a merge check examines*): a
+    # judgment, at the reproducibility dial (#1485). Absent from
+    # TIMEOUT_DEFAULT_PER_WORKER: no duration corpus yet.
+    "check_narrowing": "medium",
     # The report-bounded scope judge (DESIGN §8 *A task that points at a
     # report is bounded by the report's own scenarios*), benched at medium
     # (P2). Absent from TIMEOUT_DEFAULT_PER_WORKER: no duration corpus yet.
@@ -2818,6 +2823,7 @@ WORKER_TYPES = ("classifier", "planner", "reconciler", "plan_overlap_judge",
                 "delivery_enumerator", "delivery_break_check",
                 "defect_scope_auditor", "rebaser", "acceptance_writer",
                 "set_auditor", "surrogate_fixer", "ci_checks", "ci_reading",
+                "check_narrowing",
                 "scope_judge", "pr_reviewer", "contract_extractor",
                 "falsifier", "verifiability_classifier", "delivery_ratchet",
                 "forbidden_command_extractor", "observability_judge",
@@ -2851,7 +2857,8 @@ PLANNING_WORKER_TYPES = frozenset({
     "plan_overlap_judge", "adherence_judge", "task_coverage_judge",
     "wiring_judge", "satisfied_probe", "integration_judge", "no_work_judge",
     "delivery_judge", "delivery_enumerator", "delivery_break_check",
-    "defect_scope_auditor", "set_auditor", "ci_checks", "ci_reading", "scope_judge", "pr_reviewer", "contract_extractor",
+    "defect_scope_auditor", "set_auditor", "ci_checks", "ci_reading",
+    "check_narrowing", "scope_judge", "pr_reviewer", "contract_extractor",
     "verifiability_classifier", "delivery_ratchet",
     "forbidden_command_extractor", "observability_judge",
     "contradiction_judge", "task_contradiction_judge",
@@ -4733,6 +4740,30 @@ SCHEMAS: dict[str, dict] = {
         "properties": {
             "omitted_line": {"type": "string"},
             "strict_argv": {"type": "array", "items": {"type": "string"}},
+        },
+    },
+    "check_narrowing": {
+        # A round's changed paths that narrow one merge check: make it
+        # examine fewer files or apply fewer or weaker rules (DESIGN §8 *A
+        # kept repair never narrows what a merge check examines*, #1485).
+        # Code keeps a path only when the round changed it, and counts it
+        # only when putting it back reports a vanished diagnostic again.
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["narrowing"],
+        "properties": {
+            "narrowing": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["path", "how"],
+                    "properties": {
+                        "path": {"type": "string"},
+                        "how": {"type": "string"},
+                    },
+                },
+            },
         },
     },
     "ci_checks": {
@@ -6885,6 +6916,9 @@ REPO_EXEMPT_FIELDS: dict[tuple[str, str], str] = {
     ("dep_capture", "dockerfile_notes"): "prose",
     ("defect_scope_auditor", "ground_truth.inputs"):
         "external data the report names",
+    ("check_narrowing", "narrowing.path"):
+        "a path of the measured check's own repository, kept only when the "
+        "round changed it there (`_ci_narrowing_paths`)",
     ("verifiability_classifier", "items.commands.command_dir"):
         "read at one repository only: at several, `_ratchet_verifiability` "
         "takes no command, a command naming no repository",
@@ -72704,9 +72738,262 @@ def _ci_red_rows(b: dict) -> list[str]:
     return rows
 
 
+# DESIGN §8 *A kept repair never narrows what a merge check examines*
+# (#1485): how much of a round's diff the `check_narrowing` worker is shown —
+# the smallest changed files' diffs first, each cut at the first, until the
+# second is spent; every changed path is listed by name either way.
+_CI_NARROWING_DIFF_FILE_MAX = 6000
+_CI_NARROWING_DIFF_MAX = 60000
+# How many vanished diagnostics, and how many changed paths, its prompt
+# names.
+_CI_NARROWING_KEYS_SHOWN = 30
+_CI_NARROWING_PATHS_SHOWN = 500
+
+
+def _ci_result_keys(res: object) -> dict[str, int]:
+    """Every diagnostic key a raw `_ci_measure` result holds — a red gate's
+    `gate_diagnostics` and a diagnostic ratchet's strict `diagnostics`
+    together, each key at its higher count. {} for a green gate."""
+    out: dict[str, int] = {}
+    if not isinstance(res, dict):
+        return out
+    for field in ("gate_diagnostics", "diagnostics"):
+        got = res.get(field)
+        for k, n in (got.items() if isinstance(got, dict) else ()):
+            if isinstance(k, str) and isinstance(n, int):
+                out[k] = max(out.get(k, 0), n)
+    return out
+
+
+def _ci_result_whole(rec: dict, res: object) -> bool:
+    """Whether raw result `res` of check `rec` is a whole reading, so a key
+    absent from it is absent from the tree (DESIGN §9 *A check's diagnostics
+    are compared only from a whole reading*, *A merge check's run that gives
+    no measurement is no verdict*): its gate run gave a measurement and its
+    reading is not partial, and a diagnostic ratchet's strict run gave keys
+    that are not partial."""
+    if not isinstance(res, dict):
+        return False
+    if rec.get("gate") and (not isinstance(res.get("passed"), bool)
+                            or _ci_run_unmeasured(res) is not None
+                            or res.get("gate_partial")):
+        return False
+    return not (rec.get("ratchet") == "diagnostic" and (
+        res.get("strict_unmeasured") or res.get("partial")
+        or not isinstance(res.get("diagnostics"), dict)))
+
+
+def _ci_vanished_keys(rec: dict, start: object, end: object,
+                      touched: Iterable[str]) -> dict[str, int]:
+    """The diagnostic keys check `rec` reported on a round's start (`start`,
+    a raw result) more often than on its commit (`end`), each with its
+    start count, whose file — read under the check's cwd — is not one the
+    round changed (`touched`, repo-relative): what left a file the round
+    did not change (DESIGN §8 *A kept repair never narrows what a merge
+    check examines*). Keys and paths only, every language and tool."""
+    cwd = (rec.get("cwd") or ".").strip().rstrip("/")
+    pre = "" if cwd in ("", ".") else cwd.removeprefix("./") + "/"
+    changed = {os.path.normpath(t) for t in touched}
+    was, now = _ci_result_keys(start), _ci_result_keys(end)
+    return {k: n for k, n in sorted(was.items())
+            if n > now.get(k, 0)
+            and os.path.normpath(pre + k.split("\t", 1)[0]) not in changed}
+
+
+async def _ci_round_diff(staging: Path, pre_sha: str, post_sha: str
+                         ) -> tuple[list[str], dict[str, str]]:
+    """`(changed, diffs)` of a round, read in `staging`'s repository: every
+    path `pre_sha`..`post_sha` changed, sorted, and the diff of the
+    smallest of them (by `--numstat` lines, a binary file last), each cut at
+    `_CI_NARROWING_DIFF_FILE_MAX` characters, until
+    `_CI_NARROWING_DIFF_MAX` are spent."""
+    num = await _run_proc(["git", *_tree_git_args(staging), "diff",
+                           "--numstat", "-z", "--no-renames", pre_sha,
+                           post_sha], cwd=str(staging))
+    sizes: dict[str, int] = {}
+    for row in num.stdout.split("\0"):
+        parts = row.split("\t", 2)
+        if len(parts) == 3 and parts[2]:
+            a, d = parts[0], parts[1]
+            sizes[parts[2]] = (int(a) + int(d) if a.isdigit()
+                               and d.isdigit() else 1 << 30)
+    diffs: dict[str, str] = {}
+    spent = 0
+    for path in sorted(sizes, key=lambda p: (sizes[p], p)):
+        if spent >= _CI_NARROWING_DIFF_MAX:
+            break
+        d = await _run_proc(["git", *_tree_git_args(staging),
+                             "--literal-pathspecs", "diff", "--no-ext-diff",
+                             "--no-color", "--no-renames", pre_sha, post_sha,
+                             "--", path], cwd=str(staging))
+        text = d.stdout[:_CI_NARROWING_DIFF_FILE_MAX]
+        diffs[path] = text
+        spent += len(text)
+    return sorted(sizes), diffs
+
+
+async def _ci_narrowing_paths(st: "State", caps: dict, rec: dict,
+                              vanished: dict[str, int], changed: list[str],
+                              diffs: dict[str, str], *, sid: str
+                              ) -> list[dict] | None:
+    """The `check_narrowing` worker's answer for check `rec` (DESIGN §8 *A
+    kept repair never narrows what a merge check examines*): the round's
+    changed paths whose change makes the check examine fewer files or apply
+    fewer or weaker rules, `[{path, how}]`, kept only when the round
+    changed the path (`changed`), each once. No tools: it reads the check's
+    command and directory, the `vanished` diagnostics and the round's
+    `diffs`. None when the worker failed."""
+    argv = rec.get("strict_argv") if not rec.get("gate") else None
+    argv = argv or _ci_gate_argv(rec)
+    shown = list(vanished)[:_CI_NARROWING_KEYS_SHOWN]
+    # Every diffed path first, so a path the worker reads a diff of is
+    # always listed.
+    listed = ([p for p in changed if p in diffs]
+              + [p for p in changed if p not in diffs]
+              )[:_CI_NARROWING_PATHS_SHOWN]
+    prompt = (
+        "The merge check's command: " + json.dumps([str(a) for a in argv])
+        + f"\nIt runs from: {rec.get('cwd') or '.'}"
+        + "\n\nDiagnostics it reported at the round's start, in files the "
+        "round did not change, that it no longer reports on the round's "
+        "commit (file, then text, paths relative to where it runs):\n"
+        + "\n".join(f"- {k.replace(chr(9), ': ')}" for k in shown)
+        + (f"\n- … and {len(vanished) - len(shown)} more"
+           if len(vanished) > len(shown) else "")
+        + "\n\nThe paths the round changed (relative to the repository "
+        "root):\n" + "\n".join(f"- {p}" for p in listed)
+        + (f"\n- … and {len(changed) - len(listed)} more"
+           if len(changed) > len(listed) else "")
+        + "\n\nThe round's diff of the smallest of them:\n"
+        + "\n".join(diffs[p] for p in changed if p in diffs)
+        + "\n\nReturn the JSON object per your schema.")
+    st.bump_workers(caps)
+    models = st.data.get("models") or {}
+    efforts = st.data.get("efforts") or {}
+    try:
+        res = await claude_p(
+            user_prompt=prompt,
+            system_prompt=_load_prompt("check_narrowing"),
+            schema_key="check_narrowing", cwd=_payload_only_cwd(st),
+            allowed_tools=PAYLOAD_ONLY_TOOLS, max_turns=4, autonomous=False,
+            caps=caps, st=st,
+            model=models.get("check_narrowing", MODEL_DEFAULT),
+            effort=efforts.get(
+                "check_narrowing",
+                EFFORT_DEFAULT_PER_WORKER.get("check_narrowing")),
+            sid=sid)
+    except (WorkerError, subprocess.TimeoutExpired) as e:
+        log(f"  ci parity: {sid} failed ({_brief_worker_exc(e)}); "
+            "no narrowing of the check is read")
+        return None
+    out: list[dict] = []
+    seen: set[str] = set()
+    own = set(changed)
+    for x in (res or {}).get("narrowing") or []:
+        path = os.path.normpath(str((x or {}).get("path") or "").strip())
+        if path in own and path not in seen:
+            seen.add(path)
+            out.append({"path": path, "how": str(x.get("how") or "")[:300]})
+    return out
+
+
+async def _ci_narrowed(st: "State", caps: dict, staging: Path,
+                       recs: list[dict], pre_sha: str, post_sha: str,
+                       raw: dict[str, dict], start: dict[str, dict],
+                       touched: list[str], *, label: str
+                       ) -> tuple[list[dict], dict[str, str], list[dict]]:
+    """DESIGN §8 *A kept repair never narrows what a merge check examines*
+    (#1485) over a round's measured commit: `(broke, unmeasured,
+    record)`. Per check of `recs` (in recorded order) with a whole commit
+    reading (`raw`, else `unmeasured[id]`) and keys that left an unchanged
+    file (`_ci_vanished_keys` against `start`, the start's raw results):
+    the `check_narrowing` worker names the changed paths that narrow it
+    (`_ci_narrowing_paths`); a commit of `post_sha` with only those paths
+    as at `pre_sha` (absent there: removed, `_commit_blobs`) is measured
+    in a `ci-narrow` tree with the checks recorded before it as its set-up,
+    not kept; every vanished key it reports again (`_ci_result_keys`, a
+    count above the commit's) makes the check broke `{id, kind, why:
+    "narrowed", argv, cwd, paths: [{path, how}], diagnostics, lines}`.
+    `record` is one `{id, vanished, paths?, probe?, returned?, error?}`
+    per check read. Nothing decided — no worker answer, no commit, no tree,
+    a probe reading not whole — breaks nothing and is said in `record`."""
+    broke: list[dict] = []
+    unmeasured: dict[str, str] = {}
+    record: list[dict] = []
+    changed: list[str] | None = None
+    diffs: dict[str, str] = {}
+    for i, r in enumerate(recs):
+        if not (r.get("gate") or r.get("ratchet") == "diagnostic"):
+            continue
+        end = raw.get(r["id"])
+        if not _ci_result_keys(start.get(r["id"])):
+            continue
+        if not _ci_result_whole(r, end):
+            unmeasured[r["id"]] = "the commit's reading is not whole"
+            continue
+        vanished = _ci_vanished_keys(r, start.get(r["id"]), end, touched)
+        if not vanished:
+            continue
+        row: dict = {"id": r["id"], "vanished": sorted(vanished)}
+        record.append(row)
+        if changed is None:
+            changed, diffs = await _ci_round_diff(staging, pre_sha,
+                                                  post_sha)
+        paths = await _ci_narrowing_paths(
+            st, caps, r, vanished, changed, diffs,
+            sid=f"check-narrowing-{label}-{r['id']}")
+        if paths is None:
+            row["error"] = "the check_narrowing worker failed"
+            continue
+        row["paths"] = paths
+        if not paths:
+            continue
+        forms = {p["path"]: await _off_loop(_git_blob_bytes, staging,
+                                            pre_sha, p["path"])
+                 for p in paths}
+        probe = await _off_loop(
+            _commit_blobs, st, staging, post_sha, forms,
+            "leerie: the check's configuration as the round found it")
+        if probe is None or probe == post_sha:
+            row["error"] = "no commit with those paths put back"
+            continue
+        row["probe"] = probe
+        lease = await _ci_worktree(st, "ci-narrow", probe)
+        if lease is None:
+            row["error"] = "no worktree of the probe commit"
+            continue
+        try:
+            set_up = recs[:i + 1]
+            await _ci_prepare(lease["path"], set_up, st, caps,
+                              f"{label}-narrow")
+            got = (await _ci_measure(st, caps, lease["path"], set_up,
+                                     label=f"{label}-narrow")).get(r["id"])
+        finally:
+            _release_measurement_tree(lease)
+        back = _ci_result_keys(got)
+        if not back and not _ci_result_whole(r, got):
+            row["error"] = "the probe commit's run gave no reading"
+            continue
+        now = _ci_result_keys(end)
+        returned = sorted(k for k in vanished if back.get(k, 0) > now.get(k, 0))
+        row["returned"] = returned
+        if not returned:
+            continue
+        names = ", ".join(f"`{p['path']}`" for p in paths)
+        broke.append({
+            "id": r["id"], "kind": r.get("kind"), "why": "narrowed",
+            "argv": _ci_gate_argv(r) if r.get("gate") else r.get(
+                "strict_argv"),
+            "cwd": r.get("cwd"), "paths": paths, "diagnostics": returned,
+            "lines": [f"{names} stops it reporting: "
+                      + k.replace("\t", ": ")
+                      for k in returned[:_CI_ERROR_LINES]]})
+    return broke, unmeasured, record
+
+
 async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                 pre_sha: str, post_sha: str, *,
-                                label: str) -> dict:
+                                label: str, narrowing: bool = True) -> dict:
     """The repository's merge checks a repair round turned red (DESIGN §8 *A
     kept repair keeps the repository's merge checks green*): every gating
     check and ratchet on the round's commit `post_sha`, read from the one
@@ -72722,9 +73009,14 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
     did not on the start (`_ci_coverage_fired`, against the base, as at the
     final pass). The start's ratchet values come from its kept measurement
     (`_ci_remembered`), else are measured. `broke[]` holds `{id, kind, why,
-    argv, cwd, rc?, located?, diagnostics?, thresholds?, lines[]}` — a
-    red gate's hand-off (`_ci_red_handoff` against the start, with `since`
-    the start and `changed` the files the round changed). What ran on the commit is
+    argv, cwd, rc?, located?, diagnostics?, thresholds?, paths?, lines[]}`
+    — a red gate's hand-off (`_ci_red_handoff` against the start, with
+    `since` the start and `changed` the files the round changed), or, with
+    `narrowing`, a check the round narrowed (`_ci_narrowed`, against every
+    check's kept start reading — the start's record, or the ratchets' start
+    reading; DESIGN §8 *A
+    kept repair never narrows what a merge check examines*), its record
+    `narrowing` and what it could not read `narrowing_unmeasured`. What ran on the commit is
     kept for the next round and the final pass; `read` names each check
     read and its writer. `{}` when no check gates or the round moved
     nothing."""
@@ -72861,13 +73153,39 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
                                           f"{f['final']}% (min {f['min']}%,"
                                           f" {f['base']}% at the base)"
                                           for f in fired[:_CI_ERROR_LINES]]})
+        if narrowing:
+            # Every check's kept start reading against its commit's (DESIGN
+            # §8 *A kept repair never narrows what a merge check examines*):
+            # the start's record, else the ratchets' start reading above. No
+            # start is measured for it: a start with no kept reading gives
+            # no verdict.
+            pre_tree = await _ci_tree(st, pre_sha)
+            start: dict[str, dict] = {}
+            for r in recs:
+                if not (r.get("gate") or r.get("ratchet") == "diagnostic"):
+                    continue
+                got = (_ci_remembered(st, pre_tree, [r]) or {}).get(r["id"])
+                got = got or (ref or {}).get(r["id"])
+                if got is None:
+                    out.setdefault("narrowing_unmeasured", {})[r["id"]] = (
+                        "no kept reading of the round's start")
+                else:
+                    start[r["id"]] = got
+            nb, nu, nrec = await _ci_narrowed(
+                st, caps, staging, recs, pre_sha, post_sha, raw, start,
+                round_touched, label=label)
+            out["broke"] += nb
+            if nu:
+                out.setdefault("narrowing_unmeasured", {}).update(nu)
+            if nrec:
+                out["narrowing"] = nrec
     finally:
         if lease is not None:
             _release_measurement_tree(lease)
     st.save()
     if out["broke"]:
-        log(f"  {label}: {len(out['broke'])} merge check(s) the round turned "
-            "red: " + "; ".join(
+        log(f"  {label}: {len(out['broke'])} merge check(s) the round "
+            "broke: " + "; ".join(
                 f"{b['id']} ({b['why']}"
                 + (f": {b['lines'][0]}" if b.get("lines") else "") + ")"
                 for b in out["broke"]))
@@ -72876,6 +73194,15 @@ async def _ci_round_regressions(st: "State", caps: dict, staging: Path,
             + (f" ({len(out['pre_existing'])} red on its start too)"
                if out["pre_existing"] else ""))
     return out
+
+
+def _ci_broke_split(broke: list[dict]) -> tuple[list[dict], list[dict]]:
+    """`(red, narrowed)`: the checks a round broke by turning them red (or
+    a ratchet past its start) and those it narrowed (`why: "narrowed"`,
+    DESIGN §8 *A kept repair never narrows what a merge check examines*),
+    each in order."""
+    return ([b for b in broke if b.get("why") != "narrowed"],
+            [b for b in broke if b.get("why") == "narrowed"])
 
 
 def _ci_broke_text(broke: list[dict]) -> str:
@@ -72908,13 +73235,48 @@ MERGE_CHECK_REASK_NOTE = (
     "schema.")
 
 
+# DESIGN §8 *A kept repair never narrows what a merge check examines*
+# (#1485): the note a round's worker is re-asked with for a check its commit
+# narrowed — the paths that narrow it and the diagnostics putting them back
+# reports again — after the red checks' note when there are both.
+MERGE_CHECK_NARROWED_NOTE = (
+    "Your commit narrowed what the repository's merge check(s) below "
+    "examine: it changed their configuration so that they stop reporting "
+    "diagnostics on files your round did not change. Leerie put each path "
+    "named back as it was at the commit this round started from ({base}) "
+    "and ran the check: it reports those diagnostics again. A check that no "
+    "longer looks is not fixed, so leerie rolls the whole round back when "
+    "its final commit still narrows any of them.\n{checks}\n"
+    "Put each path named back exactly as it was at {base}, for example "
+    "with `git checkout {base} -- <path>`, and fix what the check reports "
+    "in the code instead; when no change your round may make can fix it, "
+    "leave the check red. Keep the rest of your change, commit, then return "
+    "the JSON object per your schema.")
+
+
 def _merge_check_reask_note(mc: dict) -> str:
     """`MERGE_CHECK_REASK_NOTE` for `_ci_round_regressions`' result `mc`:
-    one row per check it `broke` — id, why, command (`shlex.join` of its
-    argv) and directory — then its hand-off (`_ci_red_rows`), each row
-    indented."""
+    one row per check it `broke` red — id, why, command (`shlex.join` of
+    its argv) and directory — then its hand-off (`_ci_red_rows`), each row
+    indented; then, for each check it narrowed, `MERGE_CHECK_NARROWED_NOTE`
+    with one row per check and one per path and how it narrows it, and the
+    diagnostics it reports again; only that note when nothing turned
+    red."""
+    red, narrowed = _ci_broke_split(mc.get("broke") or [])
+    base = str(mc.get("pre_sha") or "")[:12]
+    nrows: list[str] = []
+    for b in narrowed:
+        nrows.append(f"  - `{b.get('id')}`")
+        nrows += [f"      `{p.get('path')}`: {p.get('how')}"
+                  for p in b.get("paths") or []]
+        nrows += [f"      reports again: {str(k).replace(chr(9), ': ')}"
+                  for k in (b.get("diagnostics") or [])[:_CI_ERROR_LINES]]
+    narrowed_note = (MERGE_CHECK_NARROWED_NOTE.format(
+        base=base, checks="\n".join(nrows)) if narrowed else "")
+    if not red:
+        return narrowed_note
     rows: list[str] = []
-    for b in mc.get("broke") or []:
+    for b in red:
         argv = b.get("argv")
         cmd = (shlex.join(str(a) for a in argv)
                if isinstance(argv, list) and argv else "")
@@ -72923,7 +73285,8 @@ def _merge_check_reask_note(mc: dict) -> str:
                        if cmd else ""))
         rows += [f"      {ln}" for ln in _ci_red_rows(b)]
     return MERGE_CHECK_REASK_NOTE.format(
-        base=str(mc.get("pre_sha") or "")[:12], checks="\n".join(rows))
+        base=base, checks="\n".join(rows)) + (
+            "\n\n" + narrowed_note if narrowed_note else "")
 
 
 async def _merge_check_gate(st: "State", caps: dict, tree: Path,
@@ -88928,7 +89291,7 @@ ROLLBACK_CAUSES = frozenset({
     "interrupted", "unclean_tree", "protected_path", "clobbered_work",
     "worker_failed", "no_progress", "unfinished", "broke_heldout_case",
     "broke_existing_test", "regressed_met_item", "regressed_unmet_item",
-    "red_merge_check",
+    "red_merge_check", "narrowed_merge_check",
     "unchecked_met_item", "evidence_leak", "test_gate_void",
     "heldout_unmeasurable", "unchecked_existing_test"})
 
@@ -105933,9 +106296,16 @@ def _ratchet_rollback_why(rat: dict) -> tuple[str, str] | None:
     """The rollback a ratchet verdict gives — its typed cause
     (`ROLLBACK_CAUSES`) and its words — or None: the one builder of both."""
     if rat.get("merge_checks_broke"):
+        red, narrowed = _ci_broke_split(rat["merge_checks_broke"])
+        if not red:
+            return ("narrowed_merge_check",
+                    "narrowed what the repository's merge check(s) examine: "
+                    + _ci_broke_text(narrowed))
         return ("red_merge_check",
                 "turned the repository's merge check(s) red: "
-                + _ci_broke_text(rat["merge_checks_broke"]))
+                + _ci_broke_text(red)
+                + ("; and narrowed what merge check(s) examine: "
+                   + _ci_broke_text(narrowed) if narrowed else ""))
     if rat.get("regressed"):
         flipped = [w for w in rat.get("watch") or []
                    if isinstance(w, dict) and w.get("flip")]
@@ -107335,19 +107705,23 @@ def _comment_gap_join(toks: list[bytes], gaps: list[bytes]) -> bytes:
 
 
 def _commit_blobs(st: "State", staging: Path, parent: str,
-                  files: dict[str, bytes], message: str, *,
+                  files: dict[str, bytes | None], message: str, *,
                   mode_from: str | None = None) -> str | None:
     """A commit over `parent` in staging's repository whose tree is
     `parent`'s with each `files` path's content replaced by its bytes (its
     mode kept), or added with its mode at `mode_from` when `parent` lacks
-    it, on no branch, brought into the run repository
+    it, or removed when its bytes are None, on no branch, brought into the
+    run repository
     (`_bring_commit`); made through a throwaway index in the run directory,
     staging's own index and files untouched. `parent` itself when `files`
     is empty; None when any git step fails."""
     if not files:
         return parent
     tga = _tree_git_args(staging)
-    idx = Path(st.run_dir) / ".comment-restore-index"
+    # Its own index each call: rounds of different subtasks or repositories
+    # may make one at once (DESIGN §8 *A kept repair never narrows what a
+    # merge check examines* makes one per round that narrows a check).
+    idx = Path(st.run_dir) / f".commit-blobs-{uuid.uuid4().hex}.index"
     env = {**os.environ, **_SYNTHETIC_GIT_ENV, "GIT_INDEX_FILE": str(idx)}
 
     def run(*args: str, data: bytes | None = None,
@@ -107358,6 +107732,10 @@ def _commit_blobs(st: "State", staging: Path, parent: str,
     try:
         info = []
         for f, data in sorted(files.items()):
+            if data is None:
+                info.append(b"0 " + b"0" * 40 + b"\t" + os.fsencode(f)
+                            + b"\0")
+                continue
             mode = next((m for m in (
                 run("--literal-pathspecs", "ls-tree", "-z", rev, "--",
                     f).stdout.split(b" ", 1)[0].decode()
@@ -107503,8 +107881,12 @@ async def _comment_only_restore(st: "State", caps: dict, staging: Path,
         if sha is None:
             return None
         n += 1
+        # Whether a comment is needed; the commit this leaves is read by
+        # the ratchet, narrowing and all (DESIGN §8 *A kept repair never
+        # narrows what a merge check examines*).
         got = await _ci_round_regressions(st, caps, staging, start, sha,
-                                          label=f"{label}-restore{n}")
+                                          label=f"{label}-restore{n}",
+                                          narrowing=False)
         return sorted(b["id"] for b in got.get("broke") or [])
 
     async def broke_on_base(u: tuple, chosen: frozenset) -> list[str] | None:
@@ -107517,7 +107899,8 @@ async def _comment_only_restore(st: "State", caps: dict, staging: Path,
             return None
         n += 1
         got = await _ci_round_regressions(st, caps, staging, was, now,
-                                          label=f"{label}-base{n}")
+                                          label=f"{label}-base{n}",
+                                          narrowing=False)
         return sorted(b["id"] for b in got.get("broke") or [])
 
     def unmade(why: str) -> tuple[str, dict[str, bool | None], dict]:
@@ -114343,6 +114726,22 @@ def _redrive_merge_check_note(b: dict) -> dict:
     cmd = (shlex.join(str(a) for a in argv) if isinstance(argv, list)
            else "")
     lines = _ci_red_rows(b)
+    if b.get("why") == "narrowed":
+        # DESIGN §8 *A kept repair never narrows what a merge check
+        # examines*: the paths that narrowed it, never a red run.
+        return {"kind": "control_regression", "key": f"ci-{b.get('id')}",
+                "test": f"merge check `{b.get('id')}`"
+                        + (f" ({cmd})" if cmd else ""),
+                "detail": (
+                    "an earlier re-drive attempt changed this merge check's "
+                    "configuration so that it stopped reporting diagnostics "
+                    "on files the attempt did not change, and was reverted. "
+                    "Never narrow what it examines (its files or its "
+                    "rules); fix what it reports in the code. What that "
+                    "attempt changed:\n"
+                    + "\n".join(f"`{p.get('path')}`: {p.get('how')}"
+                                for p in b.get("paths") or [])
+                    + ("\n" + "\n".join(lines) if lines else ""))}
     return {"kind": "control_regression", "key": f"ci-{b.get('id')}",
             "test": f"merge check `{b.get('id')}`"
                     + (f" ({cmd})" if cmd else ""),
@@ -114470,11 +114869,16 @@ def _redrive_rollback_why(ge: dict) -> list[tuple[str, str]]:
                     "the watched confirmed probe of item(s) "
                     f"{ge['watch_unchecked']} could not be checked on it"
                     + (f" (the ratchet raised: {err})" if err else "")))
-    broke = (ge.get("ratchet") or {}).get("merge_checks_broke") or []
-    if broke:
+    red, narrowed = _ci_broke_split(
+        (ge.get("ratchet") or {}).get("merge_checks_broke") or [])
+    if red:
         why.append(("red_merge_check",
                     "it turned the repository's merge check(s) red: "
-                    + _ci_broke_text(broke)))
+                    + _ci_broke_text(red)))
+    if narrowed:
+        why.append(("narrowed_merge_check",
+                    "it narrowed what the repository's merge check(s) "
+                    "examine: " + _ci_broke_text(narrowed)))
     # What a hand-back's commit gave back of the commit it was given (DESIGN
     # §8 *A hand-back keeps what the round fixed*; #1336): a probe is its
     # unmet item regressed, a set case a held-out case broken.
