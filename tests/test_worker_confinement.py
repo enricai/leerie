@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import REPO_ROOT
+from tests.conftest import REPO_ROOT, reading_the_test_world
 from tests.conftest import run_git_out  # noqa: E402
 from tests.source_calls import call_at
 
@@ -376,13 +376,11 @@ def test_no_confined_process_reads_the_hosts_build_slots(
         # which no worker grant names (DESIGN §6 *`/tmp` is not a
         # worker's*): grant it the way conftest's
         # `_test_tmp_readable_by_measurements` does for the measurement
-        # case, through `_apart`, which must still leave the host directory
-        # out. Without this the worker case read nothing beside it, and
-        # passed only with TMPDIR beneath $HOME.
-        g = _grants(leerie, run)
-        g = g._replace(ro=g.ro + tuple(
-            p for p in leerie._apart([str(tmp_path)], run["state_root"])
-            if p not in g.rw + g.ro))
+        # case (`reading_the_test_world`), through `_apart`, which must
+        # still leave the host directory out. Without this the worker case
+        # read nothing beside it, and passed only with TMPDIR beneath $HOME.
+        g = reading_the_test_world(leerie, _grants(leerie, run), tmp_path,
+                                   run["state_root"])
     else:
         g = leerie._measurement_grants(
             _St(run["user"], run["run_dir"]),
