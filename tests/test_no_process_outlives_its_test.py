@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -304,8 +305,17 @@ def test_without_the_fixture_the_fifo_reader_stays(tmp_path):
 # of their own, carried on for 3.5 days. The inner test here starts that
 # same tree -- the real launcher on the stub shim that never answers, as
 # `test_launcher_waits_on_run_end.py::test_a_run_that_has_not_ended_is_waited_on`
-# does -- in a fixture, publishes its marker and how many processes carry it,
-# and then waits on the launcher for good. Its function alone is timed
+# does -- in a fixture, publishes its marker, the processes that carry it, and
+# its anchors, and then waits on the launcher for good.
+#
+# The anchors are the processes the fixture holds by handle that cannot end
+# on their own: the launcher (waiting on a run end that never comes) and the
+# shim (`STUB_SHIM_HANG=1`, the init's parent). A survivor check names them;
+# it never counts survivors against the processes there at publish time,
+# which include ones that end by themselves -- the launcher's poll `sleep`s
+# come and go, and a count of 12 at publish left 11 on CI (#1474). The
+# fixture adds one such process of its own, so every run has one that ends
+# between the publish and the scan. Its function alone is timed
 # (`timeout_func_only`), so the tree is up before any timeout fires, however
 # slow the host.
 
@@ -315,14 +325,23 @@ from tests.conftest import _no_process_outlives_its_test  # noqa: F401
 """
 
 INNER_LAUNCH_TEST = """\
+import json
 import os
+import subprocess
 
 import pytest
 
 from tests.handshake import publish
+from tests.model_time import until
 from tests.process_marker import TEST_PROCESS_ENV, processes_marked
 from tests.test_launcher_waits_on_run_end import (_init_pid, _shim_env,
                                                   _start, _world)
+
+
+def _ppid(pid):
+    with open(f"/proc/{{pid}}/stat") as f:
+        st = f.read()
+    return int(st[st.rindex(")") + 2:].split()[1])
 
 
 @pytest.fixture
@@ -330,9 +349,15 @@ def launched(tmp_path):
     w, run_dir = _world(tmp_path)
     p, _log = _start(w, _shim_env(run_dir, STUB_RUN_SECONDS="300",
                                   STUB_SHIM_HANG="1"))
-    _init_pid(w)
+    init = _init_pid(w)
     marker = os.environ[TEST_PROCESS_ENV]
-    publish({ready!r}, f"{{marker}} {{len(processes_marked(marker))}}")
+    # A process of the test's that ends on its own, as the launcher's poll
+    # sleeps do, seen by the scan before the tree is published.
+    transient = subprocess.Popen(["/usr/bin/sleep", "1"])
+    until(lambda: transient.pid in processes_marked(marker))
+    publish({ready!r}, json.dumps({{
+        "marker": marker, "ready": processes_marked(marker),
+        "anchors": [p.pid, _ppid(init)], "transient": transient.pid}}))
     return p
 
 
@@ -341,13 +366,14 @@ def test_waits_on_the_launcher(launched):
 """
 
 
-def _inner_launch(tmp_path: Path, *, watchdog: bool,
-                  end: str) -> tuple[str, int, list[int]]:
+def _inner_launch(tmp_path: Path, *, watchdog: bool, end: str) -> dict:
     """Run the inner launch test in a pytest of its own and end it by `end`:
     pytest-timeout's `thread` or `signal` method, or a SIGKILL from here
-    once the tree is up. Returns the inner test's marker, how many processes
-    carried it when the tree was up, and which still do once that pytest is
-    gone (the HANG_SEC a dying tree is given to go)."""
+    once the tree is up. Returns what the inner test published -- its
+    `marker`, the processes carrying it when the tree was up (`ready`), its
+    `anchors` and its `transient` process -- and, as `left`, which processes
+    still carry the marker once that pytest is gone (the HANG_SEC a dying
+    tree is given to go)."""
     d = tmp_path / f"{end}-{'watched' if watchdog else 'unwatched'}"
     d.mkdir()
     ready = d / "ready"
@@ -368,16 +394,16 @@ def _inner_launch(tmp_path: Path, *, watchdog: bool,
                  "-o", "timeout_func_only=true"]
     p = subprocess.Popen([*argv, str(d / "test_inner.py")], cwd=d, env=env,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    marker, count = published(ready).split()
+    tree = json.loads(published(ready))
     if end == "kill":
         p.kill()
     out = p.communicate(timeout=HANG_SEC * 2)[0].decode(errors="replace")
     if end != "kill":
         assert "Timeout" in out, out
     end_by = time.monotonic() + HANG_SEC
-    while processes_marked(marker) and time.monotonic() < end_by:
+    while processes_marked(tree["marker"]) and time.monotonic() < end_by:
         time.sleep(0.1)
-    return marker, int(count), processes_marked(marker)
+    return {**tree, "left": processes_marked(tree["marker"])}
 
 
 ENDS_WITHOUT_TEARDOWN = ["thread", "kill"]
@@ -398,12 +424,13 @@ def test_a_pytest_that_ends_however_leaves_no_launch_process(tmp_path, end):
     ran the test's teardown (`signal`) or ended without it (`thread`:
     `os._exit`; `kill`: SIGKILL). Falsified for `thread` and `kill`: the
     watchdog's start dropped from `_no_process_outlives_its_session`."""
-    marker, count, left = _inner_launch(tmp_path, watchdog=True, end=end)
+    tree = _inner_launch(tmp_path, watchdog=True, end=end)
     # Substance: the tree was there to leave -- the launcher, its relay and
     # lock holder, the stub client and the shim and its init all carried the
-    # inner test's marker.
-    assert count >= 6, count
-    assert left == [], left
+    # inner test's marker, the anchors among them.
+    ready = set(tree["ready"]) - {tree["transient"]}
+    assert set(tree["anchors"]) <= ready and len(ready) >= 6, tree
+    assert tree["left"] == [], tree
 
 
 @NEEDS_JQ
@@ -413,12 +440,22 @@ def test_a_pytest_that_ends_however_leaves_no_launch_process(tmp_path, end):
 def test_without_the_watchdog_a_pytest_ended_so_leaves_the_tree(tmp_path,
                                                                  end):
     """Anti-vacuity: the same ends, without the session's watchdog, leave
-    the launch tree running (killed here, through the marker it carries)."""
-    marker, count, left = _inner_launch(tmp_path, watchdog=False, end=end)
+    the launch tree running (killed here, through the marker it carries).
+    Its anchors -- the processes that cannot end on their own -- are what
+    must be left, named, not a count of every process there at publish
+    time: the transient one is gone by then, and so is any poll `sleep` of
+    the launcher's (#1474). A tree gone here, with no watchdog, went for
+    some other reason: no anchor is left, and this fails."""
+    tree = _inner_launch(tmp_path, watchdog=False, end=end)
     try:
-        assert count >= 6 and len(left) == count, (count, left)
+        assert set(tree["anchors"]) <= set(tree["ready"]), tree
+        assert set(tree["anchors"]) <= set(tree["left"]), tree
+        # The case that made the count flaky ran: a process of the test's
+        # that ended on its own between the publish and the scan.
+        assert tree["transient"] in tree["ready"], tree
+        assert tree["transient"] not in tree["left"], tree
     finally:
-        kill_marked(marker)
+        kill_marked(tree["marker"])
 
 
 def test_a_marker_finds_what_lies_beneath_it_and_nothing_beside_it(tmp_path):

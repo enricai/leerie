@@ -12800,8 +12800,23 @@ bound, both measured on the first full local run under `--timeout=600`:
   marker once its pytest is gone. The test file's inner pytest starts the
   real `test_launcher_waits_on_run_end` tree and ends three ways:
   pytest-timeout's `thread` method (`os._exit`, no teardown) and a SIGKILL
-  each left 12 marked processes before the watchdog and none with it; the
-  `signal` method, whose teardown runs, leaves none either way.
+  each left the tree (about a dozen marked processes) before the watchdog
+  and none with it; the `signal` method, whose teardown runs, leaves none
+  either way.
+
+  A survivor check names the processes it expects left; it never counts
+  them against the processes there when the tree was up (#1474). Some of
+  those end on their own -- the launcher's poll `sleep`s come and go, so
+  the set at the scan differs from the set at the publish by one ended and
+  one new -- and `len(left) == count` went red on CI as 12 then 11 while
+  the tree was plainly left. The inner fixture publishes its anchors, the
+  processes it holds by handle that cannot end by themselves (the launcher,
+  waiting on a run end that never comes, and the hung shim), and the
+  anti-vacuity case asserts those are left: an empty `left` reached any way
+  but the watchdog's leaves no anchor and fails it. The fixture also starts
+  a process of its own that ends between the publish and the scan, so the
+  case that made the count flaky runs every time; with the count back, both
+  ends fail on every run.
 
   Inheritance alone left a blind spot (issue 20, 2026-11-10): a `Popen`
   given its own `env` starts a child without the marker. Over a hundred test
