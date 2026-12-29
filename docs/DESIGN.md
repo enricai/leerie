@@ -30132,7 +30132,9 @@ classified before a fixing round is spent on it*, below):
   set broken, enough to buy one rewrite, whose harm was then measured:
   on the 6 fairly-failing sets M1/M2 trigger, every rewrite was valid at
   the own start and still failed the run's tree (Q6/R6, first sample) —
-  the real gap stayed caught.
+  the real gap stayed caught. That last property is not left to the
+  sample: code holds every rewrite to it (*A rewrite never loses a
+  confirmed gap*, below).
 - **The c+ set audit**: a judgment worker, `set_auditor`, reads the set
   staged in a checkout of the integrated tree, the report, the
   audited contract and every failing case with its runner failure message,
@@ -30277,6 +30279,51 @@ rewrite, it does not count as unfinished work in the run outcome (§6 *The
 run outcome is decided once*), and it is kept out of the next run's
 residual (below). Only the audit types a set broken; M1/M2 and the
 surrogate are triggers only.
+
+**A rewrite never loses a confirmed gap.** A trigger says a set may be
+wrong; it never says the failure the set catches is not real. A failing
+case of the set on the audited commit is a **confirmed gap** when the
+audit took a sample and counted no finding for it, and no mechanical
+fact says otherwise — the one such fact is the surrogate witness's: a
+case that also fails on an independent fix
+(`failing_on_an_independent_fix`; every case of a file it lists, when
+only files are known) is evidence the case is the set's, which is what
+the witness is for. M1 and M2 are facts about a file's identifiers, not
+about any case's failure, so they contradict no verdict. When the
+original set has a confirmed gap, its rewrite replaces it only if,
+judged on that same commit, (1) it is measured and fails — a rewrite
+unmeasured there has not shown it still catches the gap; (2) at least
+one of its failing cases is itself a confirmed gap by its own audit; and
+(3) it **reaches** every production module the original's confirmed gaps
+exercise. What a confirmed case exercises is the import statements its
+own reachable code reads — a statement binding a name that code names,
+read in any language as a probe's case is (*A probe's case is read in
+any language*) — not every module its file imports for its other cases;
+what a rewrite reaches is every module its confirmed-gap files import,
+through the set's own support files, closed over the repository's import
+graphs at that commit — the graphs every coupling rule reads. So a
+module a rewrite reaches through the public module that imports it is
+reached, which is the very rewrite M2 asks for, and a case no parser
+reads or a file no graph reads adds nothing to what is required.
+Otherwise the original set is restored — its files, scope, operator
+acceptance, task-required controls and audit — with its verdict on that
+commit; the rejected rewrite is recorded beside it, and the round stays
+spent. A set whose failing cases the audit counted has no confirmed gap
+and is rewritten exactly as before, whether or not the rewrite then
+passes: a trigger the audit agrees with is the case a rewrite exists
+for. Reach is read at the level of modules, not cases: a rewrite
+importing the same modules with fewer cases is held to (1) and (2)
+alone. A wrongly confirmed gap with nothing against it costs a kept
+failing set — an unconverged run at worst, never a false done. Measured
+(leerie 0.113.445, a TypeScript repository): before any repair round,
+all three samples typed every failing case of two sets — reading stored
+captures back, then writing the manifest and running the end-of-run
+audit — an implementation gap; M2 fired on functions an entry-point
+module exports and only it uses, and both were rewritten. One rewrite
+tested only the recording path and passed the tree that still had the
+gap; the other still failed but no longer imported the entry-point
+module, dropping every manifest and audit case. After the rewrites no
+held-out set exercised the stage the task required.
 
 **A failing case is classified before a fixing round is spent on it.**
 *Designed 2026-12-10 (#1079; found by a finished run's telemetry audit).*
