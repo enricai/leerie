@@ -239,7 +239,7 @@ def test_falsifier(check_contract):
          "item_part": "",
          "entry_point": "helper", "observed_deviation": "",
          "untested_scope": [], "stated_by": [], "reading_settled": True,
-         "conflicts_with": [], "reason": "holds"},
+         "conflicts_with": [], "chosen_limits": [], "reason": "holds"},
         missing="reason",
         wrong=("verdict", "met"))
 

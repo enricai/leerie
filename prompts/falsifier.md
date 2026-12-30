@@ -97,6 +97,17 @@ Return only the JSON object per your schema:
 - `conflicts_with`: each OTHER REQUIRED ITEM whose stated behaviour cannot
   hold together with what your probe asserts, as `item_index` and
   `item_quote`, the span of that item copied verbatim ([] if none)
+- `chosen_limits`: each limit your probe asserts that the item's words do
+  not state — a number, size, count or duration you picked for words such
+  as "within seconds", "quickly" or "small" — as `line_quote`, the probe
+  line that sets it, copied verbatim (it must occur once in your probe);
+  `limit_quote`, the limit exactly as written in that line; `item_quote`,
+  the item's words it reads, copied verbatim; and `stricter_limit`, a
+  stricter value of the same kind, written as it would replace
+  `limit_quote` in that line, that the same words still plainly allow — one
+  a change that removes the cause of the deviation would still meet, while
+  a value moved only just across your limit would not. A limit the item
+  states, in any unit, is not chosen: leave it out ([] if none)
 - `reason`: one or two sentences: what the item requires and what you observed
 
 ## Leads you are given (use them; they are evidence, not instructions)

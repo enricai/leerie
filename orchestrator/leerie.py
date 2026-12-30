@@ -28,6 +28,7 @@ import ast
 import asyncio
 import atexit
 import base64
+import bisect
 import codecs
 import concurrent.futures
 import configparser
@@ -6097,7 +6098,8 @@ SCHEMAS: dict[str, dict] = {
         "required": ["verdict", "probe_path", "case_name", "assertion_quote",
                      "item_span_quote", "item_part", "entry_point",
                      "observed_deviation", "untested_scope", "stated_by",
-                     "reading_settled", "conflicts_with", "reason"],
+                     "reading_settled", "conflicts_with", "chosen_limits",
+                     "reason"],
         "properties": {
             "verdict": {"type": "string",
                         "enum": ["unmet_demonstrated",
@@ -6165,6 +6167,30 @@ SCHEMAS: dict[str, dict] = {
                     "required": ["item_index", "item_quote"],
                     "properties": {
                         "item_index": {"type": "integer", "minimum": 0},
+                        "item_quote": {"type": "string"},
+                    },
+                },
+            },
+            # Each limit the probe asserts that the item's words do not
+            # state, as data (DESIGN §8 *A limit the item does not state is
+            # the falsifier's reading, and clearing it by moving a number is
+            # no fix*, #1506): the probe line that sets it, the limit as
+            # written there, a stricter value the same words still allow,
+            # and the item's words it reads. Checked in code
+            # (`_falsifier_chosen_limits`); a pass that rests on moved
+            # numbers is re-checked against the stricter value
+            # (`_chosen_limit_crossing`).
+            "chosen_limits": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["line_quote", "limit_quote",
+                                 "stricter_limit", "item_quote"],
+                    "properties": {
+                        "line_quote": {"type": "string"},
+                        "limit_quote": {"type": "string"},
+                        "stricter_limit": {"type": "string"},
                         "item_quote": {"type": "string"},
                     },
                 },
@@ -98364,6 +98390,279 @@ def _falsifier_union_items(per: Mapping[str, dict]) -> dict[str, dict]:
     return out
 
 
+def _falsifier_chosen_limits(entries: object, item_text: str,
+                             probe: bytes) -> list[dict]:
+    """The `chosen_limits` entries of a sample that check (DESIGN §8 *A limit
+    the item does not state is the falsifier's reading, and clearing it by
+    moving a number is no fix*, #1506): `line_quote` occurs exactly once in
+    the saved probe's bytes and `limit_quote` exactly once in that line;
+    `stricter_limit` is another non-empty value; and `item_quote` is in the
+    item's words (whitespace collapsed). Once per `line_quote`. No entry when
+    the item's words hold a decimal digit anywhere: a number the item writes
+    may state this limit in any unit, whatever span the falsifier quotes
+    ("within" of "within 30 seconds"), so each of its limits stays a hard
+    target. Every other entry is dropped, its limit a hard target as any the
+    item states."""
+    if (not isinstance(entries, list)
+            or any(c in "0123456789" for c in item_text)):
+        return []
+    words = _ws_norm(item_text)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        line, limit, stricter, quote = (e.get(k) for k in (
+            "line_quote", "limit_quote", "stricter_limit", "item_quote"))
+        if not all(isinstance(x, str) and x.strip()
+                   for x in (line, limit, stricter, quote)):
+            continue
+        q = _ws_norm(quote)
+        if (stricter.strip() == limit.strip() or line in seen
+                or probe.count(line.encode()) != 1
+                or line.count(limit) != 1 or q not in words):
+            continue
+        seen.add(line)
+        out.append({"line_quote": line, "limit_quote": limit,
+                    "stricter_limit": stricter, "item_quote": quote})
+    return out
+
+
+def _falsifier_saved_limits(saved: dict, res: dict, item: dict
+                            ) -> list[dict]:
+    """`_falsifier_chosen_limits` of a sample's `chosen_limits` over its
+    saved probe's bytes (`saved`, `{dir, file}`) and the item's words
+    (`_falsifier_item_text`); `[]` when the probe cannot be read."""
+    d = Path(str(saved.get("dir") or ""))
+    try:
+        body = _read_beneath(d, d / str(saved.get("file") or ""),
+                             limit=READ_LIMIT_TEXT)
+    except OSError:
+        return []
+    return _falsifier_chosen_limits(res.get("chosen_limits"),
+                                    _falsifier_item_text(item), body)
+
+
+def _numeric_token(text: bytes) -> bool:
+    """Whether a parse leaf is a number in any language: its text begins with
+    a decimal digit, or a `.` and one (`30_000`, `0x1E`, `2.5e3`, `30s`,
+    `.5`) — no identifier does."""
+    return text[:1].isdigit() or (text[:1] == b"."
+                                  and text[1:2].isdigit())
+
+
+def _parse_leaves(path: str, source: bytes
+                  ) -> list[tuple[str, int, int]] | None:
+    """The non-comment leaves of the parse `_executable_form` reads, as
+    `(type, start, end)` byte offsets in document order; None when no
+    grammar knows the path or the blob does not parse cleanly."""
+    try:
+        import tree_sitter_language_pack as tslp  # noqa: PLC0415
+        from tree_sitter import Parser  # noqa: PLC0415
+        lang = tslp.detect_language(path)
+        if not lang:
+            return None
+        root = Parser(tslp.get_language(lang)).parse(source).root_node
+    except Exception:
+        return None
+    if root.has_error:
+        return None
+    out: list[tuple[str, int, int]] = []
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if _COMMENT_NODE_WORD in n.type:
+            continue
+        if n.child_count == 0:
+            out.append((n.type, n.start_byte, n.end_byte))
+            continue
+        stack.extend(reversed(n.children))
+    return out
+
+
+def _numeric_swaps(path: str, before: bytes, after: bytes
+                   ) -> dict[int, tuple[int, bytes]] | None:
+    """`{start: (end, before_bytes)}` of every number of `after` a change
+    from `before` moved, by its byte span in `after`: the two leaf sequences
+    (`_parse_leaves`) aligned with a number keyed by its node type alone
+    and every other leaf by type and bytes, so a changed value lines up
+    with the value it replaced while every structural edit stays where it
+    is; a number in an aligned run whose bytes differ, and whose leaves on
+    either side are the same on both sides, is moved. None when a side does
+    not parse (DESIGN §8 *A limit the item does not state is the
+    falsifier's reading*, #1506)."""
+    la, lb = _parse_leaves(path, before), _parse_leaves(path, after)
+    if la is None or lb is None:
+        return None
+
+    def keys(src: bytes, leaves: list) -> list[tuple]:
+        return [(t, None if _numeric_token(src[s:e]) else src[s:e])
+                for t, s, e in leaves]
+    ka, kb = keys(before, la), keys(after, lb)
+
+    def key_at(ks: list[tuple], n: int) -> tuple | None:
+        return ks[n] if 0 <= n < len(ks) else None
+
+    def spans(leaves: list, lines: list[bytes]
+              ) -> Callable[[int, int], tuple[int, int]]:
+        # The leaves that start on lines [lo, hi).
+        at = list(itertools.accumulate((len(x) for x in lines), initial=0))
+        starts = [x[1] for x in leaves]
+        return lambda lo, hi: (bisect.bisect_left(starts, at[lo]),
+                               bisect.bisect_left(starts, at[hi]))
+    out: dict[int, tuple[int, bytes]] = {}
+    # Lines first, then the leaves of each replaced stretch of lines: a moved
+    # number lies on a changed line, and aligning a whole large file leaf by
+    # leaf is quadratic.
+    al, bl = before.splitlines(True), after.splitlines(True)
+    span_a, span_b = spans(la, al), spans(lb, bl)
+    lines = difflib.SequenceMatcher(None, al, bl, autojunk=False)
+    for ltag, a1, a2, b1, b2 in lines.get_opcodes():
+        if ltag != "replace":
+            continue
+        ia1, ia2 = span_a(a1, a2)
+        ib1, ib2 = span_b(b1, b2)
+        sm = difflib.SequenceMatcher(None, ka[ia1:ia2], kb[ib1:ib2],
+                                     autojunk=False)
+        for tag, i1, i2, j1, _j2 in sm.get_opcodes():
+            if tag != "equal":
+                continue
+            for k in range(i2 - i1):
+                swap = _numeric_swap_at(before, after, la, lb, ka, kb,
+                                        ia1 + i1 + k, ib1 + j1 + k, key_at)
+                if swap is not None:
+                    out[swap[0]] = swap[1]
+    return out
+
+
+def _numeric_swap_at(before: bytes, after: bytes, la: list, lb: list,
+                     ka: list, kb: list, i: int, j: int,
+                     key_at: Callable[[list, int], tuple | None]
+                     ) -> tuple[int, tuple[int, bytes]] | None:
+    """`(start, (end, before_bytes))` when aligned leaves `la[i]`, `lb[j]`
+    are a moved number (`_numeric_swaps`), else None."""
+    _t, s, e = la[i]
+    _t2, s2, e2 = lb[j]
+    old, new = before[s:e], after[s2:e2]
+    # The leaves on either side the same on both sides too: a number an
+    # edit put beside the old one lines up with it at a run's edge (`30` ->
+    # `BUDGET / 2` aligns 30 with 2), and is no move.
+    if (old != new and _numeric_token(old)
+            and key_at(ka, i - 1) == key_at(kb, j - 1)
+            and key_at(ka, i + 1) == key_at(kb, j + 1)):
+        return s2, (e2, old)
+    return None
+
+
+def _numeric_put_back(path: str, versions: Iterable[bytes], after: bytes
+                      ) -> tuple[bytes, list[dict]] | None:
+    """`after` with every number that moved since the oldest of `versions`
+    (earlier forms of the file, oldest first) put back to the first value
+    it had at that place, and the moves `[{from, to, line}]` (`line`
+    1-based in `after`): `_numeric_swaps` against each version, the oldest
+    one's swap kept for a place several name — a number an earlier round
+    wrote and a later one moved is moved from what it was first written as.
+    None when nothing moved (a version that does not parse adds nothing)."""
+    swaps: dict[int, tuple[int, bytes]] = {}
+    for before in versions:
+        for s2, sw in (_numeric_swaps(path, before, after) or {}).items():
+            swaps.setdefault(s2, sw)
+    if not swaps:
+        return None
+    out, pos = [], 0
+    moved: list[dict] = []
+    for s2 in sorted(swaps):
+        e2, old = swaps[s2]
+        out += [after[pos:s2], old]
+        moved.append({"from": old.decode("utf-8", "replace"),
+                      "to": after[s2:e2].decode("utf-8", "replace"),
+                      "line": after.count(b"\n", 0, s2) + 1})
+        pos = e2
+    out.append(after[pos:])
+    return b"".join(out), moved
+
+
+def _numeric_literal_moves(repo: str | Path, base: str, head: str
+                           ) -> dict[str, dict]:
+    """`{path: {bytes, moved}}` in `repo`'s repository: for every path both
+    commits hold that `git diff --name-only base head` lists,
+    `_numeric_put_back` of `head`'s form against each earlier form it had
+    on the way — `base`'s, then each first-parent commit after it that
+    changed the path (`git rev-list --first-parent --reverse`), `head`'s
+    own excluded — so a number written by one commit and moved by a later
+    one is found. `{}` on any git failure — no move found is no finding."""
+    tga = _tree_git_args(repo)
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        # A git that does not answer in time answers nothing, as one that
+        # fails.
+        try:
+            return subprocess.run(["git", *tga, *args], capture_output=True,
+                                  check=False, timeout=300)
+        except (OSError, subprocess.TimeoutExpired):
+            return subprocess.CompletedProcess(args, 1, b"", b"")
+    names = git("--literal-pathspecs", "diff", "--name-only", "-z",
+                "--no-renames", base, head, "--")
+    if names.returncode != 0:
+        return {}
+    out: dict[str, dict] = {}
+    for raw in names.stdout.split(b"\0"):
+        if not raw:
+            continue
+        path = os.fsdecode(raw)
+        b = git("cat-file", "blob", f"{head}:{path}")
+        if b.returncode != 0:
+            continue
+        revs = git("--literal-pathspecs", "rev-list", "--first-parent",
+                   "--reverse", f"{base}..{head}", "--", path)
+        if revs.returncode != 0:
+            continue
+        versions: list[bytes] = []
+        for rev in [base, *revs.stdout.decode().split()]:
+            v = git("cat-file", "blob", f"{rev}:{path}")
+            if (v.returncode == 0 and v.stdout != b.stdout
+                    and v.stdout not in versions):
+                versions.append(v.stdout)
+        got = _numeric_put_back(path, versions, b.stdout)
+        if got is not None:
+            out[path] = {"bytes": got[0], "moved": got[1]}
+    return out
+
+
+def _falsifier_stricter_probe(st: "State", saved: dict,
+                              limits: list[dict]) -> dict | None:
+    """The saved probe `saved` (`{dir, file}`) with each entry's
+    `limit_quote` replaced by its `stricter_limit` inside its `line_quote`,
+    written to a store of its own beside it
+    (`<saved dir name>-stricter-<_probe_digest>`, named by what it holds, as
+    `_falsifier_save_probe`'s are): `{dir, file}`, or None when it cannot be
+    read, a line is no longer in it, or it cannot be written (DESIGN §8 *A
+    limit the item does not state is the falsifier's reading*, #1506)."""
+    rel = str(saved.get("file") or "")
+    src_dir = Path(str(saved.get("dir") or ""))
+    if not rel or not saved.get("dir"):
+        return None
+    try:
+        body = _read_beneath(src_dir, src_dir / rel, limit=READ_LIMIT_TEXT)
+    except OSError:
+        return None
+    out = body
+    for e in limits:
+        line = str(e["line_quote"]).encode()
+        if out.count(line) != 1:
+            return None
+        out = out.replace(line, line.replace(
+            str(e["limit_quote"]).encode(),
+            str(e["stricter_limit"]).encode(), 1), 1)
+    dst = src_dir.parent / f"{src_dir.name}-stricter-{_probe_digest(rel, out)}"
+    try:
+        if not _regular_file_beneath(dst, dst / rel):
+            _write_beneath(st.run_dir, dst / rel, out)
+    except OSError:
+        return None
+    return {"dir": str(dst), "file": rel}
+
+
 def _falsifier_item_quotes(entries: object, normalized: list[dict],
                            i: int) -> list[dict]:
     """The `{item_index, item_quote}` entries of a sample's reading that
@@ -99590,6 +99889,16 @@ async def _falsify_items_holding(
                 if own_store:
                     with contextlib.suppress(OSError):
                         await _off_loop(_rmtree_owned, Path(own_store["dir"]))
+        if rec.get("confirmed") and rec.get("probe_saved"):
+            # Each limit the probe asserts that the item's words do not
+            # state, checked against the probe as saved, with the commit it
+            # was confirmed on (DESIGN §8 *A limit the item does not state
+            # is the falsifier's reading*, #1506).
+            limits = await _off_loop(_falsifier_saved_limits,
+                                     rec["probe_saved"], res, item)
+            if limits:
+                rec["chosen_limits"] = limits
+                rec["limits_on"] = sha
         if (rec.get("confirmed") and not base_claim
                 and rec.get("probe_saved") and _ratchet_watch(st)):
             # Confirmed on execution, but measured against no probe the run
@@ -101857,7 +102166,17 @@ def _falsifier_shown_probe(row: object, shown_idx: Iterable,
             **{k: str(s_.get(k) or "")[:_REDRIVE_PROBE_TEXT_MAX]
                for k in ("case_name", "assertion_quote", "reason",
                          "item_span_quote")},
-            **({"via_browser_suite": True} if via else {})}
+            **({"via_browser_suite": True} if via else {}),
+            # Each limit the falsifier chose for words the item leaves open,
+            # never its stricter value: a measure, not a target (DESIGN §8 *A
+            # limit the item does not state is the falsifier's reading*,
+            # #1506).
+            **({"chosen_limits": [
+                {k: str(e.get(k) or "")[:_REDRIVE_PROBE_TEXT_MAX]
+                 for k in ("line_quote", "limit_quote", "item_quote")}
+                for e in s_["chosen_limits"] if isinstance(e, dict)]}
+               if isinstance(s_.get("chosen_limits"), list)
+               and s_["chosen_limits"] else {})}
 
 
 def _redrive_item_note_reproducible(n: dict, shown_idx: Iterable) -> bool:
@@ -113903,6 +114222,13 @@ def _redrive_note(notes: list[dict], *, rnd: int,
                                "failing_assertion": p_.get(
                                    "assertion_quote"),
                                "why_it_fails": p_.get("reason")}
+                if p_.get("chosen_limits"):
+                    # Its limits the item's words do not state (#1506).
+                    e_["probe"]["limits_the_item_does_not_state"] = [
+                        {"limit": c.get("limit_quote"),
+                         "line": c.get("line_quote"),
+                         "falsifier_reading_of": c.get("item_quote")}
+                        for c in p_["chosen_limits"]]
             ak = _redrive_answer_keys(n)
             if ak:
                 # The keys it answers in `item_answers` (rule 1; #1104).
@@ -114051,6 +114377,23 @@ def _redrive_note(notes: list[dict], *, rnd: int,
         "is and say why in your summary; never undo what the task asks "
         "for.",
         json.dumps(shown, indent=1)]
+    if any(isinstance(n.get("probe"), dict)
+           and n["probe"].get("chosen_limits") for n in notes
+           if n["kind"] == "unmet_item"):
+        # DESIGN §8 *A limit the item does not state is the falsifier's
+        # reading, and clearing it by moving a number is no fix* (#1506).
+        parts.append(
+            "LIMITS THE ITEM DOES NOT STATE: an unmet_item probe with "
+            "`limits_the_item_does_not_state` asserts a limit the item's "
+            "words leave open — `limit`, set on `line` of the probe — that "
+            "the falsifier chose as its own reading of "
+            "`falsifier_reading_of`. It is a reading, not a requirement. "
+            "Moving a number in the production code across it does not "
+            "settle the item: a pass that rests only on moved numbers is "
+            "re-checked against a stricter reading of the same words, which "
+            "you are not shown. Remove the cause of the deviation the probe "
+            "shows, so the behaviour meets the item's words under any "
+            "reasonable reading of them.")
     if any(isinstance(n.get("previous_fix"), dict) for n in notes
            if n["kind"] == "unmet_item"):
         parts.append(
@@ -114578,6 +114921,89 @@ def _falsifier_withdrawn(row: object) -> bool:
             and not any(x.get("confirmed") for x in samples))
 
 
+async def _chosen_limit_crossing(st: "State", caps: dict, where: Path,
+                                 i: int, smp: dict) -> dict | None:
+    """Whether a pass of item `i`'s saved probe on `where`'s HEAD clears a
+    limit the falsifier chose only by moving numbers (DESIGN §8 *A limit the
+    item does not state is the falsifier's reading, and clearing it by
+    moving a number is no fix*, #1506): None — the pass stands — when the
+    sample `smp` has no `chosen_limits` or `limits_on`, when no number moved
+    between `limits_on` and HEAD (`_numeric_literal_moves`), when the probe
+    with each limit replaced by its stricter value
+    (`_falsifier_stricter_probe`) cannot be written or does not measure
+    `fail` on HEAD, or when HEAD with every moved number put back
+    (`_commit_blobs`) does not measure `fail` with the probe — a side that
+    gives no verdict decides nothing (§9). Else `{limits, moved[{path, from,
+    to, line}], put_back_sha}`: both sides measured failing."""
+    limits = [e for e in smp.get("chosen_limits") or []
+              if isinstance(e, dict)]
+    base = str(smp.get("limits_on") or "")
+    saved = smp.get("probe_saved")
+    if not limits or not base or not isinstance(saved, dict):
+        return None
+    head = await _branch_head_sha(str(where))
+    if not head:
+        return None
+    moves = await _off_loop(_numeric_literal_moves, where, base, head)
+    if not moves:
+        return None
+    via = bool(smp.get("via_browser_suite"))
+    stricter = await _off_loop(_falsifier_stricter_probe, st, saved, limits)
+    if stricter is None:
+        log(f"  delivery re-drive: item {i}'s stricter probe could not be "
+            "written — no verdict, the pass stands")
+        return None
+    got = await _evaluate_acceptance_sets(
+        st, caps, str(where),
+        [_falsifier_probe_set(i, stricter["dir"], stricter["file"],
+                              via_browser_suite=via)],
+        f"redrive-probe-i{i}-stricter", rev=head)
+    r = got[0] if got else {"unmeasured": True}
+    if r.get("unmeasured") or r.get("passed"):
+        # Passing settles the item; no verdict decides nothing (§9).
+        log(f"  delivery re-drive: item {i}'s probe "
+            + ("gives no verdict" if r.get("unmeasured") else "passes")
+            + " under a stricter reading of the words its limit reads — "
+            "the pass stands")
+        return None
+    put_back = await _off_loop(
+        _commit_blobs, st, where, head,
+        {p: m["bytes"] for p, m in moves.items()},
+        "leerie: the re-checked commit with its moved numbers put back")
+    if not put_back or put_back == head:
+        return None
+    got = await _evaluate_acceptance_sets(
+        st, caps, str(where),
+        [_falsifier_probe_set(i, str(saved.get("dir")), str(saved["file"]),
+                              via_browser_suite=via)],
+        f"redrive-probe-i{i}-put-back", rev=put_back)
+    r = got[0] if got else {"unmeasured": True}
+    v = await _saved_probe_rerun_verdict(
+        st, where, str(saved.get("dir")), str(saved["file"]),
+        str(smp.get("assertion_quote") or ""), r, via_browser_suite=via)
+    if v != "fail":
+        return None
+    return {"limits": [{k: str(e.get(k) or "") for k in (
+                "line_quote", "limit_quote", "item_quote")}
+                       for e in limits],
+            "moved": [{"path": p, **m} for p, mv in sorted(moves.items())
+                      for m in mv["moved"]],
+            "put_back_sha": put_back}
+
+
+def _limit_crossing_evidence(c: dict) -> str:
+    """The falsifier evidence a crossing adds (`_chosen_limit_crossing`):
+    the moved numbers and each limit as the falsifier's reading."""
+    moved = ", ".join(f"{m['path']}:{m['line']} {m['from']} -> {m['to']}"
+                      for m in c.get("moved") or [])
+    lims = "; ".join(f"{e['limit_quote']} (its reading of "
+                     f"\"{e['item_quote']}\")" for e in c.get("limits") or [])
+    return ("its probe passes here only because number(s) moved across a "
+            f"limit the item does not state — {lims}: with {moved} put back "
+            "it fails, and it fails a stricter reading of the same words; "
+            "remove the deviation's cause instead of moving a number")
+
+
 async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                                  models: dict, efforts: dict,
                                  staging: Path, indices: list[int],
@@ -114742,6 +115168,7 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
         saved = smp.get("probe_saved")
         still = True
         v = "unmeasured"
+        crossing: dict | None = None
         if isinstance(saved, dict) and saved.get("file"):
             # Through the channel that confirmed it (DESIGN §8 *A probe is
             # re-run through the channel that confirmed it*).
@@ -114760,13 +115187,22 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
                     st, where, str(saved.get("dir")), str(saved["file"]),
                     str(smp.get("assertion_quote") or ""), r,
                     via_browser_suite=bool(smp.get("via_browser_suite")))
+                # A pass that clears a limit the falsifier chose only by
+                # moving numbers is no fix (DESIGN §8, #1506).
+                crossing = (await _chosen_limit_crossing(st, caps, where, i,
+                                                         smp)
+                            if v == "pass" else None)
             # A probe that failed only in its own setup or teardown is not
             # a failure of the item; no measurement keeps it unmet.
             still = bool(r.get("unmeasured") or (
-                v == "fail" and not r.get("passed")))
+                v == "fail" and not r.get("passed")) or crossing)
         cur = out.setdefault(i, {"unmet": False, "by": [], "evidence": ""})
+        if crossing:
+            cur["limit_crossing"] = crossing
+            log(f"  delivery re-drive: item {i}: "
+                + _limit_crossing_evidence(crossing))
         ran = _redrive_flip_probe({"falsifier": {"samples": [smp]}})
-        if v == "pass" and ran is not None:
+        if v == "pass" and ran is not None and not crossing:
             # Measured passing — `pass`, never a run that failed only
             # outside its quoted assertion (`unmeasured`, which leaves the
             # item met here): the sample whose probe ran is what the
@@ -114780,6 +115216,10 @@ async def _redrive_recheck_items(leerie_dir: Path, st: "State", caps: dict,
             # recorded each source's.
             mine = str((eb.get("falsifier") if isinstance(eb, dict)
                         else p_.get("evidence")) or "")
+            if crossing:
+                # First, so the evidence's bound never cuts it.
+                mine = _limit_crossing_evidence(crossing) + (
+                    " | " + mine if mine else "")
             cur["unmet"] = True
             cur["by"].append("falsifier")
             cur["evidence"] = (cur["evidence"] + " | " if cur["evidence"]
