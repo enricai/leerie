@@ -16145,6 +16145,42 @@ on the start turns 3 red; reading a case missing from the start's report as
 a fail turns 2 red; dropping B\*'s base-side gate turns 2 red; the watch
 ignoring `pre_unmeasured` turns 1 red.
 
+The same file holds #1500's rules. **A call inside the assertion** (`assert
+calc.add(2, 3) == 5`) throws on the start at the assertion's own line, so
+location alone read it `fail`. The judgment-free witness
+(`_judgment_free_probe`, the case with the quoted assertion reduced to the
+calls it judges) runs on the start: on a start without `add` it fails too,
+so the start is no verdict (`assertion_call_failed`); on a start whose
+`add` subtracts it passes, so the start's `fail` stands (no mode-2
+inflation); a start passing still confirms. A start whose runner names no
+line is read by the witness in both directions. A witness that gives no
+reading leaves the location's `fail`, as before. B\*'s base reruns failing
+at the inline assertion, with the witness failing, give `pre_unmeasured`
+`assertion_call_failed`. The builder's own outputs are pinned for Python
+(an `assert` statement, both operand calls, a no-call assertion), TypeScript
+(`await` kept), JavaScript (a callback never called), Java (`;` kept), Ruby
+and Go (no quoted assertion statement: None). **No verdict is never met**:
+for the inline, binding and import shapes alike, real detection writes the
+row `unknown` with `regression_base_unmeasured`, lists it, and
+`_decide_outcome` is `unconverged` with "required item(s) whose regression
+check could not be settled"; `_settle_regression_base_rows` restores `met`
+once the checks settle and leaves `unmet` and other `unknown` rows alone;
+such a row still reads met underneath (`_row_reads_met`): real detection's
+`unknown` row is in `_redrive_met_items` and `_ratchet_prior_met_all`, so a
+later head re-reads it. The mark means only that the row's own verdict is
+met: a marked mixed row whose test-outcome part turned unmet reads unmet
+once its check settles (never a bare met); a re-drive re-check reading the
+item `unknown` drops the mark, so a settled check never turns that into met;
+the diff's re-read writes its own verdict over a marked row. Against
+#1499's `leerie.py` 18 of the file's 35 are red (all three unsettled-check
+shapes, the no-location case on the start without `add`, the B\* inline
+case, the restore unit test, the met-underneath test, the three mark tests
+and the eight builder cases); the 13 #1496 cases and the four #1500
+no-regression cases hold there. Mutation-checked: no witness turns 3 red;
+no row settling turns 4 red; no outcome reason turns 3 red; a marked row not read met underneath
+turns 2 red; the first cut of the mark (a bare restore to met, the mark
+kept over a re-check's own verdict) turns 2 of the three mark tests red.
+
 ## A restored regression is the one progress that pays for a break
 
 `tests/test_redrive_restored_regressions.py` pins DESIGN §8 *Delivery

@@ -323,3 +323,331 @@ def test_the_watch_reads_a_bstar_start_failing_outside_the_assertion_as_no_verdi
     assert row["unmeasured"] is True and row["accepted"] is False
     assert out["watch_unmeasured"] == [0] and out["watch_flipped"] == []
     assert sorted(leerie._ratchet_watch(st)) == [0]
+
+
+# --- #1500: a call inside the assertion, and a check with no verdict -------
+
+# The call is inside the assertion statement itself: on a start without
+# `add` it throws on line 5, the assertion's own line, exactly where a wrong
+# sum fails it. Location cannot tell the two apart; the judgment-free witness
+# (`calc.add(2, 3)` alone) can.
+INLINE_PROBE = ("import calc\n\n\n"
+                "def test_add_returns_the_sum():\n"
+                "    assert calc.add(2, 3) == 5\n")
+INLINE_QUOTE = "assert calc.add(2, 3) == 5"
+
+
+def _outcome_reasons(leerie, monkeypatch, st) -> list[str]:
+    gate = st.data["delivery_gate"]
+    monkeypatch.setattr(leerie, "_shipping_tree",
+                        lambda _st: gate.get("final_tree"))
+    leerie._decide_outcome(st, any_commits=True)
+    return list(st.data.get("outcome_reasons") or [])
+
+
+def _regression_reasons(reasons: list[str]) -> list[str]:
+    return [r for r in reasons if "regression check could not be settled"
+            in r]
+
+
+@pytest.mark.parametrize("src,quote,reason", [
+    # #1500's shape: the unresolvable call inside the assertion statement.
+    (INLINE_PROBE, INLINE_QUOTE, "assertion_call_failed"),
+    # #1496's shapes, now kept off met and off done too.
+    (BINDING_PROBE, BINDING_QUOTE, "outside_assertion"),
+    (IMPORT_PROBE, IMPORT_QUOTE, "case_not_run"),
+])
+def test_an_unsettled_regression_check_is_never_met_nor_done(
+        leerie, tmp_path, monkeypatch, src, quote, reason):
+    """The start summed under a private name; the run exported `add` and
+    made it subtract. Whatever the probe's shape, its start gives no
+    verdict — for the inline call, because the case with the assertion's
+    judgment taken out fails there too — so the regression is not
+    discarded: the row reads `unknown` (not met) with the reason, the PR
+    lists it, and the run does not end `done` on it."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch,
+                                    UNEXPORTED)
+    _tid_diff_met(leerie, st, repo)
+    row = _detect(leerie, monkeypatch, st, caps, src, quote)
+    (smp,) = row["falsifier"]["samples"]
+    assert smp["gates"]["at_assertion"] is True
+    base = smp["base_check"]
+    assert (base["pre"], base["post"]) == ("unmeasured", "fail")
+    assert base["pre_unmeasured"] == {"reason": reason}
+    assert smp["gates"]["passes_on_base"] is None
+    assert smp["confirmed"] is False
+    assert row["verdict"] == "unknown"
+    assert row["regression_base_unmeasured"] == (
+        f"the probe's case could not be measured on the run's start "
+        f"({reason})")
+    (gap,) = _regression_gap(leerie, st)
+    assert f"the run's start ({reason})" in gap["detail"]
+    (why,) = _regression_reasons(_outcome_reasons(leerie, monkeypatch, st))
+    assert why.startswith("1 required item(s) whose regression check")
+    assert f"({base['reason']})" in why
+    assert st.data["outcome"] == "unconverged"
+
+
+def test_a_start_failing_the_inline_assertion_on_its_own_value_is_still_no_regression(
+        leerie, tmp_path, monkeypatch):
+    """No mode-2 inflation: the start had `add` and already subtracted. The
+    probe fails at its assertion there, and the case with the judgment
+    taken out passes — every value the assertion judges was computed — so
+    the start truly lacked the behaviour: discarded, the row met, nothing
+    listed, no outcome reason."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, BUGGY)
+    _tid_diff_met(leerie, st, repo)
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    assert (smp["base_check"]["pre"], smp["base_check"]["post"]) == (
+        "fail", "fail")
+    assert "pre_unmeasured" not in smp["base_check"]
+    assert smp["gates"]["passes_on_base"] is False
+    assert row["verdict"] == "met"
+    assert "regression_base_unmeasured" not in row
+    assert _regression_gap(leerie, st) == []
+    assert _regression_reasons(_outcome_reasons(leerie, monkeypatch, st)) == []
+
+
+def test_a_start_passing_the_inline_assertion_still_confirms(
+        leerie, tmp_path, monkeypatch):
+    _r, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, FIXED)
+    got = _falsify_with(leerie, monkeypatch, st, caps, sha, INLINE_PROBE,
+                        INLINE_QUOTE)
+    (smp,) = got["samples"]
+    assert (smp["base_check"]["pre"], smp["base_check"]["post"]) == (
+        "pass", "fail")
+    assert smp["confirmed"] is True and got["confirmed"] is True
+
+
+def _start_reading(leerie, monkeypatch, *, located: bool,
+                   witness: str) -> None:
+    """The start's readings run for real; with `located` False each failing
+    case's message there names no line (a runner that reports no failure
+    location). The witness run is real (`witness == "real"`) or gives no
+    report (`"none"`)."""
+    real = leerie._capture_failing_test_ids
+
+    async def capture(tree, cmd, st, caps, **kw):
+        label = str(kw.get("label") or "")
+        if label.endswith("-pre-witness") and witness == "none":
+            return None
+        got = await real(tree, cmd, st, caps, **kw)
+        if label.endswith("-pre") and not located and got:
+            got = {**got, "messages": {c: "failed (the runner named no line)"
+                                       for c in got.get("ids") or []}}
+        return got
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
+
+
+@pytest.mark.parametrize("own_src,want", [
+    # No location at all: the witness decides — it fails where `add` is not
+    # there, and passes where `add` subtracts.
+    (UNEXPORTED, ("unmeasured", "assertion_call_failed")),
+    (BUGGY, ("fail", None)),
+])
+def test_a_start_failing_with_no_location_is_read_by_its_witness(
+        leerie, tmp_path, monkeypatch, own_src, want):
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, own_src)
+    _tid_diff_met(leerie, st, repo)
+    _start_reading(leerie, monkeypatch, located=False, witness="real")
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    base = smp["base_check"]
+    assert (base["pre"], (base.get("pre_unmeasured") or {}).get(
+        "reason")) == want
+
+
+def test_a_witness_that_gives_no_reading_leaves_the_location_reading(
+        leerie, tmp_path, monkeypatch):
+    """A witness that gives no reading says nothing either way: the start's
+    reading rests on its location, as before #1500 (a fail at the
+    assertion's own statement)."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch,
+                                    UNEXPORTED)
+    _tid_diff_met(leerie, st, repo)
+    _start_reading(leerie, monkeypatch, located=True, witness="none")
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    (smp,) = row["falsifier"]["samples"]
+    assert smp["base_check"]["pre"] == "fail"
+    assert smp["gates"]["passes_on_base"] is False
+
+
+def test_bstar_base_failures_at_an_inline_assertion_whose_call_fails_are_no_verdict(
+        leerie, tmp_path, monkeypatch):
+    """B*'s base reruns fail the case at the inline assertion's own line,
+    and the case with the judgment taken out fails on that start too: no
+    start failure was the judgment, so `pre_existing` gives no verdict
+    (`assertion_call_failed`) and the base check is unmeasured."""
+    _r, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch, FIXED)
+    got = _falsify_with(leerie, monkeypatch, st, caps, sha, INLINE_PROBE,
+                        INLINE_QUOTE)
+    (smp,) = got["samples"]
+    assert smp["confirmed"] is True
+    st.data.pop("probe_results", None)
+    cid = smp["case_id"]
+    msg = f"{PROBE_REL}:5: AttributeError: module 'calc' has no attribute"
+    seen = {"pre": 0}
+    real = leerie._capture_failing_test_ids
+
+    async def capture(tree, cmd, st_, caps_, **kw):
+        label = str(kw.get("label") or "")
+        if label.endswith("-pre-witness"):
+            return {"ids": [cid], "passed": [], "messages": {cid: msg}}
+        if label.endswith("-pre"):
+            seen["pre"] += 1
+            if seen["pre"] > 1:
+                return {"ids": [cid], "passed": [], "messages": {cid: msg}}
+        return await real(tree, cmd, st_, caps_, **kw)
+    monkeypatch.setattr(leerie, "_capture_failing_test_ids", capture)
+    flips = asyncio.run(leerie._redrive_probe_flips(
+        st, caps, smp, own, sha, label="bstar"))
+    assert flips["b_star"]["pre_existing"] == [cid]
+    assert (flips["pre"], flips["flip"]) == ("pass", False)
+    assert flips["pre_unmeasured"] == {"reason": "assertion_call_failed"}
+
+
+def test_a_settled_check_restores_met_and_leaves_other_verdicts(leerie):
+    norm = [leerie._delivery_norm_item(TID)]
+    unsettled = {"item_index": 0, "item": TID["item"], "verdict": "met",
+                 "falsifier": {"confirmed": False, "samples": [
+                     {"base_check": {"passes_on_base": None,
+                                     "reason": "r1"}}]}}
+    (got,) = leerie._settle_regression_base_rows([unsettled], norm)
+    assert (got["verdict"], got["regression_base_unmeasured"]) == (
+        "unknown", "r1")
+    # Its own evidence still reads met: re-read on each new head and held
+    # by the ratchet as a met row is (`_redrive_met_items`,
+    # `_redrive_met_unread`, `_ratchet_prior_met_all`).
+    assert leerie._row_reads_met(got) is True
+    assert leerie._row_reads_met({**got, "verdict": "unknown",
+                                  "regression_base_unmeasured": None}) is True
+    assert leerie._row_reads_met({k: v for k, v in got.items()
+                                  if k != "regression_base_unmeasured"}) is False
+    settled = {**got, "falsifier": {"confirmed": False, "samples": [
+        {"base_check": {"passes_on_base": False}}]}}
+    (back,) = leerie._settle_regression_base_rows([settled], norm)
+    assert back["verdict"] == "met"
+    assert "regression_base_unmeasured" not in back
+    # An unmet row stays unmet; an unknown another reader wrote stays.
+    for v in ("unmet", "unknown"):
+        (r,) = leerie._settle_regression_base_rows(
+            [{**unsettled, "verdict": v}], norm)
+        assert r["verdict"] == v and "regression_base_unmeasured" not in r
+
+
+_SETTLED = {"confirmed": False, "samples": [
+    {"base_check": {"passes_on_base": False}}]}
+_UNSETTLED = {"confirmed": False, "samples": [
+    {"base_check": {"passes_on_base": None, "reason": "r1"}}]}
+
+
+def _marked(**kw) -> dict:
+    return {"item_index": 0, "item": TID["item"], "verdict": "unknown",
+            "by": [], "regression_base_unmeasured": "r1",
+            "falsifier": _SETTLED, **kw}
+
+
+def test_a_marked_row_whose_check_settles_reads_its_own_sources(leerie):
+    """The mark says the row's own verdict is met — no more: once the check
+    settles, a mixed row whose test-outcome part is now unmet reads unmet
+    (the part applied again), never a bare met over it."""
+    norm = [leerie._delivery_norm_item(TID)]
+    part = {"parts": ["no regressions"], "verdict": "unmet",
+            "new": ["t::a"], "reason": ""}
+    (r,) = leerie._settle_regression_base_rows(
+        [_marked(test_outcome_part=part)], norm)
+    assert (r["verdict"], r["by"], r.get("other_parts")) == (
+        "unmet", ["test_id_diff"], "met")
+    assert "regression_base_unmeasured" not in r
+    # Still unsettled: marked again over the row's own met.
+    (r,) = leerie._settle_regression_base_rows(
+        [_marked(falsifier=_UNSETTLED)], norm)
+    assert (r["verdict"], r["regression_base_unmeasured"]) == ("unknown",
+                                                               "r1")
+
+
+def test_a_recheck_verdict_of_its_own_drops_the_mark(leerie, tmp_path):
+    """A re-drive re-check that reads the item `unknown` writes a verdict
+    of its own over a marked row: the stale mark goes with it, so its
+    settled check never turns that `unknown` into met."""
+    st = leerie.State(tmp_path / "state", "run-m")
+    st.data = {"required_items": [TID],
+               "delivery_gate": {"unmet_final": [],
+                                 "items": [_marked(falsifier=_UNSETTLED)]}}
+    leerie._redrive_apply_item_verdicts(st, {
+        0: {"unmet": False, "unknown": True, "by": [], "evidence": "",
+            "falsifier": _SETTLED}}, "sha")
+    (r,) = st.data["delivery_gate"]["items"]
+    assert r["verdict"] == "unknown"
+    assert "regression_base_unmeasured" not in r
+
+
+def test_a_resettle_reads_the_diff_over_a_marked_row(leerie, tmp_path,
+                                                     monkeypatch):
+    """The diff's re-read of a test-outcome row writes its own verdict:
+    unmet when it confirmed a new failing test, whatever the mark said, and
+    the mark is re-derived — gone once the check settled."""
+    st = leerie.State(tmp_path / "state", "run-r")
+    st.data = {"required_items": [TID],
+               "delivery_gate": {"unmet_final": [],
+                                 "items": [_marked(by=["test_id_diff"])]}}
+    monkeypatch.setattr(leerie, "_test_outcome_verdict",
+                        lambda _st, _t: {"verdict": "unmet", "new": ["t::a"]})
+    leerie._resettle_test_outcome_rows(st, "tree")
+    (r,) = st.data["delivery_gate"]["items"]
+    assert (r["verdict"], r["new"]) == ("unmet", ["t::a"])
+    assert "regression_base_unmeasured" not in r
+
+
+def test_an_unsettled_row_is_still_read_again_and_held_as_met(
+        leerie, tmp_path, monkeypatch):
+    """Real detection over the inline shape on a start without `add`: the
+    row reads `unknown`, and the re-drive's met readers and the ratchet's
+    prior-met set still take it, so a later head can settle it."""
+    repo, own, sha, st, caps = _env(leerie, tmp_path, monkeypatch,
+                                    UNEXPORTED)
+    _tid_diff_met(leerie, st, repo)
+    row = _detect(leerie, monkeypatch, st, caps, INLINE_PROBE, INLINE_QUOTE)
+    assert row["verdict"] == "unknown"
+    assert leerie._redrive_met_items(st) == {0}
+    assert list(leerie._ratchet_prior_met_all(
+        st, st.data["required_items"])) == [0]
+
+
+@pytest.mark.parametrize("path,text,case,quote,want", [
+    ("test_a.py", INLINE_PROBE, "test_add_returns_the_sum", INLINE_QUOTE,
+     "import calc\n\n\ndef test_add_returns_the_sum():\n"
+     "    calc.add(2, 3)\n"),
+    # Every call the assertion judges, its operands' too; indentation kept.
+    ("test_a.py", "def test_a():\n    x = 1\n    assert f(1) == g(x, 5)\n",
+     "test_a", "assert f(1) == g(x, 5)",
+     "def test_a():\n    x = 1\n    f(1)\n    g(x, 5)\n"),
+    # A no-call assertion: the judgment alone goes.
+    ("test_a.py", "def test_a():\n    v = 5\n    assert v == 5\n", "test_a",
+     "assert v == 5", "def test_a():\n    v = 5\n    \n"),
+    # An assertion chain's own calls are not the call judged; `await` kept.
+    ("a.test.ts", "test('a', async () => {\n  expect(await fn(1)).toBe(2);\n"
+     "});\n", "a", "expect(await fn(1)).toBe(2);",
+     "test('a', async () => {\n  await fn(1);\n});\n"),
+    # A function body the assertion may call (or not) is never called.
+    ("a.test.js", "test('a', () => {\n  expect(() => fn(1)).toThrow();\n"
+     "});\n", "a", "expect(() => fn(1)).toThrow();",
+     "test('a', () => {\n  \n});\n"),
+    # The statement's terminator kept.
+    ("ATest.java", "class ATest {\n  @Test void a() {\n"
+     "    assertEquals(5, Calc.add(2, 3));\n  }\n}\n", "a",
+     "assertEquals(5, Calc.add(2, 3));",
+     "class ATest {\n  @Test void a() {\n    Calc.add(2, 3);\n  }\n}\n"),
+    ("a_spec.rb", "describe 'x' do\n  it 'a' do\n"
+     "    expect(add(2, 3)).to eq(5)\n  end\nend\n", "a",
+     "expect(add(2, 3)).to eq(5)",
+     "describe 'x' do\n  it 'a' do\n    add(2, 3)\n    eq(5)\n  end\nend\n"),
+    # No quoted assertion statement: no witness.
+    ("a_test.go", "package m\nimport \"testing\"\nfunc TestA(t *testing.T) "
+     "{\n\tif add(2, 3) != 5 {\n\t\tt.Fatal(\"x\")\n\t}\n}\n", "TestA",
+     "t.Fatal(\"x\")", None),
+])
+def test_the_witness_takes_out_the_judgment_in_any_language(
+        leerie, path, text, case, quote, want):
+    assert leerie._judgment_free_probe(path, text, case, quote) == want

@@ -55300,7 +55300,9 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
     unmeasured (`_acceptance_unmeasured_lines`); the existing tests' base
     forms the base-form check did not measure there, or whose cases its
     budget left unsettled; the required items final delivery detection
-    left unread there (`_items_unread_on_shipping_tree`). A measurement
+    left unread there (`_items_unread_on_shipping_tree`); the required
+    items whose regression check gave no verdict there
+    (`_items_regression_unsettled_on_shipping_tree`, #1500). A measurement
     the task forbids (the test command, an existing test's base form) is
     the task's own constraint, not a gap here."""
     out: list[str] = []
@@ -55319,6 +55321,13 @@ def _unmeasured_on_shipping_tree(st: State) -> list[str]:
                    "tree that ships: the final delivery judge read nothing "
                    "for them (" + ", ".join(f"item {i}" for i in unread)
                    + ")")
+    unsettled = _items_regression_unsettled_on_shipping_tree(st)
+    if unsettled:
+        out.append(f"{len(unsettled)} required item(s) whose regression "
+                   "check could not be settled on the tree that ships: a "
+                   "falsifier probe fails there, and whether the run's start "
+                   "had the behaviour could not be measured, so whether the "
+                   "run broke it is unknown: " + "; ".join(unsettled))
     return out
 
 
@@ -78018,6 +78027,98 @@ def _set_test_outcome_gap(st: "State", items: list[str],
 REGRESSION_BASE_GAP_SOURCE = "regression_base_unmeasured"
 
 
+def _regression_base_unsettled(row: object, normalized: list[dict]
+                               ) -> list[str]:
+    """The reasons a regression check of `row`'s item gave no verdict: the
+    row's item carries a test outcome (`_test_outcome_claim`, a mixed one
+    too: only a regression probe's sample carries `base_check`), its
+    falsifier confirmed nothing, and a sample's base check could not say
+    whether the run's start had the behaviour (`base_check.passes_on_base`
+    None), one reason each, in sample order; [] otherwise (DESIGN §8 *A
+    test outcome is the failing-test-ID diff's to settle*, "No verdict is
+    never met", #1500). Read from the row's own falsifier record, so every
+    reader — the row's verdict, the PR's gap, the outcome — reads one
+    thing."""
+    i = row.get("item_index") if isinstance(row, dict) else None
+    if not (isinstance(i, int) and 0 <= i < len(normalized)
+            and _test_outcome_claim(normalized[i])):
+        return []
+    fi = row.get("falsifier")
+    if not isinstance(fi, dict) or fi.get("confirmed"):
+        return []
+    return [str(b.get("reason") or "unmeasured")
+            for x in fi.get("samples") or [] if isinstance(x, dict)
+            for b in [x.get("base_check")]
+            if isinstance(b, dict) and b.get("passes_on_base") is None]
+
+
+def _settle_regression_base_rows(rows: list, normalized: list[dict]
+                                 ) -> list:
+    """`rows` (`delivery_gate.items`) with each row a regression check left
+    without a verdict (`_regression_base_unsettled`) reading `unknown`
+    where it would read `met`, its first reason in
+    `regression_base_unmeasured`. The marker says the row's own verdict is
+    met: a marked row is first read as that — `met`, its test-outcome part
+    applied again (`_settle_test_outcome_part`, which reads only a met row)
+    — and then marked again only if its checks are still unsettled, so a
+    row whose checks settle reads what its own sources say. No verdict is
+    never met (DESIGN §8 *A test outcome is the failing-test-ID diff's to
+    settle*, #1500); an `unmet` row, or an `unknown` another reader wrote,
+    is left as it is. Applied by every writer of the rows' verdicts, each
+    of which drops the marker when it writes a verdict of its own."""
+    out: list = []
+    for r in rows:
+        if not isinstance(r, dict):
+            out.append(r)
+            continue
+        if "regression_base_unmeasured" in r:
+            marked = r.get("verdict") == "unknown"
+            r = {k: v for k, v in r.items()
+                 if k != "regression_base_unmeasured"}
+            if marked:
+                r = _settle_test_outcome_part({**r, "verdict": "met"})
+        why = _regression_base_unsettled(r, normalized)
+        if why and r.get("verdict") == "met":
+            r = {**r, "verdict": "unknown",
+                 "regression_base_unmeasured": why[0]}
+        out.append(r)
+    return out
+
+
+def _row_reads_met(r: object) -> bool:
+    """A `delivery_gate.items` row whose own evidence reads met: the row,
+    its parts other than the test outcome (`other_parts`), or a row met but
+    for a regression check that gave no verdict
+    (`regression_base_unmeasured`, `_settle_regression_base_rows`). Such a
+    row is re-read on each new head and held by the ratchet as a met row
+    is; only it is not reported met (#1500)."""
+    return isinstance(r, dict) and (
+        r.get("verdict") == "met" or r.get("other_parts") == "met"
+        or "regression_base_unmeasured" in r)
+
+
+def _items_regression_unsettled_on_shipping_tree(st: "State") -> list[str]:
+    """The required items of the delivery verdict of the tree that ships
+    (`_delivery_latest_verdict`, `_of_shipping`) a regression check left
+    without a verdict (`_regression_base_unsettled`, read from each row's
+    falsifier record whatever its verdict says), each `<item> (<first
+    reason>)`; [] when there is none or the verdict is not of the tree
+    that ships (the decider says so on its own). DESIGN §6 *`done` rests
+    on measurements that ran*, *The regression checks* (#1500)."""
+    gate = st.data.get("delivery_gate")
+    verdict = _delivery_latest_verdict(gate)
+    if verdict is None or not _of_shipping(verdict[1], _shipping_trees(st)):
+        return []
+    normalized = [_delivery_norm_item(it)
+                  for it in st.data.get("required_items") or []]
+    out: list[str] = []
+    for r in gate.get("items") or []:
+        why = _regression_base_unsettled(r, normalized)
+        if why:
+            out.append(f"{str(r.get('item') or '')[:200]} ({why[0]})")
+    return out
+
+
 def _set_regression_base_gap(st: "State", rows: list,
                              normalized: list[dict]) -> None:
     """Keep at most one "Needs human verification" entry naming the items
@@ -78030,17 +78131,7 @@ def _set_regression_base_gap(st: "State", rows: list,
     none."""
     found: list[str] = []
     for r in rows:
-        i = r.get("item_index") if isinstance(r, dict) else None
-        if not (isinstance(i, int) and 0 <= i < len(normalized)
-                and _test_outcome_claim(normalized[i])):
-            continue
-        fi = r.get("falsifier")
-        if not isinstance(fi, dict) or fi.get("confirmed"):
-            continue
-        why = [str(b.get("reason") or "unmeasured")
-               for x in fi.get("samples") or [] if isinstance(x, dict)
-               for b in [x.get("base_check")]
-               if isinstance(b, dict) and b.get("passes_on_base") is None]
+        why = _regression_base_unsettled(r, normalized)
         if why:
             found.append(f"{str(r.get('item') or '')[:200]} ({why[0]})")
     _set_delivery_unknown_gap(
@@ -96700,6 +96791,110 @@ def _case_shape_facts(path: str, text: str, case: str) -> dict:
                 tuple(sorted(x.items())) for x in literals)]}
 
 
+def _cs_chain_calls(call: object) -> set[tuple[int, int]]:
+    """The byte spans of the calls along a call chain from its outermost
+    call to its root (`expect(x).toBe` -> `.toBe(…)`, `expect(x)`): the
+    assertion's own calls, never one of its arguments."""
+    out: set[tuple[int, int]] = set()
+    e = call
+    while e is not None and not _cs_is_name(e):
+        if _cs_is_call(e):
+            out.add((e.start_byte, e.end_byte))
+            e = (e.child_by_field_name("function")
+                 or e.child_by_field_name("macro")
+                 or e.child_by_field_name("receiver")
+                 or (e.named_children[0] if e.named_children else None))
+        else:
+            e = next((x for x in (e.child_by_field_name(f) for f in (
+                "object", "operand", "receiver", "value")) if x is not None),
+                e.named_children[0] if e.named_children else None)
+    return out
+
+
+def _judgment_free_probe(path: str, text: str, case: str,
+                         quote: str) -> str | None:
+    """The probe `text` (at `path`) with each statement of `case` holding a
+    line of its quoted assertion (`_falsifier_quoted_assertion_lines`, the
+    innermost statement, as `_falsifier_assertion_slice` anchors it)
+    replaced by the calls whose values that assertion judges, each its own
+    statement: a call in the statement that is not on an assertion's own
+    chain (`_cs_chain_calls`), not inside a nested statement or a function
+    body (a callback the assertion may call, or not), with an `await`
+    around it kept; the statement's terminator and indentation kept. The
+    judgment-free witness of a start's reading (DESIGN §8 *A test outcome
+    is the failing-test-ID diff's to settle*, #1500): read from the
+    probe's syntax in any language, as its facts are. None when no parser
+    reads it, the case is not found, or no quoted assertion statement is
+    there."""
+    try:
+        root = _cs_parse(path, text)
+    except Exception:  # no parser: no witness
+        return None
+    if root is None:
+        return None
+    nodes = list(_cs_walk(root))
+    case_node, _titles = _cs_find_case(nodes, case)
+    if case_node is None:
+        return None
+    imports = _cs_imports(root)
+    asserts, steps = [], []
+    for r in _cs_reach(nodes, case_node):
+        for x in _cs_walk(r):
+            if _cs_assertion_at(x, imports):
+                asserts.append(x)
+            if _cs_step(x):
+                steps.append(x)
+    at = _falsifier_quoted_assertion_lines(text, quote, [
+        {"start": a.start_point[0] + 1, "end": a.end_point[0] + 1}
+        for a in asserts])
+
+    def innermost(n: int) -> object | None:
+        holding = [x for x in steps
+                   if x.start_point[0] + 1 <= n <= x.end_point[0] + 1]
+        return min(holding, key=lambda x: (x.end_point[0] - x.start_point[0],
+                                           -x.start_point[0]), default=None)
+    anchors: list = []
+    for n in sorted(at):
+        a = innermost(n)
+        if a is None or any(_cs_contains(b, a) for b in anchors):
+            continue
+        anchors = [b for b in anchors if not _cs_contains(a, b)] + [a]
+    if not anchors:
+        return None
+    raw = text.encode()
+    edits: list[tuple[int, int, bytes]] = []
+    for a in anchors:
+        chain: set[tuple[int, int]] = set()
+        for x in _cs_walk(a):
+            if _cs_is_call(x) and _cs_assertion_at(x, imports):
+                chain |= _cs_chain_calls(x)
+        picked: list = []
+
+        def judged(n: object) -> None:
+            for c in n.children:
+                if (c is not a and _cs_step(c)) or _cs_is_fn(c):
+                    continue
+                if (_cs_is_call(c)
+                        and (c.start_byte, c.end_byte) not in chain):
+                    w = c
+                    while (w.parent is not None and w.parent is not a
+                           and "await" in w.parent.type):
+                        w = w.parent
+                    picked.append(w)
+                    continue
+                judged(c)
+        judged(a)
+        line = raw.rfind(b"\n", 0, a.start_byte) + 1
+        indent = raw[line:a.start_byte]
+        sep = b"\n" + (b"" if indent.strip() else indent)
+        end = b";" if _cs_text(a).rstrip().endswith(";") else b""
+        edits.append((a.start_byte, a.end_byte, sep.join(
+            raw[p.start_byte:p.end_byte] + end for p in picked)))
+    for s_, e_, rep in sorted(edits, reverse=True):
+        raw = raw[:s_] + rep + raw[e_:]
+    return raw.decode("utf-8", "replace")
+
+
 def _case_import_text(path: str, text: str, case: str) -> str | None:
     """The import statements of a test file that a case's reachable code
     reads — a statement binding a name one of that code's identifiers
@@ -100609,6 +100804,8 @@ async def _run_delivery_detection(leerie_dir: Path, st: "State", caps: dict,
     _set_test_outcome_gap(st, unknown_tests,
                           (tid or {}).get("reason") or "")
     _set_unobservable_gap(st, unobservable_rows)
+    # A regression check with no verdict is never met (#1500).
+    rows = _settle_regression_base_rows(rows, normalized)
     _set_regression_base_gap(st, rows, normalized)
     _set_delivery_unknown_gap(st, DELIVERY_JUDGE_GAP_SOURCE, unjudged,
                               "the final delivery judge crashed on every "
@@ -106123,8 +106320,7 @@ def _ratchet_prior_met_all(st: "State", items: list) -> dict[int, str]:
     if isinstance(rows, list) and rows:
         for r in rows:
             i = r.get("item_index") if isinstance(r, dict) else None
-            if (r and (r.get("verdict") == "met"
-                       or r.get("other_parts") == "met")
+            if (_row_reads_met(r)
                     and isinstance(i, int)
                     and 0 <= i < len(normalized)):
                 met[i] = str(((r.get("judge") or {}).get("met_evidence"))
@@ -115012,20 +115208,22 @@ def _item_read_on(st: "State", row: object, sha: str,
 
 
 def _redrive_met_items(st: "State") -> set[int]:
-    """The items `delivery_gate.items` reports met — the row, or its parts
-    other than the test outcome (`other_parts`). Taken before a re-drive
+    """The items `delivery_gate.items` reads met (`_row_reads_met`) — the
+    row, or its parts other than the test outcome (`other_parts`), or a row
+    met but for a regression check with no verdict. Taken before a re-drive
     read is applied, it says which of the items that read holds unmet with
     a confirmed probe were met before it (`flip_regressed[].was_met`; DESIGN
     §8 *An item already unmet is tried too*)."""
     return {r["item_index"]
             for r in (st.data.get("delivery_gate") or {}).get("items") or []
             if isinstance(r, dict) and isinstance(r.get("item_index"), int)
-            and (r.get("verdict") == "met" or r.get("other_parts") == "met")}
+            and _row_reads_met(r)}
 
 
 def _redrive_met_unread(st: "State", sha: str) -> list[int]:
-    """The items `delivery_gate.items` reports met — the row, or its parts
-    other than the test outcome (`other_parts`) — that the falsifier is
+    """The items `delivery_gate.items` reads met (`_row_reads_met`) — the
+    row, or its parts other than the test outcome (`other_parts`), or a row
+    met but for a regression check with no verdict — that the falsifier is
     asked about (`_falsifier_item`) and that have no finished read of `sha`,
     detection's or a re-check's (`_item_read_on`). Every one of them, not
     only those a kept group's diff or its ratchet judge's `evidence_files`
@@ -115036,8 +115234,7 @@ def _redrive_met_unread(st: "State", sha: str) -> list[int]:
     for r in (st.data.get("delivery_gate") or {}).get("items") or []:
         i = r.get("item_index") if isinstance(r, dict) else None
         if (isinstance(i, int) and 0 <= i < len(items)
-                and (r.get("verdict") == "met"
-                     or r.get("other_parts") == "met")
+                and _row_reads_met(r)
                 and _falsifier_item(_delivery_norm_item(items[i]))
                 and not _item_read_on(
                     st, r, sha, (st.data.get("delivery_gate") or {}).get(
@@ -115183,7 +115380,11 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
     case neither failing nor passing is "unmeasured" there (`case_not_run`),
     and a start fails the case only at its quoted assertion's own statement
     (`_rerun_probe_verdict(start=True)`; else `outside_assertion`), B*'s
-    base reruns included (#1496).
+    base reruns included (#1496), and only when the case with that
+    assertion's judgment taken out (`_judgment_free_probe`, run there once)
+    does not fail there too (else `assertion_call_failed`: a call the
+    assertion judges did not run to a value on the start, #1500; a witness
+    that gives no reading leaves the location reading).
     `flip` only when B* calls the case new. A side that gives no verdict
     says why, typed, in
     `<side>_unmeasured` `{reason, budget_sec?}` (DESIGN §8 *A probe that
@@ -115329,6 +115530,53 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                     frozenset(str(x) for x in got.get("ids") or []),
                     frozenset(str(x) for x in got.get("passed") or ()))
             return _run
+        quote = str(smp.get("assertion_quote") or "")
+        witnessed: dict[str, str] = {}
+
+        async def start_judged() -> str:
+            # The judgment-free witness on the start, once (DESIGN §8 *A test
+            # outcome is the failing-test-ID diff's to settle*, #1500): the
+            # case with its quoted assertion reduced to the calls it judges.
+            # "pass": every value it judges was computed there; "fail": one
+            # was not; "none": no reading, so the location reading stands.
+            if "v" in witnessed:
+                return witnessed["v"]
+            witnessed["v"] = "none"
+            tree = trees.get("pre")
+            text = await _off_loop(
+                _judgment_free_probe, rel,
+                src_bytes.decode("utf-8", "replace"),
+                cid.split(" :: ", 1)[1] if " :: " in cid else cid, quote)
+            if tree is None or text is None:
+                return "none"
+            wfd, wsrc = tempfile.mkstemp(prefix="leerie-flip-witness-",
+                                         suffix=Path(rel).suffix)
+            os.close(wfd)
+            try:
+                await _off_loop(Path(wsrc).write_bytes,
+                                text.encode("utf-8"))
+                cmd = (_browser_suite_cmd(suite, [rel]) if suite is not None
+                       else await _off_loop(_acceptance_cmd, st, [rel],
+                                            str(tree), placed={rel: wsrc}))
+                got = None if cmd is None else (
+                    await _capture_failing_test_ids(
+                        str(tree), cmd, st, caps,
+                        label=f"flip-{label}-pre-witness",
+                        log_path=log_path, timeout=timeout, serial=True,
+                        files=[rel], db=True, place=((wsrc, rel),),
+                        suite=suite))
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(wsrc)
+            if got is not None:
+                if cid in {str(x) for x in got.get("ids") or []}:
+                    witnessed["v"] = "fail"
+                elif cid in {str(x) for x in got.get("passed") or ()}:
+                    witnessed["v"] = "pass"
+            log(f"  re-drive flip {label}: the case with its assertion's "
+                f"judgment taken out reads {witnessed['v']} on "
+                f"{pre_sha[:12]}")
+            return witnessed["v"]
         # Each side measured is measured whatever the other gave: a start
         # measured failing settles the watch's item on its own.
         ready = [side for side in ("post", "pre") if side in trees]
@@ -115391,17 +115639,21 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
                             unmeasured((side,), "outside_assertion")
                     if side == "pre" and out[side] == "fail":
                         # The start fails the case only at the assertion's
-                        # own statement: a probe written against the run's
-                        # surface fails elsewhere where the start lacks it
-                        # (#1496).
+                        # own statement (#1496), and only where the values
+                        # it judges were computed: a probe written against
+                        # the run's surface fails on the call where the
+                        # start lacks it, inside the assertion too (#1500).
                         v = await _rerun_probe_verdict(
-                            st, trees["pre"], src, rel,
-                            str(smp.get("assertion_quote") or ""),
+                            st, trees["pre"], src, rel, quote,
                             {cid: pre_msgs[:1]}, start=True)
+                        if v == "fail" and await start_judged() == "fail":
+                            v = "call"
                         if v != "fail":
                             out[side] = "unmeasured"
-                            unmeasured((side,), "outside_assertion"
-                                       if v == "broken" else "facts_failed")
+                            unmeasured((side,), {
+                                "broken": "outside_assertion",
+                                "call": "assertion_call_failed"}.get(
+                                    v, "facts_failed"))
                     if out[side] in ("pass", "fail"):
                         _probe_result_put(st, res_keys[side], out[side],
                                           sha=shas[side], case_id=cid,
@@ -115436,15 +115688,19 @@ async def _redrive_probe_flips(st: "State", caps: dict, smp: dict,
             # base rerun failed it at the assertion's own statement.
             base_msgs = pre_msgs[b_from["pre"]:]
             v = ("unrun" if not base_msgs else await _rerun_probe_verdict(
-                st, trees["pre"], src, rel,
-                str(smp.get("assertion_quote") or ""), {cid: base_msgs},
+                st, trees["pre"], src, rel, quote, {cid: base_msgs},
                 start=True))
+            if v == "fail":
+                async with _held_out_section(st):
+                    if await start_judged() == "fail":
+                        v = "call"
             if v != "fail":
                 # Its first reading passed: `pre` stays that, and the
                 # start's failing under B* is no verdict, with why.
                 out["pre_unmeasured"] = {"reason": {
                     "unrun": "case_not_run",
-                    "broken": "outside_assertion"}.get(v, "facts_failed")}
+                    "broken": "outside_assertion",
+                    "call": "assertion_call_failed"}.get(v, "facts_failed")}
         for side, ids in (("post", verdict.get("new")),
                           ("pre", verdict.get("pre_existing"))):
             if side == "pre" and "pre_unmeasured" in out:
@@ -115878,7 +116134,8 @@ def _resettle_test_outcome_rows(st: "State",
             # writes it otherwise (DESIGN §8 *A test outcome is the
             # failing-test-ID diff's to settle*).
             probed = "falsifier" in (r.get("by") or [])
-            r = {k: v for k, v in r.items() if k != "reason"}
+            r = {k: v for k, v in r.items()
+                 if k not in ("reason", "regression_base_unmeasured")}
             r.update(verdict="unmet" if probed else tid["verdict"],
                      by=["test_id_diff", "falsifier"] if probed
                      else ["test_id_diff"],
@@ -115902,6 +116159,7 @@ def _resettle_test_outcome_rows(st: "State",
             if tid["verdict"] == "unknown":
                 unknown.append(str(it.get("item", "")))
         rows.append(r)
+    rows = _settle_regression_base_rows(rows, normalized)
     st.data["delivery_gate"] = {**gate, "items": rows}
     st.save()
     _set_test_outcome_gap(st, unknown, tid.get("reason") or "")
@@ -115974,8 +116232,12 @@ def _item_verdicts_applied(st: "State", verdicts: dict[int, dict], sha: str,
     for r in gate.get("items") or []:
         if isinstance(r, dict) and r.get("item_index") in verdicts:
             v = verdicts[r["item_index"]]
-            r = {**r, "verdict": ("unmet" if v["unmet"] else
-                                  "unknown" if v.get("unknown") else "met"),
+            # A verdict of its own: the regression check's mark is
+            # re-derived over it (`_settle_regression_base_rows`).
+            r = {**{k: x for k, x in r.items()
+                    if k != "regression_base_unmeasured"},
+                 "verdict": ("unmet" if v["unmet"] else
+                             "unknown" if v.get("unknown") else "met"),
                  "by": v["by"] if v["unmet"] else [],
                  "redrive_recheck": {
                      "sha": sha,
@@ -116004,7 +116266,9 @@ def _item_verdicts_applied(st: "State", verdicts: dict[int, dict], sha: str,
                 r.pop("reason", None)
                 r = _settle_test_outcome_part(r)
         rows.append(r)
-    gate.update(unmet_final=unmet, items=rows)
+    gate.update(unmet_final=unmet, items=_settle_regression_base_rows(
+        rows, [_delivery_norm_item(it)
+               for it in st.data.get("required_items") or []]))
     st.data["delivery_gate"] = gate
     st.save()
     if tree_sha is not None:

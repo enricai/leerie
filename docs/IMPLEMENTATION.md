@@ -14110,7 +14110,7 @@ verdict of another tree*, below), never whether it vetoes.
 | V10 | `delivery_redrive.conflict.reason`, verbatim | `delivery_redrive.conflict` | none | no | the re-drive's own rule (the same trade recurred) |
 | V11 | `_residual_defects_reason(st)` | `_final_defects_record(st)`'s `residual_defects`: the finished re-decision of the tree that ships (`conformance._shipped` or `_shipped_earlier`), else the latest finished one, else `conformance._final` | that record's `tree` / `tree_sha` | for the wording only (below) | the final conformer's own list, on the tree that ships when `_redecide_final_defects` decided it again there |
 | V12 | `_unclean_reason("the <worker> at <where>", lines)`, one per record | `unclean_trees` | the worker's tree | n/a | the tree's porcelain |
-| V13 | `_unmeasured_on_shipping_tree(st)`, read only when `any_commits` is True | `test_id_diff` and `shipping_tests_gap` (only when the repository has a test command or a diff exists), `ci_parity.final` (its `budget_short_unsettled` checks, and its `unmeasured` ratchets: "<n> of the repository's own merge check(s) gave no measurement on the tree that ships, so whether the run added a diagnostic is unknown: <id> (<why>), …", and its `narrowing_unread` rounds: "<n> kept repair round(s) may have narrowed what the repository's merge checks examine, and whether they did was not measured: …"), `acceptance.gate.final` and `final_unremeasured` (`_acceptance_unmeasured_lines`, nothing when `acceptance.skipped`), `existing_behaviour` (`_repo_behaviour_unmeasured`: its `unmeasured` files less `forbidden_by_task.files`, the task's own constraint, DESIGN §6 *`done` rests on measurements that ran*), and `delivery_gate.items` through `_items_unread_on_shipping_tree(st) -> list[int]` (the `item_index` of each row that is `unknown` with no record of a read — `test_id_diff` not in its `by`, no `judge` dict, no `unobservable`, no `redrive_recheck` dict, not in `delivery_ratchet.unverified` (V4u's): the rows a final judge that crashed on every attempt leaves — read only when `_delivery_latest_verdict` is final detection's and `_of_shipping(final_tree, _shipping_tree(st))`; reason `"<N> required item(s) were not read on the tree that ships: the final delivery judge read nothing for them (item <i>, …)"`, DESIGN §6 *`done` rests on measurements that ran*, #632) | — | yes: this row is the comparison | — |
+| V13 | `_unmeasured_on_shipping_tree(st)`, read only when `any_commits` is True | `test_id_diff` and `shipping_tests_gap` (only when the repository has a test command or a diff exists), `ci_parity.final` (its `budget_short_unsettled` checks, and its `unmeasured` ratchets: "<n> of the repository's own merge check(s) gave no measurement on the tree that ships, so whether the run added a diagnostic is unknown: <id> (<why>), …", and its `narrowing_unread` rounds: "<n> kept repair round(s) may have narrowed what the repository's merge checks examine, and whether they did was not measured: …"), `acceptance.gate.final` and `final_unremeasured` (`_acceptance_unmeasured_lines`, nothing when `acceptance.skipped`), `existing_behaviour` (`_repo_behaviour_unmeasured`: its `unmeasured` files less `forbidden_by_task.files`, the task's own constraint, DESIGN §6 *`done` rests on measurements that ran*), and `delivery_gate.items` through `_items_unread_on_shipping_tree(st) -> list[int]` (the `item_index` of each row that is `unknown` with no record of a read — `test_id_diff` not in its `by`, no `judge` dict, no `unobservable`, no `redrive_recheck` dict, not in `delivery_ratchet.unverified` (V4u's): the rows a final judge that crashed on every attempt leaves — read only when `_delivery_latest_verdict` is final detection's and `_of_shipping(final_tree, _shipping_tree(st))`; reason `"<N> required item(s) were not read on the tree that ships: the final delivery judge read nothing for them (item <i>, …)"`, DESIGN §6 *`done` rests on measurements that ran*, #632), and `delivery_gate.items` through `_items_regression_unsettled_on_shipping_tree(st) -> list[str]` (each row of the delivery verdict of the tree that ships whose `_regression_base_unsettled` is non-empty, whatever its verdict; reason `"<N> required item(s) whose regression check could not be settled on the tree that ships: a falsifier probe fails there, and whether the run's start had the behaviour could not be measured, so whether the run broke it is unknown: <item> (<reason>); …"`, DESIGN §6 *The regression checks*, #1500) | — | yes: this row is the comparison | — |
 
 Only when V5 holds, the decider also appends sentences about the unmet items
 themselves: the `unrouted_item` count and each one's reason, each contested
@@ -14912,7 +14912,36 @@ readable staging HEAD, or when `delivery_gate.unmet_final` exists.
   "Regression checks the run could not settle") entry naming each
   `_test_outcome_claim` row (a mixed item's included: only a regression
   probe's sample carries `base_check`) whose falsifier is unconfirmed with a sample
-  whose `base_check.passes_on_base` is None, with the first reason. `_falsify_no_work` leaves a `_test_id_diff_item`
+  whose `base_check.passes_on_base` is None, with the first reason — the
+  rows `_regression_base_unsettled(row, normalized) -> list[str]` (the
+  reasons, in sample order; `[]` otherwise) gives reasons for. The same
+  helper keeps such an item off met (#1500, DESIGN §8 *A test outcome is
+  the failing-test-ID diff's to settle*, "No verdict is never met"):
+  `_settle_regression_base_rows(rows, normalized) -> list` turns a `met`
+  row it gives reasons for `unknown` with `regression_base_unmeasured =
+  <first reason>`. The mark says the row's own verdict is met: a marked row
+  is first read as that (`met`, then `_settle_test_outcome_part` applied
+  again, which reads only a met row) and marked again only if its checks
+  are still unsettled, so once they settle it reads what its own sources
+  say (an `unmet` row, or an `unknown` another reader wrote, is left);
+  applied by every writer of the rows' verdicts — final detection (before
+  its gaps), `_resettle_test_outcome_rows` and `_item_verdicts_applied` —
+  and the two that write a verdict of their own over a kept row
+  (`_item_verdicts_applied`, `_resettle_test_outcome_rows`' `_test_id_diff_item`
+  branch) drop the mark first. A re-check that carries no falsifier record
+  of its own keeps the row's earlier one, so a check left unsettled on an
+  older head still holds the row `unknown` until a falsifier reads it again.
+  Such a row's own evidence still reads met: `_row_reads_met(r) -> bool`
+  (`verdict == "met"`, `other_parts == "met"`, or `regression_base_unmeasured`
+  present) is what `_redrive_met_items`, `_redrive_met_unread` and
+  `_ratchet_prior_met_all` read, so it is re-read on each new head and held
+  by the ratchet as before; `_item_met_on_shipping_tree` reads the verdict
+  itself, so it is not met there. And
+  `_items_regression_unsettled_on_shipping_tree(st) -> list[str]` (each
+  `<item> (<first reason>)` of the rows of the delivery verdict of the tree
+  that ships, `_delivery_latest_verdict` and `_of_shipping`, read from each
+  row's falsifier record whatever its verdict) is a reason of
+  `_unmeasured_on_shipping_tree` (V13). `_falsify_no_work` leaves a `_test_id_diff_item`
   out, and every `_no_work_unprobeable` item (above). Skipped
   (recorded in `falsifier.skipped`) when `falsifier_samples` is 0, no item
   qualifies, the repository has no scoped test template, the
@@ -16125,7 +16154,17 @@ advisory (an exception is logged, never fatal) and resume-idempotent:
   through the anchors alone (DESIGN §8 *A test outcome is the
   failing-test-ID diff's to settle*); there `_rerun_probe_verdict` returns
   `"unread"` (never `fail`) when the probe's source or facts cannot be read
-  or no failing run is given. `confirmed` is the conjunction of every gate.
+  or no failing run is given. Location cannot tell a call inside the
+  assertion that did not resolve from a wrong value, so
+  `_redrive_probe_flips` checks a start `fail` with the judgment-free
+  witness: `_judgment_free_probe(path, text, case, quote) -> str | None` is
+  the probe with each innermost statement of `case` holding a quoted
+  assertion line replaced by the calls whose values it judges (each a call
+  not on an assertion's own chain, `_cs_chain_calls(call) -> set[(start_byte,
+  end_byte)]`, nor inside a nested statement or a function body, an
+  enclosing `await` kept), one per line at the statement's indentation, its
+  `;` terminator kept; None when no parser reads it, the case is not found
+  or no quoted assertion statement is there (#1500). `confirmed` is the conjunction of every gate.
 - **Final** — `_run_ci_parity_final(leerie_dir, st, caps) -> list[dict]`,
   called by `_run_final_conformance` on each tree a round starts from and
   leaves (DESIGN §9 *A merge check's verdict reaches the final
@@ -20287,7 +20326,15 @@ and saved as it finishes:
   `"unmeasured"` there, `case_not_run`; a failing `pre` is `fail` only when
   `_rerun_probe_verdict(..., start=True)` reads `fail` over its message —
   the quoted assertion's own statement —, else `"unmeasured"`,
-  `outside_assertion`, or `facts_failed` when it reads `"unread"`) — and
+  `outside_assertion`, or `facts_failed` when it reads `"unread"`; and a
+  `fail` there stands only when the judgment-free witness does not fail on
+  the start: `_judgment_free_probe(rel, text, title, assertion_quote)` run
+  once per call on the `pre` checkout through the same command and
+  `_capture_failing_test_ids(..., label="flip-<label>-pre-witness",
+  place=((<witness temp file>, rel),))` — its report failing the case makes
+  `pre` `"unmeasured"`, `assertion_call_failed`; passing it, or no reading
+  (no witness, no command, no report, the case not listed), leaves the
+  location's `fail`, #1500) — and
   only `post: fail, pre: pass` goes to `_confirm_new_failures([case_id],
   <pre runner>, <post runner>, caps, observed="pair",
   absent_on_base="fail")` (the pre runner returns a `_SideResult`); `flip`
@@ -20303,6 +20350,10 @@ and saved as it finishes:
   (`post` failed only outside the quoted assertion, `_rerun_probe_verdict`;
   `pre` failed outside its assertion's own statement, `start=True`; or every
   B\* base rerun that failed the case `pre_existing` did so there, `pre`
+  then staying `pass`), `assertion_call_failed` (`pre`, the first reading or
+  B\*'s base reruns: the start failed the case at the assertion's own
+  statement, or at no line, and the judgment-free witness failed there too —
+  a call the assertion judges did not run to a value, #1500; on B\* `pre`
   then staying `pass`), `facts_failed` (`pre`: the start gate could not read
   the probe's facts), `case_not_run` (the side's report lists the case
   neither failing nor `passed`; on `pre` also a B\* `pre_existing` with no
