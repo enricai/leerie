@@ -101219,6 +101219,28 @@ def _redrive_swing_basis(notes: Iterable[dict], handed: Iterable[str],
     return out
 
 
+def _redrive_swing_notes(notes: Iterable[dict],
+                         basis: Iterable[dict]) -> list[dict]:
+    """The notes of `notes` a swing granted by `basis`
+    (`_redrive_swing_basis`) drives, in `notes` order: an `unmet_item` note
+    one of whose `"<item_index>:<key>"` is a basis item key, a
+    `solution_defect` note whose key is a basis defect key — nothing else.
+    The swing is the first attempt's, never the group's: a continuation (an
+    item's later probe, a defect a kept group wrote) or any other note the
+    group holds is not driven past its owners' counters by riding beside it,
+    and its failure cannot roll back the first attempt's fix (DESIGN §8
+    rule 8 *A swing drives only what granted it*; #1508)."""
+    basis = list(basis)
+    items = {b["key"] for b in basis if b.get("kind") == "unmet_item"}
+    defects = {b["key"] for b in basis if b.get("kind") == "solution_defect"}
+    return [n for n in notes
+            if (n.get("kind") == "unmet_item" and any(
+                f"{n.get('item_index')}:{k}" in items
+                for k in n.get("evidence_keys") or ()))
+            or (n.get("kind") == "solution_defect"
+                and n.get("key") in defects)]
+
+
 def _redrive_never_handed(notes: Iterable[dict], handed: Iterable[str],
                           defects_handed: Iterable[str]) -> bool:
     """Whether `notes` hold a first attempt at work no worker produced
@@ -119732,6 +119754,79 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 if any(n.get("escalation") for n in live):
                     live = [n for n in live if n.get("escalation")]
                 ge["notes"] = sorted({n["kind"] for n in live})
+                if not live:
+                    ge["skipped"] = "nothing_left"
+                    _redrive_log_skip(rnd, gi, "nothing_left", live)
+                    _save()
+                    continue
+                # A scheduled escalation (`live` is narrowed to it above) is
+                # bounded by its own record and the re-drive time budget,
+                # never by its owners' counters: the round that scheduled it
+                # has just drawn them, and drawing one more would take the
+                # round their other work still needs (DESIGN §8 rule 8's
+                # second exception).
+                escalation_group = _redrive_escalation_open(live)
+                if escalation_group:
+                    members = (list(g["members"])
+                               if _redrive_time_left(st, caps) else [])
+                    if members:
+                        ge["escalation_swing"] = True
+                else:
+                    members = [m for m in g["members"]
+                               if _redrive_allowed(st, caps, m)]
+                swing_basis = (_redrive_swing_basis(
+                    await unanswered(live), rec["evidence_handed"],
+                    rec["defects_handed"])
+                    if (not members and not escalation_group
+                        and _redrive_time_left(st, caps)) else [])
+                if swing_basis:
+                    # Its owners' shared counters are spent, but it still
+                    # holds a drivable evidence key of an item no worker was
+                    # handed any evidence of: one swing before the run is
+                    # declared unconverged, bounded only by the re-drive time
+                    # budget (DESIGN §8 rule 8). Without it the item is
+                    # deferred to a whole new run when one more round could
+                    # have attempted it. The swing draws past the cap like
+                    # any other round; the driven key joins `evidence_handed`
+                    # as the group is driven, so the item never re-grants a
+                    # swing — a later probe of it is a continuation (#848; a
+                    # kill hands the key back once per draw).
+                    members = list(g["members"])
+                    ge["extra_swing"] = True
+                    # What granted it, so a round past the cap reads as the
+                    # rule's swing (#1033).
+                    ge["swing_basis"] = swing_basis
+                    # And it drives that, and only that: every other note
+                    # is what it is with no swing — not driven, its item
+                    # recorded as reaching no worker (`budget`) — so a
+                    # continuation never rides past its owners' counters
+                    # beside a first attempt, nor rolls its fix back
+                    # (DESIGN §8 rule 8 *A swing drives only what granted
+                    # it*; #1508).
+                    driven = _redrive_swing_notes(live, swing_basis)
+                    deferred = [n for n in live
+                                if not any(n is d for d in driven)]
+                    if deferred:
+                        ge["swing_deferred"] = sorted(
+                            str(n["key"]) for n in deferred)
+                        _redrive_log_skip(
+                            rnd, gi, "budget: not what granted the group's "
+                            "swing", deferred)
+                        rec["items_budget_skipped"] = sorted(
+                            set(rec["items_budget_skipped"])
+                            | {n["item_index"] for n in deferred
+                               if n["kind"] == "unmet_item"})
+                        live = driven
+                        ge["notes"] = sorted({n["kind"] for n in live})
+                if not members:
+                    ge["skipped"] = "budget"
+                    _redrive_log_skip(rnd, gi, "budget", live)
+                    rec["items_budget_skipped"] = sorted(
+                        set(rec["items_budget_skipped"])
+                        | {n["item_index"] for n in live
+                           if n["kind"] == "unmet_item"})
+                    _save()
+                    continue
                 # The confirmed probes it is handed, so a later flip of
                 # another probe by its commit is a trade pair of the two
                 # (DESIGN §8 *A confirmed probe's reading is the task's to
@@ -119757,55 +119852,6 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                 defect_keeps = _redrive_defect_keeps(live)
                 if defect_keeps:
                     ge["handed_defect_keeps"] = defect_keeps
-                if not live:
-                    ge["skipped"] = "nothing_left"
-                    _redrive_log_skip(rnd, gi, "nothing_left", live)
-                    _save()
-                    continue
-                # A scheduled escalation (`live` is narrowed to it above) is
-                # bounded by its own record and the re-drive time budget,
-                # never by its owners' counters: the round that scheduled it
-                # has just drawn them, and drawing one more would take the
-                # round their other work still needs (DESIGN §8 rule 8's
-                # second exception).
-                escalation_group = _redrive_escalation_open(live)
-                if escalation_group:
-                    members = (list(g["members"])
-                               if _redrive_time_left(st, caps) else [])
-                    if members:
-                        ge["escalation_swing"] = True
-                else:
-                    members = [m for m in g["members"]
-                               if _redrive_allowed(st, caps, m)]
-                if (not members and not escalation_group
-                        and _redrive_time_left(st, caps)
-                        and await never_handed(live)):
-                    # Its owners' shared counters are spent, but it still
-                    # holds a drivable evidence key of an item no worker was
-                    # handed any evidence of: one swing before the run is
-                    # declared unconverged, bounded only by the re-drive time
-                    # budget (DESIGN §8 rule 8). Without it the item is
-                    # deferred to a whole new run when one more round could
-                    # have attempted it. The swing draws past the cap like
-                    # any other round; the driven key joins `evidence_handed`
-                    # as the group is driven, so the item never re-grants a
-                    # swing — a later probe of it is a continuation (#848; a
-                    # kill hands the key back once per draw).
-                    members = list(g["members"])
-                    ge["extra_swing"] = True
-                    # What granted it, so a round past the cap reads as the
-                    # rule's swing (#1033).
-                    ge["swing_basis"] = _redrive_swing_basis(
-                        live, rec["evidence_handed"], rec["defects_handed"])
-                if not members:
-                    ge["skipped"] = "budget"
-                    _redrive_log_skip(rnd, gi, "budget", live)
-                    rec["items_budget_skipped"] = sorted(
-                        set(rec["items_budget_skipped"])
-                        | {n["item_index"] for n in live
-                           if n["kind"] == "unmet_item"})
-                    _save()
-                    continue
                 # A base-form case past its two attempts rides along as
                 # what it is, never driven on its own (DESIGN §8 *A fix that
                 # keeps both, on opus when sonnet could not*) — also beside
