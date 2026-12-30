@@ -19923,3 +19923,19 @@ it by the fallback), measured on the one commit between; with no verdict it
 takes the fallback. Two pin a probe's search: the start is measured first,
 the culprit's files name its owner, and a probe failing on the start names
 no commit, so the whole change owns it.
+
+`tests/test_rewrite_keeps_confirmed_gap.py` (15 tests) pins DESIGN §8 *A
+rewrite never loses a confirmed gap* (#1490) on real git repositories, real
+pytest runs and the real `_acceptance_audit_and_rewrite`, with only
+`claude_p` and M1/M2 stubbed. The audit leaves a failing case uncounted (a
+confirmed gap) and M2 buys the set its rewrite; the original is kept, unbroken
+and still gating, when the rewrite passes the tree with the gap, no longer
+reaches the module the confirmed case imports, fails only on its own
+`set_defect` cases, or keeps a confirmed gap of its own while its re-audit
+types another case `set_defect` (kept, it would be `broken` and settled
+whole). An original whose own audit counted a finding keeps no gap, so its
+clean rewrite stands. A crash at the check, after the rewrite's measurement
+was saved, leaves the original set and an open charge: `State.load` hands
+the round back, and the resumed pass rewrites and checks the set again. The
+rest pin the parts: `_audit_confirmed_gaps`, `_set_files_reach`,
+`_case_import_text` and `_rewrite_lost_gap`.

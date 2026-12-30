@@ -80418,6 +80418,144 @@ def _acceptance_mechanical_findings(repo: str | Path, rev: str,
     return out
 
 
+def _audit_confirmed_gaps(audit: dict, triggers: list[dict]) -> list[dict]:
+    """The confirmed gaps of a set's audit (DESIGN §8 *A rewrite never loses
+    a confirmed gap*): its failing cases, when it took a sample, that carry
+    no counted finding and that no independent fix also fails — the
+    surrogate witness's `failing_on_an_independent_fix`, case IDs or files.
+    M1/M2 say nothing of a case's failure, so they remove none."""
+    if not (audit or {}).get("samples"):
+        return []
+    counted = {f.get("case") for f in audit.get("findings") or ()}
+    contradicted = {str(x) for t in triggers
+                    if t.get("kind") == "surrogate_witness"
+                    for x in t.get("failing_on_an_independent_fix") or ()}
+    return [c for c in audit.get("failing_cases") or ()
+            if c.get("case") not in counted
+            and c.get("case") not in contradicted
+            and c.get("file") not in contradicted]
+
+
+def _set_files_reach(repo: str | Path, rev: str, set_: dict,
+                     files: Iterable[str], *, transitive: bool,
+                     texts: dict[str, str] | None = None) -> set[str]:
+    """The repository source files the set files `files` reach at `rev`:
+    their imports, through the set's own files, under the repository's
+    JS/TS and Python import graphs; with `transitive`, closed over each
+    graph's imports. `texts` reads a set file as the text given instead of
+    its own. A graph that cannot be read adds nothing."""
+    own = set(_set_files(set_))
+    texts = dict(texts or {})
+
+    def text_of(rel: str) -> str:
+        if rel not in texts:
+            try:
+                texts[rel] = (Path(set_["dir"]) / rel).read_text(
+                    errors="replace")
+            except (OSError, KeyError, TypeError):
+                texts[rel] = ""
+        return texts[rel]
+    out: set[str] = set()
+    for build in (_js_source_graph, _py_source_graph):
+        try:
+            g = build(repo, rev)
+        except Exception as e:
+            log(f"  acceptance: import graph unreadable "
+                f"({type(e).__name__}: {e})")
+            continue
+        gfiles = g.get("files") or set()
+        allf = set(gfiles) | own
+        is_js = "aliases" in g
+        idx = None if is_js else _py_module_index(allf)
+
+        def imports(rel: str) -> set[str]:
+            if rel not in own:
+                return set(g["imp"].get(rel, ())) if transitive else set()
+            text = text_of(rel)
+            if is_js:
+                if not rel.endswith(_JS_SRC_EXT):
+                    return set()
+                return {r for m in _JS_IMPORT_RE.finditer(text)
+                        if (r := _js_resolve(m.group(1), rel, allf,
+                                             g.get("aliases") or {}))}
+            return (_py_imports(rel, text, idx, allf)
+                    if rel.endswith(".py") else set())
+        seen: set[str] = set()
+        stack = [f for f in files if f in own]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for r in imports(cur):
+                if r in own:
+                    stack.append(r)
+                elif r in gfiles:
+                    out.add(r)
+                    stack.append(r)
+    return out
+
+
+def _rewrite_lost_gap(repo: str | Path, rev: str, original: dict,
+                      audit: dict, triggers: list[dict], rewrite: dict,
+                      result: dict, reaudit: dict | None) -> dict | None:
+    """Whether a valid rewrite of a set lost a gap the audit confirmed on
+    the original (DESIGN §8 *A rewrite never loses a confirmed gap*):
+    None when there is none to lose — no confirmed gap, or an original its
+    audit counted a finding in, which kept is settled as broken — or the
+    rewrite, judged on the same commit `rev`, fails, fails with a confirmed
+    gap of its own, is not typed broken by its re-audit, and reaches every
+    production file the original's confirmed cases' own code imports
+    (`_case_import_text`); else `{why, confirmed}`, with `unreached` for a
+    reach the rewrite lost."""
+    confirmed = ([] if (audit or {}).get("findings")
+                 else _audit_confirmed_gaps(audit, triggers))
+    if not confirmed:
+        return None
+    lost = {"confirmed": sorted(c["case"] for c in confirmed)}
+    if result.get("unmeasured"):
+        return {"why": "unmeasured", **lost}
+    if result.get("passed"):
+        return {"why": "passed", **lost}
+    theirs = _audit_confirmed_gaps(reaudit or {}, [])
+    if not theirs:
+        return {"why": "no_confirmed_gap", **lost}
+    # A set its re-audit types broken is settled whole: its own confirmed
+    # gap would stop gating with the rest of it.
+    if (reaudit or {}).get("findings"):
+        return {"why": "broken", **lost}
+    # Production code only: a test or test-support module the original
+    # imported is no code path of the gap.
+    try:
+        support = _js_source_graph(repo, rev).get("support") or set()
+    except Exception:
+        support = set()
+    # What the confirmed cases exercise: each one's own import statements,
+    # not every module its file imports for its other cases. A case no
+    # parser reads adds nothing.
+    seeds: dict[str, list[str]] = {}
+    for c in confirmed:
+        try:
+            body = (Path(original["dir"]) / c["file"]).read_text(
+                errors="replace")
+        except (OSError, KeyError, TypeError):
+            continue
+        used = _case_import_text(c["file"], body,
+                                 str(c["case"]).split(" :: ", 1)[-1])
+        if used is not None:
+            seeds.setdefault(c["file"], []).append(used)
+    needed = {f for f in _set_files_reach(
+        repo, rev, original, set(seeds), transitive=False,
+        texts={f: "\n".join(t) for f, t in seeds.items()})
+        if not _is_test_file(f) and f not in support}
+    reached = _set_files_reach(repo, rev, rewrite,
+                               {c["file"] for c in theirs}, transitive=True)
+    if needed - reached:
+        return {"why": "unreached", **lost,
+                "unreached": sorted(needed - reached)}
+    return None
+
+
 # --- Prisma repos: a real throwaway database for the held-out sets (DESIGN §8
 # *Prisma repositories get a real database*). The user consented to `prisma
 # db push` against throwaway test databases only; code checks the target
@@ -86437,7 +86575,7 @@ ACCEPTANCE_AUDIT_TREE_ROUND = (
 
 _AUDIT_RECORD_KEYS = ("findings", "kinds", "sample_kinds", "samples",
                       "skipped", "verdicts", "case_keys", "reconciled",
-                      "failing_source", "claims")
+                      "failing_source", "claims", "failing_cases")
 
 
 def _set_claims_record(claims: list[dict] | None) -> list[dict] | None:
@@ -86476,9 +86614,14 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
     exactly one rewrite at the run's own start (`acceptance_rewrite_rounds`);
     no trigger drops a case. The rewritten set is re-judged on the same
     tree; a set still typed broken (by the audit) after its rewrite is
-    marked `broken`. Returns `final` with each rewritten set's new verdict.
-    State is saved after every step, so a resume never repeats a rewrite,
-    and a set's audit recorded on this commit is read, never taken again.
+    marked `broken`. A rewrite is judged as a candidate beside the set and
+    is not kept when it loses a gap the audit confirmed on the original
+    (`_rewrite_lost_gap`; DESIGN §8 *A rewrite never loses a confirmed
+    gap*). Returns `final` with each rewritten set's new verdict.
+    State is saved after every step, so a resume never repeats a rewrite
+    that reached its outcome — one cut off before it has its charge handed
+    back and is rewritten — and a set's audit recorded on this commit is
+    read, never taken again.
 
     `claims` (set index → a delivery re-drive fixer's claims about its
     cases; DESIGN §8 *A held-out case a fixer says is the set's own is
@@ -86659,35 +86802,28 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 _rewrite_note(triggers))
             rw = s_["rewrite"]
             rw["retried_empty"] = bool(new.get("retried_empty"))
-            # The rewrite's outcome is its verdict: saved with it below.
-            _close_round_charge(st, rw.get("charge"))
+            broken = False
             if new.get("valid"):
-                rw["outcome"] = "replaced"
-                rw["original"] = {k: s_.get(k) for k in _SET_FIELDS}
-                for k in _SET_FIELDS:
-                    s_[k] = new.get(k)
+                # A rewrite's outcome is its verdict (DESIGN §8 *A rewrite
+                # never loses a confirmed gap*): it is judged as a
+                # candidate beside the set, which stays the original until
+                # the save that records the outcome. A crash before that
+                # save leaves the original and the round's charge open, so
+                # the resume's load hands the round back.
+                cand = {k: v for k, v in s_.items()
+                        if k not in ("scope", "operator_accepted",
+                                     "task_required")}
+                cand.update({k: new.get(k) for k in _SET_FIELDS})
                 # A replaced set is a new set: its scope is typed afresh.
-                rw["original"]["scope"] = s_.pop("scope", None)
-                # And the operator's acceptance stays with the tests it
-                # named (DESIGN §8 *An operator accepts a held-out case*).
-                if "operator_accepted" in s_:
-                    rw["original"]["operator_accepted"] = s_.pop(
-                        "operator_accepted")
-                # As do the control cases the task requires breaking
-                # (DESIGN §8 *A held-out control case a change breaks is
-                # judged against the task before any repair restores it*).
-                if "task_required" in s_:
-                    rw["original"]["task_required"] = s_.pop(
-                        "task_required")
                 await _acceptance_scope_judge_sets(
-                    task, st, caps, models, efforts, [s_])
-                _save()
+                    task, st, caps, models, efforts, [cand])
                 (res,) = await _evaluate_acceptance_sets(
-                    st, caps, staging, [s_], f"gate-rewrite-{idx}", rev=rev)
-                broken = False
+                    st, caps, staging, [cand], f"gate-rewrite-{idx}",
+                    rev=rev)
+                again: dict | None = None
                 if not res.get("passed") and not res.get("unmeasured"):
                     again = await _acceptance_audit_on_rev(
-                        st, caps, models, efforts, tree_of, rev, s_,
+                        st, caps, models, efforts, tree_of, rev, cand,
                         f"reaudit-{idx}", tree_note=tree_note)
                     # Reconciled against the other sets' recorded verdicts
                     # (copies: their own records stand as acted on).
@@ -86696,8 +86832,44 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                             if i != idx}, idx: again})
                     if more:
                         acc.setdefault("audit_conflicts", []).extend(more)
-                    s_["audit"] = _record(again)
-                    broken = bool(again["findings"])
+                lost = await _off_loop(
+                    _rewrite_lost_gap, _run_repo(st), rev,
+                    {k: s_.get(k) for k in _SET_FIELDS}, audit, triggers,
+                    cand, res, again)
+                if lost:
+                    rw["outcome"] = "kept_original"
+                    rw["reason"] = "lost_confirmed_gap"
+                    rw["rejected"] = {
+                        "set": {k: cand.get(k) for k in _SET_FIELDS},
+                        "result": res, "lost": lost,
+                        **({"audit": _record(again)} if again else {})}
+                    res = results[idx]
+                    # Found only for an original its audit counted nothing
+                    # in: kept, it is not broken, and its gap gates.
+                    log(f"  acceptance set {idx}: its rewrite lost a gap "
+                        f"the audit confirmed ({lost['why']}"
+                        + (f": {', '.join(lost['unreached'])}"
+                           if lost.get("unreached") else "")
+                        + ") — the original set is kept")
+                else:
+                    rw["outcome"] = "replaced"
+                    rw["original"] = {k: s_.get(k) for k in _SET_FIELDS}
+                    rw["original"]["scope"] = s_.pop("scope", None)
+                    # The operator's acceptance stays with the tests it
+                    # named (DESIGN §8 *An operator accepts a held-out
+                    # case*), as do the control cases the task requires
+                    # breaking (DESIGN §8 *A held-out control case a change
+                    # breaks is judged against the task before any repair
+                    # restores it*).
+                    for k in ("operator_accepted", "task_required"):
+                        if k in s_:
+                            rw["original"][k] = s_.pop(k)
+                    for k in (*_SET_FIELDS, "scope"):
+                        if k in cand:
+                            s_[k] = cand[k]
+                    if again is not None:
+                        s_["audit"] = _record(again)
+                        broken = bool(again["findings"])
             else:
                 rw["outcome"] = "kept_original"
                 rw["reason"] = str(new.get("reason")
@@ -86709,6 +86881,9 @@ async def _acceptance_audit_and_rewrite(st: "State", caps: dict,
                 log(f"  acceptance set {idx}: still typed broken after its "
                     "rewrite — not chased again, kept out of the next run's "
                     "residual")
+            # The outcome is the round's verdict: its charge closes in the
+            # same save.
+            _close_round_charge(st, rw.get("charge"))
             rw["result"] = res
             results[idx] = res
             _save()
@@ -95073,9 +95248,14 @@ def _cs_imports(root: object) -> tuple[set[str], set[str]]:
     """The names the file's imports bind, and those of them bound to an
     assertion: imported under a name naming `assert`/`expect`, or from a
     module whose path names one (`node:assert`, a testify `assert`)."""
+    return _cs_stmt_imports(root.children)
+
+
+def _cs_stmt_imports(stmts: Iterable[object]) -> tuple[set[str], set[str]]:
+    """`_cs_imports` of the import statements among `stmts`."""
     bound: set[str] = set()
     asserting: set[str] = set()
-    for stmt in root.children:
+    for stmt in stmts:
         if "import" not in stmt.type:
             continue
         mod = any(re.search(r"(^|[^A-Za-z])(assert|expect)", s or "", re.I)
@@ -95312,6 +95492,30 @@ def _case_shape_facts(path: str, text: str, case: str) -> dict:
             "steps": steps,
             "literals": [dict(t) for t in dict.fromkeys(
                 tuple(sorted(x.items())) for x in literals)]}
+
+
+def _case_import_text(path: str, text: str, case: str) -> str | None:
+    """The import statements of a test file that a case's reachable code
+    reads — a statement binding a name one of that code's identifiers
+    names; a word in a string, such as the case's title, names nothing —
+    as program text, one per line; None when no parser reads the file or
+    the case is not found. What a case exercises of the modules its file
+    imports (DESIGN §8 *A rewrite never loses a confirmed gap*)."""
+    try:
+        root = _cs_parse(path, text)
+    except Exception:  # no parser: what the case reads cannot be told
+        return None
+    if root is None:
+        return None
+    nodes = list(_cs_walk(root))
+    case_node, _titles = _cs_find_case(nodes, case)
+    if case_node is None:
+        return None
+    names = {_cs_text(i) for r in _cs_reach(nodes, case_node)
+             for i in _cs_names(r)}
+    return "\n".join(_cs_text(stmt) for stmt in root.children
+                     if "import" in stmt.type
+                     and _cs_stmt_imports([stmt])[0] & names)
 
 
 # Literal node kinds: read whole, never as their parts.
