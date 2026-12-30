@@ -65,6 +65,24 @@ class TestClobberedOwnedFiles:
         r = asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl))
         assert r == ["b.py (deleted)"]
 
+    def test_a_file_already_gone_at_the_implementers_head_is_no_clobber(
+            self, leerie, tmp_path):
+        """c.py removed before the snapshot — on the implementer's side, or
+        by leerie's removal of a test file a planned test owner's tests
+        replace, which precedes the owner's conformance (DESIGN §9 *A
+        change's new tests have one planned owner*) — is no conformer
+        deletion; b.py, which the conformer then deletes, still is. Before
+        the fix both were flagged, so every such removal blocked its owner
+        under --strict-conformer."""
+        d, _impl = _impl_repo(tmp_path)
+        run_git_repo_first(d, "rm", "-q", "c.py")
+        run_git_repo_first(d, "commit", "-qm", "leerie: remove c")
+        impl = _rev(d)
+        run_git_repo_first(d, "rm", "-q", "b.py")
+        run_git_repo_first(d, "commit", "-qm", "conformer: remove b")
+        r = asyncio.run(leerie._clobbered_owned_files(str(d), "run", impl))
+        assert r == ["b.py (deleted)"]
+
     def test_untouched_impl_file_never_flagged(self, leerie, tmp_path):
         # c.py was never in the implementer's owned set, so even the
         # conformer editing it (or reverting it) is not a clobber of

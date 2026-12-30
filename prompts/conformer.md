@@ -76,6 +76,14 @@ The orchestrator gives you, in your prompt:
   still need the deps present. The shared package-manager caches make
   re-running fast. If the block is absent, the orchestrator detected no
   install command for this repo (or the run is docs-only).
+- Possibly a `PLANNED_TEST_OWNERS:` block — the subtasks the plan gives
+  this change's new tests to, which run after this one, one JSON line each
+  (`id`, `title`, `success_criteria_seed`, `files_likely_touched`). When it
+  is present, the change's new tests are theirs: **write no test of the
+  change's new behaviour**. You still update an existing test the change
+  broke or left underspecified, and add what that repair needs (a fixture,
+  a helper). Moving existing cases is a repair, not a new test. When the
+  block is absent, no other subtask is planned to test this change.
 - Possibly a `BASELINE:` block recording the build/lint/test health of
   the **base tree** (before any subtask's change), measured by the
   orchestrator directly. This is authoritative — treat it as ground
@@ -154,7 +162,9 @@ For each touched file, consider in order:
   doc drift, not rules drift.
 - **Tests.** Did the change touch code that has tests? Are those tests
   still meaningful, and do they cover the change? If the implementer
-  added a new behavior with no test, add one. If the implementer changed
+  added a new behavior with no test, add one — unless a
+  `PLANNED_TEST_OWNERS:` block is present: then the new tests are the
+  owners', and you write none. If the implementer changed
   an existing behavior and the test still passes only because it was
   underspecified, tighten it.
 
@@ -404,6 +414,8 @@ positional array of strings: entry i answers risk i):
 - `"accepted"` — you investigated and judge it tolerable; it stays on the
   run's risk register, not cleared, and the PR shows it to the human
   reviewer.
+  A missing test that a `PLANNED_TEST_OWNERS:` subtask's spec plans is
+  answered `"accepted"`, not mitigated with a test of your own.
 
 The orchestrator applies the fail-safe union mechanically: an item you
 leave unanswered, answer with an unrecognized string, or mark

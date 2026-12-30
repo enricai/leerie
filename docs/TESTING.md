@@ -20010,3 +20010,68 @@ was saved, leaves the original set and an open charge: `State.load` hands
 the round back, and the resumed pass rewrites and checks the set again. The
 rest pin the parts: `_audit_confirmed_gaps`, `_set_files_reach`,
 `_case_import_text` and `_rewrite_lost_gap`.
+
+## A change's new tests have one planned owner (#1482)
+
+`tests/test_planned_test_owners.py` (13 tests) pins DESIGN §9 *A change's new
+tests have one planned owner* on the change's side. It checks
+`_planned_test_owners` by value: a `depends_on` edge and an in-plan `requires`
+edge each make an owner, while a dependent that is not a test subtask, a test
+subtask reached only through another subtask, and an owner that settled
+failed, blocked, unconverged or accepted external do not. It runs the real
+`_run_conformer` (with `claude_p` stubbed) and `_implementer_base_prompt` and
+reads the owner's id, title and success-criteria seed out of the
+`PLANNED_TEST_OWNERS:` block; the block holds data only. It drives the real
+`_run_conformance_phase` over the real git worktree of
+`tests/test_run_conformance_phase.py`'s `env`, stubbing only the conformer
+worker and the measurement, and no round is rolled back with an owner planned:
+a fixture, `conftest.py` and `__init__.py` an existing test's repair needs, a
+rename, a test file added beside the owner's planned one with a doc fix (the
+last round too), an updated existing test; and the change's test is on the
+branch that integrates whatever the owner then does. `_subtask_added_tests`
+over one commit of every shape counts each test case file proper wherever it
+sits, never a helper, a fixture or a rename.
+
+`tests/test_superseded_tests_removed.py` (14 tests) runs the real
+`_settle_subtask` over a tree the real `scripts/new-worktree.sh` made
+(`tests/test_coverage_redrive.py`'s `env`), stubbing only the implementer and
+the conformance phase, whose stub records the tree it is handed:
+- **the #1482 duplicate:** new cases, named in `superseded_tests`, removed in
+  one commit of leerie's identity (subject, warning, clean tree asserted)
+  before the owner's conformance, which is handed the tree without it; an
+  owner test that imports from it is measured on that tree;
+- **moved existing cases (review 2):** the base's parse cases moved into a new
+  file beside the owner's planned one, by an addition and an edit, named by
+  the owner: kept, with the `kept [...]` warning; a whole file moved past
+  git's rename detection is kept too; and (review 3) a case inline in a
+  source file (a test module inside `src/core.rs`), stripped from it and
+  added to a new test file the owner names, is kept with the same warning —
+  what the run removed is read from every base file, not only test-shaped
+  ones;
+- **the owner decides, not the directory:** a duplicate the owner does not
+  name stays; a named file in another directory is removed; a file the owner
+  changed, or one recorded for another owner, stays; a failed owner keeps
+  the file, and a blocked one does not settle complete, so it is never
+  integrated and the predecessor's test stays on the run branch; a second
+  removal finds nothing;
+- **the implementer variant:** a test file the change's implementer committed,
+  no conformer involved, with the owner planned through a `requires` tag only,
+  is recorded in `added_tests` (blob and owners asserted); with no planned
+  owner nothing is recorded.
+
+Against the directory form (82805164f), 7 of its 14 tests fail (6
+owner-side, 1 change-side), the moved-cases test of a new file because
+the file is deleted (`FileNotFoundError`), the source file's inline case
+on the warning it gives. Against `origin/main` (dbee581cb), the same 7 fail,
+and 7 of `tests/test_planned_test_owners.py`'s 13. Mutations, each failing
+tests: the content rule dropped (3: every moved-cases test), the removal
+moved after the owner's conformance (2), the record limited to commits
+after the implementer (1), removal without the owner naming the file (1),
+the removed-line evidence read only from test-shaped base files (1: the
+source-file test, whose moved file is then deleted — `FileNotFoundError`).
+
+`tests/test_clobbered_owned_files.py::test_a_file_already_gone_at_the_implementers_head_is_no_clobber`
+pins that a file absent at the implementer's head as well as at `HEAD` — the
+owner-side removal precedes the owner's conformance — is no conformer
+deletion, while a deletion after the snapshot still is; before it, every
+removal read as a clobber and `--strict-conformer` blocked the owner.

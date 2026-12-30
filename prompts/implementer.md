@@ -38,6 +38,24 @@ The orchestrator gives you, in your prompt:
   third-party module, invoking a build), and skip when it doesn't
   (pure docs/config changes). The package-manager caches are warm and
   shared across worktrees, so a re-run is fast.
+- Possibly a `PLANNED_TEST_OWNERS:` block — the subtasks the plan gives
+  this change's new tests to, which run after yours, one JSON line each
+  (`id`, `title`, `success_criteria_seed`, `files_likely_touched`). Commit
+  no test their specs plan: a second test of the same behaviour is a
+  duplicate. A reproduction you write for the evidence gate is run and
+  removed, not committed. A test your own spec asks for, an existing test
+  your change broke, and a test an ORCHESTRATOR coverage note asks for are
+  still yours.
+- Possibly a `PREDECESSOR_ADDED_TESTS:` block — when this subtask is the
+  planned owner of an earlier subtask's tests: test files that earlier
+  subtask committed, one JSON line each (`path`, `added_by`), every case in
+  each new to the run. Write your own tests as your spec asks. Then, in your
+  result's `superseded_tests`, list each of these paths whose every case
+  your own committed tests cover, so the duplicate leaves; list none you did
+  not check, and leave out any file holding a case yours do not cover. Do
+  not delete or edit those files yourself. The orchestrator removes the
+  ones you list before your work is measured, so a test of yours must not
+  import from or read a file you list.
 
 The subtask spec includes the `_source_of_truth`, the clarification
 answers, and this subtask's `success_criteria_seed`, `depends_on`,
