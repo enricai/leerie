@@ -86,8 +86,9 @@ def _groups(w) -> list[dict]:
 
 
 def test_the_helpers_read_only_typed_answers_to_handed_reading_keys(leerie):
-    """An item note's answer keys are its evidence keys that are not a
-    probe's; only an answer to one of them, of the three kinds, is kept;
+    """An item note's answer keys are every one of its evidence keys, its
+    probe's too (#1486), and its reading keys those that are not a probe's;
+    only an answer to a handed key, of the five kinds, is kept;
     `not_attempted` and no answer are untried."""
     live = [{"kind": "unmet_item", "item_index": 5,
              "evidence_keys": ["falsifier:abc", "judge"]},
@@ -97,23 +98,28 @@ def test_the_helpers_read_only_typed_answers_to_handed_reading_keys(leerie):
              "evidence_keys": ["judge", "untouched_paths"]},
             {"kind": "solution_defect", "key": "solution-defect-1"}]
     assert [leerie._redrive_answer_keys(n) for n in live] == [
+        ["5:falsifier:abc", "5:judge"], ["6:falsifier:def"],
+        ["7:judge", "7:untouched_paths"], []]
+    assert [leerie._redrive_reading_keys(n) for n in live] == [
         ["5:judge"], [], ["7:judge", "7:untouched_paths"], []]
     got = leerie._redrive_item_answers([
         {"item_key": "5:judge", "answer": "fixed", "reason": " "},
         {"item_key": "5:judge", "answer": "not_attempted"},
         {"item_key": "6:falsifier:def", "answer": "fixed"},
+        {"item_key": "6:falsifier:zzz", "answer": "fixed"},
         {"item_key": "7:judge", "answer": "contested_reading",
          "reason": "the task scopes X to b"},
         {"item_key": "7:untouched_paths", "answer": "made_up"},
         "junk"], live)
     assert got == {"5:judge": {"answer": "fixed"},
+                   "6:falsifier:def": {"answer": "fixed"},
                    "7:judge": {"answer": "contested_reading",
                                "reason": "the task scopes X to b"}}
     assert leerie._redrive_untried_item_keys(live, got) == [
-        "7:untouched_paths"]
+        "5:falsifier:abc", "7:untouched_paths"]
     assert leerie._redrive_untried_item_keys(
         live, {**got, "5:judge": {"answer": "not_attempted"}}) == [
-        "5:judge", "7:untouched_paths"]
+        "5:falsifier:abc", "5:judge", "7:untouched_paths"]
 
 
 def test_an_item_not_attempted_beside_fixed_work_is_handed_back(

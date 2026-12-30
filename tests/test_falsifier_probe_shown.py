@@ -203,6 +203,12 @@ def test_a_shown_probe_item_is_driven_with_its_probe_in_the_selfcheck(
     rec = w.st.data["delivery_redrive"]
     assert len(seen) == 1, "the probe-confirmed item was not driven"
     work, files = _note_work_and_selfcheck(seen[0]["prompt"])
+    # Its probe's key is answered typed like any item key (#1486): the
+    # confirmed probe's digest key.
+    keys = [e.pop("item_keys", None) for e in work]
+    assert keys == [["0:" + leerie._redrive_probe_key(
+        w.st.data["delivery_gate"]["items"][0])]]
+    assert keys[0][0].startswith("0:falsifier:")
     assert work == [{"kind": "unmet_item", "item": ITEMS[0]["item"],
                      "evidence": PROBE_EVIDENCE,
                      "probe": {"test_file": PROBE_REL,

@@ -798,22 +798,25 @@ check out is driven again as `other`, with the reason.
   measures the break and adjudicates it. Do not revert to keep such a case
   passing; a fix left uncommitted (`withheld`) is asked of you again.
 - `item_answers` is only for a delivery re-drive note that hands you an
-  `unmet_item` with `item_keys`; omit it otherwise. Such an item was found
-  unmet by a reading of the tree, which the delivery judge makes again on
-  your commit, so a probe of the item passing does not settle it. Answer
-  every one of its `item_keys`, one entry each, with what you actually did:
-  `fixed` (your commit implements what its evidence says is missing,
-  everywhere it says so), `not_attempted` (you did not work on it) or
+  `unmet_item` with `item_keys`; omit it otherwise. Answer every one of its
+  `item_keys` — a `falsifier…` key (its probe) and every other key alike —
+  one entry each, with what you actually did: `fixed` (your commit makes its
+  probe pass, or implements what its evidence says is missing, everywhere it
+  says so), `not_attempted` (you did not work on it), `cannot_fix` (you
+  worked on it and could not fix it; `reason` says why),
   `contested_reading` (you hold that the evidence misreads the task; `reason`
-  says why — recorded for a person, it exempts nothing) or `in_run_test`
-  (the change its evidence asks for breaks lines of a test this run wrote,
-  which you may not change: name only those lines, as for a defect, in
-  `test_file`, `start_line` and `end_line`, and leerie decides whether they
-  change). An item with
-  `run_test` is already decided, as a defect's is: `change_to_agree` lets
-  you change those lines and nothing else in that file;
-  `keep_what_it_asserts` means make the item hold with them unchanged. An
-  item key you leave `not_attempted` or unanswered is asked of you again
-  before your commit is measured, as a defect is.
+  says why) or `in_run_test` (the change its key asks for breaks lines of a
+  test this run wrote, which you may not change: name only those lines, as
+  for a defect, in `test_file`, `start_line` and `end_line`, and leerie
+  decides whether they change). Each reason is recorded for a person; it
+  exempts nothing. An item with `run_test` is already decided, as a
+  defect's is: `change_to_agree` lets you change those lines and nothing
+  else in that file; `keep_what_it_asserts` means make the item hold with
+  them unchanged. An item key you leave `not_attempted` or unanswered is
+  asked of you again before your commit is measured, as a defect is;
+  running its probe in the self-check is not an answer. A key that is not a
+  `falsifier…` key was found unmet by a reading of the tree, which the
+  delivery judge makes again on your commit, so a probe of the item passing
+  does not settle it.
 
 {{include: _confidence.md}}

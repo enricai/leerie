@@ -18689,6 +18689,32 @@ still has no watch, but its round 1, handed item 0 on the judge's reading
 beside a probe with no verdict, is now rolled back on the judge's re-read
 of item 0 (its reason asserted), where before #1104 it was kept unread.
 
+## A required item's probe key is answered too, and only an attempt spends its turn (#1486)
+
+A delivery re-drive group handed an unmet item backed by a confirmed probe had
+no answer slot for it (`_redrive_answer_keys` dropped every `falsifier…` key),
+so a worker that wrote it had not worked on the item was never recorded
+untried, never re-asked, and the item was counted driven and handed back next
+round as if attempted. `tests/test_probe_item_answered.py` (10 tests) drives
+the real `_run_delivery_redrive` over the `World` of
+`tests/test_delivery_redrive.py` (real git, State, run repository) with only
+`claude_p` and the held-out evaluation stubbed, plus the pure helpers: an
+untouched probe item is untried, re-asked naming its key and not driven;
+`cannot_fix` is an attempt that spends the turn; `fixed` on a still-failing
+probe is never a pass; a probe made to pass is not handed back; a probe key is
+answered but measured only by its probe (`_redrive_reading_keys` keeps the
+judge-only sites); a probe answer is no located-licence attempt and answers no
+ask; `_redrive_untried_after` drops only a passing probe's key; the note names
+`falsifier…` keys only when one is handed; the re-ask asks a probe key for the
+change its probe needs; the schema offers `cannot_fix` beside `in_run_test`.
+On origin/main 8 of the 10 fail (the two that pass assert what holds on both);
+restoring the probe-key filter fails 5, and undoing the reading-key split with
+the passing-probe rule fails 6. Three existing tests changed expectation, each
+having pinned the old probe-key exclusion:
+`test_judge_backed_item_answered.py::test_the_helpers_read_only_typed_answers_to_handed_reading_keys`,
+`test_redrive_untried_targets.py::test_untried_reads_answers_and_the_selfcheck_log`
+and `test_falsifier_probe_shown.py::test_a_shown_probe_item_is_driven_with_its_probe_in_the_selfcheck`.
+
 ## A clean run's report is the runner's answer about what it collects (#1149)
 
 A run that exits 0 and writes a readable report recording no case was read as

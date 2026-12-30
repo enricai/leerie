@@ -9491,7 +9491,7 @@ against the task before anything restores it*; rows below).
 | `_redrive_ci_unclosable(repo, base, head, note, reading, handed, globs=None)` | `_redrive_unclosable_files` of a red merge check (#958): `[]` unless `note` is a `ci_check` with `why` `red` or `new_diagnostics` and `reading` (its `_redrive_checks_read` entry of `head`) is a dict that is not green; its units are `reading`'s diagnostics, each to its file (before the tab, under the note's `cwd`, `os.path.normpath`). A coverage ratchet, a red gate that located nothing, no reading, a diagnostic not yet handed or a file outside the run's added tests: `[]`. |
 | `ITEM_UNCLOSABLE_REASON` | `"locations_only_in_run_added_tests"`: the `reason` of a `delivery_redrive.item_unclosable` entry (#1409). |
 | `_redrive_located_units(repo, at, note)` | A process `unmet_item` note's units at commit `at`, `{"<path>:<s>-<e>:<first 16 hex of sha256 of lines s..e of the blob at at>": path}` (`path` `os.path.normpath`; `end_line` below `start_line` or absent reads as it); `{}` when the note is not a process `unmet_item`, it carries a shown `probe` (a change to the code may close it), a location has no int `start_line` ≥ 1, or the blob at `at` is absent or shorter than `e` (#1409). |
-| `_redrive_located_attempts(ge, live)` | The notes of `live` a group attempted under the located licence (#1409): `[]` when `ge` is `rolled_back` with no `added_test_breach`; else each process `unmet_item` note with `locations` at least one of whose `_redrive_answer_keys` is not in `ge.untried.items`. |
+| `_redrive_located_attempts(ge, live)` | The notes of `live` a group attempted under the located licence (#1409): `[]` when `ge` is `rolled_back` with no `added_test_breach`; else each process `unmet_item` note with `locations` at least one of whose `_redrive_reading_keys` is not in `ge.untried.items` (a probe key's answer is no attempt under the licence). |
 | `async _redrive_record_located_handed(st, rec, ge, live, pre_sha)` | Adds the `_redrive_located_units(_run_repo(st), pre_sha, n)` (through `_off_loop`) of every `_redrive_located_attempts(ge, live)` note to `rec["located_handed"]` (sorted union); called by `_redrive_group_verdict` beside `_redrive_record_turn` when the worker did not fail, and by `_redrive_after_drive` when a decided breach rolled the group back (#1409). |
 | `_redrive_ci_record_handed(rec, notes)` | Adds every `ci_check` note's `diagnostics` in `notes` (all of them: the note shows the first `_CI_DIAG_LIMIT` and the rest are in its `diagnostics_file`) to `rec["ci_handed"][<check id>]` (sorted union); called by `_redrive_drive_and_gates` (the group loop's drive and a paused group's continuation) with the drive's `live` notes right after `_redrive_drive`, when it returned no `error` (a `WorkerError` or timeout is no attempt and hands nothing) (#958). |
 | `CI_UNCLOSABLE_REASON` | `"diagnostics_only_in_run_added_tests"`: the `reason` of a `delivery_redrive.ci_unclosable` entry (#958). |
@@ -9945,7 +9945,7 @@ Defaults in `DEFAULT_CAPS` and the per-worker `claude_p` call sites.
 | merge-check re-asks (`merge_check_reasks`) | 2 | `_merge_check_gate`: how many times a round's worker whose commit turned a gating merge check red (`_ci_round_regressions(…).broke`, B\* against the round's start) is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="checks"`), one worker each — before the ratchet decides the round (DESIGN §8 *A round's worker sees the merge checks its commit broke*). The ratchet still rolls back a final commit left red. |
 | commit-breach re-asks (`commit_breach_reasks`) | 1 | `_commit_breach_gate`: how many times a re-drive group's worker whose own commit holds a breach no later stage of the group can license (`_redrive_commit_breaches_at`: a test file the run added changed or deleted, a shown base-form case's test closure changed, a shown set's or probe's source or path in its history, on an escalated round a finding of its escalation gate) is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="breach"`) — before the group is rolled back unmeasured (DESIGN §8 *A breach the group's own commit made is decided, and given back, at once*). |
 | withheld-change re-asks (`withheld_probe_reasks`) | 1 | `_withheld_change_gate`: how many times a re-drive group's worker that left HEAD on the group's start and objected to a probe it was handed as `breaks_existing_test` alone (`_redrive_withheld_probes`), or answered a solution defect it was handed `withheld` (`_redrive_withheld_defects`, #1067), is re-asked — its own CLI session resumed by `_clean_tree_reasker` (`kind="probe"`, or `"defect"` when it withheld no probe), one re-ask naming every probe and defect it withheld — to commit the production change, before the group is measured as it is (DESIGN §8 *Delivery re-drive* rule 4, *A shown probe is contested only by a measured conflict with an existing test*, *A fixer that withholds its change is asked again*). The key keeps its first name. Drawn in the group's round: no re-drive counter moves. |
-| untried-target re-asks (`untried_target_reasks`) | 1 | `_untried_target_gate`: how many times a re-drive group's worker that left a handed target untried — a `solution_defect` answered `not_attempted` or not answered, a handed probe (`_redrive_probe_sets`) no self-check call ran, an item key handed on a reading answered `not_attempted` or not answered (#1104) (`_redrive_untried_targets`) — is re-asked, its own CLI session resumed by `_clean_tree_reasker` (`kind="untried"`), one re-ask naming every untried target, to attempt them before anything of its commit is measured (DESIGN §8 *Delivery re-drive* rule 1 *Handing a round a target is not attempting it*; #1088). Not asked when its worker's call failed. Drawn in the group's round: no re-drive counter moves. |
+| untried-target re-asks (`untried_target_reasks`) | 1 | `_untried_target_gate`: how many times a re-drive group's worker that left a handed target untried — a `solution_defect` answered `not_attempted` or not answered, a handed probe (`_redrive_probe_sets`) no self-check call ran, an item key — a probe's or a reading's — answered `not_attempted` or not answered (#1104, #1486) (`_redrive_untried_targets`) — is re-asked, its own CLI session resumed by `_clean_tree_reasker` (`kind="untried"`), one re-ask naming every untried target, to attempt them before anything of its commit is measured (DESIGN §8 *Delivery re-drive* rule 1 *Handing a round a target is not attempting it*; #1088). Not asked when its worker's call failed. Drawn in the group's round: no re-drive counter moves. |
 | final delivery judge crash retries (`delivery_judge_crash_retries`) | 1 | `_run_delivery_detection`: a `final` judge that raises `WorkerError` or times out is asked again up to this many more times, except a read refused at its own bound (`DeliveryJudgeBudgetExceeded`), which is never retried (DESIGN §13); then its unread items are `unknown` and listed under "Needs human verification" (`delivery_judge_unknown`), never `met` (DESIGN §8 *Every post-execution verdict is of the committed tree*; review round 13 claims M1). |
 | coverage re-drive threshold (`coverage_uncovered_share`) | 0.25 | `_redrive_uncovered_subtasks`: a completed subtask is re-driven when at least this share of its changed executable lines is executed by no test, after the importing-test settle (DESIGN §9 *Changed lines no test executes are re-driven*). Rounds come from `coverage_redrive_rounds`. |
 | coverage re-drive rounds per subtask (`coverage_redrive_rounds`) | 2 | `_redrive_uncovered_subtasks`'s own per-subtask counter, `coverage_redrive[sid].drawn`, drawn through `_charge_round` by `_consume_coverage_redrive` and admitted by `_coverage_redrive_allowed` (`drawn < coverage_redrive_rounds and _redrive_time_left`); never the shared `redrive_rounds[sid]` (DESIGN §13 *One re-drive budget per subtask*: an advisory re-drive draws only an advisory budget). Worker time charged to `redrive_spent_sec`, under `redrive_budget_sec`. Exhausted → `final: "untested"`. |
@@ -11366,7 +11366,7 @@ Where each round opens and settles:
 | `conformer` | `<sid> round <n>` | after its start is measured and the round is needed | the next round's start or the loop's end (`_settle_round`) | `_axis_verdicts`: `axis:<name>` → `pass` \| `fail` \| `unmeasured`, pre then post |
 | `final conformer` | `round <n>` | same (taken over by `_resume_round` when its `_round_record` holds a `worker`) | `_end_round`, as the round ends, before its record is dropped | `_final_round_targets`: `_axis_verdicts` plus each target its prompt is handed at `fail` — `item:<i>` (`unmet_required_items`), `defect:<key>` (the previous round's `_actionable_solution_defects`, `handed_defects`), `check:<id>` (`ci_unmet`), `base-form:<file>` (`base_form`, `_final_base_form_notes`); at the end (`after`, `round_after`: what the round's own commit still shows, by kind), axes post, a defect `fail` while the round's own result still names it actionable, a check while `ci_unmet` measured after its post still names it, a base form while that measurement's `base_form` still holds it, else `pass` — `unknown` for a kind its commit was not read for (a crashed or rolled-back round) — and an item `unknown` (nothing reads it on the round's commit before the next round's start) |
 | `acceptance repair` | `round <n>` | after `gate.round_pre` (`_round_record`; taken over by `_resume_round` when it holds a `worker`) | `_settle_round`, after its rollback, if any | `_acceptance_set_verdicts`: `set:<index>` → verdict, before and on its commit; plus `_acceptance_case_verdicts(results, keys)`: `case:<index>:<file>` per failing file and `case:<index>:<file>::<case>` per failing case of its start's results, `fail`; at the end the same keys (the open record's, `_open_round_items`) → `fail` still failing, `pass` its set measured and it no longer failing, `unknown` its set unmeasured |
-| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `failed=<error>` hands back the charge of a group whose worker's call failed and left no commit, `_refund_round_charge(reason=…)`, DESIGN §8 rule 3 *A turn is taken once*) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has answer keys, `_redrive_answer_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(ge)`, a defect or check `unknown` (read only after the round) |
+| `delivery re-drive` | `r<round>g<group>` | after `in_flight` and its charge | `_settle_redrive_group` (the group's three verdict exits and its unclean exit; `failed=<error>` hands back the charge of a group whose worker's call failed and left no commit, `_refund_round_charge(reason=…)`, DESIGN §8 rule 3 *A turn is taken once*) | `_redrive_group_items(live, failing, probes, ge=None)`: every handed note — `item:<i>` (`fail`, then its `probes_after`; at a kept group's end `unknown` when the note has reading keys, `_redrive_reading_keys` — a reading no check makes before the round ends, #1104), `case:<key>` (held-out failing map; `unknown` at the end with no map), `defect:<key>`, `check:<id>`, `base-form:<file>`, `keep_both:<i>` (each `fail` at the start); at the end (`ge`, the group's entry) a rolled-back group's notes `fail`, a kept group's base form `pass` when every case is in `base_form_fixed`, keep-both `pass` when `_redrive_keep_both_kept(ge)`, a defect or check `unknown` (read only after the round) |
 | `blocked` / `coverage` / `completeness re-drive` | `<sid> round <n>` | `_mark_redrive_in_flight` | `_clear_redrive_in_flight` (`_close_redrive_round`), or the next completeness draw of the same attempt | `subtask:<sid>` → status |
 | `integration repair` | `<sid> round <n>` | after `in_round` | after `in_round` is popped | `subtask:<sid>` → `defects`, then `accepted` \| `defects` \| the verdict |
 
@@ -16918,14 +16918,16 @@ stage of the group can license, keyed by the group-record field
   (`_selfcheck_calls`) ran — none when a call has an empty `subset` (it ran
   every file), and none when `calls` is None (no self-check command);
   `items`, `_redrive_untried_item_keys(live, item_answers)` — each item
-  key handed on a reading answered `not_attempted` or not at all (#1104).
+  key, a probe's or a reading's, answered `not_attempted` or not at all
+  (#1104, #1486).
 - `_untried_target_reask_note(untried) -> str` — the re-ask: nothing it
   committed has been measured yet; each defect named (`` `<key>` ``) was
   answered `not_attempted` or not answered — make the change that fixes
   it, commit it and answer it again in `defect_answers`; each probe file
   named was never run by the self-check — run it, make it pass, commit;
   each item key named was answered `not_attempted` or not answered — make
-  the change its evidence says is missing, commit it and answer it again in
+  the change its evidence says is missing (when a named key is a probe's,
+  "for a `falsifier…` key, the change that makes its probe pass"), commit it and answer it again in
   `item_answers`; never editing, skipping or loosening a test; a target attempted and not
   fixable is said in its typed answer.
 - `async _untried_target_gate(tree, live, probe_sets, answers, calls,
@@ -16947,9 +16949,10 @@ stage of the group can license, keyed by the group-record field
   group's `defect_answers` and `item_answers` through
   `_redrive_answering_reasker`); a non-empty `untried` → `ge["untried"]`.
 - `_redrive_untried_after(ge) -> {defects, probes, items}` —
-  `ge["untried"]` at the group's verdict, less each probe whose item's
-  `probes_after` reads `pass`; its `items` stay (only the judge's re-read
-  measures a reading).
+  `ge["untried"]` at the group's verdict, less each probe, and each
+  `<item>:falsifier…` key of `items`, whose item's `probes_after` reads
+  `pass`; a reading's key of `items` stays (only the judge's re-read
+  measures a reading; #1486).
 - `_redrive_untried_hand_back(rec, ge, live, charge) -> list[str]` —
   a kept group's untried targets go back: of `charge` (its
   `in_flight.handed`), the entries whose key is an untried defect, an
@@ -17037,7 +17040,7 @@ Functions:
   `other` with no row), `message` the base-form row's or
   `newv["messages"][id]`, `weighed` the case's `weighed` rows (`[]`).
 - `_redrive_unmeasured_sides(live) -> list[str]`: sorted, each
-  `solution_defect` note's `key` and each `_redrive_answer_keys(n)` of
+  `solution_defect` note's `key` and each `_redrive_reading_keys(n)` of
   `live` — the sides no check of a commit measures; a group with any never
   has its breaks handed back.
 - `_redrive_weighed_verdicts(rec, cases, sides) -> (weighed, contested)`:
@@ -18409,8 +18412,8 @@ and saved as it finishes:
   `judge.unmet_parts`), each `{requirement, kind, cites}`; `[]` for a row
   whose `verdict` is not `unmet`. At each group's start, beside
   `handed_probes`, the round records `handed_parts` — `_redrive_read_parts`
-  of the row of every item of an `unmet_item` note with answer keys in its
-  live notes. Right after `_redrive_group_verdict`
+  of the row of every item of an `unmet_item` note with reading keys
+  (`_redrive_reading_keys`) in its live notes. Right after `_redrive_group_verdict`
   returns for a group with either list that is not `rolled_back`, the round
   loop awaits `judge_defects()` (with `zero_progress_deferred`), then the
   closure `judge_items(ge)` — `_redrive_recheck_items(…,
@@ -18619,7 +18622,7 @@ and saved as it finishes:
     notes with a `reading`: nothing for a group rolled back with a commit; a
     note with a `probe` only when `probes_after` reads the item `pass`; with
     a commit, not a `solution_defect` (`defects_driven` holds it) nor an
-    item with an answer key in `untried.items`. A `keep_both_case` adds its
+    item with a reading key (`_redrive_reading_keys`) in `untried.items`. A `keep_both_case` adds its
     `item_asks` (`{ask: reading}` of the item's current note) to both.
     `roll_back_kept_from` drops `answered` of a group whose commit it
     undoes.
@@ -19076,17 +19079,25 @@ and saved as it finishes:
   and `_redrive_defect_claims` hands the three claims to the
   re-decision's adjudication.
   `_redrive_answer_keys(n) -> list[str]` is, for an `unmet_item` note,
-  `"<item_index>:<key>"` of each of its `evidence_keys` that does not start
-  with `falsifier` (the judge's reading, `untouched_paths`,
-  `passing_command`), else `[]`. `_redrive_item_answers(raw, live) ->
+  `"<item_index>:<key>"` of each of its `evidence_keys` — its probe's
+  (`falsifier…`) and each reading's (the judge's, `untouched_paths`,
+  `passing_command`) — else `[]` (#1104, #1486).
+  `_redrive_reading_keys(n) -> list[str]` is those of them that do not
+  start with `falsifier`: the keys only the judge's re-read measures, read
+  wherever an item handed on a reading is meant (`judge_items` and
+  `zero_progress_deferred_items`, the ledger's `unknown`,
+  `_redrive_unmeasured_sides`, `handed_parts`, `_redrive_record_turn`,
+  `_redrive_located_attempts`). `_redrive_item_answers(raw, live) ->
   dict[str, dict]` keeps, by key, the first entry per `item_key` that is an
   answer key of `live` and whose `answer` is in `REDRIVE_ITEM_ANSWERS =
-  ("fixed", "not_attempted", "contested_reading", "in_run_test")`, as
-  `{answer, reason?}` (`reason` cut to 1200) — an `in_run_test` answer only
-  with `_in_run_test_answer_site`'s lines, carrying them too (#1471) —,
-  recorded on the group as `item_answers` by
+  ("fixed", "not_attempted", "cannot_fix", "contested_reading",
+  "in_run_test")`, as `{answer, reason?}` (`reason` cut to 1200) — an
+  `in_run_test` answer only with `_in_run_test_answer_site`'s lines,
+  carrying them too (#1471) —, recorded on the group as `item_answers` by
   `_redrive_drive_and_gates` (DESIGN §8 rule 1, *A fixer answers every item
-  it is handed on a reading, typed*; #1104).
+  key it is handed, typed*; #1104, #1486). No answer is a measurement:
+  `cannot_fix` and `contested_reading` are recorded for a person and count
+  as tried; `in_run_test` is neither tried nor untried.
   `_redrive_untried_item_keys(live, answers) -> list[str]` is the sorted
   answer keys of `live` whose answer is `not_attempted` or absent — the
   `items` of `_redrive_untried_targets`, so they are re-asked by
@@ -19095,12 +19106,16 @@ and saved as it finishes:
   `unmet_item` note with answer keys every evidence key of which is in the
   group's `untried.items` does not join `items_driven`. `_redrive_note` lists an
   `unmet_item` note's answer keys as `item_keys` on its entry and, when any
-  note has them, adds the ITEM ANSWERS paragraph: the judge reads the item
-  again on the commit, a commit that fixes no case and leaves every such
-  item unmet is rolled back, answer each key in `item_answers` (`fixed`,
-  `not_attempted`, `contested_reading` with `reason`, `in_run_test` with
-  its `test_file`, `start_line` and `end_line`), and an item key not
-  attempted or not answered is asked again before the commit is measured. `_redrive_note(notes, *,
+  note has them, adds the ITEM ANSWERS paragraph: answer each key in
+  `item_answers` (`fixed` — naming a `falsifier…` key's probe only when a
+  probe key is handed, so a probe the fixer may not see is never hinted at —,
+  `not_attempted`, `cannot_fix` with `reason`, `contested_reading` with
+  `reason`, `in_run_test` with its `test_file`, `start_line` and
+  `end_line`); a key not attempted or not answered is asked again before the
+  commit is measured and never counted as tried; and, when a note has
+  reading keys, the judge reads the item again on the
+  commit, and a commit that fixes no case and leaves every such item unmet
+  is rolled back. `_redrive_note(notes, *,
   rnd, merged, held_names, defect_shape, selfcheck, held_previous_fix=None,
   diff_base=None)` (`diff_base` the run's base, `_diff_base(st)`, for the
   held-back control paragraph's `git diff`) opens `DELIVERY
@@ -19237,7 +19252,7 @@ and saved as it finishes:
   not `zero_progress` at its verdict, and records the sorted keys of the
   `solution_defect` notes it was handed as `zero_progress_deferred`, to be
   decided by the next judgment (`_redrive_unfixed_groups`, below); an
-  `unmet_item` note with answer keys (`_redrive_answer_keys`) counts as
+  `unmet_item` note with reading keys (`_redrive_reading_keys`) counts as
   measured too, and a group handed one that fixed nothing is not
   `zero_progress` either but records the sorted indices of those items as
   `zero_progress_deferred_items` (removed when a later take of the verdict

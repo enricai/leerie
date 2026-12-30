@@ -179,12 +179,20 @@ def test_untried_reads_answers_and_the_selfcheck_log(leerie):
     answers = {"d1": {"answer": "fixed"}, "d2": {"answer": "not_attempted"},
                "x": {"answer": "not_attempted"}}
     # d2 not_attempted, d3 unanswered; p7 run by name, p4 never; item 4's
-    # reading key `4:judge:x` unanswered (#1104).
+    # reading key `4:judge:x` unanswered (#1104); both probe keys answered.
+    probes_fixed = {"4:falsifier:abc": {"answer": "fixed"},
+                    "7:falsifier:def": {"answer": "fixed"}}
     got = leerie._redrive_untried_targets(
-        LIVE, sets, answers, [{"subset": ["tests/p7.test.ts"]}], {})
+        LIVE, sets, answers, [{"subset": ["tests/p7.test.ts"]}],
+        probes_fixed)
     assert got == {"defects": ["d2", "d3"],
                    "probes": [{"item_index": 4, "file": "tests/p4.test.ts"}],
                    "items": ["4:judge:x"]}
+    # A probe key left unanswered is untried too, whatever ran its probe
+    # (#1486): p7 ran by name, and its key is still untried.
+    assert leerie._redrive_untried_targets(
+        LIVE, sets, answers, [{"subset": ["tests/p7.test.ts"]}],
+        {})["items"] == ["4:falsifier:abc", "4:judge:x", "7:falsifier:def"]
     # A call naming no file ran every one.
     assert leerie._redrive_untried_targets(
         LIVE, sets, answers, [{"subset": ["tests/p7.test.ts"]},
@@ -199,10 +207,10 @@ def test_untried_reads_answers_and_the_selfcheck_log(leerie):
     # An item key is untried only while answered `not_attempted` or not at
     # all: `fixed` and `contested_reading` are attempts.
     for a, untried in (("not_attempted", ["4:judge:x"]), ("fixed", []),
-                       ("contested_reading", [])):
+                       ("cannot_fix", []), ("contested_reading", [])):
         assert leerie._redrive_untried_targets(
             LIVE, sets, answers, None,
-            {"4:judge:x": {"answer": a}})["items"] == untried
+            {**probes_fixed, "4:judge:x": {"answer": a}})["items"] == untried
 
 
 def test_hand_back_refunds_untried_keys_once_per_draw(leerie):
