@@ -2915,8 +2915,12 @@ edit not flagged; revert-to-base flagged; deletion flagged; a file
 outside the implementer's owned set never flagged; new file added not
 flagged; the load-bearing round-0 snapshot test — a per-round HEAD misses
 a round-0 clobber while the pre-loop `impl_head_sha` catches it;
-empty-ref no-op), `_blob_sha`'s present/absent contract (missing-path
-returns None, guarding the bare `git rev-parse <ref>:<path>` footgun),
+empty-ref no-op; a file the implementer deleted and the conformer left
+alone never flagged, while the conformer deleting an implementer-added
+file or restoring an implementer-deleted one, or reverting an
+implementer's mode change, is — #1502), `_blob_sha`'s present/absent
+contract (missing-path returns None, guarding the bare
+`git rev-parse <ref>:<path>` footgun),
 `_restore_tree` restoring clobbered content and dropping
 the conformer commit (`TestRollbackRestoresClobber`), and source-coupling
 guards that both `_run_conformance_phase` and `_run_final_conformance`

@@ -33070,17 +33070,18 @@ Two further disciplines sit at the §12 axis:
   state, integration carries the loss forward silently. So the orchestrator
   snapshots the implementer's committed HEAD *once, before the first
   conformer round*, and afterward computes the implementer's owned set
-  (`git diff --name-only <run-branch>..<impl-HEAD>`) and checks, per owned
-  file, whether the conformer reverted it to the base version or deleted it
-  — a three-way blob comparison of base / implementer / post-conformer
-  content, since a *legitimate* conformer edit leaves a distinct third state
-  and must not be flagged. A deletion is the conformer's only when the
-  implementer's head still holds the file: one already gone there — removed
-  on the implementer's side, or by leerie before the conformer ran (*A
-  change's new tests have one planned owner*) — is no clobber. A detected clobber is surfaced as a loud advisory
-  warning always; under `--strict-conformer` the conformer's commits are
-  rolled back to the implementer HEAD **and the subtask is blocked**. It is
-  *not* silently auto-rolled-back in advisory mode, since a legitimate
+  (`git diff --name-only <run-branch>..<impl-HEAD>`). A clobber is
+  something the *conformer did*: an owned file whose state (content and
+  mode) at HEAD differs from its state at the implementer's HEAD and is
+  deleted or back at the base version. A file the conformer left as the
+  implementer left it is never one — whatever HEAD shows, including a file
+  the implementer itself deleted, or leerie removed before the conformer ran
+  (*A change's new tests have one planned owner*), which is absent at HEAD
+  with or without any conformer act — and a *legitimate* conformer edit
+  leaves a distinct third state, so neither is flagged. A detected clobber
+  is surfaced as a loud advisory warning always; under `--strict-conformer`
+  the conformer's commits are rolled back to the implementer HEAD **and the
+  subtask is blocked**. It is *not* silently auto-rolled-back in advisory mode, since a legitimate
   revert-to-base is indistinguishable from a clobber by git state alone.
 
   The same guard applies to the final-tree pass, using **a snapshot SHA** as
