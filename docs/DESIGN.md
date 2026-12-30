@@ -31790,13 +31790,15 @@ may leave an owner's tree only when all three hold:
 
 - **Every case in it is new to the run.** No line of it — a line read as
   text, with a letter or digit in it — is a line the run's tree, against the
-  run's base, removed from any test-shaped file the base holds. A case moved
-  from another file, by an addition and an edit rather than a rename, keeps
-  its lines, so a file that holds one is never a duplicate, wherever it sits
-  and whatever it is named. Where the file sits is never evidence: two files
-  in one directory can test different things, and a file of moved cases is
-  the only copy of existing coverage. The comparison is of text alone, so it
-  holds for every language.
+  run's base, removed from any file the base holds. A case moved from
+  another file, by an addition and an edit rather than a rename, keeps its
+  lines, so a file that holds one is never a duplicate, wherever it sits
+  and whatever it is named — and wherever it came from: a case can live in
+  any file (a test module inside a source file, a doctest), so what the run
+  removed is read from every file, never only from those named like tests.
+  Where the file sits is never evidence: two files in one directory can test
+  different things, and a file of moved cases is the only copy of existing
+  coverage. The comparison is of text alone, so it holds for every language.
 - **The owner says its tests cover it.** Its implementer is handed the
   candidates as data — each path and the subtask that added it — and names,
   in a structured field of its result, the ones its own tests replace. Only

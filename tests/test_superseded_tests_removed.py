@@ -212,6 +212,49 @@ def test_a_whole_existing_file_moved_is_never_new(env, monkeypatch):
     assert res["status"] == "complete", res
 
 
+def test_an_existing_case_moved_out_of_a_source_file_is_never_new(
+        env, monkeypatch):
+    """Review 3's reproduction: the base's case is inline in a source file
+    (a test module inside it, as many languages keep tests), not in a file
+    named like a test. fix-001 strips it from the source and adds it to a
+    new test file; the owner names that file. Its case existed in the base,
+    so it stays. Before the fix only test-shaped base files were read for
+    what the run removed, the source file's case was invisible, and the
+    only copy of an existing case was removed."""
+    _plan(env, owner_files=("tests/new_test.rs",))
+    src = "src/core.rs"
+    inline = ("#[cfg(test)]\n"
+              "mod tests {\n"
+              "    use super::*;\n"
+              "    #[test]\n"
+              "    fn parse_splits_a_header() {\n"
+              '        assert_eq!(parse("a: b"), ("a", "b"));\n'
+              "    }\n"
+              "}\n")
+    _base(env, {src: "pub fn parse(s: &str) -> (&str, &str) {\n"
+                     '    s.split_once(": ").unwrap()\n'
+                     "}\n" + inline})
+    moved = "tests/parser_test.rs"
+    _integrate(env, {src: "pub fn parse(s: &str) -> (&str, &str) {\n"
+                          '    s.split_once(": ").unwrap()\n'
+                          "}\n",
+                     moved: "use crate_under_test::parse;\n"
+                            + inline.replace("    use super::*;\n", "")},
+               recorded=[moved])
+    res = _settle(env, monkeypatch,
+                  commit={"tests/new_test.rs": "#[test]\nfn owner_case() "
+                          "{ assert!(true); }\n"},
+                  declared=[moved])
+    assert res["status"] == "complete", res
+    assert (env["tree"] / moved).read_text().count(
+        "fn parse_splits_a_header()") == 1
+    assert not _leerie_commits(env)
+    assert res["conformance_warnings"][0] == (
+        f"kept ['{moved}']: named in superseded_tests but no test file a plan "
+        "predecessor added for this owner, unchanged and with every case new "
+        "to the run")
+
+
 # --- the owner decides, not the directory -----------------------------------
 
 def test_a_duplicate_the_owner_does_not_name_stays(env, monkeypatch):

@@ -56708,15 +56708,14 @@ def _case_text_lines(text: str) -> set[str]:
             if any(ch.isalnum() for ch in s)}
 
 
-async def _run_removed_test_lines(tree: str, base: str,
-                                  test_globs: list[str] | None
-                                  ) -> set[str] | None:
+async def _run_removed_lines(tree: str, base: str) -> set[str] | None:
     """The lines (`_case_text_lines`) the tree's HEAD, against the run's
-    base `base`, removed from the test-shaped files the base holds
-    (`_is_test_file` or `_is_test_case_file`; with renames off, a moved
-    file's every line): where a case the run moved came from (DESIGN §9 *A
-    change's new tests have one planned owner*). None when git cannot
-    answer."""
+    base `base`, removed from any file the base holds (with renames off, a
+    moved file's every line): where a case the run moved came from (DESIGN
+    §9 *A change's new tests have one planned owner*). Every file is read,
+    whatever its name: a case can live in a source file (a test module
+    inside it, a doctest), and one moved out of it is still an existing
+    case. None when git cannot answer."""
     names = await _run_proc(["git", *_tree_git_args(tree), "diff",
                              "--no-renames", "--name-only", "-z",
                              "--diff-filter=DM", base, "HEAD", "--"],
@@ -56725,9 +56724,6 @@ async def _run_removed_test_lines(tree: str, base: str,
         return None
     out: set[str] = set()
     for f in sorted({f for f in names.stdout.split("\0") if f}):
-        if not (_is_test_file(f, test_globs)
-                or _is_test_case_file(f, test_globs)):
-            continue
         d = await _run_proc(["git", *_tree_git_args(tree),
                              "--literal-pathspecs", "diff", "--no-renames",
                              "--no-ext-diff", "--no-color", "-U0", base,
@@ -56752,9 +56748,9 @@ async def _superseded_candidates(sid: str, leerie_dir: Path, tree: str,
     among its owners) that `tree`'s HEAD still holds exactly as recorded,
     that the run's base does not hold, and every case of which is new to
     the run — no line of it (`_case_text_lines`) is one the tree removed
-    from a test-shaped file of the base (`_run_removed_test_lines`): a file
-    holding a case moved from another file is never one. Where a file sits
-    decides nothing. Empty when the plan, the base or git cannot answer."""
+    from any file of the base (`_run_removed_lines`): a file holding a
+    case moved from another file is never one. Where a file sits decides
+    nothing. Empty when the plan, the base or git cannot answer."""
     graph = _plan_graph_holding(leerie_dir, sid)
     if graph is None or not graph[1].get(sid):
         return {}
@@ -56772,8 +56768,7 @@ async def _superseded_candidates(sid: str, leerie_dir: Path, tree: str,
                 found.setdefault(path, p)
     if not found:
         return {}
-    removed = await _run_removed_test_lines(
-        tree, base, resolve_test_file_globs(st.repo_root))
+    removed = await _run_removed_lines(tree, base)
     if removed is None:
         return {}
     out: dict[str, str] = {}

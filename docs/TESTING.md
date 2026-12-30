@@ -20010,7 +20010,7 @@ branch that integrates whatever the owner then does. `_subtask_added_tests`
 over one commit of every shape counts each test case file proper wherever it
 sits, never a helper, a fixture or a rename.
 
-`tests/test_superseded_tests_removed.py` (13 tests) runs the real
+`tests/test_superseded_tests_removed.py` (14 tests) runs the real
 `_settle_subtask` over a tree the real `scripts/new-worktree.sh` made
 (`tests/test_coverage_redrive.py`'s `env`), stubbing only the implementer and
 the conformance phase, whose stub records the tree it is handed:
@@ -20021,7 +20021,11 @@ the conformance phase, whose stub records the tree it is handed:
 - **moved existing cases (review 2):** the base's parse cases moved into a new
   file beside the owner's planned one, by an addition and an edit, named by
   the owner: kept, with the `kept [...]` warning; a whole file moved past
-  git's rename detection is kept too;
+  git's rename detection is kept too; and (review 3) a case inline in a
+  source file (a test module inside `src/core.rs`), stripped from it and
+  added to a new test file the owner names, is kept with the same warning —
+  what the run removed is read from every base file, not only test-shaped
+  ones;
 - **the owner decides, not the directory:** a duplicate the owner does not
   name stays; a named file in another directory is removed; a file the owner
   changed, or one recorded for another owner, stays; a failed owner keeps
@@ -20033,13 +20037,16 @@ the conformance phase, whose stub records the tree it is handed:
   is recorded in `added_tests` (blob and owners asserted); with no planned
   owner nothing is recorded.
 
-Against the directory form (82805164f), 6 of the owner-side tests and 1
-change-side test fail, the moved-cases test because the file is deleted
-(`FileNotFoundError`). Against `origin/main`, 6 owner-side and 7 change-side
-tests fail. Mutations, each failing tests: the content rule dropped (2: both
-moved-cases tests), the removal moved after the owner's conformance (2), the
-record limited to commits after the implementer (1), removal without the
-owner naming the file (1).
+Against the directory form (82805164f), 7 of its 14 tests fail (6
+owner-side, 1 change-side), the moved-cases test of a new file because
+the file is deleted (`FileNotFoundError`), the source file's inline case
+on the warning it gives. Against `origin/main` (dbee581cb), the same 7 fail,
+and 7 of `tests/test_planned_test_owners.py`'s 13. Mutations, each failing
+tests: the content rule dropped (3: every moved-cases test), the removal
+moved after the owner's conformance (2), the record limited to commits
+after the implementer (1), removal without the owner naming the file (1),
+the removed-line evidence read only from test-shaped base files (1: the
+source-file test, whose moved file is then deleted — `FileNotFoundError`).
 
 `tests/test_clobbered_owned_files.py::test_a_file_already_gone_at_the_implementers_head_is_no_clobber`
 pins that a file absent at the implementer's head as well as at `HEAD` — the
