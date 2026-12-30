@@ -3888,6 +3888,12 @@ REDRIVE_DEFECT_CLAIMS = ("fixed", "already_fixed", "not_reproduced")
 # opens (`_redrive_run_test_decisions`; #1471).
 REDRIVE_ITEM_ANSWERS = ("fixed", "not_attempted", "cannot_fix",
                         "contested_reading", "in_run_test")
+# The item answers that say no change the fixer keeps closes the key: kept
+# only with their `reason`, the whole of what they give a person, and
+# settling the item when given for one key in two rounds running
+# (`_redrive_item_answers`, `_redrive_reasoned_unclosable`; DESIGN §8 rule
+# 1; #1505).
+REDRIVE_REASONED_ITEM_ANSWERS = ("cannot_fix", "contested_reading")
 # Why a note handed with a run-written test as its contract is handed no
 # more: its fixer answered that those lines still block it (DESIGN §8 *A note
 # located in a test the run wrote is a question about that test*; #1471).
@@ -55591,6 +55597,28 @@ def _run_test_settled_text(got: dict) -> str:
             f"settled ({got.get('reason')})")
 
 
+def _item_unclosable_text(got: dict) -> str:
+    """Why an item `rec["item_unclosable"]` records (`got`) stays open and
+    is handed no more, by its `reason`, for the outcome's reasons (DESIGN §8
+    *A red check no kept change can close is handed once, then settled*,
+    #1409; *Delivery re-drive* rule 1, #1505). A fixer's reason is its
+    words, shown for a person, never interpreted."""
+    if got.get("reason") == ITEM_REASONED_UNCLOSABLE_REASON:
+        said = "; ".join(
+            f"round {a.get('round')}: {a.get('key')} {a.get('answer')} "
+            f"(\"{str(a.get('reason') or '')[:300]}\")"
+            for a in got.get("answers") or [] if isinstance(a, dict))
+        return ("is unmet, and its fixers said, with their reasons, that no "
+                "change they keep closes it, in kept groups of two rounds "
+                f"running ({said}), so it was handed to no later round: "
+                f"settled for a person ({got.get('reason')})")
+    return ("is unmet only at lines of test file(s) this run added "
+            f"({', '.join(got.get('files') or [])}), the same lines a "
+            "re-drive round already attempted under the licence to change "
+            "them, so no change a later round may keep can close it: "
+            f"settled ({got.get('reason')})")
+
+
 def _decide_outcome(st: State, *, any_commits: bool) -> str:
     """The run's single verdict — `done`, `no_work` or `unconverged` —
     written to `st.data["outcome"]` (and run.json) here and nowhere else
@@ -55735,20 +55763,14 @@ def _decide_outcome(st: State, *, any_commits: bool) -> str:
                         f"worker ({u.get('reason')})")
             # An item the re-drive settled, typed (DESIGN §8 *A red check
             # no kept change can close is handed once, then settled*,
-            # #1409): it stays unmet.
+            # #1409; rule 1, #1505): it stays unmet.
             for rd_ in rd_all:
                 for i_, got in sorted((rd_.get("item_unclosable")
                                        or {}).items()):
                     if (isinstance(got, dict)
                             and str(i_).isdigit() and int(i_) in open_idx):
                         reasons.append(
-                            f"item {i_} is unmet only at lines of test "
-                            "file(s) this run added "
-                            f"({', '.join(got.get('files') or [])}), the "
-                            "same lines a re-drive round already attempted "
-                            "under the licence to change them, so no change "
-                            "a later round may keep can close it: settled "
-                            f"({got.get('reason')})")
+                            f"item {i_} " + _item_unclosable_text(got))
             # An item its fixer said a run-written test blocks, handed with
             # that test as its contract and answered so again (DESIGN §8 *A
             # note located in a test the run wrote is a question about that
@@ -101303,6 +101325,51 @@ def _redrive_ci_unclosable(repo: str | Path, base: str, head: str,
 # re-drive group (DESIGN §8 *A red check no kept change can close is handed
 # once, then settled*, #1409).
 ITEM_UNCLOSABLE_REASON = "locations_only_in_run_added_tests"
+# Why an item its fixers said, with their reasons, no change they keep
+# closes — on one answer key, in kept groups of two different rounds — is
+# settled and handed to no later group (DESIGN §8 *Delivery re-drive* rule
+# 1; #1505).
+ITEM_REASONED_UNCLOSABLE_REASON = "fixer_reasoned_unclosable"
+
+
+def _redrive_reasoned_unclosable(rec: dict, n: dict) -> dict | None:
+    """Whether unmet-item note `n` is settled by its fixers' own answers
+    (DESIGN §8 *Delivery re-drive* rule 1, *A key a fixer says, with its
+    reason, no change it keeps closes, two rounds running, is handed no
+    more*; #1505): for each of its answer keys (`_redrive_answer_keys`), its
+    answers in `ge["item_answers"]` over `rec["rounds"]` in order, a rolled
+    back group's left out — it leaves no tree its answer describes — and a
+    kept group that was handed it and left it untried (`ge["untried"]
+    ["items"]`) counting as an answer that is none of them. A key
+    whose last two such answers are each in `REDRIVE_REASONED_ITEM_ANSWERS`
+    with a reason, from two different rounds, settles the item. Returns
+    `{keys, answers}` — the keys so answered, sorted, and their two answers
+    each, `{key, answer, reason, round, group}` — or None."""
+    keys = _redrive_answer_keys(n)
+    seen: dict[str, list[dict]] = {k: [] for k in keys}
+    for rd in rec.get("rounds") or []:
+        for ge in rd.get("groups") or []:
+            if not isinstance(ge, dict) or ge.get("rolled_back"):
+                continue
+            said = ge.get("item_answers") or {}
+            untried = set((ge.get("untried") or {}).get("items") or ())
+            for k in keys:
+                a = said.get(k)
+                if not isinstance(a, dict) and k in untried:
+                    a = {}
+                if isinstance(a, dict):
+                    seen[k].append({"key": k, "answer": a.get("answer"),
+                                    "reason": str(a.get("reason") or ""),
+                                    "round": rd.get("round"),
+                                    "group": ge.get("group")})
+    hit = {k: v[-2:] for k, v in seen.items() if len(v) >= 2
+           and v[-2]["round"] != v[-1]["round"]
+           and all(a["answer"] in REDRIVE_REASONED_ITEM_ANSWERS
+                   and a["reason"].strip() for a in v[-2:])}
+    if not hit:
+        return None
+    return {"keys": sorted(hit),
+            "answers": [a for k in sorted(hit) for a in hit[k]]}
 
 
 def _redrive_located_units(repo: str | Path, at: str,
@@ -105090,7 +105157,10 @@ def _redrive_item_answers(raw: object, live: list[dict]
     re-drive* rule 1, *A fixer answers every item key it is handed, typed*;
     #1104, #1486) — an `in_run_test` one only with the test file and lines
     it names (`_in_run_test_answer_site`), kept as `test_file`,
-    `start_line`, `end_line` (#1471). Nothing in it is trusted: the item's
+    `start_line`, `end_line` (#1471), and a `REDRIVE_REASONED_ITEM_ANSWERS`
+    one only with its `reason` (#1505): an answer without the field its
+    meaning is recorded by is no answer, so its key reads untried and is
+    asked again. Nothing in it is trusted: the item's
     measurement is its probe's re-run and the judge's re-read (rule 4); an
     answer that it was not attempted hands it back
     (`_redrive_untried_item_keys`), and an `in_run_test` one is the
@@ -105104,6 +105174,9 @@ def _redrive_item_answers(raw: object, live: list[dict]
         answer = a.get("answer")
         if (key not in handed or key in out
                 or answer not in REDRIVE_ITEM_ANSWERS):
+            continue
+        reason = str(a.get("reason") or "").strip()
+        if answer in REDRIVE_REASONED_ITEM_ANSWERS and not reason:
             continue
         site: dict = {}
         if answer == "in_run_test":
@@ -110865,7 +110938,9 @@ def _untried_target_reask_note(untried: dict[str, list]) -> str:
     parts.append(
         "Never edit, skip or loosen a test to do it. A target you attempt "
         "and cannot fix, say so in its typed answer (an item key: "
-        "`cannot_fix`, with `reason`). Leave the tree clean.")
+        "`cannot_fix`, with `reason`; a `cannot_fix` or "
+        "`contested_reading` with no `reason` is no answer). Leave the tree "
+        "clean.")
     return " ".join(parts)
 
 
@@ -114452,7 +114527,8 @@ def _redrive_note(notes: list[dict], *, rnd: int,
             "`cannot_fix` — you worked on it and could not fix it, and "
             "`reason` says why; `contested_reading` — you hold that the "
             "evidence misreads the task, and `reason` says why (each reason "
-            "recorded for a person; it exempts nothing); `in_run_test` — "
+            "recorded for a person; it exempts nothing; either answer with "
+            "no `reason` is no answer); `in_run_test` — "
             "the change the evidence asks for breaks lines of a test this "
             "run wrote that you may not change; name them in `test_file`, "
             "`start_line` and `end_line`, and leerie decides whether they "
@@ -120396,6 +120472,29 @@ async def _run_delivery_redrive(leerie_dir: Path, st: "State", caps: dict,
                         "under the located licence, unchanged — no change a "
                         "round may keep can do more: settled, handed to no "
                         f"later group ({ITEM_UNCLOSABLE_REASON})")
+                # An item its fixers said, with their reasons, no change
+                # they keep closes, in two rounds running: no round may do
+                # more than those two, so it is settled the same way
+                # (DESIGN §8 *Delivery re-drive* rule 1; #1505).
+                for n in [n for n in live if n["kind"] == "unmet_item"
+                          and n["item_index"] not in items_settled]:
+                    said = _redrive_reasoned_unclosable(rec, n)
+                    if said is None:
+                        continue
+                    i_ = n["item_index"]
+                    items_settled.append(i_)
+                    if (rec["item_unclosable"].get(str(i_)) or {}).get(
+                            "answers") == said["answers"]:
+                        continue
+                    rec["item_unclosable"][str(i_)] = {
+                        "reason": ITEM_REASONED_UNCLOSABLE_REASON, **said,
+                        "round": rnd, "group": gi, "sha": at}
+                    log(f"  delivery re-drive r{rnd} g{gi}: item {i_}'s "
+                        f"fixers answered {', '.join(said['keys'])} "
+                        "cannot_fix or contested_reading, with a reason, in "
+                        "kept groups of two rounds running — settled, still "
+                        "unmet, handed to no later group "
+                        f"({ITEM_REASONED_UNCLOSABLE_REASON})")
                 if items_settled:
                     ge["items_settled"] = sorted(items_settled)
                     live = [n for n in live if not (
