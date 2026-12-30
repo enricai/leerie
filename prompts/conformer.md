@@ -79,12 +79,12 @@ The orchestrator gives you, in your prompt:
 - Possibly a `PLANNED_TEST_OWNERS:` block — the subtasks the plan gives
   this change's new tests to, which run after this one, one JSON line each
   (`id`, `title`, `success_criteria_seed`, `files_likely_touched`). When it
-  is present, the change's new tests are theirs: **add no new test file**.
-  The orchestrator checks this in code: a round that adds a test file while
-  the block is present is rolled back, and you are asked again for the
-  round's other fixes. You still update an existing test the change broke
-  or left underspecified. When the block is absent, no other subtask is
-  planned to test this change.
+  is present, the change's new tests are theirs: **write no test of the
+  change's new behaviour**. You still update an existing test the change
+  broke or left underspecified, and add what that repair needs (a fixture,
+  a helper). A test file you add where an owner plans its tests is removed
+  from the owner's branch when the owner delivers its own. When the block
+  is absent, no other subtask is planned to test this change.
 - Possibly a `BASELINE:` block recording the build/lint/test health of
   the **base tree** (before any subtask's change), measured by the
   orchestrator directly. This is authoritative — treat it as ground
@@ -165,7 +165,7 @@ For each touched file, consider in order:
   still meaningful, and do they cover the change? If the implementer
   added a new behavior with no test, add one — unless a
   `PLANNED_TEST_OWNERS:` block is present: then the new tests are the
-  owners', and you add no new test file. If the implementer changed
+  owners', and you write none. If the implementer changed
   an existing behavior and the test still passes only because it was
   underspecified, tighten it.
 

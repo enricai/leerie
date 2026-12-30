@@ -19926,25 +19926,48 @@ no commit, so the whole change owns it.
 
 ## A change's new tests have one planned owner (#1482)
 
-`tests/test_planned_test_owners.py` (11 tests) pins DESIGN §9 *A change's new
-tests have one planned owner*. It checks `_planned_test_owners` by value: a
-`depends_on` edge and an in-plan `requires` edge each make an owner, while a
-dependent that is not a test subtask, a test subtask reached only through
-another subtask, and an owner that settled failed, blocked, unconverged or
-accepted external do not. It runs the real `_run_conformer` (with `claude_p`
-stubbed) and `_implementer_base_prompt` and reads the owner's id, title and
-success-criteria seed out of the `PLANNED_TEST_OWNERS:` block; the block holds
-data only. It then drives the real `_run_conformance_phase` over the real git
-worktree of `tests/test_run_conformance_phase.py`'s `env`, stubbing only the
-conformer worker and the measurement:
-- **owner planned:** the round that adds a test file is rolled back (cause
-  `owned_tests`, the file gone from the branch, the warning naming file and
-  owner), and the next round is told why and makes the round's documentation
-  fix again;
-- **last round:** the warning says no round is left to make its other fixes
-  again;
-- **no regression:** with no planned owner, or with an owner that failed, the
-  conformer's added test is kept, and updating an existing test file is never
-  an added test.
-On origin/main, 6 of its first 9 tests failed and the 3 that pin unchanged
-behaviour passed.
+`tests/test_planned_test_owners.py` (15 tests) pins DESIGN §9 *A change's new
+tests have one planned owner* on the change's side. It checks
+`_planned_test_owners` by value: a `depends_on` edge and an in-plan `requires`
+edge each make an owner, while a dependent that is not a test subtask, a test
+subtask reached only through another subtask, and an owner that settled
+failed, blocked, unconverged or accepted external do not. It runs the real
+`_run_conformer` (with `claude_p` stubbed) and `_implementer_base_prompt` and
+reads the owner's id, title and success-criteria seed out of the
+`PLANNED_TEST_OWNERS:` block; the block holds data only. It then drives the
+real `_run_conformance_phase` over the real git worktree of
+`tests/test_run_conformance_phase.py`'s `env`, stubbing only the conformer
+worker and the measurement, and no case rolls a round back:
+- **support an existing test's repair needs:** with an owner planned, a new
+  fixture, `conftest.py` and `__init__.py` under `tests/` are kept, the phase
+  ends in one round, and nothing is recorded;
+- **rename:** an existing test renamed beside the owner's planned file is
+  kept and is no added test;
+- **the duplicate (#1482's shape):** a test file added beside the owner's
+  planned one is kept with the round's doc fix, on the last round too, and
+  recorded as `owned_tests` (`{path: {blob, owners}}`, values asserted);
+- **an owner that then does not deliver:** the test is on the branch that
+  integrates whatever the owner does;
+- **a re-driven pass:** the first pass's record stands through a second pass
+  whose own diff cannot see the file, and goes once the file is changed;
+- **no regression:** with no planned owner, or with an owner that failed,
+  nothing is recorded, and an updated existing test is never an added test;
+- `_conformer_owned_tests` over one commit of every shape: only test case
+  files the owner names or that sit beside one count, never one where the
+  owner names nothing, a snapshot directory, a helper or a fixture.
+
+`tests/test_superseded_tests_removed.py` (6 tests) pins the owner's side. It
+runs the real `_settle_subtask` over a tree the real `scripts/new-worktree.sh`
+made (`tests/test_coverage_redrive.py`'s `env`), stubbing only the implementer
+and the conformance phase: an owner that settles complete removes the
+recorded duplicate in one commit of leerie's identity (subject, warning and a
+clean tree asserted) and keeps its own test; a blocked or failed owner keeps
+the conformer's test; a file the owner changed, or one recorded for another
+owner, stays; a second removal finds nothing.
+
+Against the first form of this change (9e24a0342, which rolled the round
+back), 7 of the change-side tests and 2 of the owner-side tests failed.
+Mutations, each failing tests: `_is_test_file` for `_is_test_case_file` (2),
+`--no-renames` for `-M` (1), the removal call dropped (2), the blob check
+dropped (1), the removal moved ahead of the blocked gate (2), an earlier
+pass's record not carried (1).

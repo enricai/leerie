@@ -466,7 +466,7 @@ _LEERIE_OWN = {
     "_registered_transcripts", "_ci_log_text", "_tsc_lists_paths",
     "_heal_replay_patched", "_extract_contract_literals",
     "_format_owned_region_section", "_format_upstream_artifacts_for_sid",
-    "_planned_test_owners", "_read_upstream_artifacts",
+    "_plan_graph_holding", "_read_upstream_artifacts",
     "_incoming_subtask_view", "_settle_subtask",
     "_settled_predecessors", "_settled_change_backfill",
     "_run_delivery_redrive",

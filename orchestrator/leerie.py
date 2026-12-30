@@ -56606,24 +56606,35 @@ _UNDELIVERED_OWNER_STATUSES = frozenset({"failed", "blocked", "unconverged",
                                          "accepted_external"})
 
 
+def _plan_graph_holding(leerie_dir: Path, sid: str
+                        ) -> tuple[dict, dict[str, set[str]]] | None:
+    """`(subtasks, predecessors)` of the run's `plan.json` — the scheduler's
+    own graph (`_build_predecessor_graph`) — when it holds `sid`, else None
+    (missing, unreadable, or no such subtask). Read from the file, as the
+    upstream-artifact lookup is, so a resume sees what a fresh run saw."""
+    try:
+        plan = json.loads((leerie_dir / "plan.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    subtasks = plan.get("subtasks") if isinstance(plan, dict) else None
+    if not isinstance(subtasks, dict) or sid not in subtasks:
+        return None
+    preds, _, _ = _build_predecessor_graph(subtasks, quiet=True)
+    return subtasks, preds
+
+
 def _planned_test_owners(leerie_dir: Path, sid: str,
                          st: "State") -> list[dict]:
     """The plan's subtasks that own `sid`'s new tests (DESIGN §9 *A change's
     new tests have one planned owner*): its direct successors in the plan's
     graph (`_build_predecessor_graph`, the scheduler's own) whose
     `change_kind` is `test`, less any that settled without delivering. Each
-    `{id, title, success_criteria_seed, files_likely_touched}`, sorted by id.
-    Read from `plan.json`, as the upstream-artifact lookup is, so a resume
-    sees what a fresh run saw; `[]` when it is missing, unreadable or does
-    not hold `sid`."""
-    try:
-        plan = json.loads((leerie_dir / "plan.json").read_text())
-    except (OSError, json.JSONDecodeError):
+    `{id, title, success_criteria_seed, files_likely_touched}`, sorted by id;
+    `[]` when the plan (`_plan_graph_holding`) does not hold `sid`."""
+    graph = _plan_graph_holding(leerie_dir, sid)
+    if graph is None:
         return []
-    subtasks = plan.get("subtasks") if isinstance(plan, dict) else None
-    if not isinstance(subtasks, dict) or sid not in subtasks:
-        return []
-    preds, _, _ = _build_predecessor_graph(subtasks, quiet=True)
+    subtasks, preds = graph
     status = st.data.get("subtask_status") or {}
     return [{"id": s,
              "title": spec.get("title") or "",
@@ -56648,17 +56659,92 @@ def _format_planned_test_owners_section(owners: list[dict]) -> str | None:
         + [json.dumps(o, sort_keys=True) for o in owners])
 
 
-async def _round_added_test_files(tree: str, start: str,
-                                  test_globs: list[str] | None) -> list[str]:
-    """The test-shaped files (`_is_test_file`) the commits `start..HEAD` in
-    `tree` added, sorted. A rename is an addition of its new path."""
-    r = await _run_proc(["git", *_tree_git_args(tree), "diff", "--no-renames",
+def _owners_placing(path: str, owners: list[dict],
+                    test_globs: list[str] | None) -> list[str]:
+    """The ids of the planned test owners (`_planned_test_owners`) whose
+    plan places test case file `path`: a path their `files_likely_touched`
+    names, or one in the directory of a test case file
+    (`_is_test_case_file`) they name (DESIGN §9 *A change's new tests have
+    one planned owner*). Sorted."""
+    where = os.path.dirname(path)
+    return sorted(
+        o["id"] for o in owners
+        if path in o["files_likely_touched"]
+        or any(_is_test_case_file(f, test_globs)
+               and os.path.dirname(f) == where
+               for f in o["files_likely_touched"]))
+
+
+async def _conformer_owned_tests(tree: str, start: str, owners: list[dict],
+                                 test_globs: list[str] | None
+                                 ) -> dict[str, dict]:
+    """The files the commits `start..HEAD` in `tree` added (with rename
+    detection: a renamed file is no addition) that are test case files
+    proper (`_is_test_case_file`; a fixture, helper or package file beside
+    the tests is not one) and that the plan places with a planned test owner
+    (`_owners_placing`): `{path: {"blob": <its blob at HEAD>, "owners":
+    [ids]}}` (DESIGN §9 *A change's new tests have one planned owner*).
+    Empty with no owner, or when git cannot answer."""
+    if not owners or not start:
+        return {}
+    r = await _run_proc(["git", *_tree_git_args(tree), "diff", "-M",
                          "--name-only", "--diff-filter=A", "-z",
                          f"{start}..HEAD", "--"], cwd=tree)
     if r.returncode != 0:
+        return {}
+    out: dict[str, dict] = {}
+    for f in sorted({f for f in r.stdout.split("\0") if f}):
+        if not _is_test_case_file(f, test_globs):
+            continue
+        placing = _owners_placing(f, owners, test_globs)
+        blob = await _blob_sha(tree, "HEAD", f) if placing else None
+        if blob:
+            out[f] = {"blob": blob, "owners": placing}
+    return out
+
+
+async def _remove_superseded_tests(sid: str, leerie_dir: Path, tree: str,
+                                   st: "State") -> list[str]:
+    """In planned test owner `sid`'s tree, as it settles complete, remove
+    each test file a plan predecessor's conformer added for `sid` to own
+    (its conformance result's `owned_tests`, `_conformer_owned_tests`) that
+    is still exactly as that conformer left it, in one commit of leerie's
+    (DESIGN §9 *A change's new tests have one planned owner*): the owner's
+    branch carries its tests, not the duplicate. A file the owner changed or
+    removed stays as it is. Returns the paths removed, sorted; nothing is
+    removed when git cannot remove and commit them all."""
+    graph = _plan_graph_holding(leerie_dir, sid)
+    if graph is None:
         return []
-    return sorted({f for f in r.stdout.split("\0")
-                   if f and _is_test_file(f, test_globs)})
+    preds = graph[1]
+    found: dict[str, str] = {}
+    for p in sorted(preds.get(sid, set())):
+        rec = ((_sid_record(st, p).get("conformance") or {}).get(p) or {})
+        owned = (rec.get("result") or {}).get("owned_tests") or {}
+        for path, info in sorted(owned.items()):
+            if (isinstance(info, dict) and sid in (info.get("owners") or [])
+                    and await _blob_sha(tree, "HEAD", path)
+                    == info.get("blob")):
+                found[path] = p
+    if not found:
+        return []
+    paths = sorted(found)
+    rm = await _run_proc(["git", *_tree_git_args(tree), "--literal-pathspecs",
+                          "rm", "-q", "--", *paths], cwd=tree)
+    made = (await _run_proc(
+        ["git", *_tree_git_args(tree), "commit", "-q", "--no-verify", "-m",
+         f"leerie: {sid} owns these tests; remove the duplicate(s) "
+         f"{', '.join(sorted(set(found.values())))}'s conformer added",
+         "-m", "\n".join(paths)],
+        cwd=tree, env={**os.environ, **_SYNTHETIC_GIT_ENV})
+        if rm.returncode == 0 else rm)
+    if made.returncode != 0:
+        await _restore_tree(tree, "HEAD", where=f"{sid} superseded tests",
+                            branch=_compute_subtask_branch(st.run_id, sid))
+        log(f"  {sid}: WARNING: could not remove the duplicate test(s) "
+            f"{paths} — git: {_git_failure(made)}; they stay")
+        return []
+    return paths
 
 
 def _format_upstream_artifacts_section(payloads: list[dict]) -> str | None:
@@ -60700,10 +60786,9 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
     # severest residual — it tried to destroy the implementer's work).
     clobbered_files: list[str] = []
     # The plan's owners of this change's new tests (DESIGN §9 *A change's new
-    # tests have one planned owner*): with any, a round that adds a test file
-    # is rolled back, and the next round is told why.
-    test_owners = [o["id"] for o in _planned_test_owners(leerie_dir, sid, st)]
-    owned_feedback: str | None = None
+    # tests have one planned owner*): the test files the phase adds that the
+    # plan places with one are recorded for that owner, never rolled back.
+    test_owners = _planned_test_owners(leerie_dir, sid, st)
 
     # Which commands this subtask's rounds measure (DESIGN §9 *Per-subtask
     # scope: a delta proxy, not the suite*). Resolved once: the changed-file
@@ -60796,7 +60881,7 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
         # An unmeasured (timed-out) axis is no work for a conformer: with
         # nothing else asking for a round, none starts (same predicate as
         # the final pass; a green control still runs its round).
-        if (not blt_feedback and not risk_challenge and not owned_feedback
+        if (not blt_feedback and not risk_challenge
                 and not _conformance_round_needed(pre, baseline)):
             warnings.append(
                 f"conformer round {c_round}: skipped — "
@@ -60812,11 +60897,8 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
                 sid, leerie_dir, worktree, caps, st, models, efforts,
                 rules_files=rules_files, blt_results=pre,
                 blt_scope=blt_scope,
-                diff_base=run_branch,
-                extra_feedback="\n\n".join(
-                    f for f in (blt_feedback, owned_feedback) if f) or None,
+                diff_base=run_branch, extra_feedback=blt_feedback,
                 risk_challenge=risk_challenge)
-            owned_feedback = None
         except PidExhaustedError as e:
             # N22: the build/lint/test the conformer ran spawned enough
             # worker threads/processes to hit the cgroup's pids.max — a
@@ -60944,32 +61026,6 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
             # record).
             last_res["conformer_repair_rolled_back"] = True
             break
-
-        # DESIGN §9 *A change's new tests have one planned owner*: a test
-        # file this round added, where the plan gives the change's tests to
-        # another subtask, is not kept. The round's other fixes are asked for
-        # again, without it.
-        added_tests = (await _round_added_test_files(
-            worktree, before_sha, test_globs) if test_owners else [])
-        if added_tests:
-            why = (f"added test file(s) {added_tests} — planned test "
-                   f"owner(s) {test_owners} own this change's tests")
-            await _roll_back_round(
-                st, worktree, before_sha, worker="conformer",
-                label=f"{sid} round {c_round}", reason=why,
-                causes=("owned_tests",),
-                where=f"{sid} conformer rollback", branch=sub_branch)
-            last_round = c_round == caps["conformance_rounds"] - 1
-            warnings.append(
-                f"conformer round {c_round}: {why}; round rolled back"
-                + ("; no round left to make its other fixes again"
-                   if last_round else ""))
-            last_res["conformer_repair_rolled_back"] = True
-            owned_feedback = (
-                f"ORCHESTRATOR: conformer round {c_round} was rolled back: "
-                f"it {why} (PLANNED_TEST_OWNERS). Make the round's other "
-                "fixes again, adding no test file.")
-            continue
 
         tests_paths = {u.get("path") for u in
                        (last_res.get("file_updates") or [])
@@ -61133,6 +61189,29 @@ async def _run_conformance_phase(sid: str, leerie_dir: Path,
 
     if last_res is not None:
         warnings.extend(_summarize_residuals(last_res))
+        # DESIGN §9 *A change's new tests have one planned owner*: kept here,
+        # removed from the owner's tree when the owner settles complete
+        # (`_remove_superseded_tests`). An earlier pass's record stands for
+        # each file still as that pass's conformer left it: a re-driven
+        # pass starts from a head that already holds it, so its own diff
+        # cannot see it.
+        prior = ((((_sid_record(st, sid).get("conformance") or {})
+                   .get(sid) or {}).get("result") or {})
+                 .get("owned_tests") or {})
+        owned = {path: info for path, info in sorted(prior.items())
+                 if isinstance(info, dict) and info.get("blob")
+                 and await _blob_sha(worktree, "HEAD", path)
+                 == info["blob"]}
+        owned.update(await _conformer_owned_tests(
+            worktree, impl_head_sha, test_owners, test_globs))
+        if owned:
+            last_res["owned_tests"] = owned
+            warnings.append(
+                f"conformer added test file(s) {sorted(owned)} that the plan "
+                "gives planned test owner(s) "
+                f"{sorted({o for v in owned.values() for o in v['owners']})}"
+                " — kept here, removed from the owner's tree when it "
+                "delivers its own")
 
     blocked_reason: str | None = None
     if caps.get("strict_conformer"):
@@ -89101,7 +89180,7 @@ ROLLBACK_CAUSES = frozenset({
     "broke_existing_test", "regressed_met_item", "regressed_unmet_item",
     "red_merge_check",
     "unchecked_met_item", "evidence_leak", "test_gate_void",
-    "heldout_unmeasurable", "unchecked_existing_test", "owned_tests"})
+    "heldout_unmeasurable", "unchecked_existing_test"})
 
 # The round the running coroutine works for — its id and its record's
 # `commands` list — what a repository command or a memo hit is attributed to
@@ -126754,6 +126833,18 @@ async def _settle_subtask(sid: str, leerie_dir: Path, caps: dict, st: State,
                 return {"subtask_id": sid, "status": "blocked",
                         "blocker": blocked_reason,
                         "summary": blocked_reason}
+            # DESIGN §9 *A change's new tests have one planned owner*: this
+            # subtask delivers, so a predecessor conformer's duplicate of the
+            # tests it owns leaves with its branch. Only here: an owner that
+            # does not deliver is never merged, and the duplicate stays.
+            superseded = await _remove_superseded_tests(
+                sid, leerie_dir, worktree, st)
+            if superseded:
+                msg = (f"removed {superseded}: test file(s) a predecessor's "
+                       "conformer added that this planned test owner's own "
+                       "tests replace")
+                log(f"  {sid}: {msg}")
+                res.setdefault("conformance_warnings", []).append(msg)
             # The verdict: every gate on the claim passed (DESIGN §6 *A
             # settle's claim is not its verdict*). `status` is the claim's
             # `complete`, now decided.

@@ -31649,26 +31649,46 @@ accepted external). Every worker that may add tests in the change's own
 tree — its implementer, on every pass, and its conformer — is handed them as
 data, each with its id, title, success-criteria seed and the files it
 expects to touch. Its own prompt says what it may still add. The conformer
-adds no new test file. The implementer adds no test the owners' specs plan:
-a test its own spec asks for stays its own, an existing test the change
-broke or left underspecified is still updated, and a test an orchestrator
-coverage note asks for is still written: a measured gap is not deferred to
-a promise. Code checks the conformer: when the subtask has an owner, a
-conformer round that adds a test-shaped file is rolled back
-(`owned_tests`), the warning names the files and the owners, the round's
-repair records count for nothing, and the next round, when one is left, is
-told why, so the round's other fixes are made again without the file; on
-the last round the warning says they are lost. With no owner nothing
-changes: the conformer adds the test the change lacks. A behaviour of the
-change that no owner's spec covers is still seen where every subtask's
-change is seen together — the final whole-tree pass, which runs after every
-owner has settled and so is handed none. *Measured (#1482):* on a run whose
-plan gave two fixes' tests to a third subtask depending on both, one fix's
-conformer — told nothing of it, under an unconditional "add one" — committed
-a test checking only that a selector string held a token; the test subtask
-then wrote the behavioural test, and both shipped. Across 21 saved runs, 53
-subtasks had a planned test owner, and their conformers reported a tests
-update on 18.
+writes no test of the change's new behaviour; it still updates an existing
+test the change broke or left underspecified, and adds what such a repair
+needs. The implementer adds no test the owners' specs plan: a test its own
+spec asks for stays its own, an existing test the change broke is still
+updated, and a test an orchestrator coverage note asks for is still
+written: a measured gap is not deferred to a promise.
+
+Code removes a duplicate only where the owner's own tests replace it, and
+only when they do. Nothing the change's conformer commits is rolled back:
+its repair of an existing test — a fixture, a helper, a renamed file — and
+its other fixes stay. What leerie records, when the conformer's commits
+end, is each file they *added* (a rename is no addition) that is a test
+case file proper — its own name is test-shaped, or it matches the
+repository's test file globs; a support file beside the tests is not one —
+and that the plan places with an owner: a path the owner's files to touch
+name, or one in the directory of a test case file they name. When that
+owner settles complete — every gate on its claim passed, after its own
+conformance — each such file still exactly as the conformer left it is
+removed from the owner's tree in a commit of leerie's, so the owner's
+branch carries its tests and not the duplicate. A file the owner changed
+is the owner's now and stays. An owner that does not deliver — failed,
+blocked, unconverged, accepted blocked or external, or settled with nothing
+of its own committed — is never merged, so the conformer's test stays on
+the run branch: the change never ships with neither test. The removal comes
+after the owner's measurements, which measure a tree that still holds the
+file; what ships is measured where every subtask's change is seen together
+— the final whole-tree pass and delivery detection. A behaviour of the
+change that no owner's test covers is seen there too, since that pass runs
+after every owner has settled and so is handed none. *Measured (#1482):* on
+a run whose plan gave two fixes' tests to a third subtask depending on
+both, one fix's conformer — told nothing of it, under an unconditional "add
+one" — committed a test checking only that a selector string held a token;
+the test subtask then wrote the behavioural test, and both shipped. Across
+21 saved runs, 53 subtasks had a planned test owner, and their conformers
+reported a tests update on 18. A first form of this rule rolled back any
+conformer round that added a file under a test directory while an owner
+was pending: it threw away the fixture an existing test's repair needed
+(every round, so the subtask ended red), took renames for additions, lost
+the round's other fixes, and, when the owner then failed, shipped neither
+test.
 
 Two further disciplines sit at the §12 axis:
 
