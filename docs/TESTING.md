@@ -3871,6 +3871,28 @@ cap-2 test fails, and so do 2 of `tests/test_introduced_defect_carries_its_fix.p
 tests and 1 of `tests/test_defect_keeps_items_its_lines_made_hold.py`'s (round 2
 never runs).
 
+### A swing drives only what granted it (#1508)
+
+`tests/test_redrive_swing_drives_its_basis.py` (3 tests) pins DESIGN §8
+*Delivery re-drive* rule 8 *A swing drives only what granted it*. Real path,
+the real `_run_delivery_redrive` over
+`tests/test_redrive_item_fresh_probe_continuation.py`'s `Fresh` world (real
+git, real pytest runs of the shown probes, the real re-check, ratchet and
+charge); stubbed besides `claude_p` and the fresh falsifier: the judgment's
+record (`_final_defects_record`), which reports one `calc.py` defect no
+worker was handed once round 1 has run. Round 1 drives the item and is kept;
+the re-check confirms a later probe; round 2's group holds that later probe
+(its owner's counter spent) and the defect. The defect alone grants the
+swing, and the swing drives it alone: the worker's prompt names the defect
+and not the later probe, no new key of the item is charged, the item is in
+`items_budget_skipped` and `unrouted_items` (`budget`), still unmet, and
+`redrive_rounds` reads one draw past the cap. A second test pins that a
+swing an item grants still drives that item; a unit test pins
+`_redrive_swing_notes`, each kind both ways. On origin/main 2 of the 3 fail
+(round 2 hands the later probe; the missing helper); the item-basis test
+passes there. With the narrowing undone (`live` left whole), the real-path
+test fails.
+
 ### A defect the group's own lines introduce is judged, and given back, in the round (#1121)
 
 `tests/test_redrive_own_defect_in_round.py` (4 tests) pins DESIGN §8 *A

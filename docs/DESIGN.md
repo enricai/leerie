@@ -22314,6 +22314,29 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    (`swing_basis`: each unhanded item evidence key and each defect key no
    kept group wrote), on the group's entry and on its round's `begin`
    event, so a round past the cap reads as the rule's swing or as nothing.
+   *A swing drives only what granted it.* The swing is the first attempt's,
+   never the group's: the group it admits is handed exactly the notes in its
+   `swing_basis`. Every other note the group holds — an item's later probe
+   whose owners' counters are spent, a defect a kept group wrote, any other
+   open note — is what it would be with no swing: not driven, its item
+   recorded `unrouted_item` (`budget`), the rest left open on the tree that
+   ships, and the group's entry names them (`swing_deferred`). The rules
+   above said which notes grant a swing and left what the swing drives to
+   the group, so a continuation still rode past the counters beside any
+   first attempt routed to the same members — and a rollback is the whole
+   commit's, so its failure took the first attempt's fix with it. Measured
+   on a five-subtask run (leerie 0.113.450, #1508): round 4's swing was
+   granted by two solution defects alone and also drove an item's later
+   probe; making that probe pass broke a pinned case, and the rollback
+   discarded both defect fixes, though the round's own judgment of its
+   commit had reported no defect left — one of those fixes was lost three
+   times. Narrowing grants nothing new: a deferred note grants no swing
+   (it is a continuation), so the swings and the rounds they draw are the
+   ones the rules above already allow, and nothing a deferred note asks
+   reads met. What rides with every driven group as a constraint — a
+   pending control, a base-form case past its two attempts — still rides
+   with a swing: it is no work the swing drives, only what its change must
+   keep.
    *An item unmet again on another input carries what made its earlier
    inputs pass.* When kept rounds made an item's earlier confirmed probes
    pass and the item is read unmet again on new evidence — a probe none of
