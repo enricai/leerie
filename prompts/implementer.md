@@ -827,7 +827,8 @@ check out is driven again as `other`, with the reason.
   test this run wrote, which you may not change: name only those lines, as
   for a defect, in `test_file`, `start_line` and `end_line`, and leerie
   decides whether they change). Each reason is recorded for a person; it
-  exempts nothing. An item with `run_test` is already decided, as a
+  exempts nothing. A `cannot_fix` or `contested_reading` with no `reason`
+  is no answer. An item with `run_test` is already decided, as a
   defect's is: `change_to_agree` lets you change those lines and nothing
   else in that file; `keep_what_it_asserts` means make the item hold with
   them unchanged. An item key you leave `not_attempted` or unanswered is

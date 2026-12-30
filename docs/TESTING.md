@@ -19002,6 +19002,31 @@ having pinned the old probe-key exclusion:
 `test_redrive_untried_targets.py::test_untried_reads_answers_and_the_selfcheck_log`
 and `test_falsifier_probe_shown.py::test_a_shown_probe_item_is_driven_with_its_probe_in_the_selfcheck`.
 
+## A reasoned "cannot close" is kept only with its reason, and two rounds of it settle the item (#1505)
+
+`cannot_fix` and `contested_reading` were kept with no reason (required only
+by the prompt) and counted as attempts, and a reasoned one given round after
+round was recorded and nothing more: the item was handed back until its
+owners' round cap ran out. `tests/test_reasoned_item_answer_settles.py`
+(10 tests) drives the real `_run_delivery_redrive` over the probe-item world of
+`tests/test_probe_item_answered.py` (real git, State, run repository; only
+`claude_p` and the held-out evaluation stubbed), with a third round in the
+owner's budget: two kept rounds answering the probe key `cannot_fix` (and,
+parametrized, `contested_reading`) with a reason leave round 3's group
+`nothing_left` with `items_settled`, an `item_unclosable` entry
+(`fixer_reasoned_unclosable`) carrying both reasons, the item still in
+`unmet_final`, and `_decide_outcome` `unconverged` naming the reasons; a single
+`cannot_fix`, one with a `fixed` between, and one with a round between that
+was handed the key and left it unanswered are handed in round 3; a
+reasonless answer of either kind is refused — re-asked naming the key, not
+driven, handed back, never settling. Pure tests pin `_redrive_item_answers`'
+refusal, `_redrive_reasoned_unclosable` over the saved state's shape (a rolled
+back group, two answers in one round, a reasonless or `not_attempted` answer,
+a kept group's untried key between them) and `_item_unclosable_text`. On
+origin/main 7 of the 10 fail (the three tests that expect no settle pass on
+both); removing the reason check fails 3, removing the settle call fails 2, and
+not reading a kept group's untried key fails 2.
+
 ## A clean run's report is the runner's answer about what it collects (#1149)
 
 A run that exits 0 and writes a readable report recording no case was read as

@@ -20562,8 +20562,41 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    #1471). A `cannot_fix` or `contested_reading` answer is recorded for
    a person, never an exemption; an item still open once its owners' turns
    are spent reaches the outcome unmet, for a person, as any other. Only an
-   answer to a key the group was handed, of one of those five, is kept; its
-   words are never read, and no answer is ever a measurement. `in_run_test`
+   answer to a key the group was handed, of one of those five, is kept, and
+   only with the field its meaning is recorded by: `in_run_test` with its
+   test file and lines, `cannot_fix` and `contested_reading` with their
+   `reason` — the reason is the whole of what such an answer gives a
+   person, so one without it is no answer, its key untried and asked again
+   like any unanswered key (below), never an attempt (#1505). Its words are
+   never interpreted, and no answer is ever a measurement (a defect
+   answer's `quote` and `ran` are no such field: every claim one makes is
+   decided on the tree by the re-decision's adjudication, never from its
+   words).
+   *A key a fixer says, with its reason, no change it keeps closes, two
+   rounds running, is handed no more* (#1505). `cannot_fix` and
+   `contested_reading` both say that: one that the fixer worked on the key
+   and cannot fix it, the other that the evidence misreads the task. When
+   an answer key's last two answers in kept groups — a group rolled back
+   leaves no tree its answer describes — come from two different rounds
+   and are each one of them, with its reason, the item is settled at the
+   next group's start, the same way as an item no kept change can close
+   (*A red check no kept change can close is handed once, then settled*,
+   below): recorded once in `item_unclosable` with reason
+   `fixer_reasoned_unclosable`, the key and both answers, handed to no
+   later group, charging no draw; the run stays `unconverged` on it and
+   the outcome names it with the fixer's reasons, as its words. Nothing is
+   waived: the item is still unmet, measured as before, and never read
+   met. Any other answer between them (`fixed`, `not_attempted`, none)
+   starts the count again, and two answers within one round are one
+   round's view. Measured (#1505, the saved state of a 0.113.416
+   measurement run of a TypeScript repository): a judge-read item was
+   answered `contested_reading`, with its reason, by kept groups of rounds
+   1 and 2, and round 3 still handed it to a group of four subtasks, which
+   changed nothing and answered the same; the run ended `unconverged` on
+   it. Replayed over every saved run with such an answer, the rule settles
+   that item at round 3's start and nothing else; the one item answered
+   `contested_reading` and later read met was answered so in a single
+   round. `in_run_test`
    is no attempt and no untried key: it is not asked again in the round, no
    later group of the round is handed the note before its question is
    asked, and it closes nothing of the item's evidence — the next round's
@@ -27739,6 +27772,17 @@ was settled), handed to no later group, and charges no draw; the run stays
 `unconverged` on it and the outcome names it with its reason. Nothing is
 waived: the item is still unmet, and a later read citing other lines, or the
 same lines changed, reads it as it is (#1409).
+
+An item its fixers said, with their reasons, no change they keep closes,
+in kept groups of two different rounds (`cannot_fix` or
+`contested_reading` on the same answer key, *Delivery re-drive* rule 1)
+is the same kind of note: no round leerie may hand it can do more than
+the two that answered so. It settles at the same site, into the same
+record (`item_unclosable`, reason `fixer_reasoned_unclosable`, with the
+key, both answers' reasons and rounds, and where it was settled), handed
+to no later group and charging no draw, and the outcome names it with
+those reasons. **Invariant:** *an item settled for a person is unmet in
+every reading leerie makes of it; settling only stops handing it.* (#1505)
 
 **A breach the group's own commit made is decided, and given back, at
 once.** *Issues #861, #892.* **Invariant:** *every rollback rule whose
