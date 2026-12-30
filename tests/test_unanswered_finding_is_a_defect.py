@@ -102,7 +102,8 @@ def test_a_finding_fixed_only_in_its_checkout_ships_as_a_defect(
     reason = leerie._residual_defects_reason(w.st)
     assert reason is not None and reason.startswith(
         "1 solution defect(s) on the tree that ships")
-    assert f"[{UNANSWERED}] src/b.ts:2-2" in reason
+    # Named where its code is on the tree that ships (#1481): one line.
+    assert f"[{UNANSWERED}] src/b.ts:2: [prs-0]" in reason
     assert leerie._decide_outcome(w.st, any_commits=True) != "done"
 
 
@@ -139,7 +140,9 @@ def test_a_finding_the_judge_finds_a_reported_row_is_that_one_row(
     # (#1376).
     assert rec["residual_defects"] == [
         dict(leerie._residual_defect_row(reported), item=0,
-             member_claims=[SHIPPED["explanation"]])]
+             member_claims=[SHIPPED["explanation"]],
+             # The code at its line on the commit judged (#1481).
+             quote=EMPTY["quote"])]
     assert rec["same_defects"] == {"prs-0": "reported-0"}
 
 

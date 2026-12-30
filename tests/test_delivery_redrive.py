@@ -1419,7 +1419,9 @@ def test_residual_solution_defect_goes_to_its_file_owner_once(
     assert reason.startswith("1 solution defect(s) the final conformance "
                              "left unfixed")
     assert "(1 of them driven by the delivery re-drive" in reason
-    assert "[unhandled_path] src/b.ts:12" in reason
+    # A record that keeps no quote of the code it was found at is named by
+    # its file alone, never by lines of an unknown tree (#1481).
+    assert "[unhandled_path] src/b.ts: results arrive" in reason
 
 
 def test_solution_defect_file_is_a_path_match(leerie):

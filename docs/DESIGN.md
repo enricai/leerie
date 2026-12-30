@@ -31763,6 +31763,28 @@ Two further disciplines sit at the §12 axis:
   violation's `status` and `axis`, a file update's `kind` — which no longer
   ride the wire: an entry whose value code does not know is dropped, as it
   always was.
+  **A carried defect is reported where its code is on the tree the report
+  is of.** A defect is carried: a re-decision keeps a standing defect as its
+  own row on the next tree, and a defect built from a review finding takes
+  that finding's lines, of the commit the review read. Its typed lines are
+  of the tree it was found on, and a later change moves the code under them.
+  So a defect keeps `quote`, the code it was found at — a finding's own
+  quote, or, for a row the conformer reports, the text of its typed lines on
+  the tree of the record that first holds it — and every report of where it
+  is (the run's outcome and so the PR, the conflicts the delivery re-drive
+  declares, the final conformance's warnings and log) finds that code on
+  the tree the report is of: at its typed lines, else at its one place in
+  its file, and names those lines. When its file there does not hold the
+  code, the report names the file and says the code it was found at moved
+  or is gone; when the code is at several places, it names the file and
+  says so; a defect with no `quote` is reported by its file alone, never by
+  lines of an unknown tree. `where` is words, not a location, and is not
+  what a report names for a defect with a `file`. Before this, a defect
+  found at lines 32945-32950 was reported there on a tree that held
+  unrelated code at those lines, its own code rewritten 115 lines lower
+  (#1481). Only the report re-locates: a defect's stored lines, its
+  identity and every decision about it are unchanged, and no worker's
+  prompt carries `quote`.
   **The location is of the tree judged.** A re-decision of the tree that
   ships runs its round in a checkout of that tree whose change never ships
   (*The final conformance's verdict is of the tree that ships*), so every

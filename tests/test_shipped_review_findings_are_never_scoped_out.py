@@ -171,7 +171,8 @@ def test_a_set_aside_the_resolver_says_the_task_requires_is_refused(
     assert qid in rows[0]["why_ships_a_defect"]
     assert out == "unconverged", w.st.data["outcome_reasons"]
     [why] = reasons
-    assert "[set_aside_refused] src/b.ts:3-3" in why
+    # Named where its code is on the tree that ships (#1481): one line.
+    assert "[set_aside_refused] src/b.ts:3: [prs-0]" in why
 
 
 def test_one_the_resolver_leaves_open_waits_for_the_operator(

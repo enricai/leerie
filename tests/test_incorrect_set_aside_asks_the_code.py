@@ -125,7 +125,10 @@ def test_962_a_defect_a_kept_round_fixed_leaves(
     assert leerie._intent_decision(w.st, qid) == "no"
     assert rec["residual_defects"] == []
     log = capsys.readouterr().out + capsys.readouterr().err
-    assert (f"defect-1 [bug] src/b.ts:2 left — set aside as `incorrect`, "
+    # The fix replaced the code it was found at: the log names its file and
+    # says so, never line 2, which now holds other code (#1481).
+    assert ("defect-1 [bug] src/b.ts (the code it was found at is not in it "
+            "on this tree: moved or gone) left — set aside as `incorrect`, "
             f"and the code that ships no longer has it ({qid})") in log
     out, reasons = _outcome(leerie, w)
     assert reasons == [] and out == "done", w.st.data["outcome_reasons"]

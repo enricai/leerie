@@ -98,7 +98,8 @@ def test_770_replay_a_symbol_location_leaves_once_its_file_changed(
     w, fin, shipped = _run(leerie, tmp_path, monkeypatch, [d],
                            (RUNNER, FIXED))
     assert shipped["residual_defects"] == []
-    assert (f"defect-0 [unhandled_input] {RUNNER} leadOf left — not "
+    # No line, so no quote: the log names its file, not its words (#1481).
+    assert (f"defect-0 [unhandled_input] {RUNNER} left — not "
             f"reported again, and {RUNNER} is not the file the pass found "
             "it in") in capsys.readouterr().out
     assert fin["residual_defects"] == [{
