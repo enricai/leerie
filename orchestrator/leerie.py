@@ -4949,6 +4949,12 @@ SCHEMAS: dict[str, dict] = {
             # question lists that asks the same thing, "" for none. Optional,
             # with "" its inert value, since strict output forces it present.
             "same_reading_as": {"type": "string"},
+            # DESIGN §8 *An input-class ruling binds only the input it
+            # judged* (#1480): on a question whether a probe's input lies
+            # within the task's input class, whether the reading named in
+            # `same_reading_as` judged a probe input of the same class as
+            # this probe's. `false` is its inert value: no binding.
+            "same_input_class": {"type": "boolean"},
         },
     },
     "restatement_judge": {
@@ -9949,7 +9955,9 @@ _PROBE_TRADEOFF_HEADING = "## Trade-offs between required items"
 # DESIGN §6 *What the base already had is stated from the run's records*:
 # the subtasks the run did not do because a check of the base found them
 # already there, by the drop record's typed reason, with how the PR says it.
-# A drop read on the run branch is no statement about the base.
+# A drop read on the run branch is no statement about the base. The same set
+# is what each judge of a claimed item is handed as `on_base` (DESIGN §8 *An
+# item is met by what the tree does, never by what the run changed*).
 _PR_ALREADY_ON_BASE_HEADING = "## Already on the base"
 _PR_BASE_HAD_IT_REASONS: dict[str, str] = {
     "already_satisfied": "found met on the base",
@@ -11063,6 +11071,82 @@ def _pr_already_on_base(state: dict) -> list[dict]:
         out.append({"id": str(sid), "title": _pr_entry(rec.get("title")),
                     "reason": rec["reason"],
                     "evidence": _pr_entry(rec.get("evidence"))})
+    return out
+
+
+# The base reads the planning sweep makes (`_probe_drop_reason`), each recorded
+# in `satisfied_probe_cache` with the commit and falsifier it was read under.
+_PLANNING_BASE_READS = frozenset({"already_satisfied", "equivalent_coverage"})
+
+
+def _subtask_criterion(spec: dict) -> str:
+    """What a subtask was to make hold: its intent, then its success criteria
+    seed — either alone when the other is blank."""
+    intent = str(spec.get("intent") or "").strip()
+    seed = str(spec.get("success_criteria_seed") or "").strip()
+    return " — ".join(x for x in (intent, seed) if x)
+
+
+def _drop_item_claims(spec: dict) -> dict:
+    """What a drop record keeps of the subtask it drops so a judge of a
+    claimed item can be told the base read (DESIGN §8 *An item is met by
+    what the tree does, never by what the run changed*): its typed item
+    claims and its criterion. The plan the run keeps holds survivors only."""
+    claims = spec.get("claims")
+    items = claims.get("items") if isinstance(claims, dict) else None
+    return {"claims": [dict(c) for c in items or [] if isinstance(c, dict)],
+            "criterion": _subtask_criterion(spec)}
+
+
+def _items_on_base(state: dict) -> dict[int, list[dict]]:
+    """Per required item index, the base reads of it (DESIGN §8 *An item is
+    met by what the tree does, never by what the run changed*): each subtask
+    claiming the item that the run did not do because a check of the base
+    found it already there — a `dropped_subtasks` record whose reason is a
+    base read (`_PR_BASE_HAD_IT_REASONS`) — with its criterion, the check's
+    evidence, the commit it was read on and the falsifier probes that ran
+    and passed there. A read of the base, never a verdict on the tree a
+    judge reads. Never raises."""
+    raw = state.get("dropped_subtasks") if isinstance(state, dict) else None
+    cache = state.get("satisfied_probe_cache") if isinstance(state,
+                                                             dict) else None
+    cache = cache if isinstance(cache, dict) else {}
+    out: dict[int, list[dict]] = {}
+    for sid, rec in sorted((raw if isinstance(raw, dict) else {}).items(),
+                           key=lambda kv: str(kv[0])):
+        if not (isinstance(rec, dict)
+                and rec.get("reason") in _PR_BASE_HAD_IT_REASONS
+                and isinstance(rec.get("claims"), list)):
+            continue
+        indices = {c.get("item_index") for c in rec["claims"]
+                   if isinstance(c, dict)
+                   and isinstance(c.get("item_index"), int)
+                   and not isinstance(c.get("item_index"), bool)
+                   and c["item_index"] >= 0}
+        if not indices:
+            continue
+        # The planning sweep's cache is the read only of the drops it made: a
+        # `satisfied_on_base` settle survived that sweep, so its entry there
+        # is the base read that found it NOT met.
+        probe = (cache.get(sid) if isinstance(cache.get(sid), dict)
+                 and rec["reason"] in _PLANNING_BASE_READS else {})
+        fal = probe.get("falsifier")
+        ran = [x for x in ((fal or {}).get("samples") or []
+                           if isinstance(fal, dict) else [])
+               if isinstance(x, dict)
+               and (x.get("probe_activity") or {}).get("ran") is True]
+        entry = {"subtask": str(sid), "reason": rec["reason"],
+                 "criterion": str(rec.get("criterion") or ""),
+                 "evidence": str(rec.get("evidence") or ""),
+                 "read_on": str(probe.get("base_sha") or ""),
+                 "probes_run": len(ran),
+                 # A probe B* would not confirm may still have failed: only
+                 # one that found nothing to demonstrate passed.
+                 "probes_passed": sum(
+                     1 for x in ran
+                     if x.get("verdict") == "could_not_demonstrate")}
+        for i in sorted(indices):
+            out.setdefault(i, []).append(entry)
     return out
 
 
@@ -25317,8 +25401,11 @@ async def _filter_satisfied_subtasks(
                     "provides": list(s.get("provides") or []),
                     # The plan the run keeps holds survivors only: the PR
                     # names this work by it (DESIGN §6 *What the base
-                    # already had is stated from the run's records*).
+                    # already had is stated from the run's records*), and a
+                    # judge of an item it claims is told the base read
+                    # (DESIGN §8 *An item is met by what the tree does …*).
                     "title": s.get("title", ""),
+                    **_drop_item_claims(s),
                 }
             return
         payload = {
@@ -25414,8 +25501,11 @@ async def _filter_satisfied_subtasks(
                 "provides": list(s.get("provides") or []),
                 # The plan the run keeps holds survivors only: the PR names
                 # this work by it (DESIGN §6 *What the base already had is
-                # stated from the run's records*).
+                # stated from the run's records*), and a judge of an item it
+                # claims is told the base read (DESIGN §8 *An item is met by
+                # what the tree does …*).
                 "title": s.get("title", ""),
+                **_drop_item_claims(s),
             }
 
     await _gather_or_cancel(*(probe_one(s) for s in probeable))
@@ -75998,8 +76088,10 @@ def _orchestrator_results_digest(st: "State",
     """The orchestrator's OWN results for the executed-commands record
     (DESIGN §8 *Execution-shaped items are judged from the run's own
     records*): the final-tree build/lint/test axes it measured, the test IDs
-    B* confirmed newly failing, and each held-out acceptance set's final
-    verdict — a held-back set's verdict alone, never its files or case
+    B* confirmed newly failing, and each held-out acceptance set's result
+    on `tree`'s HEAD, from every measurement recorded on that commit,
+    whichever phase took it (`_acceptance_digest_lines`; #1478) — a
+    held-back set's verdict alone, never its files or case
     names: the judge's evidence reaches the fixers (DESIGN §8 *Nothing a
     held-out evaluation produces reaches a fixer*). A failing set that is
     not work — typed broken, or failing only on variant cases — says so,
@@ -76014,7 +76106,8 @@ def _orchestrator_results_digest(st: "State",
     commit a re-drive has since moved past, is not evidence of what ships
     (review round 10 claims M1). The final axes and the B* diff carry the
     committed tree they measured (`tree_sha`, None when that was not a
-    committed tree), the held-out sets the commit (`final_sha`)."""
+    committed tree), the held-out results the commit they were measured on
+    (`gate.final_sha`, each `heldout_results` entry's `sha`)."""
     lines: list[str] = []
     head_sha, tree_head = _head_identity(tree)
     # Every repository's final axes and B* diff (`_repo_holders`), each only
@@ -76068,38 +76161,53 @@ def _orchestrator_results_digest(st: "State",
                     "test(s) failing on every base rerun too (pre-existing, "
                     "not this run's): " + "; ".join(pre[:10])
                     + (f" (+{len(pre) - 10} more)" if len(pre) > 10 else ""))
-    # Every repository's held-out verdict, each only while it is of that
-    # repository's own staging HEAD (the tree it ships).
+    # Every repository's held-out results on its own staging HEAD (the tree
+    # it ships), each looked up with that repository bound: a result's key
+    # names the channel its repository's sets run through.
     for alias, holder in _acceptance_holders(st.data):
-        sha = (head_sha if alias is None
-               else _head_identity(_staging_path(st.run_dir, alias))[0])
-        lines += _acceptance_digest_lines(holder.get("acceptance") or {},
-                                          sha, f"{alias}/" if alias else "")
+        if alias is None:
+            lines += _acceptance_digest_lines(
+                st, holder.get("acceptance") or {}, head_sha, "")
+            continue
+        with _bound_repo(alias):
+            lines += _acceptance_digest_lines(
+                st, holder.get("acceptance") or {},
+                _head_identity(_staging_path(st.run_dir, alias))[0],
+                f"{alias}/")
     return "\n".join(lines)
 
 
-def _acceptance_digest_lines(acc: object, head_sha: str,
+def _acceptance_digest_lines(st: "State", acc: object, head_sha: str,
                              where: str) -> list[str]:
     """`_orchestrator_results_digest`'s lines for one repository's held-out
-    record: each set's final verdict, while it is of `head_sha`. `where`
+    record: each set's result on `head_sha`, from every measurement taken
+    there, whichever phase took it (DESIGN §8 *Execution-shaped items are
+    judged from the run's own records*; #1478) — the gate's verdict of that
+    commit where it holds a measured result for the set, else the result
+    recorded on that commit under the set's current inputs
+    (`heldout_results`), else the gate's unmeasured result. `where`
     prefixes a set's index with its repository at several."""
     lines: list[str] = []
-    gate = (acc.get("gate") or {}) if isinstance(acc, dict) else {}
-    final_sets = (gate.get("final") if isinstance(gate, dict) and head_sha
-                  and gate.get("final_sha") == head_sha else None)
-    if not isinstance(final_sets, list):
+    if not isinstance(acc, dict) or not head_sha:
         return lines
-    all_sets = [s_ for s_ in (acc.get("sets") or [])
-                if isinstance(s_, dict) and "index" in s_]
-    by_index = {s_["index"]: s_ for s_ in all_sets}
+    gate = acc.get("gate") if isinstance(acc.get("gate"), dict) else {}
+    gate_of_head = {r.get("index"): r for r in (
+        gate.get("final") if gate.get("final_sha") == head_sha
+        and isinstance(gate.get("final"), list) else [])
+        if isinstance(r, dict)}
+    all_sets = sorted((s_ for s_ in (acc.get("sets") or [])
+                       if isinstance(s_, dict) and "index" in s_),
+                      key=lambda s_: int(s_.get("index") or 0))
+    measured = {k: r for k, r in gate_of_head.items()
+                if not r.get("unmeasured")}
+    recorded = _heldout_results_on(
+        st, [s_ for s_ in all_sets if s_["index"] not in measured], head_sha)
     shown = _acceptance_shown_indices(all_sets)
-    for r in final_sets:
-        if not isinstance(r, dict):
-            continue
-        k = r.get("index")
-        set_ = by_index.get(k)
-        if set_ is None:
-            continue   # no set record: no verdict on any set
+    for set_ in all_sets:
+        k = set_["index"]
+        r = measured.get(k) or recorded.get(k) or gate_of_head.get(k)
+        if r is None:
+            continue   # nothing measured this set on this commit
         failing = list(r.get("failing_files") or [])
         ids = (r.get("failing_cases")
                if isinstance(r.get("failing_cases"), dict) else {})
@@ -76917,11 +77025,15 @@ def _delivery_bounded_members(members: list[dict], cap: int) -> list[dict]:
 
 
 def _delivery_item_entry(item: dict, i: int,
-                         checklist: list[dict] | None = None) -> dict:
+                         checklist: list[dict] | None = None,
+                         on_base: list[dict] | None = None) -> dict:
     """One REQUIRED ITEMS entry of a delivery-judge prompt: the item, its
     anchor, its global `item_index`, the test-outcome parts code settles,
-    a sweep item's `instances`, and its numbered `checklist` when it has
-    one (DESIGN §8 *An item is judged on its declared parts*)."""
+    a sweep item's `instances`, its numbered `checklist` when it has one
+    (DESIGN §8 *An item is judged on its declared parts*), and `on_base`,
+    the base reads of it (`_items_on_base`), when it has any — the judge's
+    input only, never a vote (DESIGN §8 *An item is met by what the tree
+    does, never by what the run changed*)."""
     return {"item": item["item"],
             "source_ref": (item.get("span") or item.get("source_ref") or ""),
             "item_index": i,
@@ -76935,7 +77047,8 @@ def _delivery_item_entry(item: dict, i: int,
                                ("checklist_index", "part", "member_of",
                                 "unlisted")
                                if k in e} for e in checklist]}
-               if checklist else {})}
+               if checklist else {}),
+            **({"on_base": list(on_base)} if on_base else {})}
 
 
 def _run_base_section(base: "str | Mapping[str, str] | None") -> str | None:
@@ -78135,6 +78248,9 @@ async def _delivery_judge_unmet(
     # "lines this run added" members are computed from.
     run_base = _change_base(st)
     run_base_section = _run_base_section(run_base)
+    # The base reads of each item, handed to every judge of it (DESIGN §8 *An
+    # item is met by what the tree does, never by what the run changed*).
+    items_on_base = _items_on_base(st.data)
 
     def _pack_prompt(pack: list[int], with_contract: bool,
                      asked: dict[int, list[int] | None] | None = None
@@ -78144,7 +78260,8 @@ async def _delivery_judge_unmet(
         entries = [_delivery_item_entry(normalized[i], i, [
             e for e in checklists.get(i) or ()
             if (asked or {}).get(i) is None
-            or e["checklist_index"] in asked[i]])
+            or e["checklist_index"] in asked[i]],
+            on_base=items_on_base.get(i))
                    for i in pack]
         slice_note = (
             f"\n(These are {len(pack)} of the task's {n_items} required "
@@ -93205,7 +93322,7 @@ async def _settle_intent_question(st: "State", qid: str, caps: dict,
                 for k in ("lines_required", "lines_witness"):
                     if isinstance((out or {}).get(k), list):
                         d[k] = list(out[k])
-                same = str((out or {}).get("same_reading_as") or "")
+                same = _same_reading_binding(q, out, d)
                 if same in listed:
                     d["same_reading_as"] = same
                 return d
@@ -93269,6 +93386,27 @@ def _intent_majority_draw(draws: list[dict]) -> dict:
             return {**first, "draws": record}
     return {"decision": "", "answer": None, "status": "no_majority",
             "evidence": [], "trusted": False, "draws": record}
+
+
+def _same_reading_binding(q: dict, out: dict | None, d: dict) -> str:
+    """The decided reading the resolver output `out` binds draw `d` of
+    question `q` to: its `same_reading_as`, or "" when that match decides
+    nothing (DESIGN §8 *A reading is settled once per item, not once per
+    sample or commit*). On a question whether a probe's input lies within
+    the task's input class (`context.input_class`), the probe's concrete
+    values decide the answer, so a reading binds only when the resolver
+    typed it as judging an input of the same class (`same_input_class`) on
+    a settled, trusted draw of its own — the checks a fresh answer passes
+    (*An input-class ruling binds only the input it judged*; #1480)."""
+    same = str((out or {}).get("same_reading_as") or "")
+    ctx = q.get("context") if isinstance(q.get("context"), dict) else {}
+    if not same or ctx.get("input_class") is not True:
+        return same
+    if ((out or {}).get("same_input_class") is True
+            and d.get("status") == "settled" and d.get("trusted") is True
+            and d.get("answer") in INTENT_ANSWERS):
+        return same
+    return ""
 
 
 def _same_reading_issues(out: dict | None, listed: list[str]) -> list[str]:
@@ -96840,8 +96978,21 @@ def _falsifier_reading_stated_by(res: dict, normalized: list[dict],
     return _falsifier_item_quotes(res.get("stated_by"), normalized, i)
 
 
+def _falsifier_item_conflicts(st: "State", i: int) -> list[dict]:
+    """Item `i`'s `own_defect` contests (`_redrive_own_defect_contests`)
+    in the bound repository's re-drive record: the declared conflicts a
+    probe of it is read against (DESIGN §8 *A probe of an item in conflict
+    is the resolver's question*; #1480)."""
+    rec = _repo_record(st.data).get("delivery_redrive")
+    raw = rec.get("contested_probes") if isinstance(rec, dict) else None
+    return [c for c in (raw if isinstance(raw, list) else [])
+            if isinstance(c, dict) and c.get("kind") == "own_defect"
+            and c.get("item_index") == i]
+
+
 def _falsifier_reading_contested(res: dict, normalized: list[dict],
-                                 i: int, settled: Sequence[dict] = ()
+                                 i: int, settled: Sequence[dict] = (),
+                                 conflicted: Sequence[dict] = ()
                                  ) -> dict | None:
     """`{reading_settled, conflicts, stated_by}` when the sample's reading is
     the resolver's question: its own typed facts contest it — the words that
@@ -96851,15 +97002,22 @@ def _falsifier_reading_contested(res: dict, normalized: list[dict],
     conflict) — or its item already has a decided reading (`settled`,
     `_falsifier_settled_readings`), which its own `reading_settled` never
     skips (DESIGN §8 *A sample's own word never skips the item's decided
-    readings*, #1010); else None. `stated_by` carries the verified entries,
-    so the question names the words the reading was judged against. Read
-    from the fields only, never the sample's prose (§12)."""
+    readings*, #1010) — or its item is in a declared conflict with a
+    no-regression finding (`conflicted`, `_falsifier_item_conflicts`),
+    carried as `item_conflicts` (DESIGN §8 *A probe of an item in conflict
+    is the resolver's question*, #1480); else None. `stated_by` carries the
+    verified entries, so the question names the words the reading was
+    judged against. Read from the fields only, never the sample's prose
+    (§12)."""
     conflicts = _falsifier_reading_conflicts(res, normalized, i)
     unsettled = res.get("reading_settled") is False
-    if not (unsettled or conflicts or settled):
+    if not (unsettled or conflicts or settled or conflicted):
         return None
-    return {"reading_settled": not unsettled, "conflicts": conflicts,
-            "stated_by": _falsifier_reading_stated_by(res, normalized, i)}
+    out = {"reading_settled": not unsettled, "conflicts": conflicts,
+           "stated_by": _falsifier_reading_stated_by(res, normalized, i)}
+    if conflicted:
+        out["item_conflicts"] = [dict(c) for c in conflicted]
+    return out
 
 
 def _falsifier_stated_samples(records: Mapping[str, object],
@@ -96977,6 +97135,10 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
         why.append(f"the falsifier found its probe cannot hold together "
                    f"with item {c['item_index']} (\"{other}\"), which says "
                    f"\"{c['item_quote']}\"")
+    if contested.get("item_conflicts"):
+        why.append("a fix of an earlier probe of this item wrote a "
+                   "regression the run could not clear, so the item is in a "
+                   "declared conflict (listed below)")
     if not why:
         why.append("the falsifier judged its reading settled, while the "
                    "item already has readings decided (listed below), and "
@@ -96996,6 +97158,22 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
         t, parts = _item_text_parts(it)
         lines.append(f"[item {j}] {t}")
         lines += [f"    part: {p_}" for p_ in parts]
+    if contested.get("item_conflicts"):
+        lines.append(f"Declared conflicts of item {i}: making an earlier "
+                     "probe of it pass wrote each finding below in lines "
+                     "the fix wrote, and a re-ask did not clear it — the "
+                     "item's fix and the finding could not both hold:")
+        for c in contested["item_conflicts"]:
+            lines.append(f"[round {c.get('round')}, group {c.get('group')}]"
+                         f" its probe: {c.get('probe_test_file') or ''}")
+            lines += [f"    finding [{d.get('kind')}] at {d.get('where')}: "
+                      f"{d.get('concrete_case')}"
+                      for d in c.get("defects") or [] if isinstance(d, dict)]
+        lines.append("Does this probe's input lie within the inputs the task "
+                     "describes for this item? A probe whose input lies "
+                     "outside them asks for more than the task does: answer "
+                     "no. A probe whose input lies within them and fails is "
+                     "unmet: answer yes.")
     if settled:
         lines.append(f"Readings of item {i} already decided (on this or "
                      "another commit, by another probe):")
@@ -97009,11 +97187,26 @@ def _falsifier_reading_question(normalized: list[dict], i: int, rec: dict,
                 lines.append(f"    the resolver's reading: "
                              f"{s_['resolver_decision']}")
             lines += [f"    quote: \"{qt}\"" for qt in s_.get("quotes") or []]
-        lines.append("If one of these readings asks the same thing as this "
-                     "probe — whether the task requires the same behaviour "
-                     "of this item, whatever the commit or the probe's "
-                     "concrete values — return its id in same_reading_as; "
-                     "otherwise return \"\".")
+        if contested.get("item_conflicts"):
+            # DESIGN §8 *An input-class ruling binds only the input it
+            # judged* (#1480): this question is decided by the probe's
+            # concrete values, so only a reading of the same input class
+            # answers it.
+            lines.append("If one of these readings judged a probe input of "
+                         "the same class as this probe's — on the same side "
+                         "of the inputs the task describes for this item, "
+                         "which each probe's concrete values decide — return "
+                         "its id in same_reading_as and set same_input_class "
+                         "true; a reading of an input of another class does "
+                         "not decide this probe: return \"\" and "
+                         "same_input_class false, and answer this probe on "
+                         "its own.")
+        else:
+            lines.append("If one of these readings asks the same thing as "
+                         "this probe — whether the task requires the same "
+                         "behaviour of this item, whatever the commit or the "
+                         "probe's concrete values — return its id in "
+                         "same_reading_as; otherwise return \"\".")
     lines.append("Does the task require the behaviour this probe asserts, so "
                  "the code must change until it passes?")
     return "\n".join(lines)
@@ -98022,8 +98215,9 @@ async def _falsify_items_holding(
         item_text, _ = _item_text_parts(normalized[i])
         async with reading_locks.setdefault(item_text, asyncio.Lock()):
             settled = _falsifier_settled_readings(st, item_text)
-            contested = _falsifier_reading_contested(res, normalized, i,
-                                                     settled)
+            contested = _falsifier_reading_contested(
+                res, normalized, i, settled,
+                _falsifier_item_conflicts(st, i))
             if contested:
                 qid = f"intent-reading-{_name(i)}-s{n}-{sha[:12]}"
                 rec["reading"] = {**contested, "qid": qid}
@@ -98036,7 +98230,9 @@ async def _falsify_items_holding(
                     {"name": _name(i), "sha": sha, "item_index": i,
                      "item_text": item_text,
                      "settled_readings": [s_["qid"] for s_ in settled],
-                     "sample": json.loads(json.dumps(rec))})
+                     "sample": json.loads(json.dumps(rec)),
+                     **({"input_class": True}
+                        if contested.get("item_conflicts") else {})})
                 await _settle_intent_question(st, qid, caps, models,
                                               efforts)
         if not contested:
@@ -98050,6 +98246,9 @@ async def _falsify_items_holding(
         if contested["conflicts"]:
             why.append("conflicts with item(s) " + str(sorted(
                 {c["item_index"] for c in contested["conflicts"]})))
+        if contested.get("item_conflicts"):
+            why.append("the item is in a declared conflict with a "
+                       "no-regression finding")
         if not why:
             why.append("the item's decided reading(s) "
                        + str([s_["qid"] for s_ in settled]))
@@ -100885,6 +101084,17 @@ def _redrive_contest_text(c: dict) -> str:
                 "change was rolled back and the probe is not driven again — "
                 "the two probes read the task two ways, a person decides; "
                 "the item stays unmet")
+    if c.get("kind") == "own_defect":
+        found = "; ".join(f"[{d.get('kind')}] {d.get('where')}"
+                          for d in c.get("defects") or []
+                          if isinstance(d, dict))
+        return (f"item {c.get('item_index')}: making its confirmed falsifier "
+                f"probe {c.get('probe_test_file')} pass wrote solution "
+                f"defect(s) {found or 'unnamed'} that a re-ask did not clear "
+                f"(round {c.get('round')}, group {c.get('group')}) — the "
+                "item's fix and the defect cannot both hold with the "
+                "approaches tried, so no probe of the item is driven again "
+                "— a person decides; the item stays unmet")
     if c.get("kind") == "own_probes":
         return (f"item {c.get('item_index')}: two of its confirmed falsifier "
                 f"probes cannot both pass with the approaches tried — making "
@@ -104748,7 +104958,9 @@ async def _ratchet_judge_packs(st: "State", caps: dict, models: dict,
         # test-outcome parts, those parts named (DESIGN §8 *The ratchet
         # reads an item on its declared parts*, #1014).
         checklists = {i: _delivery_checklist(normalized[i]) for i in pack}
-        entries = [{**_delivery_item_entry(normalized[i], i, checklists[i]),
+        on_base = _items_on_base(st.data)
+        entries = [{**_delivery_item_entry(normalized[i], i, checklists[i],
+                                           on_base=on_base.get(i)),
                     "prior_verified_evidence": prior.get(i, "")}
                    for i in pack]
         user_prompt = "\n\n".join([
@@ -108453,6 +108665,54 @@ def _own_defect_settle(rec: dict, ge: dict, vrec: dict,
                   [[k, f"r{rnd}g{gi}"] for k in keys],
          "round": rnd, "group": gi, "own_defect": True, "reason": reason})
     log(f"  WARNING: {reason}")
+    # The conflict's other side is the item whose fix the defect was the
+    # price of: its probe is contested by the item, so no later probe of
+    # it — a fresh key, a new input shape — is handed and writes the same
+    # regression again under another defect id (DESIGN §8 *A conflict stops
+    # the item that drives it, matched by what it is between*; #1480).
+    contests = rec.setdefault("contested_probes", [])
+    already = _redrive_contests_by_item(contests)
+    for c_ in _redrive_own_defect_contests(ge, vrec, own, rnd=rnd, gi=gi):
+        if c_["item_index"] not in already:
+            contests.append(c_)
+            log("  WARNING: delivery re-drive: " + _redrive_contest_text(c_))
+
+
+# How much of an own defect's concrete case an `own_defect` contest keeps:
+# what the outcome and the resolver's question show of the finding.
+_OWN_DEFECT_CASE_MAX = 1200
+
+
+def _redrive_own_defect_contests(ge: dict, vrec: dict, own: list[dict], *,
+                                 rnd: int, gi: int) -> list[dict]:
+    """The item side of an own-defect conflict (DESIGN §8 *A conflict stops
+    the item that drives it, matched by what it is between*; #1480): a
+    `contested_probes` record `{item_index, kind: "own_defect",
+    probe_test_file, defects, tests: [], round, group}` per `unmet_item`
+    note the round was handed (`vrec["live"]`) that carries a probe, is not
+    a process item's (a constraint over the whole change, whose later
+    probes are the regressions to fix), and whose probe the round's commit
+    made pass (`ge["probes_after"]`): what the round fixed at the defects'
+    price. `defects` names each of `own` by key, kind, where and concrete
+    case."""
+    after = ge.get("probes_after") or {}
+    found = [{"key": _solution_defect_key(d), "kind": str(d.get("kind") or ""),
+              "where": str(d.get("where") or ""),
+              "concrete_case": str(d.get("concrete_case")
+                                   or "")[:_OWN_DEFECT_CASE_MAX]}
+             for d in own]
+    out: dict[int, dict] = {}
+    for n in vrec.get("live") or []:
+        i = n.get("item_index")
+        if (n.get("kind") != "unmet_item" or n.get("process")
+                or not isinstance(n.get("probe"), dict)
+                or not isinstance(i, int) or isinstance(i, bool)
+                or after.get(str(i)) != "pass" or i in out):
+            continue
+        out[i] = {"item_index": i, "kind": "own_defect",
+                  "probe_test_file": str(n["probe"].get("file") or ""),
+                  "defects": found, "tests": [], "round": rnd, "group": gi}
+    return [out[i] for i in sorted(out)]
 
 
 # DESIGN §8 *A round's worker sees the existing test cases its commit broke*:
@@ -124549,7 +124809,8 @@ async def _settle_nothing_to_change(
                                else "satisfied_by_sibling"),
                     "evidence": drop.get("evidence", ""),
                     "checked": list(drop.get("checked") or []),
-                    "title": subtask.get("title", "")}
+                    "title": subtask.get("title", ""),
+                    **_drop_item_claims(subtask)}
     if landed is not None:
         record["satisfied_by"] = landed
     if claimed:

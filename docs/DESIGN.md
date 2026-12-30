@@ -10690,8 +10690,11 @@ a pre-spawn or mid-run probe) is not a statement about the base and is not
 listed; nor is the run-level no-work confirmation, which never reaches a
 PR undisputed (a confirmed no-work run pushes nothing). Each drop record
 keeps its subtask's title, since the plan the run keeps holds survivors
-only. And the `pr_writer` payload carries `required_items` — each required
-item, its final verdict and whether that verdict was read on the tree that
+only — and, for the same reason, the item claims and criterion it carried,
+which hand each judge of a claimed item the base read (§8 *An item is met
+by what the tree does, never by what the run changed*). And the
+`pr_writer` payload carries `required_items` — each required item, its
+final verdict and whether that verdict was read on the tree that
 ships — and `already_on_base`, the section's entries, so the writer's
 summary can say which part of the task the base already had. The prompt
 asks it never to call a required item read `met` on the tree that ships
@@ -18394,9 +18397,25 @@ unmet, and its remediation is the routed conformer RUNNING them,
 which the recheck's fresh record then shows. The record also carries
 the orchestrator's OWN results, which no worker log holds: the
 final-tree build/lint/test axes it measured, the test IDs B* confirmed
-newly failing, and each held-out acceptance set's final verdict
-(`_orchestrator_results_digest`), so an execution-shaped item is not
-called unmet merely because the run that settled it was leerie's own. A
+newly failing, and each held-out acceptance set's result on the judged
+commit (`_orchestrator_results_digest`), so an execution-shaped item is not
+called unmet merely because the run that settled it was leerie's own.
+A judge of an item on a commit gets every held-out result already
+recorded on that commit, whichever phase measured it — the gate, a
+delivery re-drive round's shown or held sets, a re-check: each set's line
+is the gate's own verdict of that commit where it holds a measured result
+for the set, else the result recorded on that commit under the set's
+current inputs (*A finished verdict is reused only on the commit it was
+measured on*). Until #1478 the record read the gate's verdict alone, and
+the gate's verdict moves to a commit only once the delivery re-drive has
+re-decided it: a re-check judging a kept group's commit had no held-out
+line, though the sets had been measured on that very commit seconds
+before (the log said so). With nothing else, the judges cited a worker's
+own failing test, run hours earlier in another tree, and read two items
+unmet that every held-out set — the cases behind those items included —
+passed on the commit that shipped: one whole re-drive round spent, two
+items left falsely unmet. A worker's run in another tree verifies
+nothing on its own (below). A
 final axis that failed is shown with whether the base failed the same command
 and, if it did, whether with the same output, so a failure the base shares is
 read as pre-existing rather than as the final tree's (issue #678; the judge
@@ -19836,6 +19855,32 @@ consulted. So:
      only a reading it finds different is answered on its own. A sample's
      own `reading_settled: false` may raise a question; its `true` never
      skips the match.
+   - *A probe of an item in conflict is the resolver's question* (#1480).
+     Once an item's probe is contested by an own-defect conflict (*A
+     conflict stops the item that drives it, matched by what it is
+     between*), every later confirmed sample of it is the resolver's
+     question as above, whatever its own `reading_settled`, and the
+     question shows the conflict — each finding's kind, location and
+     concrete case — and asks whether the probe's input lies within the
+     inputs the task describes for the item. A probe input outside the
+     input class the task describes is over-reach: `no`, no evidence. A
+     probe inside it that fails is still unmet evidence (`yes`); the item
+     stays contested, so no round is handed it, and a person decides.
+     *An input-class ruling binds only the input it judged.* Whether a
+     probe's input is inside the task's input class is decided by that
+     probe's concrete values — the very thing the match above sets aside —
+     so a ruling on one probe's input says nothing of another's. Found by
+     review of this rule's first form: an over-reach `no` on an invented
+     input, matched as "the same reading" by a later probe whose input was
+     inside the class and failed, would have decided it `no`: not
+     confirmed, the item off the unmet list, a false done. So on such a
+     question a decided reading decides this one only when the resolver
+     types it as judging an input of the same class (`same_input_class`),
+     on an answer of its own that is settled and trusted — the checks a
+     fresh answer passes; then a disagreeing answer is a person's question
+     as above. Any other match decides nothing, and the draw is decided on
+     its own answer. A question not about the input class matches as
+     before.
    Code reads the typed id and the decisions only, never the reading's
    words. Source (e) is then asked once per reading, as source (f) is.
 
@@ -22044,7 +22089,11 @@ pass (benched as P8b–P8d and Q3, frozen rules):
    file is no longer handed to any group, and every other open note —
    items, merge checks, solution defects, base-form cases, keep-both
    swings, other set files, the held-back round — keeps its rounds, bounded
-   as before by its owners' counters and the re-drive budget. A later
+   as before by its owners' counters and the re-drive budget. One pair
+   names an item as the work its fix drove: an own-defect conflict (*A
+   conflict stops the item that drives it, matched by what it is
+   between*), whose driven items' probes are contested with it, the item
+   matched rather than the defect's id (#1480). A later
    recurring pair is a conflict of its own. Measured (issue #684): the
    first conflict ended the whole re-drive, so a base-form regression a
    rolled-back group had already been shown how to fix was never driven
@@ -24448,10 +24497,11 @@ one makes nothing *met*:
   it), never in staging;
 - a `RECORD` cite verifies only against the orchestrator's own lines of
   the executed-commands record — the final-tree build/lint/test axes,
-  the B\* diff, the held-out sets' final verdicts — and those are in it
+  the B\* diff, the held-out sets' results on the commit — and those are in it
   only while they describe staging's HEAD: the axes and the B\* diff
   carry the committed tree they measured (the branch's, measured in its
-  committed view, §8 above), the held-out sets their commit.
+  committed view, §8 above), the held-out results their commit —
+  every result recorded there, whichever phase measured it.
   The orchestrator's entries are kept apart from the text the judge reads,
   and a cite is checked against that separate store, never against a
   tag in the text: a worker's entry cannot become one by its contents.
@@ -25416,7 +25466,9 @@ channel it runs through (the repository's scoped test command or the run's
 browser suite) — and that commit, never about who asks for it, so whoever
 measures it — a delivery re-drive round's shown or held
 sets, a re-check, the gate itself, the final conformer's round check —
-records it under exactly those inputs (`heldout_results`), and a later
+records it under exactly those inputs (`heldout_results`), whoever
+reads a verdict of that commit — the delivery judges' record — reads it
+there, and a later
 measurement of the sets on that commit — the gate's first verdict, a
 re-measure of its final one — measures only the sets with no result
 recorded there, taking the rest from the record. The set's index names the
@@ -25758,9 +25810,11 @@ message names the whole pipe segment it refused, so `tail`, `sed -n` and
 `head` beside it in the message were never the refused part.
 
 **A reader of the run's change is told where the run started.** The
-delivery judge and its enumerator read the commit the run ships, and what
-they verify is the run's change: the lines this run added, what it
-plausibly touched, whether a string it was told to remove is gone. Their
+delivery judge and its enumerator read the commit the run ships, and part
+of what they verify is the run's change: the lines this run added, what it
+plausibly touched, whether a string it was told to remove is gone. (The
+item itself is judged on the tree, never on the diff: below, *An item is
+met by what the tree does, never by what the run changed*.) Their
 input named no commit to compare against, so each judge found one from
 history — `git log --oneline -8`, then `git diff HEAD~8 --stat`, guessing a
 depth — and `git log` is refused to them by discipline (1), so every such
@@ -25777,6 +25831,61 @@ section, and the grant they already hold answers every one of those
 questions exactly — `git diff --stat <base>`, `git diff <base> -- <path>`,
 `git diff -S'<text>' --stat <base>` — with no history verb added. A run with no
 base yet has none to name, and the section is absent.
+
+**An item is met by what the tree does, never by what the run changed.**
+That the run's diff does not touch something is never, by itself, evidence
+that a required item is unmet: every judge reads the item on the tree it is
+given. Only how that tree behaves reads it unmet — a line of it, cited,
+that fails the item, or no line of it doing what the item asks, cited where
+that would have to be (the entry point or function that lacks it) — or what
+the executed-commands record shows of an item about what was run, or an
+item that itself asks for a change the tree does not have. An absent
+behaviour is unmet on the tree as surely as a wrong one: a rule that let
+only a failing line read unmet would leave a judge no way to say so of
+something the tree never does. enricai/leerie#1479 (leerie 0.113.442,
+outcome `unconverged`): the satisfied probe dropped a subtask as
+`already_satisfied` on the base — the part of one required item it
+claimed, a default for two request headers — and three falsifier probes of
+it ran and passed there.
+The run never touched that code. Of the twelve delivery-judge verdicts on
+the item, nine read that part unmet, each because "no diff touches" it or
+"the run left this code unchanged", citing the very lines that already did
+it; the met ones cited the same lines and said they were on the base. The
+judge's input said nothing about the base read, and nothing told it the
+item is about the tree.
+
+So every judge of an item — the delivery judge on every read of it
+(detection, the recheck, the re-drive's reads, each follow-up) and the
+ratchet's judge — is handed the typed base reads of that item, as the
+item entry's `on_base`: each subtask claiming the item (`claims.items`, §5
+*Required items are claimed too*) that the run did not do because a check of
+the base found it already there — a `dropped_subtasks` record whose reason
+is one of the base reads §6 *What the base already had is stated from the
+run's records* lists (`already_satisfied`, `equivalent_coverage`,
+`satisfied_on_base`) — with its criterion, the check's evidence, the commit
+it was read on, and how many falsifier probes ran on that commit and how
+many passed. A drop decided on the run branch is no statement about the
+base and is not handed. The record that drops a subtask keeps the item
+claims and the criterion it carried, as it keeps its title: the plan the run
+keeps holds survivors only, so a dropped subtask's claims are otherwise
+gone by the time an item is judged.
+
+A base read is never a verdict on the tree being judged: the run's own
+change may have broken what the base had. The record is labelled a read of
+the base commit, and a `met` still needs every part answered and every
+`met` part cited on that tree's `HEAD`, each citation checked by code
+(*Delivery detection*) — so a behaviour the base had counts only when the
+judge shows it again on the commit it judges. The base read itself is
+never re-run on the judged commit: what re-proves an item there is that
+citation check and the falsifier, which runs on the judged commit for every
+item it reports met (*Every item the tree that ships reports met passed
+detection's bar on it*). Code never reads the record
+to cast, drop or weigh a vote, and no subtask, item or falsifier sample is
+skipped for it. Measured on the issue's saved run (its own judge call on
+the commit it judged, six samples per input): with the record and the rule,
+the base-met part read met six times of six, against two of six before;
+the item's other part — work the run attempted, whose own test failed —
+read unmet twelve times of twelve under both inputs.
 
 **A base-tree reader's git names only the commits it is given.**
 Discipline (1) was held by the grant alone, and a grant only pre-approves:
@@ -27612,6 +27721,42 @@ reverted the fix, and the own-defect hand-back's worker answered
 judged the same commit again, declared a conflict for a person, and the
 question built for exactly those lines was never asked — the one fix every
 worker and review agreed on could never be kept.
+
+*A conflict stops the item that drives it, matched by what it is between.*
+*Issue #1480.* **Invariant:** *once a round's fix of an item is declared in
+conflict with a no-regression finding its own lines wrote, no later round is
+handed a probe of that item until the resolver or a person decides.* The
+conflict above has two sides: the defect, and the work whose fix the defect
+was the price of. Stopping only the defect left that work open, and the
+item's next probe — every fresh probe is a fresh evidence key — was handed
+to the next round, whose fix wrote the same class of regression at other
+lines under another defect id, which no conflict matched. Measured (a
+target repository, TypeScript, leerie 0.113.442): an item read as "any
+varying array" was handed three probes, each inventing a new input shape
+the task never named; each fix of one treated an ordinary name/value answer
+array as the new kind; leerie declared that conflict twice under two defect
+ids, handed the item to an escalated round between them, and finally left
+it unrouted for budget. So the conflict also contests the probe of each
+item on its driven side (`contested_probes`, kind `own_defect`, naming the
+defects it is with): each `unmet_item` note the round was handed whose
+probe the round's commit made pass (`probes_after`) — what the round fixed
+at the defect's price. The contest is the item's, never the probe key's or
+the defect id's, as any contested probe is (`contested_probes`, read by
+item through `_redrive_contests_by_item`), so no later probe of the item is
+handed, whatever input it invents and whatever id or lines the next
+regression would carry: the conflict is matched by the item, not by defect
+id or line range — nothing types a cause, and the item is the side the
+conflict names. The item
+stays unmet, the outcome names both sides, and no re-decision lifts it: a
+person decides. Three notes are not on the driven side, so no real work is
+stopped: a process item's (a constraint over the whole change, such as "no
+regressions", whose later probes are the very regressions to fix), an item
+handed without a probe, and an item whose probe the round did not make pass
+(the defect was not the price of fixing it). Only the probe stops: the
+item's other evidence (a judge's reading) is handed as before. A probe of a
+contested item is the resolver's question (rule 2 *A probe of an item in
+conflict is the resolver's question*), so an input outside the task's
+input class is settled as over-reach rather than handed.
 
 *The judgment in the round is the verdict on what it was handed.* When the
 round is kept on the very commit its judgment read, that judgment is also

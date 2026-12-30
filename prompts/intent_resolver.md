@@ -112,7 +112,17 @@ Decide the two facts first; your answer follows from them.
   this one, and an answer of yours that disagrees with it is put to a person
   with both answers. So name it only when the two really ask the same thing,
   and when you do, answer as the task's sources decide — if they decide it
-  the other way from the earlier answer, say so with your quotes.
+  the other way from the earlier answer, say so with your quotes. One
+  exception: when the question asks whether the probe's input lies within
+  the inputs the task describes, the probe's concrete values decide it, so
+  name a reading only when it judged a probe input of the same class as
+  this probe's (the same side of those inputs), and say so in
+  `same_input_class`.
+- `same_input_class`: on a question asking whether the probe's input lies
+  within the inputs the task describes, `true` when the reading you name in
+  `same_reading_as` judged a probe input of the same class as this probe's;
+  otherwise `false`. A reading named without it decides nothing: your own
+  answer decides this probe. `false` on every other question.
 
 Every `code`, `task` and `report` quote is checked mechanically against the
 file it names: a quote that does not appear there verbatim is discarded, and a
